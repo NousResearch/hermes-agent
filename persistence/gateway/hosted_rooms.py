@@ -757,8 +757,15 @@ class HostedRoomDriverRepository(Protocol):
         """Release an idle lease; an already released lease replays with ``idempotent=True``."""
         ...
 
-    def admit_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, payload: Mapping[str, JsonValue], now: float | None = None) -> Mapping[str, JsonValue]:
+    def admit_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, payload: Mapping[str, JsonValue], now: float | None = None, expected_latest_seq: int | None = None) -> Mapping[str, JsonValue]:
         """Admit a queued task for a live room; an identical task replays, a different one refuses ``TaskConflictError``."""
+        ...
+
+    def admit_assignment(
+        self, tasks: Sequence[tuple[HostedTaskIdentity, Mapping[str, JsonValue]]], *, placement: HostedPlacement,
+        expected_latest_seq: int, now: float | None = None,
+    ) -> tuple[Mapping[str, JsonValue], ...]:
+        """Admit every member of one host assignment in a single cursor-fenced transaction."""
         ...
 
     def start_task(self, identity: HostedTaskIdentity, lease: DriverLease, *, placement: HostedPlacement, expected_cancel_generation: int, now: float | None = None) -> TaskAttempt:
@@ -829,6 +836,18 @@ class HostedRoomDriverRepository(Protocol):
         """Delete published terminal tasks past the retention and count bounds; returns the deleted count."""
         ...
 
+    def pending_followups(self, *, placement: HostedPlacement, room_id: str) -> tuple[Mapping[str, Any], ...]:
+        """Settled parents still owed one reply as ``{task, authority_epoch}`` in task order."""
+        ...
+
+    def delegation_activity_attempts(self, *, placement: HostedPlacement, room_id: str, member_id: str) -> tuple[Mapping, ...]:
+        """The three newest outstanding obligations followed by this seat's three newest eligible attempts; unique."""
+        ...
+
+    def dismiss_followup(self, identity: HostedTaskIdentity, *, placement: HostedPlacement, execution_generation: int) -> None:
+        """Forget one exact cohort after its room authority no longer permits a continuation."""
+        ...
+
     def get_task(self, identity: HostedTaskIdentity, *, placement: HostedPlacement) -> Mapping[str, JsonValue]:
         """One task view; ``TaskConflictError`` for a missing task, another turn or a stored payload that fails its check."""
         ...
@@ -857,7 +876,8 @@ class HostedRoomPolicyRepository(Protocol):
     Every verb takes the caller's configured active-event budget ``max_active_events`` (default 64), a positive int, else ``ValueError('max_active_events must be a positive integer')`` before any read or write. The placement's store records the largest budget a verb gave it, never below 64, and every verb bounds a discussion's active events by that recorded capacity; the thread transcript bound follows it.
     """
 
-    def snapshot(self, *, placement: HostedPlacement, room_id: str, latest_seq: int, max_active_events: int = 64) -> PolicySnapshot:
+    def snapshot(self, *, placement: HostedPlacement, room_id: str, latest_seq: int, max_active_events: int = 64,
+                 defer_sources: frozenset[int] = frozenset()) -> PolicySnapshot:
         """Sync the room's policy cursor through ``latest_seq``, then read the bounded snapshot; ``RoomNotFoundError`` and ``PolicyProjectionError``. A ``room.activity`` closes its thread only while the thread still belongs to the discussion it names; a ``room.continued`` reopens its discussion unless a newer user message on the thread came between the discussion's message and the Continue. The events also carry the thread's user messages that the retained non-pass ``turn.settled`` events name as their source, never one from another thread."""
         ...
 

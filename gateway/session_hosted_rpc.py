@@ -12,14 +12,54 @@ import hashlib
 import json
 
 from gateway.owner_identity import same_owner
+from gateway.room_delegations import child_activity, completion_context, describe
 from gateway.session_contract import SessionRef, Submission
 from gateway.session_persistence import authority_persistence
 from persistence.core.errors import AuthorityRefusal
-from persistence.gateway.hosted_rooms import HostedTaskIdentity
+from persistence.gateway.hosted_rooms import DriverValidationError, HostedTaskIdentity
+from session_rules.hosted_tasks import validate_room_followup
 
 _RESULTLESS_OUTCOMES = frozenset({'interrupted', 'cancelled'})
+HOSTED_OBSERVATIONS = frozenset({'room_observe'})
 # Encoded receipts per ``results`` read; under the 512 KiB private-socket response line.
 _RESULTS_BUDGET_BYTES = 384 * 1024
+
+
+def hosted_request_id(task, generation):
+    if type(generation) is not int or generation < 1:
+        raise AuthorityRefusal('invalid_params')
+    return 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+
+
+def observation_task(room_id, params):
+    try:
+        return HostedTaskIdentity(room_id, params.get('task_id'), params.get('thread_id'), params.get('turn_id'))
+    except DriverValidationError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+
+
+def completed_admission_id(row):
+    if row is None or row.status != 'terminal' or row.outcome != 'completed':
+        raise AuthorityRefusal('permission_denied')
+    return row.admission_id
+
+
+def followup_prompt(store, session_id, owner, task, prompt, reference):
+    """The signed/attested room task supplies a reference, never another session's transcript."""
+    if reference is None:
+        return prompt
+    try:
+        reference = validate_room_followup(reference)
+    except DriverValidationError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
+    parent = observation_task(task.room_id, reference)
+    if parent.thread_id != task.thread_id:
+        raise AuthorityRefusal('permission_denied')
+    row = store.admissions.find(principal_id=owner, session_id=session_id,
+                               request_id=hosted_request_id(parent, reference['execution_generation']))
+    result = completion_context(store, session_id=session_id, admission_id=completed_admission_id(row),
+                                delegation_ids=reference['delegation_ids'])
+    return prompt + '\n\n' + result
 
 
 class HostedRoomAuthorityRPC:
@@ -52,7 +92,10 @@ class HostedRoomAuthorityRPC:
         return future.result(self.timeout)
 
     async def _dispatch(self, operation, params):
-        from gateway.session_authorities import owner_scope
+        from gateway.session_authorities import async_owner_scope, owner_scope
+        if operation in HOSTED_OBSERVATIONS:
+            async with async_owner_scope(self.authority):
+                return await self._dispatch_owned(operation, params)
         with owner_scope(self.authority):
             return await self._dispatch_owned(operation, params)
 
@@ -68,9 +111,12 @@ class HostedRoomAuthorityRPC:
         if operation == 'submit' and (not isinstance(task, HostedTaskIdentity)
                 or task.room_id != self.room_id or type(generation) is not int or generation < 1):
             raise AuthorityRefusal('invalid_params')
+        handler = getattr(self, '_' + operation)
+        if operation in HOSTED_OBSERVATIONS:
+            return await asyncio.to_thread(self._observe, operation, handler, params)
         if self.authorizer(operation, task, generation) is not True:
             raise AuthorityRefusal('permission_denied')
-        return await getattr(self, '_' + operation)(params)
+        return await handler(params)
 
     async def _resolve_exact(self, params):
         if authority_persistence(self.authority).sessions.get(self.ref.session_id) is None:
@@ -151,14 +197,49 @@ class HostedRoomAuthorityRPC:
             receipt['tools'] = tools  # display-only: the room shows them under the reply, never to a model
             if omitted:
                 receipt['tools_omitted'] = omitted
+        if status == 'settled':
+            descriptor = describe(authority_persistence(self.authority), session_id=self.ref.session_id,
+                                  admission_id=row['admission_id'])
+            if descriptor is not None:
+                receipt['room_followup'] = descriptor
         callback = self.callbacks.pop(row['admission_id'], None)
         if callback is not None and notify:
             callback(receipt)
         return receipt
 
+    def _observe(self, operation, handler, params):
+        from gateway.session_authorities import require_serving
+        require_serving(self.authority)
+        if ('session:read' not in self.principal.capabilities
+                or self.authorizer(operation, None, None) is not True):
+            raise AuthorityRefusal('permission_denied')
+        task = observation_task(self.room_id, params)
+        request_id = hosted_request_id(task, params.get('execution_generation'))
+        store = authority_persistence(self.authority)
+        # The producer already derives the room member's session ID from the owner.
+        # Check its durable owner too, without restoring a cold session or touching idle timers.
+        session = store.sessions.get(self.ref.session_id)
+        if session is None:
+            raise AuthorityRefusal('not_found')
+        if session.source != 'bot_room' or not same_owner(session.user_id, self.principal.subject):
+            raise AuthorityRefusal('permission_denied')
+        row = store.admissions.find(principal_id=self.principal.subject, session_id=self.ref.session_id,
+                                    request_id=request_id)
+        return handler(store, row, params)
+
+    def _room_observe(self, store, row, params):
+        if row is None:
+            return None
+        cohort = (describe(store, session_id=self.ref.session_id, admission_id=row.admission_id)
+                  if row.status == 'terminal' and row.outcome == 'completed' else None)
+        return {
+            'children': child_activity(store, session_id=self.ref.session_id, admission_id=row.admission_id),
+            **({'room_followup': cohort} if cohort is not None else {}),
+        }
+
     async def _submit(self, params):
         task, generation = params['task'], params['execution_generation']
-        request_id = 'hosted:' + json.dumps([asdict(task), generation], sort_keys=True, separators=(',', ':'))
+        request_id = hosted_request_id(task, generation)
         # Refuse unknown before submit: submit itself schedules the queue on retries.
         rows = self._rows()
         if any(row['status'] == 'unknown' for row, _, _ in rows):
@@ -168,9 +249,13 @@ class HostedRoomAuthorityRPC:
         # One lease from capture through the admission commit: documents ride in the prompt text,
         # so submit's own lease does not hold them, and an older row's release could unlink a
         # shared content-addressed capture in between.
+        reference = params.get('room_followup')
+        prompt = await asyncio.to_thread(prepare_before_submit, partial(
+            followup_prompt, authority_persistence(self.authority), self.ref.session_id, self.principal.subject,
+            task, params['prompt'], reference)) if reference is not None else params['prompt']
         with capture_lease():
             payload = await asyncio.to_thread(prepare_before_submit, partial(
-                submission_payload, self, params['prompt'], params.get('attachments')))
+                submission_payload, self, prompt, params.get('attachments')))
             hosted = self.hosted_guard(task, generation) if self.hosted_guard is not None else None
             receipt = await self.authority.submit(self.principal, Submission(
                 request_id, self.ref, payload, 'queue'), hosted=hosted)
@@ -325,13 +410,17 @@ class HostedRoomAuthorityRPC:
         return self._call('resume', profile=profile, session_id=session_id, source=source)
 
     def submit(self, *, profile, session_id, prompt, source, task, execution_generation, on_terminal,
-               member_id=None, attachments=None):
+               member_id=None, attachments=None, room_followup=None):
         # One producer per member binding: a task for another member reached the wrong producer.
         if member_id is not None and member_id != self.member_id:
             raise AuthorityRefusal('permission_denied')
         return self._call('submit', profile=profile, session_id=session_id, source=source,
                           prompt=prompt, task=task, execution_generation=execution_generation, on_terminal=on_terminal,
-                          attachments=attachments)
+                          attachments=attachments, **({'room_followup': room_followup} if room_followup is not None else {}))
+
+    def room_observe(self, *, task_id, execution_generation, thread_id, turn_id):
+        return self._call('room_observe', task_id=task_id, execution_generation=execution_generation,
+                          thread_id=thread_id, turn_id=turn_id)
 
     def history(self, *, profile, session_id, source):
         return self._call('history', profile=profile, session_id=session_id, source=source)

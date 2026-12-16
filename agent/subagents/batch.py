@@ -15,7 +15,7 @@ from functools import partial
 from typing import Any, Dict, List, Optional
 
 from hermes_cli.observability.shared_metrics_loop import begin_delegation_run, finish_delegation_unit
-from agent.subagents.background import _new_delegation_id, record_unit_child
+from agent.subagents.background import _new_delegation_id, record_unit_child, unit_child_started
 from agent.subagents.child_run import _attach_child, _close_child, _detach_child, _fabricated_entry, _signal_child_stop
 from agent.subagents.config import _get_max_async_children
 from agent.subagents.progress import (
@@ -68,6 +68,7 @@ class _Batch:
 
     def run_child(self, i: int, task: dict[str, Any], child: Any) -> dict[str, Any]:
         from agent.subagents.spawn import _run_single_child
+        unit_child_started(self.unit_id, i)
         return _run_single_child(task_index=i, goal=task["goal"], child=child, parent_agent=self.parent_agent, **self.owner_kwargs())
 
 

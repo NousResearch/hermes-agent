@@ -30,6 +30,7 @@ except ImportError:
     RequestKey = None  # type: ignore[assignment,misc]
 
 from gateway.platforms import api_server_drain
+from gateway.platforms import room_runs
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
@@ -802,6 +803,7 @@ async def _admit_run_to_authority(
     return None
 
 
+# health: allow CC -- reject invalid room follow-ups before checking run capacity
 async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Response:
     """POST /v1/runs — start an agent run, return run_id immediately."""
     _openai_error = _api_server._openai_error
@@ -857,6 +859,10 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             retention_until=_room_retention_until(request))
         if outcome == "conflict" or (outcome == "reused" and record is not None):
             return _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
+    user_message, room_error = await room_runs.prepare_followup_input(
+        self, request, user_message, session_id=session_id, room_dispatch=room_dispatch, _openai_error=_openai_error)
+    if room_error is not None:
+        return room_error
     # Enforce concurrency only for a genuinely new run.
     limited = self._concurrency_limited_response()
     if limited is not None:
@@ -1286,8 +1292,13 @@ def _load_owned_run(self, request, *, _api_server, permission: Optional[str], ac
 
 async def _handle_get_run(self, request: web.Request, *, _api_server) -> web.Response:
     """GET /v1/runs/{run_id} — return pollable run status for external UIs."""
+    if request.headers.get("X-Hermes-Room-Followup-Status") == "exact":
+        return await room_runs.observe_room_run(
+            self, request, _openai_error=_api_server._openai_error)
     _, status, _, _, err = _load_owned_run(
         self, request, _api_server=_api_server, permission="status", active_fallback=True)
+    if err is None:
+        status = await room_runs.with_room_followup_status(self, request, status)
     return err or web.json_response(status)
 
 

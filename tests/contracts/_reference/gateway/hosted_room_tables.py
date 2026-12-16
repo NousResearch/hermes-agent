@@ -62,7 +62,7 @@ _NAMESPACE_KEY = "hosted_room_tables"
 TABLES = frozenset({
     "hosted_rooms", "hosted_room_events", "hosted_room_retired_ids", "hosted_room_links", "hosted_room_remote_runs",
     "hosted_room_revoked_grants", "hosted_room_peer_reservations", "hosted_room_replicas", "hosted_room_replica_events",
-    "hosted_room_driver_leases", "hosted_room_driver_tasks", "hosted_room_policy_cursors", "hosted_room_policy_threads",
+    "hosted_room_driver_leases", "hosted_room_driver_tasks", "hosted_room_followups", "hosted_room_policy_cursors", "hosted_room_policy_threads",
     "hosted_room_policy_events", "hosted_room_policy_watermarks", "hosted_room_policy_publications",
     "hosted_room_policy_transcript", "hosted_room_policy_transcript_state", "hosted_room_policy_capacity",
     "hosted_room_attachments", "hosted_room_attachment_blobs", "hosted_room_gateway_handoffs", "hosted_room_owed_revokes",
@@ -72,7 +72,7 @@ TABLES = frozenset({
 DEPENDENT_TABLES = (
     "hosted_room_policy_transcript_state", "hosted_room_policy_transcript", "hosted_room_policy_publications",
     "hosted_room_policy_watermarks", "hosted_room_policy_events", "hosted_room_policy_threads",
-    "hosted_room_policy_cursors", "hosted_room_driver_tasks", "hosted_room_driver_leases", "hosted_room_remote_runs",
+    "hosted_room_policy_cursors", "hosted_room_followups", "hosted_room_driver_tasks", "hosted_room_driver_leases", "hosted_room_remote_runs",
     "hosted_room_links", "hosted_room_peer_reservations", "hosted_room_events")
 
 

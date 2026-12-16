@@ -74,6 +74,53 @@ def test_acquire_lease_creates_extends_and_refuses_another_live_generation(backe
         _lease(store, process="proc-b", now=150.0)
 
 
+def test_followup_admission_consumes_only_its_exact_origin_and_room_cursor(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    parent = _identity()
+    source = store.hosted_rooms.append_event(placement="profile", room_id=ROOM, event_id="source", kind="message.user",
+        actor={"kind": "user", "id": "human"}, payload={"text": "investigate", "thread_id": parent.thread_id},
+        authority_gateway_id="gw", authority_epoch=1, now=100)
+    payload = _payload(source["seq"], target_member_id="m1")
+    repo = store.hosted_room_driver
+    repo.admit_task(parent, placement="profile", payload=payload, now=100)
+    attempt = _start(store, _lease(store))
+    descriptor = {"ready": True, "delegation_ids": ["deleg_a"]}
+    _settle(store, attempt, result={"text": "Started", "room_followup": descriptor})
+    [owed] = repo.pending_followups(placement="profile", room_id=ROOM)
+    assert owed["task"]["identity"] == parent and owed["authority_epoch"] == 1
+    child = HostedTaskIdentity(ROOM, "followup", parent.thread_id, "continuation")
+    ref = {"task_id": parent.task_id, "thread_id": parent.thread_id, "turn_id": parent.turn_id,
+           "execution_generation": 1, "delegation_ids": descriptor["delegation_ids"]}
+    for cursor, override in (
+        (source["seq"] - 1, {}),
+        (source["seq"], {"delegation_ids": ["deleg_b"]}),
+        (source["seq"], {"thread_id": "other-thread"}),
+        (source["seq"], {"turn_id": "other-turn"}),
+    ):
+        with pytest.raises(StaleTaskError):
+            repo.admit_task(child, placement="profile", payload={**payload, "room_followup": {**ref, **override}},
+                            expected_latest_seq=cursor, now=125)
+    args = dict(placement="profile", payload={**payload, "room_followup": ref}, expected_latest_seq=source["seq"], now=125)
+    assert repo.admit_task(child, **args)["status"] == "queued"
+    assert repo.admit_task(child, **args)["idempotent"]
+    assert not repo.pending_followups(placement="profile", room_id=ROOM)
+    # CONTRACT: replaying an identical settlement never re-enrolls an already consumed follow-up.
+    assert _settle(store, attempt, result={"text": "Started", "room_followup": descriptor})["idempotent"]
+    assert not repo.pending_followups(placement="profile", room_id=ROOM)
+
+
+def test_invalid_followup_descriptor_leaves_a_replayable_settlement(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    _admit(store)
+    attempt = _start(store, _lease(store))
+    result = {"text": "Done", "room_followup": {"ready": "invalid", "delegation_ids": ["deleg_a"]}}
+    assert _settle(store, attempt, result=result)["result"] == {"text": "Done"}
+    assert _settle(store, attempt, result=result)["idempotent"]
+    assert not store.hosted_room_driver.pending_followups(placement="profile", room_id=ROOM)
+
+
 def test_acquire_lease_takes_over_an_expired_or_released_lease_with_the_next_generation(backend, scope_a):
     store = backend.open(scope_a)
     _room(store)
@@ -478,3 +525,66 @@ def test_reference_stored_payload_integrity_is_checked_on_every_read(backend, ba
         store.hosted_room_driver.list_tasks(placement="profile", room_id=ROOM)
     with pytest.raises(TaskConflictError, match="^stored task payload is invalid$"):
         store.hosted_room_driver.get_task_for_turn(_identity(), placement="profile")
+
+
+# ── parallel host assignments ─────────────────────────────────────────────────
+
+
+def _assignment():
+    return [
+        (HostedTaskIdentity(ROOM, member, "thread", f"turn-{member}"), {
+            "target_profile": "interactive",
+            "target_member_id": member,
+            "source_event_seq": 1,
+            "prompt": "Check",
+            "parallel_members": ["one", "two"],
+            "input_context": {"watermark": 0, "event_seqs": [1, 2]},
+            "host_assignment": {"seq": 3, "phase": "member"},
+        }) for member in ("one", "two")
+    ]
+
+
+def test_conflicting_second_seat_rolls_back_the_whole_assignment(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    repo = store.hosted_room_driver
+    tasks = _assignment()
+    _, second_payload = tasks[1]
+    second, _ = tasks[1]
+    occupied = HostedTaskIdentity(ROOM, "occupied", second.thread_id, second.turn_id)
+    repo.admit_task(occupied, placement="profile", now=100.0, payload={
+        "source_event_seq": second_payload["source_event_seq"],
+        "target_profile": second_payload["target_profile"], "prompt": "An existing task",
+    })
+    with pytest.raises(TaskConflictError):
+        repo.admit_assignment(tasks, placement="profile", expected_latest_seq=0, now=100.0)
+    assert [t["identity"] for t in repo.list_tasks(placement="profile", room_id=ROOM)] == [occupied]
+
+
+def test_takeover_starts_an_unsent_sibling_but_fences_other_assignments(backend, scope_a):
+    store = backend.open(scope_a)
+    _room(store)
+    repo = store.hosted_room_driver
+    tasks = _assignment()
+    one, two = (identity for identity, _ in tasks)
+    batch = repo.admit_assignment(tasks, placement="profile", expected_latest_seq=0, now=100.0)
+    assert tuple(t["identity"] for t in batch) == (one, two)
+    assert all(t["idempotent"] for t in repo.admit_assignment(tasks, placement="profile", expected_latest_seq=0, now=100.0))
+
+    old = _lease(store)
+    unrelated = HostedTaskIdentity(ROOM, "later", "thread", "turn-later")
+    repo.admit_task(unrelated, placement="profile", now=100.0, payload={
+        "target_profile": "interactive", "target_member_id": "later", "source_event_seq": 2, "prompt": "Check",
+    })
+
+    def start(identity, lease, now):
+        return repo.start_task(identity, lease, placement="profile", expected_cancel_generation=0, now=now)
+
+    start(one, old, 102.0)
+    new = _lease(store, process="recovery", now=200.0)
+    repo.recover_room(new, placement="profile", now=201.0)
+    assert repo.get_task(one, placement="profile")["status"] == "indeterminate"
+    assert start(two, new, 202.0).execution_generation == 1
+    assert repo.get_task(one, placement="profile")["execution_generation"] == 1
+    with pytest.raises(InvalidTaskTransitionError):
+        start(unrelated, new, 203.0)

@@ -7,9 +7,12 @@ from __future__ import annotations
 
 import pytest
 
-from persistence import DelegationId, SessionId
+from gateway.room_delegations import child_activity
+from persistence import AuthorityRefusal, DelegationId, SessionId
+from persistence.authority.completion_ownership import MAX_ROOM_CHILDREN, AdmissionCompletion
 from persistence.authority.coordination import (
     DELEGATION_MAX_DELIVERY_ATTEMPTS,
+    DELEGATION_RETENTION_SECONDS,
     DelegationRecord,
     DelegationRecovery,
     DeliveryState,
@@ -17,6 +20,8 @@ from persistence.authority.coordination import (
     PendingCompletion,
     RecordedOwner,
 )
+from persistence.authority.runtime import Delete
+from persistence.conversation.sessions import NewSession
 
 NOW = 1_800_000_000.0
 OWNER = OwnerStamp(pid=4242, started_at=777)
@@ -357,3 +362,103 @@ def test_delegation_ledger_two_profile_isolation(backend, scope_a, scope_b, cloc
     assert coord_a.claim_delivery(delegation_id=did, claim_id="a") is True
     assert (coord_a.get_delegation(delegation_id=did).state, coord_b.get_delegation(delegation_id=did).state) == ("completed", "error")
     assert coord_a.complete_delivery(delegation_id=did, claim_id="b") is False
+
+
+def test_room_parent_is_fenced_and_its_terminal_receipt_survives_ordinary_replay_and_pruning(backend, scope_a, clock):
+    store = backend.open(scope_a)
+    coord = store.coordination
+    sid = 'room-member'
+    store.sessions.create(NewSession(session_id=sid, source='bot_room'))
+    epoch = store.runtime.begin_epoch(instance_id='room')
+    store.admissions.admit(epoch=epoch, principal_id='room', session_id=sid, request_id='parent', payload={'text': 'parent'})
+    row = store.admissions.claim(session_id=sid, epoch=epoch)
+    origin = AdmissionCompletion(sid, row.admission_id, row.generation)
+    receipt = dict(session_id=sid, admission_id=row.admission_id)
+    base = dict(origin_session='room', origin_ui_session_id='', parent_session_id=sid, dispatched_at=NOW,
+                owner=OWNER, task={})
+    with pytest.raises(AuthorityRefusal, match='stale_generation'):
+        coord.record_delegation_dispatch(delegation_id='stale-child', **base,
+                                         completion_owner=AdmissionCompletion(sid, row.admission_id, row.generation + 1))
+    assert coord.room_delegations(**receipt) == ()
+    did = 'room-child'
+    coord.record_delegation_dispatch(delegation_id=did, **base, completion_owner=origin)
+    with pytest.raises(AuthorityRefusal, match='admission_conflict'):
+        dispatch(coord, did)
+    assert coord.room_delegations(**receipt) == ((did, False, None),)
+    assert not coord.claim_delivery(delegation_id=did, claim_id='ordinary-chat')
+    terminal = dict(delegation_id=did, state='completed', completed_at=NOW, result={})
+    coord.record_delegation_completion(**terminal, event={'status': 'completed', 'summary': 'original only'})
+    coord.record_delegation_completion(**terminal, event={'status': 'completed', 'summary': 'later replay'})
+    assert coord.get_admitted_completion(delegation_id=did) is None
+    assert coord.reopen_admitted_completion(delegation_id=did) is None
+    assert coord.take_replayable_completions() == ()
+    clock[0] += DELEGATION_RETENTION_SECONDS + 1
+    coord.prune_delegation_ledger()
+    assert coord.get_delegation(delegation_id=did) is None
+    assert coord.room_delegations(**receipt) == ((did, True, None),)
+    (unit, ready, result), = coord.room_delegations(**receipt, results=True)
+    assert (unit, ready) == (did, True)
+    assert 'original only' in result and 'later replay' not in result
+    assert not coord.claim_delivery(delegation_id=did, claim_id='ordinary-chat')
+
+
+def test_child_activity_follows_exact_admission_and_survives_partial_completion_restart_and_prune(backend, scope_a, clock):
+    store = backend.open(scope_a)
+    coord, sid = store.coordination, "member-session"
+    store.sessions.create(NewSession(session_id=sid, source="bot_room"))
+    epoch = store.runtime.begin_epoch(instance_id="target")
+    store.admissions.admit(epoch=epoch, principal_id="member", session_id=sid, request_id="report-parent",
+                           payload={"text": "private prompt"})
+    row = store.admissions.claim(epoch=epoch, session_id=sid)
+    origin = {"session_id": sid, "admission_id": row.admission_id}
+    owner = AdmissionCompletion(sid, row.admission_id, row.generation)
+    did = "deleg_00000000"
+    coord.record_delegation_dispatch(
+        delegation_id=did, origin_session="room", origin_ui_session_id="", parent_session_id=sid, dispatched_at=NOW,
+        owner=OWNER, task={"is_batch": True, "goals": ["unrelated", "private goal 1", "private goal 2"], "task_indexes": [1, 2]},
+        completion_owner=owner)
+    queued = child_activity(store, **origin)
+    assert len(queued) == 2 and len({x["id"] for x in queued}) == 2
+    assert all(set(x) == {"id", "status"} and x["status"] == "queued" for x in queued)
+    coord.record_unit_child_started(delegation_id=did, task_index=1, at=NOW + 1)
+    assert child_activity(store, **origin) == [{**queued[0], "status": "running", "started_at": NOW + 1}, queued[1]]
+    coord.record_unit_child(delegation_id=did, entry={"task_index": 1, "status": "error", "error": "private result", "goal": "private goal"})
+    mid = child_activity(store, **origin)
+    assert mid[0]["status"] == "failed" and mid[1] == queued[1]
+    assert set(mid[0]) == {"id", "status", "started_at", "completed_at"}
+    coord.record_unit_child_started(delegation_id=did, task_index=1, at=NOW + 10)
+    coord.record_delegation_completion(
+        delegation_id=did, state="unknown", completed_at=NOW + 20,
+        event={"status": "unknown", "summary": "private member result"},
+        result={"results": [{"task_index": 1, "status": "completed", "summary": "late reply"}]})
+    assert child_activity(store, **origin) == [mid[0], {**queued[1], "status": "unknown", "completed_at": NOW + 20}]
+    dead = "deleg_dead"
+    coord.record_delegation_dispatch(
+        delegation_id=dead, origin_session="room", origin_ui_session_id="", parent_session_id=sid, dispatched_at=NOW + 1,
+        owner=OWNER, task={"goal": "orphan"}, completion_owner=owner)
+    inflight = next(r for r in coord.list_inflight_delegations() if r.delegation_id == dead)
+    assert coord.recover_abandoned_delegations(recoveries=[DelegationRecovery(
+        delegation_id=dead, expected_state=inflight.state, expected_updated_at=inflight.updated_at,
+        completed_at=NOW + 25, event={"status": "unknown"}, result={"status": "unknown"})]) == 1
+    final = child_activity(store, **origin)
+    assert final[:2] == [mid[0], {**queued[1], "status": "unknown", "completed_at": NOW + 20}]
+    assert set(final[2]) == {"id", "status", "completed_at"} and final[2]["status"] == "unknown" and final[2]["completed_at"] == NOW + 25
+    clock[0] += DELEGATION_RETENTION_SECONDS + 31
+    coord.prune_delegation_ledger()
+    assert coord.get_delegation(delegation_id=did) is None and coord.get_delegation(delegation_id=dead) is None
+    assert child_activity(backend.open(scope_a), **origin) == final
+    assert child_activity(store, session_id="other-member", admission_id=row.admission_id) == []
+    assert child_activity(store, session_id=sid, admission_id="other-parent") == []
+    coord.record_delegation_dispatch(
+        delegation_id="deleg_cap", origin_session="room", origin_ui_session_id="", parent_session_id=sid, dispatched_at=NOW + 2,
+        owner=OWNER, task={"is_batch": True, "goals": ["g"] * MAX_ROOM_CHILDREN}, completion_owner=owner)
+    coord.record_delegation_dispatch(
+        delegation_id="deleg_over", origin_session="room", origin_ui_session_id="", parent_session_id=sid, dispatched_at=NOW + 3,
+        owner=OWNER, task={"goal": "still enrolled"}, completion_owner=owner)
+    assert len(coord.room_delegations(**origin)) == 4 and len(child_activity(store, **origin)) == MAX_ROOM_CHILDREN
+    store.admissions.settle(epoch=epoch, admission_id=row.admission_id, generation=row.generation, outcome="completed")
+    session = store.sessions.get(sid)
+    store.runtime.mutate(epoch, principal_id="member", session_id=sid, request_id="delete-member",
+                         expected_revision=session.runtime_revision, expected_generation=session.runtime_generation,
+                         command=Delete(), owner=None)
+    assert child_activity(store, **origin) == [] and coord.room_delegations(**origin) == ()

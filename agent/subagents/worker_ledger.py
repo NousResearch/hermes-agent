@@ -44,7 +44,7 @@ class WorkerDelegationLedger:
         if record.get('parent_session_id') != self.store.scope['session_id']:
             raise WorkerPersistenceError('permission_denied')
         from agent.subagents.background import _ROUTING_KEYS
-        if any(record.get(key) for key in _ROUTING_KEYS):
+        if record.get('_completion_owner') is not None or any(record.get(key) for key in _ROUTING_KEYS):
             raise WorkerPersistenceError('unsupported_producer')
         # Reached from a tool callback, on Relay's loop (#139029).
         return call_off_event_loop(self.store._apply, 'delegation.dispatch', {

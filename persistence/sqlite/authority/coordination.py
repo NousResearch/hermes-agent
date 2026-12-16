@@ -21,6 +21,7 @@ from persistence import (
 )
 from persistence.core.errors import HandoffUnsettled
 from persistence.sqlite._state.write import write_site, writer_mutex_until
+from persistence.authority.completion_ownership import AdmissionCompletion, task_with_owner
 from persistence.authority.coordination import (
     COMPLETION_DELIVERIES, DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_FAILURE_WINDOW_SECONDS,
     DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_MAX_DURABLE_PENDING, DELEGATION_MAX_RETAINED_TERMINAL,
@@ -37,6 +38,7 @@ from ..conversation._store.compression import _session_turn_lease_key_on_conn
 from ..conversation._store.write_guards import _guarded_ids, _write_guards_reject
 from ..gateway._delivery_ledger import LEDGER_PATIENCE_S, DeliveryObligationVerbs
 from .subagents import KEEP_WAITING_UNITS_SQL, SubagentLedgerVerbs, recover_subagents
+from . import completion_ownership
 
 __all__ = ["SQLiteCoordinationRepository"]
 
@@ -95,7 +97,7 @@ def _completion_payload(conn, delegation_id, event, result, delivery, cancelled_
     if row and row[0] == DeliveryState.DROPPED:
         delivery = DeliveryState.DROPPED
         event, result = cancelled_delegation_payload(event, result, cancelled_error)
-    return json.dumps(event), json.dumps(result), delivery
+    return event, result, delivery
 
 
 # The in-memory offer of each returned completion stays with the caller.
@@ -140,7 +142,7 @@ def _exhausted_warning(delegation_id: str) -> None:
                                delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS)
 
 
-class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs):
+class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs, completion_ownership.CompletionOwnershipVerbs):
     """Compression lock, turn lease, hygiene streak, handoffs and the two ledgers of the bound profile's
     ``state.db``, the delegation ledger with its subagent records. The ledger verbs run through the registered writer
     with the ledgers' 10 s lock wait."""
@@ -470,9 +472,10 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def record_delegation_dispatch(self, *, delegation_id: DelegationId, origin_session: str,
                                    origin_ui_session_id: str, parent_session_id: Optional[SessionId],
                                    dispatched_at: float, owner: OwnerStamp, task: JsonValue,
-                                   origin_session_id: str = '') -> None:
+                                   origin_session_id: str = '', completion_owner: AdmissionCompletion | None = None) -> None:
         now = time.time()
         def _do(conn):
+            completion_ownership.enroll(conn, delegation_id, completion_owner, task, dispatched_at)
             conn.execute("""INSERT OR REPLACE INTO async_delegations
                    (delegation_id, origin_session, origin_ui_session_id,
                     parent_session_id, state, dispatched_at, updated_at,
@@ -481,7 +484,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
                    VALUES (?, ?, ?, ?, 'running', ?, ?, 'pending', 0, ?, ?, ?, ?)""",
                 (delegation_id, origin_session, origin_ui_session_id,
                  parent_session_id, dispatched_at, now, owner.pid, owner.started_at,
-                 json.dumps(task), origin_session_id))
+                 json.dumps(task_with_owner(task, completion_owner)), origin_session_id))
         with translated():
             self._ledger_write(_do)
 
@@ -523,11 +526,17 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             raise AuthorityRefusal("invalid_params", field="delivery")
         now = time.time()
         def _do(conn):
-            payload = _completion_payload(conn, delegation_id, event, result, delivery)
+            owned = completion_ownership.owns(conn, delegation_id)
+            saved_event, saved_result, effective = _completion_payload(
+                conn, delegation_id, event, result, "delivered" if owned else delivery)
             cursor = conn.execute("""UPDATE async_delegations SET state=?, completed_at=?, updated_at=?,
                    event_json=?, result_json=?, delivery_state=?
-                   WHERE delegation_id=?""", (state, completed_at, now, *payload, delegation_id))
-            return DeliveryState(payload[2]) if cursor.rowcount else None
+                   WHERE delegation_id=?""",
+                (state, completed_at, now,
+                 json.dumps(saved_event), json.dumps(saved_result), effective, delegation_id))
+            if cursor.rowcount and owned:
+                completion_ownership.settle(conn, delegation_id, completed_at, state, saved_event, saved_result)
+            return DeliveryState(effective) if cursor.rowcount else None
         with translated():
             return self._ledger_write(_do)
 
@@ -546,6 +555,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             results.append(dict(entry))
             conn.execute("UPDATE async_delegations SET result_json=?, updated_at=? WHERE delegation_id=? AND state='running'",
                          (json.dumps({"results": results, "partial": True}), time.time(), delegation_id))
+            completion_ownership.finish_child(conn, delegation_id, time.time(), entry)
             return DeliveryState(row[1])
         with translated():
             return self._ledger_write(_do)
@@ -561,14 +571,20 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
             recover_subagents(conn, subagent_recoveries, limits, now)
             recovered = 0
             for recovery in recoveries:
+                owned = completion_ownership.owns(conn, recovery.delegation_id)
+                event, result, effective = _completion_payload(
+                    conn, recovery.delegation_id, recovery.event, recovery.result,
+                    "delivered" if owned else recovery.delivery, recovery.cancelled_error)
                 cursor = conn.execute("""UPDATE async_delegations SET state='unknown', completed_at=?,
                        updated_at=?, event_json=?, result_json=?, delivery_state=?
                        WHERE delegation_id=? AND state=? AND updated_at=?""",
                     (recovery.completed_at, now,
-                     *_completion_payload(conn, recovery.delegation_id, recovery.event, recovery.result,
-                                          recovery.delivery, recovery.cancelled_error),
-                     recovery.delegation_id, recovery.expected_state, recovery.expected_updated_at))
+                     json.dumps(event), json.dumps(result), effective, recovery.delegation_id,
+                     recovery.expected_state, recovery.expected_updated_at))
                 recovered += cursor.rowcount
+                if cursor.rowcount and owned:
+                    completion_ownership.settle(conn, recovery.delegation_id, recovery.completed_at,
+                                                "unknown", event, result)
             return recovered
         with translated():
             return self._ledger_write(_do)
@@ -633,6 +649,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def claim_delivery(self, *, delegation_id: DelegationId, claim_id: str) -> bool:
         now = time.time()
         def _do(conn):
+            if completion_ownership.owns(conn, delegation_id):
+                return False
             row = conn.execute(
                 "SELECT delivery_state FROM async_delegations WHERE delegation_id=?", (delegation_id,)).fetchone()
             if row is None:
@@ -694,6 +712,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     def reopen_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
         now = time.time()
         def _do(conn):
+            if completion_ownership.owns(conn, delegation_id):
+                return None
             exhausted = conn.execute("""UPDATE async_delegations SET delivery_state='dropped', updated_at=?
                    WHERE delegation_id=? AND delivery_state='delivered' AND delivery_attempts>=?""",
                 (now, delegation_id, DELEGATION_MAX_DELIVERY_ATTEMPTS))
@@ -716,6 +736,7 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     # The cleanup of a dispatch whose submit was never scheduled.
     def delete_unscheduled_delegation(self, *, delegation_id: DelegationId) -> None:
         def _do(conn):
+            completion_ownership.withdraw(conn, delegation_id)
             conn.execute("DELETE FROM async_delegations WHERE delegation_id=?", (delegation_id,))
         with translated():
             self._ledger_write(_do)
@@ -839,6 +860,8 @@ class SQLiteCoordinationRepository(DeliveryObligationVerbs, SubagentLedgerVerbs)
     # The completion ``reopen_admitted_completion`` returns, read before the reopen commits.
     def get_admitted_completion(self, *, delegation_id: DelegationId) -> Optional[PendingCompletion]:
         def _read(conn):
+            if completion_ownership.owns(conn, delegation_id):
+                return None
             return conn.execute("""SELECT event_json, completed_at, dispatched_at, delivery_attempts
                    FROM async_delegations
                    WHERE delegation_id=? AND delivery_state='delivered' AND event_json IS NOT NULL""",

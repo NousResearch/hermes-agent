@@ -579,6 +579,22 @@ discord:
   history_backfill_limit: 50
 ```
 
+#### `discord.history_media_bytes`
+
+**Type:** integer — **Default:** `0` (references only)
+
+With history backfill enabled, attachment references include the message and attachment IDs next to the author's text. To let someone post screenshots or a voice note, then tag the bot in a separate text message, set a positive **total byte budget per backfill**:
+
+```yaml
+discord:
+  history_backfill: true
+  history_media_bytes: 8388608  # example: 8 MiB across at most four files
+```
+
+This can send previously unmentioned uploads to the configured model or vision service. Only a literal mention from a human with confirmed authorization can pull in that same sender's recent images and audio. The existing history window stops at the bot's last response. Older reply context, other people's files, unsupported formats and over-budget files stay references. A turn with its own or replied-to attachments uses normal attachment handling instead.
+
+Newest messages get priority. The per-file `max_attachment_bytes` and gateway media limits still apply. The budget counts Discord file sizes, not model tokens or encoded request size. Historical audio is handled like an uploaded audio file, not transcribed as a fresh voice command. This does not change when the bot responds.
+
 #### `discord.missed_message_backfill`
 
 **Type:** object — **Default:** disabled

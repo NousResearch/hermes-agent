@@ -487,6 +487,64 @@ def test_discord_free_response_auto_thread_yaml_bridge(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_mention_recovers_senders_recent_media_within_one_budget(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    adapter.config.extra.update(history_backfill=True, history_media_bytes=8)
+    adapter._authorization_check = lambda uid, *_: uid == "42"
+    bot = adapter._client.user
+    sender = SimpleNamespace(id=42, display_name="Jezza", bot=False)
+    other = SimpleNamespace(id=55, display_name="Alice", bot=False)
+
+    def upload(mid, author, mime, size):
+        att = SimpleNamespace(id=1000 + mid, content_type=mime, size=size,
+                              read=AsyncMock(return_value=b"data"))
+        return make_history_message(author=author, content="caption", msg_id=mid, attachments=[att])
+
+    rows = [upload(6, other, "image/png", 4), upload(5, sender, "audio/ogg", 4),
+            upload(4, sender, "image/png", 4), upload(3, sender, "image/png", 1),
+            make_history_message(author=bot, content="earlier", msg_id=2),
+            upload(1, sender, "image/png", 4)]
+    monkeypatch.setattr(discord_platform, "cache_image_from_bytes_async", AsyncMock(return_value="shot.png"))
+    monkeypatch.setattr(discord_platform, "cache_audio_from_bytes_async", AsyncMock(return_value="note.ogg"))
+    message = make_message(channel=FakeHistoryChannel(rows, channel_id=321),
+                           content=f"<@{bot.id}> thoughts?", mentions=[bot])
+    await adapter._handle_message(message)
+    event = adapter.handle_message.await_args.args[0]
+    assert event.media_urls == ["shot.png", "note.ogg"]
+    assert event.media_types == ["image/png", "audio/ogg"]
+    assert event.message_type == discord_platform.MessageType.AUDIO  # never transcribe history as live speech
+    assert "[Jezza] caption" in event.channel_context
+    assert "1003" in event.channel_context and "1006" in event.channel_context
+    assert "1001" not in event.channel_context
+    for idx in (0, 3, 5):
+        rows[idx].attachments[0].read.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget,authorized,mime", [
+    (0, True, "image/png"), (8, None, "image/png"), (8, False, "image/png"), (8, True, "image/svg+xml"),
+])
+async def test_history_reference_does_not_require_a_download(adapter, monkeypatch, budget, authorized, mime):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "true")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    if budget:
+        adapter.config.extra["history_media_bytes"] = budget
+    adapter._authorization_check = lambda *_: authorized
+    bot = adapter._client.user
+    att = SimpleNamespace(id=777, size=4, content_type=mime, read=AsyncMock(return_value=b"data"))
+    row = make_history_message(author=SimpleNamespace(id=42, display_name="Jezza", bot=False),
+                               msg_id=6, content="", attachments=[att])
+    message = make_message(channel=FakeHistoryChannel([row], channel_id=321),
+                           content=f"<@{bot.id}>", mentions=[bot])
+    await adapter._handle_message(message)
+    att.read.assert_not_awaited()
+    event = adapter.handle_message.await_args.args[0]
+    assert "[Jezza] (message 6, attachments: 777)" in event.channel_context
+    assert not event.media_urls
+
+
+@pytest.mark.asyncio
 async def test_fetch_channel_context_stops_at_self_message_and_reverses_to_chronological_order(adapter, monkeypatch):
     monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")
     adapter.config.extra["history_backfill_limit"] = 10

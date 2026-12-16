@@ -268,6 +268,12 @@ class TestRunSingleChildSchemaValidation:
         assert (entry["status"], entry["failure_reason"]) == ("failed", "payload_too_large")
         assert entry["schema_valid"] is False
 
+        # An empty correction is not recovery: never reclassify the original error as a usable answer.
+        child = _StubChild([dict(self._OVERFLOW), {"final_response": "", "completed": False}])
+        child._delegate_output_schema = ADDRESS_SCHEMA
+        entry = _run(child)
+        assert (entry["status"], entry["failure_reason"]) == ("failed", "context_overflow")
+
     def test_prose_wrapped_array_answer_validates(self):
         """A fenced JSON array with prose around it is the answer, not a violation: the extractor
         used to slice it to its first..last object and reject every array-shaped result."""

@@ -622,6 +622,21 @@ _TURN_OUTCOME_KEYS = (
 )
 
 
+def _adopt_schema_outcome(result: dict[str, Any], retry: dict[str, Any], text: str) -> None:
+    """An empty correction cannot turn the first error into a successful answer."""
+    answered = text.strip() not in ("", "(empty)")
+    stopped = retry.get("failed") or retry.get("error") or retry.get("interrupted")
+    if not answered and not stopped:
+        return
+    if answered:
+        result["final_response"] = text
+    for key in _TURN_OUTCOME_KEYS:
+        if key in retry:
+            result[key] = retry[key]
+        else:
+            result.pop(key, None)
+
+
 @dataclass
 class _SchemaOutcome:
     schema: Optional[dict[str, Any]]
@@ -664,16 +679,7 @@ def _validate_child_output_schema(
         logger.warning("Subagent %d schema-retry turn failed: %s", task_index, _retry_exc)
     if isinstance(_retry_result, dict):
         _retry_text = _retry_result.get("final_response") or ""
-        if _retry_text.strip():
-            result["final_response"] = _retry_text
-        # The correction turn is the child's LAST turn: its outcome is the run's outcome. A first turn that
-        # failed (a 413 it could not compress) and a retry that then finished the task must not keep the
-        # stale failure stamp, and a retry that failed must carry its own reason.
-        for _key in _TURN_OUTCOME_KEYS:
-            if _key in _retry_result:
-                result[_key] = _retry_result[_key]
-            else:
-                result.pop(_key, None)
+        _adopt_schema_outcome(result, _retry_result, _retry_text)
         try:
             result["api_calls"] = int(result.get("api_calls", 0) or 0) + int(_retry_result.get("api_calls", 0) or 0)
         except (TypeError, ValueError):

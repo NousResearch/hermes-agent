@@ -127,6 +127,31 @@ def test_a_member_allowed_reload_answers_the_reload_mcp_confirm(monkeypatch, gra
         slash_confirm._pending.clear()
 
 
+def test_a_typed_answer_settles_an_earlier_reload_mcp_prompt(monkeypatch):
+    """``/reload mcp`` asks, then ``/reload mcp now`` reloads: the earlier prompt is gone, so a later bare
+    "yes" reloads nothing a second time."""
+    import asyncio
+
+    from tests.gateway.test_approval_answer_slash_gate import ADMIN, _event, _runner
+    from approval import slash_confirm
+
+    monkeypatch.setenv("TELEGRAM_ALLOWED_USERS", "*")
+    slash_confirm._pending.clear()
+    runner = _runner({"allow_admin_from": [ADMIN]})
+    runner._read_user_config = dict
+    runner._execute_mcp_reload = AsyncMock(return_value="reloaded")
+    key = runner._session_key_for_source(_event(ADMIN, "").source)
+    try:
+        asyncio.run(runner._handle_reload_mcp_command(_event(ADMIN, "/reload mcp")))
+        assert slash_confirm.get_pending(key)
+        asyncio.run(runner._handle_reload_mcp_command(_event(ADMIN, "/reload mcp now")))
+        assert slash_confirm.get_pending(key) is None
+        asyncio.run(runner._hm_slash_confirm_reply(_event(ADMIN, "yes"), key))
+        runner._execute_mcp_reload.assert_awaited_once()
+    finally:
+        slash_confirm._pending.clear()
+
+
 def test_a_reload_skills_grant_does_not_answer_a_reload_mcp_confirm(monkeypatch):
     """The older ``reload-skills`` grant admits ``/reload skills`` only: it answers no MCP reload
     another member opened."""

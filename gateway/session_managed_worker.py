@@ -89,7 +89,7 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     request['spend_ceiling_v1'] = cli_turn(turn_message_id(row)).get(
         'spend_ceiling', row['payload'].get('cli_turn_v1', {}).get('spend_ceiling'))
     # Whose budget the background work this turn starts runs under (gateway-bound, never a client field):
-    # the worker records it durably, since its memory ends with the turn.
+    # the worker records budgeted producers durably, since its memory ends with the turn.
     from agent.spend_ceiling import current_producer
     if (producer := current_producer()) is not None:
         request['producer_v1'] = list(producer)

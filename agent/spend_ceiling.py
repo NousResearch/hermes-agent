@@ -248,7 +248,7 @@ def producer_of(kind: str, key: str, home=None) -> Optional[tuple]:
     if found is not None:
         return found
     stored = _durable_read(home).get(f"{kind}:{key}")
-    return tuple(stored) if valid_producer(stored) and stored[0] is not None else None
+    return tuple(stored) if stored is not None and valid_producer(stored) and stored[0] is not None else None
 
 
 def valid_producer(value) -> bool:

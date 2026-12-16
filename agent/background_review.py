@@ -1349,7 +1349,10 @@ def _run_review_fork(
         review_whitelist.discard("skill_manage")
         configured_extra_tools.discard("skill_manage")
     extra_list = ", ".join(sorted(configured_extra_tools))
-    deny_extra = f" Configured extra tools also allowed: {extra_list}." if configured_extra_tools else ""
+    # The dispatcher formats {tool_name} later. Configured names must remain literal
+    # or a stray brace can raise during denial and the caller will fail open.
+    literal_extras = extra_list.replace("{", "{{").replace("}", "}}")
+    deny_extra = f" Configured extra tools also allowed: {literal_extras}." if configured_extra_tools else ""
     prompt_extra = f" Exception — these configured tools are also allowed: {extra_list}." if configured_extra_tools else ""
     # Keep the deny/prompt wording in sync with the whitelist: a memory-less review must not
     # tell the model that memory is available, or it will burn iterations on denied calls.

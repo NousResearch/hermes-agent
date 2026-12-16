@@ -410,3 +410,59 @@ async def test_a_request_cut_short_while_filing_its_answer_still_files_it_once(p
         assert retried[1]["receipt"]["run"] == "completed", retried
     else:
         assert filed[0][0] == "accepted" and retried == (200, "duplicate") and sent == ["alert 1"], retried
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["locked", "locked_requester_gone", "refused"])
+async def test_a_cron_start_the_store_cannot_record_spends_no_attempt_but_a_refused_admission_does(case):
+    """Cap of one. Another SQLite writer takes the database as the run-start mark is written and holds
+    it until the delivery is done, so neither the mark nor the 503's receipt can land (the request may
+    be gone by then too): nothing was attempted, so the retry fires the job exactly once. A genuinely
+    refused admission is a failed attempt and its retry gets the terminal answer."""
+    import sqlite3
+    fired, reached, release = [], threading.Event(), threading.Event()
+    admitted = {"claimed": True, "job": {"id": "count"}}
+    admit = MagicMock(return_value={"claimed": False, "error": "busy"} if case == "refused" else admitted)
+    gateway = _gateway([])
+    gateway._max_delivery_attempts = 1
+    store = gateway._receipts
+    with store._connect() as conn:
+        conn.execute("PRAGMA busy_timeout = 200")  # fail fast instead of the 5 s production wait
+    locker = sqlite3.connect(receipts_path(get_hermes_home()), check_same_thread=False, isolation_level=None)
+    start_run, handlers, handle_webhook = store.start_run, [], gateway._handle_webhook
+
+    def start_run_under_lock(*args):
+        if case == "locked_requester_gone":
+            reached.set()
+            release.wait(10)  # the request is cut short meanwhile
+        locker.execute("BEGIN IMMEDIATE")  # a real second writer holds the database from here on
+        return start_run(*args)
+
+    async def handle(request):
+        handlers.append(asyncio.current_task())
+        return await handle_webhook(request)
+
+    gateway._handle_webhook = handle
+    with patch("tools.cronjob_tools.admit_job_for_event", admit), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}):
+        with patch.object(store, "start_run", side_effect=start_run if case == "refused" else start_run_under_lock):
+            first = asyncio.ensure_future(_post_cron(gateway, "nightly"))
+            if case == "locked_requester_gone":
+                await async_wait_until(reached.is_set, timeout=10)
+                handlers[0].cancel()
+                release.set()
+            first = (await asyncio.gather(first, return_exceptions=True))[0]
+            await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+        if locker.in_transaction:
+            locker.rollback()
+        retried = await _post_cron(gateway, "nightly")
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    locker.close()
+    if case == "refused":
+        assert first[0] == 503 and retried[1].get("terminal") is True, (first, retried)
+        assert fired == [] and admit.call_count == 1
+        return
+    assert case == "locked_requester_gone" or first[0] == 503, first
+    assert retried[0] == 202 and fired == ["count"] and admit.call_count == 1, retried
+    assert not store._running and not store._live and not store._unreleased

@@ -862,13 +862,16 @@ class WebhookAdapter(BasePlatformAdapter):
         try:
             # The run's progress rides on the claim so a restart can tell it was cut short. It must read
             # "run started" durably before the job is claimed or acked: a run nobody recorded would replay
-            # as a plain duplicate. A write that fails refuses retryably with nothing claimed or fired.
-            if row_id is None or await self._mark_cron_run_started(row_id, receipt, delivery_id):
-                if requester_gone.is_set():
-                    if row_id is not None:
-                        self._receipts.abandon_run(row_id)
-                        await self._abandon_rows([row_id], "the request ended before cron admission; nothing ran")
-                    return
+            # as a plain duplicate. A write that fails refuses retryably with nothing claimed or fired, and
+            # gives this claim generation back uncounted: no attempt was made, so a cap of one still retries.
+            if row_id is not None and not await self._mark_cron_run_started(row_id, receipt, delivery_id):
+                await self._abandon_unrun(receipt, receipt.reason)
+            elif requester_gone.is_set():
+                if row_id is not None:
+                    self._receipts.abandon_run(row_id)
+                    await self._abandon_unrun(receipt, "the request ended before cron admission; nothing ran")
+                return
+            else:
                 claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
                 if claimed_job is None and row_id is not None:
                     self._receipts.abandon_run(row_id)  # never fired: the 503's receipt gives the claim back
@@ -881,6 +884,12 @@ class WebhookAdapter(BasePlatformAdapter):
         if claimed_job is not None:
             await self._run_admitted_cron_job(claimed_job, job_ref, route_name, profile, row_id, delivery_id,
                                               event_context)
+
+    async def _abandon_unrun(self, receipt: receipts.DeliveryReceipt, why: str) -> None:
+        """Give back a cron delivery's claim before anything was admitted or fired. Flagged first, so
+        whoever files the 503 leaves the row to ``abandon`` instead of counting a failed attempt."""
+        receipt.abandoned = True
+        await self._abandon_rows([receipt.claim_row], why)
 
     async def _cron_answer_filed(self, receipt: receipts.DeliveryReceipt, requester_gone: asyncio.Event,
                                  answer: web.Response) -> None:  # ty: ignore[missing-union-attribute]

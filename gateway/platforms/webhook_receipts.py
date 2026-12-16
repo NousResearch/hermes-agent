@@ -97,6 +97,9 @@ class DeliveryReceipt:
     buffered: bool = False
     # The effect was invoked after a durable handoff: from here a cut-short request is ambiguous.
     effect_started: bool = False
+    # The claim was given back uncounted (``abandon``) before any effect: filing the answer must not
+    # settle it as a failed attempt too, even when that give-back is still waiting to land.
+    abandoned: bool = False
     # Set once the answer is filed: a cron run that finishes first waits for it, so filing the 202
     # never overwrites the run's result on the claim row.
     filed: Optional[asyncio.Event] = None
@@ -527,6 +530,8 @@ async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, respons
     outcome, reason = outcome_for_response(response.status, getattr(response, "text", None) or "")
     reason = receipt.reason or reason
     keep_claim = outcome != FAILED or receipt.outcome_unknown
+    if receipt.claim_row is not None and receipt.abandoned:
+        return True  # ``abandon`` gives this generation back (now or on the next claim); never counted
     try:
         if receipt.claim_row is not None and receipt.buffered:
             await asyncio.to_thread(store.note, receipt.claim_row, "coalesced: waiting for its batch to be admitted")

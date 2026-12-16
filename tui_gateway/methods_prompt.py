@@ -1321,7 +1321,7 @@ def _(rid, params: dict) -> dict:
                 # all of them for the gateway's life (#50197).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _side_result_text(result)
 
     return _spawn_side_agent(rid, session, task_id, parent, "background.complete", body)
 
@@ -1543,6 +1543,15 @@ def _pdf_page_range(rid, params):
 
 def _final_response_text(result) -> str:
     return (result.get("final_response", str(result)) if isinstance(result, dict) else str(result))
+
+
+def _side_result_text(result) -> str:
+    """``_final_response_text``, as ``error: <copy>`` when the turn failed without raising, so a
+    client tells it from an answer by the same ``error:`` text a raise publishes."""
+    text = _final_response_text(result)
+    if isinstance(result, dict) and result.get("failed"):
+        return f"error: {text or result.get('error') or ''}"
+    return text
 
 
 def _preview_restart_prompt(url: str, cwd: str, context: str, has_history: bool) -> str:

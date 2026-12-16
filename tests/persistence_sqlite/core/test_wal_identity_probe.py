@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 import sqlite_support
+from persistence.sqlite import _holder
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._state.errors import DeletedWalGenerationError
 
@@ -142,5 +143,28 @@ def test_real_wal_loss_stays_fail_closed(tmp_path, monkeypatch, action):
         if retired.exists():
             if wal.exists():
                 wal.unlink()
+            retired.rename(wal)
+        db.close()
+
+
+@pytest.mark.platforms("posix")
+def test_unconfirmed_wal_writer_keeps_the_generation_guard(tmp_path, monkeypatch):
+    """A blocked open-time probe (#86515) leaves WAL unconfirmed, which is not proof of rollback mode."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(sqlite_support, "is_sqlite_wal_reset_vulnerable", lambda version_info=None: False)
+    monkeypatch.setattr(sqlite_support, "resolve_journal_mode", lambda: "wal")
+    monkeypatch.setattr(_holder, "_on_disk_journal_mode", lambda conn: None)
+    db = StoreHolder(tmp_path / "state.db")
+    wal = Path(str(db.db_path) + "-wal")
+    retired = tmp_path / "retired-wal"
+    try:
+        assert not db._wal_active
+        db.set_meta("probe", "before")
+        db._record_db_file_identity()
+        wal.rename(retired)
+        with pytest.raises(DeletedWalGenerationError):
+            db.set_meta("probe", "must not commit")
+    finally:
+        if retired.exists():
             retired.rename(wal)
         db.close()

@@ -357,6 +357,7 @@ class StoreHolder:
         # is transient EMFILE, and a permanent flag would demote every reader forever.
         self._read_open_failed_at = 0.0
         self._wal_active, self._write_count = False, 0
+        self._wal_possible = False  # writer mode is WAL, confirmed or assumed after a blocked probe
         # File identity of the opened state.db, compared on every write so an out-of-band
         # replace cannot limp through in-place surgery (inode: mv/new-file; application_id: cp).
         self._db_file_identity: Optional[tuple] = None
@@ -557,7 +558,8 @@ class StoreHolder:
             # (#86515): the lock-free mode=ro read pool needs a confirmed WAL header, so confirm it here.
             # Unknown -> reads queue on the writer lock (slow but correct) instead of racing SQLITE_BUSY
             # on a file that may really be in rollback-journal mode.
-            self._wal_active = mode == "wal" and _on_disk_journal_mode(conn) == "wal"
+            self._wal_possible = mode == "wal"
+            self._wal_active = self._wal_possible and _on_disk_journal_mode(conn) == "wal"
             # Existing WAL/SHM files may predate the main-file hardening;
             # normalize any sidecars that became visible during WAL setup.
             _secure_state_db_files(self.db_path)
@@ -1186,10 +1188,10 @@ class StoreHolder:
     def _uses_wal_generation(self) -> bool:
         """A rollback-journal connection does not own residual WAL/SHM files.
 
-        Read-only holders never set _wal_active; query their effective connection mode.
-        Writers already confirmed that mode during connection setup.
+        Read-only holders never set the writer flags; query their effective connection mode.
+        A writer whose open-time probe was blocked is unconfirmed, not rollback: keep guarding it.
         """
-        if self._wal_active:
+        if self._wal_active or self._wal_possible:
             return True
         if not self.read_only or self._conn is None:
             return False

@@ -19,6 +19,10 @@ _catalogs: dict[str, tuple[dict[str, frozenset[str]], float, dict[str, frozenset
 # Companion map for advertised ``supported_reasoning_levels`` per model (keyed identically to ``_catalogs``
 # so existing callers unpacking the 3-tuple in ``_catalogs`` stay unaffected).
 _reasoning_levels: dict[str, dict[str, frozenset[str]]] = {}
+# Companion map for the catalog's Persistent turn setup per model: ``model_messages.persistent_instructions``
+# (``None`` = missing, use bundled text; ``""`` = disabled) and ``model_messages.persistent_turn_budget``
+# (validated dict or ``None``). Codex rust-v0.177.3 reads both from the same catalog entry.
+_persistent_messages: dict[str, dict[str, tuple[str | None, dict[str, Any] | None]]] = {}
 _TTL = 3600
 _MAX_CATALOGS = 128
 DAYBREAK_PROGRAM = "daybreak_blue"
@@ -61,9 +65,35 @@ def _advertised_reasoning_levels(entry: dict[str, Any]) -> frozenset[str] | None
     return frozenset(parsed)
 
 
+def _persistent_turn_budget(value: Any) -> dict[str, Any] | None:
+    """``PersistentTurnBudget`` (instructions, deadline_template, budget_seconds, optional
+    refresh_interval_seconds), or None when absent/malformed (a malformed budget sets no deadline)."""
+    if not isinstance(value, dict):
+        return None
+    instructions, template, seconds = value.get("instructions"), value.get("deadline_template"), value.get("budget_seconds")
+    if not isinstance(instructions, str) or not isinstance(template, str):
+        return None
+    if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 0:
+        return None
+    refresh = value.get("refresh_interval_seconds")
+    if isinstance(refresh, bool) or not isinstance(refresh, int) or refresh <= 0:
+        refresh = None  # missing, null or zero keeps the deadline fixed
+    return {"instructions": instructions, "deadline_template": template,
+            "budget_seconds": seconds, "refresh_interval_seconds": refresh}
+
+
+def _advertised_persistent_messages(entry: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
+    messages = entry.get("model_messages")
+    if not isinstance(messages, dict):
+        return None, None
+    instructions = messages.get("persistent_instructions")
+    return (instructions if isinstance(instructions, str) else None,
+            _persistent_turn_budget(messages.get("persistent_turn_budget")))
+
+
 def remember_catalog(cache_key: str, entries: list[Any]) -> None:
     """Retain speed, access-program, and reasoning-level metadata, even when a model omits its context window."""
-    models, programs, reasoning = {}, {}, {}
+    models, programs, reasoning, persistent = {}, {}, {}, {}
     for entry in entries:
         if not isinstance(entry, dict) or not isinstance(entry.get("slug"), str):
             continue
@@ -77,12 +107,15 @@ def remember_catalog(cache_key: str, entries: list[Any]) -> None:
         levels = _advertised_reasoning_levels(entry)
         if levels is not None:
             reasoning[slug] = levels
+        persistent[slug] = _advertised_persistent_messages(entry)
     if cache_key not in _catalogs and len(_catalogs) >= _MAX_CATALOGS:
         oldest = min(_catalogs, key=lambda key: _catalogs[key][1])
         del _catalogs[oldest]
         _reasoning_levels.pop(oldest, None)
+        _persistent_messages.pop(oldest, None)
     _catalogs[cache_key] = (models, time.time(), programs)
     _reasoning_levels[cache_key] = reasoning
+    _persistent_messages[cache_key] = persistent
 
 
 def _fresh_catalog(access_token: str, base_url: str) -> tuple | None:
@@ -118,6 +151,19 @@ def _reasoning_levels_for_model(access_token: str, base_url: str, model: str) ->
         return None
     key = metadata._codex_oauth_token_fingerprint(access_token, base_url)
     return (_reasoning_levels.get(key) or {}).get(metadata.strip_codex_context_variant_suffix(model))
+
+
+def persistent_messages_for_model(
+    access_token: str, base_url: str, model: str,
+) -> tuple[str | None, dict[str, Any] | None] | None:
+    """``(persistent_instructions, persistent_turn_budget)`` from this credential's fresh Codex catalog,
+    or None when the catalog is unread/stale or does not list the model."""
+    from agent import model_metadata as metadata
+    if _fresh_catalog(access_token, base_url) is None:
+        return None
+    key = metadata._codex_oauth_token_fingerprint(access_token, base_url)
+    slug = metadata.strip_codex_context_variant_suffix(metadata._bare_codex_slug(str(model or "")))
+    return (_persistent_messages.get(key) or {}).get(slug)
 
 
 def _account_catalog_token(access_token: Any) -> str | None:

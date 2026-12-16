@@ -104,8 +104,8 @@ const pendingRelays = new Map<string, Map<string, RelayPin>>()
 
 /** One claimed envelope held until its reply is posted to the sender. */
 interface RelayPin {
-  /** The target answered this id with an admission: its outcome is the target's to report. */
-  admitted: boolean
+  /** A recovered claim or a confirmed admission may already have an answer on the target. */
+  mayBeAdmitted: boolean
   envelope: RelayEnvelope
   /** When this Desktop first held it. Past the sender's reply wait nobody is waiting. */
   pinnedAt: number
@@ -584,16 +584,21 @@ async function drainRelayOutboxes() {
     return
   }
 
+  const generation = relay.rosterGeneration
+
   relay.drainBusy = true
 
   try {
     const connections = await relayConnections()
 
-    // Retention follows the relay-eligible set: with fewer than two
-    // connections there is nothing to relay, so nothing stays pinned.
-    syncRelayRetention(peerCount(connections) >= 2 ? connections : [])
+    if (generation !== relay.rosterGeneration) {return}
 
-    if (peerCount(connections) < 2) {
+    const eligible = peerCount(connections) >= 2 ? connections : []
+
+    forgetDepartedRelayRoutes(eligible)
+    syncRelayRetention(eligible)
+
+    if (!eligible.length) {
       return
     }
 
@@ -605,8 +610,6 @@ async function drainRelayOutboxes() {
     const work = pushDoor ? takeRelayOutboxWork() : { any: true, ids: new Set<string>() }
 
     const byId = new Map(connections.map(connection => [connection.id, connection]))
-
-    forgetDepartedRelayRoutes(connections)
 
     // Phase 1 — claim every gateway's outbox before delivering anything. The
     // gateway checks an envelope's age against bot_mode.envelope_ttl_seconds
@@ -622,7 +625,9 @@ async function drainRelayOutboxes() {
       const routeKey = JSON.stringify(sender.route)
 
       // A route not asked since it joined is asked once, signal or not.
-      if (pushDoor && !routeSignaledOutboxWork(sender.id, work) && drainedRelayRoutes.has(routeKey)) {
+      const recovering = pushDoor && !routeSignaledOutboxWork(sender.id, work)
+
+      if (recovering && drainedRelayRoutes.has(routeKey)) {
         continue
       }
 
@@ -633,13 +638,15 @@ async function drainRelayOutboxes() {
           {}
         )
 
+        if (generation !== relay.rosterGeneration) {return}
+
         const pending = pendingRelaysFor(sender)
 
         drainedRelayRoutes.add(routeKey)
 
         for (const envelope of Array.isArray(res?.envelopes) ? res.envelopes : []) {
           if (envelope.id && !pending.has(envelope.id)) {
-            pending.set(envelope.id, { admitted: false, envelope: structuredClone(envelope), pinnedAt: Date.now() })
+            pending.set(envelope.id, { mayBeAdmitted: recovering, envelope: structuredClone(envelope), pinnedAt: Date.now() })
             claimedNew = true
           }
         }
@@ -651,7 +658,9 @@ async function drainRelayOutboxes() {
           queued.push({ envelope: pin.envelope, sender })
         }
       } catch {
-        // Older backend without the relay RPCs — skip this connection.
+        // A lost drain response can leave a claim with no further push.
+        if (generation !== relay.rosterGeneration) {return}
+        drainedRelayRoutes.delete(routeKey)
       }
     }
 
@@ -670,9 +679,9 @@ async function drainRelayOutboxes() {
 
     scheduleRelayFollowUp(connections, claimedNew)
   } finally {
-    relay.drainBusy = false
+    if (generation === relay.rosterGeneration) {relay.drainBusy = false}
 
-    if (relay.drainRerun && !relay.disposed) {
+    if (generation === relay.rosterGeneration && relay.drainRerun && !relay.disposed) {
       // Envelopes signaled mid-drain: schedule one follow-up pass (debounced)
       // instead of leaving them to the interval poll.
       relay.drainRerun = false
@@ -714,9 +723,10 @@ async function recheckPinnedRelays() {
     return
   }
 
+  const generation = relay.rosterGeneration
   const connections = await relayConnections()
 
-  if (relay.disposed) {
+  if (relay.disposed || generation !== relay.rosterGeneration) {
     return
   }
 
@@ -759,15 +769,17 @@ function enqueueRelayDelivery(sender: RelayConnection, envelope: RelayEnvelope, 
     return
   }
 
+  const generation = relay.rosterGeneration
+
   relayDeliveriesInLane.add(inLane)
 
   const tail = (relayLanes.get(key) ?? Promise.resolve()).then(() =>
-    relay.disposed ? undefined : deliverRelayEnvelope(sender, envelope, byId)
+    relay.disposed || generation !== relay.rosterGeneration ? undefined : deliverRelayEnvelope(sender, envelope, byId)
   )
 
   relayLanes.set(key, tail)
   void tail.finally(() => {
-    relayDeliveriesInLane.delete(inLane)
+    if (generation === relay.rosterGeneration) {relayDeliveriesInLane.delete(inLane)}
 
     if (relayLanes.get(key) === tail) {
       relayLanes.delete(key)
@@ -850,7 +862,10 @@ async function deliverRelayEnvelope(
     return
   }
 
+  const generation = relay.rosterGeneration
   const postReply = async (payload: { error?: string; reason?: string; reply?: string }) => {
+    if (generation !== relay.rosterGeneration) {return}
+
     try {
       await host.requestProfile(sender.route, 'bot_relay.reply', {
         id: envelopeId,
@@ -865,7 +880,7 @@ async function deliverRelayEnvelope(
   if (!target) {
     // The first reply written for an id is final, so "not connected" must not
     // beat the answer of a turn the target already admitted: wait for it.
-    if (pin.admitted) {
+    if (pin.mayBeAdmitted) {
       return
     }
 
@@ -889,7 +904,7 @@ async function deliverRelayEnvelope(
     )
 
     if (res.delivery_id === envelopeId && res.admission_id) {
-      pin.admitted = true
+      pin.mayBeAdmitted = true
     }
 
     await settleRelayDelivery(res, envelopeId, attentionKey, postReply)
@@ -963,7 +978,7 @@ export function startBotRelay() {
   // Push path: the gateway change watcher broadcasts when an envelope hits
   // the outbox; drain immediately (debounced) instead of waiting the poll
   // out. Feature-detected — older shells have no host.onEvent — and only
-  // those shells still open a socket from the interval. A signaled event
+  // those shells need ongoing drains after initial recovery. A signaled event
   // names its connection when the renderer stamped one; an untagged event
   // (local/legacy primary) may belong to any route.
   if (relay.pushUnsub === null && typeof host.onEvent === 'function') {
@@ -978,6 +993,8 @@ export function stopBotRelay() {
   relay.disposed = true
   relay.rosterGeneration += 1
   relay.rosterBusy = false
+  relay.drainBusy = false
+  pendingRelays.clear()
   // A rerun remembered mid-drain must not leak into the next start —
   // it would fire one stale drain after restart.
   relay.drainRerun = false

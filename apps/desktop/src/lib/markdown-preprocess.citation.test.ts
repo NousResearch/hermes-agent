@@ -97,6 +97,39 @@ describe('citation markers inside authored links', () => {
       )
     }
   })
+
+  // The Markdown parser decides what is a link: a numeric reference with a
+  // definition, a label spanning lines, a label holding inline code. A
+  // bracketed number the parser leaves as text stays a citation.
+  it('keeps numeric references, multiline labels and code-holding labels whole as the parser reads them', () => {
+    const authored = [
+      'Read the [manual][3].',
+      'The [first\nrelease[1] notes](https://example.net/notes) moved.',
+      'Call [`run` step[2]](https://example.net/run) first.',
+      'Per [docs][ref][2] and [2, 3]. done[1]',
+      'Open [`log` run[1]](/tmp/run[2].txt).'
+    ].join('\n\n')
+    const definitions = '[3]: https://example.net/manual\n[ref]: https://example.net/docs'
+
+    for (const sources of [SOURCES, '']) {
+      // The definitions sit after a fenced block: references resolve reply-wide.
+      const out = preprocessMarkdown(`${authored}\n\n\`\`\`\nx[1]\n\`\`\`\n\n${definitions}${sources}`)
+
+      expect(out).toContain('Read the [manual][3].')
+      // The autolinker may angle-bracket an address (same link); labels are what matter here.
+      expect(out).toMatch(/\[first\nrelease\[1\] notes\]\(<?https:\/\/example\.net\/notes>?\)/)
+      expect(out).toMatch(/\[`run` step\[2\]\]\(<?https:\/\/example\.net\/run>?\)/)
+      // Its destination keeps its own bracketed number.
+      expect(out).toContain('Open [`log` run[1]](/tmp/run[2].txt).')
+      expect(out).toContain('x[1]')
+      expect(out).toContain(definitions)
+      expect(out).toContain(
+        sources
+          ? 'Per [docs][ref][\\[2\\]](#cite/2) and [2, 3]. done[\\[1\\]](#cite/1)'
+          : 'Per [docs][ref] and [2, 3]. done'
+      )
+    }
+  })
 })
 
 describe('reply citation sources', () => {

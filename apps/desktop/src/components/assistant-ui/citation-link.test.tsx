@@ -104,4 +104,33 @@ describe('inline citation links', () => {
     ])
     expect(citations.map(link => link.dataset.citationId)).toEqual(['2', '1', '2'])
   })
+
+  it('keeps a numeric reference, a multiline label and a code label authored while an adjacent marker links', () => {
+    const text = [
+      'Read the [manual][3], the [first',
+      'release[2] notes](https://example.net/notes) and [`run` step[1]](https://example.net/run).',
+      'Per [docs][ref][2].',
+      '',
+      '[3]: https://example.net/manual',
+      '[ref]: https://example.net/docs',
+      '',
+      TEXT
+    ].join('\n')
+
+    render(<MarkdownTextContent isRunning={false} text={text} />)
+
+    const links = screen.getAllByRole('link')
+    const authored = links.filter(link => link.getAttribute('href')?.startsWith('https://example.net/'))
+    const citations = links.filter(link => link.dataset.slot === 'citation-link')
+
+    expect(authored.map(link => [link.textContent?.replace(/\s+/g, ' '), link.getAttribute('href')])).toEqual([
+      ['first release[2] notes', 'https://example.net/notes'],
+      ['run step[1]', 'https://example.net/run']
+    ])
+    // The renderer reads each top-level block alone, so a reference whose
+    // definition sits in another block paints as its authored text, never
+    // as a citation the Sources list cannot back.
+    expect(screen.getByText(/Read the/).textContent).toContain('Read the [manual][3], the')
+    expect(citations.map(link => link.dataset.citationId)).toEqual(['2', '1', '2'])
+  })
 })

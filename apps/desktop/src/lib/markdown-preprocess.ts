@@ -1,4 +1,7 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
+import remarkGfm from 'remark-gfm'
+import remarkParse from 'remark-parse'
+import { unified } from 'unified'
 
 import {
   citationMarkerIds,
@@ -779,13 +782,15 @@ function rewriteProseSegment(segment: string, sources: CitationSources): string 
       autoLinkRawUrls(
         routeFileLinksToPreview(
           escapeUnknownHtmlLikeTags(
-            replaceProseCitationMarkers(
-              segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, ''),
-              marker => {
-                const ids = citationMarkerIds(marker)
+            unparkLinkMarkers(
+              replaceProseCitationMarkers(
+                segment.replace(/`{3,}/g, '').replace(CITATION_TRANSPORT_MARKER_RE, ''),
+                marker => {
+                  const ids = citationMarkerIds(marker)
 
-                return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
-              }
+                  return ids.every(id => sources.has(id)) ? citationMarkerMarkdown(ids, sources) : ''
+                }
+              )
             )
           )
         )
@@ -822,10 +827,69 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
   }
 }
 
+const BRACKETED_NUMBER_RE = /\[(?=[\d\s,]+\])/g
+// Inside an authored link a bracketed number keeps its brackets, so every pass
+// still reads the link's shape, and gains a private-use mark after `[` that no
+// marker pattern accepts. The mark comes off right after the citation pass,
+// before file routing could encode it into a destination. Text already holding
+// the mark is left as it is.
+const LINK_MARKER_PARK = '\uE005'
+const markdownParser = unified().use(remarkParse).use(remarkGfm).freeze()
+type MarkdownRoot = ReturnType<typeof markdownParser.parse>
+type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
+
+// AUTHORED_LINK_TYPES nodes the author wrote with brackets or angle brackets
+// (a bare URL the GFM autolinker reads is not one).
+const AUTHORED_LINK_TYPES = new Set(['definition', 'image', 'imageReference', 'link', 'linkReference'])
+
+// [start, end) of every link the author wrote, as the renderer's own Markdown
+// parser reads the reply: an inline link or image (whose label may span lines
+// or hold inline code), a reference link whose label has a definition anywhere
+// in the reply (`[manual][3]` with `[3]: url`), and the definition itself. A
+// bracketed number the parser leaves as text (`[docs][ref][2]` with no `[2]:`)
+// is still a citation.
+function authoredLinkSpans(text: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+
+  const visit = (node: MarkdownNode) => {
+    const start = node.position?.start.offset
+    const end = node.position?.end.offset
+
+    if (AUTHORED_LINK_TYPES.has(node.type) && start !== undefined && end !== undefined && /[[!<]/.test(text[start])) {
+      spans.push([start, end])
+    } else if ('children' in node) {
+      node.children.forEach(visit)
+    }
+  }
+
+  visit(markdownParser.parse(text))
+
+  return spans
+}
+
+/** Park every bracketed number inside an authored link so the citation pass
+ *  cannot read it as a marker; `unparkLinkMarkers` restores it as written. */
+function parkAuthoredLinkMarkers(text: string): string {
+  if (text.includes(LINK_MARKER_PARK) || !/\[[\d\s,]+\]/.test(text)) {
+    return text
+  }
+
+  let out = ''
+  let cursor = 0
+
+  for (const [start, end] of authoredLinkSpans(text)) {
+    out += text.slice(cursor, start) + text.slice(start, end).replace(BRACKETED_NUMBER_RE, `[${LINK_MARKER_PARK}`)
+    cursor = end
+  }
+
+  return out + text.slice(cursor)
+}
+
+const unparkLinkMarkers = (text: string) => text.replaceAll(LINK_MARKER_PARK, '')
+
 // Bracketed numbers on indented-code lines are code (`    items[1] = 2`): park
 // them in private-use slots the marker rewrite cannot match, then put them back.
 const PARKED_MARKER_RE = /\uE003([\d\s,]+)\uE004/g
-
 function parkIndentedCodeMarkers(text: string): string {
   if (!text.includes('[') || text.includes('\uE003')) {
     return text
@@ -1370,8 +1434,9 @@ export function preprocessMarkdown(text: string): string {
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectCitationSources).
   const sources = collectCitationSources(strippedEmptyFences)
+  const parked = parkAuthoredLinkMarkers(strippedEmptyFences)
 
-  return splitFencedCode(strippedEmptyFences)
+  const rewritten = splitFencedCode(parked)
     .map(({ code, text: part }) => {
       // Fence blocks pass through untouched.
       if (code) {
@@ -1390,6 +1455,9 @@ export function preprocessMarkdown(text: string): string {
       )
     })
     .join('')
+
+  // A mark can also ride inline code or a lifted directive the prose pass skips.
+  return parked === strippedEmptyFences ? rewritten : unparkLinkMarkers(rewritten)
 }
 
 /**

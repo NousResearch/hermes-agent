@@ -366,9 +366,10 @@ hermes skills install owner/morning-brief
 #   Added to your suggestions — run /suggestions to schedule or dismiss it.
 
 # then, in a session:
-/suggestions             # lists pending suggestions, numbered
-/suggestions accept 1    # creates the cron job
-/suggestions dismiss 1   # never offer it again
+/suggestions                        # lists pending suggestions, each with its id
+/suggestions accept <id>            # shows its exact instructions and destination
+/suggestions accept <id> confirm    # creates the cron job
+/suggestions dismiss <id>           # never offer it again
 ```
 
 Blueprints are one **source** of the unified Suggested Cron Jobs surface — the same place curated starter automations and (later) usage-pattern and integration suggestions appear. See [Suggested Cron Jobs](#suggested-cron-jobs) below.
@@ -387,19 +388,20 @@ Hermes can *propose* automations and let you accept them with one tap, instead o
 | `integration` | You connected an account (Gmail, GitHub, ...) and the obvious automations are offered |
 
 ```bash
-/suggestions             # list pending
-/suggestions accept N    # schedule suggestion N (creates the cron job)
-/suggestions dismiss N   # dismiss it — latched, never re-offered
-/suggestions catalog     # add the curated starter automations
+/suggestions                        # list pending, each with its id
+/suggestions accept <id>            # preview: exact instructions, schedule, destination
+/suggestions accept <id> confirm    # schedule it (creates the cron job)
+/suggestions dismiss <id>           # dismiss it — latched, never re-offered
+/suggestions catalog                # add the curated starter automations
 ```
 
-Accepting a suggestion calls the same `cron.jobs.create_job` the `cronjob_manage` tool uses — there is no second job engine. Suggestions **never** auto-create jobs; acceptance is always explicit. Dismissed suggestions latch by a stable key so the same proposal is never re-offered. The pending list is capped so it never becomes a nag wall.
+Actions take the suggestion's id rather than its list position, which shifts as suggestions are decided or added. Accepting a suggestion calls the same `cron.jobs.create_job` the `cronjob_manage` tool uses — there is no second job engine. Suggestions **never** auto-create jobs; acceptance is always explicit. Dismissed suggestions latch by a stable key so the same proposal is never re-offered. The pending list is capped so it never becomes a nag wall.
 
 ### One-off steps
 
 Not every good suggestion is a schedule. A **step** suggestion (`cron.suggestions.add_step_suggestion`, `kind: "step"`) carries a draft message instead of a job spec, and optionally the goal it serves (`goal: {"title", "session_id"}`). The catalog ships one: **Plan what to pack**.
 
-- `/suggestions accept N` on a step opens its draft: in the CLI it lands in your input line, editable and unsent; on messaging platforms the reply shows it to copy. Clearing it cancels. Nothing runs until you send it.
+- `/suggestions accept <id>` on a step opens its draft: in the CLI it lands in your input line, editable and unsent; if the line already holds unsent text, that text is kept and the reply shows the draft to copy, as it does on messaging platforms. Clearing it cancels. Nothing runs until you send it.
 - A step never reaches `create_job`. Opening it marks it accepted once, so a second accept (a double click, another surface) reports "already open" and opens nothing.
 - Dismissing a step latches it like any other suggestion.
 

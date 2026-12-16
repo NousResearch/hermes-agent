@@ -195,8 +195,11 @@ class TestStepSuggestions:
         drafts: list[str] = []
         with patch.object(suggestions_cmd, "_resolve_origin", lambda: None), \
                 patch("cron.scheduler.create_job_with_scheduler_registration") as create_job:
-            first = suggestions_cmd.handle_suggestions_command("accept 1", on_draft=drafts.append)
-            second = suggestions_cmd.handle_suggestions_command(f"accept {rec['id']}", on_draft=drafts.append)
+            def place(text):
+                drafts.append(text)
+                return "placed"
+            first = suggestions_cmd.handle_suggestions_command(f"accept {rec['id']}", on_draft=place)
+            second = suggestions_cmd.handle_suggestions_command(f"accept {rec['id']}", on_draft=place)
         create_job.assert_not_called()
         assert drafts == ["Make me a packing list for Lisbon, 3-7 June."]
         assert "Nothing has run" in first and "already open" in second

@@ -1044,11 +1044,26 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         args = " ".join(_shlex_args(cmd))
         try:
             from hermes_cli.suggestions_cmd import handle_suggestions_command
-            # HermesCLI mixes in CLIModalMixin, which owns the input buffer.
-            output = handle_suggestions_command(args, on_draft=self._prefill_input_buffer)  # ty: ignore[missing-attribute]
+            output = handle_suggestions_command(args, on_draft=self._offer_suggestion_draft)
         except Exception as e:
             output = _t("suggestions.failed", error=e)
         self._console_print(output)
+
+    def _offer_suggestion_draft(self, text: str) -> str:
+        """Put a step's draft in the input line only when it is free. ``occupied`` keeps the user's
+        unsent text; ``unavailable`` (slash worker: no input line) — both make the handler show the
+        draft in its reply instead, so neither text is lost."""
+        app = getattr(self, "_app", None)
+        if app is None or getattr(self, "is_slash_worker", False):
+            return "unavailable"
+        try:
+            if app.current_buffer.text.strip():
+                return "occupied"
+        except Exception:
+            return "unavailable"
+        # HermesCLI mixes in CLIModalMixin, which owns the input buffer.
+        self._prefill_input_buffer(text)  # ty: ignore[missing-attribute]
+        return "placed" if app.current_buffer.text == text else "unavailable"
 
     def _handle_blueprint_command(self, cmd: str):
         """Handle /blueprint — set up an automation from a blueprint template (shared handler).

@@ -489,8 +489,14 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
     """Hand ONE unit to the async registry; the runner joins on that unit's children only."""
     from agent.subagents.background import dispatch_async_delegation_batch
     child_agents = [c for (_, _, c) in unit.children]
-    # A unit whose children wait for the call's slots is alive while any child of the call is: sample them all.
-    progress_agents = unit.waves.agents if unit.waves is not None and unit.waves.queues else child_agents
+    def _progress():
+        if unit.waves is None or not unit.waves.queues:
+            return _batch_progress_token(child_agents)
+        active = unit.waves.progress_workers(unit.unit_key)
+        if active is None:
+            return None, False  # no worker has a slot; no idle clock yet
+        token, in_tool = _batch_progress_token([agent for _, agent in active])
+        return (tuple(i for i, _ in active), token), in_tool
 
     def _interrupt():
         for c in child_agents:
@@ -510,7 +516,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
-        progress_fn=lambda: _batch_progress_token(progress_agents), **routing,
+        progress_fn=_progress, **routing,
     )
 
 def _restore_parent_cancellation(unit: _Batch) -> None:

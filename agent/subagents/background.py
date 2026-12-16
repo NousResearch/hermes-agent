@@ -1211,6 +1211,9 @@ def _sweep_stale_locked(now: float):
             continue  # queued behind a full pool: not stalled, but keep the monitor alive for when it starts
         try:
             token, in_tool = progress_fn()
+            if token is None:  # A running coordinator can still be waiting for a child slot.
+                record.update(_progress_token=None, _progress_ts=now)
+                continue
         except Exception:
             # An unreadable child must not look permanently healthy —
             # keep the last timestamp running instead of refreshing it.

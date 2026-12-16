@@ -24,7 +24,7 @@ from typing import Any, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from hermes_cli.web_routers._common import destructive_profile, scoped_to_thread
+from hermes_cli.web_routers._common import config_scoped_to_thread, destructive_profile
 
 router = APIRouter()
 
@@ -180,7 +180,7 @@ def build_prompt(pins: list[Pin]) -> str:
 
 @router.get("/api/image-pins/target")
 async def get_image_pin_target(profile: Optional[str] = None) -> dict:
-    return await scoped_to_thread(profile, _target_state)
+    return await config_scoped_to_thread(profile, _target_state)
 
 
 @router.post("/api/image-pins/edit")
@@ -214,4 +214,6 @@ async def post_image_pin_edit(body: PinEdit, profile: Optional[str] = None) -> d
         return {"image": result.get("image"), "target": state["target"], "source": body.source.model_dump(),
                 "pins": len(body.pins), "prompt": prompt, "approximate": True, "notice": NOTICE, "result": result}
 
-    return await scoped_to_thread(profile, _edit)
+    # Generation reads configuration but does not mutate it. Keep the home and secret
+    # scopes without holding the global settings lock across the provider request.
+    return await config_scoped_to_thread(profile, _edit)

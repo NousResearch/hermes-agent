@@ -84,7 +84,11 @@ class ImagePinRouteChanged extends Error {
   }
 }
 
-function request<T>(route: ImagePinRoute, path: string, init: { body?: unknown; method?: string } = {}) {
+function request<T>(
+  route: ImagePinRoute,
+  path: string,
+  init: { body?: unknown; method?: string; timeoutMs?: number } = {}
+) {
   if (!imagePinRouteIsCurrent(route)) {
     return Promise.reject(new ImagePinRouteChanged())
   }
@@ -108,7 +112,11 @@ export function imagePinResultSrc(image: string, route?: ImagePinRoute): Promise
 }
 
 /** `"409: {...}"` from either transport (an IPC hop may prefix it) → status and `detail`. */
-export function readImagePinFailure(error: unknown): { detail: Record<string, unknown>; message: string; status: number } {
+export function readImagePinFailure(error: unknown): {
+  detail: Record<string, unknown>
+  message: string
+  status: number
+} {
   const message = error instanceof Error ? error.message : String(error)
   const statusMatch = /(?:^|\s)(\d{3}):/.exec(message)
   const start = message.indexOf('{')
@@ -191,7 +199,8 @@ export const imagePinApiAdapter: ImagePinEditAdapter = {
           source: { path: sourcePath, sha256: batch.sourceSha256 },
           target
         },
-        method: 'POST'
+        method: 'POST',
+        timeoutMs: 300_000
       })
 
       if (typeof result.image !== 'string' || !result.image) {
@@ -206,7 +215,9 @@ export const imagePinApiAdapter: ImagePinEditAdapter = {
 
       const { detail, message } = readImagePinFailure(error)
       const code = typeof detail.code === 'string' ? detail.code : undefined
-      const text = [detail.message, detail.error].find(value => typeof value === 'string' && value) as string | undefined
+      const text = [detail.message, detail.error].find(value => typeof value === 'string' && value) as
+        | string
+        | undefined
 
       return { code, error: text ?? code ?? message, ok: false }
     }

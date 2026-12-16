@@ -1,5 +1,6 @@
 //! JSONL evaluation suite loader, bounded-concurrency batch runner, and metric reporting.
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
@@ -7,7 +8,7 @@ use std::time::Instant;
 
 use hermes_core::{HermesError, HermesResult};
 use hermes_security::Redactor;
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
@@ -19,6 +20,23 @@ pub const DEFAULT_PREVIEW_MAX_CHARS: usize = 240;
 
 /// Maximum allowed JSONL evaluation suite file size on disk (16 MiB).
 pub const MAX_EVAL_JSONL_BYTES: usize = 16 * 1024 * 1024;
+
+/// Maximum number of evaluation cases accepted from a single JSONL suite.
+pub const MAX_EVAL_CASES: usize = 10_000;
+
+/// Maximum compiled regular expression size in bytes (256 KiB).
+const MAX_EVAL_REGEX_SIZE_BYTES: usize = 256 * 1024;
+
+fn compile_bounded_regex(pattern: &str, case_id: &str) -> HermesResult<Regex> {
+    RegexBuilder::new(pattern)
+        .size_limit(MAX_EVAL_REGEX_SIZE_BYTES)
+        .build()
+        .map_err(|err| {
+            HermesError::Validation(format!(
+                "eval case '{case_id}' has invalid expected_regex '{pattern}': {err}"
+            ))
+        })
+}
 
 /// Single evaluation test case loaded from a JSONL evaluation suite.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,12 +65,7 @@ impl EvalCase {
             ));
         }
         if let Some(pattern) = self.expected_regex.as_deref() {
-            let _ = Regex::new(pattern).map_err(|err| {
-                HermesError::Validation(format!(
-                    "eval case '{}' has invalid expected_regex '{pattern}': {err}",
-                    self.id
-                ))
-            })?;
+            let _ = compile_bounded_regex(pattern, &self.id)?;
         }
         Ok(())
     }
@@ -217,6 +230,11 @@ impl EvalRunner {
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
+            if cases.len() >= MAX_EVAL_CASES {
+                return Err(HermesError::Security(format!(
+                    "eval JSONL suite exceeds maximum case count ({MAX_EVAL_CASES})"
+                )));
+            }
             let case: EvalCase = serde_json::from_str(trimmed).map_err(|err| {
                 HermesError::Serialization(format!(
                     "failed parsing eval JSONL line {}: {err}",
@@ -238,13 +256,28 @@ impl EvalRunner {
     }
 
     /// Score a candidate output string against an [`EvalCase`]'s assertions.
-    #[allow(clippy::cast_precision_loss)]
     pub fn evaluate_output(
         &self,
         case: &EvalCase,
         output: &str,
         latency_ms: u64,
     ) -> HermesResult<EvalResult> {
+        let compiled = case
+            .expected_regex
+            .as_deref()
+            .map(|pattern| compile_bounded_regex(pattern, &case.id))
+            .transpose()?;
+        Ok(self.evaluate_output_with_regex(case, compiled.as_ref(), output, latency_ms))
+    }
+
+    #[allow(clippy::cast_precision_loss)]
+    fn evaluate_output_with_regex(
+        &self,
+        case: &EvalCase,
+        compiled_regex: Option<&Regex>,
+        output: &str,
+        latency_ms: u64,
+    ) -> EvalResult {
         let mut total_checks: usize = 0;
         let mut matched_checks: usize = 0;
 
@@ -255,14 +288,8 @@ impl EvalRunner {
             }
         }
 
-        if let Some(pattern) = case.expected_regex.as_deref() {
+        if let Some(regex) = compiled_regex {
             total_checks += 1;
-            let regex = Regex::new(pattern).map_err(|err| {
-                HermesError::Validation(format!(
-                    "eval case '{}' has invalid regex '{pattern}': {err}",
-                    case.id
-                ))
-            })?;
             if regex.is_match(output) {
                 matched_checks += 1;
             }
@@ -278,14 +305,43 @@ impl EvalRunner {
         };
 
         let redacted_output = Redactor::redact_text(output, None);
-        Ok(EvalResult {
+        EvalResult {
             case_id: case.id.clone(),
             passed,
             latency_ms,
             score,
             output_preview: truncate_preview(&redacted_output, self.preview_max_chars),
             error: None,
-        })
+        }
+    }
+
+    async fn run_case_with_regex<F, Fut>(
+        &self,
+        case: &EvalCase,
+        compiled_regex: Option<&Regex>,
+        callback: F,
+    ) -> EvalResult
+    where
+        F: FnOnce(EvalCase) -> Fut,
+        Fut: Future<Output = HermesResult<String>>,
+    {
+        let started = Instant::now();
+        let outcome = callback(case.clone()).await;
+        let latency_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+
+        match outcome {
+            Ok(output) => {
+                self.evaluate_output_with_regex(case, compiled_regex, &output, latency_ms)
+            }
+            Err(err) => EvalResult {
+                case_id: case.id.clone(),
+                passed: false,
+                latency_ms,
+                score: 0.0,
+                output_preview: String::new(),
+                error: Some(Redactor::redact_text(&err.to_string(), None)),
+            },
+        }
     }
 
     /// Execute one [`EvalCase`] against an asynchronous evaluation callback and measure latency.
@@ -383,8 +439,19 @@ impl BatchRunner {
         F: Fn(EvalCase) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = HermesResult<String>> + Send + 'static,
     {
+        let mut regex_cache: HashMap<String, Arc<Regex>> = HashMap::new();
         for case in &cases {
-            case.validate()?;
+            if case.id.trim().is_empty() {
+                return Err(HermesError::Validation(
+                    "eval case 'id' must not be empty".to_owned(),
+                ));
+            }
+            if let Some(pattern) = case.expected_regex.as_deref()
+                && !regex_cache.contains_key(pattern)
+            {
+                let compiled = compile_bounded_regex(pattern, &case.id)?;
+                regex_cache.insert(pattern.to_owned(), Arc::new(compiled));
+            }
         }
 
         let total = cases.len();
@@ -395,32 +462,38 @@ impl BatchRunner {
         let semaphore = Arc::new(Semaphore::new(self.max_concurrency));
         let preview_max_chars = self.preview_max_chars;
         let mut join_set: JoinSet<(usize, EvalResult)> = JoinSet::new();
+        let mut ordered: Vec<Option<EvalResult>> = vec![None; total];
 
         for (index, case) in cases.into_iter().enumerate() {
-            let permit_sem = Arc::clone(&semaphore);
+            let permit = Arc::clone(&semaphore).acquire_owned().await.map_err(|_| {
+                HermesError::Tool("evaluation semaphore closed unexpectedly".to_owned())
+            })?;
+            while let Some(joined) = join_set.try_join_next() {
+                let (done_index, result) = joined.map_err(|err| {
+                    HermesError::Tool(format!(
+                        "evaluation worker task panicked or cancelled: {err}"
+                    ))
+                })?;
+                if let Some(slot) = ordered.get_mut(done_index) {
+                    *slot = Some(result);
+                }
+            }
             let cb = Arc::clone(&callback);
             let runner = EvalRunner::new().with_preview_max_chars(preview_max_chars);
+            let compiled_regex = case
+                .expected_regex
+                .as_deref()
+                .and_then(|pattern| regex_cache.get(pattern).cloned());
 
             join_set.spawn(async move {
-                let Ok(_permit) = permit_sem.acquire_owned().await else {
-                    return (
-                        index,
-                        EvalResult {
-                            case_id: case.id,
-                            passed: false,
-                            latency_ms: 0,
-                            score: 0.0,
-                            output_preview: String::new(),
-                            error: Some("evaluation semaphore closed unexpectedly".to_owned()),
-                        },
-                    );
-                };
-                let result = runner.run_case(&case, move |c| cb(c)).await;
+                let _permit = permit;
+                let result = runner
+                    .run_case_with_regex(&case, compiled_regex.as_deref(), move |c| cb(c))
+                    .await;
                 (index, result)
             });
         }
 
-        let mut ordered: Vec<Option<EvalResult>> = vec![None; total];
         while let Some(joined) = join_set.join_next().await {
             let (index, result) = joined.map_err(|err| {
                 HermesError::Tool(format!(
@@ -470,5 +543,82 @@ fn truncate_preview(output: &str, max_chars: usize) -> String {
         format!("{preview}...")
     } else {
         preview
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+
+    use hermes_core::HermesError;
+
+    use super::{BatchRunner, EvalCase, EvalRunner, MAX_EVAL_CASES};
+
+    #[test]
+    fn parse_jsonl_rejects_more_than_max_eval_cases() {
+        use std::fmt::Write as _;
+
+        let mut raw = String::new();
+        for i in 0..=MAX_EVAL_CASES {
+            let _ = writeln!(raw, "{{\"id\":\"c{i}\",\"prompt\":\"hi\"}}");
+        }
+        assert!(matches!(
+            EvalRunner::parse_jsonl(&raw),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[test]
+    fn eval_case_rejects_oversized_regex() {
+        let case = EvalCase {
+            id: "big-re".to_owned(),
+            prompt: "hi".to_owned(),
+            expected_contains: Vec::new(),
+            expected_regex: Some("a{1000}{1000}".to_owned()),
+            tags: Vec::new(),
+        };
+        assert!(matches!(case.validate(), Err(HermesError::Validation(_))));
+        assert!(matches!(
+            EvalRunner::new().evaluate_output(&case, "a", 1),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn batch_runner_acquires_permit_before_spawn_and_preserves_order() {
+        let cases: Vec<EvalCase> = (0..12)
+            .map(|i| EvalCase {
+                id: format!("c{i}"),
+                prompt: format!("p{i}"),
+                expected_contains: Vec::new(),
+                expected_regex: Some(r"^ok-\d+$".to_owned()),
+                tags: Vec::new(),
+            })
+            .collect();
+        let active = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let a = Arc::clone(&active);
+        let p = Arc::clone(&peak);
+        let cb = Arc::new(move |case: EvalCase| {
+            let a = Arc::clone(&a);
+            let p = Arc::clone(&p);
+            async move {
+                let now = a.fetch_add(1, Ordering::SeqCst) + 1;
+                p.fetch_max(now, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                a.fetch_sub(1, Ordering::SeqCst);
+                Ok(format!("ok-{}", &case.id[1..]))
+            }
+        });
+        let report = BatchRunner::new(2).unwrap().run(cases, cb).await.unwrap();
+        assert_eq!(report.total, 12);
+        assert_eq!(report.passed, 12);
+        assert!(peak.load(Ordering::SeqCst) <= 2);
+        for (i, res) in report.results.iter().enumerate() {
+            assert_eq!(res.case_id, format!("c{i}"));
+        }
     }
 }

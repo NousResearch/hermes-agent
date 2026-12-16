@@ -516,7 +516,7 @@ fn open_lock_file(path: &Path) -> std::io::Result<File> {
         .create(true)
         .truncate(false)
         .mode(0o600)
-        .custom_flags(unix_lock_open_flags())
+        .custom_flags(crate::support::unix_nofollow_nonblock_flags())
         .open(path)
 }
 
@@ -528,111 +528,6 @@ fn open_lock_file(path: &Path) -> std::io::Result<File> {
         .create(true)
         .truncate(false)
         .open(path)
-}
-
-#[cfg(unix)]
-const fn unix_lock_open_flags() -> i32 {
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "watchos",
-        target_os = "freebsd",
-        target_os = "dragonfly",
-        target_os = "openbsd",
-        target_os = "netbsd",
-    ))]
-    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
-
-    #[cfg(all(
-        any(target_os = "linux", target_os = "android"),
-        any(
-            target_arch = "aarch64",
-            target_arch = "arm",
-            target_arch = "powerpc",
-            target_arch = "powerpc64",
-            target_arch = "m68k",
-        )
-    ))]
-    const FLAGS: i32 = 0x8000 | 0x0800;
-
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "riscv32",
-            target_arch = "riscv64",
-            target_arch = "s390x",
-            target_arch = "loongarch64",
-        )
-    ))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0800;
-
-    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0080;
-
-    #[cfg(all(
-        target_os = "linux",
-        any(target_arch = "sparc", target_arch = "sparc64")
-    ))]
-    const FLAGS: i32 = 0x0002_0000 | 0x4000;
-
-    #[cfg(all(
-        target_os = "android",
-        any(target_arch = "x86", target_arch = "x86_64")
-    ))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0800;
-
-    #[cfg(all(target_os = "android", target_arch = "riscv64"))]
-    const FLAGS: i32 = 0x0002_0000 | 0x0800;
-
-    #[cfg(not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "tvos",
-        target_os = "watchos",
-        target_os = "freebsd",
-        target_os = "dragonfly",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "aarch64",
-                target_arch = "arm",
-                target_arch = "powerpc",
-                target_arch = "powerpc64",
-                target_arch = "m68k",
-                target_arch = "x86",
-                target_arch = "x86_64",
-                target_arch = "riscv32",
-                target_arch = "riscv64",
-                target_arch = "s390x",
-                target_arch = "loongarch64",
-                target_arch = "mips",
-                target_arch = "mips64",
-                target_arch = "sparc",
-                target_arch = "sparc64",
-            )
-        ),
-        all(
-            target_os = "android",
-            any(
-                target_arch = "aarch64",
-                target_arch = "arm",
-                target_arch = "powerpc",
-                target_arch = "powerpc64",
-                target_arch = "m68k",
-                target_arch = "x86",
-                target_arch = "x86_64",
-                target_arch = "riscv64",
-            )
-        ),
-    )))]
-    compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK");
-
-    FLAGS
 }
 
 /// Hermes [`Tool`] exposing persistent Kanban CRUD operations (`list`, `create`, `move`,

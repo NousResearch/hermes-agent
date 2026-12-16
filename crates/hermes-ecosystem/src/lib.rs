@@ -1981,8 +1981,9 @@ mod tests {
             serde_json::to_vec_pretty(&tampered_manifest).unwrap(),
         )
         .unwrap();
+        assert_eq!(mgr.discover().unwrap().len(), 0);
         assert!(matches!(
-            mgr.discover().unwrap_err(),
+            mgr.verify("lock-checked").unwrap_err(),
             HermesError::Security(_)
         ));
 
@@ -1995,10 +1996,7 @@ mod tests {
             serde_json::to_vec_pretty(&cap_tampered).unwrap(),
         )
         .unwrap();
-        assert!(matches!(
-            mgr.discover().unwrap_err(),
-            HermesError::Security(_)
-        ));
+        assert_eq!(mgr.discover().unwrap().len(), 0);
         assert!(matches!(
             mgr.verify("lock-checked").unwrap_err(),
             HermesError::Security(_)
@@ -2012,8 +2010,9 @@ mod tests {
             serde_json::to_vec_pretty(&version_tampered).unwrap(),
         )
         .unwrap();
+        assert_eq!(mgr.discover().unwrap().len(), 0);
         assert!(matches!(
-            mgr.discover().unwrap_err(),
+            mgr.verify("lock-checked").unwrap_err(),
             HermesError::Security(_)
         ));
     }
@@ -2171,6 +2170,7 @@ mod tests {
             "TERM",
             "GIT_TERMINAL_PROMPT",
             "GIT_CONFIG_NOSYSTEM",
+            "GIT_CONFIG_GLOBAL",
         ];
         for key in configured.keys() {
             assert!(

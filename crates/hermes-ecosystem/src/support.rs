@@ -1,5 +1,6 @@
 //! Internal security, HTTP, digest, and atomic-I/O helpers shared by `hermes-ecosystem` modules.
 
+use std::fs::File;
 use std::net::SocketAddr;
 use std::path::{Component, Path};
 use std::time::Duration;
@@ -194,7 +195,7 @@ pub(crate) const fn unix_nofollow_nonblock_flags() -> i32 {
     const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
 
     #[cfg(all(target_os = "android", target_arch = "riscv64"))]
-    const FLAGS: i32 = 0x0040_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
 
     #[cfg(not(any(
         target_os = "macos",
@@ -230,28 +231,79 @@ pub(crate) const fn unix_nofollow_nonblock_flags() -> i32 {
             any(
                 target_arch = "aarch64",
                 target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
                 target_arch = "x86",
                 target_arch = "x86_64",
                 target_arch = "riscv64",
             )
         ),
     )))]
-    const FLAGS: i32 = 0;
+    compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK");
 
     FLAGS
+}
+
+/// Acquire an exclusive advisory file lock on `lock_path` without following symlinks.
+///
+/// Creates parent directories with `0700` permissions, opens `lock_path` with `0600` mode and
+/// `O_NOFOLLOW | O_NONBLOCK` on Unix, verifies the opened descriptor is a regular file matching
+/// the directory entry's `dev`/`ino`, and acquires [`File::lock`].
+pub(crate) fn acquire_exclusive_lock(lock_path: &Path, kind: &str) -> HermesResult<File> {
+    if let Some(parent) = lock_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_private_dir(parent)?;
+    }
+    reject_symlink(lock_path)?;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(unix_nofollow_nonblock_flags());
+    }
+    let file = options.open(lock_path)?;
+    let link_meta = std::fs::symlink_metadata(lock_path)?;
+    if link_meta.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink {kind} '{}'",
+            lock_path.display()
+        )));
+    }
+    let fmeta = file.metadata()?;
+    if !link_meta.is_file() || !fmeta.is_file() {
+        return Err(HermesError::Security(format!(
+            "{kind} '{}' is not a regular file",
+            lock_path.display()
+        )));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if link_meta.dev() != fmeta.dev() || link_meta.ino() != fmeta.ino() {
+            return Err(HermesError::Security(format!(
+                "{kind} '{}' changed during open",
+                lock_path.display()
+            )));
+        }
+    }
+    file.lock()?;
+    Ok(file)
 }
 
 #[cfg(unix)]
 fn open_regular_file_readonly(path: &Path) -> std::io::Result<std::fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
 
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    let flags = unix_nofollow_nonblock_flags();
-    if flags != 0 {
-        options.custom_flags(flags);
-    }
-    options.open(path)
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_nofollow_nonblock_flags())
+        .open(path)
 }
 
 #[cfg(not(unix))]
@@ -360,11 +412,10 @@ pub(crate) async fn read_bounded_bytes(
     }
 
     let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|err| HermesError::Protocol(format!("failed reading HTTP body: {err}")))?
-    {
+    while let Some(chunk) = response.chunk().await.map_err(|err| {
+        let detail = Redactor::redact_text(&err.without_url().to_string(), None);
+        HermesError::Protocol(format!("failed reading HTTP body: {detail}"))
+    })? {
         let next_len = bytes.len().saturating_add(chunk.len());
         if next_len > max_bytes {
             return Err(HermesError::Security(format!(
@@ -425,9 +476,25 @@ pub(crate) fn enforce_https_download(raw_url: &str, required: bool) -> HermesRes
     if parsed.scheme() == "http" && loopback {
         return Ok(());
     }
+    let safe_url = sanitize_url_for_log(&parsed);
     Err(HermesError::Security(format!(
-        "refusing non-https url: {raw_url} (security.require_https_downloads is on)"
+        "refusing non-https url: {safe_url} (security.require_https_downloads is on)"
     )))
+}
+
+fn sanitize_url_for_log(url: &Url) -> String {
+    if url.cannot_be_a_base() {
+        return "[REDACTED_URL]".to_owned();
+    }
+    let Some(host) = url.host_str() else {
+        return "[REDACTED_URL]".to_owned();
+    };
+    let mut output = format!("{}://{host}", url.scheme());
+    if let Some(port) = url.port() {
+        let _ = std::fmt::Write::write_fmt(&mut output, format_args!(":{port}"));
+    }
+    output.push_str(url.path());
+    Redactor::redact_text(&output, None)
 }
 
 /// Validate a 64-character hex SHA-256 string and return its normalized lowercase representation.
@@ -549,5 +616,41 @@ mod tests {
             read_file_bounded(&fifo, 1024, "test fifo"),
             Err(HermesError::Validation(_))
         ));
+    }
+
+    #[test]
+    fn enforce_https_download_sanitizes_credentials_query_and_fragment() {
+        let err = super::enforce_https_download(
+            "http://user:supersecret@example.com:8080/dl/release.json?token=xyz123#frag",
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("refusing non-https url: http://example.com:8080/dl/release.json"));
+        assert!(!err.contains("supersecret"), "{err}");
+        assert!(!err.contains("user:"), "{err}");
+        assert!(!err.contains("xyz123"), "{err}");
+        assert!(!err.contains("frag"), "{err}");
+    }
+
+    #[test]
+    fn acquire_exclusive_lock_refuses_symlinks() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("real");
+        std::fs::write(&target, b"").unwrap();
+        let link = temp.path().join("lock.symlink");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert!(matches!(
+            super::acquire_exclusive_lock(&link, "test lock"),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[test]
+    fn unix_nofollow_nonblock_flags_are_nonzero_and_match_platform() {
+        let flags = super::unix_nofollow_nonblock_flags();
+        assert_ne!(flags, 0);
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        assert_eq!(flags, 0x0002_0000 | 0x0800);
     }
 }

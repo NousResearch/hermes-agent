@@ -13,10 +13,15 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
 
-use crate::support::{atomic_write_private, read_to_string_bounded, reject_symlink};
+use crate::support::{
+    acquire_exclusive_lock, atomic_write_private, read_to_string_bounded, reject_symlink,
+};
 
 /// Registry filename stored inside the worktrees base directory.
 pub const WORKTREE_REGISTRY_FILENAME: &str = ".hermes-worktrees.json";
+
+/// Sibling advisory lockfile serializing `.hermes-worktrees.json` reads and writes.
+const WORKTREE_REGISTRY_LOCK_FILENAME: &str = ".hermes-worktrees.lock";
 
 /// Maximum accepted length for Git worktree names, branch names, and base refs.
 pub const MAX_GIT_IDENTIFIER_LEN: usize = 128;
@@ -27,11 +32,24 @@ pub const DEFAULT_GIT_TIMEOUT_SECS: u64 = 30;
 /// Maximum bytes read from each `git` subprocess pipe (`stdout` and `stderr`, 2 MiB).
 pub const MAX_GIT_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 
+/// Maximum redacted `stderr` characters included in returned `git` errors.
+const MAX_GIT_STDERR_CHARS: usize = 8_192;
+
 /// Maximum allowed size of `.hermes-worktrees.json` on disk (2 MiB).
 const MAX_WORKTREE_REGISTRY_BYTES: usize = 2 * 1024 * 1024;
 
 /// Grace period for draining child stdout/stderr reader tasks once `git` exits.
 const GIT_PIPE_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+#[cfg(windows)]
+const GIT_CONFIG_GLOBAL_NULL: &str = "NUL";
+#[cfg(not(windows))]
+const GIT_CONFIG_GLOBAL_NULL: &str = "/dev/null";
+
+#[cfg(windows)]
+const GIT_HOOKS_PATH_NULL_ARG: &str = "core.hooksPath=NUL";
+#[cfg(not(windows))]
+const GIT_HOOKS_PATH_NULL_ARG: &str = "core.hooksPath=/dev/null";
 
 /// Minimal safe environment variable allowlist forwarded into `git` subprocesses.
 const SAFE_GIT_ENV_KEYS: &[&str] = &["PATH", "HOME", "USER", "LANG", "LC_ALL", "TERM"];
@@ -197,6 +215,15 @@ fn checkout_git_dir(root: &Path) -> Option<PathBuf> {
 }
 
 fn common_git_dir(root: &Path) -> Option<PathBuf> {
+    let marker = root.join(".git");
+    if !std::fs::symlink_metadata(&marker)
+        .ok()?
+        .file_type()
+        .is_file()
+    {
+        return None;
+    }
+    let canonical_marker = std::fs::canonicalize(&marker).ok()?;
     let git_dir = checkout_git_dir(root)?;
     let raw_common = read_to_string_bounded(
         &git_dir.join("commondir"),
@@ -211,7 +238,35 @@ fn common_git_dir(root: &Path) -> Option<PathBuf> {
     if raw_common.is_empty() {
         return None;
     }
-    std::fs::canonicalize(git_dir.join(raw_common)).ok()
+    let common_dir = std::fs::canonicalize(git_dir.join(raw_common)).ok()?;
+
+    // Verify `git_dir` is a direct `<common_dir>/worktrees/<name>` directory whose `gitdir`
+    // file points back to `root/.git`, blocking forged `.git` pointers from spoofing ownership.
+    let worktrees_dir = common_dir.join("worktrees");
+    if git_dir.parent() != Some(worktrees_dir.as_path()) {
+        return None;
+    }
+    let raw_back_ref = read_to_string_bounded(
+        &git_dir.join("gitdir"),
+        MAX_GIT_METADATA_BYTES,
+        "git worktree back-reference",
+    )
+    .ok()?;
+    let raw_back_ref = raw_back_ref
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&raw_back_ref)
+        .trim();
+    if raw_back_ref.is_empty() {
+        return None;
+    }
+    let back_ref = Path::new(raw_back_ref);
+    let back_ref = if back_ref.is_absolute() {
+        back_ref.to_path_buf()
+    } else {
+        git_dir.join(back_ref)
+    };
+    let canonical_back_ref = std::fs::canonicalize(back_ref).ok()?;
+    (canonical_back_ref == canonical_marker).then_some(common_dir)
 }
 
 /// Resolve `root` to its main checkout using only bounded reads of local Git metadata.
@@ -423,8 +478,44 @@ impl WorktreeManager {
         self.worktrees_base.join(WORKTREE_REGISTRY_FILENAME)
     }
 
+    fn registry_lock_path(&self) -> PathBuf {
+        self.worktrees_base.join(WORKTREE_REGISTRY_LOCK_FILENAME)
+    }
+
+    async fn load_registry_locked(&self) -> HermesResult<WorktreeRegistry> {
+        let lock_path = self.registry_lock_path();
+        let registry_path = self.registry_path();
+        tokio::task::spawn_blocking(move || {
+            let _guard = acquire_exclusive_lock(&lock_path, "worktree registry lock")?;
+            WorktreeRegistry::load(&registry_path)
+        })
+        .await
+        .map_err(|err| HermesError::Tool(format!("worktree registry lock task failed: {err}")))?
+    }
+
+    async fn update_registry_locked<F, R>(&self, mutate: F) -> HermesResult<R>
+    where
+        F: FnOnce(&mut WorktreeRegistry) -> (bool, R) + Send + 'static,
+        R: Send + 'static,
+    {
+        let lock_path = self.registry_lock_path();
+        let registry_path = self.registry_path();
+        tokio::task::spawn_blocking(move || {
+            let _guard = acquire_exclusive_lock(&lock_path, "worktree registry lock")?;
+            let mut registry = WorktreeRegistry::load(&registry_path)?;
+            let (dirty, output) = mutate(&mut registry);
+            if dirty {
+                registry.save_atomic(&registry_path)?;
+            }
+            Ok(output)
+        })
+        .await
+        .map_err(|err| HermesError::Tool(format!("worktree registry lock task failed: {err}")))?
+    }
+
     /// Return all worktrees currently recorded in the Hermes registry.
     pub fn registered_worktrees(&self) -> HermesResult<Vec<WorktreeInfo>> {
+        let _guard = acquire_exclusive_lock(&self.registry_lock_path(), "worktree registry lock")?;
         let registry = WorktreeRegistry::load(&self.registry_path())?;
         Ok(registry.entries.into_values().collect())
     }
@@ -484,9 +575,13 @@ impl WorktreeManager {
             is_detached: false,
         };
 
-        let mut registry = WorktreeRegistry::load(&self.registry_path())?;
-        registry.entries.insert(name.to_owned(), info.clone());
-        registry.save_atomic(&self.registry_path())?;
+        let name_owned = name.to_owned();
+        let info_clone = info.clone();
+        self.update_registry_locked(move |registry| {
+            registry.entries.insert(name_owned, info_clone);
+            (true, ())
+        })
+        .await?;
         Ok(info)
     }
 
@@ -494,7 +589,7 @@ impl WorktreeManager {
     /// tracked Hermes registry metadata where available.
     pub async fn list(&self) -> HermesResult<Vec<WorktreeInfo>> {
         let stdout = run_git(&self.repo_root, &["worktree", "list", "--porcelain"]).await?;
-        let registry = WorktreeRegistry::load(&self.registry_path())?;
+        let registry = self.load_registry_locked().await?;
         let by_path: BTreeMap<PathBuf, &WorktreeInfo> = registry
             .entries
             .values()
@@ -515,8 +610,12 @@ impl WorktreeManager {
         output_path: Option<&Path>,
     ) -> HermesResult<String> {
         validate_git_identifier(name)?;
-        let wt_path = self.resolve_existing_worktree(name)?;
-        let diff = run_git(&wt_path, &["diff", "HEAD"]).await?;
+        let wt_path = self.resolve_existing_worktree(name).await?;
+        let diff = run_git(
+            &wt_path,
+            &["diff", "--no-ext-diff", "--no-textconv", "HEAD"],
+        )
+        .await?;
         if let Some(dest) = output_path {
             atomic_write_private(dest, diff.as_bytes())?;
         }
@@ -526,7 +625,7 @@ impl WorktreeManager {
     /// Remove worktree `name` via `git worktree remove` and drop it from the active registry.
     pub async fn remove(&self, name: &str, force: bool) -> HermesResult<()> {
         validate_git_identifier(name)?;
-        let wt_path = self.resolve_existing_worktree(name)?;
+        let wt_path = self.resolve_existing_worktree(name).await?;
         let wt_str = wt_path.to_str().ok_or_else(|| {
             HermesError::Validation("worktree path must be valid UTF-8".to_owned())
         })?;
@@ -538,9 +637,12 @@ impl WorktreeManager {
         };
         let _ = run_git(&self.repo_root, &args).await?;
 
-        let mut registry = WorktreeRegistry::load(&self.registry_path())?;
-        registry.entries.remove(name);
-        registry.save_atomic(&self.registry_path())?;
+        let name_owned = name.to_owned();
+        self.update_registry_locked(move |registry| {
+            let removed = registry.entries.remove(&name_owned).is_some();
+            (removed, ())
+        })
+        .await?;
         Ok(())
     }
 
@@ -548,12 +650,12 @@ impl WorktreeManager {
     /// reconcile the Hermes registry by dropping vanished worktree paths.
     pub async fn prune(&self) -> HermesResult<String> {
         let output = run_git(&self.repo_root, &["worktree", "prune", "--verbose"]).await?;
-        let mut registry = WorktreeRegistry::load(&self.registry_path())?;
-        let before = registry.entries.len();
-        registry.entries.retain(|_, info| info.path.exists());
-        if registry.entries.len() != before {
-            registry.save_atomic(&self.registry_path())?;
-        }
+        self.update_registry_locked(|registry| {
+            let before = registry.entries.len();
+            registry.entries.retain(|_, info| info.path.exists());
+            (registry.entries.len() != before, ())
+        })
+        .await?;
         Ok(output)
     }
 
@@ -562,13 +664,35 @@ impl WorktreeManager {
         self.prune().await
     }
 
-    fn resolve_existing_worktree(&self, name: &str) -> HermesResult<PathBuf> {
-        let registry = WorktreeRegistry::load(&self.registry_path())?;
-        let policy = PathPolicy::new(&self.worktrees_base)?;
-        if let Some(entry) = registry.entries.get(name) {
-            return policy.check_read(&entry.path);
-        }
-        policy.check_read(Path::new(name))
+    async fn resolve_existing_worktree(&self, name: &str) -> HermesResult<PathBuf> {
+        let lock_path = self.registry_lock_path();
+        let registry_path = self.registry_path();
+        let base = self.worktrees_base.clone();
+        let name_owned = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let _guard = acquire_exclusive_lock(&lock_path, "worktree registry lock")?;
+            let registry = WorktreeRegistry::load(&registry_path)?;
+            let policy = PathPolicy::new(&base)?;
+            let candidate = if let Some(entry) = registry.entries.get(&name_owned) {
+                if entry.path == base {
+                    return Err(HermesError::Security(
+                        "worktree registry entry must not point to worktrees base directory"
+                            .to_owned(),
+                    ));
+                }
+                policy.check_read(&entry.path)?
+            } else {
+                policy.check_read(Path::new(&name_owned))?
+            };
+            if candidate == base || candidate == policy.root() {
+                return Err(HermesError::Security(
+                    "worktree path must not resolve to worktrees base directory".to_owned(),
+                ));
+            }
+            Ok(candidate)
+        })
+        .await
+        .map_err(|err| HermesError::Tool(format!("worktree registry lock task failed: {err}")))?
     }
 }
 
@@ -593,22 +717,139 @@ where
     }
     env.insert("GIT_TERMINAL_PROMPT".to_owned(), "0".to_owned());
     env.insert("GIT_CONFIG_NOSYSTEM".to_owned(), "1".to_owned());
+    env.insert(
+        "GIT_CONFIG_GLOBAL".to_owned(),
+        GIT_CONFIG_GLOBAL_NULL.to_owned(),
+    );
     env
 }
 
 /// Build an argv-only `git` [`Command`] with a cleared, allowlisted environment,
-/// null stdin, piped stdout/stderr, and `kill_on_drop(true)`.
+/// disabled repository hooks/fsmonitor/sshCommand, null stdin, piped stdout/stderr,
+/// dedicated Unix process group, and `kill_on_drop(true)`.
 pub(crate) fn build_git_command(cwd: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new("git");
-    cmd.args(args)
-        .current_dir(cwd)
-        .env_clear()
-        .envs(build_safe_git_env(std::env::vars()))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.args([
+        "-c",
+        GIT_HOOKS_PATH_NULL_ARG,
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.sshCommand=false",
+    ])
+    .args(args)
+    .current_dir(cwd)
+    .env_clear()
+    .envs(build_safe_git_env(std::env::vars()))
+    .stdin(Stdio::null())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
     cmd
+}
+
+#[cfg(unix)]
+fn valid_process_group_id(pgid: u32) -> Option<i32> {
+    i32::try_from(pgid).ok().filter(|&p| p > 1)
+}
+
+#[cfg(unix)]
+fn kill_process_group_sync(pgid: u32) {
+    let Some(pgid) = valid_process_group_id(pgid) else {
+        return;
+    };
+    let target = format!("-{pgid}");
+    for bin in ["/bin/kill", "/usr/bin/kill"] {
+        match std::process::Command::new(bin)
+            .args(["-s", "KILL", "--", &target])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+        {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(_) | Err(_) => return,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+const fn kill_process_group_sync(_pgid: u32) {}
+
+#[cfg(unix)]
+async fn kill_process_group_async(pgid: u32) {
+    let Some(pgid) = valid_process_group_id(pgid) else {
+        return;
+    };
+    let target = format!("-{pgid}");
+    for bin in ["/bin/kill", "/usr/bin/kill"] {
+        let mut cmd = Command::new(bin);
+        cmd.args(["-s", "KILL", "--", &target])
+            .env_clear()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, cmd.status()).await {
+            Ok(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Ok(Ok(_) | Err(_)) | Err(_) => return,
+        }
+    }
+}
+
+#[cfg(not(unix))]
+async fn kill_process_group_async(_pgid: u32) {}
+
+struct ProcessGroupGuard {
+    pgid: Option<u32>,
+    armed: bool,
+}
+
+impl ProcessGroupGuard {
+    const fn new(pgid: Option<u32>) -> Self {
+        Self { pgid, armed: true }
+    }
+
+    async fn kill_now(&mut self) {
+        if self.armed {
+            if let Some(pgid) = self.pgid {
+                kill_process_group_async(pgid).await;
+            }
+            self.armed = false;
+        }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && let Some(pgid) = self.pgid
+        {
+            kill_process_group_sync(pgid);
+        }
+    }
+}
+
+fn truncate_chars(input: &str, max_chars: usize) -> String {
+    const SUFFIX: &str = "... (truncated)";
+    let count = input.chars().count();
+    if count <= max_chars {
+        return input.to_owned();
+    }
+    if max_chars <= SUFFIX.len() {
+        return input.chars().take(max_chars).collect();
+    }
+    let keep = max_chars - SUFFIX.len();
+    let mut out: String = input.chars().take(keep).collect();
+    out.push_str(SUFFIX);
+    out
 }
 
 async fn read_pipe_bounded<R>(pipe: R, max_bytes: usize) -> std::io::Result<(Vec<u8>, bool)>
@@ -647,6 +888,7 @@ pub(crate) async fn run_git_with_limits(
     let mut child = build_git_command(cwd, args)
         .spawn()
         .map_err(|err| HermesError::Tool(format!("failed executing git command: {err}")))?;
+    let mut pg_guard = ProcessGroupGuard::new(child.id());
 
     let stdout_pipe = child
         .stdout
@@ -657,12 +899,17 @@ pub(crate) async fn run_git_with_limits(
         .take()
         .ok_or_else(|| HermesError::Tool("git subprocess produced no stderr pipe".to_owned()))?;
 
-    let stdout_task = tokio::spawn(read_pipe_bounded(stdout_pipe, max_output_bytes));
-    let stderr_task = tokio::spawn(read_pipe_bounded(stderr_pipe, max_output_bytes));
+    let mut stdout_task = tokio::spawn(read_pipe_bounded(stdout_pipe, max_output_bytes));
+    let mut stderr_task = tokio::spawn(read_pipe_bounded(stderr_pipe, max_output_bytes));
 
     let status = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => status,
+        Ok(Ok(status)) => {
+            pg_guard.disarm();
+            status
+        }
         Ok(Err(err)) => {
+            pg_guard.kill_now().await;
+            let _ = child.kill().await;
             stdout_task.abort();
             stderr_task.abort();
             return Err(HermesError::Tool(format!(
@@ -670,8 +917,10 @@ pub(crate) async fn run_git_with_limits(
             )));
         }
         Err(_) => {
+            // Signal the entire process group before reaping `child` so the PGID cannot be reused.
+            pg_guard.kill_now().await;
             let _ = child.kill().await;
-            let _ = child.wait().await;
+            let _ = tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, child.wait()).await;
             stdout_task.abort();
             stderr_task.abort();
             return Err(HermesError::Timeout(format!(
@@ -683,7 +932,7 @@ pub(crate) async fn run_git_with_limits(
     };
 
     let (stdout_bytes, stdout_exceeded) =
-        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, stdout_task).await {
+        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, &mut stdout_task).await {
             Ok(Ok(Ok(res))) => res,
             Ok(Ok(Err(err))) => {
                 stderr_task.abort();
@@ -698,6 +947,7 @@ pub(crate) async fn run_git_with_limits(
                 )));
             }
             Err(_) => {
+                stdout_task.abort();
                 stderr_task.abort();
                 return Err(HermesError::Timeout(
                     "timed out draining git stdout pipe".to_owned(),
@@ -706,7 +956,7 @@ pub(crate) async fn run_git_with_limits(
         };
 
     let (stderr_bytes, _stderr_exceeded) =
-        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, stderr_task).await {
+        match tokio::time::timeout(GIT_PIPE_DRAIN_TIMEOUT, &mut stderr_task).await {
             Ok(Ok(Ok(res))) => res,
             Ok(Ok(Err(err))) => {
                 return Err(HermesError::Tool(format!(
@@ -719,6 +969,7 @@ pub(crate) async fn run_git_with_limits(
                 )));
             }
             Err(_) => {
+                stderr_task.abort();
                 return Err(HermesError::Timeout(
                     "timed out draining git stderr pipe".to_owned(),
                 ));
@@ -734,7 +985,8 @@ pub(crate) async fn run_git_with_limits(
 
     if !status.success() {
         let stderr_raw = String::from_utf8_lossy(&stderr_bytes);
-        let stderr_clean = Redactor::redact_text(stderr_raw.trim(), None);
+        let stderr_redacted = Redactor::redact_text(stderr_raw.trim(), None);
+        let stderr_clean = truncate_chars(&stderr_redacted, MAX_GIT_STDERR_CHARS);
         return Err(HermesError::Tool(format!(
             "git {} failed (exit {:?}): {stderr_clean}",
             args.join(" "),
@@ -1088,6 +1340,10 @@ mod ownership_tests {
             "\u{feff}gitdir: ../storage/worktrees/feature\n",
         );
         write(&feature_git_dir.join("commondir"), "\u{feff}../..\n");
+        write(
+            &feature_git_dir.join("gitdir"),
+            "\u{feff}../../../feature/.git\n",
+        );
 
         let top = git_toplevel(&feature.join("docs/missing")).unwrap();
         assert_eq!(top, canonical(&feature));
@@ -1369,5 +1625,126 @@ mod ownership_tests {
             resolve_main_checkout(&fifo_common_wt, std::slice::from_ref(&main)),
             canonical(&fifo_common_wt)
         );
+    }
+
+    #[test]
+    fn forged_gitdir_pointer_without_matching_backref_cannot_spoof_owner() {
+        let temp = tempdir().unwrap();
+        let main = temp.path().join("main");
+        let real_wt = temp.path().join("real-wt");
+        let forged = temp.path().join("forged");
+        init_repo(temp.path(), &main, None);
+        git(
+            &main,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "--detach",
+                real_wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::create_dir_all(&forged).unwrap();
+        // Copy the real worktree's `.git` pointer verbatim into an unrelated directory.
+        let pointer = std::fs::read_to_string(real_wt.join(".git")).unwrap();
+        write(&forged.join(".git"), pointer);
+
+        let folders = vec![(main.clone(), "main")];
+        assert_eq!(
+            resolve_folder_owner(&real_wt, &folders).copied(),
+            Some("main")
+        );
+        assert_eq!(resolve_main_checkout(&forged, &[main]), canonical(&forged));
+        assert_eq!(resolve_folder_owner(&forged, &folders), None);
+    }
+
+    #[test]
+    fn build_git_command_disables_global_config_hooks_fsmonitor_and_ssh() {
+        let temp = tempdir().unwrap();
+        let cmd = super::build_git_command(temp.path(), &["status"]);
+        let env: std::collections::BTreeMap<_, _> = cmd
+            .as_std()
+            .get_envs()
+            .map(|(k, v)| {
+                (
+                    k.to_string_lossy().into_owned(),
+                    v.map(|val| val.to_string_lossy().into_owned()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            env.get("GIT_CONFIG_GLOBAL").and_then(Option::as_deref),
+            Some(super::GIT_CONFIG_GLOBAL_NULL)
+        );
+        assert_eq!(
+            env.get("GIT_CONFIG_NOSYSTEM").and_then(Option::as_deref),
+            Some("1")
+        );
+        let args: Vec<String> = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-c", super::GIT_HOOKS_PATH_NULL_ARG])
+        );
+        assert!(args.windows(2).any(|w| w == ["-c", "core.fsmonitor=false"]));
+        assert!(
+            args.windows(2)
+                .any(|w| w == ["-c", "core.sshCommand=false"])
+        );
+        assert_eq!(args.last().map(String::as_str), Some("status"));
+    }
+
+    #[tokio::test]
+    async fn resolve_existing_worktree_rejects_worktrees_base_directory() {
+        let temp = tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        let base = temp.path().join("worktrees");
+        init_repo(temp.path(), &repo, None);
+        let mgr = super::WorktreeManager::new(&repo, &base).unwrap();
+        let mut reg = super::WorktreeRegistry::default();
+        reg.entries.insert(
+            "poison".to_owned(),
+            super::WorktreeInfo {
+                name: "poison".to_owned(),
+                branch: "poison".to_owned(),
+                path: mgr.worktrees_base().to_path_buf(),
+                head_commit: None,
+                created_at: chrono::Utc::now(),
+                is_bare: false,
+                is_detached: false,
+            },
+        );
+        reg.save_atomic(&mgr.registry_path()).unwrap();
+
+        assert!(matches!(
+            mgr.resolve_existing_worktree("poison").await,
+            Err(hermes_core::HermesError::Security(_))
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_git_with_limits_truncates_large_stderr() {
+        let temp = tempdir().unwrap();
+        let repo = temp.path().join("repo");
+        init_repo(temp.path(), &repo, None);
+        let err = super::run_git_with_limits(
+            &repo,
+            &[
+                "-c",
+                "alias.loud=!head -c 65536 /dev/zero | tr '\\0' x >&2; exit 2",
+                "loud",
+            ],
+            std::time::Duration::from_secs(10),
+            super::MAX_GIT_OUTPUT_BYTES,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("... (truncated)"), "{err}");
+        assert!(err.chars().count() < super::MAX_GIT_STDERR_CHARS + 256);
     }
 }

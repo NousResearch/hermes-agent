@@ -89,3 +89,34 @@ def test_a_carry_the_store_refuses_saves_the_structured_refusal_not_the_text(tmp
         assert "MEETING_DECISION" not in str(row.result)
         assert row.result["results"][0]["status"] == "failed" and "withheld" in row.result["results"][0]["summary"]
         assert not meeting_recall.is_meeting(db, "parent")
+
+
+def test_give_up_reports_only_the_matching_childs_cleared_tail(tmp_path, monkeypatch):
+    from agent.subagents.auto_resume import _gave_up_completion
+    from persistence import SessionId
+
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    paths = {}
+    for key in ("private", "ordinary"):
+        path = tmp_path / key
+        path.write_text(f"{key}_tail", encoding="utf-8")
+        paths[str(len(paths))] = str(path)
+    with open_persistence(profile_scope(home=home)) as db:
+        for key in ("parent", "private", "ordinary"):
+            db.sessions.create(NewSession(session_id=SessionId(key), source="cli"))
+        meeting_recall.mark_meeting(db, "private", meeting_id="board", workspace="acme")
+        task = {"task_indexes": [0, 1], "task_transcripts": paths,
+                "task_sessions": {"0": "private", "1": "ordinary"}}
+        row = {"task": task, "parent_session_id": "parent", "dispatched_at": time.time(),
+               "result": {"results": [{"subagent_id": sid, "task_index": i}
+                                      for i, sid in enumerate(("a", "b"))]}}
+
+        def report(sid):
+            return str(_gave_up_completion({"subagent_id": sid, "unit_id": "unit"}, "expired", row))
+
+        refused = report("a")
+        assert "private_tail" not in refused and "ordinary_tail" not in refused
+        assert "ordinary_tail" in report("b")
+        assert "ordinary_tail" not in report("unknown")

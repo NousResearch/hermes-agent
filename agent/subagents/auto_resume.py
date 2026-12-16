@@ -431,14 +431,23 @@ def gave_up_delegation_id(unit_id: Any, sid: str) -> str:
 def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]) -> tuple[dict, dict]:
     """``(event, result)`` of the ONE failed completion, on the route of the unit that reported the last stop, with
     the child's last summary and transcript tail."""
-    from agent.subagents.background import _ROUTING_KEYS, completion_event
-    from agent.subagents.recovery_hints import transcript_tails
+    from agent.subagents.background import _ROUTING_KEYS, _ledger_reader, completion_event
+    from agent.subagents.recovery_hints import cleared_transcript_tails
     sid = record["subagent_id"]
     task, prior = row.get("task") or {}, row.get("result") or {}
     last = next((r for r in (prior.get("results") or [prior]) if r.get("subagent_id") == sid), {})
     index = last.get("task_index", (task.get("task_indexes") or [0])[0])
-    tails = transcript_tails(task.get("task_transcripts") or {})
-    tail = tails.get(str(index)) or tails.get(index) or next(iter(tails.values()), None)
+    # The route may describe several siblings. A missing or withheld tail must never
+    # fall back to another child's transcript, even when only one readable tail remains.
+    key = str(index)
+    paths = task.get("task_transcripts") or {}
+    path = paths.get(key) if last.get("task_index") is not None else None
+    with _ledger_reader() as reader:
+        tails = cleared_transcript_tails(reader, {
+            "parent_session_id": row["parent_session_id"], "task_sessions": task.get("task_sessions") or {},
+            "task_transcripts": {key: path} if path else {},
+        })
+    tail = tails.get(key)
     entry = {"task_index": index, "subagent_id": sid, "status": "failed", "summary": last.get("summary"),
              "error": f"automatic resume {reason}", "auto_gave_up": reason, "failure_reason": record.get("failure_reason"),
              **({"transcript_tail": tail} if tail else {})}

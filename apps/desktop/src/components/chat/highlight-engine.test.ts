@@ -23,7 +23,9 @@ describe('highlightToHtml language fallbacks', () => {
   it.each([
     ['setup.cfg', '[metadata]\nname = demo'],
     ['config.ini', '[core]\neditor = vim'],
-    ['deploy.fish', 'set -x PATH $HOME/bin $PATH']
+    ['deploy.fish', 'set -x PATH $HOME/bin $PATH'],
+    ['changes.diff', '@@ -1 +1 @@\n-previous\n+updated'],
+    ['changes.patch', '@@ -1 +1 @@\n-previous\n+updated']
   ])('colors %s in previews and edit diffs, which resolve the language by file name', (path, code) => {
     const language = shikiLanguageForFilename(path)
 

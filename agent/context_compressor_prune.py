@@ -128,16 +128,16 @@ _REFUSAL_STUB = re.compile(
 
 def fallback_tool_action(name: str, args: str, content: Any, text: str) -> tuple[str, list[str]]:
     cc = _cc()
+    if name == "execute_code" and isinstance(content, str):
+        # Elision breaks JSON and can discard the only refusal or kernel status.
+        stub = cc._summarize_tool_result(name, args, cc._redact_compaction_text(content))
+        return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
     # A pruned refusal is already a summary, not a successful tool payload.
     # Classify before folding multiline targets; render only the redacted stub.
     if isinstance(content, str) and content.startswith(f"[{name}] "):
         if refusal := _REFUSAL_STUB.match(content):
             stub = refusal[0]
             return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
-    if name == "execute_code" and isinstance(content, str):
-        # Elision breaks JSON and can discard the only refusal or kernel status.
-        stub = cc._summarize_tool_result(name, args, cc._redact_compaction_text(content))
-        return cc._compact_fallback_turn(stub), _fallback_outcomes(stub, args)
     stub = cc._summarize_tool_result(name, args, text or "")
     return stub, _fallback_outcomes(stub, args)
 

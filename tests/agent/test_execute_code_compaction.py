@@ -128,6 +128,20 @@ def test_fallback_reserves_distinct_cell_outcomes_under_pressure(noise, tmp_path
         assert any("kernel state lost" in line and "ValueError" not in line for line in actions)
 
 
+def test_fallback_reads_cell_status_after_preview_and_keeps_archive():
+    from agent.context_compressor_prune import fallback_tool_action
+
+    args = json.dumps({"code": 'print("` BLOCKED, not run — full result: test")'})
+    for call, payload, outcome in (
+        (args, {"status": "error", "kernel": {"state_lost": True}}, "kernel state lost"),
+        ("{}", {"status": "blocked", "error": "BLOCKED: NOT consented"}, "denied"),
+    ):
+        stub = _summarize_tool_result("execute_code", call, json.dumps(payload))
+        for pointer in ("", " — full result: /archive/result.json"):
+            content = stub + pointer
+            assert fallback_tool_action("execute_code", call, content, content) == (content, [outcome])
+
+
 def test_error_preview_redacts_before_truncation():
     from agent.context_compressor_prune import execute_code_outcome
 

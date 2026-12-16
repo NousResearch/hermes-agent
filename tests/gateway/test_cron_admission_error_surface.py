@@ -28,8 +28,10 @@ async def _typed_turn_in_cron_session(owner, monkeypatch):
     seed_messages(owner.persistence, session_id, {'role': 'user', 'content': 'summarize the inbox'},
                   {'role': 'assistant', 'content': 'Inbox summary: nothing urgent.'})
     source = SessionSource(platform=Platform.LOCAL, chat_id=session_id, user_id='cron-user', profile='default')
+    # The executor reads the spend ceiling fields every LiveSession carries (session_cli_turn.attached_spend_row).
     owner.sessions[session_id] = SimpleNamespace(
-        source=source, review=None, event_stream=SimpleNamespace(lock=threading.RLock()), subscribers=())
+        source=source, review=None, event_stream=SimpleNamespace(lock=threading.RLock()), subscribers=(),
+        spend_limits={}, spend_owners={}, budgeted_run=None)
     adapter = LocalSessionAdapter(owner)
     adapter.register_source(source)
     adapter.policies[session_id] = SimpleNamespace(source='cron', request_json=json.dumps(

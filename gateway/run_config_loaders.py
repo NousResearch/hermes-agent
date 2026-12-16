@@ -27,8 +27,9 @@ from gateway.restart import (
 )
 from gateway.session import SessionSource
 from gateway.session_state import SERVICE_TIER_UNSET as _SERVICE_TIER_UNSET
-from hermes_cli.config import cfg_get, resolve_ephemeral_system_prompt_from_config
+from hermes_cli.config import cfg_get
 from hermes_cli.fallback_config import get_fallback_chain
+from hermes_cli.personality import resolve_ephemeral_system_prompt
 from utils import is_truthy_value
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
@@ -100,10 +101,10 @@ def _allow_silence_value(value: Any) -> Optional[bool]:
     """One parse for a room's and a platform's ``allow_silence``: a bool as is; a falsy token
     (a quoted ``"false"``) is False at both levels; anything else, a quoted ``"true"`` included,
     is None: opting in to silence takes a real boolean."""
-    from gateway.config import _bool_token
+    from utils.booleans import parse_bool_token
     if isinstance(value, bool):
         return value
-    return False if isinstance(value, str) and _bool_token(value) is False else None
+    return False if isinstance(value, str) and parse_bool_token(value) is False else None
 
 
 def _effective_allow_silence(platform_config, source: SessionSource) -> Optional[bool]:
@@ -188,7 +189,7 @@ class GatewayConfigLoadersMixin:
         prompt = session_env("HERMES_EPHEMERAL_SYSTEM_PROMPT")
         if prompt:
             return prompt
-        return resolve_ephemeral_system_prompt_from_config(_load_gateway_config())
+        return resolve_ephemeral_system_prompt(_load_gateway_config())
 
     def _channel_override(self, platform: Platform, chat_id: str, thread_id, parent_id, source=None):
         """``channel_overrides`` entry for this channel/thread in *source*'s serving profile (the

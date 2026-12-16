@@ -1,5 +1,6 @@
 import type { OwnerScope } from '@/api/client'
 
+import { GeminiCaptionFilter } from './gemini-live-captions'
 import { base64FromBytes, bytesFromBase64, float32ToPcm16, resampleLinear } from './live-pcm'
 import {
   chunkForCommentary,
@@ -13,6 +14,7 @@ import {
   wrapUpInstruction
 } from './voice-live'
 import { mintLiveGrant, takeLiveGrant } from './voice-live-grant'
+import { openTalkOverTap, TalkOverHold, type TalkOverTap } from './voice-talk-over'
 
 /**
  * Gemini Live voice chat: full-duplex native-audio voice frontend over the
@@ -37,6 +39,9 @@ const RECONNECT_ATTEMPTS = 4
 const GO_AWAY_FALLBACK_MS = 4_000
 const USER_SPEAKING_IDLE_MS = 2_500
 const NOTICE_USER_WAIT_MAX_MS = 8_000
+// A spoken notice is answered by a model turn that starts a beat later; a second notice sent before
+// it starts interrupts it. Bounded so a reply that never comes cannot strand the queue.
+const NOTICE_REPLY_START_MAX_MS = 3_000
 const APPEND_CHAR_LIMIT = 1_400
 const FALLBACK_MODEL = 'gemini-2.5-flash-native-audio-latest'
 const MIC_WORKLET_NAME = 'hermes-gemini-mic-capture'
@@ -122,6 +127,8 @@ interface GeminiServerFrame {
 interface PendingNotice {
   text: string
   ignoreUserBusy: boolean
+  /** What Gemini says for it reads out text Hermes handed over (its answer). */
+  relayed?: boolean
   /** Background context (`clientContent`, `turnComplete: false`): read later, never spoken on arrival. */
   silent: boolean
 }
@@ -131,6 +138,10 @@ interface CloseClassification {
   quota: boolean
   message: string
 }
+
+const STALE_RESULT_NOTE =
+  "Stop reading that result: it was produced before the user's latest change and does not include it. " +
+  'Never say it was updated. The updated result follows when Hermes finishes.'
 
 function classifyClose(code?: number, rawReason?: string): CloseClassification {
   const reason = (rawReason ?? '').trim()
@@ -199,12 +210,23 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private micWorkletNode: null | AudioWorkletNode = null
   private micScriptNode: null | ScriptProcessorNode = null
   private micSink: null | GainNode = null
+  /** Reads the user talking over the voice off an uncancelled twin of the mic (voice-talk-over). */
+  private talkOverTap: null | TalkOverTap = null
 
   // Audio playback
   private outCtx: null | AudioContext = null
   private outGain: null | GainNode = null
   private playHead = 0
   private readonly playing = new Set<AudioBufferSourceNode>()
+  /** [start, end) of each scheduled chunk, play-context seconds: when audio really sounds. */
+  private spans: Array<[number, number]> = []
+  /** The voice silenced in place the moment the user talks over it; Gemini's `interrupted` (or
+   *  TALK_OVER_CONFIRM_MS without one, a cough) ends it. */
+  private readonly talkOver = new TalkOverHold(silenced => {
+    if (this.outGain) {
+      this.outGain.gain.value = silenced ? 0 : 1
+    }
+  })
   private modelSpeaking = false
   private lastModelAudioAt = 0
 
@@ -226,6 +248,17 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // Transcript & tool cancellations
   private transcript: LiveTranscriptFragment[] = []
+  /** The model turn in progress answers a relayed notice: it reads out Hermes' text. */
+  private relaying = false
+  /** The relayed reply's turn is complete but its scheduled audio is still playing. */
+  private relayPlaying = false
+  /** When that notice went out: Gemini transcribes the user late, so only a transcript of words the
+   *  mic heard after it (`lastUserVoiceAt`) is new speech that ends the reading. */
+  private relayedAt = 0
+  /** A spoken notice went out and its model turn has not started yet. */
+  private noticeReplyPending = false
+  /** Output transcription cleaned of leaked tool-call text (gemini-live-captions). */
+  private readonly captions = new GeminiCaptionFilter()
   private readonly cancelledCalls = new Set<string>()
 
   sessionId: null | string = null
@@ -415,6 +448,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.sessionId = `gemini_${Date.now()}`
     }
 
+    this.captions.reset()
     await this.openSocket(minted)
     const greeting = typeof minted.greeting === 'string' ? minted.greeting.trim() : ''
 
@@ -627,6 +661,26 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     this.micSink.connect(this.micCtx.destination)
+    const stream = this.micStream
+
+    if (!stream) {
+      return
+    }
+
+    this.handlers.onMicStream?.(stream)
+    const io = {
+      muted: () => this.muted,
+      onTalkOver: () => this.talkOver.heard(),
+      voiceAudible: () => this.voiceAudible()
+    }
+    void openTalkOverTap(stream, io).then(tap => {
+      // The mic closed (hangup) while the twin opened.
+      if (this.micStream !== stream) {
+        tap?.close()
+      } else {
+        this.talkOverTap = tap
+      }
+    })
   }
 
   private async tryAttachWorklet(
@@ -716,6 +770,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   }
 
   private stopMic(): void {
+    this.talkOverTap?.close()
+    this.talkOverTap = null
+
     try {
       if (this.micWorkletNode) {
         this.micWorkletNode.port.onmessage = null
@@ -809,11 +866,15 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     node.start(startAt)
     this.playHead = startAt + buffer.duration
     this.playing.add(node)
+    this.spans = this.spans.filter(([, end]) => end > ctx.currentTime)
+    this.spans.push([startAt, this.playHead])
 
     node.onended = () => {
       this.playing.delete(node)
 
       if (this.playing.size === 0) {
+        this.relayPlaying = false
+
         if (this.modelSpeaking) {
           this.modelSpeaking = false
           this.handlers.onSpeakingChange?.(false)
@@ -844,12 +905,24 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     this.playing.clear()
+    this.relayPlaying = false
+    this.spans = []
     this.playHead = 0
+    this.talkOver.release()
 
     if (this.modelSpeaking) {
       this.modelSpeaking = false
       this.handlers.onSpeakingChange?.(false)
     }
+  }
+
+  /** Gemini's audio is coming out right now: a chunk has started and not ended, and it is not
+   *  silenced. Scheduled-ahead audio and gaps between replies are silence; read as the voice
+   *  playing, they would teach the echo route there is no echo path. */
+  private voiceAudible(): boolean {
+    const now = this.outCtx?.currentTime ?? 0
+
+    return !this.talkOver.silenced && this.spans.some(([at, end]) => at <= now && now < end)
   }
 
   // ── Frame handling ──────────────────────────────────────────────────────────────────────────
@@ -885,7 +958,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       endMs: now,
       speaker,
       startMs: now,
-      text
+      text,
+      ...(speaker === 'assistant' && this.relaying ? { relayed: true as const } : {})
     }
 
     this.transcript.push(fragment)
@@ -1000,6 +1074,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     if (content.interrupted) {
       this.flushPlayback()
       this.turnOpen = false
+      this.relaying = false
+      this.captions.reset()
 
       if (this.goAwayPending) {
         void this.runDeferredGoAway()
@@ -1007,29 +1083,39 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (content.inputTranscription?.text) {
+      if (this.lastUserVoiceAt > this.relayedAt) {
+        this.relaying = false
+      }
+
       this.setUserSpeaking(true)
       this.pushTranscript('user', content.inputTranscription.text)
+    }
+
+    const audio = (content.modelTurn?.parts ?? []).filter(
+      part => part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')
+    )
+
+    if (content.interrupted || content.turnComplete || content.modelTurn?.parts) {
+      this.noticeReplyPending = false
     }
 
     if (content.modelTurn?.parts) {
       this.turnOpen = true
       this.setUserSpeaking(false)
-
-      for (const part of content.modelTurn.parts) {
-        if (part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')) {
-          this.playPcm(part.inlineData.data)
-        }
-      }
+      audio.forEach(part => this.playPcm(part.inlineData?.data ?? ''))
     }
 
-    const spoken = content.outputTranscription?.text?.replace(/<no speech>(\{[^}]*\})?/gi, '')
+    const chunk = content.outputTranscription?.text
+    const spoken = (chunk ? this.captions.push(chunk, audio.length > 0) : '') + (content.turnComplete ? this.captions.end() : '')
 
     if (spoken) {
       this.pushTranscript('assistant', spoken)
     }
 
     if (content.turnComplete) {
+      this.relayPlaying = this.relaying && this.playing.size > 0
       this.completeModelTurn()
+      this.relaying = false
     }
   }
 
@@ -1200,7 +1286,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // ── Quiet-moment notice scheduling ──────────────────────────────────────────────────────────
 
-  private queueNotice(text: string, ignoreUserBusy = false, silent = false): void {
+  private queueNotice(text: string, ignoreUserBusy = false, silent = false, relayed = false): void {
     if (this.finalized || this.closing) {
       return
     }
@@ -1218,7 +1304,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       }
     }
 
-    this.pendingNotices.push({ ignoreUserBusy, silent, text })
+    this.pendingNotices.push({ ignoreUserBusy, relayed, silent, text })
     this.scheduleNotices(0)
   }
 
@@ -1243,7 +1329,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     const now = Date.now()
-    const modelBusy = this.turnOpen || this.playing.size > 0 || now - this.lastModelAudioAt < 600
+    const replyStarting = this.noticeReplyPending && now - this.relayedAt < NOTICE_REPLY_START_MAX_MS
+    const modelBusy = replyStarting || this.turnOpen || this.playing.size > 0 || now - this.lastModelAudioAt < 600
     const ignoreUserBusy = this.pendingNotices.some(entry => entry.ignoreUserBusy)
     const userBusy =
       !ignoreUserBusy &&
@@ -1271,6 +1358,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (text) {
+      this.relaying = notices.some(entry => entry.relayed)
+      this.relayedAt = now
+      this.noticeReplyPending = true
       this.send({ realtimeInput: { text } })
     }
   }
@@ -1290,7 +1380,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
   }
 
-  /** A result Gemini should paraphrase aloud once there is a quiet moment. */
+  /** A result Gemini says aloud, word for word, once there is a quiet moment. */
   speak(_delegationId: null | string, content: string): void {
     const chunks = chunkForCommentary(content)
 
@@ -1299,7 +1389,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     for (const chunk of chunks) {
-      this.queueNotice(`[Task result] ${chunk}`)
+      this.queueNotice(`[Task result] ${chunk}`, false, false, true)
     }
   }
 
@@ -1307,8 +1397,34 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     this.instruct(progressInstruction(note))
   }
 
+  /** The request was replaced (a steer, a newer request, a cancel). Its result still waiting for a
+   *  quiet moment is dropped: read after the user's change, Gemini claimed it reflected the change
+   *  ("I've updated it to Rome") while reading the old numbers. One already being read is cut: its
+   *  scheduled audio stops, and a context note (it interrupts the generation) says it predates the
+   *  change. */
+  dropQueuedSpeech(): void {
+    const kept = this.pendingNotices.filter(entry => !entry.relayed)
+    this.pendingNotices.splice(0, this.pendingNotices.length, ...kept)
+    const reading = this.relaying && (this.turnOpen || this.noticeReplyPending)
+
+    if (reading || this.relayPlaying) {
+      this.relaying = false
+      this.noticeReplyPending = false
+      this.flushPlayback()
+      this.send({
+        clientContent: {
+          turnComplete: false,
+          turns: [{ parts: [{ text: `[Task status] ${STALE_RESULT_NOTE}` }], role: 'user' }]
+        }
+      })
+    }
+  }
+
+  /** The close of a long answer, in Gemini's words but restating Hermes' answer. */
   wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
-    this.instruct(wrapUpInstruction(fullAnswer, remainingItems))
+    const text = wrapUpInstruction(fullAnswer, remainingItems).replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
+
+    this.queueNotice(`[System] ${text}`, true, false, true)
   }
 
   /** Steer Gemini mid-conversation (e.g. "The user has finished speaking. Respond now."). */

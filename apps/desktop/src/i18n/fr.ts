@@ -28,6 +28,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -515,6 +516,7 @@ export const frOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} n'a pas démarré avec votre compte ${vendor} : Auto utilise ${next} pour cet appel.`,
       authFallbackQuota: (engine, account, vendor) => `Votre quota vocal ${account} est épuisé : cet appel ${engine} utilise votre clé API ${vendor} (facturée à la minute).`,
       authFallbackRefused: (engine, account, vendor) => `Votre forfait ${account} a refusé ${engine} : cet appel utilise votre clé API ${vendor} (facturée à la minute).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `Votre clé API ${vendor} n’a pas pu prendre cet appel ${engine} : il utilise vos crédits Nous (facturés à la seconde).` : `Votre forfait ${account} n’a pas pu prendre cet appel ${engine} : il utilise vos crédits Nous (facturés à la seconde).`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} n'a pas pu démarrer avec votre forfait ${account} : le quota vocal est épuisé ou la voix n'est pas incluse. Passez ${engine} sur votre clé API ${vendor} pour continuer.` : `${engine} n'a pas pu démarrer avec votre forfait ${account} : le quota vocal est épuisé ou la voix n'est pas incluse. Ajoutez une clé API ${vendor} pour continuer.`,
       useApiKey: vendor => `Utiliser la clé API ${vendor}`,
       microphoneAccessDenied: 'Accès au microphone refusé.',
@@ -547,6 +549,7 @@ export const frOverrides = {
       speechFailed: p => `Impossible de lire les réponses : ${p} a échoué. Les réponses restent dans le chat ; vérifiez Réglages > Voix.`,
       speechKeyRejected: p => `Impossible de lire les réponses : ${p} a refusé la clé. Corrigez-la dans Réglages > Voix.`,
       speechProviderUnknown: 'le fournisseur vocal',
+      speechUnavailable: 'Impossible de lire les réponses : aucune voix n\'est configurée pour cet agent. Les réponses restent dans le chat.',
       recordingFailed: "Échec de l'enregistrement vocal",
       sayStopToEnd: phrase => `Dites « ${phrase} » pour terminer la conversation vocale.`,
       transcriptionFailed: 'Échec de la transcription vocale',
@@ -556,6 +559,8 @@ export const frOverrides = {
       liveEnded: 'Session vocale en direct terminée',
       liveEndedConnectionLost: 'La session vocale en direct a perdu sa connexion.',
       liveEndedClosed: 'La session vocale en direct a été fermée par le service.',
+      liveEndedSessionLimit: 'L’appel vocal en direct a atteint la limite de 10 minutes du service.',
+      liveCallAgain: 'Rappeler',
       liveError: 'Voix en direct',
       liveDelegationFailed: 'Impossible de transmettre la demande à Hermes',
       liveUnavailable: reason =>
@@ -680,6 +685,7 @@ export const frOverrides = {
       'composer.focus': 'Mettre le focus sur le compositeur',
       'composer.modelPicker': 'Ouvrir le sélecteur de modèle',
       'composer.voice': 'Démarrer / arrêter la conversation vocale',
+      'composer.dictate': 'Démarrer / arrêter la dictée',
       'composer.reasoningUp': 'Augmenter le niveau de raisonnement',
       'composer.reasoningDown': 'Réduire le niveau de raisonnement',
       'view.toggleSidebar': 'Basculer la barre latérale des sessions',
@@ -1011,6 +1017,7 @@ export const frOverrides = {
       saving: 'Enregistrement…',
       updated: 'Élément enregistré mis à jour',
       keepSecretPlaceholder: 'Laisser vide pour conserver',
+      editOutdated: 'Cet élément a changé. Fermez-le et rouvrez-le pour modifier la dernière version.',
       editUnsupported:
         'Cette version de Hermes ne peut pas encore modifier les éléments enregistrés. Mettez Hermes à jour, ou supprimez cet élément et ajoutez-le de nouveau.',
       otpField: "Clé d'authentificateur",
@@ -1163,6 +1170,8 @@ export const frOverrides = {
       },
       backdropTitle: 'Arrière-plan de la conversation',
       backdropDesc: "L'image de statue discrète derrière la conversation.",
+      edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
+      edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
       userBubbleTitle: 'Bulle des messages',
       userBubbleDesc: 'Transparence de vos messages : fond opaque à 0 ; seul le contour reste visible à 100.',
       textDirectionTitle: 'Sens du texte',
@@ -1261,6 +1270,11 @@ export const frOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': 'Appeler directement les fournisseurs vocaux',
+      'stt.streaming': 'Transcription en direct',
+      'stt.openai.streamingModel': 'Modèle de transcription en direct OpenAI',
+      'stt.xai.model': 'Modèle STT xAI',
+      'stt.deepinfra.model': 'Modèle STT DeepInfra',
       model: 'Modèle par défaut',
       modelContextLength: 'Fenêtre de contexte du modèle principal (forçage)',
       fallbackProviders: 'Modèles de secours',
@@ -1324,7 +1338,7 @@ export const frOverrides = {
         conciseResponses: 'Réponses parlées courtes',
         maxRecordingSeconds: "Durée maximale d'enregistrement",
         autoTts: 'Lire les réponses à haute voix',
-        voiceChatMode: 'Mode de conversation vocale',
+        voiceChatMode: 'Type d’appel',
         gptLive: {
           voice: 'Voix GPT-Live',
           instructions: 'Personnalité GPT-Live'
@@ -1334,6 +1348,11 @@ export const frOverrides = {
           model: 'Modèle Grok Voice',
           voice: 'Voix Grok Voice',
           instructions: 'Persona Grok Voice'
+        },
+        elevenlabsLive: {
+          model: 'Modèle ElevenLabs Realtime',
+          voice: 'Voix ElevenLabs Realtime',
+          instructions: 'Persona ElevenLabs Realtime'
         },
         geminiLive: {
           model: 'Modèle Gemini Live',
@@ -1453,6 +1472,10 @@ export const frOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Quand cette app est connectée à une machine distante, elle appelle elle-même les fournisseurs de reconnaissance et de synthèse vocale avec les réglages et la clé de cette machine, au lieu de faire transiter l’audio par elle. Désactivé : tout l’audio passe par la machine.',
+      'stt.streaming':
+        'Affiche le texte pendant que vous parlez (OpenAI, xAI, ElevenLabs). En cas d’échec, l’enregistrement est utilisé.',
       model: 'Utilisé pour les nouvelles conversations sauf si vous choisissez un autre modèle dans le compositeur.',
       modelContextLength:
         'Remplace la fenêtre de contexte détectée du modèle de conversation PRINCIPAL uniquement (en jetons). Laissez 0 pour utiliser la valeur détectée du modèle sélectionné. N’affecte pas les modèles auxiliaires/MoA.',
@@ -1520,7 +1543,7 @@ export const frOverrides = {
         conciseResponses: 'Demande quelques phrases courtes et faciles à dire (sans tableaux ni blocs de code) quand la réponse sera lue à voix haute. Désactivez pour traiter la dictée comme une saisie au clavier.',
         autoTts: "Lit automatiquement les réponses de l'assistant à voix haute.",
         voiceChatMode:
-          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Fonctionne avec votre connexion ChatGPT ou une clé API OpenAI (avec la clé, la couche vocale est facturée 0,05 $ par minute) ; les comptes ci-dessous choisissent lequel.',
+          'chained : reconnaissance vocale → Hermes → synthèse vocale avec les fournisseurs ci-dessous. gpt-live : un modèle vocal OpenAI full-duplex (gpt-live-1.1) écoute et parle, et confie chaque vraie demande à Hermes — le modèle que vous avez sélectionné répond avec l’ensemble des outils. Fonctionne avec votre connexion ChatGPT ou une clé API OpenAI (avec la clé, la couche vocale est facturée 0,05 $ par minute) ; les comptes ci-dessous choisissent lequel. En mode Auto, gpt-live utilise d’abord la connexion, puis la clé, et en dernier vos crédits Nous (compte Nous avec accès payant, facturés à la seconde), y compris quand les autres ne peuvent pas prendre l’appel.',
         gptLive: {
           voice: 'Voix du mode GPT-Live. Les identifiants de voix personnalisés sont acceptés.',
           instructions:
@@ -1531,6 +1554,11 @@ export const frOverrides = {
           model: 'Modèle vocal temps réel de xAI utilisé pour le chat vocal en duplex intégral.',
           voice: 'Voix pour le mode Grok Voice.',
           instructions: 'Phrases supplémentaires pour la persona Grok Voice (ton, rythme, langue). Hermes conserve son propre prompt système.'
+        },
+        elevenlabsLive: {
+          model: 'Modèle ElevenLabs Realtime : Mini est le plus rapide et le moins cher, Max réfléchit avant de répondre.',
+          voice: 'Voix du mode ElevenLabs Realtime (un nom de voix ElevenLabs Realtime).',
+          instructions: 'Phrases supplémentaires pour la persona vocale ElevenLabs (ton, rythme, langue). Hermes conserve son propre prompt système.'
         },
         geminiLive: {
           model: 'Modèle audio natif Gemini Live utilisé pour la conversation vocale en duplex intégral.',
@@ -1697,6 +1725,9 @@ export const frOverrides = {
         "Taille maximale d'un fichier local que Desktop chargera pour les aperçus et les pièces jointes image, en Mo. La valeur par défaut est 16. Les pièces jointes distantes non-image utilisent une limite distincte de 256 Mo. Une valeur très élevée charge le fichier entier en mémoire et peut figer ou planter l'application.",
       attachmentSizeUnit: 'Mo',
       attachmentSizeLabel: 'Taille maximale de chargement des aperçus / images en mégaoctets',
+      voiceShortcutHintTitle: 'Raccourci d’enregistrement vocal',
+      voiceShortcutHintDesc:
+        'Définissez le raccourci d’enregistrement vocal dans Réglages → Raccourcis clavier (« Démarrer / arrêter la conversation vocale »). La valeur de configuration voice.record_key ne s’applique qu’à la CLI et à la TUI.',
       desktopReadAloudTitle: 'Lire les réponses à haute voix dans cette app',
       desktopReadAloudDesc:
         "Lit chaque réponse terminée dans Desktop. Même interrupteur que celui du compositeur ; il s'applique à toutes les fenêtres ouvertes, et le désactiver coupe une réponse en pleine phrase. « Lire les réponses à haute voix » ci-dessous concerne la messagerie et la CLI.",
@@ -1747,7 +1778,29 @@ export const frOverrides = {
       shortcutDesc: 'Nécessite au moins un modificateur, par ex. CommandOrControl+Shift+Espace.',
       active: 'Le raccourci est actif.',
       takenBy: 'Une autre application utilise déjà ce raccourci — choisissez-en un autre.',
-      invalidShortcut: 'Raccourci invalide. Incluez au moins une touche modificateur.'
+      invalidShortcut: 'Raccourci invalide. Incluez au moins une touche modificateur.',
+      ask: 'Demander à Hermes…',
+      disconnected: 'Hors ligne — ouvrez Hermes pour vous reconnecter',
+      sendTo: 'Envoyer à',
+      targetSession: 'Session cible',
+      currentChat: 'Discussion actuelle',
+      newSession: 'Nouvelle session',
+      captureExpired: 'Cette capture de fenêtre a expiré.',
+      unconfirmed: 'Envoi non confirmé. Vérifiez la discussion avant de renvoyer. Échap pour fermer.',
+      sendFailed: 'Impossible d’envoyer le message.',
+      wrongChat: 'Le message a peut-être été envoyé dans une autre discussion. Vérifiez avant de le renvoyer.',
+      attachWindow: 'Fenêtre…',
+      windowSearch: 'Chercher une fenêtre par nom',
+      windowNone: 'Aucune fenêtre ouverte ne correspond.',
+      windowRemove: 'Retirer la fenêtre',
+      windowCaptureFailed: 'Cette fenêtre est fermée ou n’a pas pu être capturée. Rien n’a été joint.',
+      windowExpired: 'Cette liste de fenêtres est périmée. Relancez la recherche.',
+      windowPermission: 'Autorisez l’enregistrement de l’écran pour Hermes afin de capturer la fenêtre d’une autre app.',
+      windowOwnerUnavailable: 'Impossible de vérifier à quelle application appartiennent ces fenêtres. Essayez une fenêtre d’une autre application.',
+      windowX11FrameUnavailable: 'Impossible de vérifier les cadres X11. Utilisez un gestionnaire qui attribue un cadre à chaque fenêtre ou envoyez seulement le texte.',
+      windowX11Unavailable: 'Liste des fenêtres indisponible. Vérifiez que X11 ou XWayland fonctionne et que xprop et xwininfo sont installés.',
+      windowListFailed: 'Impossible de lister les fenêtres ouvertes.',
+      windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.'
     },
     credentials: {
       pasteKey: 'Coller la clé',
@@ -1804,6 +1857,10 @@ export const frOverrides = {
         'Hermes est mis à jour et redémarré sur chacun d’eux. Les tours en cours s’arrêtent jusqu’à son retour.',
       updateSkippedCloud: 'Gérée par Hermes Cloud',
       updateSkippedTargetChanged: 'Non mise à jour : elle pointe désormais vers une autre adresse que celle confirmée',
+      updateUpToDate: 'À jour',
+      updateAvailableShort: 'Mise à jour disponible',
+      updateAllNothing: 'Toutes les instances sont à jour.',
+      updateAllUnknown: 'Vérification impossible, laissée telle quelle',
       kindLocal: 'Locale',
       kindRemote: 'Gateway distante',
       kindCloud: 'Hermes Cloud',
@@ -2435,6 +2492,9 @@ export const frOverrides = {
       clearDirFailed: 'Impossible de vider le répertoire par défaut'
     },
     backup: {
+      restoreUnknown:
+        'Impossible de savoir si la restauration est terminée. L’agent reste réservé. « Vérifier à nouveau » consulte l’état sans relancer la restauration.',
+      sourceChanged: 'L’adresse source a changé ou n’a pas pu être vérifiée. Recommencez pour confirmer la source avant le transfert.',
       unavailableHere:
         'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
     },
@@ -2853,7 +2913,7 @@ export const frOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} actifs`,
     failedCount: count => `${count} échoués`,
-    toolsCount: count => `${count} outils`,
+    toolsCount: count => `${count} outil${count > 1 ? 's' : ''}`,
     filesCount: count => `${count} fichiers`,
     updatedAgo: age => `mis à jour il y a ${age}`,
     ageNow: 'maintenant',
@@ -3907,6 +3967,9 @@ export const frOverrides = {
     noMatch: query => `Aucune session ne correspond à « ${query} ».`,
     results: 'Résultats',
     pinned: 'Épinglées',
+    resizePinned: 'Redimensionner les épinglées (double-clic pour réinitialiser)',
+    hidePinnedDetails: 'Masquer le profil et le gateway',
+    showPinnedDetails: 'Afficher le profil et le gateway',
     sessions: 'Sessions',
     terminal: 'Terminal',
     files: 'Fichiers',
@@ -4076,23 +4139,33 @@ export const frOverrides = {
     voiceEngine: 'Moteur de conversation vocale',
     voiceEngineChained: 'Reconnaissance vocale + voix Hermes',
     voiceEngineLive: 'GPT-Live (duplex intégral, délègue à Hermes)',
-    voiceEngineLiveNeedsKey: 'GPT-Live : connectez-vous ou ajoutez une clé API OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live : connectez-vous à Nous ou ChatGPT, ou ajoutez une clé API OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live : ajoutez une clé API Gemini',
-    voiceEngineNotInNous: 'Les voix en direct utilisent votre propre compte OpenAI, xAI ou Google, pas votre abonnement Nous. Reconnaissance vocale + voix Hermes fonctionne avec Nous.',
-    voiceAccessDescription: 'Les voix en direct utilisent votre abonnement ou votre propre clé API. Avec les deux, l\'abonnement passe en premier et la clé API prend le relais quand le quota vocal du forfait est épuisé.',
+    voiceEngineNotInNous: 'GPT-Live utilise votre compte Nous (accès payant), votre connexion ChatGPT ou une clé OpenAI ; les autres voix en direct utilisent votre propre compte xAI, Google ou ElevenLabs. La transcription + la voix Hermes fonctionnent avec Nous.',
+    voiceAccessDescription: 'Les voix en direct utilisent votre abonnement, votre propre clé API ou (GPT-Live) votre compte Nous. En Auto, votre abonnement passe en premier, puis votre clé API, puis vos crédits Nous, chacun quand le précédent ne peut pas prendre l’appel.',
     voiceAccessUse: engine => `${engine} utilise`,
     voiceAccessAuto: 'Abonnement d\'abord, puis clé API',
+    voiceAccessAutoNous: 'Abonnement d’abord, puis clé API, puis Nous',
     voiceAccessSubscriptionOnly: 'Abonnement uniquement',
     voiceAccessApiKeyOnly: vendor => `Clé API ${vendor} uniquement`,
+    voiceAccessNousOnly: 'Crédits Nous uniquement',
     voiceAccessSignedIn: account => `Connexion ${account} : active`,
     voiceAccessNotSignedIn: account => `Connexion ${account} : non connectée`,
-    voiceAccessNoSubscription: 'Aucun abonnement n\'inclut Gemini Live : il faut une clé API Gemini.',
+    voiceAccessNoSubscription: (engine, vendor) => `${engine} n’a pas d’option de connexion : il fonctionne avec votre clé API ${vendor}.`,
     voiceAccessKeyAdded: vendor => `Clé API ${vendor} : ajoutée`,
     voiceAccessKeyMissing: vendor => `Clé API ${vendor} : non ajoutée`,
+    voiceAccessNous: held => (held ? 'Crédits Nous : disponibles (compte Nous payant)' : 'Crédits Nous : indisponibles (compte Nous payant requis)'),
+    voiceAccessNousRefresh: 'Crédits Nous : votre connexion Nous sera actualisée au début d’un appel',
     voiceAccessAddKey: 'Ajouter une clé API',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Prochain appel : votre forfait ${account}, puis votre clé API s'il est épuisé` : `Prochain appel : votre forfait ${account}`),
+    voiceAccessNextSubscription: account => `Prochain appel : votre forfait ${account}`,
+    voiceAccessNextChain: steps => `Prochain appel : ${steps}, chacun quand le précédent ne peut pas prendre l’appel`,
+    voiceAccessThen: (before, after) => `${before}, puis ${after}`,
+    voiceAccessStepPlan: account => `votre forfait ${account}`,
+    voiceAccessStepApiKey: vendor => `votre clé API ${vendor}`,
+    voiceAccessStepNous: 'vos crédits Nous',
     voiceAccessNextApiKey: vendor => `Prochain appel : votre clé API ${vendor} (facturée à la minute)`,
+    voiceAccessNextNous: 'Prochain appel : vos crédits Nous (facturés à la seconde)',
     voiceAccessNextNone: 'Prochain appel : pas encore disponible.',
     voiceAccessNextPinned: 'Prochain appel : indisponible avec ce choix. Connectez-vous ou choisissez une autre option ci-dessus.',
     voiceEngineChangeFailed: 'Impossible de changer le moteur de conversation vocale',
@@ -4103,6 +4176,9 @@ export const frOverrides = {
     voiceEngineAutoPicked: name => `Automatique — ${name}`,
     voiceEngineGrokLive: 'Grok Voice (duplex intégral, délègue à Hermes)',
     voiceEngineGrokLiveNeedsKey: 'Grok Voice : connectez-vous ou ajoutez une clé API xAI',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (duplex intégral, délègue à Hermes)',
+    voiceEngineElevenLabsLiveNeedsKey: 'ElevenLabs Realtime : ajoutez une clé API ElevenLabs',
+    voiceEngineElevenLabsLiveShort: 'ElevenLabs',
     voiceEngineGrokLiveShort: 'Grok Voice',
     voiceEngineSignIn: account => `Se connecter avec ${account}`,
     voiceDictation: 'Dictée vocale',
@@ -4313,6 +4389,7 @@ export const frOverrides = {
       criterionLabel: 'Critère',
       pauseGoal: "Mettre l'objectif en pause",
       resumeGoal: "Reprendre l'objectif",
+      continueGoal: turns => `Continuer ${turns} tours de plus`,
       resumeNow: 'Reprendre maintenant',
       clearGoal: "Supprimer l'objectif",
       clearGoalConfirmTitle: "Supprimer l'objectif ?",
@@ -4360,6 +4437,9 @@ export const frOverrides = {
       stopLoopConfirmTitle: 'Arrêter la boucle ?',
       stopLoopConfirmBody: 'Voulez-vous vraiment arrêter cette boucle ?',
       dismissLoop: 'Masquer la boucle',
+      dismissGoal: 'Masquer l’objectif',
+      goalIdleHours: hours => `inactif depuis ${hours} h`,
+      goalIdleDays: days => `inactif depuis ${days} j`,
       loopPromptLabel: 'Consigne',
       loopCadenceLabel: 'Fréquence',
       loopUntilLabel: "Condition d'arrêt",
@@ -4889,6 +4969,7 @@ export const frOverrides = {
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Machine Hermes Cloud',
       deviceActions: device => `Détails et actions de l’appareil : ${device}`,
       expandAgentsFor: device => `Développer les agents de ${device}`,
       collapseAgentsFor: device => `Réduire les agents de ${device}`,
@@ -4998,6 +5079,16 @@ export const frOverrides = {
         toggle: 'Ressources système'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `L’usage n’a pas pu être actualisé (prochain essai ${when})`,
+          freshChat: 'Tous les chats de ce forfait le partagent. Un nouveau chat libère du contexte, pas du quota.',
+          lastRead: ago => `Dernière lecture ${ago}, pas en direct.`,
+          resetsIn: when => `réinitialisé dans ${when}`,
+          throttled: when => `Les lectures d’usage sont limitées (prochain essai ${when})`,
+          title: 'Quota du forfait',
+          unavailable: 'Utilisation indisponible pour le moment',
+          used: percent => `${percent} utilisé`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -5115,9 +5206,9 @@ export const frOverrides = {
     binaryTitle: 'Cela ressemble à un fichier binaire',
     binaryBody: label => `L'aperçu de ${label} peut afficher du texte illisible.`,
     largeTitle: 'Ce fichier est volumineux',
-    largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
+    largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
-    truncated: 'Affichage des 512 Ko premiers.',
+    truncated: 'Aperçu tronqué à la limite de taille.',
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
@@ -5150,7 +5241,8 @@ export const frOverrides = {
       sentTitle: 'Envoyé à la conversation',
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
-    web: frPreviewWeb
+    web: frPreviewWeb,
+    reportExport: frReportExport
   },
   interfaceMode: {
     title: 'Mode d’interface',
@@ -5461,6 +5553,10 @@ export const frOverrides = {
       errorRetryAtResetShort: time => `Réessayer à ${time}`,
       errorRateLimitResetBody: (provider, time) =>
         `Vous avez atteint la limite de requêtes de ${provider}. Elle se réinitialise à ${time}.`,
+      errorRateLimitQuotaTitle: provider => `Limite d'utilisation de ${provider} atteinte`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Votre limite d'utilisation de ${provider} a été réinitialisée. Réessayez pour l'envoyer à nouveau.`,
+      errorResolvedNote: title => `${title} · Résolu, une réponse suivante est arrivée.`,
       errorGenericProvider: "Le service d'IA",
       errorToastTitle: "Hermes n'a pas pu terminer la réponse",
       errorRetry: 'Réessayer',
@@ -5849,6 +5945,7 @@ export const frOverrides = {
     newChatsProfile: name => `Les nouvelles conversations utiliseront le profil ${name}.`,
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
+    sttCheckFailed: 'Impossible de vérifier si la reconnaissance vocale est activée pour cet agent. Réessayez.',
     stopFailed: "Échec de l'arrêt",
     stopRetry: 'Réessayer',
     regenerateFailed: 'Échec de la régénération',

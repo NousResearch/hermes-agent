@@ -113,7 +113,7 @@ describe('browser-hosted Desktop bridge', () => {
     vi.stubGlobal('fetch', fetchMock)
     expect(installBrowserDesktopBridge()).toBe(true)
 
-    await expect(win.hermesDesktop!.getVersion()).resolves.toMatchObject({ appVersion: '0.21.5+1913' })
+    await expect(win.hermesDesktop!.getVersion()).resolves.toMatchObject({ appVersion: '0.21.5+1913', backendVersion: '0.21.5+1913' })
     expect((fetchMock.mock.calls[0] as [URL])[0].pathname).toBe('/hermes/api/health')
     // '' is About's "version unavailable" state.
     await expect(win.hermesDesktop!.getVersion()).resolves.toMatchObject({ appVersion: '' })

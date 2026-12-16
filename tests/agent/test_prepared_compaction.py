@@ -11,7 +11,8 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
   cannot publish (a same-session rebind keeps the candidate);
-* manual, focus, overflow-recovery and memory-context compactions summarise fresh, and memory-provider
+* ``/compress here N``, focus, overflow-recovery and memory-context compactions summarise fresh (a plain
+  manual one splices: test_prepared_compaction_manual.py), and memory-provider
   context stops further passes;
 * a splice leaves the live compressor as the inline call would: main-model fallback state and telemetry.
 """
@@ -134,14 +135,16 @@ def test_config_flag_reaches_the_compressor_through_the_loader(tmp_path, monkeyp
     from hermes_cli.config import DEFAULT_CONFIG, load_config_readonly
 
     agent = SimpleNamespace(model="m", provider="openrouter", api_mode="chat_completions", quiet_mode=True)
-    assert DEFAULT_CONFIG["compression"]["prepare_ahead"] is False
-    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is False
+    assert DEFAULT_CONFIG["compression"]["prepare_ahead"] is True
+    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is True
+    # The gateway reads the user file with no defaults merged: an absent key is still on there.
+    assert _parse_compression_config(agent, {}).prepare_ahead is True
 
     home = tmp_path / "profile"
     home.mkdir()
-    (home / "config.yaml").write_text("compression:\n  prepare_ahead: true\n", encoding="utf-8")
+    (home / "config.yaml").write_text("compression:\n  prepare_ahead: false\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(home))
-    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is True
+    assert _parse_compression_config(agent, load_config_readonly()).prepare_ahead is False
 
 
 # --------------------------------------------------------------------------- the pass
@@ -371,8 +374,8 @@ def test_changed_prefix_never_splices(change):
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"force": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
-], ids=["manual", "focus", "overflow-recovery", "memory-context"])
+    {"fresh_summary": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
+], ids=["here", "focus", "overflow-recovery", "memory-context"])
 def test_fresh_summary_paths_ignore_and_drop_the_candidate(kwargs):
     cc = _compressor()
     msgs = _messages(30)
@@ -673,10 +676,9 @@ def test_turn_that_crosses_the_trigger_splices_the_summary_prepared_during_its_t
 
     from run_agent import AIAgent
 
-    if prepare_ahead:
-        Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
-            "compression:\n  prepare_ahead: true\n", encoding="utf-8",
-        )
+    Path(os.environ["HERMES_HOME"], "config.yaml").write_text(
+        f"compression:\n  prepare_ahead: {'true' if prepare_ahead else 'false'}\n", encoding="utf-8",
+    )
     tool_defs = [{"type": "function", "function": {
         "name": "web_search", "description": "search", "parameters": {"type": "object", "properties": {}},
     }}]

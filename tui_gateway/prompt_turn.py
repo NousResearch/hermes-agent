@@ -10,8 +10,10 @@ post-turn follow-ups (queued prompt, goal continuation, notifications).
 from __future__ import annotations
 
 import dataclasses
+from typing import Any
 
 from tui_gateway import user_device_sidecar
+from session_rules.automation import DEFAULT_MAX_TURNS
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -96,9 +98,9 @@ def _active_goal_manager(session: dict, *, judging: bool = False):
     whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
-        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
+        max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", DEFAULT_MAX_TURNS) or DEFAULT_MAX_TURNS)
     except Exception:
-        max_turns = 20
+        max_turns = DEFAULT_MAX_TURNS
     goal_mgr = GoalManager(
         session_id=str(session.get("session_key") or ""), default_max_turns=max_turns)
     return goal_mgr if (goal_mgr.judges_after_turn() if judging else goal_mgr.is_active()) else None
@@ -177,7 +179,10 @@ def _admit_prompt_turn(
             return None
         images = list(session.get("attached_images", []) if image_paths is None else image_paths)
         if image_paths is None:
+            # Queued audio/video ride with the images; _route_turn_images splits them by kind.
+            images += session.get("attached_media") or []
             session["attached_images"] = []
+            session["attached_media"] = []
         inflight = session.get("inflight_turn")
         # A retained failed turn (see _fail_inflight_turn) is a stale leftover
         # by the time a new turn starts — replace it, never append onto it.
@@ -240,37 +245,68 @@ class _TurnScopes:
     profile: Any = None
 
 
-def _route_turn_images(agent, prompt: Any, images: list[str]) -> Any:
-    """Run message for a turn with attached images: "native" content parts, or "text" path
-    references the agent analyzes in-loop (never blocking submit on vision calls).
-    Decision table: agent/image_routing.py."""
+def _route_turn_images(agent, prompt: Any, attachments: list[str]) -> Any:
+    """Run message for a turn with attached images, audio files and videos: native content parts
+    for each kind the route takes, else path notes the agent handles in-loop (never blocking submit
+    on vision calls). Decision tables: agent/image_routing.py, agent/media_input.py."""
+    from tui_gateway.session_history import _build_image_ref_message
+    from agent.media_input import split_media_paths
+    images, audio, video = split_media_paths(attachments)
+    modes = {"image": "text", "audio": "text", "video": "text"}
     try:
-        from agent.image_routing import build_native_content_parts, decide_image_input_mode
+        from agent.image_routing import decide_image_input_mode
+        from agent.media_input import decide_media_input_mode
         from hermes_cli.config import load_config as _tui_load_config
         _provider, _model = _active_image_routing_identity(agent)
-        mode = decide_image_input_mode(
-            _provider, _model, _tui_load_config(),
-            requested_provider=getattr(agent, "requested_provider", ""))
-        if getattr(agent, "api_mode", "") == "codex_app_server":
-            mode = "text"
-    except Exception as _img_exc:
-        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}",
-              file=sys.stderr)
-        mode = "text"
-    if mode != "native":
-        return _build_image_ref_message(prompt, images)
-    try:
-        parts, skipped = build_native_content_parts(prompt, images)
-        if skipped:
-            print(
-                f"[tui_gateway] native image attachment skipped {len(skipped)} unreadable path(s)",
-                file=sys.stderr)
-        if any(p.get("type") == "image_url" for p in parts):
-            return parts
-    except Exception as _img_exc:
-        print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}",
-              file=sys.stderr)
-    return _build_image_ref_message(prompt, images)
+        cfg = _tui_load_config()
+        requested = getattr(agent, "requested_provider", "") or ""
+        api_mode = getattr(agent, "api_mode", "") or ""
+        modes["image"] = decide_image_input_mode(_provider, _model, cfg, requested_provider=requested)
+        for kind in ("audio", "video"):
+            modes[kind] = decide_media_input_mode(
+                kind, _provider, _model, cfg, requested_provider=requested, api_mode=api_mode)
+        if api_mode == "codex_app_server":
+            modes = dict.fromkeys(modes, "text")
+    except Exception as _img_exc:  # health: allow BLE001 -- routing must degrade to path notes, never drop the turn
+        print(f"[tui_gateway] image_routing decision failed, defaulting to text: {_img_exc}", file=sys.stderr)
+    native_images = images if modes["image"] == "native" else []
+    native_audio = audio if modes["audio"] == "native" else []
+    native_video = video if modes["video"] == "native" else []
+    text_audio = [a for a in audio if a not in native_audio]
+    text_video = [v for v in video if v not in native_video]
+    text_images = [i for i in images if i not in native_images]
+    if native_images or native_audio or native_video:
+        try:
+            from agent.media_input import build_native_media_parts
+            parts, skipped = build_native_media_parts(
+                _media_ref_text(prompt, text_audio, text_video) if (text_audio or text_video) else prompt,
+                native_images, audio_paths=native_audio, video_paths=native_video,
+                video_audio=modes["audio"] == "native")
+            for path, reason in skipped:
+                print(f"[tui_gateway] native attachment skipped ({reason}): {path}", file=sys.stderr)
+            if (notes := _media_ref_notes([p for p, _ in skipped if p in native_audio],
+                                          [p for p, _ in skipped if p in native_video])) and parts:
+                parts[0] = {"type": "text", "text": f"{notes}\n\n{parts[0]['text']}"}
+            if any(p.get("type") != "text" for p in parts):
+                if text_images:
+                    parts[0] = {"type": "text", "text": _build_image_ref_message(parts[0]["text"], text_images)}
+                return parts
+        except Exception as _img_exc:  # health: allow BLE001 -- a failed native attach falls back to path notes
+            print(f"[tui_gateway] native attach failed, falling back to text: {_img_exc}", file=sys.stderr)
+    text = _media_ref_text(prompt, audio, video) if (audio or video) else prompt
+    return _build_image_ref_message(text, images) if images else text
+
+
+def _media_ref_notes(audio: list[str], video: list[str]) -> str:
+    """Path notes for clips the model cannot take natively (the agent can hand them to a tool)."""
+    return "\n".join([*(f"[The user attached an audio file at: {p}]" for p in audio),
+                      *(f"[The user attached a video at: {p}]" for p in video)])
+
+
+def _media_ref_text(prompt: Any, audio: list[str], video: list[str]) -> str:
+    notes = _media_ref_notes(audio, video)
+    text = prompt if isinstance(prompt, str) else ""
+    return f"{notes}\n\n{text}" if text else f"{notes}\n\nWhat's in this attachment?"
 
 
 def _start_turn_voice() -> tuple[Any, bool]:
@@ -781,6 +817,7 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     # delegation takes only the voice reasoning (it keeps the session's model and its own note)
     agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
     agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
+    agent._voice_aside_pending = session.pop("voice_aside", None)
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 
@@ -828,11 +865,12 @@ def _invoke_agent(
         _interim_assistant_cb if _load_interim_assistant_messages() else None)
     # A synthesized turn is typed at turn START so a crash persist writes a timeline event,
     # not a raw user bubble; the post-turn stamp is the fallback for an older agent.
+    from tui_gateway.session_history import _persist_turn_message
     st.run_kwargs = run_kwargs = {
         "conversation_history": list(st.history),
         "stream_callback": _stream,
         "persist_user_message": (
-            _build_persist_user_message(prompt, images, run_message) if images else prompt)}
+            _persist_turn_message(prompt, images, run_message) if images else prompt)}
     try:
         run_params = inspect.signature(agent.run_conversation).parameters
     except (TypeError, ValueError):
@@ -937,6 +975,14 @@ def _absorb_turn_result(
     return status_note
 
 
+def _unsaved_marks(result: dict) -> dict:
+    """A reply the store did not take (``turn_finalizer._stamp_unsaved``): the same ``unsaved`` and
+    ``warning`` the session authority's ``message.complete`` carries."""
+    if not isinstance(result.get("unsaved"), str):
+        return {}
+    return {"unsaved": result["unsaved"], "warning": result.get("warning")}
+
+
 def _persisted_turn_receipt(st: _TurnRun, raw: Any, status: str) -> dict | None:
     """Committed row addresses of this turn (``agent.persisted_turn_receipt``); the pre-turn
     prefix is unchanged when every history row kept its committed row id."""
@@ -1012,6 +1058,7 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
         payload["reasoning"] = last_reasoning
     if status_note:
         payload["warning"] = status_note
+    payload.update(_unsaved_marks(result))
     # A runtime that delivers its final message as an interim (the Codex app-server bridge routes every
     # completed agentMessage there) never sets response_previewed; the client would render it twice (#125951).
     was_delivered = getattr(agent, "_interim_text_was_delivered", None)

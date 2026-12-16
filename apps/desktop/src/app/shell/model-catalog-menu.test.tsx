@@ -526,6 +526,24 @@ describe('the catalog owns model curation', () => {
     })
   })
 
+  it('keeps Enter on the first search match when a refresh inserts a model above it', async () => {
+    getGlobalModelOptions.mockResolvedValueOnce({
+      providers: [{ models: ['gemini-2.5-flash'], name: 'Google', slug: 'google' }]
+    })
+    const select = renderMenu()
+    await screen.findByText('Gemini 2.5')
+    const input = screen.getByRole('textbox', { name: 'Search models' })
+
+    fireEvent.change(input, { target: { value: 'gemini' } })
+    await act(() => queryClient.invalidateQueries({ queryKey: ['model-options'] }))
+    await screen.findByText(/3\.1 Pro/i)
+    await act(async () => {
+      fireEvent.keyDown(input, { key: 'Enter' })
+    })
+
+    expect(select).toHaveBeenCalledWith('gemini-2.5-flash', 'google', undefined)
+  })
+
   it('offers Edit Models without the host wiring it up', async () => {
     renderMenu()
     await screen.findByText(/Gemini 3\.1 Pro/i)

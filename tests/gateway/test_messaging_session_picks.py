@@ -58,6 +58,24 @@ def _mutate(sid, fences, operation, payload, request_id):
 
 
 @pytest.mark.asyncio
+async def test_a_messaging_chat_opens_with_its_model_and_effort(tmp_path, monkeypatch):
+    """Desktop paints the composer's model and effort pills from the resume reply's ``info``; a messaging
+    chat builds no agent on open, so no later ``session.info`` fills them in (the pills stayed dots)."""
+    import gateway.run as gateway_run
+    monkeypatch.setattr(gateway_run, '_hermes_home', tmp_path)
+    (tmp_path / 'config.yaml').write_text(
+        'model:\n  default: cfg-model\n  provider: custom\n  base_url: http://127.0.0.1:9/v1\n'
+        'agent:\n  reasoning_effort: high\n', encoding='utf-8')
+    runner, _source, _route, viewer, _root, resumed = await _compressed_chat(tmp_path)
+    try:
+        info = resumed['info']
+        assert (info.get('model'), info.get('reasoning_effort')) == ('cfg-model', 'high'), info
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_reasoning_pick_on_a_compressed_messaging_chat_is_the_chats_next_turn_level(tmp_path):
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:

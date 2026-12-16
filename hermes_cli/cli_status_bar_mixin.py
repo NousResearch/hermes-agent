@@ -1012,6 +1012,12 @@ class CLIStatusBarMixin:
         except Exception:
             self._voice_record_key_display_cache = "Ctrl+B"
 
+    def _voice_live_listening(self) -> bool:
+        """True while a live voice call (Grok Voice) owns the mic: there the record key pauses and
+        resumes listening and Ctrl+C ends the call, so the push-to-talk hints would lie."""
+        alive = getattr(self, "_voice_realtime_session_alive", None)
+        return bool(alive and alive())
+
     def _get_voice_status_fragments(self, width: Optional[int] = None):
         """Voice status bar fragments for the interactive TUI."""
         width = width or self._get_tui_terminal_width()
@@ -1020,6 +1026,9 @@ class CLIStatusBarMixin:
         if self._voice_recording:
             if compact:
                 return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec')} ")]
+            if self._voice_live_listening():  # the record key pauses a live call, never "stops" it
+                hint = f"{t('cli.status_bar.voice_rec')}  {t('cli.voice.realtime.record_key_hint', shortcut=label)}"
+                return [("class:voice-status-recording", f" {hint} ")]
             return [("class:voice-status-recording", f" {t('cli.status_bar.voice_rec_stop_hint', shortcut=label)} ")]
         if self._voice_processing:
             return [("class:voice-status",

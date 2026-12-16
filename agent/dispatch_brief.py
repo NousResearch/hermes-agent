@@ -97,13 +97,20 @@ def _brief_sections(text: str) -> tuple[str, str] | None:
     if len(preamble) < _MIN_PREAMBLE_CHARS:
         return None
     # A question typed above a pasted wake still has the wake's own preamble behind it, but its
-    # first lines are the question — a brief's preamble never asks one.
-    if any(line.rstrip().endswith(("?", "？")) for line in preamble.splitlines()):
+    # first lines are the question — a brief's preamble never asks one. A question may introduce
+    # a paste on the same line ("Why was recall empty? Here is the wake:"), while a URL query
+    # string ("?project=42") is not a question.
+    if re.search(r"？|\?(?=\s|$)", preamble):
         return None
     rest = text[wake.end():]
     nxt = _HEADING_RE.search(rest)
     if nxt is None:
         return rest, ""
+    # Only a known request or task section may supply the fallback task context pair; any other
+    # following section (untrusted evidence, history) is not this task's request.
+    heading = " ".join(nxt.group().split()[1:]).casefold()
+    if heading not in {"current request", "current request and continuation context", "task context"}:
+        return rest[:nxt.start()], ""
     after = rest[nxt.end():]
     nxt2 = _HEADING_RE.search(after)
     return rest[:nxt.start()], (after[:nxt2.start()] if nxt2 is not None else after)

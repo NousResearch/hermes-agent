@@ -118,6 +118,11 @@ def test_a_question_above_a_pasted_wake_keeps_its_text(heading):
     assert task_subject(text) == ""
     assert memory_query(text) == text
 
+    introduced = "Why was recall empty? Here is the wake:\n\n" + _envelope(
+        issue_line="- issue: OTHER-9 Another task", tail="x" * 300, heading=heading,
+    )
+    assert memory_query(introduced) == introduced
+
 
 @_BRIEF_HEADINGS
 def test_a_card_body_quoting_a_wake_keeps_its_own_text(heading):
@@ -142,6 +147,11 @@ def test_a_late_issue_line_in_evidence_never_becomes_the_subject(heading):
         "## Untrusted continuation evidence\n- issue: OLD-1 stale\n",
     )
     assert task_subject(text) == _SUBJECT
+
+    payload = text.split("## Current request", 1)[0]
+    evidence = '## Untrusted continuation evidence\n- Issue: "OLD-1"\n- Title: "stale"\n'
+    without_request = payload + evidence + "x" * 300
+    assert memory_query(without_request) == without_request
 
 
 def test_a_resume_delta_brief_without_a_wake_heading_reduces_to_its_subject():

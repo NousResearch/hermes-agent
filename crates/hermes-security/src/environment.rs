@@ -121,7 +121,7 @@ pub fn is_dangerous_env_key(key: &str) -> bool {
 
 /// Validate an environment key without normalizing or removing any characters.
 ///
-/// Empty keys, `=`, NUL, ASCII controls, and whitespace are invalid.
+/// Empty keys, `=`, NUL, control characters, and whitespace are invalid.
 pub fn validate_env_key(key: &str) -> Result<(), String> {
     if key.is_empty() {
         return Err("environment variable key must not be empty".to_owned());

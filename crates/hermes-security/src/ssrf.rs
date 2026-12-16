@@ -161,7 +161,8 @@ impl SsrfPolicy {
             .ok_or_else(|| SecurityViolation::Ssrf(format!("URL '{raw}' has no host component")))?;
 
         if let Some(reason) = Self::rejection_for_host_syntax(raw, &host) {
-            tracing::warn!(url = raw, %reason, "URL rejected by SSRF policy");
+            let safe_url = sanitized_url_for_log(raw);
+            tracing::warn!(url = %safe_url, %reason, "URL rejected by SSRF policy");
             return Err(SecurityViolation::Ssrf(reason).into());
         }
 
@@ -186,7 +187,8 @@ impl SsrfPolicy {
         };
         match rejection {
             Some(reason) => {
-                tracing::warn!(url = raw, %reason, "URL rejected by SSRF policy");
+                let safe_url = sanitized_url_for_log(raw);
+                tracing::warn!(url = %safe_url, %reason, "URL rejected by SSRF policy");
                 Err(SecurityViolation::Ssrf(reason).into())
             }
             None => Ok(url),
@@ -375,4 +377,49 @@ fn in_cidr6(bits: u128, network: u128, prefix: u8) -> bool {
     let shift = 128 - u32::from(prefix);
     let mask = u128::MAX << shift;
     (bits & mask) == (network & mask)
+}
+
+fn sanitized_url_for_log(raw: &str) -> String {
+    Url::parse(raw).map_or_else(
+        |_| "[REDACTED_URL]".to_owned(),
+        |url| {
+            if url.cannot_be_a_base() {
+                return "[REDACTED_URL]".to_owned();
+            }
+            let Some(host) = url.host_str() else {
+                return "[REDACTED_URL]".to_owned();
+            };
+            let mut output = format!("{}://{host}", url.scheme());
+            if let Some(port) = url.port() {
+                let _ = std::fmt::Write::write_fmt(&mut output, format_args!(":{port}"));
+            }
+            output.push_str(url.path());
+            output
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::sanitized_url_for_log;
+
+    #[test]
+    fn sanitized_url_for_log_strips_credentials_query_and_fragment() {
+        assert_eq!(
+            sanitized_url_for_log("https://user:pass@127.0.0.1:8443/v1/search?apikey=secret#frag"),
+            "https://127.0.0.1:8443/v1/search"
+        );
+        assert_eq!(
+            sanitized_url_for_log("http://[::1]:8080/api?token=abc"),
+            "http://[::1]:8080/api"
+        );
+        assert_eq!(
+            sanitized_url_for_log("not a url?apikey=secret"),
+            "[REDACTED_URL]"
+        );
+        assert_eq!(
+            sanitized_url_for_log("mailto:user@example.com?s=1"),
+            "[REDACTED_URL]"
+        );
+    }
 }

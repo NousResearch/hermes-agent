@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, SecretScope};
 use hermes_security::{Redactor, is_dangerous_env_key, validate_env_entry};
 use reqwest::{Client, Response, redirect::Policy};
 use serde::{Deserialize, Serialize};
@@ -223,12 +223,47 @@ impl ToolPinStore {
     }
 
     /// Construct a store from existing lowercase hexadecimal SHA-256 pins.
+    ///
+    /// Prefer [`ToolPinStore::try_from_pins`] when loading pins from untrusted
+    /// callers; malformed entries remain stored so verification fails closed.
     #[must_use]
     pub fn from_pins(pins: BTreeMap<String, String>) -> Self {
         Self {
             pins: Mutex::new(pins),
             strict: false,
         }
+    }
+
+    /// Construct a store after validating pin count, tool names, and SHA-256 hex digests.
+    pub fn try_from_pins(pins: BTreeMap<String, String>) -> HermesResult<Self> {
+        if pins.len() > MAX_MCP_PINS {
+            return Err(pin_limit_exceeded());
+        }
+        for (name, digest) in &pins {
+            if name.trim().is_empty()
+                || name.len() > MAX_MCP_RAW_NAME_BYTES
+                || name
+                    .chars()
+                    .any(|character| character.is_control() || character.is_whitespace())
+            {
+                return Err(HermesError::Validation(format!(
+                    "MCP pin tool name '{}' is invalid",
+                    sanitize_mcp_error_text(name)
+                )));
+            }
+            if !is_valid_pin_digest(digest) {
+                return Err(HermesError::Validation(format!(
+                    "MCP pin for tool '{}' must be a lowercase 64-character SHA-256 hex digest",
+                    sanitize_mcp_error_text(name)
+                )));
+            }
+        }
+        Ok(Self::from_pins(pins))
+    }
+
+    /// Construct a strict store after validating pin count, tool names, and SHA-256 hex digests.
+    pub fn try_from_pins_strict(pins: BTreeMap<String, String>) -> HermesResult<Self> {
+        Ok(Self::try_from_pins(pins)?.with_strict(true))
     }
 
     /// Enable or disable rejection of descriptors without preconfigured pins.
@@ -455,11 +490,20 @@ fn pin_and_filter_discovered(
     Ok(filter_allowed_discovered(descriptors, allowed_tools))
 }
 
+fn is_valid_pin_digest(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
 fn verify_hash(name: &str, expected: &str, actual: &str) -> HermesResult<()> {
     if expected != actual {
         return Err(HermesError::Security(format!(
-            "MCP tool rug pull detected for '{}': descriptor SHA-256 changed from {expected} to {actual}",
-            sanitize_mcp_error_text(name)
+            "MCP tool rug pull detected for '{}': descriptor SHA-256 changed from {} to {}",
+            sanitize_mcp_error_text(name),
+            sanitize_mcp_error_text(expected),
+            sanitize_mcp_error_text(actual),
         )));
     }
     Ok(())
@@ -610,9 +654,9 @@ impl McpHttpClient {
         let response = request_builder
             .send()
             .await
-            .map_err(|err| http_error(&err))?
+            .map_err(|err| http_error(err, None))?
             .error_for_status()
-            .map_err(|err| http_error(&err))?;
+            .map_err(|err| http_error(err, None))?;
         let response: JsonRpcResponse = read_http_json(response, Some(id)).await?;
         response.into_result(id)
     }
@@ -803,8 +847,9 @@ impl McpStdioClient {
             .spawn()
             .map_err(|error| {
                 HermesError::Tool(format!(
-                    "cannot start MCP stdio command '{}': {error}",
-                    self.command
+                    "cannot start MCP stdio command '{}': {}",
+                    sanitize_mcp_error_text(&self.command),
+                    sanitize_mcp_error_text(&error.to_string()),
                 ))
             })?;
         let pgid = if cfg!(unix) { child.id() } else { None };
@@ -983,7 +1028,7 @@ impl McpToolAdapter {
     }
 }
 
-const fn is_dangerous_invisible(character: char) -> bool {
+pub(crate) const fn is_dangerous_invisible(character: char) -> bool {
     matches!(
         character,
         '\u{00ad}'
@@ -1083,6 +1128,20 @@ fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
     Ok(())
 }
 
+/// Validate MCP tool arguments against the enforced JSON Schema subset:
+///
+/// - Top-level `args` must be a JSON object (`type: "object"`).
+/// - `required` (array of strings): every listed field must be present.
+/// - `additionalProperties: false` (boolean only; schema-valued forms are not
+///   evaluated): rejects keys not declared in `properties`.
+/// - `properties.<field>.type` (single JSON Schema primitive type string:
+///   `"string"`, `"integer"`, `"number"`, `"boolean"`, `"array"`, `"object"`,
+///   `"null"`): checks the top-level value's JSON kind (`"integer"` requires an
+///   exact `i64`/`u64`).
+///
+/// Richer JSON Schema keywords (`pattern`, `enum`, `min*`/`max*`, `format`,
+/// `oneOf`/`anyOf`/`allOf`, `$ref`, union `type` arrays, and nested schemas)
+/// are intentionally not enforced client-side.
 fn validate_mcp_arguments(descriptor: &McpToolDescriptor, args: &Value) -> HermesResult<()> {
     let args_obj = args.as_object().ok_or_else(|| {
         HermesError::Validation("MCP tool arguments must be a JSON object".to_owned())
@@ -1130,7 +1189,36 @@ fn validate_mcp_arguments(descriptor: &McpToolDescriptor, args: &Value) -> Herme
             )));
         }
     }
+    if let Some(Value::Object(properties)) = descriptor.input_schema.get("properties") {
+        for (field, value) in args_obj {
+            if let Some(expected_type) = properties
+                .get(field)
+                .and_then(|schema| schema.get("type"))
+                .and_then(Value::as_str)
+                && !matches_json_schema_type(value, expected_type)
+            {
+                return Err(HermesError::Validation(format!(
+                    "MCP tool argument '{}' must be of type '{}'",
+                    sanitize_mcp_error_text(field),
+                    sanitize_mcp_error_text(expected_type),
+                )));
+            }
+        }
+    }
     Ok(())
+}
+
+fn matches_json_schema_type(value: &Value, expected: &str) -> bool {
+    match expected {
+        "string" => value.is_string(),
+        "integer" => value.is_i64() || value.is_u64(),
+        "number" => value.is_number(),
+        "boolean" => value.is_boolean(),
+        "array" => value.is_array(),
+        "object" => value.is_object(),
+        "null" => value.is_null(),
+        _ => true,
+    }
 }
 
 fn sanitize_mcp_name_segment(raw: &str, segment: &str) -> HermesResult<String> {
@@ -1261,7 +1349,11 @@ where
     }
     let mut response = response;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|err| http_error(&err))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| http_error(err, None))?
+    {
         if bytes.len().saturating_add(chunk.len()) > MAX_MCP_RESPONSE_BYTES {
             return Err(HermesError::Protocol(format!(
                 "MCP HTTP response exceeds {MAX_MCP_RESPONSE_BYTES} bytes"
@@ -1361,7 +1453,11 @@ where
 {
     let mut decoder = SseEventDecoder::default();
     let mut total_bytes = 0_usize;
-    while let Some(chunk) = response.chunk().await.map_err(|err| http_error(&err))? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| http_error(err, None))?
+    {
         total_bytes = total_bytes.saturating_add(chunk.len());
         if total_bytes > MAX_MCP_RESPONSE_BYTES {
             return Err(HermesError::Protocol(format!(
@@ -1389,11 +1485,13 @@ where
     }
 }
 
-fn http_error(error: &reqwest::Error) -> HermesError {
-    let detail = error.to_string();
-    let detail = error.url().map_or(detail.clone(), |url| {
-        detail.replace(url.as_str(), "[REDACTED_URL]")
-    });
+fn http_error(error: reqwest::Error, secrets: Option<&SecretScope>) -> HermesError {
+    let raw_url = error.url().map(|url| url.as_str().to_owned());
+    let mut detail = error.without_url().to_string();
+    if let Some(url) = raw_url {
+        detail = detail.replace(&url, "[REDACTED_URL]");
+    }
+    let detail = sanitize_mcp_error_text(&Redactor::redact_text(&detail, secrets));
     HermesError::Tool(format!("MCP HTTP request failed: {detail}"))
 }
 
@@ -2250,5 +2348,112 @@ mod tests {
         let parsed: JsonRpcResponse = match_sse_payload(&trailing, None).unwrap().unwrap();
         assert_eq!(parsed.id, json!(7));
         assert_eq!(parsed.result, Some(json!({"eof": true})));
+    }
+
+    #[tokio::test]
+    async fn mcp_errors_sanitize_controls_and_secrets_in_pins_commands_and_http() {
+        let mismatch = verify_hash("fleet", "bad\x1b[31m\r\nexpected", "actual\u{009b}")
+            .unwrap_err()
+            .to_string();
+        assert!(!mismatch.chars().any(char::is_control), "{mismatch:?}");
+        assert!(mismatch.contains("bad[31mexpected"), "{mismatch:?}");
+
+        let stdio = McpStdioClient::new("/nonexistent/\x1b[31m\nbin", Vec::new());
+        let spawn_err = stdio
+            .tools_call("echo", json!({}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(!spawn_err.chars().any(char::is_control), "{spawn_err:?}");
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = axum::Router::new().route(
+            "/mcp",
+            axum::routing::post(|| async { axum::http::StatusCode::BAD_GATEWAY }),
+        );
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let raw_err = Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .post(format!("http://{addr}/mcp?apikey=synthetic-mcp-secret-42"))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap_err();
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("MCP_KEY", "synthetic-mcp-secret-42").unwrap();
+        let rendered = http_error(raw_err, Some(&secrets)).to_string();
+        assert!(!rendered.contains("synthetic-mcp-secret-42"), "{rendered}");
+        assert!(!rendered.contains("apikey="), "{rendered}");
+        assert!(!rendered.chars().any(char::is_control), "{rendered:?}");
+    }
+
+    #[test]
+    fn try_from_pins_and_argument_type_checks_validate_inputs() {
+        assert!(matches!(
+            ToolPinStore::try_from_pins(BTreeMap::from([(
+                "demo".to_owned(),
+                "not-a-sha256".to_owned()
+            )])),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            ToolPinStore::try_from_pins(BTreeMap::from([("demo".to_owned(), "A".repeat(64))])),
+            Err(HermesError::Validation(_))
+        ));
+        let valid_store = ToolPinStore::try_from_pins_strict(BTreeMap::from([(
+            "demo".to_owned(),
+            "a".repeat(64),
+        )]))
+        .unwrap();
+        assert!(valid_store.is_strict());
+
+        let descriptor = McpToolDescriptor::new(
+            "typed_tool",
+            "Typed parameters",
+            json!({
+                "type": "object",
+                "properties": {
+                    "count": {"type": "integer"},
+                    "ratio": {"type": "number"},
+                    "name": {"type": "string"},
+                    "enabled": {"type": "boolean"},
+                    "tags": {"type": "array"},
+                    "meta": {"type": "object"},
+                    "empty": {"type": "null"}
+                }
+            }),
+        );
+        validate_mcp_arguments(
+            &descriptor,
+            &json!({
+                "count": 3,
+                "ratio": 1.5,
+                "name": "ok",
+                "enabled": true,
+                "tags": ["a"],
+                "meta": {},
+                "empty": null
+            }),
+        )
+        .unwrap();
+        for bad in [
+            json!({"count": 1.5}),
+            json!({"count": "3"}),
+            json!({"ratio": "1.5"}),
+            json!({"name": 1}),
+            json!({"enabled": "true"}),
+            json!({"tags": "a"}),
+            json!({"meta": []}),
+            json!({"empty": false}),
+        ] {
+            let err = validate_mcp_arguments(&descriptor, &bad).unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{bad}: {err}");
+        }
     }
 }

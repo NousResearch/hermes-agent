@@ -145,14 +145,44 @@ impl Tool for WebFetchTool {
             .error_for_status()
             .map_err(|error| request_error(error, Some(ctx.secrets.as_ref())))?;
         let status = response.status().as_u16();
-        let content_type = response
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned);
+        let content_type = match response.headers().get(reqwest::header::CONTENT_TYPE) {
+            Some(value) => Some(
+                value
+                    .to_str()
+                    .map_err(|_| {
+                        HermesError::Validation(
+                            "web fetch response has non-UTF-8 Content-Type header".to_owned(),
+                        )
+                    })?
+                    .to_owned(),
+            ),
+            None => None,
+        };
+        let media_type = content_type.as_deref().and_then(|value| {
+            value
+                .split(';')
+                .next()
+                .map(|part| part.trim().to_ascii_lowercase())
+        });
+        if let Some(ref media) = media_type
+            && !is_supported_fetch_media_type(media)
+        {
+            let safe_media: String = media
+                .chars()
+                .filter(|character| !character.is_control())
+                .take(128)
+                .collect();
+            return Err(HermesError::Validation(format!(
+                "unsupported web fetch Content-Type '{safe_media}'"
+            )));
+        }
         let body = read_bounded_response(response, Some(ctx.secrets.as_ref())).await?;
         let decoded = String::from_utf8_lossy(&body.bytes);
-        let text = html_to_text(&decoded)?;
+        let text = if is_html_media_type(media_type.as_deref()) {
+            html_to_text(&decoded)?
+        } else {
+            decoded.into_owned()
+        };
         bounded_fetch_output(
             validated_url.as_str(),
             status,
@@ -389,6 +419,31 @@ impl Tool for WebSearchTool {
     }
 }
 
+fn is_supported_fetch_media_type(media_type: &str) -> bool {
+    media_type
+        .strip_prefix("text/")
+        .is_some_and(|sub| !sub.is_empty())
+        || matches!(
+            media_type,
+            "application/json"
+                | "application/xhtml+xml"
+                | "application/xml"
+                | "application/javascript"
+                | "application/ecmascript"
+        )
+        || media_type
+            .strip_prefix("application/")
+            .and_then(|sub| {
+                sub.strip_suffix("+json")
+                    .or_else(|| sub.strip_suffix("+xml"))
+            })
+            .is_some_and(|sub| !sub.is_empty())
+}
+
+fn is_html_media_type(media_type: Option<&str>) -> bool {
+    matches!(media_type, Some("text/html" | "application/xhtml+xml"))
+}
+
 struct BoundedBody {
     bytes: Vec<u8>,
     truncated: bool,
@@ -399,9 +454,8 @@ async fn read_bounded_response(
     secrets: Option<&SecretScope>,
 ) -> HermesResult<BoundedBody> {
     let mut bytes = Vec::new();
-    let mut truncated = response
-        .content_length()
-        .is_some_and(|length| length > MAX_WEB_BODY_BYTES as u64);
+    let content_length = response.content_length();
+    let mut truncated = content_length.is_some_and(|length| length > MAX_WEB_BODY_BYTES as u64);
     while let Some(chunk) = response
         .chunk()
         .await
@@ -414,14 +468,12 @@ async fn read_bounded_response(
             break;
         }
         bytes.extend_from_slice(&chunk);
-        if bytes.len() == MAX_WEB_BODY_BYTES {
-            truncated = truncated
-                || response
-                    .content_length()
-                    .is_none_or(|length| length > bytes.len() as u64);
-            if truncated {
-                break;
-            }
+        // When `Content-Length` is absent (e.g. chunked transfer), continue polling once at the
+        // cap so an exact-cap body reports `truncated: false` and `cap + 1` reports `true`.
+        if bytes.len() == MAX_WEB_BODY_BYTES
+            && (truncated || content_length == Some(MAX_WEB_BODY_BYTES as u64))
+        {
+            break;
         }
     }
     Ok(BoundedBody { bytes, truncated })
@@ -521,26 +573,38 @@ fn json_output(value: Value) -> HermesResult<ToolResult> {
     })
 }
 
+static HTML_SCRIPT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?is)<script\b[^>]*>.*?</script\s*>").ok());
+static HTML_STYLE_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>.*?</style\s*>").ok());
+static HTML_UNCLOSED_BLOCK_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?is)<(?:script|style)\b[^>]*>.*$").ok());
+static HTML_COMMENT_RE: LazyLock<Option<Regex>> =
+    LazyLock::new(|| Regex::new(r"(?s)<!--.*?-->").ok());
+static HTML_BREAK_TAG_RE: LazyLock<Option<Regex>> = LazyLock::new(|| {
+    Regex::new(r"(?i)</?(?:address|article|aside|blockquote|br|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>").ok()
+});
+static HTML_TAG_RE: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"(?s)<[^>]+>").ok());
+
 fn html_to_text(input: &str) -> HermesResult<String> {
-    let without_scripts = replace_pattern(input, r"(?is)<script\b[^>]*>.*?</script\s*>", "")?;
-    let without_styles =
-        replace_pattern(&without_scripts, r"(?is)<style\b[^>]*>.*?</style\s*>", "")?;
-    let without_unclosed_blocks =
-        replace_pattern(&without_styles, r"(?is)<(?:script|style)\b[^>]*>.*$", "")?;
-    let without_comments = replace_pattern(&without_unclosed_blocks, r"(?s)<!--.*?-->", "")?;
-    let with_breaks = replace_pattern(
-        &without_comments,
-        r"(?i)</?(?:address|article|aside|blockquote|br|dd|div|dl|dt|fieldset|figcaption|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|pre|section|table|tbody|td|tfoot|th|thead|tr|ul)\b[^>]*>",
-        "\n",
-    )?;
-    let without_tags = replace_pattern(&with_breaks, r"(?s)<[^>]+>", "")?;
+    let without_scripts = replace_pattern(input, &HTML_SCRIPT_RE, "")?;
+    let without_styles = replace_pattern(&without_scripts, &HTML_STYLE_RE, "")?;
+    let without_unclosed_blocks = replace_pattern(&without_styles, &HTML_UNCLOSED_BLOCK_RE, "")?;
+    let without_comments = replace_pattern(&without_unclosed_blocks, &HTML_COMMENT_RE, "")?;
+    let with_breaks = replace_pattern(&without_comments, &HTML_BREAK_TAG_RE, "\n")?;
+    let without_tags = replace_pattern(&with_breaks, &HTML_TAG_RE, "")?;
     let decoded = decode_html_entities(&without_tags);
     Ok(normalize_text(&decoded))
 }
 
-fn replace_pattern(input: &str, pattern: &str, replacement: &str) -> HermesResult<String> {
-    let expression = Regex::new(pattern)
-        .map_err(|error| HermesError::Tool(format!("invalid HTML cleanup pattern: {error}")))?;
+fn replace_pattern(
+    input: &str,
+    pattern: &LazyLock<Option<Regex>>,
+    replacement: &str,
+) -> HermesResult<String> {
+    let expression = pattern
+        .as_ref()
+        .ok_or_else(|| HermesError::Tool("invalid HTML cleanup pattern".to_owned()))?;
     Ok(expression.replace_all(input, replacement).into_owned())
 }
 
@@ -587,7 +651,13 @@ fn decode_numeric_entity(entity: &str) -> Option<char> {
     } else {
         digits.parse::<u32>().ok()?
     };
-    char::from_u32(code)
+    let character = char::from_u32(code)?;
+    if (character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
+        || crate::mcp::is_dangerous_invisible(character)
+    {
+        return None;
+    }
+    Some(character)
 }
 
 fn normalize_text(input: &str) -> String {
@@ -791,5 +861,123 @@ mod tests {
             empty_dns.to_string(),
             "security refusal: SSRF policy violation: URL 'https://api.example.com/search' resolved to no addresses"
         );
+    }
+
+    #[test]
+    fn html_numeric_entities_reject_controls_and_dangerous_invisible_scalars() {
+        for blocked in ["#0", "#x1b", "#x7f", "#x85", "#x200b", "#x202e", "#xe0001"] {
+            assert_eq!(decode_numeric_entity(blocked), None, "{blocked}");
+        }
+        assert_eq!(decode_numeric_entity("#10"), Some('\n'));
+        assert_eq!(decode_numeric_entity("#9"), Some('\t'));
+        assert_eq!(decode_numeric_entity("#32"), Some(' '));
+        assert_eq!(decode_numeric_entity("#65"), Some('A'));
+        let rendered = html_to_text("<p>a&#0;&#x1b;&#x202e;&#65;b</p>").unwrap();
+        assert!(!rendered.contains('\0'));
+        assert!(!rendered.contains('\x1b'));
+        assert!(!rendered.contains('\u{202e}'));
+        assert!(rendered.contains("Ab"), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn web_fetch_validates_content_type_and_preserves_json_and_exact_chunked_cap() {
+        use axum::{Router, http::header, routing::get};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let app = Router::new()
+            .route(
+                "/bin",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/octet-stream")],
+                        vec![0_u8, 1, 2],
+                    )
+                }),
+            )
+            .route(
+                "/pdf",
+                get(|| async { ([(header::CONTENT_TYPE, "application/pdf")], "pdf") }),
+            )
+            .route(
+                "/json",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/json; charset=utf-8")],
+                        r#"{"html":"<b>hi</b>"}"#,
+                    )
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = test_context(dir.path(), SecretScope::in_memory());
+        let tool = WebFetchTool::new_allow_private();
+
+        for path in ["/bin", "/pdf"] {
+            let err = tool
+                .execute(json!({"url": format!("http://{addr}{path}")}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, HermesError::Validation(_)), "{path}: {err}");
+        }
+
+        let json_res = tool
+            .execute(json!({"url": format!("http://{addr}/json")}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(json_res.metadata["text"], r#"{"html":"<b>hi</b>"}"#);
+
+        // Exact-cap chunked response -> truncated: false; cap + 1 -> truncated: true.
+        for (total_len, expect_truncated) in
+            [(MAX_WEB_BODY_BYTES, false), (MAX_WEB_BODY_BYTES + 1, true)]
+        {
+            let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let tcp_addr = tcp.local_addr().unwrap();
+            let _srv = tokio::spawn(async move {
+                let (mut stream, _) = tcp.accept().await.unwrap();
+                let mut reader = BufReader::new(&mut stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                        break;
+                    }
+                }
+                let stream = reader.into_inner();
+                stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nTransfer-Encoding: chunked\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let payload = vec![b'a'; total_len];
+                for part in payload.chunks(65_536) {
+                    let header = format!("{:x}\r\n", part.len());
+                    if stream.write_all(header.as_bytes()).await.is_err()
+                        || stream.write_all(part).await.is_err()
+                        || stream.write_all(b"\r\n").await.is_err()
+                    {
+                        return;
+                    }
+                }
+                let _ = stream.write_all(b"0\r\n\r\n").await;
+                let _ = stream.flush().await;
+            });
+            let response = Client::builder()
+                .no_proxy()
+                .build()
+                .unwrap()
+                .get(format!("http://{tcp_addr}/"))
+                .send()
+                .await
+                .unwrap();
+            let body = read_bounded_response(response, None).await.unwrap();
+            assert_eq!(body.bytes.len(), MAX_WEB_BODY_BYTES);
+            assert_eq!(body.truncated, expect_truncated, "total_len={total_len}");
+        }
     }
 }

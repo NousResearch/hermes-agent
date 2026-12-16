@@ -5944,48 +5944,11 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
     # -- Text message aggregation (handles Telegram client-side splits) --
 
     @staticmethod
-    def _text_batch_reply_context(event: MessageEvent) -> tuple:
-        """Return every reply field whose meaning would spread across a batch."""
-        return (
-            event.reply_to_message_id,
-            event.reply_to_text,
-            event.reply_to_author_id,
-            event.reply_to_author_name,
-            bool(event.reply_to_is_own_message),
-        )
-
-    @classmethod
-    def _text_batch_has_reply_context(cls, event: MessageEvent) -> bool:
-        return any(
-            value not in (None, "", False)
-            for value in cls._text_batch_reply_context(event)
-        )
-
-    def _text_batch_context_compatible(
-        self,
-        existing: MessageEvent,
-        incoming: MessageEvent,
-    ) -> bool:
-        """Return whether coalescing preserves the reply/quote semantics.
-
-        Telegram may attach reply metadata only to the first near-limit chunk
-        of a client-split long message. A following metadata-free chunk can
-        inherit that first chunk's reply context.
-        """
-        if self._text_batch_reply_context(existing) == self._text_batch_reply_context(
-            incoming
-        ):
-            return True
-
-        existing_last_len = getattr(
-            existing,
-            "_last_chunk_len",
-            len(existing.text or ""),
-        )
-        return (
-            existing_last_len >= self._SPLIT_THRESHOLD
-            and not self._text_batch_has_reply_context(incoming)
-        )
+    def _text_batch_context_compatible(existing: MessageEvent, incoming: MessageEvent) -> bool:
+        """Whether *incoming* may join the pending batch: a merged turn keeps one reply context, so two
+        chunks that quote different messages flush apart (``MessageEvent.reply_context_conflicts``).
+        A plain chunk, a client-split continuation included, joins and the turn keeps the quote."""
+        return not existing.reply_context_conflicts(incoming)
 
     def _enqueue_text_event(self, event: MessageEvent) -> None:
         """Buffer a text chunk, or hold it while delayed delivery must be dropped."""

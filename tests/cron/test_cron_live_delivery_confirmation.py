@@ -457,3 +457,13 @@ class TestDeadOriginThreadForgotten:
         assert error is not None and "was not found" in error
         assert job["origin"]["thread_id"] == "631677"
         update_job.assert_not_called()
+
+    def test_same_topic_number_on_another_chat_keeps_the_origin_thread(self):
+        job = {**_job("17"), "deliver": "telegram:-1009999999999:17"}
+        result = _SendResult(message_id=1234, raw_response={
+            "thread_fallback": True, "requested_thread_id": "17"})
+        with patch("cron.jobs.update_job") as update_job:
+            error, _, _ = _run(job, "Nightly report.", result)
+        assert error is not None and "was not found" in error
+        assert job["origin"]["thread_id"] == "17"
+        update_job.assert_not_called()

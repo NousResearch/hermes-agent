@@ -287,6 +287,7 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
             return None
         data = {
             "gpu_name": gpu_name,
+            "total_bytes": total_bytes,
             "free_bytes": free_bytes,
             "used_bytes": used_bytes,
             "gpu_util_percent": max(gpu_utils) if gpu_utils else 0,

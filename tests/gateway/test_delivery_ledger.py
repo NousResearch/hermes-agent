@@ -409,14 +409,16 @@ class TestGatewayRedeliverySweep:
         return adapter
 
     @pytest.mark.asyncio
-    async def test_reconnected_cron_chunks_are_past_reports(self, monkeypatch, tmp_path):
+    @pytest.mark.parametrize("routed", [False, True])
+    async def test_reconnected_cron_chunks_are_past_reports(self, monkeypatch, tmp_path, routed):
         from types import SimpleNamespace
         from gateway.inbound_reply_context import reply_pointer
 
         # A standalone gateway may have a named launch home even for its primary adapter.
         monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda _: tmp_path / "other")
         report = "Cronjob Response: nightly\n(job_id: j1)\nReport text"
-        _record(session_key="cron:slack:C1", content=report)
+        _record(session_key="cron:slack:C1", content=report,
+                routing_metadata={"profile": "satellite"} if routed else {})
         dl.mark_failed("ob-1", "send_path_degraded")
         adapter = self._adapter()
         adapter.send.return_value = SimpleNamespace(
@@ -426,7 +428,13 @@ class TestGatewayRedeliverySweep:
         sent = adapter.send.call_args.kwargs["content"]
         assert sent == dl.RECONNECTED_MARKER + report
         for mid, text in [("first", sent), ("second", "Report text")]:
-            assert "a past report" in reply_pointer(text, replied_to=("slack", "C1", mid))
+            pointer = reply_pointer(text, replied_to=("slack", "C1", mid))
+            if routed:
+                assert "a past report" not in pointer
+                from gateway.run import _profile_runtime_scope
+                with _profile_runtime_scope(tmp_path / "other", hydrate_secrets=False):
+                    pointer = reply_pointer(text, replied_to=("slack", "C1", mid))
+            assert "a past report" in pointer
 
     @pytest.mark.asyncio
     async def test_pending_redelivers_plain_and_clears_resume(self):

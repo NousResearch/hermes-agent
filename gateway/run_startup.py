@@ -51,14 +51,14 @@ _HANDOFF_SHARED_CHAT_TYPES = frozenset({"group", "channel", "forum", "room", "su
 
 
 def _record_replayed_cron(row: dict, result: Any) -> None:
-    # The ledger is shared, but reply markers belong to the receiving adapter's profile.
+    # A satellite can borrow the primary adapter; its replies read the job owner's index.
     from gateway.run import _profile_runtime_scope
     from hermes_cli.profiles import get_profile_dir
     from hermes_constants import get_process_hermes_home
 
     with _log_suppressed(logging.DEBUG, "cron replay marker update failed", exc_info=True):
-        profile = row.get("profile")
-        home = get_profile_dir(profile) if profile and profile != "default" else get_process_hermes_home()
+        profile = (row.get("routing_metadata") or {}).get("profile") or row.get("profile")
+        home = get_process_hermes_home() if profile in (None, "default", "custom") else get_profile_dir(profile)
         with _profile_runtime_scope(home, hydrate_secrets=False):
             record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
 

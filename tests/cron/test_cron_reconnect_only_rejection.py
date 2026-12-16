@@ -65,10 +65,12 @@ def _deliver_through_router(monkeypatch, loop, *, live_error: str):
 
 
 def test_reconnect_only_rejection_survives_a_failed_standalone_for_the_sweep(monkeypatch, gateway_loop):
+    monkeypatch.setattr("hermes_cli.profiles.get_active_profile_name", lambda: "job-owner")
     standalone_calls, errors = _deliver_through_router(monkeypatch, gateway_loop, live_error="send_path_degraded")
     assert standalone_calls == ["the report"]  # standalone still gets its chance first
     assert any("queued text for telegram:-100:42" in e for e in errors)
     claimed = dl.sweep_failed_for_runtime("telegram", profile="satellite")
+    assert claimed[0]["routing_metadata"]["profile"] == "job-owner"
     assert [(row["chat_id"], row["thread_id"], row["content"]) for row in claimed] == [("-100", "42", "the report")]
 
 

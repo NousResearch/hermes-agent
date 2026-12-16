@@ -16,6 +16,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Optional
 
 from gateway.session_context import mask_session_context
+from hermes_cli import profiles
 
 if TYPE_CHECKING:
     from cron.scheduler_delivery import _TargetDelivery
@@ -137,6 +138,7 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
         record_obligation(
             obligation_id=obligation_id, session_key=session_key, platform=t.platform_name,
             chat_id=str(t.chat_id), thread_id=t.thread_id, content=content,
+            routing_metadata={"profile": profiles.get_active_profile_name()},
             adapter_profile=getattr(getattr(t.transport, "adapter", None), "_owner_profile", None))
         mark_failed(obligation_id, str(t.live_error))
         queued = True

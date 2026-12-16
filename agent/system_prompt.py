@@ -28,7 +28,7 @@ from agent.prompt_builder import (
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE, CRON_PROACTIVE_GUIDANCE, CRON_PROACTIVE_GUIDANCE_GRANTED,
     PARALLEL_TOOL_CALL_GUIDANCE, PLATFORM_HINTS, SESSION_SEARCH_GUIDANCE,
     SKILLS_GUIDANCE, STEER_CHANNEL_NOTE, TASK_COMPLETION_GUIDANCE, TELEGRAM_RICH_MESSAGES_HINT,
-    drain_truncation_warnings,
+    COST_AWARENESS_GUIDANCE, parse_project_skill_config, drain_truncation_warnings,
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
@@ -381,9 +381,22 @@ def _skills_prompt(agent: Any) -> str:
         _compact_cats = coding_compact_skill_categories(platform=agent.platform, cwd=resolve_context_cwd())
     except Exception:
         _compact_cats = frozenset()
+    # Project-scoped skill config from context files (.hermes.md/AGENTS.md) or config.yaml
+    # ``skills.project``: this path builds the prompt outside the gateway, so without it the
+    # classic CLI would render the full index while the TUI renders the configured one.
+    try:
+        _cwd = resolve_context_cwd()
+        project_cfg = parse_project_skill_config(cwd=str(_cwd) if _cwd else None)
+    except Exception:  # health: allow BLE001 -- malformed project skill config falls back to defaults
+        project_cfg = {}
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
-                                         include_gateway_guides=gateway_guides_in_reach(agent))
+                                         include_gateway_guides=gateway_guides_in_reach(agent),
+                                         skill_include=project_cfg.get("include"),
+                                         skill_exclude=project_cfg.get("exclude"),
+                                         categories_include=project_cfg.get("categories_include"),
+                                         categories_exclude=project_cfg.get("categories_exclude"),
+                                         index_format=project_cfg.get("index_format", "keywords"))
 
 
 def _auto_load_parts(agent: Any) -> list[str]:
@@ -566,7 +579,6 @@ def platform_hint(agent: Any, *, reply_surface: str | None = None) -> str:
             _effective_hint = f"{_effective_hint}\n\n{_delivery}".strip()
     return _effective_hint
 
-
 def _telegram_rich_messages_enabled() -> bool:
     """``rich_messages`` from the Telegram ``extra`` config; same precedence the
     adapter uses (top-level ``platforms.telegram.extra`` overrides
@@ -685,6 +697,8 @@ def _guidance_parts(agent: Any) -> list[str]:
             ) if getattr(agent, flag, True)
         ]
     parts.append(_tool_guidance_block(agent))  # None/empty entries are dropped by _join_tier
+    # Cost awareness — injected for all sessions since output tokens dominate cost.
+    parts.append(COST_AWARENESS_GUIDANCE)
     if not agent.valid_tool_names:
         return parts
     # Steering only lands inside tool results, so only reachable with tools. A one-shot has nobody to

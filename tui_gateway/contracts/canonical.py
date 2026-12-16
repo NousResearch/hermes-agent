@@ -215,6 +215,11 @@ class SessionInventoryFields(Result):
     release_date: str | None = None
     update_behind: JsonValue | None = None
     update_command: str | None = None
+    # Token-optimization indicators read by ui-tui/src/components/branding.tsx.
+    index_format: str | None = None
+    skill_filter_active: bool | None = None
+    max_tokens: int | None = None
+    cost_awareness: bool | None = None
     branch: str | None = None
     project: ProjectRef | None = None
     system_prompt: str | None = None

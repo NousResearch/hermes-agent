@@ -32,7 +32,7 @@ from tools.skills_tool_setup import (
 from agent import skill_utils
 from tools import skill_revocation, skills_tool_plugin
 from tools.skills_tool_plugin import (
-    MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
+    MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, SKILL_CONTENT_MAX_CHARS, _INJECTION_PATTERNS, _fail, _json,
     _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
@@ -727,6 +727,8 @@ def _resolve_plugin_skill(name, file_path, task_id, preprocess):
     return None, (f"{namespace}/{bare}" if bare else None)  # plugin not found → local scan
 
 
+
+
 def _under_any(path: Path, dirs) -> bool:
     """True when ``path`` (resolved where possible) lives under one of ``dirs``."""
     resolved = path
@@ -1094,6 +1096,14 @@ def skill_view(
                     + " ".join(str(d) for d in declared_deps)
                     + "` and reload."
                 )
+
+        # Truncate verbose skill content to save output tokens
+        if len(rendered_content) > SKILL_CONTENT_MAX_CHARS:
+            rendered_content = (
+                rendered_content[:SKILL_CONTENT_MAX_CHARS]
+                + f"\n\n[...truncated {len(rendered_content) - SKILL_CONTENT_MAX_CHARS:,} chars. "
+                + "Load linked files with skill_view(name, file_path='references/...') for full content.]"
+            )
 
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),

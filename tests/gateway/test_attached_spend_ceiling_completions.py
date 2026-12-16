@@ -369,6 +369,56 @@ async def test_lost_forged_or_misfiled_records_never_unbind_a_budgeted_session(t
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('lost', ['none', 'detach', 'restart', 'restart_alone'])
+async def test_queued_budgeted_turn_keeps_its_runs_settled_balance_or_is_refused(tmp_path, monkeypatch, lost):
+    """Two turns of one budgeted run queue together; the first settles $1.10 against a $1 limit. The second
+    runs under that balance while attached. Once the balance is gone (a restart: it lived only in gateway
+    memory; a detach drops it) it is refused unless the ledger proves nothing ran ahead of it, never bound
+    to the $0.20 its client reported at submission."""
+    from gateway import session_cli_turn
+    from agent import spend_ceiling
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        seen, live = [], authority.sessions[ref.session_id]
+
+        async def handle(event):
+            seen.append((event.text, session_cli_turn.cli_turn(event.message_id).get('spend_ceiling')))
+            for held in live.spend_limits.values() if event.text == 'A1' else ():
+                held['spent_usd'] = 1.10  # its metered calls settle into the run's balance
+            return 'ok'
+        runner._handle_message = handle
+        real = session_cli_turn.attached_spend_row
+
+        async def at_execution(authority_, ref_, row):
+            if row['payload'].get('text') == 'A2' and lost.startswith('restart'):
+                spend_ceiling._PRODUCED.clear()  # the gateway's memory is gone, the SQLite ledger stays
+                live.spend_limits.clear(), live.spend_owners.clear()
+                live.budgeted_run = None
+            return await real(authority_, ref_, row)
+        monkeypatch.setattr(session_cli_turn, 'attached_spend_row', at_execution)
+        snapshot = await authority.attach(actor, ref)
+        reported = {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.2, 'unmetered': False}
+        if lost != 'restart_alone':
+            await authority.submit(actor, Submission('a-1', ref, {'text': 'A1', 'finite': True,
+                                                                   'spend_ceiling': reported}, 'queue'))
+        await authority.submit(actor, Submission('a-2', ref, {'text': 'A2', 'finite': True,
+                                                               'spend_ceiling': reported}, 'queue'))
+        if lost == 'detach':
+            await authority.detach(actor, snapshot.subscription_id)
+        await authority._drain(ref)
+        bound = dict(seen)['A2']
+        if lost == 'restart_alone':
+            assert bound == reported, 'nothing ran ahead of it: its own reported total is current'
+        elif lost in ('restart', 'detach'):
+            assert dict(seen)['A1'] == reported
+            assert bound == {'usd': 1.0, **UNATTRIBUTED}, 'balance unprovable: refused, not the stale report'
+        else:
+            assert bound == {**reported, 'spent_usd': 1.10}, 'the run\'s settled balance, not the stale report'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('detached', [True, False])
 async def test_cold_budget_history_reads_off_loop_and_a_budgeted_run_admitted_meanwhile_wins(
         tmp_path, monkeypatch, detached):

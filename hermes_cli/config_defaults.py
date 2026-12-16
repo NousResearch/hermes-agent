@@ -1713,11 +1713,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "redact_phone_numbers": True,  # false: E.164 numbers shown in replies/chat only, never other secrets
         # Ack for unattended model overrides on a vendor-trains-on-prompts tier (startup still warns).
         "allow_data_training_tiers_noninteractive": False,
-        # Human-approval presentation transport. "builtin" = CLI/TUI/gateway/ACP surfaces; a plugin
-        # transport is used only when named explicitly. Transport timeout/error/invalid response
-        # DENIES unless transport_fallback is "builtin". Presentation only: plugins cannot detect,
-        # suppress, or auto-approve commands outside a correlated human response.
-        "approval": {"transport": "builtin", "transport_fallback": "deny"},
+        # Human-approval transport: "builtin" = CLI/TUI/gateway/ACP; plugins require explicit selection.
+        # "mirror" presents a plugin alongside the built-in prompt on queued approval surfaces.
+        # Default "replace" DENIES on failure unless transport_fallback is "builtin". Presentation
+        # only: plugins cannot detect, suppress, or auto-approve outside a correlated human response.
+        "approval": {"transport": "builtin", "transport_fallback": "deny", "transport_mode": "replace"},
         # Writes to agent-instruction files (AGENTS.md/CLAUDE.md/SOUL.md/.cursorrules, project-local
         # .hermes config) always need human approval, even under yolo. Extra patterns are fnmatch
         # globs on the basename (e.g. "*.mdc").

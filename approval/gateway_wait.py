@@ -26,7 +26,7 @@ logger = logging.getLogger("approval.gate")
 class _ApprovalEntry:
     """One pending dangerous-command approval inside a gateway session."""
     __slots__ = ("authority", "cancelled", "card_deny_only", "data", "event", "expired", "identity", "observers",
-                 "owner", "reason", "result", "settle")
+                 "owner", "reason", "result", "settle", "surface")
 
     def __init__(self, data: dict):
         self.owner = None
@@ -34,6 +34,7 @@ class _ApprovalEntry:
         # redacted text in ``data``. Kept off ``data`` like ``authority``.
         self.identity = _identity_digest(data.get("command", ""))
         self.event = threading.Event()
+        self.surface = "gateway"
         self.data = dict(data)
         self.data.setdefault("request_id", uuid.uuid4().hex)
         # Born Deny-only: a card tap may only deny until a renderer proves its card shows the whole
@@ -197,6 +198,7 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
     owner = current(session_key)
     keys = list(approval_data.get("pattern_keys") or [])
     entry = _ApprovalEntry(approval_data)
+    entry.surface = surface
     if identity is not None:
         # Two commands that render alike after redaction must not share one session/always answer.
         entry.identity = _identity_digest(identity)
@@ -220,7 +222,9 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
                 leader = next((e for e in _approval._gateway_queues.get(session_key, [])
                                if e.owner is owner and e.identity == entry.identity
                                and list(e.data.get("pattern_keys") or []) == keys
-                               and _same_answerers(e.authority, entry.authority)), None)
+                               and _same_answerers(e.authority, entry.authority)
+                               # A request the phone may not answer never adopts a mirrored answer.
+                               and e.data.get("transport_eligible") == approval_data.get("transport_eligible")), None)
             if leader is None:
                 _enqueue()
                 break
@@ -288,6 +292,8 @@ def _await_gateway_decision(session_key: str, notify_cb, approval_data: dict, *,
             human.outcome = "notify_failed"
             return {"resolved": False, "choice": None, "notify_failed": True}
 
+        from approval.mirror import start_mirror
+        start_mirror(session_key, entry)
         state = _poll_event(entry.event, session_key, timeout_s=timeout_s,
                             interrupt_log="Approval wait interrupted — returning deny for session %s")
         cancelled = _cancel_cause(state, entry)

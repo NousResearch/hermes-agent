@@ -1166,6 +1166,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 "pattern_keys": pattern_keys, "description": display_description,
                 "allow_permanent": not one_shot,
                 "allow_session": not one_shot,
+                "transport_eligible": spec.transport,
             }
             if smart_denied:
                 data["smart_denied"] = True

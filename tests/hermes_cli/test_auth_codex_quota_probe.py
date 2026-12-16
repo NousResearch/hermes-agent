@@ -483,7 +483,8 @@ def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     assert entry["last_status"] is None
 
 
-def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, monkeypatch):
+@pytest.mark.parametrize("via_pool", [False, True])
+def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, monkeypatch, via_pool):
     """A peer rotated the row after this probe read it: the stale probe must adopt that newer
     single-use grant, and never POST the refresh token the peer already spent."""
     now = time.time()
@@ -498,8 +499,21 @@ def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, m
     _fake_refresh(monkeypatch, _jwt({"exp": now + 3600}), refresh_calls)
     calls = _patch_httpx(monkeypatch, _StubResponse(401, {}))
     # The peer's replacement already spent the retry. Its own rejection cannot spend another grant.
+    if via_pool:
+        from dataclasses import replace
+        from agent.credential_pool import load_pool
+
+        pool = load_pool("openai-codex")
+        # An unchanged bearer can still have a new, single-use refresh token on disk.
+        stale = replace(pool.entries()[0], refresh_token="rf-old")
+        assert not pool._codex_quota_restored_upstream(stale)
+        pool._refresh_cooling_codex_grant(stale)
+        assert not refresh_calls
     with pytest.raises(AuthError) as error:
-        auth_codex._probe_codex_pool_entry_quota_restored(entry)
+        if via_pool:
+            resolve_codex_runtime_credentials()
+        else:
+            auth_codex._probe_codex_pool_entry_quota_restored(entry)
     assert error.value.relogin_required
     with pytest.raises(AuthError):
         resolve_codex_runtime_credentials()
@@ -508,7 +522,8 @@ def test_pool_probe_refresh_keeps_a_grant_rotated_during_the_refresh(tmp_path, m
     assert refresh_calls == []
     assert (row["access_token"], row["refresh_token"]) == (newer, "rf-other")
     assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {newer}"]
-    assert entry["access_token"] == newer
+    if not via_pool:
+        assert entry["access_token"] == newer
 
 
 def test_borrowed_pool_probe_refresh_survives_the_profile_gaining_its_own_rows(tmp_path, monkeypatch):

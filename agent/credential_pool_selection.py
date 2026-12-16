@@ -329,7 +329,8 @@ class CredentialPoolSelectionMixin:
         try:
             with self._refresh_locked(self._single_use_refresh_lock_timeout()):
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
-                if synced.access_token != entry.access_token and synced.last_status == STATUS_EXHAUSTED:
+                adopted = (synced.access_token, synced.refresh_token) != (entry.access_token, entry.refresh_token)
+                if adopted and synced.last_status == STATUS_EXHAUSTED:
                     _mark_adopted_codex_retry(synced.access_token or "")
                     return
                 if synced.last_status != STATUS_EXHAUSTED or not _codex_probe_refresh_due(

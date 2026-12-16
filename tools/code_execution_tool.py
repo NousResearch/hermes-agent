@@ -865,6 +865,18 @@ _TOOL_DOC_LINES = [
 ]
 
 
+def _schema_limits() -> str:
+    # Match the execution defaults without interpolating arbitrary config text into prompts.
+    cfg = _load_config()
+    timeout = cfg.get("timeout", DEFAULT_TIMEOUT)
+    calls = cfg.get("max_tool_calls", DEFAULT_MAX_TOOL_CALLS)
+    duration = f"{timeout}-second" if type(timeout) is int else "configured"
+    if timeout == DEFAULT_TIMEOUT:
+        duration = "5-minute"
+    maximum = f"max {calls} tool calls" if type(calls) is int else "configured tool limit"
+    return f"Limits: {duration} timeout, {maximum} per call. "
+
+
 def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = None,
                               mode: str | None = None) -> dict:
     """execute_code schema listing only *enabled_sandbox_tools* — a disabled tool (e.g. web off)
@@ -903,7 +915,7 @@ def build_execute_code_schema(enabled_sandbox_tools: AbstractSet[str] | None = N
         "work instead of re-loading it. A timed-out or interrupted call loses that state.\n\n"
         "Available via `from hermes_tools import ...` (each returns a dict):\n\n"
         f"{tool_lines}\n\n"
-        "Limits: 5-minute timeout, max 50 tool calls per call. Stdout over "
+        f"{_schema_limits()}Stdout over "
         "50KB shows head/tail inline; the FULL text is auto-saved to a file whose path rides in the result.\n\n"
         f"{cwd_note}\n\n"
         "Helpers require imports: `from hermes_tools import json_parse, shell_quote, retry`. "

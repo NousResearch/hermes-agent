@@ -2113,7 +2113,10 @@ mod deployment_contract_tests {
                 .unwrap();
             let mut registry = hermes_tools::ToolRegistry::new();
             crate::app::register_mcp_tools(&config, &secrets, &mut registry).await;
-            assert_eq!(registry.names(), vec!["fleet_health".to_owned()]);
+            assert_eq!(
+                registry.names(),
+                vec![format!("mcp__{server_name}__fleet_health")]
+            );
             assert_eq!(
                 authorization.lock().unwrap().as_deref(),
                 Some("Bearer synthetic-rs-worch-token")

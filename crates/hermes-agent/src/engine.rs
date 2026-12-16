@@ -1168,12 +1168,25 @@ impl AIAgent {
         }
     }
 
+    fn is_mcp_tool_name(&self, name: &str) -> bool {
+        self.tools
+            .get(name)
+            .is_some_and(|tool| tool.toolset().eq_ignore_ascii_case("mcp"))
+            || name.starts_with("mcp__")
+    }
+
     /// Evaluate a tool against the approval engine scoped to one session.
     fn evaluate_tool_for_session(
         &self,
         session_id: &SessionId,
         call: &ToolCall,
     ) -> HermesResult<ApprovalDecision> {
+        let is_mcp_tool = self.is_mcp_tool_name(&call.name);
+        let evaluation_name = if is_mcp_tool {
+            format!("mcp::{}", call.name)
+        } else {
+            call.name.clone()
+        };
         let mut engines = match self.session_approvals.lock() {
             Ok(engines) => engines,
             Err(poisoned) => poisoned.into_inner(),
@@ -1183,11 +1196,11 @@ impl AIAgent {
                 let engine = ApprovalEngine::new(self.config.config.approval.clone())?;
                 Ok(entry
                     .insert(engine)
-                    .evaluate_tool(&call.name, &call.arguments))
+                    .evaluate_tool(&evaluation_name, &call.arguments))
             }
-            Entry::Occupied(entry) => {
-                Ok(entry.into_mut().evaluate_tool(&call.name, &call.arguments))
-            }
+            Entry::Occupied(entry) => Ok(entry
+                .into_mut()
+                .evaluate_tool(&evaluation_name, &call.arguments)),
         }
     }
 
@@ -1461,7 +1474,9 @@ impl AIAgent {
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
     ) -> HermesResult<ToolResult> {
-        let requires_per_call_approval = call.name == "terminal"
+        let is_mcp_tool = self.is_mcp_tool_name(&call.name);
+        let requires_per_call_approval = is_mcp_tool
+            || call.name == "terminal"
             || call.name == "code_execution"
             || (call.name == "browser"
                 && call
@@ -1507,7 +1522,8 @@ impl AIAgent {
                     reason.clone(),
                     risk,
                 );
-                let summary = self.redacted_preview(&call.arguments.to_string(), 240);
+                let preview_limit = if is_mcp_tool { 1024 } else { 240 };
+                let summary = self.redacted_preview(&call.arguments.to_string(), preview_limit);
                 self.emit_for_session(
                     session_id,
                     AgentEvent::ApprovalRequested {
@@ -1536,14 +1552,23 @@ impl AIAgent {
                         .await
                     }
                     Ok(ApprovalChoice::ApproveSession) => {
-                        let pattern = approval_pattern_for_call(call);
-                        if let Err(error) = self.approve_pattern_for_session(session_id, pattern) {
-                            tracing::warn!(
-                                %error,
-                                "failed to persist per-session approval pattern"
+                        if is_mcp_tool {
+                            tracing::info!(
+                                tool = %call.name,
+                                "downgraded MCP session approval to one-shot; per-call approval is enforced"
                             );
+                        } else {
+                            let pattern = approval_pattern_for_call(call);
+                            if let Err(error) =
+                                self.approve_pattern_for_session(session_id, pattern)
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "failed to persist per-session approval pattern"
+                                );
+                            }
+                            self.approve_tool_for_session(session_id, &call.name);
                         }
-                        self.approve_tool_for_session(session_id, &call.name);
                         self.run_registered_tool(
                             session_id,
                             call,

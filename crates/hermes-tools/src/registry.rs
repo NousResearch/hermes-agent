@@ -31,6 +31,17 @@ impl ToolRegistry {
         self.tools.insert(tool.name().to_owned(), tool);
     }
 
+    /// Insert `tool` only when its stable name is not already registered.
+    ///
+    /// Returns `true` when inserted. Existing entries are never overwritten.
+    pub fn try_register(&mut self, tool: Arc<dyn Tool>) -> bool {
+        if self.tools.contains_key(tool.name()) {
+            return false;
+        }
+        self.tools.insert(tool.name().to_owned(), tool);
+        true
+    }
+
     /// Return the tool registered under `name`, if any.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()

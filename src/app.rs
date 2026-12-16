@@ -427,8 +427,39 @@ pub(crate) async fn register_mcp_tools(
         return;
     }
     let rs_worch_server_name = std::env::var("HERMES_RS_WORCH_SERVER_NAME").ok();
+    let mut prefix_counts: std::collections::BTreeMap<String, usize> =
+        std::collections::BTreeMap::new();
+    for (name, server) in &config.mcp_servers {
+        if server.enabled
+            && let Ok(prefix) = McpToolAdapter::sanitize_server_segment(name)
+        {
+            *prefix_counts.entry(prefix).or_insert(0) += 1;
+        }
+    }
+    let mut used_server_prefixes: std::collections::BTreeSet<String> =
+        std::collections::BTreeSet::new();
     for (name, server) in &config.mcp_servers {
         if !server.enabled {
+            continue;
+        }
+        let base_prefix = match McpToolAdapter::sanitize_server_segment(name) {
+            Ok(prefix) => prefix,
+            Err(error) => {
+                tracing::warn!(%error, "skipping MCP server with invalid name");
+                continue;
+            }
+        };
+        let effective_server_name = if prefix_counts.get(&base_prefix).copied().unwrap_or(0) > 1 {
+            let digest = hermes_security::Redactor::sha256_hex(name.as_bytes());
+            format!("{base_prefix}-{}", &digest[..8])
+        } else {
+            base_prefix
+        };
+        if !used_server_prefixes.insert(effective_server_name.clone()) {
+            tracing::warn!(
+                server_prefix = %effective_server_name,
+                "skipping MCP server whose disambiguated prefix collides with an earlier server"
+            );
             continue;
         }
         let token_env = mcp_token_env(name, server, rs_worch_server_name.as_deref());
@@ -514,14 +545,29 @@ pub(crate) async fn register_mcp_tools(
                     continue;
                 }
             };
-        let count = descriptors.len();
+        let mut count = 0;
         for descriptor in descriptors {
-            match McpToolAdapter::new(Arc::clone(&client), descriptor) {
-                Ok(adapter) => registry.register(Arc::new(adapter)),
+            match McpToolAdapter::new_namespaced(
+                Arc::clone(&client),
+                &effective_server_name,
+                descriptor,
+            ) {
+                Ok(adapter) => {
+                    let exposed_tool = hermes_tools::Tool::name(&adapter).to_owned();
+                    if registry.try_register(Arc::new(adapter)) {
+                        count += 1;
+                    } else {
+                        tracing::warn!(
+                            server = %name,
+                            tool = %exposed_tool,
+                            "skipping MCP tool whose namespaced name collides with an existing tool"
+                        );
+                    }
+                }
                 Err(error) => tracing::warn!(
                     server = %name,
                     %error,
-                    "skipping MCP tool that failed pin verification"
+                    "skipping MCP tool that failed validation or pin verification"
                 ),
             }
         }

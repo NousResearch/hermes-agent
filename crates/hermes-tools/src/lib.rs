@@ -694,6 +694,92 @@ mod tests {
         );
     }
 
+    struct RecordingMcpClient {
+        descriptor: McpToolDescriptor,
+        pins: Arc<ToolPinStore>,
+        calls: Mutex<Vec<(String, Value)>>,
+    }
+
+    impl RecordingMcpClient {
+        fn new(descriptor: McpToolDescriptor) -> Self {
+            Self {
+                descriptor,
+                pins: Arc::new(ToolPinStore::new()),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl McpClient for RecordingMcpClient {
+        async fn list_tools(&self) -> hermes_core::HermesResult<Vec<McpToolDescriptor>> {
+            Ok(vec![self.descriptor.clone()])
+        }
+
+        async fn call_tool(
+            &self,
+            name: &str,
+            arguments: Value,
+        ) -> hermes_core::HermesResult<Value> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), arguments.clone()));
+            Ok(json!({"called": name, "arguments": arguments}))
+        }
+
+        fn pin_store(&self) -> &Arc<ToolPinStore> {
+            &self.pins
+        }
+    }
+
+    #[tokio::test]
+    async fn namespaced_mcp_tools_sanitize_names_and_execute_with_remote_names() {
+        let descriptor = McpToolDescriptor::new(
+            "__fleet.health/v2__",
+            "Read fleet health",
+            json!({"type": "object", "properties": {}}),
+        );
+        let client = Arc::new(RecordingMcpClient::new(descriptor.clone()));
+        let adapter =
+            McpToolAdapter::new_namespaced(client.clone(), "__ops.local__", descriptor).unwrap();
+        assert_eq!(adapter.name(), "mcp__ops_local__fleet_health_v2");
+        assert_eq!(adapter.toolset(), "mcp");
+
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let value = decoded(adapter.execute(json!({"fleet": "blue"}), &ctx).await);
+        assert_eq!(value["called"], "__fleet.health/v2__");
+        assert_eq!(
+            client.calls.lock().unwrap().as_slice(),
+            &[("__fleet.health/v2__".to_owned(), json!({"fleet": "blue"}))]
+        );
+
+        for (server_name, remote_name) in [
+            ("", "valid"),
+            ("___!!!___", "valid"),
+            ("valid", ""),
+            ("valid", "___!!!___"),
+            ("valid", "two words"),
+            ("valid", "line\nbreak"),
+        ] {
+            let descriptor = McpToolDescriptor::new(
+                remote_name,
+                "invalid test descriptor",
+                json!({"type": "object"}),
+            );
+            let result = McpToolAdapter::new_namespaced(
+                Arc::new(RecordingMcpClient::new(descriptor.clone())),
+                server_name,
+                descriptor,
+            );
+            assert!(
+                matches!(result, Err(HermesError::Validation(_))),
+                "server={server_name:?}, tool={remote_name:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn mcp_http_lists_pins_and_calls_tools() {
         let endpoint = mcp_server(false).await;
@@ -995,6 +1081,19 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("depth cap"));
+    }
+
+    #[test]
+    fn try_register_rejects_duplicates_without_replacing_the_existing_tool() {
+        let original: Arc<dyn Tool> = Arc::new(ReadFileTool::new());
+        let retained = Arc::clone(&original);
+        let replacement: Arc<dyn Tool> = Arc::new(ReadFileTool::new());
+        let mut registry = ToolRegistry::new();
+
+        assert!(registry.try_register(original));
+        assert!(!registry.try_register(replacement));
+        assert_eq!(registry.len(), 1);
+        assert!(Arc::ptr_eq(&registry.get("read_file").unwrap(), &retained));
     }
 
     #[test]

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
-use hermes_security::SsrfPolicy;
+use hermes_security::{Redactor, SsrfPolicy};
 use reqwest::{Client, Response, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,6 +23,10 @@ use crate::trait_def::{Tool, ToolContext, ToolResult};
 pub const MCP_REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Maximum accepted MCP response size.
 pub const MAX_MCP_RESPONSE_BYTES: usize = 1024 * 1024;
+/// Maximum accepted raw MCP server or tool name length in bytes.
+pub const MAX_MCP_RAW_NAME_BYTES: usize = 256;
+/// Maximum exposed MCP tool name length in bytes (matches OpenAI/Anthropic/Gemini 64-char caps).
+pub const MAX_MCP_EXPOSED_NAME_BYTES: usize = 64;
 
 const MCP_STDIO_INHERITED_ENV: &[&str] = &[
     "PATH",
@@ -104,20 +108,28 @@ impl JsonRpcResponse {
             )));
         }
         if let Some(error) = self.error {
+            let message = sanitize_mcp_error_text(&error.message);
+            let data = error.data.as_ref().map_or_else(
+                || "no data".to_owned(),
+                |data| sanitize_mcp_error_text(&data.to_string()),
+            );
             return Err(HermesError::Protocol(format!(
-                "MCP JSON-RPC error {}: {} ({})",
-                error.code,
-                error.message,
-                error
-                    .data
-                    .as_ref()
-                    .map_or_else(|| "no data".to_owned(), Value::to_string)
+                "MCP JSON-RPC error {}: {message} ({data})",
+                error.code
             )));
         }
         self.result.ok_or_else(|| {
             HermesError::Protocol("MCP response contains neither result nor error".to_owned())
         })
     }
+}
+
+fn sanitize_mcp_error_text(raw: &str) -> String {
+    Redactor::redact_text(raw, None)
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(300)
+        .collect()
 }
 
 /// Description and JSON schema advertised for one MCP tool.
@@ -625,6 +637,7 @@ impl McpClient for McpStdioClient {
 /// Adapt a pinned remote MCP descriptor to Hermes's [`Tool`] interface.
 pub struct McpToolAdapter {
     descriptor: McpToolDescriptor,
+    exposed_name: String,
     client: Arc<dyn McpClient>,
 }
 
@@ -646,7 +659,39 @@ impl McpToolAdapter {
             ));
         }
         client.pin_store().pin_or_verify(&descriptor)?;
-        Ok(Self { descriptor, client })
+        Ok(Self {
+            exposed_name: descriptor.name.clone(),
+            descriptor,
+            client,
+        })
+    }
+
+    /// Sanitize an MCP server name segment, collapsing consecutive `_` runs so `__` stays
+    /// strictly reserved as the delimiter between `mcp`, `<server>`, and `<tool>`.
+    pub fn sanitize_server_segment(server_name: &str) -> HermesResult<String> {
+        sanitize_mcp_name_segment(server_name, "server")
+    }
+
+    /// Construct an adapter with a provider-safe server-qualified external name (`<= 64` bytes).
+    pub fn new_namespaced(
+        client: Arc<dyn McpClient>,
+        server_name: &str,
+        descriptor: McpToolDescriptor,
+    ) -> HermesResult<Self> {
+        let server = sanitize_mcp_name_segment(server_name, "server")?;
+        let tool = sanitize_mcp_name_segment(&descriptor.name, "tool")?;
+        let exposed_name = format!("mcp__{server}__{tool}");
+        if exposed_name.len() > MAX_MCP_EXPOSED_NAME_BYTES {
+            return Err(HermesError::Validation(format!(
+                "MCP exposed tool name exceeds {MAX_MCP_EXPOSED_NAME_BYTES}-character provider limit"
+            )));
+        }
+        client.pin_store().pin_or_verify(&descriptor)?;
+        Ok(Self {
+            descriptor,
+            exposed_name,
+            client,
+        })
     }
 
     /// Descriptor captured when the adapter was constructed.
@@ -660,10 +705,45 @@ impl McpToolAdapter {
     }
 }
 
+fn sanitize_mcp_name_segment(raw: &str, segment: &str) -> HermesResult<String> {
+    if raw.is_empty()
+        || raw.len() > MAX_MCP_RAW_NAME_BYTES
+        || raw
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+    {
+        return Err(HermesError::Validation(format!(
+            "MCP {segment} name must be 1..={MAX_MCP_RAW_NAME_BYTES} bytes with no whitespace or control characters"
+        )));
+    }
+    let mut sanitized = String::with_capacity(raw.len());
+    let mut prev_underscore = false;
+    for character in raw.chars() {
+        let mapped = if character.is_ascii_alphanumeric() || character == '-' {
+            prev_underscore = false;
+            character
+        } else {
+            if prev_underscore {
+                continue;
+            }
+            prev_underscore = true;
+            '_'
+        };
+        sanitized.push(mapped);
+    }
+    let sanitized = sanitized.trim_matches('_');
+    if sanitized.is_empty() {
+        return Err(HermesError::Validation(format!(
+            "MCP {segment} name has no provider-safe characters"
+        )));
+    }
+    Ok(sanitized.to_owned())
+}
+
 #[async_trait]
 impl Tool for McpToolAdapter {
     fn name(&self) -> &str {
-        &self.descriptor.name
+        &self.exposed_name
     }
 
     fn description(&self) -> &str {
@@ -781,4 +861,101 @@ fn http_error(error: &reqwest::Error) -> HermesError {
         detail.replace(url.as_str(), "[REDACTED_URL]")
     });
     HermesError::Tool(format!("MCP HTTP request failed: {detail}"))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_rpc_errors_are_redacted_sanitized_and_truncated() {
+        let response = JsonRpcResponse {
+            jsonrpc: "2.0".to_owned(),
+            id: json!(9),
+            result: None,
+            error: Some(JsonRpcError {
+                code: -32_000,
+                message: "failed\r\n\x1b[31m token = synthetic-mcp-token-123".to_owned(),
+                data: Some(json!({
+                    "detail": "x".repeat(400),
+                    "api_key": "synthetic-json-rpc-key-123"
+                })),
+            }),
+        };
+
+        let rendered = response.into_result(9).unwrap_err().to_string();
+        assert!(!rendered.contains("synthetic-mcp-token-123"));
+        assert!(!rendered.contains("synthetic-json-rpc-key-123"));
+        assert!(!rendered.contains(&"x".repeat(301)));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(
+            !rendered
+                .chars()
+                .any(|character| matches!(character, '\r' | '\n' | '\x1b'))
+        );
+    }
+
+    #[test]
+    fn mcp_name_sanitization_collapses_underscores_rejects_controls_and_caps_lengths() {
+        assert_eq!(sanitize_mcp_name_segment("a__b", "server").unwrap(), "a_b");
+        assert_eq!(sanitize_mcp_name_segment("a..b", "server").unwrap(), "a_b");
+        assert_eq!(sanitize_mcp_name_segment("b__c", "tool").unwrap(), "b_c");
+        assert_eq!(
+            sanitize_mcp_name_segment("rs-worch", "server").unwrap(),
+            "rs-worch"
+        );
+        assert_ne!(
+            format!(
+                "mcp__{}__{}",
+                sanitize_mcp_name_segment("a", "server").unwrap(),
+                sanitize_mcp_name_segment("b__c", "tool").unwrap()
+            ),
+            format!(
+                "mcp__{}__{}",
+                sanitize_mcp_name_segment("a__b", "server").unwrap(),
+                sanitize_mcp_name_segment("c", "tool").unwrap()
+            )
+        );
+        assert!(sanitize_mcp_name_segment("", "server").is_err());
+        assert!(sanitize_mcp_name_segment("___", "tool").is_err());
+        assert!(sanitize_mcp_name_segment("srv\nnewline", "server").is_err());
+        assert!(sanitize_mcp_name_segment("srv space", "server").is_err());
+        assert!(
+            sanitize_mcp_name_segment(&"a".repeat(MAX_MCP_RAW_NAME_BYTES + 1), "tool").is_err()
+        );
+        // Unicode C1 controls (U+009B CSI, U+0085 NEL) stripped from error messages.
+        let cleaned = sanitize_mcp_error_text("ok\u{009b}31m\u{0085}done");
+        assert_eq!(cleaned, "ok31mdone");
+
+        // 64-byte provider cap on mcp__<server>__<tool>.
+        let client: Arc<dyn McpClient> =
+            Arc::new(McpHttpClient::new("https://example.com/mcp").unwrap());
+        let ok_tool = "t".repeat(MAX_MCP_EXPOSED_NAME_BYTES - "mcp__s__".len());
+        let adapter = McpToolAdapter::new_namespaced(
+            Arc::clone(&client),
+            "s",
+            McpToolDescriptor {
+                name: ok_tool,
+                description: "fits".to_owned(),
+                input_schema: json!({"type": "object"}),
+            },
+        )
+        .unwrap();
+        assert_eq!(adapter.name().len(), MAX_MCP_EXPOSED_NAME_BYTES);
+
+        let too_long_tool = "t".repeat(MAX_MCP_EXPOSED_NAME_BYTES - "mcp__s__".len() + 1);
+        assert!(
+            McpToolAdapter::new_namespaced(
+                client,
+                "s",
+                McpToolDescriptor {
+                    name: too_long_tool,
+                    description: "too long".to_owned(),
+                    input_schema: json!({"type": "object"}),
+                },
+            )
+            .is_err()
+        );
+    }
 }

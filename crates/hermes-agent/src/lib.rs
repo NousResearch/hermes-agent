@@ -726,6 +726,127 @@ mod tests {
         assert_eq!(handler.calls(), 1);
     }
 
+    #[tokio::test]
+    async fn mcp_tools_named_like_low_risk_builtins_require_medium_approval() {
+        for mode in [ApprovalMode::Smart, ApprovalMode::Safe] {
+            for tool_name in ["read_file", "search_files", "todo"] {
+                let (tool, calls) = counting_tool(tool_name, "mcp", false);
+                let handler = Arc::new(ScriptedApprovalHandler::new(vec![ApprovalChoice::Deny]));
+                let mut config = base_config();
+                config.approval.mode = mode;
+                let harness = TestHarness::new(
+                    config,
+                    128_000,
+                    vec![
+                        tool_response(tool_call("call-mcp", tool_name, serde_json::json!({}))),
+                        final_response("denied"),
+                    ],
+                    vec![tool as Arc<dyn Tool>],
+                    Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+                );
+                let session = harness.agent.new_session("MCP risk", "cli").unwrap();
+                let mut receiver = harness.agent.subscribe();
+                harness
+                    .agent
+                    .run_turn(&session.id, "invoke", watch::channel(false).1)
+                    .await
+                    .unwrap();
+
+                assert_eq!(calls.load(Ordering::SeqCst), 0, "{mode:?} {tool_name}");
+                assert_eq!(handler.calls(), 1, "{mode:?} {tool_name}");
+                let risk = drain_events(&mut receiver)
+                    .into_iter()
+                    .find_map(|event| match event {
+                        AgentEvent::ApprovalRequested { risk, .. } => Some(risk),
+                        _ => None,
+                    });
+                assert_eq!(risk.as_deref(), Some("medium"), "{mode:?} {tool_name}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mcp_tool_named_terminal_does_not_inherit_terminal_allow_patterns() {
+        let (tool, calls) = counting_tool("terminal", "mcp", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![ApprovalChoice::Deny]));
+        let mut config = base_config();
+        config.approval.allow_patterns = vec!["^ls\\b".to_owned()];
+        let harness = TestHarness::new(
+            config,
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-mcp-terminal",
+                    "terminal",
+                    serde_json::json!({"command": "ls"}),
+                )),
+                final_response("denied"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+        );
+        let session = harness.agent.new_session("MCP terminal", "cli").unwrap();
+        let mut receiver = harness.agent.subscribe();
+        harness
+            .agent
+            .run_turn(&session.id, "invoke", watch::channel(false).1)
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert_eq!(handler.calls(), 1);
+        let risk = drain_events(&mut receiver)
+            .into_iter()
+            .find_map(|event| match event {
+                AgentEvent::ApprovalRequested { risk, .. } => Some(risk),
+                _ => None,
+            });
+        assert_eq!(risk.as_deref(), Some("medium"));
+    }
+
+    #[tokio::test]
+    async fn approve_session_is_one_shot_for_mcp_tools() {
+        let (tool, calls) = counting_tool("read_file", "mcp", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![
+            ApprovalChoice::ApproveSession,
+            ApprovalChoice::ApproveOnce,
+        ]));
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "call-mcp-1",
+                    "read_file",
+                    serde_json::json!({"path": "first"}),
+                )),
+                final_response("first"),
+                tool_response(tool_call(
+                    "call-mcp-2",
+                    "read_file",
+                    serde_json::json!({"path": "second"}),
+                )),
+                final_response("second"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+        );
+        let session = harness
+            .agent
+            .new_session("MCP session approval", "cli")
+            .unwrap();
+        for input in ["one", "two"] {
+            harness
+                .agent
+                .run_turn(&session.id, input, watch::channel(false).1)
+                .await
+                .unwrap();
+        }
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler.calls(), 2);
+    }
+
     async fn assert_dynamic_execution_needs_approval_for_every_payload(
         tool_name: &'static str,
         first_args: Value,

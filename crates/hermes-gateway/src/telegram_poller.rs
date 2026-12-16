@@ -296,12 +296,15 @@ impl TelegramPoller {
         pending_chats: &mut VecDeque<(i64, mpsc::Receiver<TelegramUpdate>)>,
         tasks: &mut JoinSet<()>,
     ) {
-        match Arc::clone(&self.task_limit).try_acquire_owned() {
-            Ok(permit) => self.spawn_chat_queue(chat, receiver, permit, tasks),
-            Err(_) if pending_chats.len() < MAX_PENDING_CHATS => {
-                pending_chats.push_back((chat, receiver));
-            }
-            Err(_) => self.drop_pending_chat(chat, receiver),
+        self.drain_pending_chats(pending_chats, tasks);
+        if pending_chats.is_empty()
+            && let Ok(permit) = Arc::clone(&self.task_limit).try_acquire_owned()
+        {
+            self.spawn_chat_queue(chat, receiver, permit, tasks);
+        } else if pending_chats.len() < MAX_PENDING_CHATS {
+            pending_chats.push_back((chat, receiver));
+        } else {
+            self.drop_pending_chat(chat, receiver);
         }
     }
 

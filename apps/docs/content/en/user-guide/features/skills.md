@@ -202,9 +202,9 @@ with its source and destination (a unified diff against the destination's
 current text, the full content of a new file or skill, or the exact memory
 entry), labelled `Proposal v1`. Ask for changes in chat and you get the whole
 revised proposal as `Proposal v2`, `v3`, and so on, re-diffed against the
-current files. Nothing is written until you approve the current version by its
-label ("apply v2"); approving an older version gets the current one shown
-again instead. Once approved, the changes go through the normal writers, so the
+current files. The agent is told to write nothing until you approve the current
+version by its label ("apply v2") and to show the current one again when you
+approve an older version. Once approved, the changes go through the normal writers, so the
 instruction-file approval prompt and the [skill write-approval
 gate](#gating-agent-skill-writes-skillswrite_approval) still apply.
 

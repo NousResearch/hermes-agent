@@ -28,8 +28,18 @@ class TestBuildLearnPrompt:
 
 
 class TestProposalMode:
-    def test_propose_flag_turns_the_run_into_a_versioned_proposal(self):
-        prompt = build_learn_prompt("--propose the test convention we just agreed on")
+    def test_cli_learn_propose_queues_a_versioned_proposal_turn(self, monkeypatch):
+        # Drive the real CLI /learn handler: the flag must reach the queued turn, not ride along as text.
+        import queue
+        import types
+
+        import cli
+        from hermes_cli.cli_commands_mixin import CLICommandsMixin
+        monkeypatch.setattr(cli, "_cli_visible_print", lambda *_a: None)
+        host = types.SimpleNamespace(_pending_input=queue.Queue())
+        host._queue_prompt_turn = lambda *a: CLICommandsMixin._queue_prompt_turn(host, *a)
+        CLICommandsMixin._handle_learn_command(host, "/learn --propose the test convention we just agreed on")
+        prompt = host._pending_input.get_nowait()
         start = prompt.index("THE REQUEST:")
         request = prompt[start:prompt.index("\n\n", start)]
         assert "the test convention we just agreed on" in request and "--propose" not in request

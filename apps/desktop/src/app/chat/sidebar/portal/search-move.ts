@@ -48,8 +48,8 @@ export interface SearchMoveProbe {
 }
 
 export interface SearchMoveWriter extends SearchMoveProbe {
-  /** Move one chat; resolves its Undo target, or null when the write did not land. */
-  move: (hit: SearchMoveHit, target: SearchMoveTarget) => Promise<null | PortalMembershipUndoTarget>
+  /** Move one chat; return its Undo target, 'busy' if a turn started, or null on failure. */
+  move: (hit: SearchMoveHit, target: SearchMoveTarget) => Promise<'busy' | null | PortalMembershipUndoTarget>
 }
 
 export const hitKey = (hit: Pick<SearchMoveHit, 'owner' | 'sessionId'>) =>
@@ -113,6 +113,11 @@ export async function applySearchMove(
     }
 
     const undo = await writer.move(hit, target).catch(() => null)
+    if (undo === 'busy') {
+      outcomes.push({ hit, status: 'skipped', verdict: 'busy' })
+      continue
+    }
+
     outcomes.push(undo ? { hit, status: 'moved', undo, verdict } : { hit, status: 'failed', verdict })
   }
 

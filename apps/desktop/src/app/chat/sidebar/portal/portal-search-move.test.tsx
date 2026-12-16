@@ -21,9 +21,11 @@ vi.mock('@/store/portal-projects-sync', async importOriginal => ({
   restorePortalSessionMembershipSynced: (...args: unknown[]) => io.restore(...args)
 }))
 
+import { createClientSessionState } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $portalAgentProjects, $portalProjectBackendSupport, type PortalProject } from '@/store/portal-projects'
 import { $sessions } from '@/store/session'
+import { dropSessionState, publishSessionState } from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
 
 import type { SimplifiedAgent } from '../use-simplified-agents'
@@ -99,6 +101,26 @@ describe('moving checked search results', () => {
     await waitFor(() => expect(io.restore).toHaveBeenCalledTimes(1))
     // Undo puts it back in Alpha, never in "no project".
     expect(io.restore.mock.calls[0][2]).toMatchObject({ storedProjectId: 'p_a' })
+  })
+
+  it('skips a chat that starts a turn during the original project lookup', async () => {
+    io.snapshot.mockImplementationOnce(async () => {
+      publishSessionState('turn-start', { ...createClientSessionState('old-1'), busy: true })
+
+      return { exists: true, project_id: 'p_a', runtime_generation: 1, runtime_revision: 4 }
+    })
+    try {
+      mount([row('old-1', 'Old plan')])
+      check('Old plan')
+      const dialog = await moveInto('Beta')
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Move 1 chat' }))
+      await waitFor(() => expect(io.snapshot).toHaveBeenCalledTimes(1))
+      await within(dialog).findByText(/Stays: a turn is running/)
+      expect(io.move).not.toHaveBeenCalled()
+      expect(within(dialog).getByRole('button', { name: 'Undo 0 moves' }).hasAttribute('disabled')).toBe(true)
+    } finally {
+      act(() => dropSessionState('turn-start'))
+    }
   })
 
   it('does not move a chat whose current project cannot be read', async () => {

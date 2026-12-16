@@ -53,6 +53,11 @@ const WRITER: SearchMoveWriter = {
     // Undo needs the chat's confirmed project: an unknown one is never saved as "no project".
     const undo = await confirmedPortalSessionMoveUndo(hit.owner, hit.sessionId, target.project)
 
+    // Search-only chats may start a turn while the gateway reads their original project.
+    if (isBusy(hit)) {
+      return 'busy'
+    }
+
     if (!undo) {
       return null
     }

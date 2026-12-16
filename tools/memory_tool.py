@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Memory Tool - persistent curated memory (MEMORY.md = agent notes, USER.md = user
-profile). Both enter the system prompt as a FROZEN snapshot at session start;
+profile, GOALS.md = outcomes the user asked to keep in mind). All enter the system prompt as a FROZEN snapshot at session start;
 mid-session writes hit disk but never change the prompt (prefix cache intact).
 Single `memory` tool: add/patch/remove or a batch `operations` list."""
 
@@ -14,6 +14,10 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from utils import is_truthy_value
 from tools.registry import no_cache_check_fn
+from tools.skill_provenance import is_background_review
+from approval.context import (
+    _is_cron_approval_context, _is_unattended_platform_approval_context, _is_unattended_turn_approval_context)
+from approval.write_approval import _slash_review_surface
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
 # this module (tests patch ``memory_tool.fcntl``).
@@ -41,24 +45,44 @@ def get_memory_dir() -> Path:
 
 
 from tools.memory_tool_store import (
-    ENTRY_DELIMITER, FAILURE_CLASS, MEMORY_BLOCK_HEADERS, PATCH_DROP_HINT, MemoryStore, _scan_memory_content)
+    ENTRY_DELIMITER, FAILURE_CLASS, MEMORY_BLOCK_HEADERS, MEMORY_FILES, PATCH_DROP_HINT, MemoryStore,
+    _scan_memory_content)
+
+_TARGET_LABELS = {"memory": "memory", "user": "user profile", "goals": "user goals"}
+
+
+_CHAR_LIMIT_DEFAULTS = {"memory_char_limit": 2200, "user_char_limit": 1375, "goals_char_limit": 800}
+
+
+def builtin_memory_char_limits(mem_cfg: Optional[dict[str, Any]]) -> dict[str, int]:
+    """MemoryStore limit kwargs, each parsed on its own: a null, non-numeric or negative value
+    falls back to that limit's default without touching the others or the enabled flags."""
+    limits = {}
+    for key, default in _CHAR_LIMIT_DEFAULTS.items():
+        try:
+            value = int((mem_cfg or {}).get(key, default))
+        except (TypeError, ValueError):
+            value = default
+        limits[key] = value if value >= 0 else default
+    return limits
 
 
 def load_on_disk_store() -> MemoryStore:
     """Fresh on-disk MemoryStore with configured limits/flags for contexts with no live
     agent (gateway, Desktop, ``/memory``) so approvals enforce the SAME caps as
-    ``agent_init``. Falls back to defaults if config can't load; never raises."""
+    ``agent_init``. A bad limit falls back per key; the store flags never default to on."""
+    config: dict[str, Any] = {}
     try:
         from hermes_cli.config import load_config
         config = load_config() or {}
-        mem_cfg = get_builtin_memory_config(config)
-        memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
-        store = MemoryStore(int(mem_cfg.get("memory_char_limit", 2200)), int(mem_cfg.get("user_char_limit", 1375)),
-                            memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled)
     except Exception:
-        store = MemoryStore()  # config optional — fall back to defaults rather than break /memory
+        logger.debug("Could not load config for the on-disk memory store", exc_info=True)
+    memory_enabled, user_profile_enabled = get_builtin_memory_store_flags(config)
+    store = MemoryStore(**builtin_memory_char_limits(get_builtin_memory_config(config)),
+                        memory_enabled=memory_enabled, user_profile_enabled=user_profile_enabled)
     store.load_from_disk()
     return store
+
 
 
 def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optional[str]:
@@ -81,6 +105,10 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
     return None if result.get("success") else json.dumps(result, ensure_ascii=False)
 
 
+# The classic CLI prompt folds a longer command behind "view", where "once" approves unseen text.
+_INLINE_GOAL_CHARS = 70
+
+
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
     for approval), None to proceed. Fails open if the gate module can't load."""
@@ -88,7 +116,12 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
         from approval import write_approval as wa
     except Exception:
         return None
-    decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail)
+    # Goal changes always ask the user (inline prompt, else staged for /memory pending), gate on or off.
+    goals = payload.get("target") == "goals"
+    if goals:  # the prompt shows exactly what is saved; anything it would fold is staged for /memory pending
+        detail = "\n".join(wa.goal_change_lines(payload))
+    decision = wa.evaluate_gate(wa.MEMORY, inline_summary=summary, inline_detail=detail, require=goals,
+                                inline=not goals or (len(detail) <= _INLINE_GOAL_CHARS and "\n" not in detail))
     if decision.allow:
         return None
     if decision.blocked:
@@ -131,7 +164,7 @@ def _batch_op_line(op: dict[str, Any]) -> str:
 def _apply_write_gate(store: MemoryStore, action: str, target: str, content: Optional[str],
                       old_text: Optional[str], operations: Optional[list[dict[str, Any]]] = None) -> Optional[str]:
     """Gate one mutating op, or (``operations`` set) a whole batch as a single unit."""
-    label = "user profile" if target == "user" else "memory"
+    label = _TARGET_LABELS.get(target, "memory")
     if operations is not None:
         return _gate_or_stage(store, f"apply {len(operations)} op(s) to {label}",
                               "\n".join(_batch_op_line(op) for op in operations),
@@ -321,6 +354,15 @@ def check_memory_requirements() -> bool:
     return flags[0] or flags[1]
 
 
+def _no_user_to_authorize_goals(store: MemoryStore) -> bool:
+    """True where no human can approve a goal change: any background review fork (an attended
+    ``/refine`` included: it was not asked to set goals), cron, kanban workers, programmatic
+    platforms and turns Hermes started itself (a Kanban wake, a process or delegation result). Their goal writes are refused outright rather than staged for later."""
+    return (store.no_user or is_background_review() or _is_cron_approval_context()
+            or _is_unattended_platform_approval_context() or _is_unattended_turn_approval_context()
+            or not _slash_review_surface())
+
+
 def _memory_target_error(
     store: MemoryStore, target: str | None, operations: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
@@ -328,14 +370,20 @@ def _memory_target_error(
     if target is None:
         FAILURE_CLASS.set("invalid_args")
         return {"success": False, "error": (
-            "Missing required target. Retry with target='memory' or target='user' at the top level. "
+            "Missing required target. Retry with target='memory', 'user' or 'goals' at the top level. "
             "For a batch, remove target from every operation; use separate calls for different stores. "
             "Nothing was written or staged.")}
-    if not isinstance(target, str) or target not in {"memory", "user"}:
+    if not isinstance(target, str) or target not in MEMORY_FILES:
         from tools.registry import _bound_error_text
         FAILURE_CLASS.set("invalid_args")
         return {"success": False,
-                "error": _bound_error_text(f"Invalid memory target '{target}'. Use 'memory' or 'user'.")}
+                "error": _bound_error_text(f"Invalid memory target '{target}'. Use 'memory', 'user' or 'goals'.")}
+    if target == "goals" and _no_user_to_authorize_goals(store):
+        # Goals are only what the user asked for: with nobody to approve the change, refuse it.
+        FAILURE_CLASS.set("gate_refused")
+        return {"success": False, "target": target, "error": (
+            "Goals change only with the user's approval, and no user can approve here (background "
+            "review, cron, a worker or a programmatic platform). Nothing was written or staged.")}
     if isinstance(operations, list):
         for index, op in enumerate(operations, 1):
             # A nested target equal to the call's (or null) is redundant, not wrong; only a
@@ -348,7 +396,7 @@ def _memory_target_error(
                     "Nothing was written or staged.")}
     if store.target_enabled(target):
         return None
-    label = "USER.md" if target == "user" else "MEMORY.md"
+    label = MEMORY_FILES[target]
     FAILURE_CLASS.set("disabled")
     return {"success": False, "error": f"Built-in {label} writes are disabled in memory config.", "target": target}
 
@@ -373,27 +421,30 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
                                      payload.get("matched_entry"))
 
 
+_GOALS_SCHEMA_TEXT = (
+    "GOALS: 'goals' = outcomes the user EXPLICITLY asked you to keep in mind, plus what to watch "
+    "for; never infer one. The user approves each change. Context, never permission to act.\n\n")
+
 MEMORY_SCHEMA: dict[str, Any] = {
     "name": "memory",
     "description": (
         "Save durable facts to persistent memory that survive across sessions. Memory is "
         "injected into every future turn, so keep entries compact and high-signal.\n\n"
-        "HOW: make ALL your changes to one target in ONE call via an 'operations' array (each "
-        "item: {action, content?, old_text?}). The batch applies atomically and the char limit is "
-        "checked only on the FINAL result — so a single call can remove/patch stale entries "
-        "to free room AND add new ones, even when an add alone would overflow. The response "
-        "reports current/limit chars and confirms completion; one batch call finishes the "
-        "update, so don't repeat it.\n\n"
+        "HOW: make ALL your changes to one target in ONE 'operations' call. The char limit is "
+        "checked only on the FINAL result, so one call can remove/patch stale entries to free "
+        "room AND add new ones, even when an add alone would overflow. One call finishes the "
+        "update; don't repeat it.\n\n"
         "WHEN: only for facts that apply to EVERY session regardless of task: who the user "
         "is, stable environment facts, standing conventions with no task home. Anything "
         "learned while doing a task (procedures, pitfalls, and the user's preferences and "
         "corrections for that kind of work) belongs in the task's skill via skill_manage, "
         "where it loads only when relevant; memory is injected into every turn and must "
         "stay small.\n\n"
-        "IF FULL: an add is rejected with the current entries shown. Reissue as ONE batch that "
-        "removes or shortens enough stale entries and adds the new one together.\n\n"
+        "IF FULL: the rejected add shows current entries; reissue as ONE batch that frees room "
+        "and adds it.\n\n"
         "TARGETS: 'user' = who the user is (name, role, preferences, style). 'memory' = your "
         "notes (environment, conventions, tool quirks, lessons).\n\n"
+        + _GOALS_SCHEMA_TEXT +
         "SKIP: trivial/obvious info, easily re-discovered facts, raw data dumps, task progress, "
         "completed-work logs, temporary TODO state (use session_search for those). Reusable "
         "procedures belong in a skill, not memory."
@@ -406,8 +457,8 @@ MEMORY_SCHEMA: dict[str, Any] = {
         "properties": {
             "target": {
                 "type": "string",
-                "enum": ["memory", "user"],
-                "description": "Which memory store: 'memory' for personal notes, 'user' for user profile."
+                "enum": ["memory", "user", "goals"],
+                "description": "Which store (described above)."
             },
             "operations": {
                 "type": "array",
@@ -443,9 +494,9 @@ MEMORY_SCHEMA: dict[str, Any] = {
 
 # Schema text when only one built-in store is enabled: (target description, TARGETS replacement).
 _SINGLE_TARGET_TEXT = {
-    ("memory",): ("The enabled built-in store: 'memory' for personal notes.",
-                  "TARGET: only 'memory' is enabled for personal notes (environment, conventions, "
-                  "tool quirks, lessons)."),
+    ("memory", "goals"): ("The enabled built-in stores: 'memory' for personal notes, 'goals' for user goals.",
+                          "TARGETS: 'memory' = your notes (environment, conventions, tool quirks, "
+                          "lessons). The user profile store is disabled."),
     ("user",): ("The enabled built-in store: 'user' for user profile.",
                 "TARGET: only 'user' is enabled for user profile facts (name, role, preferences, style).")}
 
@@ -454,10 +505,13 @@ def _build_memory_schema_overrides() -> dict[str, Any]:
     """Narrow the advertised target surface using the availability snapshot."""
     flags = _memory_surface_flags.get() or get_builtin_memory_store_flags()
     _memory_surface_flags.set(None)
-    targets = [t for t, on in zip(("memory", "user"), flags) if on]
+    # ONE enabled-target list drives the enum and the text. GOALS.md shares MEMORY.md's switch.
+    targets = [t for t, on in zip(("memory", "user", "goals"), (*flags, flags[0])) if on]
     parameters = copy.deepcopy(MEMORY_SCHEMA["parameters"])
     target_schema, description = parameters["properties"]["target"], MEMORY_SCHEMA["description"]
     target_schema["enum"] = targets
+    if not flags[0]:
+        description = description.replace(_GOALS_SCHEMA_TEXT, "")
     if narrowed := _SINGLE_TARGET_TEXT.get(tuple(targets)):
         target_schema["description"], replacement = narrowed
         description = description.replace(

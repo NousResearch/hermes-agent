@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import List, Optional
 
@@ -22,9 +23,15 @@ def _fmt_pending_list(subsystem: str) -> str:
     for r in records:
         origin = r.get("origin", "foreground")
         tag = " [auto]" if origin == "background_review" else ""
-        lines.append(f"  {r['id']}{tag}  {r.get('summary', '')}")
+        summary = r.get("summary", "")
+        if _is_goal_record(subsystem, r):  # the summary holds raw, cut text: the full list follows below
+            summary = summary.split(":", 1)[0]
+        lines.append(f"  {r['id']}{tag}  {summary}")
         if subsystem == wa.MEMORY:
-            lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
+            if _is_goal_record(subsystem, r):  # the numbered list already names each matched goal
+                lines.extend(_goal_disclosure(r))
+            else:
+                lines.extend(f"      {line}" for line in _matched_entries(r["payload"]))
     lines.append("")
     lines.append(f"Apply: /{subsystem} approve <id>   Reject: /{subsystem} reject <id>")
     if subsystem == wa.SKILLS:
@@ -58,7 +65,8 @@ def handle_pending_subcommand(
 
 
 def _usage(subsystem: str) -> str:
-    return f"Usage: /{subsystem} approve|reject <id>  (or 'all')"
+    goal = "; a goal change: approve <id> <code>" if subsystem == wa.MEMORY else ""
+    return f"Usage: /{subsystem} approve|reject <id>  (or 'all'){goal}"
 
 
 def _approve(subsystem: str, rest: list[str], memory_store) -> str:
@@ -68,12 +76,18 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     records = wa.list_pending(subsystem)
     if not records:
         return f"No pending {subsystem} writes."
+    held = []
     if target.lower() == "all":
-        targets = list(records)
+        # A goal change is approved only by its id plus the code for the exact batch it shows.
+        held = [r for r in records if _is_goal_record(subsystem, r)]
+        targets = [r for r in records if not _is_goal_record(subsystem, r)]
     else:
         rec = wa.get_pending(subsystem, target)
         if not rec:
             return f"No pending {subsystem} write with id '{target}'."
+        if _is_goal_record(subsystem, rec) and rest[1:2] != [_goal_code(rec)]:
+            return "\n".join([f"Goal change {rec['id']} was NOT applied. It makes exactly these changes:",
+                              *_goal_disclosure(rec)])
         targets = [rec]
 
     applied, failed, overwritten, patched, removed = 0, [], [], [], []
@@ -104,7 +118,28 @@ def _approve(subsystem: str, rest: list[str], memory_store) -> str:
     if failed:
         out.append("Failed:")
         out.extend(f"  {f}" for f in failed)
+    if held:
+        out.append(f"Left {len(held)} goal change(s) pending: each needs /memory approve <id> <code> "
+                   "after reviewing it in /memory pending.")
     return "\n".join(out)
+
+
+def _is_goal_record(subsystem: str, rec) -> bool:
+    return subsystem == wa.MEMORY and (rec.get("payload") or {}).get("target") == "goals"
+
+
+def _goal_code(rec) -> str:
+    """Short hash of the exact staged payload: approval binds to the batch that was shown."""
+    blob = json.dumps(rec.get("payload") or {}, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(blob.encode()).hexdigest()[:8]
+
+
+def _goal_disclosure(rec) -> list[str]:
+    """Every operation of a staged goal change, untruncated, and the command that approves it."""
+    if not _is_goal_record(wa.MEMORY, rec):
+        return []
+    lines = [f"      {i}. {line}" for i, line in enumerate(wa.goal_change_lines(rec["payload"]), 1)]
+    return [*lines, f"      To save exactly these: /memory approve {rec['id']} {_goal_code(rec)}"]
 
 
 def _changed_entries(result: dict, kind: str) -> list[str]:
@@ -116,11 +151,14 @@ def _changed_entries(result: dict, kind: str) -> list[str]:
     return ([single] if single else []) + [batch[k] for k in sorted(batch, key=int)]
 
 
+_VERB_3RD = {"patch": "patches", "remove": "removes", "replace": "replaces"}
+
+
 def _matched_entries(payload) -> list[str]:
     """The full entry each staged memory replace/remove is pinned to: the summary shows only
     the old_text search string, and approval applies to this entry, not to that search."""
     from tools.memory_tool import destructive_ops
-    return [f"{op['action']}s entry: {op['matched_entry']}" if op.get("matched_entry")
+    return [f"{_VERB_3RD.get(op['action'], op['action'])} entry: {op['matched_entry']}" if op.get("matched_entry")
             else f"{op['action']}: unpinned legacy target \u2014 reject and recreate before approving"
             for op in destructive_ops(payload)]
 

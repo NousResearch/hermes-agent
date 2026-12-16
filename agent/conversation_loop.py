@@ -24,7 +24,8 @@ from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_su
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_builder import RUNTIME_ENVIRONMENT_END, RUNTIME_ENVIRONMENT_HEADING
-from agent.prompt_refresh import rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch
+from agent.prompt_refresh import (
+    continue_without_memory, opted_out_memory_in_prompt, rebuild_for_refresh, requested_epoch, stamp_prompt_epoch, stored_prompt_refresh_epoch)
 from agent.prompt_caching import (
     build_prompt_cache_plan,
     effective_cache_ttl,
@@ -754,6 +755,9 @@ def _persist_system_prompt(agent, failure_message: str, *, persist_tools: bool =
         if persist_tools:
             from agent.tool_snapshot import persist_agent_tool_names
             persist_agent_tool_names(agent)
+        # A first build rendered its plugin sections before the session row existed: record them now.
+        from agent.prompt_refresh import persist_plugin_sections_digest
+        persist_plugin_sections_digest(agent)
     except Exception as exc:
         logger.warning(failure_message, agent.session_id, exc)
 
@@ -846,6 +850,18 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
 
     if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt):
         # NULL/empty rows never reach this probe: they already rebuild below.
+        if _stored_prompt_shows_opted_out_memory(agent, stored_prompt):
+            # Resumed after memory was turned off: a continuation rebuild (no on_session_start).
+            # Read first: records the epoch this prompt satisfies, or the refresh still owed.
+            refresh_epoch = stored_prompt_refresh_epoch(agent, session_row)
+            _restore_pinned_tools(agent, session_row)
+            if refresh_epoch:  # an operator refresh is pending too: it rebuilds from current sources
+                rebuild_for_refresh(agent, system_message, conversation_history, refresh_epoch)
+                return
+            continue_without_memory(agent, stored_prompt, system_message, conversation_history, session_row)
+            _persist_system_prompt(agent, "Session DB tools pin failed after memory opt-out (session=%s): %s.",
+                                   persist_tools=True)
+            return
         if _bot_chat_prompt_stale(agent, stored_prompt):
             logger.info(
                 "Bot Chat capability epoch changed for session %s; rebuilding system prompt to "
@@ -909,7 +925,7 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         # fresh-per-turn gateway agents fall back to the single-breakpoint layout
         # (reconstruct_static_prefix gates on _use_prompt_caching, fails open to legacy).
         from agent.system_prompt import reconstruct_static_prefix, restore_plugin_prompt_sections
-        restore_plugin_prompt_sections(agent, stored_prompt)
+        restore_plugin_prompt_sections(agent, stored_prompt, session_row)
         reconstruct_static_prefix(agent, system_message=system_message)
         return
     if stored_prompt:
@@ -974,6 +990,14 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
         persist_tools=True,
     )
     stamp_prompt_epoch(agent, refresh_epoch)
+
+
+def _stored_prompt_shows_opted_out_memory(agent, prompt: str) -> bool:
+    """True when the stored prompt carries a MEMORY.md or GOALS.md block but memory is off now:
+    replaying it would keep showing what the user opted out of. Read only by the restore path, whose
+    agent always went through agent_init._init_memory (``_memory_store`` / ``_memory_enabled`` set)."""
+    memory_on = agent._memory_store is not None and agent._memory_enabled
+    return not memory_on and opted_out_memory_in_prompt(prompt)
 
 
 def _stored_prompt_matches_runtime(agent, prompt: str) -> bool:

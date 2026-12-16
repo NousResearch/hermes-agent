@@ -163,6 +163,7 @@ export interface Translations {
     noProvider: string;
     builtinLayer: string;
     builtinNote: string;
+    goalsNote: string;
   };
 
   // ── Status page ──

@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from agent.delegation_context import owned_kanban_task
 from agent.prompt_cache_scope import conversation_id
+from agent.prompt_refresh import PLUGIN_SECTIONS_DIGEST_KEY
 from agent.prompt_builder import (
     DEFAULT_AGENT_IDENTITY, EXECUTION_GUIDANCE_MODELS, GOOGLE_MODEL_OPERATIONAL_GUIDANCE,
     HERMES_AGENT_HELP_GUIDANCE, HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS, KANBAN_GUIDANCE,
@@ -125,7 +126,8 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
         return agent._plugin_system_prompt_sections_snapshot
     stored_prompt = getattr(agent, "_cached_system_prompt", None)
     if isinstance(stored_prompt, str) and stored_prompt:
-        rendered = _restore_plugin_prompt_sections(stored_prompt)
+        rendered = _restore_plugin_prompt_sections(stored_prompt, _active_profile_line(agent),
+                                                   getattr(agent, "_plugin_sections_digest", None))
     else:
         try:
             from hermes_cli.plugins import render_system_prompt_sections
@@ -137,14 +139,48 @@ def _frozen_plugin_prompt_sections(agent: Any) -> tuple:
             else:
                 logger.warning("Plugin system prompt sections could not be rendered: %s", exc)
                 rendered = ()
+        record_plugin_sections_digest(agent, rendered)
     agent._plugin_system_prompt_sections_snapshot = rendered
     return rendered
 
 
-def _restore_plugin_prompt_sections(prompt: str) -> tuple:
+
+
+def _plugin_container_digest(sections) -> str:
+    """sha256 of the exact container core renders for *sections* ("" when there is none)."""
+    import hashlib
+    try:
+        block = "".join(_plugin_section_blocks(tuple(sections or ()), "after_memory"))
+    except (AttributeError, TypeError):  # a malformed fallback snapshot: record "none", restore nothing
+        return ""
+    return hashlib.sha256(block.encode()).hexdigest() if block else ""
+
+
+def record_plugin_sections_digest(agent: Any, sections) -> None:
+    """Remember which plugin container THIS render produced. It is written to the session row only
+    together with the prompt that contains it (``plugin_sections_digest_patch``), so a row never
+    carries a digest for another prompt, and a resume trusts only a container with that digest."""
+    agent._plugin_sections_digest = _plugin_container_digest(sections)
+
+
+def stored_plugin_sections_digest(session_row: Any) -> Optional[str]:
+    """The digest recorded with the session's prompt, None for a session saved before it existed."""
+    from persistence.conversation.sessions import parse_model_config
+    getter = getattr(session_row, "get", None)
+    value = parse_model_config(getter("model_config") if getter else None).get(PLUGIN_SECTIONS_DIGEST_KEY)
+    return value if isinstance(value, str) else None
+
+
+def _restore_plugin_prompt_sections(prompt: str, profile_line: str = "", digest: Optional[str] = None) -> tuple:
     """Recover frozen section bytes from the persisted full prompt.  Only the
     exact canonical container emitted by core is accepted — user/project text
-    may resemble a frame."""
+    may resemble a frame: the block must be followed by exactly what core puts
+    after it, the agent's own *profile_line* (rendered here, never read from the
+    prompt) and then the ``Conversation started:`` line, and its bytes must hash to *digest*, the one
+    recorded when core rendered it. No digest (a legacy session) or a mismatch restores nothing: text
+    in the prompt is never taken as plugin output on its own say-so."""
+    if not digest:
+        return ()
     from hermes_cli.plugins import (
         MAX_SYSTEM_PROMPT_SECTION_CHARS, PLUGIN_SECTIONS_END, PLUGIN_SECTIONS_START,
         RenderedPluginSystemPromptSection, format_system_prompt_sections,
@@ -154,7 +190,8 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
     if end < 0:
         return ()
     after_end = end + len(PLUGIN_SECTIONS_END)
-    if not prompt[after_end:].startswith("\n\nConversation started:"):
+    tails = [f"\n\n{profile_line}\n\nConversation started:"] if profile_line else []
+    if not any(prompt[after_end:].startswith(t) for t in (*tails, "\n\nConversation started:")):
         return ()
     framed = prompt[start:after_end]
     restored = []
@@ -165,12 +202,20 @@ def _restore_plugin_prompt_sections(prompt: str) -> tuple:
             continue
         restored.append(RenderedPluginSystemPromptSection(id=match.group("id"), content=content,
                                                           position="after_memory", plugin="persisted-prompt"))
-    return tuple(restored) if format_system_prompt_sections(restored) == framed else ()
+    if format_system_prompt_sections(restored) != framed or _plugin_container_digest(restored) != digest:
+        return ()
+    return tuple(restored)
 
 
-def restore_plugin_prompt_sections(agent: Any, prompt: str) -> None:
-    """Seed a resumed agent's frozen snapshot from persisted prompt bytes."""
-    agent._plugin_system_prompt_sections_snapshot = _restore_plugin_prompt_sections(prompt)
+def restore_plugin_prompt_sections(agent: Any, prompt: str, session_row: Any = None) -> None:
+    """Seed a resumed agent's frozen snapshot from persisted prompt bytes, trusting only the
+    container whose digest the session recorded when it was rendered."""
+    digest = stored_plugin_sections_digest(session_row)
+    if digest is None:
+        digest = getattr(agent, "_plugin_sections_digest", None)
+    agent._plugin_sections_digest = digest
+    agent._plugin_system_prompt_sections_snapshot = _restore_plugin_prompt_sections(
+        prompt, _active_profile_line(agent), digest)
 
 
 def _plugin_section_blocks(sections: tuple, position: str) -> list[str]:
@@ -553,7 +598,8 @@ def _memory_parts(agent: Any) -> list[str]:
     tools the toolset config gated off)."""
     parts: list[str] = []
     if agent._memory_store:
-        for enabled, kind in ((agent._memory_enabled, "memory"), (agent._user_profile_enabled, "user")):
+        for enabled, kind in ((agent._memory_enabled, "memory"), (agent._user_profile_enabled, "user"),
+                              (agent._memory_enabled, "goals")):
             block = agent._memory_store.format_for_system_prompt(kind) if enabled else None
             if block:
                 parts.append(block)

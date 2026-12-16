@@ -25,9 +25,9 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
     memory_sub.add_parser("status", help="Show current memory provider config")
     memory_sub.add_parser("off", help="Disable external provider (built-in only)")
     _reset_parser = memory_sub.add_parser(
-        "reset", help="Erase all built-in memory (MEMORY.md and USER.md)")
+        "reset", help="Erase all built-in memory (MEMORY.md, USER.md and GOALS.md)")
     add_yes_flag(_reset_parser)
     _reset_parser.add_argument(
-        "--target", choices=["all", "memory", "user"], default="all",
-        help="Which store to reset: 'all' (default), 'memory', or 'user'")
+        "--target", choices=["all", "memory", "user", "goals"], default="all",
+        help="Which store to reset: 'all' (default), 'memory', 'user', or 'goals'")
     memory_parser.set_defaults(func=cmd_memory)

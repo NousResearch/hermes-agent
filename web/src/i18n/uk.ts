@@ -98,6 +98,7 @@ export const uk: Translations = {
     noProvider: "немає — лише вбудована",
     builtinLayer: "Вбудований шар",
     builtinNote: "MEMORY.md і USER.md — власна пам'ять Hermes, незалежна від зовнішніх провайдерів. Типово обидва файли завантажуються в сесії; перемикачі конфігурації (memory.memory_enabled / memory.user_profile_enabled) вимикають кожен із них. Зовнішній провайдер доповнює їх, але ніколи не замінює.",
+    goalsNote: "GOALS.md зберігає цілі, які ви попросили Hermes пам'ятати між сеансами; підпорядковується memory.memory_enabled.",
   },
 
   status: {

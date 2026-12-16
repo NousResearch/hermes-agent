@@ -43,6 +43,7 @@ from agent.conversation_compression_telemetry import (
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
 from agent.manual_compression_feedback import compression_aborted_warning
+from agent.prompt_refresh import persist_plugin_sections_digest, save_prompt_with_plugin_digest
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
@@ -3572,9 +3573,7 @@ def _commit_compaction(
                 # Rotation-independent signal; the gateway reads this (not an id diff) to
                 # re-baseline transcript handling.
                 compacted_in_place = True
-                # In-place still updates the current row's prompt; rotation published it atomically above.
-                (store.sessions if store is not None else agent._session_db).update_system_prompt(
-                    agent.session_id, new_system_prompt)
+                save_prompt_with_plugin_digest(agent, store, new_system_prompt)  # in place; rotation published above
                 agent._last_flushed_db_idx = 0
             else:
                 # Bind old_session_id first: it is the rollback key in the handler below.
@@ -3603,6 +3602,7 @@ def _commit_compaction(
                 if verbatim_tail:
                     stamp_db_persisted_markers(verbatim_tail)
                 split_status = "rotated_committed"
+                persist_plugin_sections_digest(agent)  # the child row gets its own prompt's plugin digest
                 agent._last_flushed_db_idx = len(compressed)
                 agent._flushed_db_message_session_id = agent.session_id
             session_commit_succeeded = True

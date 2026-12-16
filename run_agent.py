@@ -318,8 +318,12 @@ class AIAgent(
     def _session_row_model_config(self) -> Any:
         """``model_config`` for the lazily created session row: the init config plus a live /yolo toggled
         before the first turn (``hermes --resume`` restores it)."""
+        from agent.prompt_refresh import plugin_sections_digest_patch
         from approval.yolo import with_session_yolo
-        return with_session_yolo(self._session_init_model_config, self.session_id)
+        config = with_session_yolo(self._session_init_model_config, self.session_id)
+        # The row is created with the prompt built before it: record that prompt's plugin digest too.
+        digest = {k: v for k, v in plugin_sections_digest_patch(self).items() if v}
+        return {**(config or {}), **digest} if digest else config
 
     def _ensure_db_session(self) -> None:
         """Create the session DB row on first use; a transient failure leaves it to retry next turn."""

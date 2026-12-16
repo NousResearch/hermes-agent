@@ -98,6 +98,7 @@ export const ko: Translations = {
     noProvider: "없음 — 내장 메모리만",
     builtinLayer: "내장 레이어",
     builtinNote: "MEMORY.md와 USER.md는 외부 제공자와 별개인 Hermes 자체 메모리입니다. 기본적으로 둘 다 세션에 로드되며, 설정 토글 (memory.memory_enabled / memory.user_profile_enabled)로 각각 끌 수 있습니다. 외부 제공자는 여기에 더해질 뿐, 이를 대체하지 않습니다.",
+    goalsNote: "GOALS.md에는 세션이 바뀌어도 Hermes가 기억하도록 요청한 목표가 저장됩니다. memory.memory_enabled 설정을 따릅니다.",
   },
 
   status: {

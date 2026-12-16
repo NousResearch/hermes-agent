@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import difflib
 import json
+import unicodedata
 import logging
 import os
 import re
@@ -190,30 +191,34 @@ def _slash_review_surface() -> bool:
     return platform not in {"webhook", "msgraph_webhook", "api_server"}
 
 
-def _staged(subsystem: str) -> GateDecision:
+def _staged(subsystem: str, reason: str = "") -> GateDecision:
     command = f"/{subsystem} pending"
     if _slash_review_surface():
         where = f"review with {command}"
     else:
         where = (f"pending records live in {_pending_path(subsystem, '').parent} "
                  f"(review from an interactive CLI session with {command})")
-    return GateDecision(stage=True, message=(f"Staged for approval ({subsystem}.write_approval is on). "
-                                             f"Not yet saved — {where}."))
+    reason = reason or f"{subsystem}.write_approval is on"
+    return GateDecision(stage=True, message=f"Staged for approval ({reason}). Not yet saved — {where}.")
 
 
-def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "") -> GateDecision:
+def evaluate_gate(subsystem: str, *, inline_summary: str = "", inline_detail: str = "",
+                  require: bool = False, inline: bool = True) -> GateDecision:
     """Decide what to do with a pending write: gate off → allow; gate on + skills (any origin) or
     background → stage; gate on + memory + foreground → inline prompt when an interactive channel
     exists, else stage. The gate only ever delays a write, never silently refuses it; ``blocked``
-    is produced only when the user actively denies the inline prompt."""
-    if not write_approval_enabled(subsystem):
+    is produced only when the user actively denies the inline prompt. ``require`` applies the gate
+    whatever the config says (a user goal changes only with the user's explicit approval);
+    ``inline=False`` stages instead of prompting (a change the inline prompt could not show whole)."""
+    if not require and not write_approval_enabled(subsystem):
         return GateDecision(allow=True)
+    reason = "goal changes need your approval" if require and not write_approval_enabled(subsystem) else ""
     # Skills are too big to review inline; a background write runs in a daemon thread with no user.
     if subsystem == SKILLS or current_origin() == "background_review":
-        return _staged(subsystem)
-    granted = _prompt_inline_memory_approval(inline_summary, inline_detail)
+        return _staged(subsystem, reason)
+    granted = _prompt_inline_memory_approval(inline_summary, inline_detail) if inline else None
     if granted is None:
-        return _staged(MEMORY)
+        return _staged(MEMORY, reason)
     if granted:
         return GateDecision(allow=True)
     return GateDecision(blocked=True, message="Memory write denied by user. The change was not saved.")
@@ -414,3 +419,30 @@ def _batch_pending_diff(payload: dict[str, Any]) -> str:
         parts.append(f"## op {i + 1}/{total}: {gist}\n\n{diff}")
         _fold_staged(staged, op_action, op_name, op)
     return "\n\n".join(parts) or "(empty batch)"
+
+
+# --- Goal changes: shown whole, nothing hidden (inline prompt, /memory pending, approve by id) ---
+
+def goal_change_lines(payload: dict) -> list[str]:
+    """One line per operation of a goal change, untruncated, controls escaped (inline prompt too)."""
+    ops = payload.get("operations") if payload.get("action") == "batch" else [payload]
+    return [_goal_op_text(op or {}) for op in ops or []]
+
+
+def _shown(text) -> str:
+    """Quoted, with every control or invisible formatting character escaped: nothing can hide."""
+    return "".join(c if unicodedata.category(c) not in _HIDDEN_CATEGORIES else f"\\u{ord(c):04x}"
+                   for c in json.dumps(str(text), ensure_ascii=False))
+
+
+_HIDDEN_CATEGORIES = frozenset({"Cc", "Cf", "Co", "Cn", "Zl", "Zp"})
+
+
+def _goal_op_text(op: dict) -> str:
+    act, content = op.get("action", "?"), op.get("content") or op.get("new_text") or ""
+    old = op.get("matched_entry") or op.get("old_text") or ""
+    if act == "add":
+        return f"add goal: {_shown(content)}"
+    if act == "remove":
+        return f"remove goal: {_shown(old)}"
+    return f"{_shown(act)} goal {_shown(old)}: {_shown(op.get('old_text') or '')} -> {_shown(content)}"

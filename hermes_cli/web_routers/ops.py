@@ -512,7 +512,7 @@ async def remove_credential_pool_entry(provider: str, index: int, profile: Optio
 # interactive setup hooks never run here, and activation requires the provider
 # to be discoverable, available and fully configured.
 
-_MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"))
+_MEMORY_FILES = (("MEMORY.md", "memory"), ("USER.md", "user"), ("GOALS.md", "goals"))
 
 
 @router.get("/api/memory")
@@ -555,8 +555,8 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
 @router.post("/api/memory/reset")
 async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
     target = (body.target or "all").strip().lower()
-    if target not in {"all", "memory", "user"}:
-        raise HTTPException(status_code=400, detail="target must be all, memory, or user")
+    if target not in {"all", "memory", "user", "goals"}:
+        raise HTTPException(status_code=400, detail="target must be all, memory, user, or goals")
     profile = destructive_profile(profile, "POST /api/memory/reset")
 
     def _run():

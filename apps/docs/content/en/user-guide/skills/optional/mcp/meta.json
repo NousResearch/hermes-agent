@@ -1,6 +1,7 @@
 {
   "title": "mcp",
   "pages": [
+    "mcp-api-connector-draft",
     "mcp-fastmcp",
     "mcp-mcp-oauth-remote-gateway",
     "mcp-mcporter"

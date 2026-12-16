@@ -4,7 +4,7 @@ A call may list more tasks than ``delegation.max_concurrent_children`` when ``de
 it. Every child is built up front, but it only starts once the call has a free slot, so at most
 ``max_concurrent_children`` of the call's children run at once, across every completion unit the call was split into
 (units run on their own executors, so the bound has to live here, not in an executor). Waiting children are granted
-slots lowest task index first, so a manifest launches in its own order.
+slots lowest waiting index first. Worker scheduling can reorder requests; only result order is guaranteed.
 
 Two things can stop a waiting child from ever starting, and its result entry then says so (``status: cancelled``,
 ``not_started: true``):

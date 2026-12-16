@@ -64,6 +64,9 @@ def _parse_entry(index: int, raw: Any) -> Optional[SetupTask]:
         return None
     phase = raw.get("phase") or DEFAULT_PHASE
     project = raw.get("project")
+    if "project" in raw and (not isinstance(project, str) or not project.strip()):
+        shell_hooks.logger.warning("hooks.project_setup[%d] needs a valid project path; skipped", index)
+        return None
     return SetupTask(command=command.strip(), phase=str(phase).strip(),
                      project=_resolve_dir(project) if isinstance(project, str) and project.strip() else None,
                      timeout=_clamped_timeout(raw.get("timeout")))
@@ -71,11 +74,25 @@ def _parse_entry(index: int, raw: Any) -> Optional[SetupTask]:
 
 def configured_tasks(cfg: Optional[dict[str, Any]]) -> list[SetupTask]:
     """Every well-formed ``hooks.project_setup`` entry of the user's config, in config order."""
+    from utils import env_var_enabled
+    if env_var_enabled("HERMES_SAFE_MODE"):
+        return []
     hooks_cfg = cfg.get("hooks") if isinstance(cfg, dict) else None
     entries = hooks_cfg.get(EVENT) if isinstance(hooks_cfg, dict) else None
     if not isinstance(entries, list):
         return []
     return [task for i, raw in enumerate(entries) if (task := _parse_entry(i, raw)) is not None]
+
+
+def _registered_common_dir(checkout: Path) -> Path:
+    git_dir = _git_dir(str(checkout)).resolve()
+    if (checkout / ".git").is_dir():
+        return git_dir
+    common = (git_dir / (git_dir / "commondir").read_text(encoding="utf-8-sig").strip()).resolve()
+    back = Path((git_dir / "gitdir").read_text(encoding="utf-8-sig").strip())
+    if git_dir.parent != common / "worktrees" or (git_dir / back).resolve() != checkout / ".git":
+        raise ValueError("unregistered worktree")
+    return common
 
 
 def select_tasks(tasks: list[SetupTask], *, phase: str, root: str) -> list[SetupTask]:
@@ -86,29 +103,26 @@ def select_tasks(tasks: list[SetupTask], *, phase: str, root: str) -> list[Setup
     if phase == LANE_PHASE and lane.parent.name == ".worktrees":
         repo = lane.parent.parent
         try:
-            registration = _git_dir(root).resolve()
-            if registration.parent == (repo / ".git" / "worktrees").resolve():
-                back = (registration / "gitdir").read_text(encoding="utf-8-sig").strip()
-                if Path(back) == lane / ".git":
-                    roots.add(str(repo))
+            if (lane / ".git").is_file() and _registered_common_dir(lane) == _registered_common_dir(repo):
+                roots.add(str(repo))
         except (OSError, ValueError, RuntimeError):
             pass  # Never inherit repo-scoped setup from unreadable metadata.
     return [t for t in tasks if t.phase == phase and t.project in roots]
 
 
-def consent_state(task: SetupTask) -> str:
+def consent_state(task: SetupTask, *, root: Optional[str] = None) -> str:
     """``approved`` | ``needs_consent`` (never approved) | ``changed`` (script differs from the approved one)."""
     entry = shell_hooks.allowlist_entry_for(EVENT, task.command)
     if not entry:
         return "needs_consent"
-    return "approved" if entry.get("script_sha256_at_approval") == shell_hooks.script_sha256(task.command) else "changed"
+    return "approved" if entry.get("script_sha256_at_approval") == shell_hooks.script_sha256(task.command, cwd=root) else "changed"
 
 
-def renew_consent(task: SetupTask, *, accept: bool, interactive: bool) -> bool:
+def renew_consent(task: SetupTask, *, root: str, accept: bool, interactive: bool) -> bool:
     """Ask (TTY) or apply an explicit opt-in for one task; records the current script hash."""
     if not (accept or interactive):
         return False
-    return shell_hooks._prompt_and_record(EVENT, task.command, accept_hooks=accept)
+    return shell_hooks._prompt_and_record(EVENT, task.command, accept_hooks=accept, cwd=root)
 
 
 def run_task(task: SetupTask, *, root: str, phase: str) -> dict[str, Any]:
@@ -140,12 +154,19 @@ def run_setup(tasks: list[SetupTask], *, root: str, phase: str, accept: bool, in
         if overall != "ready":
             rows.append({"command": task.command, "status": "skipped"})
             continue
-        consent = consent_state(task)
-        if consent != "approved" and not renew_consent(task, accept=accept, interactive=interactive):
+        consent = consent_state(task, root=root)
+        if consent != "approved" and not renew_consent(task, root=root, accept=accept, interactive=interactive):
             rows.append({"command": task.command, "status": consent})
             overall = "needs_consent"
             continue
-        row = run_task(task, root=root, phase=phase)
+        try:
+            row = run_task(task, root=root, phase=phase)
+        except KeyboardInterrupt:
+            if phase != LANE_PHASE:
+                raise
+            rows.append({"command": task.command, "status": "cancelled"})
+            overall = "cancelled"
+            continue
         rows.append(row)
         if row["status"] != "ok":
             overall = "failed"
@@ -184,17 +205,13 @@ def bootstrap_lane(cfg: Optional[dict[str, Any]], *, lane: str, repo_root: str) 
     if not tasks:
         return None
     accept = shell_hooks._resolve_effective_accept(cfg or {}, False)
-    try:
-        report = run_setup(tasks, root=lane_root, phase=LANE_PHASE, accept=accept, interactive=False)
-    except KeyboardInterrupt:  # the task's process tree was already killed by shell_hooks._spawn
-        report = {"status": "cancelled", "phase": LANE_PHASE, "project_root": lane_root,
-                  "tasks": [{"command": t.command, "status": "cancelled"} for t in tasks]}
+    report = run_setup(tasks, root=lane_root, phase=LANE_PHASE, accept=accept, interactive=False)
     _lane_log(report)
     return report
 
 
 def plan(tasks: list[SetupTask], *, root: str, phase: str) -> dict[str, Any]:
     """What ``run_setup`` would do, without running or approving anything."""
-    rows = [{"command": t.command, "consent": consent_state(t), "timeout": t.timeout,
+    rows = [{"command": t.command, "consent": consent_state(t, root=root), "timeout": t.timeout,
              "project": t.project} for t in tasks]
     return {"status": "plan", "phase": phase, "project_root": root, "tasks": rows}

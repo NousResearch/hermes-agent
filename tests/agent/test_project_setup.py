@@ -53,6 +53,47 @@ def test_changed_script_needs_renewed_consent_and_failure_is_never_ready(tmp_pat
     assert failed["status"] == "failed" and failed["tasks"][0]["returncode"] == 3
 
 
+@pytest.mark.platforms("posix")
+def test_relative_consent_follows_execution_directory_and_safe_mode(tmp_path, monkeypatch):
+    repo, lane = _checkout(tmp_path, "repo"), _checkout(tmp_path, "lane with spaces")
+    monkeypatch.chdir(repo)
+    _script(repo, "true")
+    _script(lane, "touch wrong-script")
+    task = {"command": "./prep.sh", "phase": "worktree"}
+    cfg = {"hooks": {"project_setup": [task]}}
+    shell_hooks._record_approval("project_setup", "./prep.sh")
+    report = project_setup.bootstrap_lane(cfg, lane=str(lane), repo_root=str(repo))
+    assert report and report["status"] == "needs_consent" and not (lane / "wrong-script").exists()
+    tasks = project_setup.configured_tasks(cfg)
+    assert project_setup.run_setup(tasks, root=str(lane), phase="worktree", accept=True, interactive=False)["status"] == "ready"
+    assert project_setup.plan(tasks, root=str(repo), phase="worktree")["tasks"][0]["consent"] == "changed"
+    (lane / "wrong-script").unlink()
+    monkeypatch.setenv("HERMES_SAFE_MODE", "1")
+    assert project_setup.bootstrap_lane(cfg, lane=str(lane), repo_root=str(repo)) is None
+    assert not (lane / "wrong-script").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_cancel_reports_only_the_interrupted_task(tmp_path, monkeypatch):
+    original = project_setup.run_task
+
+    def interrupt_second(task, **kwargs):
+        if task.command == "second":
+            raise KeyboardInterrupt
+        return original(task, **kwargs)
+
+    monkeypatch.setattr(project_setup, "run_task", interrupt_second)
+    tasks = [project_setup.SetupTask(command=cmd, phase="worktree") for cmd in ("true", "second", "third")]
+    report = project_setup.run_setup(tasks, root=str(tmp_path), phase="worktree", accept=True, interactive=False)
+    assert report["status"] == "cancelled"
+    assert [row["status"] for row in report["tasks"]] == ["ok", "cancelled", "skipped"]
+
+
+def test_explicit_invalid_bindings_never_become_global():
+    entries = [{"command": "true", "project": bad} for bad in ([], False, None, " ")]
+    assert not project_setup.configured_tasks({"hooks": {"project_setup": entries}})
+
+
 def test_selection_by_phase_and_project_and_plan_runs_nothing(tmp_path):
     root, other = _checkout(tmp_path, "proj"), _checkout(tmp_path, "other")
     marker = tmp_path / "ran"
@@ -105,6 +146,10 @@ def test_new_lane_bootstrap_is_opt_in_failure_keeps_lane_and_edit_needs_consent(
     unrelated.mkdir()
     (unrelated / ".git").write_text((lanes["bad"] / ".git").read_text())
     assert not project_setup.select_tasks(tasks, phase="worktree", root=str(unrelated))
+    nested = lanes["good"] / ".worktrees" / "nested"
+    subprocess.run(["git", "-C", str(lanes["good"]), "worktree", "add", "-q", "--detach", str(nested)], check=True)
+    bound = project_setup.SetupTask(command=str(script), phase="worktree", project=str(lanes["good"]))
+    assert project_setup.select_tasks([bound], phase="worktree", root=str(nested)) == [bound]
     bad = boot(cfg, "bad")
     assert bad["status"] == "failed" and bad["tasks"][0]["returncode"] == 4
     assert lanes["bad"].is_dir() and not (lanes["bad"] / "deps-installed").exists()  # usable, visibly unready

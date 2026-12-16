@@ -7,6 +7,7 @@ import {
   type SyntaxHighlighterProps,
   tailBoundedRemend
 } from '@assistant-ui/react-streamdown'
+import { useStore } from '@nanostores/react'
 import {
   Children,
   type ComponentProps,
@@ -20,6 +21,7 @@ import {
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
 import {
   MediaPlaybackAttachment,
@@ -426,6 +428,8 @@ function MarkdownImageContent({
 }: ComponentProps<'img'>) {
   const rawSrc = typeof src === 'string' ? src : ''
   const image = useMediaImage(rawSrc, COLD_IMAGE_RATIO, validImageDimensions(width, height))
+  const { $storedId } = useSessionView()
+  const storedSessionId = useStore($storedId)
   const { open, openFailed } = useOpenMediaFile(rawSrc)
   const name = mediaName(rawSrc || String(alt || 'image'))
 
@@ -483,6 +487,7 @@ function MarkdownImageContent({
             image.onLoad(event.currentTarget)
             onLoad?.(event)
           }}
+          pinSource={{ path: rawSrc, sessionId: storedSessionId }}
           src={image.src}
           style={style}
         />

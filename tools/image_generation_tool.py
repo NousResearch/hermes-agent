@@ -1020,6 +1020,70 @@ def _active_image_capabilities() -> dict[str, Any]:
         return dict(_NO_CAPABILITIES)
 
 
+
+def _pinned_edit_state(route: "_ImageRoute") -> dict[str, Any]:
+    """``pinned_edit_target`` for an already-resolved ``route`` (one decision for check and dispatch)."""
+    caps = _route_capabilities(route)
+    reason = None
+    if route.error or (route.kind != "fal" and route.provider is None):
+        reason = "provider_not_registered"
+    elif "image" not in caps.get("modalities", ()) or caps.get("source_image_role") == "style":
+        reason = "edit_unsupported"
+    elif route.kind == "fal" and (_read_image_gen_key("model") or "") not in ("", *FAL_MODELS):
+        # An unknown configured FAL model silently falls back to the default: never edit on a stand-in.
+        reason = "edit_unsupported"
+    return {"target": {"provider_id": route.provider_id, "provider": caps.get("provider", ""),
+                       "model": caps.get("model", "")},
+            "supports_edit": reason is None, "reason": reason}
+
+
+def pinned_edit_target() -> dict[str, Any]:
+    """The one backend a pinned-correction edit would run on, and whether it can edit images.
+
+    Reads the same :func:`_resolve_image_route` decision dispatch uses (effective model included).
+    ``target`` is what the user confirms; :func:`run_confirmed_edit` runs only on an equal target.
+    A configured plugin that is not registered reports ``provider_not_registered``. Never raises."""
+    try:
+        return _pinned_edit_state(_resolve_image_route())
+    except Exception:  # third-party plugin code behind route/capability resolution
+        logger.warning("Pinned edit target resolution failed", exc_info=True)
+        return {"target": {"provider_id": "", "provider": "", "model": ""},
+                "supports_edit": False, "reason": "provider_not_registered"}
+
+
+def _edit_refusal(error: str, error_type: str) -> dict[str, Any]:
+    return {"success": False, "image": None, "error": error, "error_type": error_type}
+
+
+def run_confirmed_edit(target: dict[str, Any], prompt: str, image_path: str, aspect_ratio: str) -> dict[str, Any]:
+    """Edit ``image_path`` on exactly ``target``, in the caller's profile scope.
+
+    Resolves the route ONCE, re-checks it against ``target`` and dispatches on that same route with
+    its effective model passed explicitly (``_brief_model`` too, for providers that re-read config),
+    so a profile/backend/model change refuses as ``stale_target`` and nothing can substitute another
+    model or backend: no managed Krea->FAL fallback, no xAI edit-model swap, no provider default.
+    A confirmed image brief that blocks generation, or pins another backend/model, refuses as
+    ``brief_blocked`` (a confirmed brief that still matches passes: it pins this same route).
+    Every refusal happens before any provider call."""
+    route = _resolve_image_route()
+    current = _pinned_edit_state(route)
+    if current["target"] != target or not current["supports_edit"]:
+        return _edit_refusal("The image backend changed before the edit ran.", "stale_target")
+    _pinned, brief_block = image_brief.generation_decision(lambda: _route_shapes(route))
+    if brief_block is not None:
+        return _edit_refusal(brief_block, "brief_blocked")
+    if route.kind == "fal":
+        raw = image_generate_tool(prompt, aspect_ratio, image_url=image_path, fal_model=route.model)
+    elif route.kind == "plugin":
+        raw = _dispatch_to_plugin_provider(prompt, aspect_ratio, image_url=image_path, route=route,
+                                           model=route.model)
+    else:
+        raw = _maybe_route_managed_model(prompt, aspect_ratio, image_url=image_path, route=route)
+    if raw is None:  # unreachable for a resolved route; fail closed rather than fall through
+        return _edit_refusal("The image backend changed before the edit ran.", "stale_target")
+    return json.loads(_postprocess_image_generate_result(raw))
+
+
 # Param snippets assembled per-capability by _build_dynamic_image_schema.
 _IMAGE_URL_PARAM = {
     "type": "string",

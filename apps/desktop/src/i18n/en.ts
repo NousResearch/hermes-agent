@@ -23,6 +23,7 @@ import { enGatewayAutostart } from './en_gateway_autostart'
 import { enGatewayHost } from './en_gateway_host'
 import { enGithubPrLink } from './en_github_pr'
 import { enImageBrief } from './en_image_brief'
+import { enImagePins } from './en_image_pins'
 import { enInbox } from './en_inbox'
 import { enLinearIssueLink } from './en_linear_issue'
 import { enLocalModels } from './en_local_models'
@@ -51,6 +52,7 @@ import type { Translations } from './types'
 export const en: Translations = {
   simplifiedAgents: simplifiedAgentsCopy['en'],
   externalOpenFailed: enExternalOpenFailed,
+  imagePins: enImagePins,
   githubPrLink: enGithubPrLink,
   linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,

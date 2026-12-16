@@ -15,6 +15,7 @@ import { esErrorCodes } from './es_error_codes'
 import { esFirstRun } from './es_first_run'
 import { esGatewayHost } from './es_gateway_host'
 import { esImageBrief } from './es_image_brief'
+import { esImagePins } from './es_image_pins'
 import { esInbox } from './es_inbox'
 import { esLocalModels } from './es_local_models'
 import { esMemoryLayers } from './es_memory_layers'
@@ -39,6 +40,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const esOverrides = {
+  imagePins: esImagePins,
   catalog: {
     searchCategories: 'Buscar categorías',
     noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,

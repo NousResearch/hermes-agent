@@ -1,5 +1,6 @@
 //! Hardened command adapters for isolated Docker, SSH, and Kubernetes backends.
 
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use async_trait::async_trait;
@@ -76,6 +77,7 @@ impl TerminalBackend for DockerTerminal {
     }
 
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+        reject_host_env(req, "docker")?;
         let argv = self.build_argv(req)?;
         let timeout_secs = req.timeout_secs.unwrap_or(self.default_timeout_secs);
         let max_output_bytes = req
@@ -83,8 +85,8 @@ impl TerminalBackend for DockerTerminal {
             .unwrap_or(self.default_max_output_bytes);
         run_argv(
             &argv,
-            req.cwd.as_deref(),
-            &req.env,
+            None,
+            &BTreeMap::new(),
             timeout_secs,
             max_output_bytes,
             "docker",
@@ -149,6 +151,7 @@ impl TerminalBackend for SshTerminal {
     }
 
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+        reject_host_env(req, "ssh")?;
         let argv = self.build_argv(req)?;
         let timeout_secs = req.timeout_secs.unwrap_or(self.default_timeout_secs);
         let max_output_bytes = req
@@ -156,8 +159,8 @@ impl TerminalBackend for SshTerminal {
             .unwrap_or(self.default_max_output_bytes);
         run_argv(
             &argv,
-            req.cwd.as_deref(),
-            &req.env,
+            None,
+            &BTreeMap::new(),
             timeout_secs,
             max_output_bytes,
             "ssh",
@@ -249,6 +252,7 @@ impl TerminalBackend for KubernetesTerminal {
     }
 
     async fn execute(&self, req: &ExecRequest) -> HermesResult<ExecOutput> {
+        reject_host_env(req, "kubernetes")?;
         let argv = self.build_argv(req)?;
         let timeout_secs = req.timeout_secs.unwrap_or(self.default_timeout_secs);
         let max_output_bytes = req
@@ -256,13 +260,23 @@ impl TerminalBackend for KubernetesTerminal {
             .unwrap_or(self.default_max_output_bytes);
         run_argv(
             &argv,
-            req.cwd.as_deref(),
-            &req.env,
+            None,
+            &BTreeMap::new(),
             timeout_secs,
             max_output_bytes,
             "kubernetes",
         )
         .await
+    }
+}
+
+fn reject_host_env(req: &ExecRequest, backend: &str) -> HermesResult<()> {
+    if req.env.is_empty() {
+        Ok(())
+    } else {
+        Err(HermesError::Security(format!(
+            "custom environment variables are not supported by the {backend} terminal backend; refusing to pass model input to the host CLI"
+        )))
     }
 }
 

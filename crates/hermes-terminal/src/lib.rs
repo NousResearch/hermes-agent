@@ -10,6 +10,7 @@ pub mod adapters;
 pub mod background;
 pub mod bounded;
 pub mod local;
+mod process_group;
 pub mod types;
 
 pub use adapters::{
@@ -17,7 +18,7 @@ pub use adapters::{
     SshTerminal, backend_from_config,
 };
 pub use background::BackgroundProcessRegistry;
-pub use bounded::{TRUNCATION_MARKER, build_clean_env, capture_bounded};
+pub use bounded::{TRUNCATION_MARKER, build_clean_env, capture_bounded, try_build_clean_env};
 pub use local::{DEFAULT_MAX_OUTPUT_BYTES, DEFAULT_TIMEOUT_SECS, LocalTerminal};
 pub use types::{
     BackgroundProcessInfo, ExecOutput, ExecRequest, ProcessCompletionEvent, ProcessState,
@@ -35,7 +36,7 @@ mod tests {
     use std::time::Duration;
 
     use chrono::Utc;
-    use hermes_core::{TerminalBackendKind, TerminalConfig};
+    use hermes_core::{HermesError, TerminalBackendKind, TerminalConfig};
     use tempfile::{TempDir, tempdir};
     use tokio::sync::broadcast;
 
@@ -59,6 +60,58 @@ mod tests {
             .await
             .expect("timed out waiting for completion event")
             .expect("completion broadcast channel closed")
+    }
+
+    #[cfg(unix)]
+    async fn read_spawned_pid(path: &std::path::Path) -> u32 {
+        for _ in 0..50 {
+            if let Ok(raw) = std::fs::read_to_string(path)
+                && let Ok(pid) = raw.trim().parse::<u32>()
+            {
+                return pid;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!(
+            "child did not publish its background PID at {}",
+            path.display()
+        );
+    }
+
+    #[cfg(unix)]
+    fn process_is_not_running(pid: u32) -> bool {
+        let pid = pid.to_string();
+        let alive = std::process::Command::new("kill")
+            .arg("-0")
+            .arg(&pid)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !alive {
+            return true;
+        }
+        std::process::Command::new("ps")
+            .args(["-o", "stat=", "-p"])
+            .arg(&pid)
+            .output()
+            .is_ok_and(|output| {
+                !output.status.success()
+                    || String::from_utf8_lossy(&output.stdout)
+                        .trim()
+                        .starts_with('Z')
+            })
+    }
+
+    #[cfg(unix)]
+    async fn assert_process_terminated(pid: u32) {
+        for _ in 0..50 {
+            if process_is_not_running(pid) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        panic!("process {pid} remained alive after its group was terminated");
     }
 
     #[test]
@@ -120,24 +173,21 @@ mod tests {
     }
 
     #[test]
-    fn build_clean_env_honors_safe_explicit_values_and_strips_nuls() {
+    fn build_clean_env_honors_safe_values_without_normalizing_invalid_entries() {
         let mut extra = BTreeMap::new();
         extra.insert("PATH".to_owned(), "/custom/bin".to_owned());
-        extra.insert(
-            "HERMES_EXPLICIT_TOKEN\0".to_owned(),
-            "secret\0value".to_owned(),
-        );
+        extra.insert("PA\0TH".to_owned(), "/smuggled/bin".to_owned());
+        extra.insert("SUDO_\0ASKPASS".to_owned(), "/smuggled.sh".to_owned());
+        extra.insert("HERMES_EXPLICIT_TOKEN".to_owned(), "secret".to_owned());
         extra.insert("RUST_LOG".to_owned(), "debug".to_owned());
         extra.insert("NO_COLOR".to_owned(), "1".to_owned());
         let env = build_clean_env(&extra);
         assert!(
-            env.iter()
+            !env.iter()
                 .any(|(key, value)| key == "PATH" && value == "/custom/bin")
         );
-        assert!(
-            env.iter()
-                .any(|(key, value)| key == "HERMES_EXPLICIT_TOKEN" && value == "secretvalue")
-        );
+        assert!(!env.iter().any(|(key, _)| key.contains('\0')));
+        assert!(!env.iter().any(|(key, _)| key == "HERMES_EXPLICIT_TOKEN"));
         assert!(
             env.iter()
                 .any(|(key, value)| key == "RUST_LOG" && value == "debug")
@@ -146,6 +196,19 @@ mod tests {
             env.iter()
                 .any(|(key, value)| key == "NO_COLOR" && value == "1")
         );
+    }
+
+    #[test]
+    fn checked_clean_env_rejects_nul_smuggling_and_nul_values() {
+        for (key, value) in [
+            ("PA\0TH", "/smuggled/bin"),
+            ("SUDO_\0ASKPASS", "/smuggled.sh"),
+            ("SAFE_KEY", "before\0after"),
+        ] {
+            let mut extra = BTreeMap::new();
+            extra.insert(key.to_owned(), value.to_owned());
+            assert!(try_build_clean_env(&extra).is_err(), "accepted {key:?}");
+        }
     }
 
     #[test]
@@ -189,10 +252,17 @@ mod tests {
         let mut extra = BTreeMap::new();
         extra.insert(String::new(), "empty".to_owned());
         extra.insert("A=B".to_owned(), "invalid".to_owned());
+        extra.insert("BAD KEY".to_owned(), "invalid".to_owned());
+        extra.insert("BAD\nKEY".to_owned(), "invalid".to_owned());
+        extra.insert("NUL_VALUE".to_owned(), "bad\0value".to_owned());
         extra.insert("VALID_KEY".to_owned(), "ok".to_owned());
         let env = build_clean_env(&extra);
         assert!(env.iter().any(|(key, _)| key == "VALID_KEY"));
-        assert!(env.iter().all(|(key, _)| !key.is_empty() && key != "A=B"));
+        assert!(
+            env.iter()
+                .all(|(key, value)| !key.is_empty() && key != "A=B" && !value.contains('\0'))
+        );
+        assert!(!env.iter().any(|(key, _)| key.contains(char::is_whitespace)));
     }
 
     #[test]
@@ -245,11 +315,28 @@ mod tests {
     async fn local_passes_explicit_environment() {
         let directory = tempdir().unwrap();
         let terminal = local_terminal(&directory);
-        let mut req = request("printf '%s' \"$HERMES_TEST_VALUE\"");
+        let mut req = request("printf '%s' \"$SAFE_TEST_VALUE\"");
         req.env
-            .insert("HERMES_TEST_VALUE".to_owned(), "env-ok".to_owned());
+            .insert("SAFE_TEST_VALUE".to_owned(), "env-ok".to_owned());
         let output = terminal.execute(&req).await.unwrap();
         assert_eq!(output.stdout, "env-ok");
+    }
+
+    #[tokio::test]
+    async fn local_rejects_invalid_or_dangerous_explicit_environment() {
+        let directory = tempdir().unwrap();
+        let terminal = local_terminal(&directory);
+        for (key, value) in [
+            ("PA\0TH", "/smuggled/bin"),
+            ("SUDO_\0ASKPASS", "/smuggled.sh"),
+            ("path", "/smuggled/bin"),
+            ("GIT_CONFIG_COUNT", "1"),
+            ("SAFE_VALUE", "bad\0value"),
+        ] {
+            let mut req = request("printf should-not-run");
+            req.env.insert(key.to_owned(), value.to_owned());
+            assert!(terminal.execute(&req).await.is_err(), "accepted {key:?}");
+        }
     }
 
     #[tokio::test]
@@ -265,6 +352,40 @@ mod tests {
         .unwrap();
         assert!(output.timed_out);
         assert_eq!(output.exit_code, -1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_timeout_kills_background_grandchildren_and_closes_readers() {
+        let directory = tempdir().unwrap();
+        let terminal = LocalTerminal::with_limits(directory.path().to_path_buf(), 1, 4096);
+        let output = tokio::time::timeout(
+            Duration::from_secs(6),
+            terminal.execute(&request("sleep 60 & echo $!; wait")),
+        )
+        .await
+        .expect("grandchild timeout test hung")
+        .unwrap();
+        assert!(output.timed_out);
+        let pid = output.stdout.trim().parse::<u32>().unwrap();
+        assert_process_terminated(pid).await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cancelling_local_execution_kills_background_grandchildren() {
+        let directory = tempdir().unwrap();
+        let terminal = local_terminal(&directory);
+        let pid_path = directory.path().join("grandchild.pid");
+        let mut req = request("sleep 60 & echo $! > grandchild.pid; wait");
+        req.cwd = Some(directory.path().to_path_buf());
+        let execution = tokio::spawn(async move { terminal.execute(&req).await });
+        let pid = read_spawned_pid(&pid_path).await;
+
+        execution.abort();
+        let join_result = execution.await;
+        assert!(join_result.is_err_and(|error| error.is_cancelled()));
+        assert_process_terminated(pid).await;
     }
 
     #[tokio::test]
@@ -366,6 +487,94 @@ mod tests {
         expected.sort();
         assert_eq!(killed_ids, expected);
         assert_eq!(registry.kill_all(), 0);
+    }
+
+    #[tokio::test]
+    async fn background_sessions_cannot_list_get_or_kill_each_others_processes() {
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        let first = registry
+            .spawn_for_session(request("sleep 30"), "session-a")
+            .unwrap();
+        let second = registry
+            .spawn_for_session(request("sleep 30"), "session-b")
+            .unwrap();
+
+        let first_jobs = registry.list_for_session("session-a");
+        let second_jobs = registry.list_for_session("session-b");
+        assert_eq!(first_jobs.len(), 1);
+        assert_eq!(first_jobs[0].id, first);
+        assert_eq!(first_jobs[0].session_id, "session-a");
+        assert_eq!(second_jobs.len(), 1);
+        assert_eq!(second_jobs[0].id, second);
+        assert!(registry.get_for_session(&second, "session-a").is_none());
+        assert!(!registry.kill_for_session(&second, "session-a").unwrap());
+        assert_eq!(
+            registry
+                .get_for_session(&second, "session-b")
+                .unwrap()
+                .state,
+            ProcessState::Running
+        );
+        assert!(registry.kill_for_session(&first, "session-a").unwrap());
+        assert!(registry.kill_for_session(&second, "session-b").unwrap());
+    }
+
+    #[tokio::test]
+    async fn background_running_caps_are_enforced_before_spawn() {
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        for _ in 0..background::MAX_CONCURRENT_RUNNING_PER_SESSION {
+            registry
+                .spawn_for_session(request("sleep 30"), "limited")
+                .unwrap();
+        }
+        let error = registry
+            .spawn_for_session(request("printf should-not-run"), "limited")
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session background process limit")
+        );
+        registry
+            .spawn_for_session(request("sleep 30"), "other-session")
+            .unwrap();
+        drop(registry);
+
+        let global = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        for index in 0..background::MAX_CONCURRENT_RUNNING {
+            registry_spawn_for_global_cap(&global, index);
+        }
+        let error = global
+            .spawn_for_session(request("printf should-not-run"), "overflow")
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("background process limit reached")
+        );
+    }
+
+    fn registry_spawn_for_global_cap(registry: &BackgroundProcessRegistry, index: usize) {
+        registry
+            .spawn_for_session(request("sleep 30"), &format!("global-{index}"))
+            .unwrap();
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn background_kill_terminates_grandchildren() {
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        let pid_path = directory.path().join("background-grandchild.pid");
+        let mut req = request("sleep 60 & echo $! > background-grandchild.pid; wait");
+        req.cwd = Some(directory.path().to_path_buf());
+        let id = registry.spawn(req).unwrap();
+        let pid = read_spawned_pid(&pid_path).await;
+
+        assert!(registry.kill(&id).unwrap());
+        assert_process_terminated(pid).await;
     }
 
     #[tokio::test]
@@ -557,6 +766,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn remote_backends_reject_custom_env_before_host_cli_execution() {
+        let directory = tempdir().unwrap();
+        let backends: Vec<Box<dyn TerminalBackend>> = vec![
+            Box::new(DockerTerminal::new("alpine:3.20")),
+            Box::new(SshTerminal::new("ops@example.com")),
+            Box::new(KubernetesTerminal::new("sandbox", "runner-1")),
+        ];
+        for backend in backends {
+            let mut req = request("printf should-not-run");
+            req.cwd = Some(directory.path().to_path_buf());
+            req.env
+                .insert("KUBECONFIG".to_owned(), "/tmp/attacker-config".to_owned());
+            let error = backend.execute(&req).await.unwrap_err();
+            assert!(matches!(error, HermesError::Security(_)));
+            assert!(error.to_string().contains("custom environment variables"));
+        }
+    }
+
+    #[tokio::test]
     async fn backend_from_config_builds_local_backend() {
         let directory = tempdir().unwrap();
         let cfg = TerminalConfig::default();
@@ -664,6 +892,7 @@ mod tests {
 
         let info = BackgroundProcessInfo {
             id: "id-1".to_owned(),
+            session_id: "session-1".to_owned(),
             command: "true".to_owned(),
             cwd: PathBuf::from("/tmp"),
             state: ProcessState::Exited { exit_code: 0 },

@@ -12,9 +12,10 @@ use hermes_security::Redactor;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use tokio::task::JoinHandle;
+use tokio::task::{AbortHandle, JoinHandle};
 
-use crate::bounded::{BoundedBuffer, build_clean_env};
+use crate::bounded::{BoundedBuffer, try_build_clean_env};
+use crate::process_group::kill_optional_process_group;
 use crate::types::{ExecOutput, ExecRequest, TerminalBackend, TerminalErr};
 
 /// Default foreground command timeout in seconds.
@@ -25,6 +26,52 @@ pub const DEFAULT_MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 /// Grace period used to drain output readers after a child reaches a terminal state.
 const READER_DRAIN_GRACE: Duration = Duration::from_secs(1);
+
+/// Maximum time spent reaping a child after its process group is killed.
+const REAP_GRACE: Duration = Duration::from_secs(2);
+
+/// Last-resort cleanup for cancellation and early error returns.
+#[derive(Debug)]
+pub(crate) struct ChildCleanupGuard {
+    pgid: Option<u32>,
+    stdout_abort: Option<AbortHandle>,
+    stderr_abort: Option<AbortHandle>,
+}
+
+impl ChildCleanupGuard {
+    pub(crate) fn new(pgid: Option<u32>) -> Self {
+        Self {
+            pgid,
+            stdout_abort: None,
+            stderr_abort: None,
+        }
+    }
+
+    pub(crate) fn track_readers(
+        &mut self,
+        stdout_task: &JoinHandle<std::io::Result<()>>,
+        stderr_task: &JoinHandle<std::io::Result<()>>,
+    ) {
+        self.stdout_abort = Some(stdout_task.abort_handle());
+        self.stderr_abort = Some(stderr_task.abort_handle());
+    }
+
+    pub(crate) fn child_reaped(&mut self) {
+        self.pgid = None;
+    }
+}
+
+impl Drop for ChildCleanupGuard {
+    fn drop(&mut self) {
+        kill_optional_process_group(self.pgid);
+        if let Some(abort) = &self.stdout_abort {
+            abort.abort();
+        }
+        if let Some(abort) = &self.stderr_abort {
+            abort.abort();
+        }
+    }
+}
 
 /// Local-host terminal backend executing commands through `sh -c`.
 #[allow(clippy::struct_field_names)]
@@ -120,6 +167,8 @@ pub(crate) async fn run_argv(
     );
 
     let mut child = spawn_with_pipes(program, program_args, cwd, env, backend_label)?;
+    let pgid = child.id();
+    let mut cleanup = ChildCleanupGuard::new(pgid);
 
     let stdout = child
         .stdout
@@ -134,15 +183,21 @@ pub(crate) async fn run_argv(
     let stderr_capture = Arc::new(Mutex::new(BoundedBuffer::new(max_output_bytes)));
     let stdout_task = tokio::spawn(read_stream(stdout, Arc::clone(&stdout_capture)));
     let stderr_task = tokio::spawn(read_stream(stderr, Arc::clone(&stderr_capture)));
+    cleanup.track_readers(&stdout_task, &stderr_task);
 
     let started = Instant::now();
     let timeout_secs = timeout_secs.max(1);
     let (exit_status, timed_out) =
         match tokio::time::timeout(Duration::from_secs(timeout_secs), child.wait()).await {
-            Ok(Ok(status)) => (Some(status), false),
+            Ok(Ok(status)) => {
+                cleanup.child_reaped();
+                (Some(status), false)
+            }
             Ok(Err(error)) => {
                 stdout_task.abort();
                 stderr_task.abort();
+                kill_optional_process_group(pgid);
+                let _ = child.start_kill();
                 tracing::warn!(
                     backend = backend_label,
                     error = %redact_for_log(&error.to_string()),
@@ -156,6 +211,7 @@ pub(crate) async fn run_argv(
                     timeout_secs,
                     "terminal process exceeded its deadline and is being killed"
                 );
+                kill_optional_process_group(pgid);
                 if let Err(error) = child.start_kill() {
                     tracing::debug!(
                         backend = backend_label,
@@ -163,7 +219,15 @@ pub(crate) async fn run_argv(
                         "failed to signal timed-out terminal process"
                     );
                 }
-                let _ = child.wait().await;
+                if matches!(
+                    tokio::time::timeout(REAP_GRACE, child.wait()).await,
+                    Ok(Ok(_))
+                ) {
+                    cleanup.child_reaped();
+                }
+                stdout_task.abort();
+                stderr_task.abort();
+                tokio::task::yield_now().await;
                 (None, true)
             }
         };
@@ -220,10 +284,12 @@ fn spawn_with_pipes(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear()
-        .envs(build_clean_env(env));
+        .envs(try_build_clean_env(env)?);
     if let Some(directory) = cwd {
         command.current_dir(directory);
     }
+    #[cfg(unix)]
+    command.process_group(0);
 
     let child = command.spawn().map_err(|error| {
         tracing::warn!(

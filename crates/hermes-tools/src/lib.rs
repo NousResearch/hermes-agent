@@ -347,23 +347,23 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn terminal_rejects_background_start_on_non_local_backend() {
+    async fn terminal_rejects_background_actions_on_non_local_backend() {
         let directory = TempDir::new().unwrap();
         let mut ctx = context(directory.path());
         ctx.terminal = Arc::new(hermes_terminal::DockerTerminal::new("alpine:3.22"));
-        let error = TerminalTool::new()
-            .execute(
-                json!({"action": "bg_start", "command": "printf should-not-run"}),
-                &ctx,
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(&error, HermesError::Security(_)));
-        assert!(
-            error
-                .to_string()
-                .contains("only supported on the local terminal backend")
-        );
+        for args in [
+            json!({"action": "bg_start", "command": "printf should-not-run"}),
+            json!({"action": "bg_list"}),
+            json!({"action": "bg_kill", "id": "not-running"}),
+        ] {
+            let error = TerminalTool::new().execute(args, &ctx).await.unwrap_err();
+            assert!(matches!(&error, HermesError::Security(_)));
+            assert!(
+                error
+                    .to_string()
+                    .contains("only supported on the local terminal backend")
+            );
+        }
         assert!(ctx.bg_processes.list().is_empty());
     }
 
@@ -403,6 +403,110 @@ mod tests {
         assert!(matches!(&error, HermesError::Security(_)));
         assert!(error.to_string().contains("LD_PRELOAD"));
         assert!(terminal.request.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn terminal_rejects_nul_smuggling_expanded_env_denylist_and_bad_values() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        let terminal = Arc::new(RecordingTerminal::default());
+        ctx.terminal = terminal.clone();
+        for env in [
+            json!({"PA\0TH": "/smuggled/bin"}),
+            json!({"SUDO_\0ASKPASS": "/smuggled.sh"}),
+            json!({"path": "/smuggled/bin"}),
+            json!({"GIT_CONFIG_COUNT": "1"}),
+            json!({"RIPGREP_CONFIG_PATH": "/tmp/rg.conf"}),
+            json!({"GOFLAGS": "-toolexec=/tmp/evil"}),
+            json!({"BASH_FUNC_ls%%": "() { :; }"}),
+            json!({"BAD KEY": "value"}),
+            json!({"A=B": "value"}),
+            json!({"SAFE": "bad\0value"}),
+            json!({"SAFE": 42}),
+            json!(null),
+            json!(["PATH=/smuggled/bin"]),
+        ] {
+            let result = TerminalTool::new()
+                .execute(
+                    json!({"command": "printf should-not-run", "env": env}),
+                    &ctx,
+                )
+                .await;
+            assert!(result.is_err(), "accepted env {env}");
+        }
+        assert!(terminal.request.lock().unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn terminal_remote_backend_rejects_even_benign_custom_env() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = context(directory.path());
+        ctx.terminal = Arc::new(hermes_terminal::DockerTerminal::new("alpine:3.22"));
+        let error = TerminalTool::new()
+            .execute(
+                json!({"command": "printf should-not-run", "env": {"NO_COLOR": "1"}}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(&error, HermesError::Security(_)));
+        assert!(error.to_string().contains("host CLI wrapper"));
+    }
+
+    #[tokio::test]
+    async fn terminal_job_management_rejects_unused_command_and_env() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        for args in [
+            json!({"action": "bg_list", "command": "ls"}),
+            json!({"action": "bg_list", "env": {}}),
+            json!({"action": "bg_kill", "id": "job", "command": "ls"}),
+            json!({"action": "bg_kill", "id": "job", "env": {}}),
+        ] {
+            let result = TerminalTool::new().execute(args, &ctx).await;
+            assert!(result.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn terminal_background_operations_are_session_scoped() {
+        let directory = TempDir::new().unwrap();
+        let mut first = context(directory.path());
+        let mut second = context(directory.path());
+        first.session_id = SessionId("session-a".to_owned());
+        second.session_id = SessionId("session-b".to_owned());
+        second.bg_processes = Arc::clone(&first.bg_processes);
+
+        let started = TerminalTool::new()
+            .execute(json!({"action": "bg_start", "command": "sleep 30"}), &first)
+            .await
+            .unwrap();
+        let id = started.metadata["id"].as_str().unwrap().to_owned();
+
+        let other_list = TerminalTool::new()
+            .execute(json!({"action": "bg_list"}), &second)
+            .await
+            .unwrap();
+        assert_eq!(other_list.metadata["count"], 0);
+        assert!(!other_list.output.contains(id.as_str()));
+        let other_kill = TerminalTool::new()
+            .execute(json!({"action": "bg_kill", "id": id.clone()}), &second)
+            .await
+            .unwrap();
+        assert!(other_kill.is_error);
+        assert_eq!(other_kill.metadata["killed"], false);
+
+        let owner_list = TerminalTool::new()
+            .execute(json!({"action": "bg_list"}), &first)
+            .await
+            .unwrap();
+        assert_eq!(owner_list.metadata["count"], 1);
+        let owner_kill = TerminalTool::new()
+            .execute(json!({"action": "bg_kill", "id": id.clone()}), &first)
+            .await
+            .unwrap();
+        assert!(!owner_kill.is_error);
+        assert_eq!(owner_kill.metadata["killed"], true);
     }
 
     #[tokio::test]

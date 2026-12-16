@@ -29,7 +29,7 @@ use hermes_core::{ApprovalConfig, HermesResult};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::SecurityViolation;
+use crate::{SecurityViolation, is_dangerous_env_key, validate_env_entry};
 
 static SUDO_WORD_PATTERN: LazyLock<Option<Regex>> = LazyLock::new(|| Regex::new(r"\bsudo\b").ok());
 
@@ -182,7 +182,6 @@ const LOW_RISK_PREFIXES: &[&str] = &[
     "git blame",
     "git describe",
     "git shortlog",
-    "go vet",
 ];
 
 fn is_literal_git_remote_name(name: &str) -> bool {
@@ -281,71 +280,104 @@ const HIGH_RISK_PREFIXES: &[&str] = &[
 /// `find` flags that turn a read-only search into a mutation.
 const MUTATING_FIND_FLAGS: &[&str] = &["-delete", "-exec", "-execdir", "-ok", "-fprint"];
 
-/// Environment variable keys that can hijack dynamic loaders, shells, language
-/// runtimes, or VCS tooling, turning an innocent-looking command into arbitrary
-/// code execution.
-const DANGEROUS_ENV_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "LD_AUDIT",
-    "BASH_ENV",
-    "ENV",
-    "PATH",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_SSH_COMMAND",
-    "GIT_EXEC_PATH",
-    "PROMPT_COMMAND",
-    "IFS",
-    "PYTHONPATH",
-    "NODE_OPTIONS",
-    "PERL5OPT",
-    "RUBYOPT",
-    "SUDO_ASKPASS",
-];
-
 const COMMAND_WRAPPERS: &[&str] = &[
     "env", "command", "exec", "nohup", "time", "nice", "timeout", "stdbuf", "setsid",
 ];
 
-/// Whether `key` names an environment variable that can hijack dynamic loaders,
-/// shells, language runtimes, or VCS tooling (including any `DYLD_` prefix on macOS).
-fn is_dangerous_env_key(key: &str) -> bool {
-    DANGEROUS_ENV_KEYS.contains(&key) || key.starts_with("DYLD_")
+/// Environment keys whose values do not materially change command behavior.
+const SAFE_TERMINAL_ENV_KEYS: &[&str] = &[
+    "NO_COLOR",
+    "CLICOLOR",
+    "CLICOLOR_FORCE",
+    "TERM",
+    "COLORTERM",
+    "TZ",
+    "LC_ALL",
+    "LC_CTYPE",
+    "LC_MESSAGES",
+    "LANG",
+    "COLUMNS",
+    "LINES",
+];
+
+/// Keys whose values must stay printable ASCII without path or colon separators.
+fn is_path_like_terminal_env_key(key: &str) -> bool {
+    matches!(
+        key,
+        "TERM" | "TZ" | "LC_ALL" | "LC_CTYPE" | "LC_MESSAGES" | "LANG"
+    )
 }
 
-/// Description of the first dangerous key found in a terminal tool `env` argument.
-///
-/// Accepts the typical object form (`{"LD_PRELOAD": "/tmp/x"}`) and, defensively,
-/// string or string-array forms carrying `KEY=VALUE` entries. Returns `None` when no
-/// dangerous key is set.
-fn dangerous_env_reason(env: Option<&serde_json::Value>) -> Option<String> {
-    let env = env?;
-    let mut keys: Vec<String> = Vec::new();
-    match env {
-        serde_json::Value::Object(map) => keys.extend(map.keys().cloned()),
-        serde_json::Value::Array(items) => {
-            for item in items {
-                if let Some(entry) = item.as_str()
-                    && let Some((key, _)) = entry.split_once('=')
-                {
-                    keys.push(key.to_owned());
-                }
-            }
-        }
-        serde_json::Value::String(entry) => {
-            if let Some((key, _)) = entry.split_once('=') {
-                keys.push(key.to_owned());
-            }
-        }
-        _ => {}
+/// Keep control characters out of every allowlisted terminal env value, and
+/// reject path-like or colon-bearing values for terminal/timezone/locale keys.
+fn is_safe_terminal_env_value(key: &str, value: &str) -> bool {
+    if value.chars().any(char::is_control) {
+        return false;
     }
-    keys.into_iter()
-        .find(|key| is_dangerous_env_key(key))
-        .map(|key| {
-            format!(
-                "terminal env sets dangerous key '{key}' (dynamic loader, shell, or VCS hijack)"
-            )
-        })
+    !is_path_like_terminal_env_key(key)
+        || (value
+            .bytes()
+            .all(|byte| byte.is_ascii_graphic() || byte == b' ')
+            && !value.contains(['/', '\\', ':'])
+            && !value.contains(".."))
+}
+
+/// Return the strict risk floor and explanation for a model-supplied terminal
+/// environment. Invalid or dangerous entries stay at critical risk for
+/// compatibility with the existing env-hijack approval policy.
+fn terminal_env_risk(env: Option<&serde_json::Value>) -> Option<(RiskLevel, String)> {
+    let env = env?;
+    let Some(entries) = env.as_object() else {
+        return Some((
+            RiskLevel::Critical,
+            "terminal 'env' must be an object with string values".to_owned(),
+        ));
+    };
+
+    let mut floor = None;
+    for (key, raw_value) in entries {
+        let Some(value) = raw_value.as_str() else {
+            return Some((
+                RiskLevel::Critical,
+                format!("terminal environment variable '{key}' must have a string value"),
+            ));
+        };
+        if let Err(reason) = validate_env_entry(key, value) {
+            return Some((RiskLevel::Critical, reason));
+        }
+        if is_dangerous_env_key(key) {
+            return Some((
+                RiskLevel::Critical,
+                format!(
+                    "terminal env sets dangerous key '{key}' (process execution or host configuration hijack)"
+                ),
+            ));
+        }
+        let candidate = if !SAFE_TERMINAL_ENV_KEYS.contains(&key.as_str()) {
+            Some((
+                RiskLevel::Medium,
+                format!("terminal env sets non-allowlisted key '{key}'"),
+            ))
+        } else if !is_safe_terminal_env_value(key, value) {
+            Some((
+                RiskLevel::High,
+                format!("terminal env key '{key}' has an unsafe value for a low-risk allowlist"),
+            ))
+        } else {
+            None
+        };
+        if candidate
+            .as_ref()
+            .is_some_and(|(risk, _)| floor.as_ref().is_none_or(|(current, _)| risk > current))
+        {
+            floor = candidate;
+        }
+    }
+    floor
+}
+
+fn has_non_null_argument(args: &serde_json::Value, key: &str) -> bool {
+    args.get(key).is_some_and(|value| !value.is_null())
 }
 
 /// One compiled row of the built-in threat table.
@@ -463,35 +495,19 @@ impl ApprovalEngine {
 
     /// Evaluate a tool invocation for approval.
     ///
-    /// `terminal` calls delegate to [`ApprovalEngine::evaluate_command`] on their
-    /// `command` argument (a missing argument fails closed to approval), but first
-    /// their `env` argument is inspected: any key that can hijack a dynamic loader,
-    /// shell, language runtime, or VCS tooling (`LD_PRELOAD`, `PATH`, `DYLD_*`, ...)
-    /// escalates the whole invocation to `Critical` risk — it is never allowed in
-    /// `Safe` or `Smart` mode, regardless of allow patterns. Code execution and
+    /// `terminal` run/bg_start calls delegate to [`ApprovalEngine::evaluate_command`]
+    /// on their `command` argument. Background start and kill are at least medium
+    /// risk, session-scoped list is low risk, and malformed actions are high risk.
+    /// Model-supplied environments use a tiny low-risk allowlist; custom benign
+    /// keys raise the floor to medium, while dangerous keys or malformed entries
+    /// escalate to critical regardless of allow patterns. Code execution and
     /// browser evaluation are at least high risk, with snippet deny patterns and
     /// critical threats refusing execution even in Yolo mode. `write_file`,
     /// `patch_file`, and `cronjob` are medium risk; `read_file`, `search_files`, and
     /// `todo` are low risk; every unrecognized tool is medium risk.
     pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
         match tool_name {
-            "terminal" => {
-                let decision = match args.get("command").and_then(serde_json::Value::as_str) {
-                    Some(command) => self.evaluate_command(command),
-                    None => ApprovalDecision::RequireApproval {
-                        reason: "terminal invocation is missing its 'command' argument".to_owned(),
-                        risk: RiskLevel::Medium,
-                    },
-                };
-                // Dangerous env keys escalate the entire invocation before any
-                // allow pattern (session or user-configured) can rescue it.
-                if let Some(reason) = dangerous_env_reason(args.get("env"))
-                    && !matches!(decision, ApprovalDecision::Deny { .. })
-                {
-                    return self.decide_by_risk(RiskLevel::Critical, reason);
-                }
-                decision
-            }
+            "terminal" => self.evaluate_terminal(args),
             "code_execution" => self.evaluate_code_execution(args),
             "browser"
                 if args
@@ -514,6 +530,96 @@ impl ApprovalEngine {
             }
             unknown => {
                 self.decide_by_risk(RiskLevel::Medium, format!("unrecognized tool '{unknown}'"))
+            }
+        }
+    }
+
+    fn evaluate_terminal(&self, args: &serde_json::Value) -> ApprovalDecision {
+        let action = match args.get("action") {
+            None => "run",
+            Some(action) => match action.as_str() {
+                Some(action) => action,
+                None => {
+                    return self.decide_by_risk(
+                        RiskLevel::High,
+                        "terminal 'action' must be a supported string".to_owned(),
+                    );
+                }
+            },
+        };
+
+        match action {
+            "run" => self.evaluate_terminal_execution(args, RiskLevel::Low),
+            "bg_start" => self.evaluate_terminal_execution(args, RiskLevel::Medium),
+            "bg_list" => {
+                if has_non_null_argument(args, "command") || has_non_null_argument(args, "env") {
+                    self.decide_by_risk(
+                        RiskLevel::High,
+                        "bg_list does not accept 'command' or 'env'".to_owned(),
+                    )
+                } else {
+                    self.decide_by_risk(
+                        RiskLevel::Low,
+                        "background list only exposes the caller's session".to_owned(),
+                    )
+                }
+            }
+            "bg_kill" => {
+                if has_non_null_argument(args, "command") || has_non_null_argument(args, "env") {
+                    self.decide_by_risk(
+                        RiskLevel::High,
+                        "bg_kill does not accept 'command' or 'env'".to_owned(),
+                    )
+                } else {
+                    self.decide_by_risk(
+                        RiskLevel::Medium,
+                        "background kill terminates a process in the caller's session".to_owned(),
+                    )
+                }
+            }
+            _ => self.decide_by_risk(
+                RiskLevel::High,
+                format!("unknown terminal action '{action}'"),
+            ),
+        }
+    }
+
+    fn evaluate_terminal_execution(
+        &self,
+        args: &serde_json::Value,
+        action_floor: RiskLevel,
+    ) -> ApprovalDecision {
+        let mut decision = match args.get("command").and_then(serde_json::Value::as_str) {
+            Some(command) => self.evaluate_command(command),
+            None => ApprovalDecision::RequireApproval {
+                reason: "terminal invocation is missing its 'command' argument".to_owned(),
+                risk: RiskLevel::Medium,
+            },
+        };
+        if action_floor > RiskLevel::Low {
+            decision = self.raise_decision(
+                decision,
+                action_floor,
+                "background start creates a persistent process".to_owned(),
+            );
+        }
+        if let Some((risk, reason)) = terminal_env_risk(args.get("env")) {
+            decision = self.raise_decision(decision, risk, reason);
+        }
+        decision
+    }
+
+    fn raise_decision(
+        &self,
+        decision: ApprovalDecision,
+        floor: RiskLevel,
+        reason: String,
+    ) -> ApprovalDecision {
+        match decision {
+            ApprovalDecision::Deny { .. } => decision,
+            ApprovalDecision::RequireApproval { risk, .. } if risk >= floor => decision,
+            ApprovalDecision::Allow | ApprovalDecision::RequireApproval { .. } => {
+                self.decide_by_risk(floor, reason)
             }
         }
     }
@@ -2194,6 +2300,29 @@ fn rg_execution_payload(body: &[ShellWord]) -> Option<String> {
     None
 }
 
+fn rg_uses_execution_flag(chunk: &str) -> bool {
+    if chunk.contains("--pre") || chunk.contains("--hostname-bin") {
+        return true;
+    }
+    let commands = parse_shell_commands(chunk);
+    if commands.is_empty() {
+        return true;
+    }
+    commands.iter().any(|command| {
+        let body = command_body(leading_command_words(command));
+        if rg_execution_payload(body).is_some() {
+            return true;
+        }
+        body.first().is_some_and(|word| executable_is(word, "rg"))
+            && body[1..].iter().any(|word| {
+                let value = word.value.as_str();
+                matches!(value, "--pre" | "--hostname-bin")
+                    || value.starts_with("--pre=")
+                    || value.starts_with("--hostname-bin=")
+            })
+    })
+}
+
 enum SshRemoteCommand {
     None,
     Unreadable,
@@ -2580,8 +2709,9 @@ fn classify_chunk(chunk: &str) -> RiskLevel {
     if HIGH_RISK_BINARIES.contains(&binary) || HIGH_RISK_PREFIXES.contains(&two_word.as_str()) {
         return RiskLevel::High;
     }
-    // `rg --pre CMD` pipes every searched file through an arbitrary command.
-    if binary == "rg" && chunk.contains("--pre") {
+    // `rg --pre CMD` and `--hostname-bin CMD` execute arbitrary commands; use
+    // shell-word unquoting so quoted/escaped flags cannot stay low risk.
+    if binary == "rg" && rg_uses_execution_flag(chunk) {
         return RiskLevel::High;
     }
     if binary == "find" && MUTATING_FIND_FLAGS.iter().any(|flag| chunk.contains(flag)) {
@@ -3059,6 +3189,7 @@ mod tests {
             "git remote get-url ..",
             "git remote --",
             "go fmt ./...",
+            "go vet ./...",
         ] {
             let risk = classify_risk(command);
             assert_ne!(
@@ -3092,7 +3223,6 @@ mod tests {
             "git tag",
             "git tag -l",
             "git tag --list",
-            "go vet ./...",
         ] {
             assert_eq!(classify_risk(command), RiskLevel::Low, "{command}");
             assert_eq!(safe.evaluate_command(command), ApprovalDecision::Allow);

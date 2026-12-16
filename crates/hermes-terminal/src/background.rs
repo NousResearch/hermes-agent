@@ -12,10 +12,12 @@ use hermes_core::HermesResult;
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 
-use crate::bounded::{BoundedBuffer, build_clean_env};
+use crate::bounded::{BoundedBuffer, try_build_clean_env};
 use crate::local::{
-    DEFAULT_MAX_OUTPUT_BYTES, char_preview, duration_millis, read_stream, redact_for_log,
+    ChildCleanupGuard, DEFAULT_MAX_OUTPUT_BYTES, char_preview, duration_millis, read_stream,
+    redact_for_log,
 };
+use crate::process_group::kill_optional_process_group;
 use crate::types::{
     BackgroundProcessInfo, ExecRequest, ProcessCompletionEvent, ProcessState, TerminalErr,
 };
@@ -23,11 +25,23 @@ use crate::types::{
 /// Grace period used to drain background output readers after process exit.
 const READER_DRAIN_GRACE: Duration = Duration::from_secs(1);
 
+/// Maximum time spent reaping a background child after process-group termination.
+const REAP_GRACE: Duration = Duration::from_secs(2);
+
 /// Default broadcast capacity for completion events.
 const DEFAULT_BROADCAST_CAPACITY: usize = 128;
 
 /// Maximum number of completed process records retained in registry history.
 const MAX_RETAINED_FINISHED: usize = 128;
+
+/// Maximum running processes across every session in one registry.
+pub const MAX_CONCURRENT_RUNNING: usize = 16;
+
+/// Maximum running processes owned by one session.
+pub const MAX_CONCURRENT_RUNNING_PER_SESSION: usize = 4;
+
+/// Owner used by the legacy unscoped API.
+const LEGACY_SESSION_ID: &str = "";
 
 /// Registry managing long-running background shell processes.
 pub struct BackgroundProcessRegistry {
@@ -60,8 +74,13 @@ impl BackgroundProcessRegistry {
         }
     }
 
-    /// Spawn a background shell process and return its generated identifier.
+    /// Spawn an unscoped background process through the legacy API.
     pub fn spawn(&self, req: ExecRequest) -> HermesResult<String> {
+        self.spawn_for_session(req, LEGACY_SESSION_ID)
+    }
+
+    /// Spawn a background shell process owned by `session_id`.
+    pub fn spawn_for_session(&self, req: ExecRequest, session_id: &str) -> HermesResult<String> {
         let ExecRequest {
             command,
             cwd,
@@ -101,24 +120,38 @@ impl BackgroundProcessRegistry {
             "spawning background process"
         );
 
-        let mut child = spawn_background_child(&command, &cwd, &env).map_err(|error| {
+        let mut snapshot = self.sync_snapshot.write().map_err(|_| {
+            TerminalErr::Backend("background registry lock was unavailable during spawn".to_owned())
+        })?;
+        enforce_running_cap(&snapshot, session_id)?;
+
+        let mut child = spawn_background_child(&command, &cwd, &env).inspect_err(|error| {
             tracing::warn!(
                 process_id = %id,
                 error = %redact_for_log(&error.to_string()),
                 "failed to spawn background process"
             );
-            TerminalErr::from(error)
         })?;
+        let pgid = child.id();
 
-        let stdout = child.stdout.take().ok_or_else(|| {
-            TerminalErr::Backend("background stdout pipe was not available".to_owned())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            TerminalErr::Backend("background stderr pipe was not available".to_owned())
-        })?;
+        let Some(stdout) = child.stdout.take() else {
+            cleanup_failed_spawn(&mut child, pgid);
+            return Err(TerminalErr::Backend(
+                "background stdout pipe was not available".to_owned(),
+            )
+            .into());
+        };
+        let Some(stderr) = child.stderr.take() else {
+            cleanup_failed_spawn(&mut child, pgid);
+            return Err(TerminalErr::Backend(
+                "background stderr pipe was not available".to_owned(),
+            )
+            .into());
+        };
 
         let info = BackgroundProcessInfo {
             id: id.clone(),
+            session_id: session_id.to_owned(),
             command: command.clone(),
             cwd: cwd.clone(),
             state: ProcessState::Running,
@@ -126,23 +159,22 @@ impl BackgroundProcessRegistry {
             finished_at: None,
             output_preview: String::new(),
         };
-        if let Ok(mut snapshot) = self.sync_snapshot.write() {
-            snapshot.insert(id.clone(), info.clone());
-            evict_finished_records(&mut snapshot);
-        } else {
-            return Err(TerminalErr::Backend(
-                "background registry lock was unavailable during spawn".to_owned(),
-            )
-            .into());
-        }
+        snapshot.insert(id.clone(), info.clone());
+        evict_finished_records(&mut snapshot);
+        drop(snapshot);
 
         let control = Arc::new(KillControl {
             notify: Notify::new(),
             kill_requested: AtomicBool::new(false),
+            pgid: StdMutex::new(pgid),
         });
         if let Ok(mut controls) = self.controls.lock() {
             controls.insert(id.clone(), Arc::clone(&control));
         } else {
+            cleanup_failed_spawn(&mut child, pgid);
+            if let Ok(mut snapshot) = self.sync_snapshot.write() {
+                snapshot.remove(&id);
+            }
             return Err(TerminalErr::Backend(
                 "background control lock was unavailable during spawn".to_owned(),
             )
@@ -151,6 +183,7 @@ impl BackgroundProcessRegistry {
 
         let context = MonitorContext {
             id: id.clone(),
+            pgid,
             command,
             started,
             timeout_secs,
@@ -196,6 +229,37 @@ impl BackgroundProcessRegistry {
         snapshot.get(id).cloned()
     }
 
+    /// List only processes owned by `session_id`, in start-time order.
+    pub fn list_for_session(&self, session_id: &str) -> Vec<BackgroundProcessInfo> {
+        let Ok(snapshot) = self.sync_snapshot.read() else {
+            return Vec::new();
+        };
+        let mut processes: Vec<BackgroundProcessInfo> = snapshot
+            .values()
+            .filter(|info| info.session_id == session_id)
+            .cloned()
+            .collect();
+        processes.sort_by(|left, right| {
+            left.started_at
+                .cmp(&right.started_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        processes
+    }
+
+    /// Retrieve a process only when it belongs to `session_id`.
+    pub fn get_for_session(&self, id: &str, session_id: &str) -> Option<BackgroundProcessInfo> {
+        self.get(id).filter(|info| info.session_id == session_id)
+    }
+
+    /// Request termination only when the process belongs to `session_id`.
+    pub fn kill_for_session(&self, id: &str, session_id: &str) -> HermesResult<bool> {
+        if self.get_for_session(id, session_id).is_none() {
+            return Ok(false);
+        }
+        self.kill(id)
+    }
+
     /// Request termination of a running process.
     ///
     /// Returns `true` when a live process was signalled and `false` when the
@@ -213,6 +277,7 @@ impl BackgroundProcessRegistry {
         if control.kill_requested.swap(true, Ordering::SeqCst) {
             return Ok(false);
         }
+        control.signal_group();
         control.notify.notify_one();
         Ok(true)
     }
@@ -232,6 +297,7 @@ impl BackgroundProcessRegistry {
         let mut signalled = 0;
         for control in controls.values() {
             if !control.kill_requested.swap(true, Ordering::SeqCst) {
+                control.signal_group();
                 control.notify.notify_one();
                 signalled += 1;
             }
@@ -254,6 +320,36 @@ impl Drop for BackgroundProcessRegistry {
 /// Return whether a process snapshot represents a terminal state.
 fn is_finished(state: ProcessState) -> bool {
     !matches!(state, ProcessState::Running)
+}
+
+fn enforce_running_cap(
+    records: &BTreeMap<String, BackgroundProcessInfo>,
+    session_id: &str,
+) -> HermesResult<()> {
+    let mut global_running = 0_usize;
+    let mut session_running = 0_usize;
+    for info in records
+        .values()
+        .filter(|info| info.state == ProcessState::Running)
+    {
+        global_running = global_running.saturating_add(1);
+        if info.session_id == session_id {
+            session_running = session_running.saturating_add(1);
+        }
+    }
+    if global_running >= MAX_CONCURRENT_RUNNING {
+        return Err(TerminalErr::Backend(format!(
+            "background process limit reached: at most {MAX_CONCURRENT_RUNNING} processes may run concurrently"
+        ))
+        .into());
+    }
+    if session_running >= MAX_CONCURRENT_RUNNING_PER_SESSION {
+        return Err(TerminalErr::Backend(format!(
+            "session background process limit reached: at most {MAX_CONCURRENT_RUNNING_PER_SESSION} processes may run concurrently"
+        ))
+        .into());
+    }
+    Ok(())
 }
 
 /// Retain only the newest [`MAX_RETAINED_FINISHED`] completed records.
@@ -287,6 +383,7 @@ fn evict_finished_records(records: &mut BTreeMap<String, BackgroundProcessInfo>)
 /// Completion event sender plus immutable context for one background process.
 struct MonitorContext {
     id: String,
+    pgid: Option<u32>,
     command: String,
     started: Instant,
     timeout_secs: Option<u64>,
@@ -302,6 +399,21 @@ struct MonitorContext {
 struct KillControl {
     notify: Notify,
     kill_requested: AtomicBool,
+    pgid: StdMutex<Option<u32>>,
+}
+
+impl KillControl {
+    fn signal_group(&self) {
+        if let Ok(pgid) = self.pgid.lock() {
+            kill_optional_process_group(*pgid);
+        }
+    }
+
+    fn mark_reaped(&self) {
+        if let Ok(mut pgid) = self.pgid.lock() {
+            *pgid = None;
+        }
+    }
 }
 
 enum WaitOutcome {
@@ -320,8 +432,19 @@ async fn monitor_process(
     let stderr_capture = Arc::new(Mutex::new(BoundedBuffer::new(context.max_output_bytes)));
     let stdout_task = tokio::spawn(read_stream(stdout, Arc::clone(&stdout_capture)));
     let stderr_task = tokio::spawn(read_stream(stderr, Arc::clone(&stderr_capture)));
+    let mut cleanup = ChildCleanupGuard::new(context.pgid);
+    cleanup.track_readers(&stdout_task, &stderr_task);
 
-    let state = wait_for_terminal_state(&mut child, &context).await;
+    let (state, reaped) = wait_for_terminal_state(&mut child, &context).await;
+    if reaped {
+        context.control.mark_reaped();
+        sync_control_removal(&context.controls, &context.id);
+        cleanup.child_reaped();
+    }
+    if !matches!(state, ProcessState::Exited { .. }) {
+        stdout_task.abort();
+        stderr_task.abort();
+    }
 
     let duration_ms = duration_millis(context.started.elapsed());
     let finished_at = Some(Utc::now());
@@ -389,22 +512,30 @@ async fn monitor_process(
     let _ = context.completions.send(event);
 }
 
-async fn wait_for_terminal_state(child: &mut Child, context: &MonitorContext) -> ProcessState {
+async fn wait_for_terminal_state(
+    child: &mut Child,
+    context: &MonitorContext,
+) -> (ProcessState, bool) {
     let outcome = wait_for_child(child, &context.control, context.timeout_secs).await;
     match outcome {
         WaitOutcome::Exited(result) => match result {
-            Ok(status) if !context.control.kill_requested.load(Ordering::SeqCst) => {
-                ProcessState::Exited {
-                    exit_code: status.code().unwrap_or(-1),
-                }
+            Ok(status) => {
+                let state = if context.control.kill_requested.load(Ordering::SeqCst) {
+                    ProcessState::Killed
+                } else {
+                    ProcessState::Exited {
+                        exit_code: status.code().unwrap_or(-1),
+                    }
+                };
+                (state, true)
             }
-            Ok(_) => ProcessState::Killed,
             Err(error) => {
                 tracing::warn!(
                     process_id = %context.id,
                     error = %redact_for_log(&error.to_string()),
                     "failed while waiting for background process"
                 );
+                kill_optional_process_group(context.pgid);
                 if let Err(kill_error) = child.start_kill() {
                     tracing::debug!(
                         process_id = %context.id,
@@ -412,21 +543,22 @@ async fn wait_for_terminal_state(child: &mut Child, context: &MonitorContext) ->
                         "failed to clean up background process after wait error"
                     );
                 }
-                let _ = child.wait().await;
-                ProcessState::Exited { exit_code: -1 }
+                let reaped = reap_child(child, &context.id).await;
+                (ProcessState::Exited { exit_code: -1 }, reaped)
             }
         },
         WaitOutcome::KillRequested => {
-            terminate_child(child, &context.id).await;
-            ProcessState::Killed
+            let reaped = terminate_child(child, &context.id, context.pgid).await;
+            (ProcessState::Killed, reaped)
         }
         WaitOutcome::Deadline => {
-            terminate_child(child, &context.id).await;
-            if context.control.kill_requested.load(Ordering::SeqCst) {
+            let reaped = terminate_child(child, &context.id, context.pgid).await;
+            let state = if context.control.kill_requested.load(Ordering::SeqCst) {
                 ProcessState::Killed
             } else {
                 ProcessState::TimedOut
-            }
+            };
+            (state, reaped)
         }
     }
 }
@@ -454,7 +586,8 @@ async fn wait_for_child(
     }
 }
 
-async fn terminate_child(child: &mut Child, process_id: &str) {
+async fn terminate_child(child: &mut Child, process_id: &str, pgid: Option<u32>) -> bool {
+    kill_optional_process_group(pgid);
     if let Err(error) = child.start_kill() {
         tracing::debug!(
             process_id = %process_id,
@@ -462,7 +595,28 @@ async fn terminate_child(child: &mut Child, process_id: &str) {
             "failed to signal background process"
         );
     }
-    let _ = child.wait().await;
+    reap_child(child, process_id).await
+}
+
+async fn reap_child(child: &mut Child, process_id: &str) -> bool {
+    match tokio::time::timeout(REAP_GRACE, child.wait()).await {
+        Ok(Ok(_)) => true,
+        Ok(Err(error)) => {
+            tracing::debug!(
+                process_id = %process_id,
+                error = %redact_for_log(&error.to_string()),
+                "failed to reap background process"
+            );
+            false
+        }
+        Err(_) => {
+            tracing::debug!(
+                process_id = %process_id,
+                "background process did not exit within the reap grace period"
+            );
+            false
+        }
+    }
 }
 
 fn combine_output(stdout: &str, stderr: &str) -> String {
@@ -492,7 +646,7 @@ fn spawn_background_child(
     command: &str,
     cwd: &Path,
     env: &BTreeMap<String, String>,
-) -> std::io::Result<Child> {
+) -> HermesResult<Child> {
     let mut child_command = Command::new("sh");
     child_command
         .arg("-c")
@@ -503,8 +657,15 @@ fn spawn_background_child(
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .env_clear()
-        .envs(build_clean_env(env));
-    child_command.spawn()
+        .envs(try_build_clean_env(env)?);
+    #[cfg(unix)]
+    child_command.process_group(0);
+    Ok(child_command.spawn().map_err(TerminalErr::Io)?)
+}
+
+fn cleanup_failed_spawn(child: &mut Child, pgid: Option<u32>) {
+    kill_optional_process_group(pgid);
+    let _ = child.start_kill();
 }
 
 #[cfg(test)]
@@ -523,6 +684,7 @@ mod tests {
     fn finished_info(id: &str, started_at: chrono::DateTime<Utc>) -> BackgroundProcessInfo {
         BackgroundProcessInfo {
             id: id.to_owned(),
+            session_id: "history-test".to_owned(),
             command: "true".to_owned(),
             cwd: PathBuf::from("/tmp"),
             state: ProcessState::Exited { exit_code: 0 },
@@ -540,6 +702,7 @@ mod tests {
             "running-oldest".to_owned(),
             BackgroundProcessInfo {
                 id: "running-oldest".to_owned(),
+                session_id: "history-test".to_owned(),
                 command: "sleep 30".to_owned(),
                 cwd: PathBuf::from("/tmp"),
                 state: ProcessState::Running,

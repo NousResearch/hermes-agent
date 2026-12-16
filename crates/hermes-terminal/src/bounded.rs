@@ -3,6 +3,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::env;
 
+use hermes_core::{HermesError, HermesResult};
+use hermes_security::{is_dangerous_env_key, validate_env_entry};
+
 /// Marker inserted between the retained head and tail of truncated output.
 pub const TRUNCATION_MARKER: &str = "[... truncated ...]";
 
@@ -31,26 +34,6 @@ const INHERITABLE_ENV_KEYS: &[&str] = &[
     "LC_MONETARY",
 ];
 
-/// Loader and shell-hook variables that must never reach a child process, even
-/// when supplied as explicit overrides. Comparisons are case-insensitive, and
-/// every `DYLD_*` name is rejected.
-const BLOCKED_ENV_KEYS: &[&str] = &[
-    "LD_PRELOAD",
-    "LD_LIBRARY_PATH",
-    "LD_AUDIT",
-    "BASH_ENV",
-    "ENV",
-    "GIT_EXTERNAL_DIFF",
-    "GIT_SSH_COMMAND",
-    "GIT_EXEC_PATH",
-    "PROMPT_COMMAND",
-    "IFS",
-    "NODE_OPTIONS",
-    "PYTHONPATH",
-    "PERL5OPT",
-    "RUBYOPT",
-];
-
 /// Capture at most `max_bytes` of `bytes` with a clean head-and-tail split.
 ///
 /// Output is decoded as UTF-8 with replacement characters. When the input
@@ -71,46 +54,53 @@ pub fn capture_bounded(bytes: &[u8], max_bytes: usize) -> (String, bool) {
     (captured, true)
 }
 
-/// Build the environment for a child process.
+/// Build a best-effort child environment for callers with an infallible API.
 ///
-/// Only a small allowlist of non-secret host variables is inherited. Explicit
-/// entries from `extra` are honored unless they name a loader or shell-hook
-/// variable in `BLOCKED_ENV_KEYS` or start with `DYLD_`; blocked entries are
-/// dropped even when the caller supplies them directly. Accepted overrides
-/// replace inherited values. Embedded NUL bytes are removed from both keys and
-/// values so invalid environment entries cannot reach `exec`.
+/// Only a small host allowlist is inherited. Malformed and dangerous explicit
+/// entries are omitted without normalization; security-sensitive execution paths
+/// use [`try_build_clean_env`] so the same entries are rejected instead.
+#[must_use]
 pub fn build_clean_env(extra: &BTreeMap<String, String>) -> Vec<(String, String)> {
-    let mut env_map = BTreeMap::new();
-
-    for key in INHERITABLE_ENV_KEYS {
-        if let Some(value) = env::var_os(key) {
-            env_map.insert((*key).to_owned(), strip_nuls(&value.to_string_lossy()));
-        }
-    }
-
+    let mut env_map = inherited_env();
     for (key, value) in extra {
-        let clean_key = strip_nuls(key);
-        if clean_key.is_empty() || clean_key.contains('=') || is_blocked_env_key(&clean_key) {
+        if validate_env_entry(key, value).is_err() || is_dangerous_env_key(key) {
             continue;
         }
-        env_map.insert(clean_key, strip_nuls(value));
+        env_map.insert(key.clone(), value.clone());
     }
-
     env_map.into_iter().collect()
 }
 
-fn is_blocked_env_key(key: &str) -> bool {
-    let has_dyld_prefix = key
-        .get(..5)
-        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("DYLD_"));
-    has_dyld_prefix
-        || BLOCKED_ENV_KEYS
-            .iter()
-            .any(|blocked| key.eq_ignore_ascii_case(blocked))
+/// Build a child environment, rejecting malformed or dangerous explicit entries.
+///
+/// No key or value is normalized. In particular, `PA\0TH` can never collapse into
+/// `PATH`, and NUL-containing values are rejected rather than sanitized.
+pub fn try_build_clean_env(
+    extra: &BTreeMap<String, String>,
+) -> HermesResult<Vec<(String, String)>> {
+    for (key, value) in extra {
+        validate_env_entry(key, value).map_err(HermesError::Security)?;
+        if is_dangerous_env_key(key) {
+            return Err(HermesError::Security(format!(
+                "environment variable '{key}' is forbidden because it can alter process loading or command execution"
+            )));
+        }
+    }
+    let mut env_map = inherited_env();
+    for (key, value) in extra {
+        env_map.insert(key.clone(), value.clone());
+    }
+    Ok(env_map.into_iter().collect())
 }
 
-fn strip_nuls(value: &str) -> String {
-    value.replace('\0', "")
+fn inherited_env() -> BTreeMap<String, String> {
+    let mut env_map = BTreeMap::new();
+    for key in INHERITABLE_ENV_KEYS {
+        if let Some(value) = env::var_os(key) {
+            env_map.insert((*key).to_owned(), value.to_string_lossy().into_owned());
+        }
+    }
+    env_map
 }
 
 /// Internal bounded head-and-tail byte buffer used by stream readers.

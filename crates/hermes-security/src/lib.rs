@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 
 pub mod approval;
+pub mod environment;
 pub mod pairing;
 pub mod path;
 pub mod redact;
@@ -27,6 +28,7 @@ use hermes_core::HermesError;
 use thiserror::Error;
 
 pub use approval::{ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel};
+pub use environment::{is_dangerous_env_key, validate_env_entry, validate_env_key};
 pub use pairing::{
     DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,
     MAX_TRACKED_SENDERS, PairingGate,
@@ -611,9 +613,13 @@ mod tests {
             "env without command",
         );
 
-        // Benign env keys leave the underlying command decision untouched.
+        // Non-allowlisted but valid env keys still require approval.
         let args = serde_json::json!({"command": "ls -la", "env": {"FOO": "bar"}});
-        assert_allow(safe.evaluate_tool("terminal", &args), "benign env key");
+        assert_require(
+            safe.evaluate_tool("terminal", &args),
+            RiskLevel::Medium,
+            "non-allowlisted benign env key",
+        );
 
         // Explicit deny patterns keep precedence over the env escalation.
         let denied = engine_with(ApprovalMode::Yolo, &[], &["^ls\\b"]);
@@ -623,6 +629,169 @@ mod tests {
             RiskLevel::Critical,
             "deny beats env escalation",
         );
+    }
+
+    #[test]
+    fn approval_terminal_env_rejects_nul_smuggling_and_expanded_denylist() {
+        let smart = engine(ApprovalMode::Smart);
+        let safe = engine(ApprovalMode::Safe);
+        for key in [
+            "PA\0TH",
+            "SUDO_\0ASKPASS",
+            "GIT_CONFIG_COUNT",
+            "RIPGREP_CONFIG_PATH",
+            "GOFLAGS",
+            "BASH_FUNC_ls%%",
+            "path",
+            "cargo_target_dir",
+            "PYTHONSTARTUP",
+            "KUBECONFIG",
+            "HERMES_CONFIG",
+        ] {
+            let args = serde_json::json!({"command": "ls", "env": {(key): "attacker-controlled"}});
+            assert_require(
+                smart.evaluate_tool("terminal", &args),
+                RiskLevel::Critical,
+                key,
+            );
+            assert_deny(
+                safe.evaluate_tool("terminal", &args),
+                RiskLevel::Critical,
+                key,
+            );
+        }
+
+        for env in [
+            serde_json::json!(null),
+            serde_json::json!(["PATH=/attacker/bin"]),
+            serde_json::json!({"SAFE": 1}),
+            serde_json::json!({"SAFE": "bad\0value"}),
+            serde_json::json!({"BAD KEY": "value"}),
+            serde_json::json!({"A=B": "value"}),
+        ] {
+            let args = serde_json::json!({"command": "ls", "env": env});
+            assert_require(
+                smart.evaluate_tool("terminal", &args),
+                RiskLevel::Critical,
+                "malformed env",
+            );
+        }
+    }
+
+    #[test]
+    fn approval_terminal_safe_env_allowlist_enforces_values_and_medium_floor() {
+        let smart = engine(ApprovalMode::Smart);
+        let safe = engine(ApprovalMode::Safe);
+        for env in [
+            serde_json::json!({"NO_COLOR": "1"}),
+            serde_json::json!({"TZ": "UTC"}),
+            serde_json::json!({"LANG": "C.UTF-8"}),
+            serde_json::json!({"LC_ALL": "C"}),
+        ] {
+            let args = serde_json::json!({"command": "ls", "env": env});
+            assert_allow(smart.evaluate_tool("terminal", &args), "safe env");
+            assert_allow(safe.evaluate_tool("terminal", &args), "safe env");
+        }
+
+        let args = serde_json::json!({"command": "ls", "env": {"BENIGN_CUSTOM": "1"}});
+        assert_require(
+            smart.evaluate_tool("terminal", &args),
+            RiskLevel::Medium,
+            "custom env floor",
+        );
+
+        for value in ["../../etc/passwd", ":../../etc/passwd", "/etc/localtime"] {
+            let args = serde_json::json!({"command": "ls", "env": {"TZ": value}});
+            assert_require(
+                smart.evaluate_tool("terminal", &args),
+                RiskLevel::High,
+                value,
+            );
+            assert_deny(
+                safe.evaluate_tool("terminal", &args),
+                RiskLevel::High,
+                value,
+            );
+        }
+        let args = serde_json::json!({"command": "ls", "env": {"LC_ALL": "../evil"}});
+        assert_require(
+            smart.evaluate_tool("terminal", &args),
+            RiskLevel::High,
+            "locale traversal",
+        );
+    }
+
+    #[test]
+    fn approval_terminal_actions_have_explicit_floors_and_unused_argument_gates() {
+        let smart = engine(ApprovalMode::Smart);
+        assert_allow(
+            smart.evaluate_tool("terminal", &serde_json::json!({"action": "bg_list"})),
+            "session-scoped bg_list",
+        );
+        for action in ["bg_start", "bg_kill"] {
+            let mut args = serde_json::json!({"action": action, "command": "ls"});
+            if action == "bg_kill" {
+                args = serde_json::json!({"action": action, "id": "job-id"});
+            }
+            assert_require(
+                smart.evaluate_tool("terminal", &args),
+                RiskLevel::Medium,
+                action,
+            );
+        }
+        for args in [
+            serde_json::json!({"action": "bg_list", "command": "ls"}),
+            serde_json::json!({"action": "bg_list", "env": {}}),
+            serde_json::json!({"action": "bg_kill", "id": "job", "command": "ls"}),
+            serde_json::json!({"action": "unknown"}),
+            serde_json::json!({"action": 7}),
+        ] {
+            assert_require(
+                smart.evaluate_tool("terminal", &args),
+                RiskLevel::High,
+                "invalid action shape",
+            );
+        }
+    }
+
+    #[test]
+    fn approval_go_vet_and_rg_hostname_bin_are_not_low_risk() {
+        let smart = engine(ApprovalMode::Smart);
+        let safe = engine(ApprovalMode::Safe);
+        assert_require(
+            smart.evaluate_command("go vet ./..."),
+            RiskLevel::Medium,
+            "go vet",
+        );
+        for command in [
+            "rg --hostname-bin=sh .",
+            "rg --pre sh .",
+            r#"rg --"hostname-bin"=/tmp/evil foo"#,
+            r"rg --ho\stname-bin=/tmp/evil foo",
+            "rg --'pre'=/tmp/evil foo",
+            "rg --pr\"\"e /tmp/evil foo",
+        ] {
+            assert_require(smart.evaluate_command(command), RiskLevel::High, command);
+            assert_deny(safe.evaluate_command(command), RiskLevel::High, command);
+        }
+        assert!(matches!(
+            smart.evaluate_command("rg pattern src/"),
+            ApprovalDecision::Allow
+        ));
+        for (key, value) in [
+            ("TERM", "../evil"),
+            ("TERM", "xterm\x1b[31m"),
+            ("NO_COLOR", "1\n"),
+            ("TZ", "EST:05"),
+            ("LC_ALL", r"C\UTF-8"),
+        ] {
+            let args = serde_json::json!({"action": "run", "command": "ls", "env": {key: value}});
+            assert_require(smart.evaluate_tool("terminal", &args), RiskLevel::High, key);
+        }
+        let err = validate_env_key("BAD\u{009b}KEY").unwrap_err();
+        assert!(!err.contains('\u{009b}'), "raw C1 control leaked: {err}");
+        let err_esc = validate_env_key("BAD\x1bKEY").unwrap_err();
+        assert!(!err_esc.contains('\x1b'), "raw ESC leaked: {err_esc}");
     }
 
     #[test]

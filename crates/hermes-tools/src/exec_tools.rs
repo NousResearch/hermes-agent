@@ -10,7 +10,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use hermes_core::{HermesError, HermesResult};
+use hermes_core::{HermesError, HermesResult, TerminalBackendKind};
+use hermes_security::{is_dangerous_env_key, validate_env_entry};
 use hermes_terminal::{ExecOutput, ExecRequest};
 use serde_json::{Value, json};
 
@@ -88,16 +89,24 @@ impl Tool for TerminalTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let action = optional_string(&args, "action", "run")?;
-        if action == "bg_start" && ctx.terminal.kind() != hermes_core::TerminalBackendKind::Local {
+        if matches!(action.as_str(), "bg_start" | "bg_list" | "bg_kill")
+            && ctx.terminal.kind() != TerminalBackendKind::Local
+        {
             return Err(HermesError::Security(
-                "background processes are only supported on the local terminal backend; remote isolation backends cannot spawn local host processes".to_owned(),
+                "background processes are only supported on the local terminal backend; remote isolation backends cannot manage local host processes".to_owned(),
             ));
         }
         match action.as_str() {
             "run" => run_foreground(&args, ctx).await,
             "bg_start" => start_background(&args, ctx),
-            "bg_list" => list_background(ctx),
-            "bg_kill" => kill_background(&args, ctx),
+            "bg_list" => {
+                reject_unused_execution_arguments(&args, "bg_list")?;
+                list_background(ctx)
+            }
+            "bg_kill" => {
+                reject_unused_execution_arguments(&args, "bg_kill")?;
+                kill_background(&args, ctx)
+            }
             other => Err(ToolError::InvalidArguments(format!(
                 "unknown terminal action '{other}'; expected run, bg_start, bg_list, or bg_kill"
             ))
@@ -106,9 +115,27 @@ impl Tool for TerminalTool {
     }
 }
 
+/// Reject command/environment arguments that have no meaning for job management.
+fn reject_unused_execution_arguments(args: &Value, action: &str) -> HermesResult<()> {
+    for key in ["command", "env"] {
+        if args.get(key).is_some_and(|value| !value.is_null()) {
+            return Err(ToolError::InvalidArguments(format!(
+                "'{key}' is not valid for terminal action '{action}'"
+            ))
+            .into());
+        }
+    }
+    Ok(())
+}
+
 /// Execute one command through the configured foreground terminal backend.
 async fn run_foreground(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
     let request = build_request(args, ctx)?;
+    if ctx.terminal.kind() != TerminalBackendKind::Local && !request.env.is_empty() {
+        return Err(HermesError::Security(
+            "custom environment variables are only supported on the local terminal backend; refusing to pass them to a host CLI wrapper".to_owned(),
+        ));
+    }
     let output = ctx.terminal.execute(&request).await?;
     let rendered = render_exec_output(&output);
     Ok(ToolResult {
@@ -127,7 +154,9 @@ async fn run_foreground(args: &Value, ctx: &ToolContext) -> HermesResult<ToolRes
 /// Spawn a managed background process and return its identifier.
 fn start_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
     let request = build_request(args, ctx)?;
-    let id = ctx.bg_processes.spawn(request)?;
+    let id = ctx
+        .bg_processes
+        .spawn_for_session(request, ctx.session_id.as_str())?;
     Ok(ToolResult {
         output: format!("started background process {id}"),
         is_error: false,
@@ -138,9 +167,9 @@ fn start_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult>
     })
 }
 
-/// List all managed background process snapshots as pretty-printed JSON.
+/// List the caller's managed background process snapshots as pretty-printed JSON.
 fn list_background(ctx: &ToolContext) -> HermesResult<ToolResult> {
-    let processes = ctx.bg_processes.list();
+    let processes = ctx.bg_processes.list_for_session(ctx.session_id.as_str());
     let count = processes.len();
     let output = serde_json::to_string_pretty(&processes)?;
     Ok(ToolResult {
@@ -156,7 +185,9 @@ fn list_background(ctx: &ToolContext) -> HermesResult<ToolResult> {
 /// Request termination of a managed background process.
 fn kill_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
     let id = required_string_or_alias(args, "id", "process_id")?;
-    let killed = ctx.bg_processes.kill(&id)?;
+    let killed = ctx
+        .bg_processes
+        .kill_for_session(&id, ctx.session_id.as_str())?;
     let output = if killed {
         format!("killed background process {id}")
     } else {
@@ -227,47 +258,23 @@ fn parse_env(args: &Value) -> HermesResult<BTreeMap<String, String>> {
     let Some(value) = args.get("env") else {
         return Ok(BTreeMap::new());
     };
-    if value.is_null() {
-        return Ok(BTreeMap::new());
-    }
     let object = value.as_object().ok_or_else(|| {
         ToolError::InvalidArguments("'env' must be an object of string values".to_owned())
     })?;
     let mut env = BTreeMap::new();
     for (key, value) in object {
+        let value = value.as_str().ok_or_else(|| {
+            ToolError::InvalidArguments(format!("environment variable '{key}' must be a string"))
+        })?;
+        validate_env_entry(key, value).map_err(HermesError::Security)?;
         if is_dangerous_env_key(key) {
             return Err(HermesError::Security(format!(
                 "environment variable '{key}' is forbidden because it can alter process loading or command execution"
             )));
         }
-        let value = value.as_str().ok_or_else(|| {
-            ToolError::InvalidArguments(format!("environment variable '{key}' must be a string"))
-        })?;
         env.insert(key.clone(), value.to_owned());
     }
     Ok(env)
-}
-
-fn is_dangerous_env_key(key: &str) -> bool {
-    let normalized = key.to_ascii_uppercase();
-    matches!(
-        normalized.as_str(),
-        "LD_PRELOAD"
-            | "LD_LIBRARY_PATH"
-            | "LD_AUDIT"
-            | "BASH_ENV"
-            | "ENV"
-            | "PATH"
-            | "GIT_EXTERNAL_DIFF"
-            | "GIT_SSH_COMMAND"
-            | "GIT_EXEC_PATH"
-            | "PROMPT_COMMAND"
-            | "IFS"
-            | "PYTHONPATH"
-            | "NODE_OPTIONS"
-            | "PERL5OPT"
-            | "RUBYOPT"
-    ) || normalized.starts_with("DYLD_")
 }
 
 /// Render stdout, stderr, and terminal-state markers without losing either

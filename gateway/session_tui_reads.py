@@ -196,7 +196,7 @@ async def context_breakdown(connection, ref, params) -> dict:
 
 async def memory_snapshot(connection, ref, params) -> dict:
     """``session.memory_snapshot``: counts and fingerprints of the built-in memory blocks in this chat's
-    stored system prompt (its compression tip, the latest build) against what a new chat in the owning
+    stored system prompt at the compression tip against what a new chat in the owning
     profile would load now (``agent/memory_snapshot.py``). Reads one row and the profile's memory files;
     returns no memory text and changes nothing. The chat is resolved as ``session.transcript`` resolves it
     (``_readable_target``: the same read check, the receipt's current segment after a reset, an old

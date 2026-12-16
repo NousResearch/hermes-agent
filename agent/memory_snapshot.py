@@ -1,8 +1,8 @@
 """Content-free receipt of the built-in memory a chat's system prompt carries (LIFE-027).
 
-A chat freezes MEMORY.md / USER.md into its system prompt when the prompt is built (session start and
-each compression rebuild); later writes reach only new prompts. This compares the blocks found in a
-session's persisted prompt with what a new chat in the same profile would load from disk now, as entry
+A chat can keep its original MEMORY.md / USER.md blocks through compression and resume, even if a
+new agent has loaded newer files. Compare the blocks in the chat's persisted system prompt with
+what a new chat in the same profile would load from disk now. Report the difference as entry
 counts, sizes and short fingerprints. It never returns memory text and never touches the running prompt.
 
 A session with no stored prompt (legacy row, or no turn built one yet) is ``unknown``, never "empty".

@@ -195,6 +195,8 @@ class SessionAuthority:
         # Queued native admission id -> its admitting event's raw_message (an adapter with
         # ``claim_admission_turn`` only), in memory until the row ends: its turn and no-waiter reply bind it.
         self.admission_raw = {}
+        # Same lifetime as queued raw data. Never restamp a row on redelivery.
+        self._queued_relay_arrivals = {}
         # Ids taken (``take_admission_raw``) while some admission write may still publish its entry:
         # that late publication is dropped. Emptied whenever no publication is in flight.
         self._raw_lock, self._raw_publishing, self._raw_taken = threading.Lock(), 0, set()
@@ -869,19 +871,20 @@ class SessionAuthority:
         return await tracked_write(self, partial(
             self._admit_native_write, principal_id='messaging:' + identity, session_id=ref.session_id,
             request_id=request_id, payload=payload, fence=fence, rewrite=rewrite,
-            raw=raw, owner_raw=raw if opted else None),
+            raw=raw, owner_raw=raw if opted else None, relay_arrival=getattr(event, '_relay_arrival', None)),
             then=admitted, ordered=True, after=lambda _receipt: self._schedule_admitted(committed[0]),
             refused=refused)
 
     def _admit_native_write(self, *, principal_id, session_id, request_id, payload, fence=None, rewrite=None,
-                            raw=None, owner_raw=None):
+                            raw=None, owner_raw=None, relay_arrival=None):
         # Off the loop and in admission order: the redelivery reconcile reads the ledger it decides
         # against, so a concurrent first delivery of the same message cannot slip between them.
         from gateway.session_ingress_media import drop_capture_lease, reconcile_native_retry, release_unheld_media
         fresh = payload.get('native_text_v1', {}).get('media', [])
         session_id = self._current_owner(session_id)
         store = authority_persistence(self)
-        if owner_raw is not None:
+        publishing = owner_raw is not None or relay_arrival is not None
+        if publishing:
             with self._raw_lock:
                 self._raw_publishing += 1
         try:
@@ -893,12 +896,15 @@ class SessionAuthority:
                                                   rewrite=rewrite.rewrite if rewrite is not None else None)
             if rewrite is not None:
                 rewrite.applied = created
-            if created and owner_raw is not None:
+            if created and publishing:
                 # In this write, not the loop-side callback: a running drain claims the row once committed,
                 # and may already have run or cancelled it (then the entry is dropped, never orphaned).
                 with self._raw_lock:
                     if row.admission_id not in self._raw_taken:
-                        self.admission_raw[row.admission_id] = owner_raw
+                        if owner_raw is not None:
+                            self.admission_raw[row.admission_id] = owner_raw
+                        if relay_arrival is not None:
+                            self._queued_relay_arrivals[row.admission_id] = relay_arrival
             return admission_row(row)
         except Exception:
             # A refused admission owns nothing it captured (unless another admission holds the same bytes).
@@ -906,15 +912,20 @@ class SessionAuthority:
             release_unheld_media(store, fresh, retain_history=False)
             raise
         finally:
-            if owner_raw is not None:
+            if publishing:
                 with self._raw_lock:
                     self._raw_publishing -= 1
                     if not self._raw_publishing:
                         self._raw_taken.clear()
 
+    def queued_after_relay_command(self, admission_id, arrival):
+        with self._raw_lock:
+            return self._queued_relay_arrivals.get(admission_id, 0) > arrival
+
     def take_admission_raw(self, admission_id):
         """Pop the row's ``admission_raw`` entry as the row ends here (run, failed claim, cancellation)."""
         with self._raw_lock:
+            self._queued_relay_arrivals.pop(admission_id, None)
             raw = self.admission_raw.pop(admission_id, None)
             if raw is None and self._raw_publishing:
                 self._raw_taken.add(admission_id)  # its committing write may not have published it yet

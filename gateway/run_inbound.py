@@ -702,13 +702,16 @@ class GatewayInboundMixin(
             # commits after it; one that committed before the fence is in the second listing and
             # cancelled below. A paused FIFO keeps both, like its queued followers.
             authority.fence_route(_quick_key, arrival)
-            if (ordered := getattr(authority, '_ordered_writes', None)) is not None:
-                # An input that passed the fence before it moved commits before the listing, which cancels it.
-                async with ordered:
-                    pass
-            rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
+            # Snapshot between ordered writes: every listed relay row must have published
+            # its read order before we decide whether this command cancels it.
+            if (ordered := getattr(authority, '_ordered_writes', None)) is None:
+                ordered = authority._ordered_writes = asyncio.Lock()
+            async with ordered:
+                rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
         for row in [] if paused else rows:
             if row.status == 'queued' and row.principal_id.startswith('messaging:'):
+                if arrival is not None and authority.queued_after_relay_command(row.admission_id, arrival):
+                    continue
                 # Claimed meanwhile (stale_generation): it runs as main's post-claim race does.
                 with suppress(AuthorityRefusal):
                     await authority.cancel_queued(actor, ref, row.admission_id)

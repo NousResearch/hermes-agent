@@ -236,6 +236,32 @@ async def test_rewritten_relay_stop_keeps_its_read_order(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_relay_stop_only_cancels_rows_read_before_it(tmp_path, monkeypatch):
+    from gateway.run import GatewayRunner
+    from tests.waiting import async_wait_until
+
+    stopped = asyncio.Event()
+    stop = GatewayRunner._hm_stop_owner_turn
+
+    async def hold_stop(self, key, **kwargs):
+        await async_wait_until(lambda: "fresh" in _acked(outgoing), timeout=10, what="later input committed")
+        await stop(self, key, **kwargs)
+        stopped.set()
+
+    monkeypatch.setattr(GatewayRunner, "_hm_stop_owner_turn", hold_stop)
+    async with _relay(tmp_path, monkeypatch) as (_, ws, outgoing, authority, _tasks):
+        for mid, text in (("old", "first"), ("command", "/stop"), ("fresh", "next")):
+            event = _inbound(mid, chat_id="queued-stop", text=text)
+            await ws.send(json.dumps({"type": "inbound", "event": event, "bufferId": mid}) + "\n")
+            if mid == "old":
+                await async_wait_until(lambda: "old" in _acked(outgoing), timeout=10, what="existing session")
+        await asyncio.wait_for(stopped.wait(), 15)
+        rows = raw_holder(authority.persistence)._read_all(
+            "SELECT request_id FROM session_admissions WHERE status = 'queued'")
+        assert [row["request_id"] for row in rows] == ["fresh"]
+
+
+@pytest.mark.asyncio
 async def test_passthrough_read_before_stop_but_decoded_after_is_fenced(tmp_path, monkeypatch):
     from gateway.relay.ws_transport import WebSocketRelayTransport, _event_from_wire
     from gateway.session_ingress_context import relay_passthrough_event

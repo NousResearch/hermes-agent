@@ -18,6 +18,7 @@
 - ``sessions``: a child's stored session, found by its ``subagent_id``.
 - ``background``: background units, their ledger and the delivery of their results.
 - ``worker_ledger``: a worker process's delegation ledger, kept on its owner.
+- ``inspect``: read-only recovery of a conversation's durable delegation result.
 - ``recovery_hints``: what an abandoned unit's recovery notice says about where its child got to.
 - ``resumable``: the durable records a stopped child is continued from.
 - ``continuation``: ``action='continue'``; a finished child runs again on its own conversation.

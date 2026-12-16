@@ -1,7 +1,7 @@
 """Durable result recovery is owner-scoped, bounded, and never consumes delivery."""
 
+import asyncio
 from contextlib import closing
-from dataclasses import asdict
 import json
 import os
 import sqlite3
@@ -11,7 +11,7 @@ import pytest
 
 from agent.subagents import background as ledger
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from persistence_assembly import store_location
+from persistence_assembly import open_persistence, store_location
 from tools import delegate_task_tool
 
 
@@ -107,45 +107,142 @@ def test_running_inspect_returns_only_running_state():
     assert _row() == before
 
 
-@pytest.mark.parametrize("target", ["deleg_recover", "foreign", "absent"])
-def test_worker_inspect_uses_remote_ledger_without_local_connection(monkeypatch, target):
+def test_non_string_and_oversized_ids_fail_cleanly():
+    _saved()
+    parent = SimpleNamespace(session_id="parent-before")
+    assert "requires delegation_id" in _inspect(parent, 123)["error"]  # type: ignore[arg-type]
+    assert "requires delegation_id" in _inspect(parent, None)["error"]  # type: ignore[arg-type]
+    assert _inspect(parent, "x" * 513) == _inspect(parent, "absent")
+
+
+def test_split_unit_goal_filters_by_task_indexes():
+    record = {"delegation_id": "deleg_split", "parent_session_id": "parent-before", "origin_ui_session_id": "",
+              "session_key": "", "dispatched_at": 100.0, "goals": ["zero", "one", "two"], "is_batch": True,
+              "task_indexes": [1]}
+    ledger._persist_dispatch(record)
+    ledger._persist_completion({"delegation_id": "deleg_split", "status": "completed", "completed_at": 200.0},
+                               {"results": [{"task_index": 1, "status": "completed", "summary": "unit one"}]})
+    out = _inspect(SimpleNamespace(session_id="parent-before"), "deleg_split")
+    assert out["goal"] == "one"
+    assert out["results"] == [{"task_index": 1, "status": "completed", "summary": "unit one"}]
+
+
+def test_inspect_action_exempt_from_subagent_spawn_cap_and_read_only():
+    from agent.tool_guardrails import (
+        LoopCapConfig, ToolCallGuardrailConfig, ToolCallGuardrailController,
+        _READ_ONLY_ACTIONS, _subagent_spawn_count,
+    )
+
+    assert "inspect" in _READ_ONLY_ACTIONS
+    assert _subagent_spawn_count({"action": "inspect", "delegation_id": "deleg_recover"}) == 0
+    assert _subagent_spawn_count({"action": "inspect", "tasks": [{"goal": "x"}]}) == 0
+
+    guard = ToolCallGuardrailController(ToolCallGuardrailConfig(loop_caps=LoopCapConfig(max_subagents=1)))
+    assert guard.before_call("delegate_task", {"goal": "spawn one"}).action == "allow"
+    # Per-turn cap is now reached (1/1): another spawn blocks, but inspect is still allowed.
+    blocked = guard.before_call("delegate_task", {"goal": "spawn two"})
+    assert blocked.code == "loop_subagent_cap"
+    assert guard.before_call("delegate_task", {"action": "inspect", "delegation_id": "deleg_recover"}).action == "allow"
+
+
+def test_worker_inspect_runs_off_loop_across_executions_and_compression_without_poisoning_outbox(tmp_path, monkeypatch):
     from agent import runtime_session_store
+    from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, WorkerRPCRefused
     from agent.subagents import worker_ledger as worker
+    from gateway.session_worker_delegation import persist_worker_delegation
+    from persistence.conversation.sessions import NewSession
     from persistence.core.errors import AuthorityRefusal
-    from persistence.sqlite.workers._gateway import _read
-    from persistence.workers.delegations import WorkerDelegationView
+    from persistence.core.fences import AuthorityEpoch, ExecutionGeneration
+    from persistence.core.identity import SessionId
+    from persistence.workers.executions import WorkerExecutionId, WorkerKind
 
     _saved()
-    db_path = store_location(ledger._scope())
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        conn.execute("UPDATE async_delegations SET owner_execution_id='worker-own'")
-    before = _row()
-    calls = []
+    # Save a second delegation owned by an unrelated conversation.
+    ledger._persist_dispatch({
+        "delegation_id": "deleg_foreign", "parent_session_id": "other-session", "origin_ui_session_id": "",
+        "session_key": "", "dispatched_at": 100.0, "goal": "foreign secret",
+    })
+    ledger._persist_completion({"delegation_id": "deleg_foreign", "status": "completed", "completed_at": 200.0},
+                               {"status": "completed", "summary": "foreign answer"})
 
-    def apply(operation, payload):
-        calls.append((operation, payload))
-        assert operation == "delegation.read"
-        try:
-            with closing(sqlite3.connect(db_path)) as conn:
-                conn.row_factory = sqlite3.Row
-                result = _read(None, conn, "parent-before", {"delegation_id": "deleg_recover" if target == "foreign" else target},
-                               execution_id="other-worker" if target == "foreign" else "worker-own")
-                return {"value": asdict(WorkerDelegationView(**result["value"]))}
-        except AuthorityRefusal as exc:
-            raise runtime_session_store.WorkerPersistenceError(exc.reason) from exc
+    owner_store = open_persistence(ledger._scope())
+    try:
+        owner_store.sessions.create(NewSession(session_id=SessionId("parent-before"), source="cli"))
+        owner_store.sessions.end(SessionId("parent-before"), reason="compression")
+        owner_store.sessions.create(NewSession(session_id=SessionId("parent-after"), source="cli",
+                                               parent_session_id=SessionId("parent-before")))
+        owner_store.sessions.create(NewSession(session_id=SessionId("other-session"), source="cli"))
+        with closing(sqlite3.connect(store_location(ledger._scope()))) as conn, conn:
+            conn.execute("UPDATE async_delegations SET owner_execution_id='exec-before' WHERE delegation_id='deleg_recover'")
+            conn.execute("UPDATE async_delegations SET owner_execution_id='exec-other' WHERE delegation_id='deleg_foreign'")
+        epoch = AuthorityEpoch(owner_store.runtime.begin_epoch(instance_id="owner-test"))
+        owner_store.worker_executions.register(
+            epoch=epoch, execution_id=WorkerExecutionId("exec-after"), session_id=SessionId("parent-after"),
+            generation=ExecutionGeneration(0), kind=WorkerKind.COMPUTE, adoption_secret="adoption-secret-value")
 
-    def forbidden():
-        pytest.fail("worker inspect opened local ledger")
+        before = _row()
+        rpc_calls = []
 
-    monkeypatch.setattr(runtime_session_store, "_worker_process", True)
-    monkeypatch.setattr(worker, "_store", SimpleNamespace(scope={"pid": os.getpid()}, _apply=apply))
-    monkeypatch.setattr(ledger, "_ledger", forbidden)
-    out = _inspect(SimpleNamespace(session_id="parent-before"), target)
-    if target == "deleg_recover":
-        assert out["goal"] == "recover this goal"
-        assert out["results"][0]["summary"] == "recovered answer"
-        assert out["delivery_state"] == "pending"
-    else:
-        assert "not found" in out["error"].lower()
-    assert calls == [("delegation.read", {"delegation_id": target})]
-    assert _row() == before
+        def rpc(method, **params):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                raise WorkerRPCRefused("synchronous_rpc_on_event_loop")
+            assert method == "worker.persist"
+            rpc_calls.append((params["operation"], params["payload"]))
+            try:
+                if params["operation"].startswith("delegation."):
+                    return persist_worker_delegation(
+                        owner_store,
+                        epoch=params["epoch"], execution_id=params["execution_id"], session_id=params["session_id"],
+                        generation=params["generation"], sequence=params["sequence"], operation=params["operation"],
+                        payload=params["payload"], worker_pid=params["pid"], worker_birth=params["birth"])
+                return dict(owner_store.worker_executions.persist_operation(
+                    epoch=params["epoch"], execution_id=params["execution_id"], session_id=params["session_id"],
+                    generation=params["generation"], sequence=params["sequence"], operation=params["operation"],
+                    payload=params["payload"]))
+            except AuthorityRefusal as exc:
+                raise WorkerPersistenceError(exc.reason) from exc
+
+        def forbidden():
+            pytest.fail("worker inspect opened local ledger")
+
+        monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+        monkeypatch.setattr(worker, "_store", None)
+        monkeypatch.setattr(ledger, "_ledger", forbidden)
+
+        scope = {"profile_id": "default", "session_id": "parent-after", "execution_id": "exec-after",
+                 "generation": 0, "epoch": epoch, "pid": os.getpid(), "birth": 1700000000.0}
+        store = RuntimeSessionStore(rpc, scope, tmp_path / "worker-outbox")
+        parent = SimpleNamespace(session_id="parent-after", persistence=None)
+
+        async def run_on_event_loop():
+            recovered = _inspect(parent, "deleg_recover")
+            foreign = _inspect(parent, "deleg_foreign")
+            absent = _inspect(parent, "absent")
+            oversized = _inspect(parent, "x" * 513)
+            return recovered, foreign, absent, oversized
+
+        recovered, foreign, absent, oversized = asyncio.run(run_on_event_loop())
+
+        assert recovered["delegation_id"] == "deleg_recover"
+        assert recovered["goal"] == "recover this goal"
+        assert recovered["results"][0]["summary"] == "recovered answer"
+        assert recovered["delivery_state"] == "pending"
+        assert foreign == absent == oversized
+        assert "not found" in foreign["error"].lower()
+        assert [op for op, _ in rpc_calls] == ["delegation.inspect"] * 3
+        assert store.journal["pending"] == []
+        assert store.failure is None
+
+        # Outbox stays healthy after missing/foreign lookups: subsequent turn persistence succeeds.
+        assert store.acquire_session_turn_lease("parent-after", "holder-1", ttl_seconds=60.0) is True
+        assert store.refresh_session_turn_lease("parent-after", "holder-1", ttl_seconds=60.0) is True
+        assert store.append_messages_batch(
+            "parent-after", [{"role": "user", "content": "continued turn", "timestamp": 1700000200.0}]) == 1
+        assert store.journal["pending"] == []
+        assert _row() == before
+    finally:
+        owner_store.close()

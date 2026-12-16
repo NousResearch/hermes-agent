@@ -375,3 +375,51 @@ def test_delegations_are_scope_isolated(backend, scope_a, scope_b):
         other.read()
     other.dispatch()
     assert other.read().state == "running"
+
+
+def test_inspect_allows_cross_execution_and_lineage_and_returns_none_for_missing_or_foreign(backend, scope_a):
+    from persistence.core.identity import SessionId
+    from persistence.workers.executions import WorkerKind
+
+    epoch = seed_delegations(backend, scope_a)
+    first = LedgerWorker(backend, scope_a, epoch)
+    first.dispatch()
+    first.complete()
+    # Unknown id commits cleanly with None (no refusal) and replays identically.
+    assert first.call("inspect_delegation", delegation_id="absent") is None
+    assert first.call("inspect_delegation", sequence=first.sequence, delegation_id="absent") is None
+    first.call("finish")
+
+    # Cross-execution on the same session: another execution inspects the finished delegation.
+    second_eid = WorkerExecutionId("exec-second")
+    register(backend, scope_a, epoch, execution_id=second_eid)
+    second = LedgerWorker(backend, scope_a, epoch, execution_id=second_eid)
+    view = second.call("inspect_delegation", delegation_id=DELEGATION)
+    assert view is not None and view.delegation_id == DELEGATION and view.result == {"summary": "durable"}
+    second.call("finish")
+
+    # Post-compression lineage: child session after compression rotation inspects parent's delegation.
+    store = backend.open(scope_a)
+    store.sessions.end(SESSION, reason="compression")
+    rotated = SessionId("session-rotated")
+    store.sessions.create(NewSession(session_id=rotated, source="cli", parent_session_id=SESSION))
+    rotated_eid = WorkerExecutionId("exec-rotated")
+    store.worker_executions.register(epoch=epoch, execution_id=rotated_eid, session_id=rotated, generation=0,
+                                     kind=WorkerKind.COMPUTE, adoption_secret="adoption-secret-value")
+    rotated_view = store.worker_executions.inspect_delegation(
+        epoch=epoch, execution_id=rotated_eid, session_id=rotated, generation=0, sequence=1,
+        delegation_id=DELEGATION, worker_pid=PID, worker_birth=BIRTH)
+    assert rotated_view is not None and rotated_view.delegation_id == DELEGATION
+
+    # Foreign session gets None (not permission_denied) and leaves its sequence usable.
+    foreign = SessionId("session-foreign")
+    store.sessions.create(NewSession(session_id=foreign, source="cli"))
+    foreign_eid = WorkerExecutionId("exec-foreign")
+    store.worker_executions.register(epoch=epoch, execution_id=foreign_eid, session_id=foreign, generation=0,
+                                     kind=WorkerKind.COMPUTE, adoption_secret="adoption-secret-value")
+    assert store.worker_executions.inspect_delegation(
+        epoch=epoch, execution_id=foreign_eid, session_id=foreign, generation=0, sequence=1,
+        delegation_id=DELEGATION, worker_pid=PID, worker_birth=BIRTH) is None
+    assert store.worker_executions.inspect_delegation(
+        epoch=epoch, execution_id=foreign_eid, session_id=foreign, generation=0, sequence=2,
+        delegation_id="absent", worker_pid=PID, worker_birth=BIRTH) is None

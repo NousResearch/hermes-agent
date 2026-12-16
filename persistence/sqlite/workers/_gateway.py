@@ -272,16 +272,38 @@ def _child(holder, conn, session_id, payload, *, execution_id):
     return {'value': None}
 
 
+def _delegation_view(row):
+    parsed_task = json.loads(row['task_json'] or '{}')
+    return {key: row[key] for key in ('delegation_id', 'origin_session', 'state', 'dispatched_at',
+        'completed_at', 'delivery_state', 'delivery_attempts', 'origin_session_id')} | {
+        'origin_ui_session_id': row['origin_ui_session_id'] or '',
+        'parent_session_id': row['parent_session_id'] or '',
+        'task': parsed_task if isinstance(parsed_task, dict) else {},
+        'result': json.loads(row['result_json']) if row['result_json'] else None}
+
+
 # ``delegation.read``: the delegation's public fields, task and result.
 def _read(holder, conn, session_id, payload, *, execution_id):
     _shape(payload, {'delegation_id'})
     row = _owned(conn, session_id, execution_id, payload['delegation_id'])
-    return {'value': {key: row[key] for key in ('delegation_id', 'origin_session', 'state', 'dispatched_at',
-        'completed_at', 'delivery_state', 'delivery_attempts', 'origin_session_id')} |
-        {'origin_ui_session_id': row['origin_ui_session_id'] or '',
-         'parent_session_id': row['parent_session_id'] or '',
-         'task': json.loads(row['task_json'] or '{}'),
-         'result': json.loads(row['result_json']) if row['result_json'] else None}}
+    return {'value': _delegation_view(row)}
+
+
+# ``delegation.inspect``: conversation-scoped read for recovery; unknown or foreign ids answer None.
+def _inspect(holder, conn, session_id, payload, *, execution_id):
+    del execution_id
+    _shape(payload, {'delegation_id'})
+    _text(payload['delegation_id'])
+    row = conn.execute('SELECT * FROM async_delegations WHERE delegation_id=?', (payload['delegation_id'],)).fetchone()
+    if row is None:
+        return {'value': None}
+    from ..conversation._store.compression import get_compression_lineage
+    from ._compression import _ReceiptView
+    lineage = set(get_compression_lineage(_ReceiptView(conn), session_id)) | {session_id}
+    if not ((row['parent_session_id'] and row['parent_session_id'] in lineage)
+            or (row['origin_ui_session_id'] and row['origin_ui_session_id'] in lineage)):
+        return {'value': None}
+    return {'value': _delegation_view(row)}
 
 
 # ``delegation.claim``: claim a finished delegation's pending delivery; each claim spends one attempt.
@@ -339,7 +361,7 @@ def worker_delegation_handlers(execution_id, worker_pid, worker_birth, owner_sta
         raise AuthorityRefusal('invalid_params')
     _number(worker_birth)
     handlers: dict[str, Callable[..., Any]] = {name: partial(fn, execution_id=execution_id) for name, fn in {
-        'complete': _complete, 'child': _child, 'read': _read, 'claim': _claim,
+        'complete': _complete, 'child': _child, 'read': _read, 'inspect': _inspect, 'claim': _claim,
         'unscheduled': _unscheduled}.items()}
     handlers['dispatch'] = partial(_dispatch, execution_id=execution_id, worker_pid=worker_pid,
                                    owner_started_at=owner_started_at, probe_refused=probe_refused)

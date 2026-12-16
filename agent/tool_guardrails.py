@@ -73,6 +73,7 @@ PROGRESS_RESET_TOOL_NAMES = frozenset({
 # replayed side effect, so the successful-replay detector leaves it alone.
 _READ_ONLY_ACTIONS = frozenset({
     "list", "status", "get", "show", "read", "view", "search", "poll", "wait", "log", "logs", "info", "describe",
+    "inspect",
 })
 
 _BOOL_FIELDS = ("warnings_enabled", "hard_stop_enabled", "non_interactive_hard_stop_enabled")
@@ -808,7 +809,7 @@ def _int_at_least(value: Any, default: int, minimum: int) -> int:
 
 def _subagent_spawn_count(args: Mapping[str, Any]) -> int:
     """Subagents one delegate_task call spawns: ``len(tasks)`` for a non-empty batch, else 1; control actions 0."""
-    if str(args.get("action") or "").strip().lower() in ("list", "steer", "stop"):
+    if str(args.get("action") or "").strip().lower() in ("list", "steer", "stop", "inspect"):
         return 0
     tasks = args.get("tasks")
     return len(tasks) if isinstance(tasks, list) and tasks else 1

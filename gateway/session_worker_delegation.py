@@ -56,6 +56,9 @@ def persist_worker_delegation(store, *, epoch, execution_id, session_id, generat
         return {'value': None}
     if name == 'read':
         return {'value': asdict(workers.read_delegation(**receipt, delegation_id=sent))}
+    if name == 'inspect':
+        view = workers.inspect_delegation(**receipt, delegation_id=sent)
+        return {'value': None if view is None else asdict(view)}
     if name == 'unscheduled':
         workers.withdraw_delegation(**receipt, delegation_id=sent)
         return {'value': None}

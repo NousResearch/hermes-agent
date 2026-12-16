@@ -61,7 +61,13 @@ class WorkerDelegationLedger:
         return self.store._apply('delegation.child', {'delegation_id': delegation_id, 'entry': entry})['value']
 
     def read(self, delegation_id):
-        return self.store._apply('delegation.read', {'delegation_id': delegation_id})['value']
+        return call_off_event_loop(self.store._apply, 'delegation.read', {'delegation_id': delegation_id})['value']
+
+    def inspect(self, delegation_id):
+        if not isinstance(delegation_id, str) or not 1 <= len(delegation_id) <= 512:
+            return None
+        # Reached from a tool callback, on Relay's loop (#139029).
+        return call_off_event_loop(self.store._apply, 'delegation.inspect', {'delegation_id': delegation_id})['value']
 
     def claim(self, delegation_id, claim_id):
         return self.store._apply('delegation.claim', {'delegation_id': delegation_id, 'claim_id': claim_id})['value']

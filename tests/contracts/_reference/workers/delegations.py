@@ -146,15 +146,31 @@ def _child(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
     return {"value": None}
 
 
-def _read(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
-    _shape(payload, {"delegation_id"})
-    row = _owned(_ledger(step), step.session_id, step.worker["execution_id"], payload["delegation_id"])
-    return {"value": {key: row[key] for key in _VIEW_FIELDS} | {
+def _delegation_view(row: dict[str, Any]) -> dict[str, Any]:
+    return {key: row[key] for key in _VIEW_FIELDS} | {
         "origin_ui_session_id": row["origin_ui_session_id"] or "",
         "parent_session_id": row["parent_session_id"] or "",
         "task": copy.deepcopy(row["task"]) if isinstance(row["task"], dict) else {},
         "result": copy.deepcopy(row["result"]),
-    }}
+    }
+
+
+def _read(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
+    _shape(payload, {"delegation_id"})
+    row = _owned(_ledger(step), step.session_id, step.worker["execution_id"], payload["delegation_id"])
+    return {"value": _delegation_view(row)}
+
+
+def _inspect(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
+    _shape(payload, {"delegation_id"})
+    row = _ledger(step).get(_text(payload["delegation_id"]))
+    if row is None:
+        return {"value": None}
+    lineage = {str(s) for s in step.store.lineage.lineage(SessionId(step.session_id))} | {step.session_id}
+    if not ((row["parent_session_id"] and row["parent_session_id"] in lineage)
+            or (row["origin_ui_session_id"] and row["origin_ui_session_id"] in lineage)):
+        return {"value": None}
+    return {"value": _delegation_view(row)}
 
 
 def _claim(step: Step, payload: dict[str, Any]) -> dict[str, Any]:
@@ -240,6 +256,10 @@ class InMemoryWorkerDelegationLedger:
 
     def read_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, delegation_id: str | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> WorkerDelegationView:
         return WorkerDelegationView(**self._ledger_op("delegation.read", delegation_payload(delegation_id), _read, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth))
+
+    def inspect_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, delegation_id: str | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> WorkerDelegationView | None:
+        view = self._ledger_op("delegation.inspect", delegation_payload(delegation_id), _inspect, epoch, execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+        return None if view is None else WorkerDelegationView(**view)
 
     def _delivery_op(self, action: str, claim: WorkerDelegationClaim | WorkerDelegationPayload, *identity: Any) -> bool:
         handler = _claim if action == "claim" else _delivery(action)

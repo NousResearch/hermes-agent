@@ -403,6 +403,11 @@ class SQLiteWorkerExecutionRepository:
                                                    execution_id, session_id, generation, sequence, worker_pid,
                                                    worker_birth))
 
+    def inspect_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, delegation_id: str | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> WorkerDelegationView | None:
+        view = self._ledger('delegation.inspect', delegation_payload(delegation_id), epoch,
+                            execution_id, session_id, generation, sequence, worker_pid, worker_birth)
+        return None if view is None else WorkerDelegationView(**view)
+
     def _delivery(self, action: str, claim: WorkerDelegationClaim | WorkerDelegationPayload, *identity: Any) -> bool:
         return bool(self._ledger('delegation.' + action, delegation_payload(claim), *identity))
 

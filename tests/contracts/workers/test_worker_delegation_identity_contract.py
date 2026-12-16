@@ -22,6 +22,7 @@ _RECORDS = {
     "complete_delegation": ("completion", WorkerDelegationCompletion(event(), {"summary": "durable"})),
     "record_delegation_child": ("child", WorkerDelegationChild(DELEGATION, {"task_index": 0})),
     "read_delegation": ("delegation_id", DELEGATION),
+    "inspect_delegation": ("delegation_id", DELEGATION),
     "withdraw_delegation": ("delegation_id", DELEGATION),
     **{f"{action}_delegation_delivery": ("claim", WorkerDelegationClaim(DELEGATION, "t")) for action in _DELIVERY},
 }

@@ -123,6 +123,10 @@ class WorkerDelegationLedger(Protocol):
         """``delegation.read`` (:124-129): ownership, then the view."""
         ...
 
+    def inspect_delegation(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, delegation_id: str | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> WorkerDelegationView | None:
+        """``delegation.inspect``: conversation-scoped read-only recovery. Validates ``delegation_id`` as text (``invalid_params``), then returns the view when the delegation belongs to ``session_id``'s compression lineage (via ``parent_session_id`` or ``origin_ui_session_id``) regardless of ``owner_execution_id``, else ``None``."""
+        ...
+
     def claim_delegation_delivery(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, claim: WorkerDelegationClaim | WorkerDelegationPayload, worker_pid: int, worker_birth: float) -> bool:
         """``delegation.claim`` (:132-143): ownership and token text; a running delegation answers False; a pending delivery whose claim is free or older than ``DELEGATION_CLAIM_STALE_SECONDS`` takes the token and one attempt."""
         ...

@@ -145,6 +145,7 @@ CASES = [
          _ledger("record_delegation_child", child=WorkerDelegationChild(delegation_id=DELEGATION, entry={"task_index": 0, "status": "ok"})),
          store_seed=_store_dispatch, sequence=2),
     Case("read_delegation", _ledger("read_delegation", delegation_id=DELEGATION), store_seed=_store_completed, sequence=3),
+    Case("inspect_delegation", _ledger("inspect_delegation", delegation_id=DELEGATION), store_seed=_store_completed, sequence=3),
     Case("claim_delegation_delivery",
          _ledger("claim_delegation_delivery", claim=WorkerDelegationClaim(delegation_id=DELEGATION, claim_id="c1")),
          store_seed=_store_completed, sequence=3),

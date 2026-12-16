@@ -20,6 +20,7 @@ _MALFORMED = {
     "complete_delegation": ("completion", {"event": event()}),
     "record_delegation_child": ("child", {"delegation_id": DELEGATION, "entry": {"task_index": 0}, "extra": 1}),
     "read_delegation": ("delegation_id", {}),
+    "inspect_delegation": ("delegation_id", {}),
     "withdraw_delegation": ("delegation_id", {"delegation_id": DELEGATION, "extra": 1}),
     **{f"{action}_delegation_delivery": ("claim", {"delegation_id": DELEGATION}) for action in _DELIVERY},
 }

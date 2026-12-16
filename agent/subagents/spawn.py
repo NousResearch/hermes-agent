@@ -37,6 +37,7 @@ from agent.subagents.config import (
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.inspect import inspect_delegation
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -625,7 +626,6 @@ def delegate_task(
 
     normalized_action = (action or "").strip().lower()
     if normalized_action == "inspect":
-        from agent.subagents.inspect import inspect_delegation
         return inspect_delegation(delegation_id, parent_agent)
     if normalized_action == "continue":
         from agent.subagents.continuation import continue_subagent

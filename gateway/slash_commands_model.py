@@ -1054,18 +1054,8 @@ class GatewayModelCommandsMixin:
         rc = self._reasoning_config
         # Labels tell the truth about the route: a Hermes-internal step (``ultra``) that the wire
         # clamps is shown as "ultra (sends max on this route)" instead of a distinct level (#61634).
-        from agent.reasoning_effort import effort_display_label
-        from gateway.run import _load_gateway_config
-        from hermes_cli.codex_runtime_switch import get_current_runtime
-        _session_route = ((getattr(self, "_session_model_overrides", {}) or {}).get(session_key) or {})
-        _model_cfg = {}
-        with contextlib.suppress(Exception):  # fail-open on config read errors, like /model does
-            _model_cfg = _load_gateway_config(config_path=self.config_path).get("model", {}) or {}
-        _route = (
-            _session_route.get("provider") or _model_cfg.get("provider"),
-            _session_model or _model_cfg.get("default") or _model_cfg.get("model"),
-            get_current_runtime({"model": _model_cfg}),
-        )
+        from agent.reasoning_effort import effort_display_label, offered_effort_levels
+        _route = self._reasoning_route(session_key)
         if rc is None:
             level, current_effort = t("gateway.reasoning.level_default"), "medium"
         elif rc.get("enabled") is False:
@@ -1073,13 +1063,7 @@ class GatewayModelCommandsMixin:
         else:
             current_effort = rc.get("effort", "medium")
             level = effort_display_label(current_effort, *_route)
-        from agent.reasoning_effort import offered_effort_levels
-        # A model that declares its levels (#164122) is offered only those, for the endpoint this
-        # session actually talks to (a /model switch carries its own base_url).
-        _base_url = _session_route.get("base_url") if _session_route else _model_cfg.get("base_url")
-        from hermes_cli.reasoning_persistent import filter_persistent
-        _levels = filter_persistent(offered_effort_levels(_route[0], _route[1], _base_url),
-                                    _route[0], _route[1], _base_url, _session_route.get("api_mode") or _route[2])
+        _levels = offered_effort_levels(_route[0], _route[1], _route[3], _route[2])
         display_state = t("gateway.reasoning.display_on") if self._show_reasoning else t("gateway.reasoning.display_off")
         _rs_state = self._peek_session_state(session_key)
         has_session_override = _rs_state is not None and _rs_state.conversation.reasoning_override is not None

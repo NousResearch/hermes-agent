@@ -236,12 +236,12 @@ _SERVER_SIDE_TOOL_CALL_TYPES = {
 # GPT-6.3 Astra Persistent reasoning timing items (public Responses API). Stateless replay must resend them in
 # order within the unfinished turn, or the continuation loses its original absolute deadline
 # (https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests).
-# Field whitelist per type; ``id`` is never replayed (store=False, same policy as reasoning items).
+# Field whitelist per type; timing ids are REQUIRED even with store=False (unlike encrypted reasoning ids).
 _TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
-    "reasoning_deadline": ("deadline", "reason"),
-    "current_time_reminder": ("current_time",),
-    "clock_call": ("call_id", "status"),
-    "clock_call_output": ("call_id", "output", "status"),
+    "reasoning_deadline": ("id", "deadline", "reason"),
+    "current_time_reminder": ("id", "current_time",),
+    "clock_call": ("id", "call_id", "status"),
+    "clock_call_output": ("id", "call_id", "output", "status"),
 }
 _TIMING_ITEM_TYPES = frozenset(_TIMING_ITEM_FIELDS)
 # ``incomplete_details.reason`` when the Persistent cutoff passed before the model's next step. Repeating

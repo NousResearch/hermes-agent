@@ -81,10 +81,10 @@ def test_second_request_replays_timing_items_in_order_with_original_deadline(mod
         "function_call", "function_call_output",
     ]
     by_type = {i["type"]: i for i in second["input"] if i.get("type") in TIMING_TYPES}
-    assert by_type["reasoning_deadline"] == {"type": "reasoning_deadline", "deadline": DEADLINE, "reason": "activated"}
+    assert by_type["reasoning_deadline"] == {"type": "reasoning_deadline", "id": "rd_1", "deadline": DEADLINE, "reason": "activated"}
     assert by_type["clock_call"]["call_id"] == by_type["clock_call_output"]["call_id"] == "call_clock"
     assert by_type["clock_call_output"]["output"] == "2026-12-07T14:20:00Z"
-    assert not any("id" in i for i in by_type.values())
+    assert [i["id"] for i in by_type.values()] == ["rd_1", "ctr_1", "cc_1", "cco_1"]
 
 
 def test_timing_items_from_a_finished_turn_are_not_replayed_after_a_new_user_message():

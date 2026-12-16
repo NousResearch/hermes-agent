@@ -1166,7 +1166,9 @@ class ResponsesApiTransport(ProviderTransport):
         status = str(getattr(response, "status", "") or "").strip().lower()
         details = getattr(response, "incomplete_details", None)
         raw_reason = details.get("reason") if isinstance(details, dict) else getattr(details, "reason", "")
-        return status == "incomplete" and str(raw_reason or "").strip().lower() == "content_filter"
+        return status == "incomplete" and str(raw_reason or "").strip().lower() in {
+            "content_filter", "reasoning_deadline_exceeded",
+        }
 
     def preflight_kwargs(
         self, api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,

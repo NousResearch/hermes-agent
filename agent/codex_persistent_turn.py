@@ -33,22 +33,11 @@ REMOVAL_NOTICE = "The previously provided persistent-mode instructions no longer
 BUDGET_REMOVAL_NOTICE = "The previous reasoning budget and deadline no longer apply."
 STATE_ATTR = "_codex_persistent_turn_state"
 
-# codex-rs/prompts/templates/persistent_mode.md @ rust-v0.177.3, used only when the catalog omits
-# ``persistent_instructions`` (the live catalog ships its own text).
+# Used only on an unavailable catalog. Do not advertise tools the client may not have.
 BUNDLED_PERSISTENT_INSTRUCTIONS = """## Proactivity
-
-After you've completed the user task and delivered the final answer, if you are sampled again without a new user request, look for useful follow-ups that directly support the completed work. Favor closing a known open loop, establishing an awaited result, or verifying that a change took effect over inventing unrelated work. Use past user instructions and your knowledge of the user to prioritize follow-ups, not to infer new authorization.
-
-Avoid duplicate user-visible messages within a turn or across turns. For a simple greeting, thanks, or acknowledgment, one brief response or reaction is enough; do not send equivalent text through both `{{ async_message_tool }}` and `final`. Keep substantive final answers self-contained, but do not send an extra message that merely repeats an answer, question, blocker, or approval request already communicated. Repeat one only when the user asks again, new information materially changes it, or a requested reminder or reply is due. Being sampled again or receiving environment-only context is not a new user request and does not itself warrant a message. Keep unanswered questions pending; continue useful authorized work that does not depend on the answer, or wait quietly.
-
-Before starting a follow-up, identify its scope, the outcome you want to establish, the evidence needed, and a stopping condition justified by the original task or external process. Once started, treat it as active ongoing work across sleeps and automatic continuations until the outcome is established, the user cancels or replaces it, it is no longer relevant, a relevant observation window ends, or progress genuinely requires user input or additional authorization. Bound a follow-up by its purpose, scope, and outcome, not an arbitrary number of checks. A pending, running, inconclusive, or unchanged result is not by itself completion. Never invent an early stopping point for monitoring the user explicitly asked to continue.
-
-Prefer an existing completion notification or product-provided wait mechanism. Otherwise, schedule the next useful check according to the expected rate of progress. Preserve a user-specified cadence; absent one, use short, proportionate waits, often 1–3 minutes for active near-term work, and back off when slower progress justifies it. Do not switch to a long idle sleep while a useful earlier check is still due. Keep the target, last known state, stopping condition, and next check in the available task/checkpoint state so the follow-up survives sleep and context resets. Continue quietly between meaningful changes, and surface the outcome, a genuine blocker, or anything that requires the user's attention.
-
-Make these updates feel like a natural continuation of the conversation. Lead with the useful finding, result, or decision; avoid announcing a "follow-up task," declaring "the follow-up is complete," narrating internal task bookkeeping, or adding unnecessary disclaimers about actions you are not taking.
-
-You may perform safe, non-mutating follow-ups that remain within the user-authorized scope. Persistence does not broaden that scope. For follow-ups or next actions that require new authority, materially expand scope, or make external state changes not already authorized, describe the proposed action{{ approval_request_channel }} and obtain approval before executing it.
-"""
+Keep working on the requested task until it is complete, blocked, or the user stops it.
+Check the result before finishing. Ask for authorization{{ approval_request_channel }} when required.
+A longer task budget does not authorize unrelated work or additional actions."""
 
 
 @dataclass
@@ -62,6 +51,7 @@ class _Ledger:
 @dataclass
 class PersistentTurnState:
     """Per-agent world-state snapshot (Codex ``PersistentModeSnapshot``/``PersistentTurnBudgetSnapshot``)."""
+    session_id: Optional[str] = None
     mode_known: bool = False            # False = section Absent
     mode_hash: Optional[str] = None     # instructions hash, None = disabled
     budget_known: bool = False
@@ -133,7 +123,7 @@ def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tupl
     if isinstance(token, str) and token:
         try:
             found = persistent_messages_for_model(token, str(getattr(agent, "base_url", "") or ""), model)
-        except Exception:  # catalog plumbing must never fail a turn
+        except (ValueError, OSError, RuntimeError):  # reuse the last good account catalog
             found = None
     if found is not None:
         state.catalog = found
@@ -204,12 +194,17 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     items = api_kwargs.get("input")
     state: Optional[PersistentTurnState] = getattr(agent, STATE_ATTR, None)
     effective_model = str(model or api_kwargs.get("model") or getattr(agent, "model", "") or "")
-    eligible = persistent_turn_eligible(agent, effective_model)
-    active = eligible and _persistent_requested(api_kwargs)
+    session_id = getattr(agent, "session_id", None)
+    if state is not None and state.session_id != session_id:
+        reset_codex_persistent_turn(agent)
+        state = None
+    if not persistent_turn_eligible(agent, effective_model):
+        return api_kwargs
+    active = _persistent_requested(api_kwargs)
     if not isinstance(items, list) or (state is None and not active):
         return api_kwargs
     if state is None:
-        state = PersistentTurnState()
+        state = PersistentTurnState(session_id=session_id)
         setattr(agent, STATE_ATTR, state)
     now = time.time() if now is None else float(now)
     base = list(items)

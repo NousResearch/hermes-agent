@@ -171,7 +171,7 @@ def route_supports_persistent_reasoning(
     if not model_supports_persistent_reasoning(model):
         return False
     mode = (api_mode or "").strip().lower()
-    if mode and mode not in {"codex_responses", "codex_app_server"}:
+    if mode and mode not in {"codex_responses", "codex_app_server", "auto", "hermes", "default"}:
         return False
     from agent.codex_headers import is_official_codex_base_url
     from utils import base_url_hostname
@@ -376,14 +376,9 @@ def offered_effort_levels(
     except Exception:  # a menu must never break on a catalog read
         logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
         explicit = ()
-    levels = [lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit]
-    if "persistent" in levels:
-        from agent.codex_service_tiers import persistent_offered
-        if not route_supports_persistent_reasoning(provider, model, api_mode, base_url) or not persistent_offered(
-            model, provider=provider, base_url=base_url,
-        ):
-            levels.remove("persistent")
-    return ("none", *levels)
+    from hermes_cli.reasoning_persistent import filter_persistent
+    levels = (lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit)
+    return ("none", *filter_persistent(levels, provider, model, base_url, api_mode))
 
 
 def route_supported_efforts(

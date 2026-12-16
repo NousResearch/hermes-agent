@@ -9,10 +9,7 @@ ChatGPT/Codex endpoint whose account catalog does not exclude it
 """
 from __future__ import annotations
 
-import logging
 from typing import Any, Iterable, Optional
-
-logger = logging.getLogger(__name__)
 
 PERSISTENT = "persistent"
 # ``model.openai_runtime`` values callers may hand over in place of a resolved api_mode.
@@ -31,36 +28,15 @@ def persistent_available(
     A known api_mode outside the Responses/app-server family rules it out; the rest is
     :func:`persistent_offered` (route + the Codex account catalog). Fails closed on a lookup error
     only after the static route check: an unreadable catalog never hides it from a capable route."""
-    from agent.reasoning_effort import route_supports_persistent_reasoning
+    from agent.codex_service_tiers import persistent_offered
+    from agent.reasoning_effort import is_gpt63_astra_model
 
-    provider = str(provider or "").strip() or None
-    model = str(model or "").strip()
-    base_url = str(base_url or "").strip() or None
-    api_mode = str(api_mode or "").strip().lower() or None
-    if api_mode in _RUNTIME_WORDS:  # an ``openai_runtime`` setting, not a resolved api_mode
-        api_mode = None
-    try:
-        if not route_supports_persistent_reasoning(_normalized(provider), model, api_mode, base_url):
-            return False
-    except Exception:
-        logger.debug("persistent route check failed for %s", model, exc_info=True)
+    if not is_gpt63_astra_model(str(model or "")):
         return False
-    try:
-        from agent.codex_service_tiers import persistent_offered
-        return bool(persistent_offered(model, provider=provider, base_url=base_url))
-    except Exception:
-        logger.debug("persistent catalog check failed for %s", model, exc_info=True)
-        return True
-
-
-def _normalized(provider: Optional[str]) -> Optional[str]:
-    if not provider:
-        return provider
-    try:
-        from hermes_cli.models import normalize_provider
-        return normalize_provider(provider)
-    except Exception:
-        return provider
+    mode = str(api_mode or "").strip().lower()
+    if mode and mode not in _RUNTIME_WORDS and mode not in {"codex_responses", "codex_app_server"}:
+        return False
+    return persistent_offered(model, provider=provider, base_url=base_url)
 
 
 def filter_persistent(

@@ -376,10 +376,13 @@ def _reasoning_route(session) -> tuple:
     if agent is not None and getattr(agent, "model", None):
         return (getattr(agent, "provider", None), agent.model,
                 getattr(agent, "base_url", None), getattr(agent, "api_mode", None))
+    override = (session or {}).get("model_override")
+    if isinstance(override, dict) and override.get("model"):
+        return (override.get("provider"), override["model"], override.get("base_url"), override.get("api_mode"))
     try:
         from hermes_cli.config import load_config_readonly
         model_cfg = (load_config_readonly() or {}).get("model") or {}
-    except Exception:
+    except (OSError, ValueError):
         model_cfg = {}
     if not isinstance(model_cfg, dict):
         model_cfg = {"default": model_cfg}
@@ -402,7 +405,7 @@ def _set_reasoning(rid, params, key, value, session):
     if parsed is None:
         return _err(rid, 4002, f"unknown reasoning value: {value}")
     from hermes_cli.reasoning_persistent import persistent_rejection
-    if (refusal := persistent_rejection(arg, *_reasoning_route(session))) is not None:
+    if arg == "persistent" and (refusal := persistent_rejection(arg, *_reasoning_route(session))):
         return _err(rid, 4002, refusal)
     if scope == "global" or session is None:
         _write_config_key("agent.reasoning_effort", arg)

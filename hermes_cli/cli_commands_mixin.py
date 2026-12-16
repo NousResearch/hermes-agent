@@ -1743,10 +1743,10 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
                   getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
         # A model that declares its levels (#164122) is offered only those.
-        from hermes_cli.reasoning_persistent import filter_persistent, persistent_rejection
+        from hermes_cli.reasoning_persistent import persistent_rejection
         _base = getattr(self, "base_url", None)
         # ``persistent`` (GPT-6.3 Astra) is offered and accepted only on a route that runs it.
-        _levels = filter_persistent(offered_effort_levels(_route[0], _route[1], _base), *_route[:2], _base, _route[2])
+        _levels = offered_effort_levels(_route[0], _route[1], _base, _route[2])
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")

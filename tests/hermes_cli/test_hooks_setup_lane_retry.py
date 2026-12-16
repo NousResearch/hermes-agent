@@ -102,3 +102,18 @@ def test_cancelled_retry_exits_130_and_hint_names_the_profile(tmp_path, monkeypa
     from hermes_cli.worktree_ops import _bootstrap_lane
     assert _bootstrap_lane({"path": str(lane), "repo_root": str(repo)}) == "failed"
     assert f"Retry: hermes -p work hooks setup --phase worktree --project {lane}" in capsys.readouterr().out
+
+
+def test_default_profile_retry_pins_default_over_a_sticky_profile(tmp_path, monkeypatch, capsys):
+    """A lane made under ``-p default`` while ``hermes profile use work`` is sticky: a bare
+    ``hermes hooks setup`` would read work's config, so the retry must name default."""
+    root = tmp_path / "hermes-root"
+    (root / "profiles" / "work").mkdir(parents=True)
+    (root / "active_profile").write_text("work\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(project_setup, "bootstrap_lane", lambda cfg, **kw: {
+        "status": "failed", "tasks": [{"command": "prep", "status": "failed", "returncode": 7}]})
+    from hermes_cli.worktree_ops import _bootstrap_lane
+    lane = tmp_path / "lane"
+    assert _bootstrap_lane({"path": str(lane), "repo_root": str(tmp_path)}) == "failed"
+    assert f"Retry: hermes -p default hooks setup --phase worktree --project {lane}" in capsys.readouterr().out

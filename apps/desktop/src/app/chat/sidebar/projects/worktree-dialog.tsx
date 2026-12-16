@@ -320,12 +320,17 @@ export function WorktreeDialog() {
                       <CommandItem
                         key={option.path}
                         onSelect={() => {
-                          // The picker lists this window's projects.
-                          retarget(option.path, undefined)
-                          // The new repo has its own branches. Drop the old
-                          // list and the old base, so nothing stale stays.
-                          setBranches([])
-                          setSelectedBase('')
+                          // The picker lists this window's projects. Reselecting the
+                          // current target changes nothing: no refetch would restore a
+                          // dropped plan, so the plan, opt-in and base all stay.
+                          if (laneSetupTargetKey(option.path) !== targetKey) {
+                            retarget(option.path, undefined)
+                            // The new repo has its own branches. Drop the old
+                            // list and the old base, so nothing stale stays.
+                            setBranches([])
+                            setSelectedBase('')
+                          }
+
                           setProjectOpen(false)
                         }}
                         value={`${option.label} ${option.path}`}

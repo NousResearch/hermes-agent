@@ -507,10 +507,11 @@ def _bootstrap_lane(info: dict[str, str]) -> Optional[str]:
 
 
 def _profile_flag() -> str:
-    """`` -p <name>`` when a named profile is active, so a printed retry reads that profile's config."""
+    """`` -p <name>`` for the profile this process runs, so a printed retry reads that profile's
+    config. Default is named too: a bare ``hermes`` follows a sticky ``hermes profile use`` choice."""
     from hermes_cli.profiles import get_active_profile_name
     name = get_active_profile_name()
-    return "" if name in ("default", "custom") else f" -p {shlex.quote(name)}"
+    return "" if name == "custom" else f" -p {shlex.quote(name)}"
 
 
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")

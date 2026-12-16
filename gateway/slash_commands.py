@@ -587,8 +587,6 @@ class GatewaySlashCommandsMixin(
                         reason, session_key, len(fallback_keys), ", ".join(fallback_keys))
             return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
-        # No running agent anywhere for this scope. Background delegations the session dispatched in an
-        # earlier turn still count as "active": stop them; each returns as an interrupted completion.
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))

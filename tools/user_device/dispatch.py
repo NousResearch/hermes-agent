@@ -168,9 +168,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         if fresh_once:
             renewed.append(fresh)
         return fresh
-    held = CallGrant(grant, reauthorize)
+    held = CallGrant(grant, reauthorize, owner_task_id=task_id)
     token = current_call.set(held)
-    running_before = process_registry.snapshot_running_ids(env_task)
     try:
         return call(args, {**kwargs, "task_id": env_task})
     finally:
@@ -178,7 +177,8 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         current_call.reset(token)
         # A process the call left running (background=true, or a trailing `&` the terminal promoted) is polled
         # and killed later under the call's grant: keep it, whatever the arguments said.
-        keep = bool(process_registry.snapshot_running_ids(env_task) - running_before)
+        job = process_registry.get(held.background_id) if held.background_id else None
+        keep = job is not None and not job.exited
         for used in ([grant] if once else []) + renewed:
             if keep:
                 route.grants.keep_for_background(used)

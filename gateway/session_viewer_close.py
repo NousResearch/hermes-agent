@@ -69,10 +69,7 @@ class _PendingClose:
 
 
 async def close_viewer_session(authority, session_id, reason):
-    """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle.
-    Its own async delegations end now, mid-turn too, as main's CLI exit and TUI close ended them
-    (#134889 LC-7); each returns as an interrupted completion, and ones its still-running turn starts
-    later are refused until a viewer attaches again. Other sessions' work is untouched."""
+    """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle."""
     live = authority.sessions[session_id]
     if live.subscribers:
         return  # a viewer attached while the detach was off the loop: nothing closes or ends

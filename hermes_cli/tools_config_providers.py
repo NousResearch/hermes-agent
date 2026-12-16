@@ -189,7 +189,10 @@ def provider_readiness_status(provider: dict, config: dict, *, features=None, is
         return "needs_setup"
 
     if provider.get("env_vars", []):
-        return "ready" if _provider_env_ready(provider) else "needs_keys"
+        # `keyless` resolves optional entries (Firecrawl/Tavily tiers) and alias env names
+        # (OPENAI_API_KEY for the voice key, Meta's MODEL_API_KEY/META_API_KEY) exactly as
+        # the runtime does, instead of demanding the row's display key alone.
+        return "ready" if _provider_env_ready(provider, keyless=True) else "needs_keys"
 
     managed_feature = provider.get("managed_nous_feature")
     if provider.get("requires_nous_auth") or managed_feature:
@@ -379,11 +382,15 @@ def _web_tier_matches(provider: dict, config: dict) -> bool:
     configured = str(tiers.get(provider["web_backend"], "") or "").lower().strip()
     if configured in ("free", "paid"):
         return configured == row_tier
-    # Auto: mirror plugins.web.keyless_mcp.use_keyless — key present → paid.
+    # Auto: mirror plugins.web.keyless_mcp.use_keyless — key present → paid. The vendor's own schema
+    # (KEY_ENV) names the credential, so every keyless-ring member (Exa, Parallel, Keenable) counts.
     try:
         from agent.web_search_provider import get_provider_env
+        # The registry binds its module-level API via ProviderRegistry.export(globals()).
+        from agent.web_search_registry import get_provider  # ty: ignore[missing-module-member]
 
-        key_var = {"exa": "EXA_API_KEY", "parallel": "PARALLEL_API_KEY"}.get(provider["web_backend"])
+        registered = get_provider(provider["web_backend"])
+        key_var = getattr(registered, "KEY_ENV", "") if registered is not None else ""
         has_key = bool(get_provider_env(key_var)) if key_var else False
     except Exception:
         has_key = False
@@ -441,8 +448,9 @@ def _has_marker(provider: dict, marker: str) -> bool:
 
 
 def _managed_provider_active(provider: dict, config: dict, managed_feature: str, force_fresh: bool) -> bool:
-    """Active check for a Nous-managed row: the feature must be managed AND the category's selected
-    provider must be the row's vendor or ``nous``."""
+    """Active check for a Nous-managed row: the feature must be managed AND the category's stored
+    selection must be the managed ``nous`` pin (legacy ``use_gateway: true`` still counts). A vendor
+    name is the user's own credentials even when it names the vendor the gateway also serves."""
     from hermes_cli.tools_config import get_nous_subscription_features
 
     feature = get_nous_subscription_features(config, force_fresh=force_fresh).features.get(managed_feature)
@@ -466,10 +474,18 @@ def _managed_provider_active(provider: dict, config: dict, managed_feature: str,
         return feature.managed_by_nous and NOUS_MANAGED_PROVIDER in _web_serving_backends(config)
     for marker, section, key in _MANAGED_SELECTION_KEYS:
         if _has_marker(provider, marker):
+            if not feature.managed_by_nous:
+                return False
             current = cfg_get(config, section, key)
+            if current == NOUS_MANAGED_PROVIDER or is_truthy_value(cfg_get(config, section, "use_gateway")):
+                return True
             # An unset stt.provider runs the managed route whenever it is managed (signed in).
-            unset_stt = section == "stt" and not current
-            return feature.managed_by_nous and (unset_stt or current in {provider[marker], NOUS_MANAGED_PROVIDER})
+            if section == "stt" and not current:
+                return True
+            # Browser is the one category runtime auto-detects: with no stored selection a managed
+            # subscriber's calls ride Browser Use through the gateway (browser.session_cloud). TTS/STT
+            # default to edge/local, so an unset key there is not the managed row.
+            return marker == "browser_provider" and current is None
     return feature.managed_by_nous
 
 
@@ -691,6 +707,17 @@ def _select_into(config: dict, section: str, key: str, vendor, managed) -> dict:
     return cfg
 
 
+def _write_web_tier(web_cfg: dict, backend: str, tier: Optional[str]) -> None:
+    """Persist ``web.provider_tier.<backend>`` for a tiered picker row; a tier-agnostic pick clears a
+    stale pin so the tier it left behind cannot keep the old Free/Paid row highlighted."""
+    tiers = web_cfg.setdefault("provider_tier", {}) if tier else web_cfg.get("provider_tier")
+    if isinstance(tiers, dict):
+        if tier:
+            tiers[backend] = tier
+        else:
+            tiers.pop(backend, None)
+
+
 def _select_plugin_gen_provider(section: str, plugin_name: str, config: dict, *, use_gateway: bool = False) -> None:
     """Persist a plugin-backed image/video gen provider selection (``nous`` for a Nous-managed pick, else the
     plugin name) and run its model picker."""
@@ -760,13 +787,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
             # so a leftover one would keep outranking the "nous" selection just written.
             web_cfg.pop("search_backend", None)
             web_cfg.pop("extract_backend", None)
-        tier = provider.get("web_tier")
-        tiers = web_cfg.setdefault("provider_tier", {}) if tier else web_cfg.get("provider_tier")
-        if isinstance(tiers, dict):
-            if tier:
-                tiers[provider["web_backend"]] = tier
-            else:
-                tiers.pop(provider["web_backend"], None)
+        _write_web_tier(web_cfg, provider["web_backend"], provider.get("web_tier"))
 
     if provider.get("computer_use_backend"):
         config.setdefault("computer_use", {})["backend"] = provider["computer_use_backend"]

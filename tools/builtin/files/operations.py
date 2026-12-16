@@ -22,8 +22,8 @@ from typing import Optional, Dict
 from pathlib import Path
 
 from terminal_backends.config import _is_container_backend, translate_mounted_host_path
-from terminal_backends.environment import env_uses_host_filesystem
-from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, _msys_to_windows_path
+from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
+from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
@@ -422,9 +422,9 @@ class Shell:
         """Quote a path for a NATIVE Windows binary (rg, node, git ...): those don't
         understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
         conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
-        is accepted by every layer. Identical to ``quote`` off Windows."""
-        if _IS_WINDOWS and arg:
-            arg = _msys_to_windows_path(arg).replace("\\", "/")
+        is accepted by every layer. The device running the binary can differ from the gateway."""
+        if getattr(self.env, "uses_windows_native_paths", _IS_WINDOWS) and arg:
+            arg = msys_drive_to_windows(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
 
     def expand_path(self, path: str) -> str:
@@ -580,6 +580,10 @@ class ShellFileOperations(FileOperations):
                     os.close(fd)
             except OSError:
                 pass  # missing/unreadable/would-block: the shell read below reports it the usual way
+        return self._read_exact_shell(path, max_bytes, too_large)
+
+    def _read_exact_shell(self, path: str, max_bytes: int | None, too_large: _TooLarge | None,
+                          ) -> tuple[bytes | None, ExecuteResult | None]:
         # Fenced like the compound read probe, and for the same reason: a backend whose merged
         # stdout carries login-shell noise (a remote shell announcing TERM, a banner) would
         # otherwise have it whitespace-joined onto the payload and decoded INTO the file's bytes,
@@ -587,8 +591,11 @@ class ShellFileOperations(FileOperations):
         # INSIDE the fence decodes too, so only a read that matches it is ever handed to a writer.
         arg = self._escape_shell_arg(path)
         # ``head -c`` bounds the transfer itself, so a stale size probe cannot pull the whole file.
+        # A capped backend continues from the first full chunk. _bounded reads one past its limit.
+        chunk = getattr(type(self.env), "exact_read_chunk_bytes", None)
+        first_limit = chunk - 1 if chunk and (max_bytes is None or chunk <= max_bytes) else max_bytes
         segments, read_rc, result = self._fenced_read(
-            self._bounded("base64", arg, max_bytes), f"wc -c < {arg}")
+            self._bounded("base64", arg, first_limit), f"wc -c < {arg}")
         garbled = ExecuteResult(stdout=f"{path}: the backend returned a garbled byte-exact read", exit_code=1)
         if segments is None:
             # No fenced reply: the command never ran as written (a wrapper ``cd`` failed, the backend
@@ -607,6 +614,15 @@ class ShellFileOperations(FileOperations):
         data = self._decode_base64_sample(payload)
         if data is not None and max_bytes is not None and len(data) > max_bytes:
             return None, too_large  # before the size match: a capped read is shorter than wc -c
+        if data is not None and len(data) == chunk and size.strip().isdecimal():
+            total = int(size.strip())
+            if max_bytes is not None and total > max_bytes:
+                return None, too_large
+            if total > len(data):
+                try:
+                    return self.env.fetch_file_chunks(path, total, data), None
+                except FileFetchError as exc:
+                    return None, ExecuteResult(stdout=str(exc), exit_code=1)
         if data is None or not self._matches_size(data, size):  # stray output: refuse, never echo it back
             return None, garbled
         return data, None

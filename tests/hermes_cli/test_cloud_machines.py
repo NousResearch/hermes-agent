@@ -54,6 +54,8 @@ def portal():
             self._send(*self._route(server, method, self.path.split("?")[0], form))
 
         def _route(self, server, method, path, form):
+            if path == "/relay/provision":
+                return 503, {"error": "relay unavailable"}  # discovery must work independently
             if path == "/api/oauth/token" and form.get("grant_type") == "refresh_token":
                 return 200, {"access_token": INSTALL, "refresh_token": f"rt-{len(server.seen)}", "expires_in": 1,
                              "scope": "inference:invoke"}
@@ -86,6 +88,14 @@ def portal():
     server.shutdown()
 
 
+def install_auth(portal_url):
+    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    return {"version": 1, "active_provider": "nous", "providers": {"nous": {
+        "portal_base_url": portal_url, "client_id": "hermes-cli", "token_type": "Bearer",
+        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
+        "agent_key": INSTALL, "agent_key_expires_at": expires}}}
+
+
 @pytest.fixture
 def gateway(tmp_path, monkeypatch, portal):
     from fastapi import FastAPI
@@ -103,11 +113,7 @@ def gateway(tmp_path, monkeypatch, portal):
     monkeypatch.setenv("HERMES_HOME", str(home))
     monkeypatch.setenv("HERMES_SHARED_AUTH_DIR", str(tmp_path / "shared"))
     monkeypatch.setenv("HERMES_PORTAL_BASE_URL", portal[1])
-    expires = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
-    (home / "auth.json").write_text(json.dumps({"version": 1, "active_provider": "nous", "providers": {"nous": {
-        "portal_base_url": portal[1], "client_id": "hermes-cli", "token_type": "Bearer",
-        "access_token": INSTALL, "refresh_token": "rt", "expires_at": expires, "obtained_at": expires,
-        "agent_key": INSTALL, "agent_key_expires_at": expires}}}))
+    (home / "auth.json").write_text(json.dumps(install_auth(portal[1])))
     app = FastAPI()
     app.include_router(cloud.router)
     return TestClient(app), home

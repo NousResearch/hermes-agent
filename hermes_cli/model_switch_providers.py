@@ -353,6 +353,9 @@ def _overlay_has_env_creds(pid: str, hermes_slug: str, overlay, read_env) -> boo
             pcfg = PROVIDER_REGISTRY.get(key)
             if pcfg and pcfg.api_key_env_vars and _any_env(pcfg.api_key_env_vars, read_env):
                 return True
+    if not has_creds and hermes_slug == "openrouter" and read_env("OPENAI_API_KEY"):
+        from hermes_cli.runtime_provider_backends import openrouter_usage_key
+        return bool(openrouter_usage_key())
     if not has_creds and hermes_slug == "azure-foundry":
         has_creds = _azure_entra_configured(read_env)
     return has_creds

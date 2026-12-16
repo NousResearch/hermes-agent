@@ -291,6 +291,17 @@ Notes:
 - `absorbed_message_uids` is the merge witness: a JSON list of the `message_uid`s the host folded into this row (alternation repair's user and assistant merges, the compressor's in-flight restatement and anchor folds, micro-compaction's adjacent-user merge; the composite keeps the first constituent's uid). Written when the survivor is flushed, rewritten with it, restored as the live `_absorbed_message_uids`, `NULL` on rows that absorbed nothing.
 - `tool_call_uids` (assistant rows) is a JSON `{tool_call_id: uid}` map giving each entry of `tool_calls` a per-occurrence id, because provider tool-call ids repeat (calls repeating an id inside one response share its uid; after two assistant turns are folded, an id both name maps to a list of uids, one per occurrence in call order); `tool_call_uid` (tool rows) is the matching value for the result. The `tool_calls` JSON itself is never modified. Minted at the assistant row's first insert, paired onto the result at flush or, when the column is `NULL`, derived on restore from the preceding assistant row; restored as the live `_tool_call_uids` / `_tool_call_uid`.
 
+### Other tables
+
+The listings above cover the tables most consumers query. `SCHEMA_SQL` also
+declares `schema_version`, `system_prompts`, `session_model_usage`,
+`runtime_epoch`, `session_admissions`, `worker_executions`, `worker_receipts`,
+`state_meta`, `sessions_change_journal`, `gateway_routing`,
+`gateway_hygiene_state`, `conversation_generations`, `gateway_heartbeats`,
+`compression_locks`, `session_turn_leases`, `async_delegations` and
+`resumable_subagents`, plus the `messages_fts` and `messages_fts_trigram`
+virtual tables described below.
+
 ### FTS5 Full-Text Search
 
 ```sql
@@ -331,7 +342,7 @@ live SQLite coordination files immutable.
 
 ## Schema Version and Migrations
 
-Current schema version: **31**
+Current schema version: **35**
 
 The `schema_version` table stores a single integer. Simple column additions are handled declaratively by `_reconcile_columns()` (which diffs live columns against `SCHEMA_SQL` and ADDs any missing ones). The version-gated chain is reserved for data migrations and index/FTS changes that can't be expressed declaratively:
 
@@ -353,9 +364,14 @@ The `schema_version` table stores a single integer. Simple column additions are 
 | 20 | Per-model usage attribution — seed `session_model_usage` rows from historical per-session aggregate totals |
 | 22 | Task-dimension usage attribution — rebuild `session_model_usage` so the `task` column participates in the PRIMARY KEY |
 | 23 | FTS storage redesign — external-content FTS tables replacing the v11 inline-mode copies (opt-in transition for existing DBs) |
+| 25 | De-duplicate system prompt snapshots into the `system_prompts` table (the old inline `sessions.system_prompt` column stays a read fallback) |
 | 29 | Cron sessions leave the trigram (substring/CJK) index; `messages_fts_trigram_src` view + triggers filter on `sessions.source`, one-time rebuild purges historical rows |
 | 30 | Delegate-child (subagent) sessions leave the trigram index too — `source='subagent'` or the `$._delegate_from` marker (`FTS_TRIGRAM_SESSION_SQL`). Rows stay in `messages` and the standard `messages_fts` word index, so `session_search` still finds them; only the ~2.6× trigram shadow tables shrink. Same one-time rebuild as v29 |
 | 31 | `messages.message_uid`, `absorbed_message_uids`, `tool_call_uids`, `tool_call_uid` (declarative column adds), a backfill of a fresh `message_uid` onto every row that predates the column (2,000-id chunks, each its own short write; one open spends about a second past its first chunk and resumes from the `message_uid_backfill_id` meta cursor on the next open, until the `message_uid_backfill` marker ends it, so a large store never holds the write lock for the whole table), and the `messages_message_uid_insert` trigger that mints one for any row inserted without it (an older build writing into the store), so a v31 store hands every row to consumers with an id (tool-call uids are minted when a row is next written; results are paired on restore) |
+| 32 | No data migration: records that the store has the tables and columns declared under v31 (already created by `SCHEMA_SQL` + `_reconcile_columns()`) |
+| 33 | Re-tag delegate subagent rows (`source='subagent'` with a parent) whose `model_config` lost the `$._delegate_from` marker, so a parent's resume no longer follows the child as a continuation |
+| 34 | Mark sessions created as subagents and later handed off with `/handoff` as adopted by the chat (`$._chat_adopted`), so the route guard keeps them instead of evicting them as captures |
+| 35 | Restore the `$._delegate_from` marker on child sessions where a continue stamped another owner's session over it, so the child no longer reads as its parent's own continuation |
 
 Versions not listed above were declarative column additions handled by `_reconcile_columns()` (version bump only, no data migration).
 

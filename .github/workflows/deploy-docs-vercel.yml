@@ -54,7 +54,15 @@ jobs:
         run: |
           npx --yes "$VERCEL_CLI" pull --yes --environment=production
           # The /docs routing lives in hermes-portal; withMicrofrontends fails the build without it.
-          npx --yes "$VERCEL_CLI" microfrontends pull --yes
+          # `vercel microfrontends pull` cannot load the project with an OIDC token ("Could not
+          # retrieve Project Settings"), so read the endpoint it calls and drop the project IDs as it does.
+          status=$(curl -sS -o "$RUNNER_TEMP/mfe.json" -w '%{http_code}' -H "Authorization: Bearer $VERCEL_TOKEN" \
+            "https://api.vercel.com/v1/microfrontends/projects/$VERCEL_PROJECT_ID/production-mfe-config?teamId=$VERCEL_ORG_ID")
+          if [ "$status" != 200 ]; then
+            echo "::error::Vercel answered HTTP $status for the microfrontends config: $(head -c 300 "$RUNNER_TEMP/mfe.json")"
+            exit 1
+          fi
+          jq -e '.config | .applications |= map_values(del(.projectId))' "$RUNNER_TEMP/mfe.json" > .vercel/microfrontends.json
 
       # Next.js stops a build once to print an upgrade notice for known advisories; a retry continues.
       - name: Build

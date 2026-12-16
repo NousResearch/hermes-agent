@@ -1,4 +1,7 @@
 import type { HermesGateway } from '@/hermes'
+import { gatewayActivationEpoch, gatewayRouteState } from '@/store/gateway'
+import { primaryIdentity } from '@/store/gateway-shared-route'
+import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 import type { SessionOwnerScope } from '@/store/session-request-router'
 
 import { completionOwnerKey, requestCompletion } from './hooks/completion-route'
@@ -18,6 +21,8 @@ const REFRESH_MS = 60_000
 const MAX_ENTRIES = 1000
 
 interface CacheEntry {
+  epoch?: number
+  routeGeneration?: number
   entries: string[]
   loadedAt: number
   pending?: Promise<void>
@@ -25,7 +30,33 @@ interface CacheEntry {
   sentDuringRead: string[]
 }
 
-const cache = new Map<string, CacheEntry>()
+let socketCaches = new WeakMap<object, Map<string, CacheEntry>>()
+
+const resolving = new Map<string, { entry: CacheEntry; opened?: Map<string, CacheEntry> }>()
+
+function ownerRoute(owner: NonNullable<SessionOwnerScope>) {
+  return typeof owner === 'string' ? gatewayRouteState(null, owner) : gatewayRouteState(owner.connectionId, owner.profile)
+}
+
+// A tile's owner can ride a different socket from the foreground composer.
+// Never fall back to ambient history while a known owner is disconnected.
+function cacheFor(gateway: HermesGateway | null | undefined, owner: SessionOwnerScope) {
+  const client = owner ? ownerRoute(owner).gateway : gateway
+  const socket = client?.socketIdentity
+
+  if (!socket) {
+    return undefined
+  }
+
+  let cache = socketCaches.get(socket)
+
+  if (!cache) {
+    cache = new Map()
+    socketCaches.set(socket, cache)
+  }
+
+  return cache
+}
 
 function cacheKey(owner: SessionOwnerScope, profile: null | string | undefined) {
   return `${completionOwnerKey(owner)}|${profile ?? ''}`
@@ -41,30 +72,91 @@ export function loadPromptHistory(
   profile: null | string | undefined
 ): void {
   const key = cacheKey(owner, profile)
-  const hit = cache.get(key)
+  const cache = cacheFor(gateway, owner)
+  const cold = resolving.get(key)
+  const attempts = cache ?? cacheFor(gateway, null)
+  const unresolvedKey = `unresolved:${key}`
+  const attemptKey = cache ? key : unresolvedKey
+  const epoch = cache ? undefined : gatewayActivationEpoch()
+  const scope = !cache && owner ? ownerRoute(owner).key : null
+  const routeGeneration = scope ? primaryIdentity(scope).generation : undefined
+  const hit = attempts?.get(attemptKey)
+  const fresh = hit && hit.epoch === epoch && Date.now() - hit.loadedAt < REFRESH_MS
+  const pendingHere = cold?.opened ? cold.opened === cache : cache?.get(unresolvedKey)?.pending
 
-  if (hit && (hit.pending || Date.now() - hit.loadedAt < REFRESH_MS)) {
+  if (!attempts || pendingHere || (hit && hit.routeGeneration === routeGeneration && (hit.pending || fresh))) {
     return
   }
 
-  const entry: CacheEntry = hit ?? emptyEntry()
+  const entry = cache && hit ? hit : emptyEntry()
+  const read = { entry, opened: cache }
+  const generation = socketCaches
+  let served: Map<string, CacheEntry> | undefined
 
+  let off: (() => void) | undefined
+  if (scope) {
+    // A pick can advance the epoch before this dial opens. Coalesce on its first
+    // open unless the profile moved; only onServed identifies the reply's source.
+    entry.routeGeneration = routeGeneration
+    resolving.set(key, read)
+    off = $gatewaySocketStates.listen(() => {
+      if (cacheFor(gateway, null) === attempts && primaryIdentity(scope).generation === routeGeneration) {
+        read.opened ??= cacheFor(gateway, owner)
+      }
+    })
+  }
+
+  entry.epoch = epoch
   entry.sentDuringRead = []
-  entry.pending = requestCompletion<{ entries?: unknown }>(gateway, owner, 'prompt.history.list', params(profile))
+  entry.pending = requestCompletion<{ entries?: unknown }>(gateway, owner, 'prompt.history.list', params(profile), {
+    onServed: client => {
+      served = cacheFor(client, null)
+    }
+  })
     .then(result => {
+      if (!served || generation !== socketCaches || (!owner && cache !== served)) {
+        return
+      }
+      if (cacheFor(gateway, owner) !== served) {
+        return
+      }
+
       const fetched = Array.isArray(result?.entries) ? result.entries.filter(e => typeof e === 'string') : []
-      entry.entries = dedupe([...entry.sentDuringRead, ...fetched])
+      // Keep any concurrent read's pending send buffer attached to this dial.
+      const target = served.get(key) ?? emptyEntry()
+      const local = served === cache ? [] : target.entries
+      const sent = cache && cache !== served ? [] : entry.sentDuringRead
+      target.entries = dedupe([...local, ...sent, ...fetched])
+      target.loadedAt = Date.now()
+      served.set(key, target)
     })
     .catch(() => undefined)
     .finally(() => {
+      off?.()
       entry.loadedAt = Date.now()
       entry.pending = undefined
+
+      if (resolving.get(key) === read) {
+        resolving.delete(key)
+      }
+      // Disposal wakes the ghost. Keep only a timestamp for this selection,
+      // never the retired socket's prompts. Lookup failures use router backoff.
+      if (!cache && attempts.get(attemptKey) === entry) {
+        attempts.delete(attemptKey)
+        if (!cacheFor(gateway, owner) && (read.opened || served)) {
+          attempts.set(attemptKey, { ...emptyEntry(), epoch, routeGeneration, loadedAt: entry.loadedAt })
+        }
+      }
     })
-  cache.set(key, entry)
+  attempts.set(attemptKey, entry)
 }
 
-export function promptHistoryEntries(owner: SessionOwnerScope, profile: null | string | undefined): readonly string[] {
-  return cache.get(cacheKey(owner, profile))?.entries ?? []
+export function promptHistoryEntries(
+  owner: SessionOwnerScope,
+  profile: null | string | undefined,
+  gateway: HermesGateway | null | undefined
+): readonly string[] {
+  return cacheFor(gateway, owner)?.get(cacheKey(owner, profile))?.entries ?? []
 }
 
 /** Record a sent prompt locally (so it completes at once) and in the shared file. */
@@ -80,8 +172,9 @@ export function rememberPrompt(
     return
   }
 
+  const cache = cacheFor(gateway, owner)
   const key = cacheKey(owner, profile)
-  const entry = cache.get(key) ?? emptyEntry()
+  const entry = (cache ? cache.get(key) : resolving.get(key)?.entry) ?? emptyEntry()
 
   entry.entries = dedupe([trimmed, ...entry.entries])
 
@@ -89,7 +182,7 @@ export function rememberPrompt(
     entry.sentDuringRead.unshift(trimmed)
   }
 
-  cache.set(key, entry)
+  cache?.set(key, entry)
 
   if (gateway) {
     void requestCompletion(gateway, owner, 'prompt.history.add', { ...params(profile), text: trimmed }).catch(
@@ -134,5 +227,6 @@ export function suggestFromHistory(draft: string, entries: readonly string[]): n
 }
 
 export function resetPromptHistoryCache() {
-  cache.clear()
+  resolving.clear()
+  socketCaches = new WeakMap()
 }

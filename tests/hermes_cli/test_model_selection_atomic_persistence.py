@@ -157,3 +157,33 @@ def test_anchored_model_route_reused_later_saves_the_new_route(tmp_path, monkeyp
     route = {k: v for k, v in _EXPECTED.items() if k != "model_slots"}
     assert saved["model"] == route
     assert saved["auxiliary"]["vision"] == route  # the alias still shares the node, as on main
+
+
+def test_model_switch_keeps_a_concurrent_writers_key(tmp_path, monkeypatch):
+    import threading
+
+    import hermes_yaml as yaml
+
+    from hermes_cli import config as config_mod
+    from hermes_cli.config_backend import write_config_key
+    from hermes_cli.model_switch import ModelSwitchResult, persist_model_selection
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    path.write_text("model:\n  provider: openrouter\n  default: old-model\n", encoding="utf-8")
+    real = config_mod.atomic_config_replace
+    other = threading.Thread(target=write_config_key, args=(path, "race.key", "canary"))
+
+    def replace_after_other_writer(*args, **kwargs):
+        other.start()
+        other.join(1.5)
+        real(*args, **kwargs)
+
+    monkeypatch.setattr(config_mod, "atomic_config_replace", replace_after_other_writer)
+    persist_model_selection(
+        ModelSwitchResult(success=True, new_model="new-model", target_provider="openrouter"), path
+    )
+    other.join(30)
+    on_disk = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert on_disk["model"]["default"] == "new-model"
+    assert on_disk["race"]["key"] == "canary"

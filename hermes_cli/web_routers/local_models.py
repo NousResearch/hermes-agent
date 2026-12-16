@@ -745,7 +745,7 @@ def _server_control():
 def _stop_generation() -> str:
     # The server is shared across profiles and processes; enabled is profile-local.
     try:
-        return supervisor.state_path().with_suffix(".stop").read_text(encoding="utf-8")
+        return supervisor.state_path().with_suffix(".stop").read_text(encoding="utf-8-sig")
     except FileNotFoundError:
         return ""
 

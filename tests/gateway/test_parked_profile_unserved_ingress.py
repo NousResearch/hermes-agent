@@ -49,7 +49,7 @@ async def test_a_coalesced_webhook_profile_routes_send_to_a_parked_profile_is_re
         first = await adapter._handle_webhook(_request('delivery-1', {'id': 17}, ''))
         assert first.status == 503 and first.headers.get('Retry-After'), (first.status, first.text)
         assert 'beta' not in first.text, 'the refusal names the routed profile'
-        assert adapter._seen_deliveries == {}, 'the refused delivery id was recorded'
+        assert not adapter._receipts._live, 'the refused delivery holds a claim'
         await _serve_beta_again(runner, beta)
         retry = await adapter._handle_webhook(_request('delivery-1', {'id': 17}, ''))
         await async_wait_until(settled, what='the retried batch dispatched')
@@ -78,7 +78,7 @@ async def test_a_webhook_prefix_with_no_serving_authority_is_retried(tmp_path, m
     try:
         refused = await adapter._handle_webhook(_request('delivery-1', {'id': 17}, 'beta'))
         assert refused.status == 503 and refused.headers.get('Retry-After'), (refused.status, refused.text)
-        assert adapter._seen_deliveries == {}, 'the refused delivery id was recorded'
+        assert not adapter._receipts._live, 'the refused delivery holds a claim'
     finally:
         _cancel(adapter)
         _close(runner, homes)

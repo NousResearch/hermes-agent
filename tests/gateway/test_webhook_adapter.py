@@ -564,7 +564,7 @@ class TestHTTPHandling:
         adapter.handle_message.assert_not_called()
         adapter._direct_deliver.assert_not_called()
         adapter._handle_cron_trigger.assert_not_called()
-        assert adapter._seen_deliveries == {}
+        assert not adapter._receipts._live
         assert adapter._delivery_info == {}
 
     @pytest.mark.asyncio

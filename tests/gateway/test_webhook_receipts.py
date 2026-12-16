@@ -68,9 +68,11 @@ async def test_redelivery_after_restart_is_a_duplicate_and_a_rejection_can_be_re
     assert await _post(restarted, "d-1") == (200, "duplicate")
     assert sent == ["alert 1"]
 
-    # Two copies of one delivery racing each other: exactly one send.
+    # Two copies of one delivery racing each other: exactly one send. The loser is told to retry while
+    # the winner is still sending, and is a duplicate only once that send settled.
     results = await asyncio.gather(_post(restarted, "d-2"), _post(restarted, "d-2"))
-    assert sorted(results) == [(200, "delivered"), (200, "duplicate")]
+    winner, loser = sorted(results)
+    assert winner == (200, "delivered") and loser in {(200, "duplicate"), (503, "in_progress")}
     assert sent == ["alert 1", "alert 1"]
 
     # A target that refused the message sent nothing, so the provider's retry goes through.

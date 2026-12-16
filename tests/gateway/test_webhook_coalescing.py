@@ -89,7 +89,7 @@ async def test_invalid_coalesce_config_rejected_at_connect(route, match, tmp_pat
 async def test_rapid_same_entity_events_dispatch_once_with_latest(monkeypatch):
     """Three events on PR 7 → one run carrying the last event's prompt/delivery id and a superseded
     note; a different PR in the same burst is its own group; a provider retry (same delivery id)
-    is dropped by idempotency before coalescing and is not counted."""
+    is held off by its pending claim before coalescing and is not counted."""
     adapter = _make_adapter(routes={"pr": _coalesce_route(key="pull_request.number", window_seconds=0.05)})
     admitted = _capture_admissions(adapter, monkeypatch)
 
@@ -100,7 +100,8 @@ async def test_rapid_same_entity_events_dispatch_once_with_latest(monkeypatch):
     retry = await adapter._handle_webhook(_mock_request(_payload(7), delivery_id="d2"))
     other = await adapter._handle_webhook(_mock_request(_payload(8), delivery_id="other"))
     assert statuses == [(202, "coalesced")] * 3
-    assert json.loads(retry.text)["status"] == "duplicate"
+    # Buffered is not admitted yet: the retry is told to come back, never answered as done.
+    assert (retry.status, json.loads(retry.text)["status"]) == (503, "in_progress")
     assert json.loads(other.text)["status"] == "coalesced"
     assert admitted == []
 

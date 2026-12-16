@@ -348,7 +348,7 @@ async def test_a_coalesced_bare_route_to_an_unserved_profile_is_refused_like_the
         assert immediate.status == 503, (immediate.status, immediate.text)
         assert (coalesced.status, json.loads(coalesced.text)) == (immediate.status, json.loads(immediate.text)), \
             (coalesced.status, coalesced.text)
-        assert adapter._seen_deliveries == {}, 'the refused delivery id was recorded'
+        assert not adapter._receipts._live, 'the refused delivery holds a claim'
         assert _admissions(root) + _admissions(beta) == 0
     finally:
         _cancel(adapter)
@@ -403,7 +403,7 @@ async def test_a_non_durable_webhook_for_a_parked_profile_is_refused_before_its_
     try:
         refused = await adapter._handle_webhook(_webhook_request('delivery-1', {'id': 17}))
         assert refused.status == 503 and refused.headers.get('Retry-After'), (refused.status, refused.text)
-        assert adapter._seen_deliveries == {}, 'the refused delivery id was recorded'
+        assert not adapter._receipts._live, 'the refused delivery holds a claim'
     finally:
         _cancel(adapter)
         _close(runner, homes)
@@ -431,9 +431,8 @@ async def test_a_coalesced_batch_whose_admission_fails_releases_its_delivery_ids
             accepted = await adapter._handle_webhook(_webhook_request(delivery, {'id': 17}))
             assert json.loads(accepted.text)['status'] == 'coalesced', accepted.text
         await async_wait_until(settled, what='the batch flushed')
-        held = [identity for identity in adapter._seen_deliveries
-                if identity in {_WebhookDeliveryIdentity.from_parts('beta', 'events', d)
-                                for d in ('delivery-1', 'delivery-2')}]
+        held = [d for d in ('delivery-1', 'delivery-2')
+                if adapter._receipts.is_claimed(_WebhookDeliveryIdentity.from_parts('beta', 'events', d))]
         assert held == [], f'a failed batch still holds its delivery ids: {held}'
     finally:
         _cancel(adapter)

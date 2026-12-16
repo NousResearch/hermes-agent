@@ -60,7 +60,7 @@ def _identity(delivery_id="d-1"):
 def test_a_release_that_landed_first_is_never_undone(tmp_path):
     store = WebhookReceipts(tmp_path / "r.db")
     row = store.claim(_identity(), "push", 1.0)
-    store.release(_identity(), "coalesced batch was not admitted")
+    store.release(row, _identity(), "coalesced batch was not admitted")
 
     # The request's own (later) filing of its "coalesced" ack must not re-take the claim.
     store.settle(row, _identity(), ACCEPTED, "coalesced", "", keep_claim=True)

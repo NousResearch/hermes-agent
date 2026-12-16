@@ -55,6 +55,9 @@ class PendingEvent:
     count: int
     dispatch_kwargs: dict[str, Any]
     superseded: tuple[str, ...] = ()  # delivery ids of the earlier events this one replaced
+    # Durable receipt claim rows of the whole group, oldest first (this event's last). They stay
+    # ``pending`` while buffered: the batch's admission settles them.
+    claims: tuple[int, ...] = ()
 
     def prompt_with_note(self) -> str:
         if self.count <= 1:
@@ -89,7 +92,7 @@ class WebhookCoalescer:
         return f"{route_name}|{rendered}"
 
     def enqueue(self, *, route_name: str, coalesce: dict, payload: dict, event_type: str, prompt: str,
-                delivery_id: str, now: float, **dispatch_kwargs) -> bool:
+                delivery_id: str, now: float, claim_row: Optional[int] = None, **dispatch_kwargs) -> bool:
         """Buffer one event; False when the key did not resolve and the caller must dispatch immediately."""
         group_key = self.group_key(route_name, coalesce["key"], payload, event_type)
         if group_key is None:
@@ -103,9 +106,10 @@ class WebhookCoalescer:
         count = existing.count + 1 if existing else 1
         dispatch_kwargs = {**dispatch_kwargs, "route_name": route_name, "event_type": event_type}
         superseded = (*existing.superseded, existing.delivery_id) if existing else ()
+        claims = (*(existing.claims if existing else ()), *(() if claim_row is None else (claim_row,)))
         self._pending[group_key] = PendingEvent(payload=payload, prompt=prompt, delivery_id=delivery_id,
                                                 first_at=first_at, count=count, dispatch_kwargs=dispatch_kwargs,
-                                                superseded=superseded)
+                                                superseded=superseded, claims=claims)
         if existing is not None:
             logger.info("[webhook] coalesced delivery %s superseded by %s (group=%s, %d events)",
                         existing.delivery_id, delivery_id, group_key, count)
@@ -132,11 +136,12 @@ class WebhookCoalescer:
         logger.info("[webhook] coalesce settled group=%s events=%d delivery=%s", group_key, entry.count,
                     entry.delivery_id)
         return self._dispatch(entry.payload, entry.prompt_with_note(), entry.delivery_id, time.time(),
-                              **entry.dispatch_kwargs, superseded=entry.superseded)
+                              **entry.dispatch_kwargs, superseded=entry.superseded, claims=entry.claims)
 
     async def flush(self) -> None:
         """Dispatch every pending group now and wait until each run is handed to the runner, so an adapter
-        disconnect/reconnect drops nothing. A hard process kill still loses the current window's buffer."""
+        disconnect/reconnect drops nothing. A hard process kill still loses the current window's buffer;
+        its claims are still ``pending``, so the next gateway gives them back and a resend is processed."""
         for task in self._timers.values():
             if not task.done():
                 task.cancel()

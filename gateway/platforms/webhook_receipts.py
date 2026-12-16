@@ -8,6 +8,14 @@ The receipt log answers two questions the in-process idempotency cache could not
   gateway restart, so a provider retry after a restart is answered as a duplicate instead of
   re-running the job or re-sending the message. A failed delivery releases its claim, so the
   provider's retry is processed.
+* **Has it actually started?** A claim is ``pending`` until its work is durably admitted or handed
+  off, then ``handoff`` while an effect that must not run twice (a send, a cron fire, a coalesced
+  batch's admission) may be under way, and only then its final outcome. A repeat of a delivery
+  this process is still working on is told to retry (``in_progress``), never answered as done. A
+  ``pending`` claim nothing holds any more (the request was cancelled, the buffer was lost with
+  the process) is taken over by the retry; an abandoned ``handoff`` is ``quarantined`` instead,
+  because its effect may have happened. Liveness is tracked per claim row id, so a stale holder
+  can never settle or release a newer generation of the same delivery.
 * **What happened to it?** Every authenticated delivery (accepted, duplicate, ignored by the route's
   ``events``/``filters``/``script``, or failed) gets a row with the reason and a link to what it
   started (cron job, delivery target). Payload bodies are never stored. ``hermes webhook history``
@@ -40,6 +48,12 @@ MAX_HISTORY_ROWS = 10_000
 _PRUNE_INTERVAL_SECONDS = 600.0
 
 ACCEPTED, DUPLICATE, IGNORED, FAILED = "accepted", "duplicate", "ignored", "failed"
+# A claim taken but not yet admitted or handed off: if its holder goes away, a retry may run it.
+PENDING = "pending"
+# A claim whose effect or admission may have started: if its holder goes away it is quarantined.
+HANDOFF = "handoff"
+# The public status of a repeat whose first copy is still in flight in this process: retry later.
+IN_PROGRESS = "in_progress"
 # A replay of a delivery whose ``cron_job`` run a previous gateway started and never finished: the job may
 # or may not have run, so it is not fired again and its claim stays held.
 QUARANTINED = "quarantined"
@@ -48,6 +62,9 @@ RUN_PENDING = "cron run started"
 RUN_COMPLETED = "cron run completed"
 RUN_FAILED = "cron run failed"
 _QUARANTINE_REASON = "quarantined: the gateway stopped before the cron run finished; run the job by hand if needed"
+_HANDOFF_QUARANTINE_REASON = ("quarantined: the gateway stopped while this delivery was being handed off; "
+                              "it may have taken effect, so it is not repeated")
+_ABANDONED_REASON = "abandoned before it was admitted; a retry is processed"
 # ``ref`` of a terminal answer to an exhausted delivery: not an attempt, so it never counts as one.
 GAVE_UP_REF = "gave_up"
 
@@ -64,6 +81,10 @@ class DeliveryReceipt:
     reason: str = ""
     ref: str = ""  # what it started: ``cron_job:<ref>``, ``deliver:<target>``, ``admission:<id>``
     outcome_unknown: bool = False  # a send that may have landed: keep the claim even on a failure
+    # The claim was handed to the coalescing buffer: the batch's admission settles it, not this answer.
+    buffered: bool = False
+    # The effect was invoked after a durable handoff: from here a cut-short request is ambiguous.
+    effect_started: bool = False
     # Set once the answer is filed: a cron run that finishes first waits for it, so filing the 202
     # never overwrites the run's result on the claim row.
     filed: Optional[asyncio.Event] = None
@@ -123,9 +144,12 @@ class WebhookReceipts:
         # One connection, opened on first use and shared by the worker threads that call in: closing
         # the last connection to a WAL database checkpoints and fsyncs, which per delivery cost ~30 ms.
         self._lock = threading.Lock()
-        # Claims a failed write could not give back. Kept until a later write lands them: a claim that
-        # stays held answers the provider's retry as a duplicate although nothing ran.
-        self._unreleased: dict[Any, str] = {}
+        # Claims a failed write could not give back, by claim row id. Kept until a later write lands
+        # them: a claim that stays held answers the provider's retry as a duplicate although nothing ran.
+        self._unreleased: dict[int, tuple[Any, str]] = {}
+        # Claim rows (``pending`` / ``handoff``) a request, buffer or batch of THIS process still works
+        # on. A row in one of those states that is not in here has no holder left.
+        self._live: set[int] = set()
         # Claim rows whose cron run THIS process started and has not finished. A row still marked
         # ``RUN_PENDING`` that is not in here was left by a gateway that stopped mid-run.
         self._running: set[int] = set()
@@ -152,23 +176,39 @@ class WebhookReceipts:
             yield self._conn
 
     def claim(self, identity, event_type: str, now: float) -> Optional[int]:
-        """Durably claim *identity*; the new row id, or None when a live claim already holds it."""
-        with self._connect() as conn, conn:
-            self._prune(conn, now)
-            self._drain_unreleased(conn)
-            try:
-                cursor = conn.execute(
-                    "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, received_at, claim)"
-                    " VALUES (?, ?, ?, ?, ?, ?, 1)",
-                    (identity.profile, identity.route, identity.delivery_id, event_type, ACCEPTED, now))
-            except sqlite3.IntegrityError:
-                return None
-            return cursor.lastrowid
+        """Durably claim *identity* as ``pending``; the new row id, or None when a claim already holds
+        it. A ``pending`` claim no holder in this process owns (a cancelled request, a buffer lost with
+        the previous process) is closed and claimed afresh under a new row id."""
+        with self._connect() as conn:
+            with conn:
+                self._prune(conn, now)
+                self._drain_unreleased(conn)
+                held = conn.execute(
+                    "SELECT id, outcome FROM receipts WHERE profile = ? AND route = ? AND delivery_id = ? AND claim = 1",
+                    (identity.profile, identity.route, identity.delivery_id)).fetchone()
+                if held is not None:
+                    if held[1] != PENDING or held[0] in self._live:
+                        return None
+                    conn.execute("UPDATE receipts SET outcome = ?, reason = ?, claim = 0 WHERE id = ? AND claim = 1",
+                                 (FAILED, _ABANDONED_REASON, held[0]))
+                try:
+                    cursor = conn.execute(
+                        "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, received_at, claim)"
+                        " VALUES (?, ?, ?, ?, ?, ?, 1)",
+                        (identity.profile, identity.route, identity.delivery_id, event_type, PENDING, now))
+                except sqlite3.IntegrityError:
+                    return None
+            # Committed, and still under the store lock: no replay can see this row without its holder.
+            row_id = int(cursor.lastrowid)
+            self._live.add(row_id)
+            return row_id
 
     def replay(self, identity) -> Optional[dict[str, Any]]:
-        """The live claim a duplicate delivery hit, as answered to the sender (no ``reason`` text). A
-        ``cron_job`` claim whose run another process started and never finished is an ambiguous handoff:
-        it is marked ``quarantined`` (claim kept, so it is never fired again automatically)."""
+        """The live claim a duplicate delivery hit, as answered to the sender (no ``reason`` text).
+        ``outcome`` is ``in_progress`` while the first copy is still being worked on (or its claim is
+        ``pending`` and free to retake), so the sender retries instead of taking it as done. A
+        ``handoff`` no holder owns, and a ``cron_job`` run another process started and never finished,
+        are ambiguous: marked ``quarantined`` (claim kept, so never fired again automatically)."""
         with self._connect() as conn, conn:
             row = conn.execute(
                 "SELECT id, outcome, reason, ref, received_at FROM receipts WHERE profile = ? AND route = ?"
@@ -177,13 +217,64 @@ class WebhookReceipts:
             if row is None:
                 return None
             row_id, outcome, reason, ref, received_at = row
-            if reason == RUN_PENDING and row_id not in self._running:
+            if outcome == PENDING or (outcome == HANDOFF and row_id in self._live):
+                return {"outcome": IN_PROGRESS, "ref": ref, "received_at": received_at}
+            if outcome == HANDOFF:
+                outcome, reason = QUARANTINED, _HANDOFF_QUARANTINE_REASON
+            elif reason == RUN_PENDING and row_id not in self._running:
                 outcome, reason = QUARANTINED, _QUARANTINE_REASON
+            if outcome == QUARANTINED and row[1] != QUARANTINED:
                 conn.execute("UPDATE receipts SET outcome = ?, reason = ? WHERE id = ?", (outcome, reason, row_id))
         run = {RUN_PENDING: "running", RUN_COMPLETED: "completed", _QUARANTINE_REASON: QUARANTINED}.get(
             reason, "failed" if reason.startswith(RUN_FAILED) else None)
         public = {"outcome": outcome, "ref": ref, "received_at": received_at}
         return {**public, "run": run} if run else public
+
+    def handoff(self, row_ids, reason: str = "") -> bool:
+        """Durably mark held ``pending`` claims as handed off, right before the effect that must not run
+        twice. All or nothing: False (nothing changed) when any of them is no longer this generation's
+        pending claim, and the caller must not start the effect."""
+        rows = [int(r) for r in row_ids]
+        if not rows:
+            return True
+        with self._connect() as conn:
+            if not self._live.issuperset(rows):
+                return False
+            with conn:
+                marks = ", ".join("?" * len(rows))
+                changed = conn.execute(
+                    f"UPDATE receipts SET outcome = ?, reason = ? WHERE id IN ({marks}) AND claim = 1 AND outcome = ?",
+                    (HANDOFF, reason, *rows, PENDING)).rowcount
+                if changed != len(rows):
+                    conn.rollback()
+                    return False
+            return True
+
+    def note(self, row_id: int, reason: str) -> None:
+        """History text for a claim that stays ``pending`` (a buffered coalesced delivery)."""
+        with self._connect() as conn, conn:
+            conn.execute("UPDATE receipts SET reason = ? WHERE id = ? AND claim = 1 AND outcome = ?",
+                         (reason, row_id, PENDING))
+
+    def abandon(self, row_ids) -> None:
+        """Drop this process's hold on claims whose holder is gone (cancelled, failed to file). No write:
+        a ``pending`` one is retaken by the next retry, a ``handoff`` one is quarantined."""
+        self._live.difference_update(int(r) for r in row_ids)
+
+    def recover_abandoned(self) -> int:
+        """Close claims an earlier process left mid-flight (a gateway start): a ``pending`` one never
+        reached admission or an effect, so its claim is given back and a resend is processed; a
+        ``handoff`` one may have taken effect, so it is quarantined. Rows this store holds are kept."""
+        with self._connect() as conn, conn:
+            live = tuple(self._live) or (-1,)
+            marks = ", ".join("?" * len(live))
+            released = conn.execute(
+                f"UPDATE receipts SET outcome = ?, reason = ?, claim = 0 WHERE claim = 1 AND outcome = ?"
+                f" AND id NOT IN ({marks})", (FAILED, _ABANDONED_REASON, PENDING, *live)).rowcount
+            conn.execute(
+                f"UPDATE receipts SET outcome = ?, reason = ? WHERE claim = 1 AND outcome = ? AND id NOT IN ({marks})",
+                (QUARANTINED, _HANDOFF_QUARANTINE_REASON, HANDOFF, *live))
+        return released
 
     def start_run(self, row_id: int) -> None:
         self._running.add(row_id)
@@ -238,42 +329,50 @@ class WebhookReceipts:
                     self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
         except sqlite3.Error:
             if not keep_claim:
-                self._remember_unreleased(identity, reason)
+                self._remember_unreleased(row_id, identity, reason)
             raise
+        finally:
+            self._live.discard(row_id)
 
-    def release(self, identity, reason: str) -> None:
-        """Give back a claim whose work was dropped after the ack (a coalesced batch that was not admitted)."""
+    def accept_batch(self, row_ids, ref: str, reason: str = "coalesced") -> None:
+        """Settle a coalesced batch's claims once its admission committed."""
+        rows = [int(r) for r in row_ids]
         try:
             with self._connect() as conn, conn:
-                self._release(conn, identity, reason)
-        except sqlite3.Error:
-            self._remember_unreleased(identity, reason)
-            raise
+                conn.executemany("UPDATE receipts SET outcome = ?, reason = ?, ref = ? WHERE id = ? AND claim = 1",
+                                 [(ACCEPTED, reason, ref, row) for row in rows])
+        finally:
+            self._live.difference_update(rows)
 
-    def link(self, identity, ref: str) -> None:
-        """Record what a claimed delivery started once that is known (a coalesced batch's admission)."""
-        with self._connect() as conn, conn:
-            conn.execute(
-                "UPDATE receipts SET ref = ? WHERE profile = ? AND route = ? AND delivery_id = ? AND claim = 1",
-                (ref, identity.profile, identity.route, identity.delivery_id))
+    def release(self, row_id: int, identity, reason: str) -> None:
+        """Give back the claim row *row_id* whose work was dropped before it took effect (a coalesced batch
+        that was not admitted, a request cut short before its handoff). A newer generation of the same
+        delivery is never touched."""
+        try:
+            with self._connect() as conn, conn:
+                self._release(conn, row_id, identity, reason)
+        except sqlite3.Error:
+            self._remember_unreleased(row_id, identity, reason)
+            raise
+        finally:
+            self._live.discard(row_id)
 
     @classmethod
-    def _release(cls, conn: sqlite3.Connection, identity, reason: str) -> None:
+    def _release(cls, conn: sqlite3.Connection, row_id: int, identity, reason: str) -> None:
         released = conn.execute(
-            "UPDATE receipts SET outcome = ?, reason = ?, claim = 0"
-            " WHERE profile = ? AND route = ? AND delivery_id = ? AND claim = 1",
-            (FAILED, reason, identity.profile, identity.route, identity.delivery_id)).rowcount
+            "UPDATE receipts SET outcome = ?, reason = ?, claim = 0 WHERE id = ? AND claim = 1",
+            (FAILED, reason, row_id)).rowcount
         if released:
             cls._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
 
-    def _remember_unreleased(self, identity, reason: str) -> None:
+    def _remember_unreleased(self, row_id: int, identity, reason: str) -> None:
         with self._lock:
-            self._unreleased[identity] = reason
+            self._unreleased[row_id] = (identity, reason)
 
     def _drain_unreleased(self, conn: sqlite3.Connection) -> None:
         """Land releases an earlier failed write dropped (caller holds ``_lock`` via ``_connect``)."""
-        for identity, reason in list(self._unreleased.items()):
-            self._release(conn, identity, reason)
+        for row_id, (identity, reason) in list(self._unreleased.items()):
+            self._release(conn, row_id, identity, reason)
         self._unreleased.clear()
 
     def record(self, identity, event_type: str, outcome: str, reason: str, ref: str, now: float) -> None:
@@ -339,14 +438,17 @@ def read_profile_history(home: Path, route: Optional[str] = None, limit: int = 2
 
 async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, response) -> bool:
     """File the answer given to one authenticated delivery: settle its claim row, else add a history row.
-    True when the claim is given back (the caller drops its in-process copy too) — also when the write
-    failed, since the store retries that release on its next claim. History is best effort: a failed
-    write is logged and never changes the answer already decided."""
-    import asyncio
+    True when the claim is given back — also when the write failed, since the store retries that
+    release on its next claim. A buffered (coalesced) claim stays ``pending``: its batch settles it.
+    History is best effort: a failed write is logged and never changes the answer already decided;
+    a claim it could not settle is dropped from this process's hold so a retry is never stuck in flight."""
     outcome, reason = outcome_for_response(response.status, getattr(response, "text", None) or "")
     reason = receipt.reason or reason
     keep_claim = outcome != FAILED or receipt.outcome_unknown
     try:
+        if receipt.claim_row is not None and receipt.buffered:
+            await asyncio.to_thread(store.note, receipt.claim_row, "coalesced: waiting for its batch to be admitted")
+            return False
         if receipt.claim_row is not None:
             await asyncio.to_thread(store.settle, receipt.claim_row, receipt.identity, outcome, reason,
                                     receipt.ref, keep_claim=keep_claim)
@@ -356,7 +458,7 @@ async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, respons
     except sqlite3.Error:
         logger.warning("[webhook] Could not record receipt for delivery %s on route %s", receipt.delivery_id,
                        receipt.route, exc_info=True)
-    return receipt.claim_row is not None and not keep_claim
+    return receipt.claim_row is not None and not receipt.buffered and not keep_claim
 
 
 def outcome_for_response(status: int, body_text: str) -> tuple[str, str]:
@@ -372,6 +474,8 @@ def outcome_for_response(status: int, body_text: str) -> tuple[str, str]:
         return FAILED, f"gave up after {body.get('attempts')} failed attempts"
     if state in (DUPLICATE, QUARANTINED):
         return state, ""
+    if state == IN_PROGRESS:  # a repeat told to retry: not an attempt of its own
+        return DUPLICATE, "the first copy is still in flight; the sender was asked to retry"
     if state == IGNORED:
         if body.get("reason"):
             return IGNORED, str(body["reason"])

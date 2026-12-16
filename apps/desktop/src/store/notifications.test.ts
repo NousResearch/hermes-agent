@@ -347,9 +347,7 @@ test('a proxy’s HTML error page toasts as one sentence with no markup detail; 
   expect($notifications.get()[0]?.detail).toBe(reason.trim())
 })
 
-// The Desktop log's most common error toasts (Oct-Dec 2026): 120 "Resume failed: request timed out after 30s:
-// session.resume", 38 "Hermes gateway connection closed", 10 "connection changed; reopen the session". The toast
-// names what happened in words; the wire text (method, seconds, close code) stays in Details for support.
+// A transport failure toasts its plain sentence; the wire text (method, seconds, close code) stays in Details.
 test.each([
   ['request timed out after 30s: session.resume', en.notifications.errors.gatewayNoReply],
   ["Error invoking remote method 'hermes:rpc': Error: request timed out after 30s: session.create", en.notifications.errors.gatewayNoReply],

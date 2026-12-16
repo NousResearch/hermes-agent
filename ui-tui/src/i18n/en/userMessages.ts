@@ -58,8 +58,6 @@ export const userMessagesEn = {
         'This chat has child sessions (such as subagent runs) that deleting it would remove too, so it was not deleted.',
       notConnected:
         'Hermes is not connected right now, so that was not sent. It reconnects automatically; wait a moment and try again, or type /logs if this persists.',
-      // The other gateway transport failures (@hermes/shared/gateway-failure). A missed reply is not a failed
-      // request: Hermes usually still finishes it, so say it is slow, never that the action was lost.
       noReply:
         'Hermes is taking too long to answer; it may be busy. Wait a moment and try again; if it keeps happening, type /logs and report the last lines.',
       disconnected: 'Lost the connection to Hermes. It reconnects automatically; wait a moment and try again.',

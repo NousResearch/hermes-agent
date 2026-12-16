@@ -272,7 +272,6 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   }
 ]
 
-/** The sentence for each gateway transport failure (`notifications.errors.*`). */
 const GATEWAY_FAILURE_COPY = {
   connection_changed: 'gatewayConnectionChanged',
   disconnected: 'gatewayDisconnected',
@@ -416,8 +415,6 @@ export function readableError(
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  // A transport failure (no answer in time, a dropped or replaced connection, a dial that never opened) is
-  // named in words; its wire text, which carries the method, stays in the detail for support.
   const transport = gatewayFailureKind(error)
 
   if (transport) {

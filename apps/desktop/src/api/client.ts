@@ -629,7 +629,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
       await this.readiness.wait(
         deadline,
         signal,
-        () => new GatewayTransportError('no_reply', requestTimedOutText(seconds, method), method)
+        () => new GatewayTransportError('no_reply', requestTimedOutText(seconds, method))
       )
       this.requireConnectionGeneration(generation)
     }

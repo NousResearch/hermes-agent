@@ -109,8 +109,10 @@ export class DialReadiness {
    *  connection, as the transport does. */
   fail(closeDetail?: string): void {
     const dial = this.dial
-    const base = dial.opened ? 'Hermes gateway connection closed before protocol readiness' : GATEWAY_NOT_CONNECTED_MESSAGE
-    const kind = dial.opened ? 'unreachable' : 'not_connected'
+
+    const [kind, base] = dial.opened
+      ? (['unreachable', 'Hermes gateway connection closed before protocol readiness'] as const)
+      : (['not_connected', GATEWAY_NOT_CONNECTED_MESSAGE] as const)
 
     this.settle(dial, new GatewayTransportError(kind, closeDetail ? `${base} (${closeDetail})` : base))
   }

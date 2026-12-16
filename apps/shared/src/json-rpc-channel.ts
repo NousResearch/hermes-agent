@@ -479,7 +479,7 @@ export class JsonRpcRequestChannel {
     params: Record<string, unknown> = {},
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal,
-    notConnectedError: () => Error = () => new GatewayTransportError('not_connected', 'gateway not connected', method)
+    notConnectedError: () => Error = () => new GatewayTransportError('not_connected', 'gateway not connected')
   ): Promise<T> {
     const transport = this.transport
 
@@ -521,7 +521,7 @@ export class JsonRpcRequestChannel {
             // at an error toast) can tell whether the default window fired
             // or a per-call override — e.g. /compress opts into 120s.
             const seconds = Math.round(timeoutMs / 1000)
-            reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method), method))
+            reject(new GatewayTransportError('no_reply', requestTimedOutText(seconds, method)))
           }
         }, timeoutMs)
 

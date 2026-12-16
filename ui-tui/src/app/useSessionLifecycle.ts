@@ -547,8 +547,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
                 return
               }
 
-              const message = err instanceof Error ? err.message : String(err)
-              sys(`warning: ${t('session.lifecycle.failedToSetTitle', message)}`)
+              sys(`warning: ${t('session.lifecycle.failedToSetTitle', describeRpcError(err))}`)
             })
         }
 

@@ -150,7 +150,7 @@ const socketTransport = (socket: WebSocketLike): JsonRpcTransport => ({
   send: text => {
     // A closing socket's `send` drops the frame without a word; say so, so the channel can tell.
     if (socket.readyState !== WebSocket.OPEN) {
-      throw new Error('socket is not open')
+      throw new GatewayTransportError('not_connected', 'socket is not open')
     }
 
     socket.send(text)
@@ -633,7 +633,7 @@ export class JsonRpcGatewayClient {
     timeoutMs = this.options.requestTimeoutMs,
     signal?: AbortSignal
   ): Promise<T> {
-    const notConnected = () => new GatewayTransportError('not_connected', this.options.notConnectedErrorMessage, method)
+    const notConnected = () => new GatewayTransportError('not_connected', this.options.notConnectedErrorMessage)
 
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
       return Promise.reject(notConnected())

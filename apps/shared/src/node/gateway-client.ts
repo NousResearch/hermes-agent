@@ -436,12 +436,11 @@ export class GatewayClient extends EventEmitter {
     }, this.options.startupTimeoutMs ?? 15_000)
   }
 
-  private handleTransportExit(code: null | number, reason?: string, kind: GatewayFailureKind = 'disconnected') {
+  private handleTransportExit(code: null | number, reason: string | undefined, kind: GatewayFailureKind) {
     this.clearReadyTimer()
     this.ready = false
     this.closeSidecarSocket()
     this.lifecycle(`[lifecycle] transport exit code=${code ?? 'null'} reason=${reason ?? 'none'}`)
-    // Typed: the text is translated in the TUI's locale packs, so only the kind is a stable reading of it.
     this.channel.detach(
       new GatewayTransportError(
         kind,
@@ -742,7 +741,8 @@ export class GatewayClient extends EventEmitter {
         this.wsConnectPromise = null
         this.handleTransportExit(
           ev.code,
-          ev.code ? this.text('libText.gateway.websocketClosedWithCode', ev.code) : this.text('libText.gateway.websocketClosed')
+          ev.code ? this.text('libText.gateway.websocketClosedWithCode', ev.code) : this.text('libText.gateway.websocketClosed'),
+          'disconnected'
         )
       })
       ws.addEventListener('error', () => {
@@ -898,7 +898,7 @@ export class GatewayClient extends EventEmitter {
   }
 
   private notConnected = (method: string) =>
-    new GatewayTransportError('not_connected', `gateway not connected: ${method}`, method)
+    new GatewayTransportError('not_connected', `gateway not connected: ${method}`)
 
   /** Only an owner advertising `clarify-batch-v1` knows `clarify_batch`: an older owner's
    * closed submit params would refuse every prompt carrying it. */

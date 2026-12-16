@@ -143,7 +143,7 @@ describe('describeRpcError', () => {
     ]
 
     for (const [kind, copy] of cases) {
-      const text = describeRpcError(new GatewayTransportError(kind, 'Gateway-Websocket geschlossen (1006)', 'prompt.submit'))
+      const text = describeRpcError(new GatewayTransportError(kind, 'Gateway-Websocket geschlossen (1006)'))
 
       expect(text).toMatch(copy)
       expect(text).not.toMatch(/prompt\.submit|geschlossen|1006/)

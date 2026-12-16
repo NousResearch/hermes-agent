@@ -98,7 +98,6 @@ it('keeps an ambiguous transport failure as a retained control, never replayed a
 
   await vi.waitFor(() => expect(settle).toHaveBeenCalledWith(false))
   expect(calls).toEqual(['session.redirect'])
-  // The retained-input line says Hermes is slow, never the method or the timeout it hit.
   const shown = vi.mocked(d.sys).mock.calls.map(([line]) => String(line)).join('\n')
   expect(shown).toMatch(/taking too long/)
   expect(shown).not.toMatch(/session\.redirect|120s|timed out/)

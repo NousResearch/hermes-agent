@@ -12,7 +12,7 @@
  * action failed or was lost.
  */
 export type GatewayFailureKind =
-  /** The socket is up but no answer came back in time (backend busy or wedged). */
+  /** A request was sent but no answer came back in time (backend busy or wedged). */
   | 'no_reply'
   /** An open connection closed, stalled or missed its heartbeat. */
   | 'disconnected'
@@ -27,32 +27,27 @@ export type GatewayFailureKind =
 
 export class GatewayTransportError extends Error {
   readonly kind: GatewayFailureKind
-  /** The RPC method that got no answer, for logs; never shown to people. */
-  readonly method?: string
 
-  constructor(kind: GatewayFailureKind, message: string, method?: string) {
+  constructor(kind: GatewayFailureKind, message: string) {
     super(message)
-    // name stays 'Error': logs and callers print `${name}: ${message}` and must read as before.
     this.kind = kind
-    this.method = method
   }
 }
 
-/** The channel's reply-deadline text. Kept verbatim: logs, tests and older readers match it. */
+/** The channel's reply-deadline text. */
 export const requestTimedOutText = (seconds: number, method: string) => `request timed out after ${seconds}s: ${method}`
 
-// Wire texts of every transport that predates the typed error, first match wins: a stalled socket's text
-// quotes the probe's own timeout, so it is matched before `no_reply`; a "closed before protocol readiness"
-// dial is `unreachable`, not the `disconnected` its "connection closed" prefix reads as.
+// First match wins. A stalled socket's text quotes its probe's own timeout, so the dead-socket rows come
+// before the reply deadline; a dial that closed before readiness never opened, so it is `unreachable`.
 const TEXT_KINDS: ReadonlyArray<readonly [RegExp, GatewayFailureKind]> = [
   [/\bWebSocket heartbeat acknowledgement timed out\b/, 'disconnected'],
   [/\bWebSocket stalled: liveness probe failed\b/, 'disconnected'],
   [/\brequest timed out after \d+s: [\w./-]+/, 'no_reply'],
   [/\bHermes gateway request timed out\b/, 'no_reply'],
-  [/\bTimed out connecting to Hermes backend\b/, 'no_reply'],
   [/\bHermes gateway connection changed; reopen the session\b/, 'connection_changed'],
   [/\bgateway attach url changed\b/, 'connection_changed'],
   [/^gateway restarting\b/, 'restarting'],
+  [/\bTimed out connecting to Hermes backend\b/, 'unreachable'],
   [/\bCould not connect to Hermes gateway\b/, 'unreachable'],
   [/\bconnection closed before protocol readiness\b/, 'unreachable'],
   [/\bprotocol readiness timed out\b/, 'unreachable'],

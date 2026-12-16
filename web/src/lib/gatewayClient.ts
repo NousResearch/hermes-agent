@@ -27,6 +27,9 @@ import { maybeReloadForLoopbackWsAuthFailure } from "@/lib/dashboard-auth-reload
 
 export type { ConnectionState, GatewayEvent, GatewayEventName };
 
+/** The page has no dashboard session token, so the sidecar can never open its socket. */
+export const SESSION_TOKEN_UNAVAILABLE = "Session token not available";
+
 export class GatewayClient extends JsonRpcGatewayClient {
   constructor() {
     super({
@@ -52,7 +55,7 @@ export class GatewayClient extends JsonRpcGatewayClient {
     const authParam = token ? (["token", token] as const) : await buildWsAuthParam();
     if (!authParam[1]) {
       throw new Error(
-        "Session token not available — page must be served by the Hermes dashboard server",
+        `${SESSION_TOKEN_UNAVAILABLE} — page must be served by the Hermes dashboard server`,
       );
     }
 

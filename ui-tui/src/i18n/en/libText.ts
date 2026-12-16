@@ -6,9 +6,7 @@ import { gatewayTextEn } from '@hermes/shared/gateway-text'
 
 export const libTextEn = {
   libText: {
-    // @hermes/shared/gateway-client (given Ink's `t`) — transport-drop reasons that reject in-flight RPCs and
-    // therefore surface in the transcript. app/userMessages.ts never shows them: the shared client types
-    // each drop (@hermes/shared/gateway-failure) and the transcript prints its plain sentence instead.
+    // @hermes/shared/gateway-client (given Ink's `t`) — transport-drop reasons that reject in-flight RPCs.
     gateway: {
       ...gatewayTextEn.libText.gateway,
       /** {0} = child process error message */

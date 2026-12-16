@@ -24,6 +24,7 @@ import { resolveEditor } from '../lib/editor.js'
 import { stageClipboardImage, stageImagePath } from '../lib/imageAttachments.js'
 import { type AttachedMediaResult, mediaBasename, mediaKindOfDrop, stageMediaPath } from '../lib/mediaAttachments.js'
 import { readOsc52Clipboard } from '../lib/osc52.js'
+import { rpcErrorMessage } from '../lib/rpc.js'
 import { isRemoteShellSession } from '../lib/terminalSetup.js'
 import { pasteTokenLabel, stripTrailingPasteNewlines } from '../lib/text.js'
 
@@ -557,7 +558,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
             })
         ).catch((error: Error) => {
           if (!quiet) {
-            sys(t('canonical.queue.clipboardImageFailed', error.message))
+            sys(t('canonical.queue.clipboardImageFailed', rpcErrorMessage(error)))
           }
 
           return null
@@ -802,7 +803,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
                 : gw.request<AttachedMediaResult & { path?: string }>('media.attach', { path, session_id: destination.sid })
               ).catch((e: Error) => {
                   if (current()) {
-                    sys(`error: ${e.message}`)
+                    sys(`error: ${rpcErrorMessage(e)}`)
                   }
 
                   return null
@@ -824,7 +825,7 @@ export function useComposerState({ gw, submitRef, sys }: UseComposerStateOptions
               })
           ).catch((e: Error) => {
             if (current()) {
-              sys(`error: ${e.message}`)
+              sys(`error: ${rpcErrorMessage(e)}`)
             }
 
             return null

@@ -69,6 +69,15 @@ describe('image pin owner stability across a machine switch', () => {
     setApiRequestLocalMode(false)
   })
 
+  it('refuses a bare owner when the machine changes during owner lookup', async () => {
+    machine('box-1')
+    resolveSessionOwner.mockResolvedValue('default')
+    const pending = imagePinApiAdapter.capability({ path: SOURCE, sessionId: 'bare' })
+    machine('box-2')
+    expect(await pending).toMatchObject({ kind: 'unsupported' })
+    expect(sent).toEqual([])
+  })
+
   it('keeps an untagged local chat untagged, and refuses submit and preview once another machine is active', async () => {
     machine(null)
     resolveSessionOwner.mockResolvedValue('default')

@@ -61,6 +61,9 @@ const servingMachine = () => ambientOwnerConnectionId() ?? ''
  * later machine switch refuses instead of silently landing on another gateway's same-name profile.
  */
 async function routeForSession(sessionId: null | string): Promise<ImagePinRoute | null> {
+  // A profile-only answer belongs to the machine that began this lookup.
+  const startedOn = servingMachine()
+  const ambient = getApiRequestConnection()
   const scope = profileScopeForSessionOwner(await resolveSessionOwner(sessionId))
   const profile = (typeof scope === 'string' ? scope : scope?.profile)?.trim()
 
@@ -68,9 +71,17 @@ async function routeForSession(sessionId: null | string): Promise<ImagePinRoute 
     return null
   }
 
-  const connectionId = (typeof scope === 'object' ? scope?.connectionId : null)?.trim() || getApiRequestConnection()
+  const explicit = (typeof scope === 'object' ? scope?.connectionId : null)?.trim()
 
-  return connectionId ? { connectionId, profile } : { profile, servedBy: servingMachine() }
+  if (explicit) {
+    return { connectionId: explicit, profile }
+  }
+
+  if (startedOn !== servingMachine() || ambient !== getApiRequestConnection()) {
+    return null
+  }
+
+  return ambient ? { connectionId: ambient, profile } : { profile, servedBy: startedOn }
 }
 
 /** False when an untagged route's machine is no longer the one untagged requests reach. */

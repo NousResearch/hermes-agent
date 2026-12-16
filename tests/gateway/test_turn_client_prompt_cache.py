@@ -112,6 +112,26 @@ def test_provider_requests_are_byte_identical_with_and_without_an_announced_clie
 
 
 @pytest.mark.asyncio
+async def test_spoken_turn_defers_the_interface_switch_until_the_next_typed_turn(recording_gateway):
+    home, desc, model, _ = recording_gateway
+    async with websocket(home, desc) as ws:
+        created = await rpc(ws, 'session.create', request_id='voice', source='gui', cwd=str(home), toolsets=[])
+        sid = created['result']['session_id']
+        for text, spoken in [('Read the summary', True), ('Show the file', False)]:
+            reply = await rpc(ws, 'prompt.submit', session_id=sid, submission_id=text, text=text,
+                              surface='cli', voice_turn=spoken)
+            assert 'result' in reply, reply
+            await asyncio.to_thread(wait_until, lambda: _terminal(home, text), timeout=60)
+
+    voice, typed = (request['messages'] for request in model.requests)
+    assert 'Markdown renders' in voice[0]['content']
+    assert 'never read out URLs or file paths' in voice[-1]['content']
+    assert 'no attachment channel' not in voice[-1]['content']
+    assert typed[:len(voice)] == voice
+    assert 'no attachment channel' in typed[-1]['content']
+
+
+@pytest.mark.asyncio
 async def test_terminal_submission_does_not_move_bot_chat_off_desktop(recording_gateway):
     home, desc, model, _ = recording_gateway
     async with websocket(home, desc) as ws:

@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ Werkboom geskep, maar kon nie daarin ingaan nie: {error}"
       ready: "✅ Werkboom gereed: {path}"
       tools_in_worktree: "Terminaal- en lêergereedskap werk nou in die werkboom."
+      setup_running: "⏳ Baanopstelling loop in die agtergrond; /worktree wys wanneer dit gereed is."
+      setup_status: "Baanopstelling: {status}"
     personality:
       title: "(^o^)/ Persoonlikhede"
       none_option: "(geen persoonlikheidslaag)"

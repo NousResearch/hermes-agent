@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ 워크트리를 만들었지만 들어갈 수 없어요: {error}"
       ready: "✅ 워크트리 준비 완료: {path}"
       tools_in_worktree: "이제 터미널과 파일 도구가 워크트리 안에서 동작해요."
+      setup_running: "⏳ 워크트리 설정이 백그라운드에서 실행 중이에요. 준비되면 /worktree 에서 확인할 수 있어요."
+      setup_status: "워크트리 설정: {status}"
     personality:
       title: "(^o^)/ 성격"
       none_option: "(성격 오버레이 없음)"

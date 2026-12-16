@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ أُنشئ الـ worktree لكن تعذّر الدخول إليه: {error}"
       ready: "✅ الـ worktree جاهز: {path}"
       tools_in_worktree: "تعمل أدوات الطرفية والملفات الآن داخل الـ worktree."
+      setup_running: "⏳ يجري إعداد المسار في الخلفية؛ يعرض /worktree متى يصبح جاهزًا."
+      setup_status: "إعداد المسار: {status}"
     personality:
       title: "(^o^)/ الشخصيات"
       none_option: "(بدون طبقة شخصية)"

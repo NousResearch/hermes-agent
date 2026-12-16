@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ 已创建工作树但无法进入：{error}"
       ready: "✅ 工作树已就绪：{path}"
       tools_in_worktree: "终端和文件工具现在将在该工作树中运行。"
+      setup_running: "⏳ 工作树设置正在后台运行；可用 /worktree 查看何时就绪。"
+      setup_status: "工作树设置：{status}"
     personality:
       title: "(^o^)/ 人格"
       none_option: "(无人格覆盖)"

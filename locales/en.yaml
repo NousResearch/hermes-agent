@@ -3065,6 +3065,8 @@ cli:
       enter_failed: "⚠ Created worktree but could not enter it: {error}"
       ready: "✅ Worktree ready: {path}"
       tools_in_worktree: "Terminal and file tools now operate in the worktree."
+      setup_running: "⏳ Lane setup is running in the background; /worktree shows when it is ready."
+      setup_status: "Lane setup: {status}"
     personality:
       title: "(^o^)/ Personalities"
       none_option: "(no personality overlay)"

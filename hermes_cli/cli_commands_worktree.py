@@ -2,8 +2,49 @@
 
 from __future__ import annotations
 
+import threading
+
 from agent.i18n import t
 from hermes_cli.cli_commands_session_tools import _t
+
+
+def _quiet_lane_setup(wt_info) -> None:
+    """Run the lane's setup without printing: the slash worker's stdout is its RPC channel once
+    the command's reply is sent, so the outcome is only recorded for ``/worktree`` to show."""
+    from agent import project_setup
+    from hermes_cli.config import load_config
+    try:
+        report = project_setup.bootstrap_lane(load_config(), lane=wt_info["path"], repo_root=wt_info["repo_root"])
+    except Exception:  # health: allow BLE001 -- setup is advisory; the lane is already usable
+        report = {"status": "failed"}
+    if report is None:
+        wt_info.pop("setup", None)
+    else:
+        wt_info["setup"] = report["status"]
+
+
+def start_lane_setup(cli, wt_info) -> threading.Thread | None:
+    """Run the user's ``phase: worktree`` setup tasks for a tree ``/worktree new`` just entered, off the
+    input thread so the prompt stays usable; the interactive CLI prints readiness when it is known.
+
+    Only the user's typed ``/worktree new`` reaches this, and ``bootstrap_lane`` runs only tasks the user
+    declared in their own config with current consent (it never prompts)."""
+    from agent import project_setup
+    from hermes_cli.config import load_config
+    from hermes_cli.worktree_ops import _bootstrap_lane
+    try:  # the same selection a retry from inside the lane makes (repo-bound tasks included)
+        if not project_setup.select_tasks(project_setup.configured_tasks(load_config()),
+                                          phase=project_setup.LANE_PHASE, root=wt_info["path"]):
+            return None
+    except Exception:  # health: allow BLE001 -- an unreadable config runs nothing
+        return None
+    wt_info["setup"] = "running"
+    print(f"  {_t('worktree.setup_running')}")
+    interactive = getattr(cli, "_app", None) is not None
+    thread = threading.Thread(target=_bootstrap_lane if interactive else _quiet_lane_setup, args=(wt_info,),
+                              name="worktree-lane-setup", daemon=True)
+    thread.start()
+    return thread
 
 
 def enter_new_worktree(cli, wt_info) -> bool:

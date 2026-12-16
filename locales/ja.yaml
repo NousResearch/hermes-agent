@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ ワークツリーを作成しましたが、移動できませんでした: {error}"
       ready: "✅ ワークツリーの準備ができました: {path}"
       tools_in_worktree: "ターミナルとファイルのツールは、以降ワークツリー内で動作します。"
+      setup_running: "⏳ ワークツリーのセットアップをバックグラウンドで実行中です。準備ができたかは /worktree で確認できます。"
+      setup_status: "ワークツリーのセットアップ: {status}"
     personality:
       title: "(^o^)/ パーソナリティ"
       none_option: "(パーソナリティのオーバーレイなし)"

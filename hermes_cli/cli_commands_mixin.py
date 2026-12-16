@@ -823,6 +823,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
             if active:
                 _pr(f"  {_t('worktree.active', path=active['path'])}",
                     f"  {_t('worktree.branch', branch=active['branch'])}")
+                if active.get("setup"):
+                    print(f"  {_t('worktree.setup_status', status=active['setup'])}")
             else:
                 print(f"  {_t('worktree.none_active')}")
             if repo_root:
@@ -898,6 +900,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         _cli._active_worktree = wt_info
         _pr(f"  {_t('worktree.ready', path=wt_info['path'])}",
             f"  {_t('worktree.branch', branch=wt_info['branch'])}", f"  {_t('worktree.tools_in_worktree')}")
+        from hermes_cli.cli_commands_worktree import start_lane_setup
+        start_lane_setup(self, wt_info)
 
     # ---- /personality, /pet, /hatch -------------------------------------------------------
     def _handle_personality_command(self, cmd: str):

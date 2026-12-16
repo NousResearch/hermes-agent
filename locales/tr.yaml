@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ Worktree oluşturuldu ancak içine girilemedi: {error}"
       ready: "✅ Worktree hazır: {path}"
       tools_in_worktree: "Terminal ve dosya araçları artık worktree içinde çalışıyor."
+      setup_running: "⏳ Worktree kurulumu arka planda çalışıyor; hazır olduğunda /worktree gösterir."
+      setup_status: "Worktree kurulumu: {status}"
     personality:
       title: "(^o^)/ Kişilikler"
       none_option: "(kişilik katmanı yok)"

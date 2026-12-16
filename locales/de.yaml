@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ Worktree erstellt, konnte aber nicht hineinwechseln: {error}"
       ready: "✅ Worktree bereit: {path}"
       tools_in_worktree: "Terminal- und Datei-Tools arbeiten jetzt im Worktree."
+      setup_running: "⏳ Die Lane-Einrichtung läuft im Hintergrund; /worktree zeigt, wann sie bereit ist."
+      setup_status: "Lane-Einrichtung: {status}"
     personality:
       title: "(^o^)/ Persönlichkeiten"
       none_option: "(kein Persönlichkeits-Overlay)"

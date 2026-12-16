@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ Cruthaíodh an worktree ach níorbh fhéidir dul isteach ann: {error}"
       ready: "✅ Worktree réidh: {path}"
       tools_in_worktree: "Oibríonn uirlisí teirminéil agus comhad sa worktree anois."
+      setup_running: "⏳ Tá socrú an worktree ag rith sa chúlra; taispeánann /worktree nuair atá sé réidh."
+      setup_status: "Socrú an worktree: {status}"
     personality:
       title: "(^o^)/ Pearsantachtaí"
       none_option: "(gan forleagan pearsantachta)"

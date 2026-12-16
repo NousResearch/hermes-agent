@@ -160,8 +160,13 @@ function PhonePresenceRow() {
 }
 
 /** After a test: where a real alert would land. The phone line never claims delivery. */
-function AlertRouteReport({ route }: { route: AlertRoute }) {
+function AlertRouteReport({ route }: { route: AlertRoute | null }) {
   const { t } = useI18n()
+
+  if (!route) {
+    return null
+  }
+
   const copy = t.settings.notifications.route
 
   return (
@@ -232,7 +237,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
         {copy.test}
       </Button>
       <Caption>{copy.focusedHint}</Caption>
-      {route && <AlertRouteReport route={route} />}
+      <AlertRouteReport route={route} />
     </div>
   )
 

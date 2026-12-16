@@ -5,7 +5,7 @@ import stat
 from pathlib import Path
 
 from agent.system_prompt import _agent_home
-from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from hermes_constants import get_hermes_home
 
 logger = logging.getLogger(__name__)
 _FILE_MAX_BYTES = 64 * 1024
@@ -55,17 +55,14 @@ def resolve_review_prompt(agent, name, default, explicit=False):
     if isinstance(override, str) and override and override != default:
         return override
     home = _agent_home(agent) or get_hermes_home()
-    token = set_hermes_home_override(home)
     try:
-        from hermes_cli.config import load_config_readonly
+        from hermes_cli.config_store import ConfigLayer, ConfigStore
 
-        agent_config = load_config_readonly().get("agent", {})
+        agent_config = ConfigStore.for_home(home).read(ConfigLayer.MERGED, readonly=True).get("agent", {})
         config = agent_config.get("review_prompts") if isinstance(agent_config, dict) else None
     except (ImportError, OSError, ValueError) as exc:
         logger.warning("Background review config unreadable (%s); using default", type(exc).__name__)
         return default
-    finally:
-        reset_hermes_home_override(token)
     if not isinstance(config, dict):
         return default
     kind = _KINDS[name]

@@ -490,6 +490,17 @@ destructive changes directly. The default is an empty list.
 
 ### Custom review prompts
 
+```yaml
+agent:
+  review_prompts:
+    memory: null
+    memory_file: ""
+    skill: null
+    skill_file: prompts/skill.md
+    combined: null
+    combined_file: ""
+```
+
 Set `agent.review_prompts.{memory,skill,combined}` to inline text, or the matching
 `{memory,skill,combined}_file` to a regular UTF-8 file (maximum 64 KiB).
 Precedence: a programmatic agent override → inline text → file → shipped default.

@@ -1,3 +1,4 @@
+import { type GatewayFailureKind, gatewayFailureKind } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
@@ -271,6 +272,16 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   }
 ]
 
+/** The sentence for each gateway transport failure (`notifications.errors.*`). */
+const GATEWAY_FAILURE_COPY = {
+  connection_changed: 'gatewayConnectionChanged',
+  disconnected: 'gatewayDisconnected',
+  no_reply: 'gatewayNoReply',
+  not_connected: 'gatewayNotConnected',
+  restarting: 'gatewayRestarting',
+  unreachable: 'gatewayUnreachable'
+} as const satisfies Record<GatewayFailureKind, string>
+
 function summarizeErrorMessage(message: string, fallback: string) {
   const rule = ERROR_SUMMARIES.find(r => r.test(message))
 
@@ -405,6 +416,18 @@ export function readableError(
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
+  // A transport failure (no answer in time, a dropped or replaced connection, a dial that never opened) is
+  // named in words; its wire text, which carries the method, stays in the detail for support.
+  const transport = gatewayFailureKind(error)
+
+  if (transport) {
+    return {
+      message: translateNow(`notifications.errors.${GATEWAY_FAILURE_COPY[transport]}`),
+      detail: cleaned,
+      category: transport === 'no_reply' ? 'timeout' : 'other'
+    }
+  }
+
   const keyRejection = apiKeyRejection(cleaned)
 
   if (keyRejection) {

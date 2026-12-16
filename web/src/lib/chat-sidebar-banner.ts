@@ -5,7 +5,7 @@
  * Pure helpers so the wording is testable without React.
  */
 
-import { WS_CLOSE_GATEWAY_LOST, WS_CLOSE_GATEWAY_UNAVAILABLE, isRelayGatewayCloseCode } from '@hermes/shared'
+import { gatewayFailureKind, WS_CLOSE_GATEWAY_LOST, WS_CLOSE_GATEWAY_UNAVAILABLE, isRelayGatewayCloseCode } from '@hermes/shared'
 
 /** The side panel could not connect; the chat itself is unaffected. */
 export const SIDECAR_DISCONNECTED_MESSAGE =
@@ -33,21 +33,16 @@ export function isSidecarRelayMessage(message: string | null): boolean {
   return message === SIDECAR_GATEWAY_UNAVAILABLE_MESSAGE || message === SIDECAR_GATEWAY_LOST_MESSAGE
 }
 
-/** Transport-level texts the shared JSON-RPC client can throw. All mean "sidecar down". */
-const SIDECAR_TRANSPORT_ERRORS = [
-  'WebSocket connection failed',
-  'WebSocket closed',
-  'gateway not connected',
-  'Session token not available',
-  'heartbeat acknowledgement timed out',
-  'WebSocket stalled: liveness probe failed'
-]
+/** The side panel's requests got no answer in time; the socket is still up. */
+export const SIDECAR_NO_REPLY_MESSAGE =
+  "The chat side panel isn't getting answers from Hermes right now; it may be busy. Chat still works. Click Reconnect side panel to try again."
 
 /**
  * Map a sidecar connect/RPC error to the banner sentence. Relay close codes
- * (4513/4514) get transient gateway-reconnecting copy; other transport jargon
- * collapses to SIDECAR_DISCONNECTED_MESSAGE; anything else (a real gateway
- * error payload, e.g. a bad profile name) is shown as-is.
+ * (4513/4514) get transient gateway-reconnecting copy; a missed reply gets the
+ * busy sentence; every other transport failure (gatewayFailureKind) collapses to
+ * SIDECAR_DISCONNECTED_MESSAGE; anything else (a real gateway error payload,
+ * e.g. a bad profile name) is shown as-is.
  */
 export function sidecarErrorMessage(raw: string): string {
   if (raw.includes(`code ${WS_CLOSE_GATEWAY_UNAVAILABLE}`) || raw.includes('gateway_unavailable')) {
@@ -56,7 +51,12 @@ export function sidecarErrorMessage(raw: string): string {
   if (raw.includes(`code ${WS_CLOSE_GATEWAY_LOST}`) || raw.includes('gateway_lost')) {
     return SIDECAR_GATEWAY_LOST_MESSAGE
   }
-  return SIDECAR_TRANSPORT_ERRORS.some(needle => raw.includes(needle)) ? SIDECAR_DISCONNECTED_MESSAGE : raw
+  const kind = gatewayFailureKind(raw)
+  if (kind === 'no_reply') {
+    return SIDECAR_NO_REPLY_MESSAGE
+  }
+  // The sidecar's own token fetch (no socket yet) is also "could not connect".
+  return kind || raw.includes('Session token not available') ? SIDECAR_DISCONNECTED_MESSAGE : raw
 }
 
 /** Parsed credential warning from the gateway's `_probe_credentials`. */

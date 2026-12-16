@@ -7,6 +7,7 @@ BasePlatformAdapter hands text and local attachments to the adapter in one call,
 and EmailAdapter sends them as one multipart MIME message.
 """
 import os
+import smtplib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -96,3 +97,33 @@ async def test_text_and_media_image_are_one_email(tmp_path):
         assert "Die Skizze ist dabei." in bodies[0].get_payload(decode=True).decode("utf-8")
         attachments = _parts(sent, "application/octet-stream", "attachment")
         assert [p.get_filename() for p in attachments] == ["skizze.png"]
+
+
+@pytest.mark.asyncio
+async def test_refused_combined_mail_still_delivers_text_and_fitting_files(tmp_path):
+    big = tmp_path / "big.txt"
+    big.write_text("x" * 5000, encoding="utf-8")
+    small = tmp_path / "small.txt"
+    small.write_text("ok", encoding="utf-8")
+    adapter = _email_adapter()
+    adapter._message_handler = AsyncMock(
+        return_value=f"Here are the files.\nMEDIA:{big}\nMEDIA:{small}")
+    accepted = []
+
+    def send_message(msg):
+        if len(msg.as_bytes()) > 3000:
+            raise smtplib.SMTPSenderRefused(552, b"message size exceeds limit", "hermes@test.com")
+        accepted.append(msg)
+
+    with patch("smtplib.SMTP") as mock_smtp:
+        mock_smtp.return_value.send_message.side_effect = send_message
+        source = SessionSource(platform=Platform.EMAIL, chat_id="user@test.com")
+        await adapter._process_message_background(
+            MessageEvent(text="send them", source=source), "session")
+
+    bodies = [p.get_payload(decode=True).decode("utf-8")
+              for msg in accepted for p in _parts(msg, "text/plain", "")]
+    assert any("Here are the files." in body for body in bodies)
+    assert any("big.txt" in body for body in bodies)  # the user is told what did not arrive
+    assert [p.get_filename() for msg in accepted
+            for p in _parts(msg, "application/octet-stream", "attachment")] == ["small.txt"]

@@ -41,11 +41,18 @@ def combined_attachment_paths(extracted: Any) -> Optional[list[str]]:
 
 async def _send_combined(adapter: Any, event: Any, session_key: str, text_content: str,
                          metadata: dict[str, Any], *, reply_to: Optional[str],
-                         attachments: list[str], record_delivery: Callable) -> None:
-    """Ledger bracket around one adapter call carrying the final text and all attachments."""
+                         attachments: list[str], record_delivery: Callable) -> bool:
+    """Ledger bracket around one adapter call carrying the final text and all attachments.
+
+    A failed combined send (one oversized file, a dropped connection) sends the text on its
+    own and returns False: the caller still owes the attachments. A timeout may already have
+    been accepted, so it is not sent again.
+    """
+    attachments_owed = False
 
     async def _send(delivery_adapter: Any, obligation_id: Optional[str],
                     send_metadata: dict[str, Any]) -> Any:
+        nonlocal attachments_owed
         logger.info("[%s] Sending response (%d chars) with %d attachment(s) to %s",
                     delivery_adapter.name, len(text_content), len(attachments),
                     event.source.chat_id)
@@ -54,15 +61,21 @@ async def _send_combined(adapter: Any, event: Any, session_key: str, text_conten
         result = await delivery_adapter.send_text_with_attachments(
             chat_id=event.source.chat_id, content=text_content, file_paths=attachments,
             reply_to=reply_to, metadata=send_metadata)
-        stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         if not result.success:
             logger.warning("[%s] Combined final delivery failed: %s", adapter.name, result.error)
+            if not adapter._is_timeout_error(result.error or ""):
+                attachments_owed = True
+                result = await delivery_adapter._send_with_retry(
+                    chat_id=event.source.chat_id, content=text_content, reply_to=reply_to,
+                    metadata=send_metadata)
+        stop_reply_clock(delivery_adapter, event.source.chat_id, result)
         return result
 
     result, _delivery_adapter = await ledger_bracket(
         adapter, event, session_key, text_content, _send, metadata=metadata,
         is_ephemeral_response=False)
     record_delivery(result)
+    return not attachments_owed
 
 
 async def deliver_final_response(
@@ -82,11 +95,12 @@ async def deliver_final_response(
     if attachments:
         logger.info("[%s] Sending final response with %d attachment(s) in one message",
                     adapter.name, len(attachments))
-        await _send_combined(
-            adapter, event, session_key, text_content, metadata, reply_to=reply_to,
-            attachments=attachments, record_delivery=record_delivery)
-        return
-    if text_content and not tts_caption_delivered and not voice_only:
+        if await _send_combined(
+                adapter, event, session_key, text_content, metadata, reply_to=reply_to,
+                attachments=attachments, record_delivery=record_delivery):
+            return
+        delivery_attempted = True
+    elif text_content and not tts_caption_delivered and not voice_only:
         await adapter._send_final_text(
             event, session_key, text_content, metadata,
             is_ephemeral_response, ephemeral_ttl, record_delivery)

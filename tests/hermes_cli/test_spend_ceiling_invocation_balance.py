@@ -132,3 +132,28 @@ def test_final_receipt_carries_the_gateway_settled_completion_spend():
     plain.connection = client.connection
     plain._state = client._state
     assert _settled_spend_result(SimpleNamespace(agent=plain), {"final_response": "x"}) == {"final_response": "x"}
+
+
+@pytest.mark.parametrize("strict", [True, False])
+def test_final_receipt_carries_a_strict_stop_from_an_unmetered_attached_completion(strict):
+    """A completion this run started went unmetered in the gateway (no usage) while the known total stays
+    under the limit: a ``--require-pricing`` run's final receipt is a pricing stop (exit 5), never a
+    success; without ``--require-pricing`` the total is only marked a lower bound."""
+    from hermes_cli.cli_single_query import _settled_spend_result, _single_query_exit_code
+    client = _client(1.0, strict=strict)
+    client.__dict__["_invocation_spend"] = spend_ceiling.InvocationSpend()
+    client.session_id = "s-1"
+    settled = {"spent_usd": 0.1, "unmetered": True}
+    client.connection = SimpleNamespace(call=lambda *a, **k: {"api_calls": 2, "invocation_spend": settled})
+    client._state = lambda: SimpleNamespace(info={}, apply_usage=lambda _s: None)
+    own = {"completed": True, "api_calls": 1, "spend_ceiling": {"ceiling_usd": 1.0, "estimated_usd": 0.1,
+                                                                "model_calls": 1, "cost_status": "estimated"}}
+    client._tally_spend(own)
+    final = _settled_spend_result(SimpleNamespace(agent=client), own)
+    assert final["spend_ceiling"]["cost_status"] == "unknown"
+    if strict:
+        assert final["spend_ceiling"]["stop"] == "unpriced"
+        assert final["spend_ceiling"]["cause"] == "response_unmetered"
+        assert _single_query_exit_code(final) == spend_ceiling.UNPRICED_EXIT_CODE
+    else:
+        assert not final["spend_ceiling"].get("stop") and _single_query_exit_code(final) == 0

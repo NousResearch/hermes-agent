@@ -1552,7 +1552,8 @@ class GatewayAgent:
     def settled_spend_receipt(self, result):
         """*result* with its spend report raised to what the gateway settled for this run by now (the
         one-shot's final receipt). A total at or past the limit is a ceiling stop: the gateway stopped a
-        completion there."""
+        completion there. Unmetered spend under ``--require-pricing`` is a pricing stop (as
+        ``spend_ceiling.stop_before_call`` rules it, checked first), whatever the known total."""
         report = (result or {}).get("spend_ceiling") if isinstance(result, dict) else None
         if not isinstance(report, dict) or getattr(self, "spend_ceiling_usd", None) is None:
             return result
@@ -1561,6 +1562,8 @@ class GatewayAgent:
         report = {**report, "estimated_usd": round(spent, 6)}
         if getattr(self, "spend_ceiling_prior_unmetered", False):
             report["cost_status"] = "unknown"
+            if not report.get("stop") and getattr(self, "spend_ceiling_strict", False):
+                report.update(stop="unpriced", cause="response_unmetered")
         ceiling = report.get("ceiling_usd")
         if not report.get("stop") and isinstance(ceiling, (int, float)) and spent >= ceiling:
             report.update(stop="ceiling", overshoot_usd=round(spent - ceiling, 6))

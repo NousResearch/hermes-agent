@@ -45,6 +45,9 @@ def _error(message: str, failure_class: str, **extra) -> dict[str, Any]:
 
 
 MUTES_FILE = "muted.json"
+# Private key an _apply closure may put in its success extras: ``{old entry: new entry}`` for each
+# entry it rewrote in place. Popped by ``_mutate``; it drives where a mute follows the rewrite.
+_REWRITES = "_rewrites"
 
 
 def _store_target(filename: str) -> str:
@@ -173,6 +176,15 @@ def _stale_entry_message(entry: str) -> str:
             f"pending record has been preserved.")
 
 
+def _single_rewrite(before: list[str], after: list[str]) -> dict[str, str]:
+    """``{old: new}`` when *after* is *before* with exactly one entry rewritten in place, else {}.
+    For closures that do not report identity: only a one-position change is unambiguous."""
+    if len(before) != len(after):
+        return {}
+    changed = [(old, new) for old, new in zip(before, after) if old != new]
+    return dict(changed) if len(changed) == 1 else {}
+
+
 # Optional third value of an _apply closure: a dict merged into the success payload —
 # e.g. the full text an entry-level replace overwrote, so a whole-entry write is never
 # silent about the loss (#117952). Same convention as _error(**extra).
@@ -249,8 +261,7 @@ class MemoryStore:
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
-            # Deduplicate (order-preserving, first occurrence wins).
-            entries = list(dict.fromkeys(self._read_file(path)))
+            entries, muted = self._read_entries_and_mutes(target, path)
             self._set_entries(target, entries)
             # External writers (MCP bridges, hand edits) can exceed the cap; the limit only fires on
             # add/replace, so the oversized block would silently ride in the prompt while every later
@@ -260,9 +271,21 @@ class MemoryStore:
                                "further additions are blocked until it is back under the limit.",
                                path.name, count, limit)
             # A muted entry stays on record (live list, file, Journey) but a new chat never sees it.
-            muted = self.muted_fingerprints(target)
             self._system_prompt_snapshot[target] = self._render_block(
                 target, [_sanitize(e, path.name) for e in entries if memory_fingerprint(e) not in muted])
+
+    def _read_entries_and_mutes(self, target: str, path: Path) -> tuple[list[str], set[str]]:
+        """Deduplicated entries (first occurrence wins) and the target's mutes, read under the
+        target's lock, which every write and every mute change holds: a reworded muted entry is
+        never seen before its mute has moved with it. A lock that cannot be taken (read-only
+        dir, a Windows lock timeout) falls back to an unlocked read rather than failing startup."""
+        def _read():
+            return list(dict.fromkeys(self._read_file(path))), self.muted_fingerprints(target)
+        try:
+            with self._file_lock(path):
+                return _read()
+        except OSError:
+            return _read()
 
     @staticmethod
     @contextmanager
@@ -391,6 +414,7 @@ class MemoryStore:
                     return _drift_error(path, self._drift_backup(target, raw))
                 return result
             extra_fields = dict(result[2]) if len(result) > 2 else {}
+            rewrites = extra_fields.pop(_REWRITES, None)
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
@@ -407,8 +431,9 @@ class MemoryStore:
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
-            self._write_file(path, result[0])
-            self._carry_mutes(target, before, result[0])
+            if rewrites is None:  # a closure that does not report identity (Journey edit)
+                rewrites = _single_rewrite(before, result[0])
+            self._write_with_mutes(target, path, result[0], before, rewrites)
             return self._success_response(target, result[1], **extra_fields)
 
     def add(self, target: str, content: str) -> dict[str, Any]:
@@ -424,7 +449,7 @@ class MemoryStore:
                 return self._success_response(target, "Entry already exists (no duplicate added).")
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
-            return entries + [content], "Entry added."
+            return entries + [content], "Entry added.", {_REWRITES: {}}
         # Append-only: skip the drift guard (appending never clobbers foreign
         # content) but still refuse a failed read — add rewrites the WHOLE file.
         return self._mutate(target, _add, skip_drift=True)
@@ -475,7 +500,7 @@ class MemoryStore:
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
-                "patched_entry_before": before, "patched_entry_after": after}
+                "patched_entry_before": before, "patched_entry_after": after, _REWRITES: {before: after}}
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -518,31 +543,37 @@ class MemoryStore:
                 return idx
             replaced = entries[:idx] + ([] if new_content is None else [new_content]) + entries[idx + 1:]
             if new_content is None:
-                return replaced, "Entry removed.", {"removed_entry": entries[idx]}
+                return replaced, "Entry removed.", {"removed_entry": entries[idx], _REWRITES: {}}
             new_total = len(ENTRY_DELIMITER.join(replaced))
             if new_total > limit:
                 return self._failure_with_entries(target, (
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
-            return replaced, "Entry replaced.", {"replaced_entry": entries[idx]}
+            return replaced, "Entry replaced.", {"replaced_entry": entries[idx], _REWRITES: {entries[idx]: new_content}}
         return self._mutate(target, _apply)
 
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
-                        matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        matched_entry: Optional[str] = None,
+                        origins: Optional[list] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
         Previous content is captured before each replace/remove, under the store lock.
         It is published only after the entire batch has been validated and persisted.
         A staged op's *matched_entry* selects exactly that entry, as in ``_locate``.
+        *origins*, kept index-aligned with *working*, names the stored entry each working entry
+        descends from (None for an add): a rewrite keeps its origin, a remove drops it.
         """
+        if origins is None:
+            origins = list(working)
         if act == "add":
             if not content:
                 return f"{pos}: content is required.", None, "missing_content", None
             if content not in working:  # idempotent -- skip duplicate, don't fail the batch
                 working.append(content)
+                origins.append(None)
             return None, None, "none", None
         if act not in ("replace", "remove", "patch"):
             return f"{pos}: unknown action. Use add, patch, or remove.", None, "invalid_args", None
@@ -569,6 +600,8 @@ class MemoryStore:
         previous_content = working[idx]
         if act != "patch":
             working[idx:idx + 1] = [content] if act == "replace" else []
+            if act == "remove":
+                del origins[idx]
             return None, previous_content, "none", None
         patched, message, failure_class = _patch_entry(previous_content, old_text, content)
         if patched is None:
@@ -605,6 +638,7 @@ class MemoryStore:
 
         def _apply(entries, limit):
             working = list(entries)  # only committed if the whole batch validates
+            origins: list[Optional[str]] = list(entries)  # stored entry each working entry came from
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
             for i, op in enumerate(ops):
@@ -614,7 +648,7 @@ class MemoryStore:
                     content, old_text = content.strip(), old_text.strip()
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"))
+                    op.get("matched_entry"), origins)
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
@@ -660,6 +694,7 @@ class MemoryStore:
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
+            replaced_fields[_REWRITES] = {o: e for o, e in zip(origins, working) if o is not None and o != e}
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
 
@@ -689,23 +724,42 @@ class MemoryStore:
         with self._file_lock(path):
             mutes = self._read_mutes()
             mutes[target] = list(dict.fromkeys(change(mutes.get(target, []))))
-            atomic_write_text(path, json.dumps(mutes, indent=2, sort_keys=True), tmp_prefix=".mutes_")
+            self._write_mutes(mutes)
+
+    def _write_mutes(self, mutes: dict[str, list[str]]) -> None:
+        atomic_write_text(self._mutes_path(), json.dumps(mutes, indent=2, sort_keys=True), tmp_prefix=".mutes_")
 
     def set_muted(self, target: str, fingerprint: str, muted: bool) -> None:
-        self._update_mutes(target, lambda fps: [*fps, fingerprint] if muted else [f for f in fps if f != fingerprint])
+        """Lock order is always the target's memory lock, then the ledger lock (``_mutate`` too):
+        a mute can never land between a rewrite's file write and its mute transfer."""
+        with self._file_lock(self._path_for(target)):
+            self._update_mutes(target, lambda fps: [*fps, fingerprint] if muted else [f for f in fps if f != fingerprint])
 
-    def _carry_mutes(self, target: str, before: list[str], after: list[str]) -> None:
-        """An in-place rewrite (replace / patch / Journey edit keeps the entry's position) of a
-        muted entry stays muted: the reworded text is the same subject the user silenced. Only a
-        same-length write can be mapped entry for entry; removed entries keep their key, so the
-        identical text coming back later is still muted."""
-        muted = self.muted_fingerprints(target)
-        if not muted or len(before) != len(after):
+    def _write_with_mutes(self, target: str, path: Path, after: list[str], before: list[str],
+                          rewrites: dict[str, str]) -> None:
+        """Persist *after* (caller holds the target lock) and move each rewritten muted entry's
+        mute to its new text. The reworded text is the same subject the user silenced; the old
+        key goes, so an unmute later is not undone by the text being reverted. A removed entry
+        keeps its key: the identical text coming back is still muted. The new key is recorded
+        before the file write and the old one dropped after it, and both happen under the ledger
+        lock, so a failed write moves nothing and no reader sees the new text unmuted."""
+        moves = {memory_fingerprint(old): memory_fingerprint(new) for old, new in rewrites.items()
+                 if new not in before}  # rewritten onto an entry that already existed: not the same subject
+        if not set(moves) & self.muted_fingerprints(target):
+            self._write_file(path, after)
             return
-        moved = {memory_fingerprint(old): memory_fingerprint(new) for old, new in zip(before, after)
-                 if old != new and old not in after and memory_fingerprint(old) in muted}
-        if moved:
-            self._update_mutes(target, lambda fps: [*fps, *moved.values()])
+        with self._file_lock(self._mutes_path()):
+            mutes = self._read_mutes()
+            fps = mutes.get(target, [])
+            moved = {old: new for old, new in moves.items() if old in fps}
+            self._write_mutes({**mutes, target: list(dict.fromkeys([*fps, *moved.values()]))})
+            try:
+                self._write_file(path, after)
+            except BaseException:
+                self._write_mutes(mutes)
+                raise
+            kept = [f for f in fps if f not in moved or f in moved.values()]
+            self._write_mutes({**mutes, target: list(dict.fromkeys([*kept, *moved.values()]))})
 
     def format_for_system_prompt(self, target: str) -> Optional[str]:
         """Frozen load-time snapshot (NOT live state — mid-session writes don't touch

@@ -5,7 +5,7 @@
       "stable": 1836,
       "volatile": 1247
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -38,7 +38,7 @@
       "stable": 1225,
       "volatile": 1247
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -71,7 +71,7 @@
       "stable": 1646,
       "volatile": 1245
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -104,7 +104,7 @@
       "stable": 2420,
       "volatile": 1243
     },
-    "tool_tokens": 10824,
+    "tool_tokens": 10804,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -137,7 +137,7 @@
       "stable": 1225,
       "volatile": 1247
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -170,7 +170,7 @@
       "stable": 1018,
       "volatile": 1247
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -203,7 +203,7 @@
       "stable": 1552,
       "volatile": 1248
     },
-    "tool_tokens": 11399,
+    "tool_tokens": 11380,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -237,7 +237,7 @@
       "stable": 1244,
       "volatile": 1248
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",
@@ -270,7 +270,7 @@
       "stable": 1330,
       "volatile": 1248
     },
-    "tool_tokens": 10744,
+    "tool_tokens": 10724,
     "tools": [
       "browser_cdp",
       "browser_dialog",

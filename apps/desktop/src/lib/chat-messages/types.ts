@@ -86,6 +86,9 @@ export type ChatMessage = {
    *  Drives the error card's layer label + actions; absent on older
    *  backends, where the card falls back to generic copy. */
   errorSurface?: ErrorSurface
+  /** Paint-only (lib/chat-messages/error-cards.ts): an error a later reply in this chat
+   *  already got past. Rendered as one muted history line, never as a live card. */
+  resolvedError?: { error: string; surface?: ErrorSurface }
   branchGroupId?: string
   hidden?: boolean
   /** Sealed mid-turn commentary (`message.interim`) — rendered without the

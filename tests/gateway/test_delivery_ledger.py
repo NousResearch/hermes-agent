@@ -925,3 +925,25 @@ class TestOwnerAlivePidProbe:
 
         monkeypatch.setattr(status, "_pid_exists", boom)
         assert dl._owner_alive(12345, 999) is False
+
+    def test_fallback_uses_pid_exists_stdlib_when_status_unavailable(self, monkeypatch):
+        import builtins
+        import sys
+        from hermes_cli import _subprocess_compat as compat
+
+        real_import = builtins.__import__
+
+        def fail_gateway_status(name, globals=None, locals=None, fromlist=(), level=0):
+            if name == "gateway.status":
+                raise ImportError("gateway.status unavailable")
+            return real_import(name, globals, locals, fromlist, level)
+
+        seen: list[int] = []
+        self._no_start_time(monkeypatch)
+        monkeypatch.setattr(builtins, "__import__", fail_gateway_status)
+        monkeypatch.delitem(sys.modules, "gateway.status", raising=False)
+        monkeypatch.setattr(compat, "pid_exists_stdlib", lambda pid: (seen.append(pid), pid == 5151)[1])
+
+        assert dl._owner_alive(5151, None) is True
+        assert dl._owner_alive(6161, None) is False
+        assert seen == [5151, 6161]

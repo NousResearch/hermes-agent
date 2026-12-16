@@ -810,6 +810,25 @@ const OPEN_BRACKET_REFERENCE = '&#x5B;'
 const OPEN_BRACKET_REFERENCE_RE = /&#x5B;/i
 
 function encodeEscapedOpenBrackets(text: string): string {
+  if (!text.includes('\\[')) {
+    return text
+  }
+  const lines = text.split('\n')
+  const code = markdownCodeLines(lines)
+  // Keep multiline inline code and math together between indented examples.
+  const out: string[] = []
+  let start = 0
+  for (let i = 1; i <= lines.length; i++) {
+    if (i === lines.length || code[i] !== code[start]) {
+      const block = lines.slice(start, i).join('\n')
+      out.push(code[start] ? block : encodeProseBrackets(block))
+      start = i
+    }
+  }
+  return out.join('\n')
+}
+
+function encodeProseBrackets(text: string): string {
   return splitInlineCode(text)
     .map((part, codeIndex) =>
       codeIndex % 2 === 1 || !part.includes('\\[')
@@ -1653,7 +1672,7 @@ export function preprocessMarkdown(text: string): string {
   // Parse links on the same math-normalized prose the renderer sees. Otherwise
   // two prices can hide a whole link inside a spurious inline math span.
   const segments = splitFencedCode(strippedEmptyFences).map(segment => {
-    if (segment.code || !/[\\$]/.test(segment.text)) {
+    if (segment.code) {
       return segment
     }
     const { text: prose, restore } = liftDirectives(segment.text, false)

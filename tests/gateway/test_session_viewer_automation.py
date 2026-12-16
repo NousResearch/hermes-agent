@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from persistence.core.errors import AuthorityRefusal
+
 
 @pytest_asyncio.fixture
 async def owner(tmp_path, monkeypatch):
@@ -256,3 +258,18 @@ async def test_control_read_uses_committed_state_while_a_writer_is_held(owner):
     assert later['goal']['title'] == 'B'
     assert later['loop']['prompt'] == 'B'
     assert later['heartbeat']['prompt'] == 'B'
+
+
+@pytest.mark.asyncio
+async def test_a_tick_with_no_reply_completes_without_a_model_route(owner):
+    def unavailable(source, session_key):
+        raise AuthorityRefusal('launch_credentials_unavailable')
+
+    await owner.call('loop', 'set', '/recap', interval_seconds=60, until='tests pass')
+    await owner.call('loop', 'fire_tick')
+    owner.authority.runner._goal_judge_runtime = unavailable
+
+    reply = await owner.call('loop', 'complete_tick', '')  # a slash-command tick has no reply to judge
+
+    state = json.loads(reply['state'])
+    assert state['awaiting_response'] is False and not state['queued_turn']

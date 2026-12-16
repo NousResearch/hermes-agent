@@ -7,6 +7,7 @@
 //! a clearly delimited `<skill_context>` block and prepended to the user's own
 //! task text, producing a single self-contained user message.
 
+use crate::frontmatter::{is_dangerous_invisible, is_line_break};
 use crate::registry::SkillRecord;
 
 /// A skill invocation rendered as a user-channel message.
@@ -47,14 +48,67 @@ pub fn build_user_message_injection(
     body: &str,
     user_prompt: &str,
 ) -> SkillInjection {
+    let skill_name = sanitize_skill_name(&skill.name);
+    let safe_body = neutralize_skill_context_delimiters(body);
     let rendered_user_message = format!(
-        "<skill_context name=\"{}\">\n{body}\n</skill_context>\n\n{user_prompt}",
-        skill.name
+        "<skill_context name=\"{skill_name}\">\n{safe_body}\n</skill_context>\n\n{user_prompt}"
     );
     SkillInjection {
-        skill_name: skill.name.clone(),
+        skill_name,
         rendered_user_message,
     }
+}
+
+fn sanitize_skill_name(name: &str) -> String {
+    const MAX_NAME_BYTES: usize = 64;
+
+    let mut sanitized = String::new();
+    let mut input_bytes = 0_usize;
+    for ch in name.chars() {
+        input_bytes = input_bytes.saturating_add(ch.len_utf8());
+        if input_bytes > MAX_NAME_BYTES {
+            break;
+        }
+        if ch.is_control() || is_line_break(ch) || is_dangerous_invisible(ch) {
+            continue;
+        }
+        match ch {
+            '"' => sanitized.push_str("&quot;"),
+            '<' => sanitized.push_str("&lt;"),
+            '>' => sanitized.push_str("&gt;"),
+            _ => sanitized.push(ch),
+        }
+    }
+    sanitized
+}
+
+fn neutralize_skill_context_delimiters(body: &str) -> String {
+    let mut sanitized = String::with_capacity(body.len());
+    let mut cursor = 0_usize;
+    while let Some(relative) = body[cursor..].find('<') {
+        let index = cursor + relative;
+        sanitized.push_str(&body[cursor..index]);
+        if starts_skill_context_delimiter(&body.as_bytes()[index..]) {
+            sanitized.push_str("&lt;");
+        } else {
+            sanitized.push('<');
+        }
+        cursor = index + 1;
+    }
+    sanitized.push_str(&body[cursor..]);
+    sanitized
+}
+
+fn starts_skill_context_delimiter(bytes: &[u8]) -> bool {
+    let name = if let Some(name) = bytes.strip_prefix(b"</") {
+        name
+    } else if let Some(name) = bytes.strip_prefix(b"<") {
+        name
+    } else {
+        return false;
+    };
+    name.get(..b"skill_context".len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"skill_context"))
 }
 
 fn is_invocation_name(name: &str) -> bool {

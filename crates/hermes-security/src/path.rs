@@ -408,6 +408,51 @@ impl PathPolicy {
         }
     }
 
+    /// Remove a directory tree beneath the pinned workspace root without
+    /// following symbolic links. The workspace root itself is never removed.
+    pub fn remove_dir_recursive(&self, path: &Path) -> HermesResult<()> {
+        #[cfg(unix)]
+        {
+            let steps = self.parse_steps(path, false, false, "removal target")?;
+            let (mut stack, final_name) = self.walk_read_parent(&steps, path, "removal target")?;
+            let Some(file_name) = final_name else {
+                return Err(SecurityViolation::PathEscape(
+                    "refusing to remove the workspace root itself".to_owned(),
+                )
+                .into());
+            };
+            let stack_len = stack.len();
+            let resolved = self.path_from_stack(&stack, Some(&file_name));
+            let owned_parent = stack.pop().map(|(_, fd)| fd);
+            drop(stack);
+            let parent_fd = owned_parent
+                .as_ref()
+                .map_or_else(|| self.root_dir.as_fd(), AsFd::as_fd);
+            remove_open_dir_at(parent_fd, &file_name, &resolved, stack_len, 0)
+        }
+        #[cfg(not(unix))]
+        {
+            validate_raw_path(path, false, "removal target")?;
+            let resolved = self.check_write(path)?;
+            if resolved == self.root {
+                return Err(SecurityViolation::PathEscape(
+                    "refusing to remove the workspace root itself".to_owned(),
+                )
+                .into());
+            }
+            let meta = std::fs::symlink_metadata(&resolved)?;
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(SecurityViolation::PathEscape(format!(
+                    "removal target '{}' is not a real directory",
+                    resolved.display()
+                ))
+                .into());
+            }
+            std::fs::remove_dir_all(&resolved)?;
+            Ok(())
+        }
+    }
+
     /// Read an existing confined regular file of at most 16 MiB, transform its
     /// contents with `transform`, and atomically replace it inside the same pinned
     /// parent directory.
@@ -894,6 +939,100 @@ impl PathPolicy {
             out.push(tail);
         }
         out
+    }
+}
+
+#[cfg(unix)]
+const REMOVE_DIR_BATCH_SIZE: usize = 256;
+
+#[cfg(unix)]
+fn remove_open_dir_at(
+    parent_fd: BorrowedFd<'_>,
+    name: &OsStr,
+    resolved: &Path,
+    stack_len: usize,
+    depth: usize,
+) -> HermesResult<()> {
+    if stack_len.saturating_add(depth) >= MAX_WALK_DEPTH {
+        return Err(SecurityViolation::PathEscape(format!(
+            "removal target '{}' exceeds the maximum directory depth",
+            resolved.display()
+        ))
+        .into());
+    }
+    let directory = openat(
+        parent_fd,
+        name,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
+    .map_err(|err| classify_open_error(parent_fd, name, resolved, "removal target", err))?;
+    remove_dir_contents_at(directory.as_fd(), resolved, stack_len, depth)?;
+    drop(directory);
+    unlinkat(parent_fd, name, AtFlags::REMOVEDIR).map_err(std::io::Error::from)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn remove_dir_contents_at(
+    directory_fd: BorrowedFd<'_>,
+    resolved: &Path,
+    stack_len: usize,
+    depth: usize,
+) -> HermesResult<()> {
+    loop {
+        let scan_fd = openat(
+            directory_fd,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(std::io::Error::from)?;
+        let mut batch = Vec::new();
+        {
+            let mut entries = Dir::read_from(scan_fd.as_fd()).map_err(std::io::Error::from)?;
+            while let Some(entry) = entries.read() {
+                let entry = entry.map_err(std::io::Error::from)?;
+                let name_bytes = entry.file_name().to_bytes();
+                if name_bytes == b"." || name_bytes == b".." {
+                    continue;
+                }
+                batch.push((
+                    OsStr::from_bytes(name_bytes).to_os_string(),
+                    entry.file_type(),
+                ));
+                if batch.len() >= REMOVE_DIR_BATCH_SIZE {
+                    break;
+                }
+            }
+        }
+        drop(scan_fd);
+        if batch.is_empty() {
+            return Ok(());
+        }
+        for (name, raw_type) in batch {
+            let child = resolved.join(&name);
+            let entry_type = if raw_type == RustixFileType::Unknown {
+                statat(directory_fd, &name, AtFlags::SYMLINK_NOFOLLOW)
+                    .map(|stat| RustixFileType::from_raw_mode(stat.st_mode))
+                    .map_err(std::io::Error::from)?
+            } else {
+                raw_type
+            };
+            if entry_type == RustixFileType::Directory {
+                remove_open_dir_at(
+                    directory_fd,
+                    &name,
+                    &child,
+                    stack_len,
+                    depth.saturating_add(1),
+                )?;
+            } else {
+                // `unlinkat` without REMOVEDIR removes the link itself, never its
+                // target. A concurrent non-directory/directory swap fails closed.
+                unlinkat(directory_fd, &name, AtFlags::empty()).map_err(std::io::Error::from)?;
+            }
+        }
     }
 }
 

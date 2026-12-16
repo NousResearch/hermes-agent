@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsStr;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(unix)]
@@ -16,7 +18,7 @@ use std::time::UNIX_EPOCH;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesHome, HermesResult};
+use hermes_core::{HermesError, HermesHome, HermesResult, ensure_private_dir};
 use hermes_security::PathPolicy;
 use serde::{Deserialize, Serialize};
 use walkdir::WalkDir;
@@ -33,11 +35,19 @@ const DEFAULT_CATEGORY_DIR: &str = "custom";
 /// Description budget (chars) per entry in the compact catalog index.
 const INDEX_DESC_MAX_CHARS: usize = 110;
 
+/// Discovery and installation traversal limits.
+pub(crate) const MAX_SKILL_DISCOVERY_DEPTH: usize = 8;
+pub(crate) const MAX_DISCOVERED_SKILLS: usize = 1_024;
+pub(crate) const MAX_INSTALL_DEPTH: usize = 8;
+pub(crate) const MAX_INSTALL_FILES: usize = 128;
+pub(crate) const MAX_INSTALL_FILE_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_INSTALL_TOTAL_BYTES: u64 = 2 * 1024 * 1024;
+
 /// Maximum number of path-scoped stat, digest, and parsed-record entries retained by one registry.
 const FILE_CACHE_MAX_ENTRIES: usize = 2_048;
 
-/// Very large documents are parsed fresh rather than retained in the cache.
-const FILE_CACHE_MAX_DOCUMENT_BYTES: u64 = 256 * 1024;
+/// Oversized raw files or decoded records are never retained in the cache.
+const FILE_CACHE_MAX_DOCUMENT_BYTES: u64 = frontmatter::MAX_SKILL_FILE_BYTES as u64;
 
 /// Fresh timestamps can remain unchanged across a same-tick write, so they cannot back a cache hit yet.
 const RACY_STAT_WINDOW: Duration = Duration::from_secs(2);
@@ -171,7 +181,12 @@ impl SkillFileCache {
         record: SkillRecord,
         generation: u64,
     ) {
-        if !self.reuse_enabled || self.generation != generation || self.max_entries == 0 {
+        if !self.reuse_enabled
+            || self.generation != generation
+            || self.max_entries == 0
+            || signature.len > FILE_CACHE_MAX_DOCUMENT_BYTES
+            || record_approximate_bytes(&record) > frontmatter::MAX_SKILL_FILE_BYTES
+        {
             return;
         }
         let key = (source, path.to_path_buf());
@@ -310,7 +325,7 @@ impl SkillManager {
         read: F,
     ) -> HermesResult<SkillRecord>
     where
-        F: FnOnce() -> std::io::Result<String>,
+        F: FnOnce() -> HermesResult<String>,
     {
         let signature = FileSignature::from_metadata(metadata);
         let (cached, generation, racy_window) = {
@@ -364,7 +379,11 @@ impl SkillManager {
     /// Returns a [`HermesError`] if the scan cannot be completed.
     pub fn discover(&self) -> HermesResult<Vec<SkillRecord>> {
         let mut best: BTreeMap<String, SkillRecord> = BTreeMap::new();
+        let mut discovered_count = 0_usize;
         for (source, root) in &self.roots {
+            if discovered_count >= MAX_DISCOVERED_SKILLS {
+                break;
+            }
             let eff_root = effective_root(root);
             if !eff_root.is_dir() {
                 tracing::debug!(root = %eff_root.display(), source = ?source, "skill root missing; skipping");
@@ -372,7 +391,10 @@ impl SkillManager {
             }
             tracing::trace!(root = %eff_root.display(), "scanning skill root");
             let policy = PathPolicy::new(&eff_root)?;
-            for entry in WalkDir::new(&eff_root).follow_links(false) {
+            let walk = WalkDir::new(&eff_root)
+                .follow_links(false)
+                .max_depth(MAX_SKILL_DISCOVERY_DEPTH + 1);
+            for entry in walk {
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(err) => {
@@ -383,20 +405,32 @@ impl SkillManager {
                 if !entry.file_type().is_file() || entry.file_name() != OsStr::new(SKILL_FILE) {
                     continue;
                 }
-                let path = entry.path();
-                if let Err(err) = policy.check_read(path) {
-                    tracing::warn!(path = %path.display(), error = %err, "refusing unconfined skill read");
-                    continue;
+                if discovered_count >= MAX_DISCOVERED_SKILLS {
+                    tracing::warn!(
+                        limit = MAX_DISCOVERED_SKILLS,
+                        "skill discovery limit reached"
+                    );
+                    break;
                 }
-                let metadata = match entry.metadata() {
-                    Ok(metadata) => metadata,
+                discovered_count = discovered_count.saturating_add(1);
+                let path = entry.path();
+                let file = match policy.open_read(path) {
+                    Ok(file) => file,
+                    Err(err) => {
+                        tracing::warn!(path = %path.display(), error = %err, "refusing unconfined skill read");
+                        continue;
+                    }
+                };
+                let metadata = match file.metadata() {
+                    Ok(metadata) if metadata.is_file() => metadata,
+                    Ok(_) => continue,
                     Err(err) => {
                         tracing::warn!(path = %path.display(), error = %err, "skipping unstattable skill file");
                         continue;
                     }
                 };
                 let record = match self.cached_record_with_reader(*source, path, &metadata, || {
-                    std::fs::read_to_string(path)
+                    read_bounded_utf8_file(file, path, FILE_CACHE_MAX_DOCUMENT_BYTES)
                 }) {
                     Ok(record) => record,
                     Err(err) => {
@@ -474,6 +508,9 @@ impl SkillManager {
     /// Returns a [`HermesError`] on validation failure, conflict, or refusal.
     pub fn create(&self, fm: &SkillFrontmatter, body: &str) -> HermesResult<SkillRecord> {
         let rendered = frontmatter::render_skill_markdown(fm, body)?;
+        frontmatter::validate_ingested_document(&rendered)?;
+        let parsed = frontmatter::parse_skill_markdown(&rendered)?;
+        frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
         let skill_dir = self
             .home_skills_dir
             .join(category_dir_name(fm)?)
@@ -486,14 +523,9 @@ impl SkillManager {
                 target.display()
             ))));
         }
-        std::fs::create_dir_all(&skill_dir)?;
         write_file_confined(&self.home_skills_dir, &target, rendered.as_bytes())?;
         tracing::info!(skill = %fm.name, "created user skill");
-        Ok(record_from_parsed(
-            SkillSource::UserHome,
-            target,
-            &frontmatter::parse_skill_markdown(&rendered)?,
-        ))
+        Ok(record_from_parsed(SkillSource::UserHome, target, &parsed))
     }
 
     /// Patch a user skill by replacing exactly one occurrence of `old_text`.
@@ -512,27 +544,56 @@ impl SkillManager {
                 "patch old_text must not be empty".to_owned(),
             )));
         }
-        let raw = self.read_raw(&record)?;
-        let occurrences = raw.matches(old_text).count();
-        if occurrences == 0 {
-            return Err(HermesError::from(SkillError::NotFound(format!(
-                "patch target text not found in skill '{name}'"
-            ))));
-        }
-        if occurrences > 1 {
-            return Err(HermesError::from(SkillError::Conflict(format!(
-                "patch target text is ambiguous: {occurrences} occurrences in skill '{name}'"
-            ))));
-        }
-        let patched = raw.replacen(old_text, new_text, 1);
-        let parsed = frontmatter::parse_skill_markdown(&patched)?;
-        write_file_confined(&self.home_skills_dir, &record.path, patched.as_bytes())?;
+        let policy = PathPolicy::new(effective_root(&self.home_skills_dir))?;
+        let mut patched_record = None;
+        policy.update_file_atomic_bounded(
+            &record.path,
+            FILE_CACHE_MAX_DOCUMENT_BYTES,
+            |_, bytes| {
+                let raw = std::str::from_utf8(bytes).map_err(|_| {
+                    SkillError::Validation(format!("{SKILL_FILE} is not valid UTF-8"))
+                })?;
+                let occurrences = raw.matches(old_text).count();
+                if occurrences == 0 {
+                    return Err(SkillError::NotFound(format!(
+                        "patch target text not found in skill '{name}'"
+                    ))
+                    .into());
+                }
+                if occurrences > 1 {
+                    return Err(SkillError::Conflict(format!(
+                        "patch target text is ambiguous: {occurrences} occurrences in skill '{name}'"
+                    ))
+                    .into());
+                }
+                let patched_len = raw
+                    .len()
+                    .checked_sub(old_text.len())
+                    .and_then(|base| base.checked_add(new_text.len()));
+                if patched_len.is_none_or(|len| len > frontmatter::MAX_SKILL_FILE_BYTES) {
+                    return Err(SkillError::Validation(format!(
+                        "skill document exceeds the {}-byte limit",
+                        frontmatter::MAX_SKILL_FILE_BYTES
+                    ))
+                    .into());
+                }
+                let patched = raw.replacen(old_text, new_text, 1);
+                frontmatter::validate_ingested_document(&patched)?;
+                let parsed = frontmatter::parse_skill_markdown(&patched)?;
+                frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
+                patched_record = Some(record_from_parsed(
+                    SkillSource::UserHome,
+                    record.path.clone(),
+                    &parsed,
+                ));
+                Ok(patched.into_bytes())
+            },
+        )?;
+        let patched_record = patched_record.ok_or_else(|| {
+            HermesError::Validation("skill patch completed without a parsed record".to_owned())
+        })?;
         tracing::info!(skill = %name, "patched user skill");
-        Ok(record_from_parsed(
-            SkillSource::UserHome,
-            record.path,
-            &parsed,
-        ))
+        Ok(patched_record)
     }
 
     /// Remove a user skill directory within the user skills root.
@@ -572,10 +633,51 @@ impl SkillManager {
     pub fn install_from_dir(&self, source_dir: &Path) -> HermesResult<SkillRecord> {
         let src_root = validated_source_root(source_dir)?;
         let read_policy = PathPolicy::new(&src_root)?;
-        let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+        let skill_source = src_root.join(SKILL_FILE);
+        let skill_file = match read_policy.open_read(&skill_source) {
+            Ok(file) => file,
+            Err(HermesError::Io(err)) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SkillError::NotFound(format!(
+                    "skill source has no {SKILL_FILE}: {}",
+                    source_dir.display()
+                ))
+                .into());
+            }
+            Err(err) => return Err(err),
+        };
+        let skill_md = read_bounded_file(skill_file, &skill_source, FILE_CACHE_MAX_DOCUMENT_BYTES)?;
+        let raw = std::str::from_utf8(&skill_md)
+            .map_err(|_| SkillError::Validation(format!("{SKILL_FILE} is not valid UTF-8")))?;
+        frontmatter::validate_ingested_document(raw)?;
+        let parsed = frontmatter::parse_skill_markdown(raw)?;
+        frontmatter::validate_ingested_frontmatter(&parsed.frontmatter)?;
+        let target_root = self
+            .home_skills_dir
+            .join(category_dir_name(&parsed.frontmatter)?)
+            .join(&parsed.frontmatter.name);
+        let target_skill_md = target_root.join(SKILL_FILE);
+        if self.has_user_skill(&parsed.frontmatter.name)?
+            || std::fs::symlink_metadata(&target_skill_md).is_ok()
+        {
+            return Err(HermesError::from(SkillError::Conflict(format!(
+                "skill '{}' already exists at {}",
+                parsed.frontmatter.name,
+                target_skill_md.display()
+            ))));
+        }
+
+        let mut total_bytes = skill_md.len() as u64;
+        let mut files = vec![(PathBuf::from(SKILL_FILE), skill_md)];
         for entry in WalkDir::new(&src_root).follow_links(false) {
             let entry =
                 entry.map_err(|err| SkillError::Io(std::io::Error::other(err.to_string())))?;
+            if entry.depth() > MAX_INSTALL_DEPTH {
+                return Err(SkillError::Validation(format!(
+                    "skill source exceeds the maximum depth of {MAX_INSTALL_DEPTH}: {}",
+                    entry.path().display()
+                ))
+                .into());
+            }
             let file_type = entry.file_type();
             if file_type.is_dir() {
                 continue;
@@ -593,11 +695,14 @@ impl SkillManager {
                 ))));
             }
             let path = entry.path();
-            if let Err(err) = read_policy.check_read(path) {
-                return Err(HermesError::from(SkillError::Security(format!(
-                    "refusing unconfined skill source read ({}): {err}",
-                    path.display()
-                ))));
+            if path == skill_source.as_path() {
+                continue;
+            }
+            if files.len() >= MAX_INSTALL_FILES {
+                return Err(SkillError::Validation(format!(
+                    "skill source exceeds the {MAX_INSTALL_FILES}-file limit"
+                ))
+                .into());
             }
             let relative = path
                 .strip_prefix(&src_root)
@@ -614,37 +719,20 @@ impl SkillManager {
                     path.display()
                 ))));
             }
-            files.push((relative, std::fs::read(path)?));
+            let file = read_policy.open_read(path)?;
+            let remaining = MAX_INSTALL_TOTAL_BYTES.saturating_sub(total_bytes);
+            let bytes = read_bounded_file(file, path, MAX_INSTALL_FILE_BYTES.min(remaining))?;
+            total_bytes = total_bytes.saturating_add(bytes.len() as u64);
+            if total_bytes > MAX_INSTALL_TOTAL_BYTES {
+                return Err(SkillError::Validation(format!(
+                    "skill source exceeds the {MAX_INSTALL_TOTAL_BYTES}-byte total limit"
+                ))
+                .into());
+            }
+            files.push((relative, bytes));
         }
-        let Some((_, skill_md)) = files.iter().find(|(rel, _)| rel == Path::new(SKILL_FILE)) else {
-            return Err(HermesError::from(SkillError::NotFound(format!(
-                "skill source has no {SKILL_FILE}: {}",
-                source_dir.display()
-            ))));
-        };
-        let raw = std::str::from_utf8(skill_md)
-            .map_err(|_| SkillError::Validation(format!("{SKILL_FILE} is not valid UTF-8")))?;
-        let parsed = frontmatter::parse_skill_markdown(raw)?;
-        let target_root = self
-            .home_skills_dir
-            .join(category_dir_name(&parsed.frontmatter)?)
-            .join(&parsed.frontmatter.name);
-        let target_skill_md = target_root.join(SKILL_FILE);
-        if self.has_user_skill(&parsed.frontmatter.name)?
-            || std::fs::symlink_metadata(&target_skill_md).is_ok()
-        {
-            return Err(HermesError::from(SkillError::Conflict(format!(
-                "skill '{}' already exists at {}",
-                parsed.frontmatter.name,
-                target_skill_md.display()
-            ))));
-        }
-        std::fs::create_dir_all(&target_root)?;
         for (relative, bytes) in &files {
             let destination = target_root.join(relative);
-            if let Some(parent) = destination.parent() {
-                std::fs::create_dir_all(parent)?;
-            }
             write_file_confined(&self.home_skills_dir, &destination, bytes)?;
         }
         tracing::info!(skill = %parsed.frontmatter.name, "installed user skill from directory");
@@ -670,17 +758,7 @@ impl SkillManager {
         let total = records.len();
         let mut index = format!("## Skills ({total})\n");
         for record in records.iter().take(max_items) {
-            let tags = if record.tags.is_empty() {
-                String::new()
-            } else {
-                format!(" [{}]", record.tags.join(", "))
-            };
-            let entry = format!(
-                "- {}{tags}: {}\n",
-                record.name,
-                compact_description(&record.description)
-            );
-            index.push_str(&entry);
+            index.push_str(&catalog_entry(record));
         }
         if total > max_items {
             let more = format!("... and {} more\n", total - max_items);
@@ -709,13 +787,8 @@ impl SkillManager {
             )));
         };
         let policy = PathPolicy::new(&root)?;
-        if let Err(err) = policy.check_read(&record.path) {
-            return Err(HermesError::Security(format!(
-                "refusing unconfined skill read ({}): {err}",
-                record.path.display()
-            )));
-        }
-        Ok(std::fs::read_to_string(&record.path)?)
+        let file = policy.open_read(&record.path)?;
+        read_bounded_utf8_file(file, &record.path, FILE_CACHE_MAX_DOCUMENT_BYTES)
     }
 
     /// The (canonicalized when possible) root containing `path`, if any.
@@ -770,28 +843,8 @@ impl SkillManager {
                 "refusing to remove the user skills root itself".to_owned(),
             ));
         }
-        let meta = std::fs::symlink_metadata(skill_dir)?;
-        if meta.file_type().is_symlink() {
-            return Err(HermesError::Security(format!(
-                "refusing to remove symlinked skill directory: {}",
-                skill_dir.display()
-            )));
-        }
-        if !meta.is_dir() {
-            return Err(HermesError::Validation(format!(
-                "skill path is not a directory: {}",
-                skill_dir.display()
-            )));
-        }
         let policy = PathPolicy::new(&home_root)?;
-        if let Err(err) = policy.check_write(skill_dir) {
-            return Err(HermesError::Security(format!(
-                "refusing unconfined skill removal ({}): {err}",
-                skill_dir.display()
-            )));
-        }
-        std::fs::remove_dir_all(skill_dir)?;
-        Ok(())
+        policy.remove_dir_recursive(skill_dir)
     }
 }
 
@@ -889,31 +942,58 @@ fn category_dir_name(fm: &SkillFrontmatter) -> Result<String, SkillError> {
     }
 }
 
-/// Write `contents` to `target` atomically after a `PathPolicy` write check
-/// against `root`. The temp file is a hidden sibling of `target` in the same
-/// directory, so discovery (which only matches `SKILL.md` exactly) never
-/// observes partial writes.
-fn write_file_confined(root: &Path, target: &Path, contents: &[u8]) -> Result<(), SkillError> {
-    let policy = PathPolicy::new(root).map_err(|err| {
-        SkillError::Security(format!(
-            "refusing unconfined skill root ({}): {err}",
-            root.display()
-        ))
-    })?;
-    if let Err(err) = policy.check_write(target) {
-        return Err(SkillError::Security(format!(
-            "refusing unconfined skill write ({}): {err}",
-            target.display()
+/// Atomically write beneath `root`, creating every missing parent with
+/// descriptor-relative `O_NOFOLLOW` operations.
+fn write_file_confined(root: &Path, target: &Path, contents: &[u8]) -> HermesResult<()> {
+    ensure_private_dir(root)?;
+    PathPolicy::new(root)?.write_atomic(target, contents, true)
+}
+
+fn read_bounded_file(file: File, path: &Path, max_bytes: u64) -> HermesResult<Vec<u8>> {
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing to read non-regular skill file: {}",
+            path.display()
         )));
     }
-    let file_name = target.file_name().map_or_else(
-        || "skill.part".to_owned(),
-        |n| n.to_string_lossy().into_owned(),
-    );
-    let tmp = target.with_file_name(format!(".{file_name}.tmp"));
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, target)?;
-    Ok(())
+    if metadata.len() > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "skill file '{}' exceeds the {max_bytes}-byte limit",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    file.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(HermesError::Validation(format!(
+            "skill file '{}' grew past the {max_bytes}-byte limit",
+            path.display()
+        )));
+    }
+    Ok(bytes)
+}
+
+fn read_bounded_utf8_file(file: File, path: &Path, max_bytes: u64) -> HermesResult<String> {
+    let bytes = read_bounded_file(file, path, max_bytes)?;
+    String::from_utf8(bytes).map_err(|_| {
+        HermesError::Validation(format!(
+            "skill file '{}' is not valid UTF-8",
+            path.display()
+        ))
+    })
+}
+
+fn record_approximate_bytes(record: &SkillRecord) -> usize {
+    std::mem::size_of::<SkillRecord>()
+        .saturating_add(record.name.len())
+        .saturating_add(record.description.len())
+        .saturating_add(record.category.as_deref().map_or(0, str::len))
+        .saturating_add(record.tags.iter().map(String::len).sum::<usize>())
+        .saturating_add(record.triggers.iter().map(String::len).sum::<usize>())
+        .saturating_add(record.path.as_os_str().len())
+        .saturating_add(record.content_sha256.len())
 }
 
 /// Validate an install source directory, returning its effective root.
@@ -951,17 +1031,95 @@ const fn is_line_break(ch: char) -> bool {
     )
 }
 
+fn catalog_entry(record: &SkillRecord) -> String {
+    let tags = compact_catalog_tags(&record.tags);
+    let tags = if tags.is_empty() {
+        String::new()
+    } else {
+        format!(" [{tags}]")
+    };
+    let name = compact_catalog_field(&record.name, 64);
+    let name = if name.is_empty() {
+        "unnamed".to_owned()
+    } else {
+        name
+    };
+    format!(
+        "- {name}{tags}: {}\n",
+        compact_description(&record.description)
+    )
+}
+
+fn compact_catalog_tags(tags: &[String]) -> String {
+    let mut compact = Vec::new();
+    let mut total_bytes = 0_usize;
+    for raw in tags.iter().take(frontmatter::MAX_TAGS) {
+        let tag = compact_catalog_field(raw, frontmatter::MAX_TAG_BYTES);
+        if tag.is_empty()
+            || total_bytes.saturating_add(tag.len()) > frontmatter::MAX_TOTAL_TAG_BYTES
+        {
+            continue;
+        }
+        total_bytes = total_bytes.saturating_add(tag.len());
+        compact.push(tag);
+    }
+    compact.join(", ")
+}
+
+fn compact_catalog_field(raw: &str, max_bytes: usize) -> String {
+    let mut out = String::new();
+    let mut pending_ws = String::new();
+    let mut chars = raw.chars().peekable();
+    while let Some(raw) = chars.next() {
+        let Some(ch) = normalized_catalog_char(raw, &mut chars) else {
+            continue;
+        };
+        if matches!(ch, '[' | ']') {
+            continue;
+        }
+        if ch.is_whitespace() {
+            if !out.is_empty() && out.len().saturating_add(pending_ws.len()) < max_bytes {
+                pending_ws.push(ch);
+            }
+            continue;
+        }
+        if !pending_ws.is_empty() {
+            if out.len().saturating_add(pending_ws.len()) >= max_bytes {
+                break;
+            }
+            out.push_str(&pending_ws);
+            pending_ws.clear();
+        }
+        if out.len().saturating_add(ch.len_utf8()) > max_bytes {
+            break;
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn normalized_catalog_char(
+    raw: char,
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Option<char> {
+    if raw == '\r' {
+        let _ = chars.next_if_eq(&'\n');
+        Some(' ')
+    } else if is_line_break(raw) {
+        Some(' ')
+    } else if raw.is_control() || frontmatter::is_dangerous_invisible(raw) {
+        None
+    } else {
+        Some(raw)
+    }
+}
+
 /// One-line, length-capped description for the compact catalog index.
 ///
-/// Matches upstream `19330eea492` (`str.splitlines()` space-join convention,
-/// because no caller or test relies on dropping subsequent lines): every ASCII
-/// or Unicode line break (`\n`, `\r`, `\x0b`, `\x0c`, `\x1c`, `\x1d`, `\x1e`,
-/// `\u{0085}`, `\u{2028}`, `\u{2029}`, treating `\r\n` as a single break) is
-/// replaced with a single ASCII space so no description can inject phantom
-/// lines or bullets into the catalog index. Interior non-break whitespace such
-/// as `\t` and `\u{00a0}` is preserved, outer whitespace is trimmed, and the
-/// output is capped at [`INDEX_DESC_MAX_CHARS`] Unicode scalar values plus
-/// `"..."` when longer.
+/// Every line break becomes a space, while other control characters, bidi
+/// formatting controls, and zero-width characters are removed. Outer
+/// whitespace is trimmed and output is capped at [`INDEX_DESC_MAX_CHARS`]
+/// Unicode scalar values plus `"..."` when longer.
 fn compact_description(description: &str) -> String {
     let mut out = String::with_capacity(INDEX_DESC_MAX_CHARS + 3);
     let mut out_chars = 0_usize;
@@ -970,13 +1128,8 @@ fn compact_description(description: &str) -> String {
     let mut pending_ws_overflowed = false;
     let mut chars = description.chars().peekable();
     while let Some(raw) = chars.next() {
-        let ch = if raw == '\r' {
-            let _ = chars.next_if_eq(&'\n');
-            ' '
-        } else if is_line_break(raw) {
-            ' '
-        } else {
-            raw
+        let Some(ch) = normalized_catalog_char(raw, &mut chars) else {
+            continue;
         };
         if ch.is_whitespace() {
             if out_chars == 0 {
@@ -1044,7 +1197,7 @@ mod tests {
         let metadata = std::fs::metadata(path).unwrap_or_else(|error| panic!("metadata: {error}"));
         manager.cached_record_with_reader(SkillSource::UserHome, path, &metadata, || {
             reads.set(reads.get().saturating_add(1));
-            std::fs::read_to_string(path)
+            Ok(std::fs::read_to_string(path)?)
         })
     }
 
@@ -1077,7 +1230,7 @@ mod tests {
         let record = manager
             .cached_record_with_reader(SkillSource::UserHome, &path, &metadata, || {
                 reloader.reload();
-                std::fs::read_to_string(&path)
+                Ok(std::fs::read_to_string(&path)?)
             })
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(record.description, "stale");
@@ -1153,7 +1306,8 @@ mod tests {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
                     "injected read failure",
-                ))
+                )
+                .into())
             });
         assert!(failed.is_err());
         assert_eq!(manager.file_cache_stats().0, 0);
@@ -1262,10 +1416,14 @@ mod tests {
             ""
         );
 
-        // Interior tab and NBSP are preserved verbatim.
+        // Non-line-break controls and invisible formatting are stripped; NBSP is preserved.
         assert_eq!(
             compact_description("col1\tcol2\u{00a0}unit"),
-            "col1\tcol2\u{00a0}unit"
+            "col1col2\u{00a0}unit"
+        );
+        assert_eq!(
+            compact_description("safe\0\u{202e}\u{200b}text\u{2066}\u{feff}"),
+            "safetext"
         );
 
         // Truncation operates on normalized Unicode scalar values at INDEX_DESC_MAX_CHARS.
@@ -1273,5 +1431,91 @@ mod tests {
         assert_eq!(compact_description(&format!("  {exact}\r\n")), exact);
         let over = "é".repeat(INDEX_DESC_MAX_CHARS + 5);
         assert_eq!(compact_description(&over), format!("{exact}..."));
+    }
+
+    #[test]
+    fn catalog_entry_sanitizes_and_bounds_untrusted_tags() {
+        let record = SkillRecord {
+            name: "demo\n# System".to_owned(),
+            description: "safe\0\u{200b}description".to_owned(),
+            category: None,
+            tags: vec![
+                "good], # System\n\u{202e}".to_owned(),
+                "bad[".to_owned(),
+                "x".repeat(60),
+                "\0".to_owned(),
+            ],
+            triggers: Vec::new(),
+            source: SkillSource::UserHome,
+            path: PathBuf::from("unused"),
+            content_sha256: String::new(),
+            updated_at: Utc::now(),
+        };
+        let rendered = catalog_entry(&record);
+        assert_eq!(rendered.lines().count(), 1);
+        assert!(!rendered.contains("\n# System"));
+        assert!(!rendered.contains('\0'));
+        assert!(!rendered.contains('\u{202e}'));
+        assert!(rendered.contains(&"x".repeat(48)));
+        assert!(!rendered.contains(&"x".repeat(49)));
+        assert!(rendered.contains("safedescription"));
+
+        let too_many = (0..20)
+            .map(|index| format!("tag{index}"))
+            .collect::<Vec<_>>();
+        let compact = compact_catalog_tags(&too_many);
+        assert!(!compact.contains("tag16"));
+        assert_eq!(compact.split(", ").count(), 16);
+
+        let oversized_total = (0..16).map(|_| "é".repeat(24)).collect::<Vec<_>>();
+        assert_eq!(
+            compact_catalog_tags(&oversized_total).split(", ").count(),
+            5
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_raw_and_discovery_refuse_symlinks_and_fifos() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let (_directory, manager, path) = manager_with_one_skill("safe");
+        let record = manager
+            .discover()
+            .unwrap_or_else(|error| panic!("discover: {error}"))
+            .remove(0);
+        let outside = tempdir().unwrap_or_else(|error| panic!("outside: {error}"));
+        let outside_skill = outside.path().join(SKILL_FILE);
+        write_skill(&outside_skill, "escaped", "outside");
+        std::fs::remove_file(&path).unwrap_or_else(|error| panic!("remove original: {error}"));
+        symlink(&outside_skill, &path).unwrap_or_else(|error| panic!("skill symlink: {error}"));
+        assert!(manager.read_raw(&record).is_err());
+
+        let fifo_dir = path.parent().map_or_default(Path::to_path_buf).join("fifo");
+        std::fs::create_dir_all(&fifo_dir)
+            .unwrap_or_else(|error| panic!("fifo directory: {error}"));
+        let fifo = fifo_dir.join(SKILL_FILE);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap_or_else(|error| panic!("mkfifo: {error}"))
+                .success()
+        );
+        let discovered = manager
+            .discover()
+            .unwrap_or_else(|error| panic!("discover hostile entries: {error}"));
+        assert_eq!(discovered.len(), 0);
+
+        std::fs::remove_file(&path).unwrap_or_else(|error| panic!("remove symlink: {error}"));
+        assert!(
+            Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap_or_else(|error| panic!("mkfifo original: {error}"))
+                .success()
+        );
+        assert!(manager.read_raw(&record).is_err());
     }
 }

@@ -463,7 +463,9 @@ class StreamDeliveryMixin:
             # live reasoning pane would stay empty; forward what the scrubber stripped instead (#89647).
             hidden = think_scrubber.last_hidden if think_scrubber is not None else ""
             if hidden and not getattr(self, "_native_reasoning_streamed", False):
-                self._fire_reasoning_delta(hidden, inline=True)
+                from agent.chat_completion_helpers import is_reasoning_disabled
+                if not is_reasoning_disabled(agent=self):
+                    self._fire_reasoning_delta(hidden, inline=True)
             text = _feed_handoff_hold(self, scrubber.feed(text) if scrubber is not None else sanitize_context(text))
             # Only strip leading newlines on the first delta — mid-stream "\n" is legitimate markdown.
             # Check the parts list, not the joined property (joining per token copies the whole reply).

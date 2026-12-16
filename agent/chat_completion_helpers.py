@@ -1521,6 +1521,8 @@ def _dump_if_model(value):
 
 def _assistant_reasoning_text(agent, assistant_message) -> Optional[str]:
     """Structured reasoning, else inline ``<think>`` blocks embedded in content."""
+    if is_reasoning_disabled(agent=agent):
+        return None
     reasoning_text = agent._extract_reasoning(assistant_message)
     if not reasoning_text:
         content = flatten_message_text(getattr(assistant_message, "content", None))
@@ -1614,8 +1616,9 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
         "content": _assistant_content_for_storage(agent, assistant_message), "reasoning": reasoning_text,
         "finish_reason": finish_reason})
 
-    raw_reasoning_content = getattr(assistant_message, "reasoning_content", None)
-    if raw_reasoning_content is None:
+    reasoning_disabled = is_reasoning_disabled(agent=agent)
+    raw_reasoning_content = None if reasoning_disabled else getattr(assistant_message, "reasoning_content", None)
+    if raw_reasoning_content is None and not reasoning_disabled:
         model_extra = getattr(assistant_message, "model_extra", None) or {}
         if isinstance(model_extra, dict) and "reasoning_content" in model_extra:
             raw_reasoning_content = model_extra["reasoning_content"]
@@ -1648,7 +1651,7 @@ def build_assistant_message(agent, assistant_message, finish_reason: str) -> dic
         # ``reasoning_content`` (OpenAI/Moonshot/DeepSeek SDK) still wins.
         msg["reasoning_content"] = reasoning_text
 
-    if getattr(assistant_message, "reasoning_details", None):
+    if not reasoning_disabled and getattr(assistant_message, "reasoning_details", None):
         # Signed/opaque entries are replayed byte-exact; only unsigned text is redacted below.
         preserved = []
         for d in assistant_message.reasoning_details:
@@ -2618,7 +2621,13 @@ def is_reasoning_disabled(api_kwargs: dict[str, Any] | None = None, agent: Any =
                     return True
                 if t_type == "enabled":
                     return False
-    rc = getattr(agent, "reasoning_config", None) if agent is not None else None
+    if agent is None or getattr(agent, "_reasoning_disable_rejected", False):
+        return False
+    agent_dict = getattr(agent, "__dict__", None)
+    if isinstance(agent_dict, dict) and "_wire_reasoning_config" in agent_dict:
+        rc = agent_dict["_wire_reasoning_config"]
+    else:
+        rc = getattr(agent, "reasoning_config", None)
     if isinstance(rc, dict):
         if rc.get("enabled") is False:
             return True

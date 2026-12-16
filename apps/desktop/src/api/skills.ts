@@ -50,9 +50,11 @@ export function setSkillLocked(
   })
 }
 
-export function getStarmapGraph(): Promise<StarmapGraph> {
+/** `profile` pins a Settings page's scope (its chip or an embedded agent); omitted, the
+ *  request follows the active profile like the Star Map panel. */
+export function getStarmapGraph(profile?: ProfileScope): Promise<StarmapGraph> {
   return hermesApi<StarmapGraph>({
-    ...profileScoped(),
+    ...(profile === undefined ? profileScoped() : capabilityScoped(profile)),
     // Backend REST contract — stays /api/learning even though the UI feature is
     // now "star map". Renaming this would break against an un-upgraded backend.
     path: '/api/learning/graph'

@@ -178,6 +178,9 @@ def _memory_cards() -> list[dict[str, Any]]:
             first = chunk.splitlines()[0].strip().lstrip("# ").strip()
             cards.append({
                 "source": source, "timestamp": file_ts + chunk_idx if file_ts is not None else None,
+                # The date is the FILE's save time (one write re-dates every entry), never when this
+                # entry was learned; Settings' remembered-details list files it as unverified.
+                "dateSource": "file" if file_ts is not None else None,
                 "title": (first[:80] + "…") if len(first) > 80 else first, "body": chunk[:1200],
                 # Digest the WHOLE chunk, not the truncated ``body`` a long memory renders with.
                 "fingerprint": memory_fingerprint(chunk),

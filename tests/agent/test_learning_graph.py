@@ -54,6 +54,9 @@ def test_memory_is_cards_split_on_separator(tmp_path):
     # Memory cards remain typed cards and also appear as memory-kind nodes.
     assert all(c["source"] in {"memory", "profile"} for c in graph["memory"])
     assert all("timestamp" in c for c in graph["memory"])
+    # Every card's date comes from the file's save time, not the entry itself: Settings files
+    # them under "unverified dates" rather than presenting the date as when the fact was learned.
+    assert all(c["dateSource"] == "file" for c in graph["memory"])
     assert any(n["kind"] == "memory" for n in graph["nodes"])
 
 

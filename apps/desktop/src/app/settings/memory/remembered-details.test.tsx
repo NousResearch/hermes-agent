@@ -1,0 +1,122 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { StrictMode } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import type * as HermesApi from '@/hermes'
+import { editLearningNode, getLearningNode, getMemoryStatus, getStarmapGraph } from '@/hermes'
+import type { StarmapGraph, StarmapMemoryCard } from '@/types/hermes'
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<typeof HermesApi>()),
+  editLearningNode: vi.fn(),
+  getLearningNode: vi.fn(),
+  getMemoryStatus: vi.fn(() => new Promise(() => {})),
+  getStarmapGraph: vi.fn()
+}))
+
+const { MemoryLayersPanel } = await import('./memory-layers')
+const { PREVIEW_CHARS, matchDetails, rememberedDetails } = await import('./remembered-details')
+
+// The phrase sits well past the preview a result row shows, so only a full-text search finds it.
+const LONG_BODY = `Home lab notes. ${'Racks, cables and switches. '.repeat(12)}The NAS backup runs nightly at 03:15 to the garage drive.`
+
+function card(source: StarmapMemoryCard['source'], title: string, body: string, fingerprint: string): StarmapMemoryCard {
+  return { body, dateSource: 'file', fingerprint, source, timestamp: 1_700_000_000, title }
+}
+
+function graph(memory: StarmapMemoryCard[]): StarmapGraph {
+  return { clusters: [], edges: [], memory, nodes: [], stats: {} }
+}
+
+const ALPHA = graph([
+  card('memory', 'Home lab notes.', LONG_BODY, 'aaa111'),
+  card('profile', 'Prefers metric units', 'Prefers metric units and 24-hour time.', 'bbb222')
+])
+
+afterEach(() => {
+  cleanup()
+  vi.mocked(getStarmapGraph).mockReset()
+  vi.mocked(getLearningNode).mockReset()
+  vi.mocked(editLearningNode).mockReset()
+  vi.mocked(getMemoryStatus).mockClear()
+})
+
+describe('remembered details search', () => {
+  it('finds a phrase past the preview and files dates by where they came from', () => {
+    expect(LONG_BODY.indexOf('NAS backup')).toBeGreaterThan(PREVIEW_CHARS)
+    const details = rememberedDetails(ALPHA)
+
+    const [hit] = matchDetails(details, 'nas BACKUP nightly', 'all')
+    expect(hit.detail.id).toBe('memory:memory:0:aaa111')
+    expect(hit.beyondPreview).toBe(true)
+    expect(hit.snippet).toContain('NAS backup runs nightly')
+
+    expect(matchDetails(details, '', 'profile').map(m => m.detail.title)).toEqual(['Prefers metric units'])
+    expect(matchDetails(details, '', 'environment').map(m => m.detail.title)).toEqual(['Home lab notes.'])
+    // A file save time is never a per-entry date; only an entry-dated card leaves "unverified".
+    expect(matchDetails(details, '', 'unverified')).toHaveLength(2)
+    const dated = rememberedDetails(graph([{ ...ALPHA.memory[1], dateSource: 'entry' }]))
+    expect(matchDetails(dated, '', 'unverified')).toHaveLength(0)
+  })
+})
+
+describe('Memory Layers remembered-details shortcut', () => {
+  it('searches full text, opens the entry, edits via the Journey path and clears on a profile switch', async () => {
+    let resolveAlphaReload: (value: StarmapGraph) => void = () => {}
+
+    vi.mocked(getStarmapGraph).mockImplementation(profile =>
+      profile === 'alpha'
+        ? vi.mocked(getStarmapGraph).mock.calls.length > 1
+          ? new Promise(resolve => (resolveAlphaReload = resolve))
+          : Promise.resolve(ALPHA)
+        : Promise.resolve(graph([]))
+    )
+    vi.mocked(getLearningNode).mockResolvedValue({ content: LONG_BODY, kind: 'memory', label: 'Home lab notes.', ok: true })
+    vi.mocked(editLearningNode).mockResolvedValue({ message: '', ok: true })
+
+    const view = render(
+      <StrictMode>
+        <MemoryLayersPanel profile="alpha" provider="" />
+      </StrictMode>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const dialog = await screen.findByTestId('remembered-details')
+    await within(dialog).findByText('Prefers metric units')
+
+    fireEvent.change(within(dialog).getByRole('textbox'), { target: { value: 'garage drive' } })
+    const results = within(dialog).getByTestId('remembered-details-results')
+    expect(within(results).getAllByRole('button')).toHaveLength(1)
+    expect(results.textContent).toContain('Match further in:')
+
+    fireEvent.click(within(results).getByRole('button'))
+    await waitFor(() => expect(getLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'alpha'))
+    expect((await screen.findByTestId('remembered-detail-text')).textContent).toBe(LONG_BODY)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'NAS backup moved to 04:00.' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() =>
+      expect(editLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'NAS backup moved to 04:00.', 'alpha')
+    )
+
+    // The post-save reload for alpha is still in flight when the page switches to beta.
+    await waitFor(() => expect(getStarmapGraph).toHaveBeenCalledTimes(2))
+    view.rerender(
+      <StrictMode>
+        <MemoryLayersPanel profile="beta" provider="" />
+      </StrictMode>
+    )
+    await waitFor(() => expect(screen.queryByTestId('remembered-details')).toBeNull())
+
+    await act(async () => resolveAlphaReload(ALPHA))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    const fresh = await screen.findByTestId('remembered-details')
+    await within(fresh).findByText('Nothing saved yet.')
+    expect((within(fresh).getByRole('textbox') as HTMLInputElement).value).toBe('')
+    expect(within(fresh).getByRole('button', { name: /^All/ }).getAttribute('aria-pressed')).toBe('true')
+    expect(getStarmapGraph).toHaveBeenLastCalledWith('beta')
+    expect(fresh.textContent).not.toContain('Prefers metric units')
+  })
+})

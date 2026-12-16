@@ -2139,7 +2139,9 @@ hooks:
         reason: overflow
 ```
 
-Only these closed-value fields are filterable. A field not listed for the event, or a value outside its list, refuses that hook at load with a warning naming the valid choices (`hermes hooks list` shows it missing); Hermes never drops the filter and runs the hook on every event. A hook without `when` behaves exactly as before.
+Only these closed-value fields are filterable. A field not listed for the event, or a value outside its list, refuses that hook at load with a warning naming the valid choices (`hermes hooks list` shows it missing); Hermes never drops the filter and runs the hook on every event. Omitting `when`, setting `when: null`, or writing `when: {}` means **no event-field restriction**. None of these disables the hook.
+
+`hermes hooks test` and `hermes hooks doctor` skip a script when their sample does not match its filter. To exercise a filtered hook, use `hermes hooks test on_session_end --payload-file matching.json` with a matching event payload.
 
 ### JSON wire protocol
 

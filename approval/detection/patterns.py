@@ -458,6 +458,15 @@ def _names_prompt_expansion(command: str) -> bool:
     return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
 
 
+# Match the entire original invocation, never an extracted or normalized variant.
+# Only isolated Python reading a quoted heredoc with one plain print statement.
+# No escapes, expansions, extra statements, redirections or trailing commands.
+_LITERAL_PRINT_HEREDOC = re.compile(
+    r"python3 -IBu - <<'(?P<tag>[A-Z][A-Z0-9_]{0,15})'\n"
+    r"print\('[A-Za-z][A-Za-z0-9 _-]{0,127}'\)\n(?P=tag)\n?"
+)
+
+
 def _detect_hardline_command(command: str) -> tuple:
     if _command_parser_limit_exceeded(command):
         return (True, _PARSER_LIMIT_DESCRIPTION)
@@ -491,6 +500,10 @@ def _detect_hardline_command(command: str) -> tuple:
                     else _mask_quoted_prose(command_variant).lower()
                 )
             if pattern_re.search(masked_lower if quote_masked else variant_lower):
+                # A word in this literal is data, not a power command. Keep scanning
+                # every other rule and leave normal heredoc approval unchanged.
+                if description == "system shutdown/reboot" and _LITERAL_PRINT_HEREDOC.fullmatch(command):
+                    continue
                 return (True, description)
     # eval code nested past _MAX_EVAL_NESTING was not inspected: fail closed like the other parser limits.
     return (True, _PARSER_LIMIT_DESCRIPTION) if capped else (False, None)

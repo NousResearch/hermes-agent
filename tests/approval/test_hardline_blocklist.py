@@ -18,6 +18,29 @@ from approval import context as approval_context
 # Pattern detection
 # -------------------------------------------------------------------------
 
+@pytest.mark.parametrize("label", ["shutdown unmounted", "reboot hint"])
+def test_python_literal_diagnostic_is_not_power_control(label):
+    command = f"python3 -IBu - <<'PY'\nprint('{label}')\nPY"
+    assert detect_hardline_command(command) == (False, None)
+    assert detect_dangerous_command(command)[:2] == (True, "script execution via heredoc")
+
+
+@pytest.mark.parametrize("body", [
+    "print('reboot hint')\nrun_task()",
+    "print('shutdown unmounted', file=stream)",
+    "print('reboot hint' + suffix)",
+    "print('shutdown unmounted') # unknown",
+])
+def test_python_diagnostic_ambiguous_body_stays_blocked(body):
+    assert detect_hardline_command(f"python3 -IBu - <<'PY'\n{body}\nPY")[0]
+
+
+def test_python_diagnostic_must_be_the_entire_command():
+    command = "python3 -IBu - <<'PY'\nprint('reboot hint')\nPY"
+    for other in (command + "\nreboot", "reboot\n" + command, command.replace("'PY'", "PY")):
+        assert detect_hardline_command(other)[0]
+
+
 # Commands that MUST be hardline-blocked.
 _HARDLINE_BLOCK = [
     # rm -rf targeting root / system dirs / home

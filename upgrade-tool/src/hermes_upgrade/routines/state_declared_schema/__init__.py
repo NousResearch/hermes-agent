@@ -26,6 +26,12 @@ _QUARANTINE = Deviation(
     "Do not overwrite earlier recovery evidence if a sidecar is already present.",
     "state-schema.md §3 state-declared-schema",
 )
+_CACHE_ACCESS = Deviation(
+    "Q08", "Create no schema cache directory that would lack owner read or write (umask leaving 0500, 0400,"
+    " 000 or 0300), and write no cache file into an existing directory without owner read.",
+    "The engine cannot publish or fingerprint such a directory; the cache is derived again on use.",
+    "state-schema.md §3 state-declared-schema",
+)
 
 # The code move changed one comment in the hashed DDL, not the schema conversion.
 # v0.23.3:persistence/sqlite/_schema_ddl.py:416; _schema.py:795-845.
@@ -126,5 +132,6 @@ _EARLY_DECLARATIONS = (
     declaration("0.21.2", SCHEMA_0_21_2, DEFERRED_INDEX_SQL_212),
 )
 VARIANTS = tuple(
-    replace(v, deviations=(*v.deviations, _QUARANTINE)) for v in (*_EARLY_DECLARATIONS, *VARIANTS)
+    replace(v, deviations=(*v.deviations, _QUARANTINE, _CACHE_ACCESS))
+    for v in (*_EARLY_DECLARATIONS, *VARIANTS)
 )

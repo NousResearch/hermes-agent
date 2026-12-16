@@ -264,24 +264,27 @@ def test_existing_cache_dir_without_owner_write_is_left_as_found(
 @pytest.mark.parametrize(
     ("mask", "existing", "expected"),
     (
-        (0o277, None, (0o500, [])),
-        (0o377, None, (0o400, [])),
-        (0o777, None, (0o000, [])),
-        (0o477, None, (0o300, ["schema_columns.json"])),
-        (0o022, 0o300, (0o300, ["schema_columns.json"])),
+        (0o277, None, None),
+        (0o377, None, None),
+        (0o777, None, None),
+        (0o477, None, None),
+        (0o022, 0o300, (0o300, [])),
     ),
     ids=("new-500", "new-400", "new-000", "new-300", "existing-300"),
 )
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Engine cannot move a directory without owner write into place or list one without owner read",
-)
-def test_cache_dir_the_engine_cannot_publish(
-    tmp_path: Path, source: str, target: str, mask: int, existing: int | None, expected: tuple[int, list[str]]
+def test_cache_dir_without_owner_read_or_write_is_not_published(
+    tmp_path: Path,
+    source: str,
+    target: str,
+    mask: int,
+    existing: int | None,
+    expected: tuple[int, list[str]] | None,
 ) -> None:
-    # The release's end state: its mkdir leaves the directory; mkstemp succeeds only with owner
-    # write and search (0300). The tool omits the cache instead and must never need recovery.
+    # Declared deviation Q08 (state-schema.md §3 state-declared-schema). The release's mkdir would
+    # leave a 0500/0400/000 directory, or a 0300 one holding the file; mkstemp writes only with
+    # owner write and search. The tool creates no such directory, writes no file into an existing
+    # unlistable one, commits the open and never needs recovery; Hermes derives the cache on use
+    # (LEFT-TO-HERMES Q03). A rerun is skipped and changes nothing.
     cache = tmp_path / "cache"
     if existing is not None:
         cache.mkdir()
@@ -289,6 +292,8 @@ def test_cache_dir_the_engine_cannot_publish(
     try:
         assert execute(tmp_path, _only(source, target, mask)) == [False]
         assert (tmp_path / "state.db").is_file()
+        assert _cache_state(cache) == expected
+        assert execute(tmp_path, _only(source, target, mask)) == [True]
         assert _cache_state(cache) == expected
     finally:
         if cache.is_dir():

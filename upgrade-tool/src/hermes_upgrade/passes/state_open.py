@@ -542,11 +542,12 @@ def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | 
         access = info.mode & 0o7 if info.owned_by_effective_user is False else info.mode >> 6 & 0o7
     if access & 0o3 != 0o3:
         # The engine moves a new directory into place (owner write) and lists it (owner read):
-        # only such a directory is published; 000, 0400 and 0500 cannot be published yet.
+        # only such a directory is published; 000, 0400 and 0500 are not created (Q08).
         return ("mkdir" if mode is not None and access & 0o6 == 0o6 else None), mode
     if not access & 0o4:
         # Writable but unlistable (owner 0o300): the release writes the file, but the engine
-        # cannot fingerprint the directory. Omit the best-effort cache rather than risk recovery.
+        # cannot fingerprint the directory. Omit the best-effort cache rather than risk recovery
+        # (Q08): a new 0300 directory is not created, an existing one is left as found.
         return None, mode
     return "write", mode
 

@@ -48,9 +48,12 @@ async def _rig(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('command,dropped,refused', [('new', True, False), ('status', False, False),
-                                                     ('new', False, True)])
-async def test_idle_command_after_a_turn_settles_the_held_text(monkeypatch, command, dropped, refused):
+@pytest.mark.parametrize('command,dropped,refused,choice', [
+    ('new', True, False, 'once'), ('reset', False, False, 'cancel'),
+    ('reset', True, False, 'during_flush'),
+    ('status', False, False, None), ('new', False, True, None),
+])
+async def test_idle_command_after_a_turn_settles_the_held_text(monkeypatch, command, dropped, refused, choice):
     """A refused /new (slash access allows this caller /status only) resets nothing, so it must not
     destroy the held text either: B still runs."""
     from gateway.config import Platform, PlatformConfig
@@ -59,6 +62,32 @@ async def test_idle_command_after_a_turn_settles_the_held_text(monkeypatch, comm
 
     adapter, authority, running, finish, executed = await _rig(monkeypatch)
     source = adapter.build_source(chat_id='dm-42', chat_type='dm', user_id='42')
+    decided = asyncio.Event()
+    flushing, resume = asyncio.Event(), asyncio.Event()
+    if choice == 'during_flush':
+        handle = adapter.gateway_runner._hm_admit_to_fifo
+
+        async def hold_admission(owner, event, *args):
+            if event.text == 'B':
+                flushing.set()
+                await resume.wait()
+            return await handle(owner, event, *args)
+
+        monkeypatch.setattr(adapter.gateway_runner, '_hm_admit_to_fifo', hold_admission)
+    if choice:
+        async def confirm(*, handler, **kwargs):
+            if choice == 'during_flush':
+                await asyncio.wait_for(flushing.wait(), _WINDOW + 5)
+                result = await handler('once')
+                resume.set()
+            else:
+                result = await handler(choice)
+            decided.set()
+            return result
+
+        monkeypatch.setattr(adapter.gateway_runner, '_read_user_config',
+                            lambda: {'approvals': {'destructive_slash_confirm': True}})
+        monkeypatch.setattr(adapter.gateway_runner, '_request_slash_confirm', confirm)
     if refused:
         adapter.gateway_runner.config.platforms[Platform.DISCORD] = PlatformConfig(
             enabled=True, extra={'allow_admin_from': ['99'], 'user_allowed_commands': ['status']})
@@ -72,6 +101,8 @@ async def test_idle_command_after_a_turn_settles_the_held_text(monkeypatch, comm
     await async_wait_until(lambda: key not in adapter._active_sessions, timeout=5, what='the turn to end')
     assert holds_busy_burst(adapter, key), 'the burst window closed before the command: no idle case'
     await adapter.handle_message(MessageEvent(text=f'/{command}', source=source, message_id='C'))
+    if choice:
+        await asyncio.wait_for(decided.wait(), _WINDOW + 10)
     await asyncio.wait_for(held, _WINDOW + 10)
     if dropped:
         # health: allow HX013 -- absence proof: a leaked burst commits once its window closes

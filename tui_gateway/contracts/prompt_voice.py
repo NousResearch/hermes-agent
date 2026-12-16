@@ -619,3 +619,24 @@ class WakeFeedResult(WakeOwnerResult):
 
 method("wake.feed", params=WakeFeedParams, result=WakeFeedResult,
        doc="Push client-captured PCM into the armed detector (mic-less remote backends).")
+
+
+# ── meeting call reminders (``methods_meeting_reminders.py``) ─────────────────────────────────
+
+
+class CallRemindersSubscribeParams(Params):
+    """Opt THIS connection in or out of one profile's ``plugin.<id>.meeting.call_state`` frames.
+    Nothing is delivered until a connection subscribes; a disconnect forgets every subscription, so a
+    client re-sends it after each (re)connect while its opt-in is on."""
+
+    profile: str = Field(min_length=1, max_length=64)
+    enabled: bool
+
+
+class CallRemindersSubscribeResult(Result):
+    profile: str
+    enabled: bool
+
+
+method("meeting.call_reminders.subscribe", params=CallRemindersSubscribeParams, result=CallRemindersSubscribeResult,
+       doc="Per-connection, per-profile opt-in for call-state reminders (deny by default).")

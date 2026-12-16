@@ -3451,6 +3451,15 @@ export interface WakeFeedResult {
   reason?: string | null
   fed: boolean
 }
+/** Opt THIS connection in or out of one profile's ``plugin.<id>.meeting.call_state`` frames. Nothing is delivered until a connection subscribes; a disconnect forgets every subscription, so a client re-sends it after each (re)connect while its opt-in is on. */
+export interface CallRemindersSubscribeParams {
+  profile: string
+  enabled: boolean
+}
+export interface CallRemindersSubscribeResult {
+  profile: string
+  enabled: boolean
+}
 export interface SessionCreateParams {
   profile?: string | null
   cols?: number | null
@@ -7127,6 +7136,8 @@ export interface RpcMethods {
   'media.attach': { params: MediaAttachParams; result: AttachedMediaResult }
   /** Queue an audio file or video uploaded as base64 (remote client); reply mirrors media.attach. */
   'media.attach_bytes': { params: MediaAttachBytesParams; result: AttachedMediaResult }
+  /** Per-connection, per-profile opt-in for call-state reminders (deny by default). */
+  'meeting.call_reminders.subscribe': { params: CallRemindersSubscribeParams; result: CallRemindersSubscribeResult }
   /** Set/clear one author's emoji reaction on a message; returns the row's full reaction list. */
   'message.react': { params: MessageReactParams; result: MessageReactResult }
   /** Remove every credential (env keys and OAuth state) for a provider. */
@@ -7555,6 +7566,7 @@ export const RPC_METHODS = [
   'mcp.servers.test',
   'media.attach',
   'media.attach_bytes',
+  'meeting.call_reminders.subscribe',
   'message.react',
   'model.disconnect',
   'model.options',

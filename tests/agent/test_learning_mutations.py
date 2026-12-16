@@ -271,10 +271,11 @@ def test_forget_receipt_names_what_a_memory_delete_left_in_place(home):
 
     assert res["ok"] and (home / "memories" / "USER.md").read_text(encoding="utf-8").strip() == ""
     receipt = res["receipt"]
-    assert receipt["removed"] == {"file": "USER.md", "text": "user profile note"}
+    assert receipt["removed"] == {"file": "USER.md"}
+    assert "user profile note" not in str(res)
     assert receipt["chats"]["status"] == "found" and receipt["chats"]["sessions"] == ["chat-origin"]
     assert receipt["provider"] == {"name": "honcho", "status": "not_contacted"}
-    assert "1 saved chat still contains it" in res["message"] and "honcho was not asked" in res["message"]
+    assert "1 possible chat match" in res["message"] and "honcho was not asked" in res["message"]
     assert "permanent" not in res["message"].lower()
     db = SessionDB(home / "state.db", read_only=True)
     assert "user profile note" in db.get_messages("chat-origin")[0]["content"]  # history kept

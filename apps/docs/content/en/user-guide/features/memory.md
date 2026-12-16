@@ -280,9 +280,9 @@ Beyond viewing, the journey is also where you **prune and correct** what Hermes 
 
 The same `list` / `delete <id>` / `edit <id>` subcommands work from the in-chat `/journey` command on the CLI, and the desktop panel offers edit/delete on nodes directly.
 
-Deleting a memory removes that one entry from `MEMORY.md` or `USER.md`, so new chats stop loading it. It is not a global erase, and every surface (CLI, TUI, desktop toast) prints a receipt saying what stayed:
+Deleting a memory removes that one entry from `MEMORY.md` or `USER.md`. Journey reports what remains without copying the deleted text into the receipt:
 
-- **Saved chats** — how many saved chats still contain the text word for word. Chat history is never changed by a memory delete; delete those chats separately if you want them gone. If the chat store cannot be read, the receipt says so instead of reporting none.
+- **Saved chats** — possible matches from the first 50 search hits for up to 12 opening words. These results can include unrelated chats and miss paraphrases. They do not prove which chat taught the memory. Chat history is never changed by a memory delete; delete those chats separately if you want them gone. If the chat store cannot be read, the receipt says so instead of reporting none.
 - **Open chats** — a chat that is already running keeps the memory block it loaded at start until you begin a new chat.
 - **External memory provider** — when `memory.provider` names one, the receipt says it was not asked to forget the entry and may still recall it; remove it with that provider's own tools.
 - **Safety copy** — deleting an over-limit entry first saves a `.bak` snapshot of the file; the receipt names its path.

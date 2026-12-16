@@ -20326,7 +20326,7 @@
       },
       "ForgetChats": {
         "additionalProperties": false,
-        "description": "Saved chats still holding the text: ``found`` / ``none``, or ``unknown`` when unreadable.",
+        "description": "Possible chat matches for the opening words: ``found`` / ``none``, or ``unknown`` when unreadable.",
         "properties": {
           "status": {
             "title": "Status",
@@ -20423,15 +20423,10 @@
           "file": {
             "title": "File",
             "type": "string"
-          },
-          "text": {
-            "title": "Text",
-            "type": "string"
           }
         },
         "required": [
-          "file",
-          "text"
+          "file"
         ],
         "title": "ForgetRemoved",
         "type": "object"

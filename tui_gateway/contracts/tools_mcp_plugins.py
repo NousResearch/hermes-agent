@@ -340,11 +340,10 @@ class LearningEditParams(LearningNodeParams):
 
 class ForgetRemoved(Result):
     file: str
-    text: str
 
 
 class ForgetChats(Result):
-    """Saved chats still holding the text: ``found`` / ``none``, or ``unknown`` when unreadable."""
+    """Possible chat matches for the opening words: ``found`` / ``none``, or ``unknown`` when unreadable."""
 
     status: str
     count: int

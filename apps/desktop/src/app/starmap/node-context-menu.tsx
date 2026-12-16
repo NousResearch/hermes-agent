@@ -201,7 +201,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
       ) : (
         <ConfirmDialog
           confirmLabel="Delete"
-          description="Removes it from saved memory, so new chats stop loading it. Past chats, chats already open and any external memory provider keep their copies."
+          description="Remove this entry from saved memory? This won’t change open chats, chat history or external memory."
           destructive
           dismissOnConfirm
           onClose={() => setDeleting(null)}
@@ -221,7 +221,7 @@ export function NodeContextMenu({ onClose, onNodeRemoved, target }: NodeContextM
                 }
 
                 // The receipt: what the delete removed and what it left in place (chats, provider).
-                notify({ durationMs: 12_000, kind: 'success', message: res.message, title: `Deleted ${label}` })
+                notify({ durationMs: 12_000, kind: 'success', message: res.message, title: 'Memory deleted' })
               }),
               rollback,
               err => notifyError(err, label)

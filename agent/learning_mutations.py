@@ -96,7 +96,10 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
     name = _MEMORY_FILES[source]
     message = f"deleted memory from {name}" if replacement is None else f"updated memory in {name}"
 
+    removed = ""
+
     def _apply(entries, limit):
+        nonlocal removed
         from tools.memory_tool import ENTRY_DELIMITER
         from tools.memory_tool_store import _error
 
@@ -105,6 +108,8 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         if text not in entries:
             return {"success": False, "error": "memory node id is stale — refresh the graph"}
         idx = entries.index(text)
+        if replacement is None:
+            removed = text
         new_entries = entries[:idx] + ([] if replacement is None else [replacement]) + entries[idx + 1:]
         # Same cap the memory tool enforces on replace (never on remove: deleting is how a file
         # already over its total gets back under it).
@@ -116,8 +121,12 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
     result = load_on_disk_store()._mutate(_STORE_TARGETS[source], _apply)
     if not result.get("success"):
         return {"ok": False, "message": result.get("error", f"{name} write failed")}
-    # A delete dropping an oversized entry keeps a .bak snapshot that still holds its text.
-    return {"ok": True, "message": message, **({"backup": result["drift_backup"]} if result.get("drift_backup") else {})}
+    if replacement is not None:
+        return {"ok": True, "message": message}
+    # Search only after the write succeeds and releases the file lock. Use the
+    # exact entry selected inside it, not a second lookup by a shifting index.
+    receipt = forget_receipt(name, removed, result.get("drift_backup"))
+    return {"ok": True, "message": _receipt_message(receipt), "receipt": receipt}
 
 
 def _clear_skill_cache() -> None:
@@ -182,36 +191,27 @@ def _delete_skill(name: str) -> dict[str, Any]:
 
 
 def _delete_memory(node_id: str) -> dict[str, Any]:
-    """Remove the entry, then report what the delete did NOT reach (LIFE-035): saved chats that
-    still contain its text, chats already open, and an external memory provider Hermes never
-    contacts from here. The receipt is read-only; it deletes nothing beyond the entry."""
-    try:
-        text = _memory_detail(node_id)["content"]
-    except (ValueError, IndexError):
-        text = ""
-    result = _mutate_memory(node_id, None)
-    if result.get("ok") and text:
-        receipt = forget_receipt(_MEMORY_FILES[_parse_memory_id(node_id)[0]], text, result.pop("backup", None))
-        result.update(receipt=receipt, message=_receipt_message(receipt))
-    return result
+    return _mutate_memory(node_id, None)
 
 
 _RECEIPT_CHAT_LIMIT = 5
 
 
 def _chats_containing(text: str) -> dict[str, Any]:
-    """Saved chats whose transcript still holds *text*, matched as one phrase on its first words.
+    """Possible matches for the first words, not proof of origin or an exhaustive search.
 
     ``found``/``none`` when the profile's session store answered, ``unknown`` when it could not
     be read: a failed lookup is never reported as "no chats"."""
     from hermes_constants import get_hermes_home
 
     words = " ".join(text.replace('"', " ").split()[:12])
-    if not words or not (get_hermes_home() / "state.db").exists():
-        return {"status": "none", "count": 0, "sessions": []}
+    if not words:
+        return {"status": "unknown", "count": 0, "sessions": []}
     try:
         from persistence_assembly import open_persistence_reader
 
+        if not (get_hermes_home() / "state.db").exists():
+            return {"status": "unknown", "count": 0, "sessions": []}
         with open_persistence_reader(get_hermes_home()) as store:
             hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True)
     except Exception:
@@ -237,7 +237,7 @@ def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict
     """What one memory delete removed, and what it left in place."""
     provider = _external_memory_provider()
     return {
-        "removed": {"file": file_name, "text": text},
+        "removed": {"file": file_name},
         "chats": _chats_containing(text),
         "openChats": "unchanged until a new chat starts",
         # Journey writes the file directly; no provider hook runs, so its copy is untouched.
@@ -248,17 +248,18 @@ def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict
 
 def _receipt_message(receipt: dict[str, Any]) -> str:
     chats = receipt["chats"]
-    parts = [f"Deleted this memory from {receipt['removed']['file']}; new chats will not load it."]
+    parts = [f"Removed one entry from {receipt['removed']['file']}. Chats are unchanged."]
     if chats["status"] == "found":
-        noun = "chat still contains" if chats["count"] == 1 else "chats still contain"
-        parts.append(f"{chats['count']} saved {noun} it; chat history was not changed.")
+        noun = "match" if chats["count"] == 1 else "matches"
+        parts.append(f"Found {chats['count']} possible chat {noun}. Review chat history separately.")
     elif chats["status"] == "unknown":
-        parts.append("Saved chats could not be checked; chat history was not changed.")
+        parts.append("Could not check saved chats.")
     else:
-        parts.append("No saved chat contains it word for word; chat history was not changed.")
-    parts.append("Chats already open keep it until you start a new one.")
+        parts.append("No matches found in chat search.")
     if receipt["provider"]:
         parts.append(f"{receipt['provider']['name']} was not asked to forget it and may still recall it.")
+    else:
+        parts.append("External memory was not changed.")
     if receipt["backup"]:
         parts.append(f"A safety copy holding it remains at {receipt['backup']}.")
     return " ".join(parts)

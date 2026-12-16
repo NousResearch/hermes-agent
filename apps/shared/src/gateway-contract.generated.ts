@@ -4643,9 +4643,8 @@ export interface ForgetReceipt {
 }
 export interface ForgetRemoved {
   file: string
-  text: string
 }
-/** Saved chats still holding the text: ``found`` / ``none``, or ``unknown`` when unreadable. */
+/** Possible chat matches for the opening words: ``found`` / ``none``, or ``unknown`` when unreadable. */
 export interface ForgetChats {
   status: string
   count: number

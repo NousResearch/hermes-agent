@@ -54,14 +54,18 @@ def _staged_target(name: str, file: str) -> tuple[Optional[Path], Optional[str]]
     skill_dir = Path(found["path"])
     if not file:
         return None, _tree_digest(skill_dir)
+    if file == "SKILL.md":
+        # The root file as edit and a default patch write it: in place, following a link out of
+        # the skill. Supporting files keep the containment check their handlers apply.
+        return skill_dir / "SKILL.md", None
     target, err = _smt._resolve_supporting_file(skill_dir, file)
     return (None, "invalid") if err else (target, None)
 
 
 def staged_target_version(name: str, file: str) -> str:
     """Version of what a staged write to ``file`` of skill ``name`` touches (``""`` = the whole
-    tree), so nothing outside the skill is read: ``sha256:``/``tree:sha256:`` digest, ``absent``,
-    ``invalid`` or ``unreadable``."""
+    tree), reading nothing outside the skill but the root SKILL.md's link target, which its write
+    also follows: ``sha256:``/``tree:sha256:`` digest, ``absent``, ``invalid`` or ``unreadable``."""
     try:
         target, version = _staged_target(name, file)
         if target is None:

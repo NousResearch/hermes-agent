@@ -7,6 +7,7 @@ dashboard) must not land between the replay's check and its write.
 """
 
 import json
+import os
 import threading
 from pathlib import Path
 
@@ -188,3 +189,28 @@ def test_dashboard_edit_waits_for_the_replay_locks(skills_root):
         t.join(10)
         editor.join(10)
     assert done.is_set() and "dashboard edit" in (skills_root / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_approve_patches_a_root_skill_md_linked_outside_the_skill(skills_root, tmp_path):
+    """A root SKILL.md may link outside the skill dir (the write follows the link); its pin resolves
+    the way the write does, so approval applies. A supporting-file link out stays refused."""
+    from tools.skill_manager_tool import apply_skill_pending
+    shared = tmp_path / "shared" / "SKILL.md"
+    shared.parent.mkdir()
+    shared.write_text(SKILL_MD.format(name="fixture-deploy"), encoding="utf-8")
+    (skills_root / "SKILL.md").unlink()
+    try:
+        (skills_root / "SKILL.md").symlink_to(shared)
+        (skills_root / "references" / "out.md").symlink_to(tmp_path / "shared" / "SKILL.md")
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks not supported")
+
+    payload = _stage(action="patch", name="fixture-deploy", old_string="/srv/a", new_string="/srv/b")
+    assert json.loads(apply_skill_pending(payload))["success"] is True
+    assert "/srv/b" in shared.read_text(encoding="utf-8") and (skills_root / "SKILL.md").is_symlink()
+
+    escaped = _stage(action="patch", name="fixture-deploy", file_path="references/out.md",
+                     old_string="/srv/b", new_string="/srv/x")
+    assert json.loads(apply_skill_pending(escaped))["success"] is False
+    assert "/srv/x" not in shared.read_text(encoding="utf-8")
+

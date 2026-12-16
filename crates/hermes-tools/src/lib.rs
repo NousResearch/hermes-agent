@@ -781,6 +781,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn mcp_adapter_validates_arguments_before_remote_invocation() {
+        let descriptor = McpToolDescriptor::new(
+            "fleet_health",
+            "Read fleet health",
+            json!({
+                "type": "object",
+                "required": ["fleet"],
+                "properties": {"fleet": {"type": "string"}},
+                "additionalProperties": false
+            }),
+        );
+        let client = Arc::new(RecordingMcpClient::new(descriptor.clone()));
+        let adapter = McpToolAdapter::new_namespaced(client.clone(), "ops", descriptor).unwrap();
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+
+        for args in [
+            json!("not-an-object"),
+            json!({}),
+            json!({"fleet": "blue", "unknown": true}),
+        ] {
+            let error = adapter.execute(args, &ctx).await.unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+        }
+        assert!(client.calls.lock().unwrap().is_empty());
+
+        let result = decoded(adapter.execute(json!({"fleet": "blue"}), &ctx).await);
+        assert_eq!(result["called"], "fleet_health");
+        assert_eq!(result["arguments"], json!({"fleet": "blue"}));
+        assert_eq!(client.calls.lock().unwrap().len(), 1);
+
+        // additionalProperties: false without properties forbids all arguments.
+        let zero_arg = McpToolDescriptor::new(
+            "fleet_ping",
+            "Ping fleet",
+            json!({"type": "object", "additionalProperties": false}),
+        );
+        let zero_client = Arc::new(RecordingMcpClient::new(zero_arg.clone()));
+        let zero_adapter =
+            McpToolAdapter::new_namespaced(zero_client.clone(), "ops", zero_arg).unwrap();
+        let err = zero_adapter
+            .execute(json!({"evil": 1}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Validation(_)), "{err}");
+        assert!(zero_client.calls.lock().unwrap().is_empty());
+        let ok = decoded(zero_adapter.execute(json!({}), &ctx).await);
+        assert_eq!(ok["called"], "fleet_ping");
+        assert_eq!(zero_client.calls.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
     async fn mcp_http_lists_pins_and_calls_tools() {
         let endpoint = mcp_server(false).await;
         let client = Arc::new(McpHttpClient::new_allow_private(format!("{endpoint}/mcp")).unwrap());

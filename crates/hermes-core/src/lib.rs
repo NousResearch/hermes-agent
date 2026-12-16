@@ -107,6 +107,57 @@ mod tests {
     }
 
     #[test]
+    fn mcp_server_pin_policy_and_allowlist_serde_roundtrip() {
+        let defaults = McpServerConfig::default();
+        assert!(!defaults.require_pinned_tools);
+        assert_eq!(defaults.allowed_tools, Vec::<String>::new());
+        let encoded = serde_json::to_value(&defaults).unwrap();
+        assert!(encoded.get("require_pinned_tools").is_none());
+        assert!(encoded.get("allowed_tools").is_none());
+        let restored: McpServerConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, defaults);
+
+        let explicit = McpServerConfig {
+            command: Some("mcp-server".to_owned()),
+            require_pinned_tools: true,
+            allowed_tools: vec!["a".to_owned()],
+            ..McpServerConfig::default()
+        };
+        let encoded = serde_json::to_value(&explicit).unwrap();
+        assert_eq!(encoded["require_pinned_tools"], true);
+        assert_eq!(encoded["allowed_tools"], serde_json::json!(["a"]));
+        let restored: McpServerConfig = serde_json::from_value(encoded).unwrap();
+        assert_eq!(restored, explicit);
+
+        let mut config = HermesConfig::default();
+        config.mcp_servers.insert("strict".to_owned(), explicit);
+        config.validate().unwrap();
+
+        for invalid in [
+            vec![String::new()],
+            vec!["   ".to_owned()],
+            vec![" fleet_health ".to_owned()],
+            vec!["bad\x1bname".to_owned()],
+            vec!["a".repeat(257)],
+            vec!["a".to_owned(), "a".to_owned()],
+        ] {
+            let mut bad_config = HermesConfig::default();
+            bad_config.mcp_servers.insert(
+                "strict".to_owned(),
+                McpServerConfig {
+                    command: Some("mcp-server".to_owned()),
+                    allowed_tools: invalid.clone(),
+                    ..McpServerConfig::default()
+                },
+            );
+            assert!(
+                bad_config.validate().is_err(),
+                "expected error for {invalid:?}"
+            );
+        }
+    }
+
+    #[test]
     fn secret_scope_persists_quotes_and_redacts() {
         let dir = tempdir().unwrap();
         let env_path = dir.path().join(".env");

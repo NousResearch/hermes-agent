@@ -31,7 +31,7 @@ use hermes_storage::{CronJobRecord, StateStore};
 use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
 use hermes_tools::{
     McpClient, McpHttpClient, McpStdioClient, McpToolAdapter, ToolPinStore, ToolRegistry,
-    build_default_registry,
+    build_default_registry, sanitize_mcp_error_text,
 };
 use hermes_tui::{AppState, ToolCard, TranscriptEntry};
 use tokio::sync::Mutex as AsyncMutex;
@@ -412,6 +412,50 @@ pub(crate) fn resolve_web_dist_dir(explicit: Option<&Path>) -> PathBuf {
     local_dist
 }
 
+/// Parse `HERMES_MCP_REQUIRE_PINS`, aligning with `telegram_bool_setting` and failing closed on invalid values.
+pub(crate) fn parse_mcp_require_pins(raw: Option<&str>) -> bool {
+    let Some(raw) = raw else {
+        return false;
+    };
+    if raw.is_empty() {
+        return false;
+    }
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => true,
+        "0" | "false" => false,
+        _ => {
+            tracing::warn!(
+                "invalid HERMES_MCP_REQUIRE_PINS value; requiring preconfigured MCP tool pins"
+            );
+            true
+        }
+    }
+}
+
+/// Resolve `HERMES_MCP_REQUIRE_PINS` from the scoped secret store, failing closed on invalid or non-UTF-8 values.
+pub(crate) fn mcp_require_pins_setting(secrets: &SecretScope) -> bool {
+    resolve_mcp_require_pins(secrets, |key| std::env::var(key))
+}
+
+pub(crate) fn resolve_mcp_require_pins<F>(secrets: &SecretScope, env_lookup: F) -> bool
+where
+    F: FnOnce(&str) -> Result<String, std::env::VarError>,
+{
+    const KEY: &str = "HERMES_MCP_REQUIRE_PINS";
+    if let Some(value) = secrets.get(KEY) {
+        return parse_mcp_require_pins(Some(value.as_str()));
+    }
+    if secrets.allows_process_env_fallback()
+        && matches!(env_lookup(KEY), Err(std::env::VarError::NotUnicode(_)))
+    {
+        tracing::warn!(
+            "non-UTF-8 HERMES_MCP_REQUIRE_PINS value; requiring preconfigured MCP tool pins"
+        );
+        return true;
+    }
+    false
+}
+
 /// Discover and register tools from enabled stdio or HTTP/SSE MCP servers.
 ///
 /// Unreachable servers, invalid endpoints, and tools that fail pin verification
@@ -426,6 +470,7 @@ pub(crate) async fn register_mcp_tools(
     if !config.toolsets.is_enabled("mcp") {
         return;
     }
+    let env_require_pins = mcp_require_pins_setting(secrets);
     let rs_worch_server_name = std::env::var("HERMES_RS_WORCH_SERVER_NAME").ok();
     let mut prefix_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
@@ -442,26 +487,11 @@ pub(crate) async fn register_mcp_tools(
         if !server.enabled {
             continue;
         }
-        let base_prefix = match McpToolAdapter::sanitize_server_segment(name) {
-            Ok(prefix) => prefix,
-            Err(error) => {
-                tracing::warn!(%error, "skipping MCP server with invalid name");
-                continue;
-            }
-        };
-        let effective_server_name = if prefix_counts.get(&base_prefix).copied().unwrap_or(0) > 1 {
-            let digest = hermes_security::Redactor::sha256_hex(name.as_bytes());
-            format!("{base_prefix}-{}", &digest[..8])
-        } else {
-            base_prefix
-        };
-        if !used_server_prefixes.insert(effective_server_name.clone()) {
-            tracing::warn!(
-                server_prefix = %effective_server_name,
-                "skipping MCP server whose disambiguated prefix collides with an earlier server"
-            );
+        let Some(effective_server_name) =
+            mcp_server_prefix(name, &prefix_counts, &mut used_server_prefixes)
+        else {
             continue;
-        }
+        };
         let token_env = mcp_token_env(name, server, rs_worch_server_name.as_deref());
         let credential = if let Some(key) = token_env {
             let token = secrets.get(&key);
@@ -477,7 +507,15 @@ pub(crate) async fn register_mcp_tools(
         } else {
             None
         };
-        let pins = Arc::new(ToolPinStore::from_pins(server.pinned_tool_hashes.clone()));
+        let require_pins = server.require_pinned_tools || env_require_pins;
+        let pins = Arc::new(
+            ToolPinStore::from_pins(server.pinned_tool_hashes.clone()).with_strict(require_pins),
+        );
+        let allowed_tools = if server.allowed_tools.is_empty() {
+            None
+        } else {
+            Some(server.allowed_tools.iter().cloned().collect())
+        };
         let transport = server.transport.trim().to_ascii_lowercase();
         let client_result: HermesResult<Arc<dyn McpClient>> = match transport.as_str() {
             "stdio" => {
@@ -485,8 +523,9 @@ pub(crate) async fn register_mcp_tools(
                     HermesError::Config(format!("MCP stdio server '{name}' has no command"))
                 });
                 command.map(|command| {
-                    let mut client =
-                        McpStdioClient::new(command, server.args.clone()).with_pin_store(pins);
+                    let mut client = McpStdioClient::new(command, server.args.clone())
+                        .with_pin_store(pins)
+                        .with_allowed_tools(allowed_tools);
                     if let Some((key, token)) = credential {
                         client = client
                             .with_environment(std::collections::BTreeMap::from([(key, token)]));
@@ -504,7 +543,10 @@ pub(crate) async fn register_mcp_tools(
                     } else {
                         McpHttpClient::new(url)?
                     };
-                    let mut client = client.with_pin_store(pins).with_sse(transport == "sse");
+                    let mut client = client
+                        .with_pin_store(pins)
+                        .with_allowed_tools(allowed_tools)
+                        .with_sse(transport == "sse");
                     if let Some((_key, token)) = credential {
                         client = client.with_bearer_token(token.as_str());
                     }
@@ -547,31 +589,85 @@ pub(crate) async fn register_mcp_tools(
             };
         let mut count = 0;
         for descriptor in descriptors {
-            match McpToolAdapter::new_namespaced(
-                Arc::clone(&client),
+            count += usize::from(register_mcp_descriptor(
+                name,
+                server,
                 &effective_server_name,
+                Arc::clone(&client),
                 descriptor,
-            ) {
-                Ok(adapter) => {
-                    let exposed_tool = hermes_tools::Tool::name(&adapter).to_owned();
-                    if registry.try_register(Arc::new(adapter)) {
-                        count += 1;
-                    } else {
-                        tracing::warn!(
-                            server = %name,
-                            tool = %exposed_tool,
-                            "skipping MCP tool whose namespaced name collides with an existing tool"
-                        );
-                    }
-                }
-                Err(error) => tracing::warn!(
-                    server = %name,
-                    %error,
-                    "skipping MCP tool that failed validation or pin verification"
-                ),
-            }
+                registry,
+            ));
         }
         tracing::info!(server = %name, tools = count, transport = %transport, "registered MCP tools");
+    }
+}
+
+fn mcp_server_prefix(
+    name: &str,
+    prefix_counts: &std::collections::BTreeMap<String, usize>,
+    used_server_prefixes: &mut std::collections::BTreeSet<String>,
+) -> Option<String> {
+    let base_prefix = match McpToolAdapter::sanitize_server_segment(name) {
+        Ok(prefix) => prefix,
+        Err(error) => {
+            tracing::warn!(%error, "skipping MCP server with invalid name");
+            return None;
+        }
+    };
+    let effective_server_name = if prefix_counts.get(&base_prefix).copied().unwrap_or(0) > 1 {
+        let digest = hermes_security::Redactor::sha256_hex(name.as_bytes());
+        format!("{base_prefix}-{}", &digest[..8])
+    } else {
+        base_prefix
+    };
+    if !used_server_prefixes.insert(effective_server_name.clone()) {
+        tracing::warn!(
+            server_prefix = %effective_server_name,
+            "skipping MCP server whose disambiguated prefix collides with an earlier server"
+        );
+        return None;
+    }
+    Some(effective_server_name)
+}
+
+fn register_mcp_descriptor(
+    name: &str,
+    server: &hermes_core::McpServerConfig,
+    effective_server_name: &str,
+    client: Arc<dyn McpClient>,
+    descriptor: hermes_tools::McpToolDescriptor,
+    registry: &mut ToolRegistry,
+) -> bool {
+    if !server.allowed_tools.is_empty() && !server.allowed_tools.contains(&descriptor.name) {
+        tracing::info!(
+            server = %name,
+            tool = %sanitize_mcp_error_text(&descriptor.name),
+            "skipping MCP tool outside configured allowlist"
+        );
+        return false;
+    }
+    match McpToolAdapter::new_namespaced(client, effective_server_name, descriptor) {
+        Ok(adapter) => {
+            let exposed_tool = hermes_tools::Tool::name(&adapter).to_owned();
+            if registry.try_register(Arc::new(adapter)) {
+                true
+            } else {
+                tracing::warn!(
+                    server = %name,
+                    tool = %exposed_tool,
+                    "skipping MCP tool whose namespaced name collides with an existing tool"
+                );
+                false
+            }
+        }
+        Err(error) => {
+            tracing::warn!(
+                server = %name,
+                %error,
+                "skipping MCP tool that failed validation or pin verification"
+            );
+            false
+        }
     }
 }
 
@@ -836,6 +932,8 @@ fn parse_mcp_server(mut value: serde_json::Value) -> HermesResult<hermes_core::M
         "url",
         "bearer_token_env",
         "pinned_tool_hashes",
+        "require_pinned_tools",
+        "allowed_tools",
         "enabled",
         "allow_private",
     ];

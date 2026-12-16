@@ -1333,6 +1333,17 @@ mod driver_tests {
         let peer = config.mcp_servers.get("lan-peer").unwrap();
         assert_eq!(peer.transport, "sse");
         assert!(peer.allow_private);
+
+        crate::app::merge_mcp_servers_json(
+            &mut config,
+            r#"{"strict":{"command":"mcp-server","require_pinned_tools":true,"allowed_tools":["fleet_health"]}}"#,
+        )
+        .unwrap();
+        let strict = config.mcp_servers.get("strict").unwrap();
+        assert!(strict.require_pinned_tools);
+        assert_eq!(strict.allowed_tools, ["fleet_health"]);
+        assert!(strict.pinned_tool_hashes.is_empty());
+
         assert!(
             crate::app::merge_mcp_servers_json(
                 &mut config,
@@ -1355,6 +1366,46 @@ mod driver_tests {
         assert!(unrestricted.allowed_chats.is_empty());
         let restricted = commands::build_telegram_poller_config("42", "-100,7", true).unwrap();
         assert_eq!(restricted.allowed_chats.len(), 2);
+    }
+
+    #[test]
+    fn mcp_require_pins_env_parsing_fails_closed() {
+        for raw in [None, Some(""), Some("0"), Some("false"), Some("FALSE")] {
+            assert!(!crate::app::parse_mcp_require_pins(raw), "{raw:?}");
+        }
+        for raw in ["1", "true", "TrUe"] {
+            assert!(crate::app::parse_mcp_require_pins(Some(raw)), "{raw}");
+        }
+        for raw in ["   ", "yes", "no", "on", "off", "garbage", "2", "true-ish"] {
+            assert!(crate::app::parse_mcp_require_pins(Some(raw)), "{raw:?}");
+        }
+
+        let mut isolated = SecretScope::in_memory();
+        assert!(!crate::app::resolve_mcp_require_pins(&isolated, |_| {
+            Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                "bad",
+            )))
+        }));
+        isolated.set("HERMES_MCP_REQUIRE_PINS", "true").unwrap();
+        assert!(crate::app::mcp_require_pins_setting(&isolated));
+        isolated.set("HERMES_MCP_REQUIRE_PINS", "false").unwrap();
+        assert!(!crate::app::mcp_require_pins_setting(&isolated));
+
+        let dir = tempfile::tempdir().unwrap();
+        let fallback_scope = SecretScope::load(&dir.path().join(".env"), true).unwrap();
+        assert!(fallback_scope.allows_process_env_fallback());
+        assert!(crate::app::resolve_mcp_require_pins(
+            &fallback_scope,
+            |_| {
+                Err(std::env::VarError::NotUnicode(std::ffi::OsString::from(
+                    "bad",
+                )))
+            }
+        ));
+        assert!(!crate::app::resolve_mcp_require_pins(
+            &fallback_scope,
+            |_| { Err(std::env::VarError::NotPresent) }
+        ));
     }
 
     #[test]
@@ -2124,6 +2175,80 @@ mod deployment_contract_tests {
             assert!(!format!("{config:?}").contains("synthetic-rs-worch-token"));
             assert!(!format!("{secrets:?}").contains("synthetic-rs-worch-token"));
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_server_prefix_collisions_are_disambiguated_deterministically() {
+        let (endpoint, _authorization) = bearer_probe().await;
+        let mut config = HermesConfig::default();
+        for name in ["a.b", "a_b"] {
+            config.mcp_servers.insert(
+                name.to_owned(),
+                hermes_core::McpServerConfig {
+                    transport: "http".to_owned(),
+                    url: Some(endpoint.clone()),
+                    allow_private: true,
+                    ..hermes_core::McpServerConfig::default()
+                },
+            );
+        }
+        let secrets = hermes_core::SecretScope::in_memory();
+        let mut registry = hermes_tools::ToolRegistry::new();
+        crate::app::register_mcp_tools(&config, &secrets, &mut registry).await;
+
+        let mut expected = ["a.b", "a_b"]
+            .map(|name| {
+                let digest = hermes_security::Redactor::sha256_hex(name.as_bytes());
+                format!("mcp__a_b-{}__fleet_health", &digest[..8])
+            })
+            .to_vec();
+        expected.sort();
+        assert_eq!(registry.names(), expected);
+    }
+
+    #[tokio::test]
+    async fn mcp_registration_enforces_strict_pins_and_allowlist_over_env_false() {
+        let (endpoint, _authorization) = bearer_probe().await;
+        let descriptor = hermes_tools::McpToolDescriptor::new(
+            "fleet_health",
+            "Read fleet health",
+            serde_json::json!({"type": "object", "properties": {}}),
+        );
+        let pin = descriptor.pin_hash().unwrap();
+
+        let mut secrets = hermes_core::SecretScope::in_memory();
+        secrets.set("HERMES_MCP_REQUIRE_PINS", "false").unwrap();
+
+        // require_pinned_tools = true cannot be relaxed by HERMES_MCP_REQUIRE_PINS=false.
+        let mut unpinned_cfg = HermesConfig::default();
+        unpinned_cfg.mcp_servers.insert(
+            "ops".to_owned(),
+            hermes_core::McpServerConfig {
+                transport: "http".to_owned(),
+                url: Some(endpoint.clone()),
+                allow_private: true,
+                require_pinned_tools: true,
+                ..hermes_core::McpServerConfig::default()
+            },
+        );
+        let mut registry = hermes_tools::ToolRegistry::new();
+        crate::app::register_mcp_tools(&unpinned_cfg, &secrets, &mut registry).await;
+        assert_eq!(registry.names(), Vec::<String>::new());
+
+        // Pinned + allowlisted succeeds; pinned + excluded by allowlist is skipped.
+        let mut pinned_cfg = unpinned_cfg;
+        let server = pinned_cfg.mcp_servers.get_mut("ops").unwrap();
+        server
+            .pinned_tool_hashes
+            .insert("fleet_health".to_owned(), pin);
+        server.allowed_tools = vec!["other_tool".to_owned()];
+        crate::app::register_mcp_tools(&pinned_cfg, &secrets, &mut registry).await;
+        assert_eq!(registry.names(), Vec::<String>::new());
+
+        pinned_cfg.mcp_servers.get_mut("ops").unwrap().allowed_tools =
+            vec!["fleet_health".to_owned()];
+        crate::app::register_mcp_tools(&pinned_cfg, &secrets, &mut registry).await;
+        assert_eq!(registry.names(), vec!["mcp__ops__fleet_health"]);
     }
 
     #[test]

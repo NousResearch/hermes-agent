@@ -1,6 +1,6 @@
 //! Typed `config.yaml` schema, dot-path getter/setter, and atomic persistence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -379,6 +379,12 @@ pub struct McpServerConfig {
     /// Optional SHA-256 description pin per tool name to block MCP rug-pull attacks.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub pinned_tool_hashes: BTreeMap<String, String>,
+    /// Require every discovered tool to have a preconfigured pin, disabling trust-on-first-use.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_pinned_tools: bool,
+    /// Remote tool names to expose; an empty list allows every discovered tool.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub allowed_tools: Vec<String>,
     /// Enable/disable switch.
     pub enabled: bool,
     /// Explicit opt-in for trusted private/loopback endpoints such as LAN MCP peers.
@@ -395,6 +401,8 @@ impl Default for McpServerConfig {
             url: None,
             bearer_token_env: None,
             pinned_tool_hashes: BTreeMap::new(),
+            require_pinned_tools: false,
+            allowed_tools: Vec::new(),
             enabled: true,
             allow_private: false,
         }
@@ -474,6 +482,24 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
         if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
             return Err(HermesError::Config(format!(
                 "MCP server '{name}' pin for tool '{tool}' must be a 64-character SHA-256 hex digest"
+            )));
+        }
+    }
+    let mut seen_allowed = BTreeSet::new();
+    for tool in &server.allowed_tools {
+        if tool.is_empty()
+            || tool.len() > 256
+            || tool
+                .chars()
+                .any(|character| character.is_control() || character.is_whitespace())
+        {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' has an invalid allowed_tools entry; expected 1..=256 non-whitespace, non-control characters"
+            )));
+        }
+        if !seen_allowed.insert(tool.as_str()) {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' allowed_tools contains duplicate entry '{tool}'"
             )));
         }
     }

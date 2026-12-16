@@ -1,6 +1,6 @@
 //! Model Context Protocol clients, tool adapters, and mutation-resistant tool pins.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,6 +27,10 @@ pub const MAX_MCP_RESPONSE_BYTES: usize = 1024 * 1024;
 pub const MAX_MCP_RAW_NAME_BYTES: usize = 256;
 /// Maximum exposed MCP tool name length in bytes (matches OpenAI/Anthropic/Gemini 64-char caps).
 pub const MAX_MCP_EXPOSED_NAME_BYTES: usize = 64;
+/// Maximum serialized size of an MCP tool's JSON input schema.
+pub const MAX_MCP_SCHEMA_BYTES: usize = 16 * 1024;
+/// Maximum UTF-8 byte length of an MCP tool description.
+pub const MAX_MCP_DESCRIPTION_BYTES: usize = 4096;
 
 const MCP_STDIO_INHERITED_ENV: &[&str] = &[
     "PATH",
@@ -124,7 +128,9 @@ impl JsonRpcResponse {
     }
 }
 
-fn sanitize_mcp_error_text(raw: &str) -> String {
+/// Redact secrets and remove control characters from bounded remote MCP diagnostic text.
+#[must_use]
+pub fn sanitize_mcp_error_text(raw: &str) -> String {
     Redactor::redact_text(raw, None)
         .chars()
         .filter(|character| !character.is_control())
@@ -174,6 +180,7 @@ impl McpToolDescriptor {
 #[derive(Debug, Default)]
 pub struct ToolPinStore {
     pins: Mutex<BTreeMap<String, String>>,
+    strict: bool,
 }
 
 impl ToolPinStore {
@@ -188,7 +195,21 @@ impl ToolPinStore {
     pub fn from_pins(pins: BTreeMap<String, String>) -> Self {
         Self {
             pins: Mutex::new(pins),
+            strict: false,
         }
+    }
+
+    /// Enable or disable rejection of descriptors without preconfigured pins.
+    #[must_use]
+    pub fn with_strict(mut self, strict: bool) -> Self {
+        self.strict = strict;
+        self
+    }
+
+    /// Construct a strict store from existing lowercase hexadecimal SHA-256 pins.
+    #[must_use]
+    pub fn from_pins_strict(pins: BTreeMap<String, String>) -> Self {
+        Self::from_pins(pins).with_strict(true)
     }
 
     /// Compute the canonical SHA-256 pin for a descriptor.
@@ -209,6 +230,8 @@ impl ToolPinStore {
         let mut pins = self.lock()?;
         if let Some(expected) = pins.get(&descriptor.name) {
             verify_hash(&descriptor.name, expected, &actual)?;
+        } else if self.strict {
+            return Err(strict_pin_required(&descriptor.name));
         } else {
             pins.insert(descriptor.name.clone(), actual.clone());
         }
@@ -230,20 +253,35 @@ impl ToolPinStore {
 
     /// Verify every descriptor in a discovery result before exposing any of them.
     pub fn pin_all(&self, descriptors: &[McpToolDescriptor]) -> HermesResult<()> {
+        self.pin_all_filtered(descriptors, None)
+    }
+
+    fn pin_all_filtered(
+        &self,
+        descriptors: &[McpToolDescriptor],
+        allowed_tools: Option<&BTreeSet<String>>,
+    ) -> HermesResult<()> {
+        let mut names = BTreeSet::new();
         let mut batch = BTreeMap::new();
         for descriptor in descriptors {
-            let actual = Self::descriptor_hash(descriptor)?;
-            if batch.insert(descriptor.name.clone(), actual).is_some() {
+            if !names.insert(descriptor.name.clone()) {
                 return Err(HermesError::Security(format!(
                     "MCP discovery returned duplicate tool name '{}'",
-                    descriptor.name
+                    sanitize_mcp_error_text(&descriptor.name)
                 )));
             }
+            if allowed_tools.is_some_and(|allowed| !allowed.contains(&descriptor.name)) {
+                continue;
+            }
+            let actual = Self::descriptor_hash(descriptor)?;
+            batch.insert(descriptor.name.clone(), actual);
         }
         let mut pins = self.lock()?;
         for (name, actual) in &batch {
             if let Some(expected) = pins.get(name) {
                 verify_hash(name, expected, actual)?;
+            } else if self.strict {
+                return Err(strict_pin_required(name));
             }
         }
         pins.extend(batch);
@@ -260,6 +298,46 @@ impl ToolPinStore {
             .lock()
             .map_err(|_| HermesError::Security("MCP tool pin store mutex is poisoned".to_owned()))
     }
+}
+
+fn strict_pin_required(name: &str) -> HermesError {
+    HermesError::Security(format!(
+        "MCP tool '{}' has no preconfigured pin while strict pinning is required",
+        sanitize_mcp_error_text(name)
+    ))
+}
+
+fn ensure_tool_allowed(allowed_tools: Option<&BTreeSet<String>>, name: &str) -> HermesResult<()> {
+    if allowed_tools.is_some_and(|allowed| !allowed.contains(name)) {
+        return Err(HermesError::Security(format!(
+            "MCP tool '{}' is not in the configured allowlist",
+            sanitize_mcp_error_text(name)
+        )));
+    }
+    Ok(())
+}
+
+fn pin_and_filter_discovered(
+    pins: &ToolPinStore,
+    descriptors: Vec<McpToolDescriptor>,
+    allowed_tools: Option<&BTreeSet<String>>,
+) -> HermesResult<Vec<McpToolDescriptor>> {
+    pins.pin_all_filtered(&descriptors, allowed_tools)?;
+    let Some(allowed_tools) = allowed_tools else {
+        return Ok(descriptors);
+    };
+    let mut allowed = Vec::new();
+    for descriptor in descriptors {
+        if allowed_tools.contains(&descriptor.name) {
+            allowed.push(descriptor);
+        } else {
+            tracing::debug!(
+                tool = %sanitize_mcp_error_text(&descriptor.name),
+                "skipping MCP tool outside configured allowlist"
+            );
+        }
+    }
+    Ok(allowed)
 }
 
 fn verify_hash(name: &str, expected: &str, actual: &str) -> HermesResult<()> {
@@ -289,6 +367,7 @@ pub struct McpHttpClient {
     endpoint: Url,
     allow_private: bool,
     pins: Arc<ToolPinStore>,
+    allowed_tools: Option<BTreeSet<String>>,
     next_id: AtomicU64,
     bearer_token: Option<zeroize::Zeroizing<String>>,
 }
@@ -325,6 +404,7 @@ impl McpHttpClient {
             endpoint,
             allow_private,
             pins: Arc::new(ToolPinStore::new()),
+            allowed_tools: None,
             next_id: AtomicU64::new(1),
             bearer_token: None,
         })
@@ -334,6 +414,13 @@ impl McpHttpClient {
     #[must_use]
     pub fn with_pin_store(mut self, pins: Arc<ToolPinStore>) -> Self {
         self.pins = pins;
+        self
+    }
+
+    /// Restrict discovery and invocation to exact remote tool names; `None` allows every tool.
+    #[must_use]
+    pub fn with_allowed_tools(mut self, allowed_tools: Option<BTreeSet<String>>) -> Self {
+        self.allowed_tools = allowed_tools;
         self
     }
 
@@ -410,8 +497,7 @@ impl McpClient for McpHttpClient {
             HermesError::Protocol("tools/list result has no 'tools' array".to_owned())
         })?;
         let descriptors: Vec<McpToolDescriptor> = serde_json::from_value(descriptors)?;
-        self.pins.pin_all(&descriptors)?;
-        Ok(descriptors)
+        pin_and_filter_discovered(&self.pins, descriptors, self.allowed_tools.as_ref())
     }
 
     async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value> {
@@ -425,6 +511,7 @@ impl McpClient for McpHttpClient {
                 "MCP tool name must not be empty".to_owned(),
             ));
         }
+        ensure_tool_allowed(self.allowed_tools.as_ref(), name)?;
         self.request("tools/call", json!({"name": name, "arguments": arguments}))
             .await
     }
@@ -440,6 +527,7 @@ pub struct McpStdioClient {
     args: Vec<String>,
     environment: BTreeMap<String, zeroize::Zeroizing<String>>,
     pins: Arc<ToolPinStore>,
+    allowed_tools: Option<BTreeSet<String>>,
     next_id: AtomicU64,
     session: tokio::sync::Mutex<Option<StdioSession>>,
 }
@@ -469,6 +557,7 @@ impl McpStdioClient {
             args,
             environment: BTreeMap::new(),
             pins: Arc::new(ToolPinStore::new()),
+            allowed_tools: None,
             next_id: AtomicU64::new(1),
             session: tokio::sync::Mutex::new(None),
         }
@@ -488,6 +577,13 @@ impl McpStdioClient {
     #[must_use]
     pub fn with_pin_store(mut self, pins: Arc<ToolPinStore>) -> Self {
         self.pins = pins;
+        self
+    }
+
+    /// Restrict discovery and invocation to exact remote tool names; `None` allows every tool.
+    #[must_use]
+    pub fn with_allowed_tools(mut self, allowed_tools: Option<BTreeSet<String>>) -> Self {
+        self.allowed_tools = allowed_tools;
         self
     }
 
@@ -610,8 +706,7 @@ impl McpClient for McpStdioClient {
             HermesError::Protocol("tools/list result has no 'tools' array".to_owned())
         })?;
         let descriptors: Vec<McpToolDescriptor> = serde_json::from_value(descriptors)?;
-        self.pins.pin_all(&descriptors)?;
-        Ok(descriptors)
+        pin_and_filter_discovered(&self.pins, descriptors, self.allowed_tools.as_ref())
     }
 
     async fn call_tool(&self, name: &str, arguments: Value) -> HermesResult<Value> {
@@ -625,6 +720,7 @@ impl McpClient for McpStdioClient {
                 "MCP tool name must not be empty".to_owned(),
             ));
         }
+        ensure_tool_allowed(self.allowed_tools.as_ref(), name)?;
         self.request("tools/call", json!({"name": name, "arguments": arguments}))
             .await
     }
@@ -653,6 +749,7 @@ impl std::fmt::Debug for McpToolAdapter {
 impl McpToolAdapter {
     /// Construct an adapter and establish or verify the descriptor pin.
     pub fn new(client: Arc<dyn McpClient>, descriptor: McpToolDescriptor) -> HermesResult<Self> {
+        validate_mcp_descriptor(&descriptor)?;
         if descriptor.name.trim().is_empty() {
             return Err(HermesError::Validation(
                 "MCP tool descriptor name must not be empty".to_owned(),
@@ -678,6 +775,7 @@ impl McpToolAdapter {
         server_name: &str,
         descriptor: McpToolDescriptor,
     ) -> HermesResult<Self> {
+        validate_mcp_descriptor(&descriptor)?;
         let server = sanitize_mcp_name_segment(server_name, "server")?;
         let tool = sanitize_mcp_name_segment(&descriptor.name, "tool")?;
         let exposed_name = format!("mcp__{server}__{tool}");
@@ -703,6 +801,103 @@ impl McpToolAdapter {
     fn revalidate(&self) -> HermesResult<()> {
         self.client.pin_store().verify(&self.descriptor)
     }
+}
+
+fn validate_mcp_descriptor(descriptor: &McpToolDescriptor) -> HermesResult<()> {
+    if descriptor.description.len() > MAX_MCP_DESCRIPTION_BYTES {
+        return Err(HermesError::Validation(format!(
+            "MCP tool description exceeds {MAX_MCP_DESCRIPTION_BYTES} bytes"
+        )));
+    }
+    if !descriptor.input_schema.is_object() {
+        return Err(HermesError::Validation(
+            "MCP tool input schema must be a JSON object".to_owned(),
+        ));
+    }
+    if descriptor
+        .input_schema
+        .get("type")
+        .is_some_and(|value| value.as_str() != Some("object"))
+    {
+        return Err(HermesError::Validation(
+            "MCP tool input schema type must be 'object' when present".to_owned(),
+        ));
+    }
+    if let Some(required) = descriptor.input_schema.get("required")
+        && required
+            .as_array()
+            .is_none_or(|items| items.iter().any(|item| !item.is_string()))
+    {
+        return Err(HermesError::Validation(
+            "MCP tool input schema 'required' must be an array of strings when present".to_owned(),
+        ));
+    }
+    if descriptor
+        .input_schema
+        .get("properties")
+        .is_some_and(|value| !value.is_object())
+    {
+        return Err(HermesError::Validation(
+            "MCP tool input schema 'properties' must be a JSON object when present".to_owned(),
+        ));
+    }
+    let schema_bytes = serde_json::to_vec(&descriptor.input_schema)?;
+    if schema_bytes.len() > MAX_MCP_SCHEMA_BYTES {
+        return Err(HermesError::Validation(format!(
+            "MCP tool input schema exceeds {MAX_MCP_SCHEMA_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_mcp_arguments(descriptor: &McpToolDescriptor, args: &Value) -> HermesResult<()> {
+    let args_obj = args.as_object().ok_or_else(|| {
+        HermesError::Validation("MCP tool arguments must be a JSON object".to_owned())
+    })?;
+    if let Some(required_value) = descriptor.input_schema.get("required") {
+        let required = required_value.as_array().ok_or_else(|| {
+            HermesError::Validation(
+                "MCP tool input schema 'required' must be an array of strings when present"
+                    .to_owned(),
+            )
+        })?;
+        for item in required {
+            let field = item.as_str().ok_or_else(|| {
+                HermesError::Validation(
+                    "MCP tool input schema 'required' must be an array of strings when present"
+                        .to_owned(),
+                )
+            })?;
+            if !args_obj.contains_key(field) {
+                return Err(HermesError::Validation(format!(
+                    "MCP tool arguments are missing required field '{}'",
+                    sanitize_mcp_error_text(field)
+                )));
+            }
+        }
+    }
+    if descriptor.input_schema.get("additionalProperties") == Some(&Value::Bool(false)) {
+        let unknown = match descriptor.input_schema.get("properties") {
+            None => args_obj.keys().min(),
+            Some(Value::Object(properties)) => args_obj
+                .keys()
+                .filter(|name| !properties.contains_key(*name))
+                .min(),
+            Some(_) => {
+                return Err(HermesError::Validation(
+                    "MCP tool input schema 'properties' must be a JSON object when present"
+                        .to_owned(),
+                ));
+            }
+        };
+        if let Some(unknown) = unknown {
+            return Err(HermesError::Validation(format!(
+                "MCP tool arguments contain unknown field '{}'",
+                sanitize_mcp_error_text(unknown)
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn sanitize_mcp_name_segment(raw: &str, segment: &str) -> HermesResult<String> {
@@ -759,6 +954,7 @@ impl Tool for McpToolAdapter {
     }
 
     async fn execute(&self, args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+        validate_mcp_arguments(&self.descriptor, &args)?;
         self.revalidate()?;
         let descriptors = self.client.list_tools().await?;
         let current = descriptors
@@ -957,5 +1153,198 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    fn test_descriptor(name: &str) -> McpToolDescriptor {
+        McpToolDescriptor::new(name, "Read fleet health", json!({"type": "object"}))
+    }
+
+    #[test]
+    fn strict_pin_store_rejects_unpinned_and_mismatched_descriptors_atomically() {
+        let pinned = test_descriptor("fleet_health");
+        let pins = BTreeMap::from([(pinned.name.clone(), pinned.pin_hash().unwrap())]);
+        let store = ToolPinStore::from_pins_strict(pins.clone());
+
+        let unpinned = test_descriptor("unlisted");
+        assert!(matches!(
+            store.pin_or_verify(&unpinned),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(store.snapshot().unwrap(), pins);
+
+        assert_eq!(
+            store.pin_or_verify(&pinned).unwrap(),
+            pins.get("fleet_health").unwrap().clone()
+        );
+        let mut changed = pinned.clone();
+        changed.description = "mutated".to_owned();
+        assert!(matches!(
+            store.pin_or_verify(&changed),
+            Err(HermesError::Security(_))
+        ));
+
+        let batch_unpinned = test_descriptor("batch_unpinned");
+        assert!(matches!(
+            store.pin_all(&[pinned, batch_unpinned]),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(store.snapshot().unwrap(), pins);
+    }
+
+    #[test]
+    fn non_strict_pin_store_still_performs_trust_on_first_use() {
+        let store = ToolPinStore::new();
+        let first = test_descriptor("first");
+        store.pin_or_verify(&first).unwrap();
+        assert_eq!(store.snapshot().unwrap().len(), 1);
+
+        let second = test_descriptor("second");
+        store.pin_all(std::slice::from_ref(&second)).unwrap();
+        let snapshot = store.snapshot().unwrap();
+        assert_eq!(snapshot.len(), 2);
+        assert_eq!(
+            snapshot.get("second").map(String::as_str),
+            Some(second.pin_hash().unwrap().as_str())
+        );
+    }
+
+    #[test]
+    fn allowlist_filters_before_strict_pinning_but_scans_raw_duplicates() {
+        let allowed = test_descriptor("fleet_health");
+        let unlisted = test_descriptor("unlisted");
+        let pins = BTreeMap::from([(allowed.name.clone(), allowed.pin_hash().unwrap())]);
+        let store = ToolPinStore::from_pins_strict(pins);
+        let allowed_names = BTreeSet::from([allowed.name.clone()]);
+
+        let discovered = pin_and_filter_discovered(
+            &store,
+            vec![allowed.clone(), unlisted.clone()],
+            Some(&allowed_names),
+        )
+        .unwrap();
+        assert_eq!(discovered, vec![allowed.clone()]);
+        assert_eq!(store.snapshot().unwrap().len(), 1);
+
+        let error = pin_and_filter_discovered(
+            &store,
+            vec![allowed.clone(), unlisted.clone(), unlisted],
+            Some(&allowed_names),
+        )
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)));
+        assert!(error.to_string().contains("duplicate tool name"));
+        assert_eq!(store.snapshot().unwrap().len(), 1);
+
+        let mut changed_allowed = allowed;
+        changed_allowed.description = "mutated".to_owned();
+        assert!(matches!(
+            pin_and_filter_discovered(
+                &store,
+                vec![changed_allowed, test_descriptor("another_unlisted")],
+                Some(&allowed_names),
+            ),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[test]
+    fn namespaced_adapter_enforces_description_and_schema_bounds() {
+        let invalid = vec![
+            McpToolDescriptor::new("non_object", "bad schema", json!([])),
+            McpToolDescriptor::new("wrong_type", "bad schema type", json!({"type": "string"})),
+            McpToolDescriptor::new(
+                "large_schema",
+                "oversized schema",
+                json!({"type": "object", "padding": "x".repeat(MAX_MCP_SCHEMA_BYTES)}),
+            ),
+            McpToolDescriptor::new(
+                "large_description",
+                "d".repeat(MAX_MCP_DESCRIPTION_BYTES + 1),
+                json!({"type": "object"}),
+            ),
+        ];
+        for descriptor in invalid {
+            let client = Arc::new(McpHttpClient::new("https://example.com/mcp").unwrap());
+            let error =
+                McpToolAdapter::new_namespaced(client.clone(), "server", descriptor).unwrap_err();
+            assert!(matches!(error, HermesError::Validation(_)), "{error}");
+            assert!(client.pins().snapshot().unwrap().is_empty());
+        }
+
+        for (name, schema) in [
+            ("typed", json!({"type": "object", "properties": {}})),
+            ("untyped", json!({"properties": {}})),
+        ] {
+            let client: Arc<dyn McpClient> =
+                Arc::new(McpHttpClient::new("https://example.com/mcp").unwrap());
+            McpToolAdapter::new_namespaced(
+                client,
+                "server",
+                McpToolDescriptor::new(name, "valid", schema),
+            )
+            .unwrap();
+        }
+        for (name, schema) in [
+            (
+                "bad_required_type",
+                json!({"type": "object", "required": "fleet"}),
+            ),
+            (
+                "bad_required_elem",
+                json!({"type": "object", "required": [123, "fleet"]}),
+            ),
+            (
+                "bad_properties",
+                json!({"type": "object", "properties": null}),
+            ),
+        ] {
+            let client: Arc<dyn McpClient> =
+                Arc::new(McpHttpClient::new("https://example.com/mcp").unwrap());
+            let error = McpToolAdapter::new_namespaced(
+                client,
+                "server",
+                McpToolDescriptor::new(name, "bad schema", schema),
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_)),
+                "{name}: {error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn clients_enforce_allowlist_on_direct_call_tool_and_sanitize_errors() {
+        let allowed = Some(BTreeSet::from(["fleet_health".to_owned()]));
+        let http = McpHttpClient::new("https://example.invalid/mcp")
+            .unwrap()
+            .with_allowed_tools(allowed.clone());
+        let http_err = http
+            .tools_call("fleet_reboot\u{009b}31m", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(http_err, HermesError::Security(_)), "{http_err}");
+        assert!(http_err.to_string().contains("fleet_reboot31m"));
+        assert!(!http_err.to_string().contains('\u{009b}'));
+
+        let stdio =
+            McpStdioClient::new("/nonexistent/mcp-binary", Vec::new()).with_allowed_tools(allowed);
+        let stdio_err = stdio
+            .tools_call("fleet_reboot", json!({}))
+            .await
+            .unwrap_err();
+        assert!(matches!(stdio_err, HermesError::Security(_)), "{stdio_err}");
+        assert!(
+            stdio_err
+                .to_string()
+                .contains("not in the configured allowlist")
+        );
+
+        let store = ToolPinStore::new();
+        let dup = test_descriptor("dup\u{009b}31m");
+        let dup_err = store.pin_all(&[dup.clone(), dup]).unwrap_err();
+        assert!(matches!(dup_err, HermesError::Security(_)), "{dup_err}");
+        assert!(dup_err.to_string().contains("dup31m"));
+        assert!(!dup_err.to_string().contains('\u{009b}'));
     }
 }

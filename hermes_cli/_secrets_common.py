@@ -13,12 +13,10 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Callable, Iterable, Optional, Sequence
+from typing import TYPE_CHECKING, Callable, Iterable, Optional, Sequence
 
-from rich.console import Console
-from rich.markup import escape as _escape_markup
-from rich.panel import Panel
-from rich.table import Table
+if TYPE_CHECKING:  # rich is imported where it is used: this module loads on every parser build
+    from rich.console import Console
 
 from hermes_cli.config import load_config, save_config
 from hermes_cli.secret_prompt import masked_secret_prompt
@@ -34,6 +32,8 @@ def console_safe(text: str) -> str:
     embedded ANSI/OSC sequences cannot reach the terminal, then escapes Rich
     markup so ``[...]`` sequences print literally.
     """
+    from rich.markup import escape as _escape_markup
+
     return _escape_markup(_CONTROL_CHARS_RE.sub("", text))
 
 
@@ -94,11 +94,15 @@ def require_enabled(console: Console, cfg: dict, product: str, command: str) -> 
 
 def print_status_panel(console: Console, title: str, rows: Iterable) -> None:
     """Two-column key/value table inside a cyan panel (the ``status`` layout)."""
+    from rich.table import Table
+
     table = Table(show_header=False, box=None, padding=(0, 2))
     table.add_column("", style="bold")
     table.add_column("")
     for label, value in rows:
         table.add_row(label, value)
+    from rich.panel import Panel
+
     console.print(Panel(table, title=title, border_style="cyan"))
 
 
@@ -108,6 +112,8 @@ def print_table(console: Console, columns: Sequence, rows: Iterable,
 
     ``warnings`` are echoed after the table, one ``warning:`` line each.
     """
+    from rich.table import Table
+
     table = Table(show_header=True, header_style="bold")
     for col in columns:
         header, kwargs = (col, {}) if isinstance(col, str) else col
@@ -205,5 +211,7 @@ def disable_secret_source(section: str, message: str) -> int:
     cfg = load_config()
     cfg.setdefault("secrets", {}).setdefault(section, {})["enabled"] = False
     save_config(cfg)
+    from rich.console import Console
+
     Console().print(message)
     return 0

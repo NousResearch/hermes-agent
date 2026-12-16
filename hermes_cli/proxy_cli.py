@@ -7,11 +7,12 @@ import os
 import shutil
 import sys
 from datetime import datetime
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
-from rich.console import Console
-from rich.panel import Panel
-from rich.table import Table
+if TYPE_CHECKING:  # rich loads where used: this module is imported on every parser build
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
 
 from agent.proxy_sources import iron_proxy as ip
 from agent.redact import mask_secret
@@ -72,6 +73,7 @@ def register_cli(parent_parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_install(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     try:
         binary = ip.install_iron_proxy(force=bool(args.force))
@@ -86,6 +88,8 @@ def cmd_install(args: argparse.Namespace) -> int:
 
 def cmd_setup(args: argparse.Namespace) -> int:
     """Four-step wizard; each ``_setup_*`` phase prints its own step and returns ``None`` to abort."""
+    from rich.console import Console
+    from rich.panel import Panel
     console = Console()
     console.print(Panel.fit(
         "[bold]iron-proxy setup[/bold]\n\n"
@@ -336,6 +340,7 @@ def _setup_restart_daemon(console: Console, args: argparse.Namespace, proxy_cfg:
 
 
 def cmd_start(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     cfg = load_config()
     proxy_cfg = cfg.get("proxy") or {}
@@ -408,6 +413,7 @@ def cmd_start(args: argparse.Namespace) -> int:
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     if ip.stop_proxy():
         console.print("[green]✓[/green] iron-proxy stopped")
@@ -418,6 +424,7 @@ def cmd_stop(args: argparse.Namespace) -> int:
 
 def cmd_restart(args: argparse.Namespace) -> int:
     """Stop the daemon (if any) then delegate to ``cmd_start`` so every credential-source guard runs."""
+    from rich.console import Console
     console = Console()
     if ip.stop_proxy():
         console.print("[dim]stopped the running iron-proxy[/dim]")
@@ -430,6 +437,7 @@ def cmd_reload(args: argparse.Namespace) -> int:
     New upstream SECRETS still need ``hermes egress restart``: the daemon reads credentials from
     its own environment at spawn time and a reload does not re-populate that env.
     """
+    from rich.console import Console
     console = Console()
     try:
         ip.reload_proxy()
@@ -485,6 +493,8 @@ def egress_status_section() -> str:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from rich.console import Console
+    from rich.table import Table
     console = Console()
     cfg = load_config()
     proxy_cfg = cfg.get("proxy") or {}
@@ -516,6 +526,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_disable(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     cfg = load_config()
     proxy_cfg = cfg.setdefault("proxy", {})
@@ -535,6 +546,7 @@ def cmd_disable(args: argparse.Namespace) -> int:
 
 
 def cmd_config(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     status = ip.get_status()
     if status.config_path is None:
@@ -602,6 +614,7 @@ def _load_env_file_into_environ() -> int:
 
 
 def _mappings_table(mappings, env_header: str, hosts_header: str, *, show_tokens: bool) -> Table:
+    from rich.table import Table
     table = Table(show_header=True, header_style="bold")
     table.add_column(env_header, style="cyan")
     table.add_column(hosts_header, style="dim")

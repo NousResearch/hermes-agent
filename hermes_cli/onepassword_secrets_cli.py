@@ -12,10 +12,11 @@ import os
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from rich.console import Console
-from rich.panel import Panel
+if TYPE_CHECKING:  # rich is imported where it is used: this module loads on every parser build
+    from rich.console import Console
+    from rich.panel import Panel
 
 from agent.secret_sources import onepassword as op_src
 from agent.secret_sources.registry import preserve_existing_names
@@ -86,6 +87,9 @@ def register_cli(parent_parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_setup(args: argparse.Namespace) -> int:
+    from rich.console import Console
+    from rich.panel import Panel
+
     console = Console()
     console.print(
         Panel.fit(
@@ -167,6 +171,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     op_cfg = _op_cfg()
 
@@ -215,6 +220,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_set(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     # Backend validator keeps CLI and startup in agreement; store the validated/stripped value.
     valid, warnings = op_src._validate_references({args.env_var: args.reference})
@@ -239,6 +245,7 @@ def cmd_set(args: argparse.Namespace) -> int:
 
 
 def cmd_remove(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     cfg = load_config()
     op_cfg = _op_cfg_for_write(cfg)
@@ -255,6 +262,7 @@ def cmd_remove(args: argparse.Namespace) -> int:
 def cmd_token(args: argparse.Namespace) -> int:
     """Rotate the service-account token: verify with ``op whoami`` (unless ``--no-verify``) and
     only then persist to .env, so a bad paste never bricks the working token."""
+    from rich.console import Console
     console = Console()
     op_cfg = _op_cfg()
     token_env = op_cfg.get("service_account_token_env", _DEFAULT_TOKEN_ENV)
@@ -297,6 +305,7 @@ def cmd_token(args: argparse.Namespace) -> int:
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
+    from rich.console import Console
     console = Console()
     cfg = load_config()
     op_cfg = section_cfg(cfg, "onepassword")

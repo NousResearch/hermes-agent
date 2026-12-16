@@ -478,7 +478,8 @@ class WebhookAdapter(BasePlatformAdapter):
         final answer settles it. A failed receipts write raises: the caller answers 5xx and the provider
         retries. Cancelled while the worker thread commits, the claim it takes is let go once it lands,
         so the provider's retry retakes it instead of waiting on a request that no longer exists."""
-        claim = asyncio.ensure_future(asyncio.to_thread(self._receipts.claim, identity, event_type, now, max_attempts))
+        claim = asyncio.ensure_future(asyncio.to_thread(self._receipts.claim, identity, event_type, now, max_attempts,
+                                                        receipt.owner))
         try:
             row_id = await asyncio.shield(claim)
         except asyncio.CancelledError:
@@ -1097,6 +1098,9 @@ class WebhookAdapter(BasePlatformAdapter):
         # Only a string is an event label. Never bind or serialize a payload subtree into history.
         receipt.delivery_id = delivery_id
         receipt.event_type = event_type if isinstance(event_type, str) else "unknown"
+        if not (route_config.get("cron_job") or route_config.get("deliver_only")):  # ty: ignore[missing-union-attribute]
+            # Admitted as an agent run: history follows the profile admission resolves it to.
+            receipt.owner = self._admission_source(route_name, profile, delivery_id).profile or None
         allowed_events = route_config.get("events", [])
         if allowed_events and event_type not in allowed_events:
             logger.debug("[webhook] Ignoring event %s for route %s (allowed: %s)", receipt.event_type, route_name,

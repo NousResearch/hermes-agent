@@ -6,6 +6,7 @@ import hmac
 import json
 import threading
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -196,6 +197,64 @@ def test_history_shows_each_profile_only_its_own_deliveries(monkeypatch):
     assert history(root) == [("default", "ra")]
     assert history(named) == [("b", "rb-own"), ("b", "rb")]
     assert history(root) == [("default", "ra")]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("coalesced", [False, True], ids=["immediate", "coalesced"])
+async def test_a_bare_route_profile_routes_sends_to_beta_is_beta_history_not_default(monkeypatch, coalesced):
+    """``gateway.profile_routes`` re-homes a bare ``/webhooks/gh`` delivery to ``beta`` at admission:
+    its receipt is beta's history, never default's. Its claim key stays the URL label (``default``),
+    so a provider retry still dedupes; an explicit ``/p/beta/`` row is beta's as before."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from gateway.platforms import webhook_ingress
+    from gateway.platforms.webhook import _WebhookDeliveryIdentity
+    from gateway.platforms.webhook_receipts import ACCEPTED, WebhookReceipts
+    from hermes_cli.webhook import webhook_command
+
+    root = get_hermes_home()
+    (root / "config.yaml").touch()
+    (root / "profiles" / "beta").mkdir(parents=True)
+    route = {"secret": _INSECURE_NO_AUTH, "prompt": "PR {n}"}
+    if coalesced:
+        route["coalesce"] = {"key": "n", "window_seconds": 0.05}
+    adapter = _gateway([], routes={"gh": route})
+    runner: Any = adapter.gateway_runner
+    runner.session_authorities, runner.session_runtime_descriptor = None, {}
+    runner._profile_name_for_source.return_value = "beta"  # the profile_routes match
+    admitted = []
+
+    async def admit(_adapter, event):
+        admitted.append(event.source.profile)
+        return SimpleNamespace(admission_id=f"adm-{len(admitted)}", ref=SimpleNamespace(profile_id="beta"))
+
+    monkeypatch.setattr(webhook_ingress, "admit_producer", admit)
+    monkeypatch.setattr(adapter, "_finalize_delivery", AsyncMock(return_value=None))
+    adapter._message_handler = SimpleNamespace(__self__=SimpleNamespace())  # ty: ignore[invalid-assignment]
+    monkeypatch.setattr("gateway.session_authorities.authority_for_profile_id", lambda _runner, pid: object())
+    app = web.Application()
+    app.router.add_post("/webhooks/{route_name}", adapter._handle_webhook)
+    async with TestClient(TestServer(app)) as client:
+        response = await client.post("/webhooks/gh", json={"n": 7}, headers={"X-GitHub-Delivery": "d-7"})
+        assert response.status == 202
+        if coalesced:
+            await async_wait_until(lambda: not adapter._background_tasks and admitted, timeout=5)
+            retry = await client.post("/webhooks/gh", json={"n": 7}, headers={"X-GitHub-Delivery": "d-7"})
+            assert (await retry.json())["status"] == "duplicate"  # same claim key: the retry dedupes
+    assert admitted == ["beta"]
+    WebhookReceipts(receipts_path(root)).record(  # an explicit /p/beta/ delivery (control)
+        _WebhookDeliveryIdentity.from_parts("beta", "gh", "d-8"), "push", ACCEPTED, "", "", 1.0)
+    assert {row["profile"] for row in read_history(receipts_path(root), delivery_id="d-7")} == {"default"}
+
+    def history(home):
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        out = StringIO()
+        with redirect_stdout(out):
+            webhook_command(SimpleNamespace(webhook_action="history", route=None, limit=20, json=True))
+        return sorted({(row["profile"], row["delivery_id"]) for row in json.loads(out.getvalue())})
+
+    assert history(root) == []  # the coalesced retry's duplicate row is beta's too
+    assert history(root / "profiles" / "beta") == [("beta", "d-7"), ("beta", "d-8")]
 
 
 

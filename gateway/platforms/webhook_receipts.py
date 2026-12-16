@@ -89,6 +89,9 @@ class DeliveryReceipt:
     profile: Optional[str]
     delivery_id: str
     event_type: str = ""
+    # The profile ``profile_routes`` admits this delivery's run to (a bare route re-homed there), when
+    # known. History follows it; claim, dedupe and retry counts stay keyed on ``profile`` (the URL label).
+    owner: Optional[str] = None
     claim_row: Optional[int] = None  # the durable claim this delivery holds, settled by its answer
     reason: str = ""
     ref: str = ""  # what it started: ``cron_job:<ref>``, ``deliver:<target>``, ``admission:<id>``
@@ -130,7 +133,8 @@ CREATE TABLE IF NOT EXISTS receipts (
     reason TEXT NOT NULL DEFAULT '',
     ref TEXT NOT NULL DEFAULT '',
     received_at REAL NOT NULL,
-    claim INTEGER NOT NULL DEFAULT 0
+    claim INTEGER NOT NULL DEFAULT 0,
+    owner TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS receipts_claim ON receipts(profile, route, delivery_id) WHERE claim = 1;
 CREATE INDEX IF NOT EXISTS receipts_received ON receipts(received_at);
@@ -191,10 +195,13 @@ class WebhookReceipts:
                 conn.execute("PRAGMA journal_mode=WAL")
                 conn.execute("PRAGMA synchronous=NORMAL")
                 conn.executescript(_SCHEMA)
+                if not _has_owner(conn):  # a store an earlier build created
+                    conn.execute("ALTER TABLE receipts ADD COLUMN owner TEXT")
                 self._conn = conn
             yield self._conn
 
-    def claim(self, identity, event_type: str, now: float, max_attempts: int = 0) -> int | Exhausted | None:
+    def claim(self, identity, event_type: str, now: float, max_attempts: int = 0,
+              owner: Optional[str] = None) -> int | Exhausted | None:
         """Durably claim *identity* as ``pending``; the new row id, or None when a claim already holds
         it. A ``pending`` claim no holder in this process owns (a cancelled request, a buffer lost with
         the previous process) is closed and claimed afresh under a new row id."""
@@ -220,9 +227,9 @@ class WebhookReceipts:
                     return Exhausted(attempts)
                 try:
                     cursor = conn.execute(
-                        "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, received_at, claim)"
-                        " VALUES (?, ?, ?, ?, ?, ?, 1)",
-                        (identity.profile, identity.route, identity.delivery_id, event_type, PENDING, now))
+                        "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, received_at, claim, owner)"
+                        " VALUES (?, ?, ?, ?, ?, ?, 1, ?)",
+                        (identity.profile, identity.route, identity.delivery_id, event_type, PENDING, now, owner))
                 except sqlite3.IntegrityError:
                     return None
             # Committed, and still under the store lock: no replay can see this row without its holder.
@@ -452,13 +459,14 @@ class WebhookReceipts:
                 self._release(conn, row_id, identity, reason)
         self._unreleased.clear()
 
-    def record(self, identity, event_type: str, outcome: str, reason: str, ref: str, now: float) -> None:
+    def record(self, identity, event_type: str, outcome: str, reason: str, ref: str, now: float,
+               owner: Optional[str] = None) -> None:
         with self._connect() as conn, conn:
             self._prune(conn, now)
             conn.execute(
-                "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, reason, ref, received_at)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (identity.profile, identity.route, identity.delivery_id, event_type, outcome, reason, ref, now))
+                "INSERT INTO receipts (profile, route, delivery_id, event_type, outcome, reason, ref, received_at, owner)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (identity.profile, identity.route, identity.delivery_id, event_type, outcome, reason, ref, now, owner))
             if outcome == FAILED and ref != GAVE_UP_REF:  # the terminal answer itself is not an attempt
                 self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, now)
             self._note_history(conn, 1)
@@ -484,21 +492,26 @@ class WebhookReceipts:
         self._history_rows = None  # recounted (and capped) by the next write's ``_note_history``
 
 
+def _has_owner(conn: sqlite3.Connection) -> bool:
+    return any(column[1] == "owner" for column in conn.execute("PRAGMA table_info(receipts)"))
+
+
 def read_history(path: Path, route: Optional[str] = None, limit: int = 20, *, delivery_id: Optional[str] = None,
                  outcome: Optional[str] = None, profiles: Optional[tuple[str, ...]] = None) -> list[dict[str, Any]]:
     """Newest-first receipts of one store; read-only, empty when nothing was recorded. ``profiles``
-    keeps only rows filed under those profile labels."""
+    keeps only rows owned by those profiles: the profile the run was admitted to, else the row's label."""
     if not Path(path).exists() or profiles == ():
         return []
     filters: list[tuple[str, tuple[str, ...]]] = [(f"{column} = ?", (value,)) for column, value in
                (("route", route), ("delivery_id", delivery_id), ("outcome", outcome)) if value]
-    if profiles is not None:
-        filters.append((f"profile IN ({', '.join('?' * len(profiles))})", tuple(profiles)))
-    where = " WHERE " + " AND ".join(clause for clause, _ in filters) if filters else ""
-    query = ("SELECT profile, route, delivery_id, event_type, outcome, reason, ref, received_at FROM receipts"
-             + where + " ORDER BY id DESC LIMIT ?")
-    params = tuple(value for _, values in filters for value in values) + (max(int(limit), 1),)
     with closing(sqlite3.connect(f"{Path(path).resolve().as_uri()}?mode=ro", uri=True, timeout=5.0)) as conn:
+        if profiles is not None:
+            owner = "COALESCE(owner, profile)" if _has_owner(conn) else "profile"  # read-only: no migration
+            filters.append((f"{owner} IN ({', '.join('?' * len(profiles))})", tuple(profiles)))
+        where = " WHERE " + " AND ".join(clause for clause, _ in filters) if filters else ""
+        query = ("SELECT profile, route, delivery_id, event_type, outcome, reason, ref, received_at FROM receipts"
+                 + where + " ORDER BY id DESC LIMIT ?")
+        params = tuple(value for _, values in filters for value in values) + (max(int(limit), 1),)
         conn.row_factory = sqlite3.Row
         return [dict(row) for row in conn.execute(query, params)]
 
@@ -542,7 +555,7 @@ async def file_receipt(store: WebhookReceipts, receipt: DeliveryReceipt, respons
                                     receipt.ref, keep_claim=keep_claim)
             return not keep_claim
         await asyncio.to_thread(store.record, receipt.identity, receipt.event_type, outcome, reason,
-                                receipt.ref, time.time())
+                                receipt.ref, time.time(), receipt.owner)
     except sqlite3.Error:
         logger.warning("[webhook] Could not record receipt for delivery %s on route %s", receipt.delivery_id,
                        receipt.route, exc_info=True)

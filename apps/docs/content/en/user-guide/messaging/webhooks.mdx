@@ -666,7 +666,7 @@ Agent routes dedupe through the session admission ledger; `deliver_only`, `cron_
 
 Every authenticated delivery leaves a receipt in `~/.hermes/webhook_receipts.db`: the route, delivery ID, event type, outcome and reason, and what it started. Payload bodies are never stored. Unauthenticated requests and rate-limited (`429`) requests are not recorded.
 
-`hermes webhook history` shows only the current agent's deliveries: `hermes -p coder webhook history` lists what arrived on `/p/coder/webhooks/...` (and on coder's own gateway, if it runs one), and the default agent's history leaves coder's out.
+`hermes webhook history` shows only the current agent's deliveries: `hermes -p coder webhook history` lists what arrived on `/p/coder/webhooks/...`, bare-route agent runs `gateway.profile_routes` sends to coder (and on coder's own gateway, if it runs one), and the default agent's history leaves coder's out.
 
 | Outcome | Meaning |
 |---------|---------|

@@ -87,6 +87,22 @@ def _valid_request(value: Any) -> bool:
                and type(r[4]) is int and 0 <= r[4] <= 2**53 for r in results)
 
 
+def _valid_count(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 2**53
+
+
+def _valid_cost(value: Any) -> bool:
+    return value is None or (type(value) in (int, float) and 0 <= value <= 1e12)
+
+
+def _valid_flag(value: Any) -> bool:
+    return type(value) is bool
+
+
+def _valid_label(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and len(value) <= 4096)
+
+
 def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     from ..conversation._store.usage import (
         _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, _record_request, _update_token_counts_in_transaction,
@@ -104,18 +120,11 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     allowed = (_MODEL_USAGE_FIELDS - {'billing_mode', 'actual_cost_usd', 'cost_status', 'cost_source'} | {'task'}) if auxiliary else (_MODEL_USAGE_FIELDS | {'pricing_version', 'absolute', 'task', 'prompt_cache_clock', 'request'})
     if set(payload) - allowed:
         raise AuthorityRefusal('invalid_params')
+    validators = {**dict.fromkeys((*_TOKEN_COUNTERS, 'api_call_count'), _valid_count),
+                  **dict.fromkeys(('estimated_cost_usd', 'actual_cost_usd'), _valid_cost),
+                  'absolute': _valid_flag, 'request': _valid_request}
     for key, value in payload.items():
-        if key in (*_TOKEN_COUNTERS, 'api_call_count'):
-            valid = type(value) is int and 0 <= value <= 2**53
-        elif key in ('estimated_cost_usd', 'actual_cost_usd'):
-            valid = value is None or (type(value) in (int, float) and 0 <= value <= 1e12)
-        elif key == 'absolute':
-            valid = type(value) is bool
-        elif key == 'request':
-            valid = _valid_request(value)
-        else:
-            valid = value is None or (isinstance(value, str) and len(value) <= 4096)
-        if not valid:
+        if not validators.get(key, _valid_label)(value):
             raise AuthorityRefusal('invalid_params')
     if auxiliary:
         if not payload.get('task'):

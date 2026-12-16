@@ -61,7 +61,7 @@ def _rec(agent, *a, **k):
     return out
 
 
-trc.record_response_usage = _rec
+trc.record_response_usage = _rec  # ty: ignore[invalid-assignment]  # eval harness wraps the real recorder
 
 CHILDREN = [
     ("A", "The parent is auditing numbers; report digits only.", "alpha", "4127"),

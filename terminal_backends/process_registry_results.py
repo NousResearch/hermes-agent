@@ -7,6 +7,7 @@ parents cannot overwrite each other's results in the running-PID checkpoint.
 
 import json
 import logging
+import math
 import re
 import time
 from hermes_dir_acl import make_user_dir
@@ -16,6 +17,8 @@ from persistence import STORE_FAILURES
 from gateway.session_context import get_session_env
 from utils import atomic_json_write
 from utils.text import strip_ansi
+from persistence_assembly import open_persistence_reader, profile_scope
+from session_rules.automation import admits_identity, process_completion_identity
 
 logger = logging.getLogger("terminal_backends.process_registry")
 
@@ -32,6 +35,32 @@ def output_tail(session, n: int) -> str:
     """Last *n* chars of a session's output with ANSI sequences stripped. The buffer is masked as it
     fills (``ProcessSession._append_locked``), so this cut cannot split a registered secret."""
     return strip_ansi(session.output_buffer[-n:])
+
+
+def completion_handoff(session) -> dict:
+    """Admission is evidence of a handoff, not of delivery. A missing row never authorizes replay."""
+    started = session.started_at
+    known_start = type(started) in (int, float) and started > 0 and math.isfinite(started)
+    identity = process_completion_identity(session.id, started) if known_start else None
+    result = {"parent_session_id": session.parent_session_id, "producer_identity": identity, "admission": "unknown"}
+    if not identity or not isinstance(session.session_key, str) or not session.session_key:
+        return result
+    encoded = json.dumps(identity, separators=(",", ":"))
+    principal = "automation:" + session.session_key
+    try:
+        with open_persistence_reader(profile_scope().profile_dir, patience_s=0.1, record_init_error=False) as db:
+            lineage = db.lineage.lineage(session.parent_session_id)
+            if not lineage:
+                return result
+            owner = lineage[0]
+            row = db.admissions.find(session_id=owner, principal_id=principal, request_id=encoded)
+            # A batch's row is keyed by its primary alone; a sibling is found only in the row's identities.
+            rows = [row] if row else db.admissions.match(session_id=owner, principal_id=principal)
+            if any(admits_identity(item.payload, encoded) for item in rows):
+                result["admission"] = "recorded"
+    except (OSError, ValueError, TypeError, *STORE_FAILURES):
+        logger.debug("Could not inspect completion admission for %s", session.id, exc_info=True)
+    return result
 
 
 def _result_paths():
@@ -85,8 +114,6 @@ def _owns_result(owner: str, parent: str | None) -> bool:
         return False
     if owner == parent:
         return True
-    from persistence_assembly import open_persistence_reader, profile_scope
-
     # Pure lineage read on the hot path of every retained-result load; a writable open here
     # was one more writer handle per call inside the gateway (#100896).
     with open_persistence_reader(profile_scope().profile_dir) as persistence:
@@ -140,7 +167,7 @@ def load_completed_results(prefix: str = "") -> dict:
             if not _owns_result(owner, record.get("parent_session_id")):
                 continue
             session = ProcessSession(
-                **{key: record[key] for key in _RESULT_FIELDS},
+                **{key: record[key] for key in _RESULT_FIELDS}, _retained_result=True,
                 # Receipts written before processes carried a sandbox are a local activity's.
                 sandbox_key=record.get("sandbox_key", ""), exited=True, output_buffer=record["output"],
             )

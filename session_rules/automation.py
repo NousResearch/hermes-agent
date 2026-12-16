@@ -6,6 +6,7 @@ Each state class carries its fields and its JSON codec up to ``from_json`` (``Go
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, Optional
 
@@ -239,9 +240,25 @@ class LoopState:
 FOLDED_COMPLETION_TEXT = '[folded into a later completion batch]'
 
 
-def automation_descriptor(payload: dict) -> dict:
+def automation_descriptor(payload: Mapping[str, Any]) -> dict:
     """The automation descriptor an admission payload carries (local or native-text), ``{}`` for none."""
     return payload.get('local_automation_v1') or (payload.get('native_text_v1') or {}).get('automation') or {}
+
+
+def process_completion_identity(process_id: str, started_at: object) -> tuple[str, str, object] | None:
+    if process_id and started_at is not None:
+        return ('completion', process_id, started_at)
+    return None
+
+
+def admits_identity(payload: Mapping[str, Any], identity: str) -> bool:
+    descriptor = automation_descriptor(payload)
+    if not isinstance(descriptor, Mapping):
+        return False
+    if 'identities' not in descriptor:
+        return descriptor.get('identity') == identity
+    identities = descriptor['identities']
+    return isinstance(identities, list) and identity in identities
 
 
 def folded_payload(payload: dict) -> dict:

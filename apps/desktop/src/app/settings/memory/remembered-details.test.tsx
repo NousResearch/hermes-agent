@@ -16,6 +16,7 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 
 const { MemoryLayersPanel } = await import('./memory-layers')
+const { $starmapGraph, resetStarmapGraph, watchStarmapGraph } = await import('@/store/starmap')
 const { PREVIEW_CHARS, matchDetails, rememberedDetails } = await import('./remembered-details')
 
 // The phrase sits well past the preview a result row shows, so only a full-text search finds it.
@@ -175,6 +176,65 @@ describe('Memory Layers remembered-details shortcut', () => {
     expect(getStarmapGraph).toHaveBeenLastCalledWith({ connectionId: 'gw-b', profile: 'default' }, { fullMemory: true })
     expect(editLearningNode).toHaveBeenCalledTimes(1)
     expect(getLearningNode).not.toHaveBeenCalled()
+    $apiRequestScope.set({ connectionId: null, profile: null })
+  })
+
+  it('refreshes an open Star Map of the edited owner after a save', async () => {
+    let journeyReads = 0
+    vi.mocked(getStarmapGraph).mockImplementation(async (scope, options) => {
+      if (options?.fullMemory) {
+        return ALPHA
+      }
+
+      journeyReads += 1
+
+      return graph([card('memory', journeyReads > 1 ? 'Edited note' : 'Home lab notes.', 'x', 'a')])
+    })
+    vi.mocked(editLearningNode).mockResolvedValue({ message: '', ok: true })
+    const unwatch = watchStarmapGraph()
+
+    try {
+      await waitFor(() => expect($starmapGraph.get()?.memory[0].title).toBe('Home lab notes.'))
+      render(<MemoryLayersPanel provider="" />)
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      fireEvent.click(await screen.findByText('Home lab notes.'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+      fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'edited' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+      await waitFor(() => expect($starmapGraph.get()?.memory[0].title).toBe('Edited note'))
+      expect(journeyReads).toBe(2)
+    } finally {
+      unwatch()
+      resetStarmapGraph()
+    }
+  })
+
+  it('skips the post-save reload when an initially untagged pin switches machine mid-save', async () => {
+    let finishSave: (value: { message: string; ok: boolean }) => void = () => {}
+    vi.mocked(getStarmapGraph).mockImplementation(async scope =>
+      typeof scope === 'object' && !scope?.connectionId ? ALPHA : graph([])
+    )
+    vi.mocked(editLearningNode).mockImplementation(() => new Promise(resolve => (finishSave = resolve)))
+
+    render(<MemoryLayersPanel provider="" />)
+    fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+    fireEvent.click(await screen.findByText('Home lab notes.'))
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Edit' }), { target: { value: 'moved' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(editLearningNode).toHaveBeenCalledWith('memory:memory:0:aaa111', 'moved', {
+      connectionId: null,
+      profile: null
+    })
+
+    // The machine moves while the save is in flight; the save then settles before (and after)
+    // the remount, and neither copy may read the new machine with the old scope's list.
+    const reads = vi.mocked(getStarmapGraph).mock.calls.length
+    $apiRequestScope.set({ connectionId: 'gw-b', profile: null })
+    await act(async () => finishSave({ message: '', ok: true }))
+    await waitFor(() => expect(screen.queryByTestId('remembered-details')).toBeNull())
+    expect(getStarmapGraph).toHaveBeenCalledTimes(reads)
     $apiRequestScope.set({ connectionId: null, profile: null })
   })
 })

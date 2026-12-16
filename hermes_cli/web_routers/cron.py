@@ -7,6 +7,7 @@ late-binding seam so ``monkeypatch.setattr(web_server_cron, ...)`` keeps working
 
 import asyncio
 import functools
+import json
 import math
 import re
 import time
@@ -504,6 +505,29 @@ def _run_owned_by(session: dict[str, Any], inflight: Optional[dict[str, Any]]) -
     return claimed_at is not None and started_at >= claimed_at - _OWNERSHIP_CLAIM_GRACE_SECONDS
 
 
+def _cron_run_user_reopened(session: dict[str, Any]) -> bool:
+    """Whether a person has resumed this cron run's session as a chat (#131433).
+
+    The #88443 write gate classifies "not closed + not scheduler-owned" as a crashed run,
+    which is exactly the state one reply leaves behind (the reopen clears ``ended_at``,
+    #85303). Two durable ``model_config`` markers record that a person, not the scheduler,
+    drives the session now: ``cron_inbox_continued``, which ``gateway/session_inbox.py``
+    writes when a finished Inbox item is continued (the one person's turn the unified
+    runtime admits into a cron run), and ``_cron_user_reopened``, which the classic submit
+    path (``tui_gateway`` ``_reopen_if_finalized``) stamps on a user turn into a
+    ``source='cron'`` row.
+    """
+    cfg = session.get("model_config")
+    if isinstance(cfg, str):
+        try:
+            cfg = json.loads(cfg)
+        except ValueError:
+            return False
+    return isinstance(cfg, dict) and (
+        cfg.get("_cron_user_reopened") is not None or bool(cfg.get("cron_inbox_continued"))
+    )
+
+
 def cron_run_scheduler_owned(session: dict[str, Any], profile: Optional[str] = None) -> Optional[bool]:
     """``scheduler_owned`` for one session row, or None when it is not a cron run session.
 
@@ -520,6 +544,12 @@ def cron_run_scheduler_owned(session: dict[str, Any], profile: Optional[str] = N
         return None
     if session.get("ended_at") is not None:
         return False
+    if _cron_run_user_reopened(session):
+        # A user turn resumed this session (the same reopen that cleared ended_at,
+        # #85303): a live interactive runtime owns it now, so reporting it
+        # un-owned would make every replied-to run read as a crashed zombie to the
+        # #88443 gate — one writable message, then view-only, forever.
+        return True
     with _owner_home_scope(profile):
         return _run_owned_by(session, _live_inflight_execution(job_id))
 
@@ -571,7 +601,10 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         inflight = _live_inflight_execution(canonical)
         for s in session_runs:
             s["is_active"] = s.get("ended_at") is None and (now - s.get("last_active", s.get("started_at", 0))) < 300
-            s["scheduler_owned"] = _run_owned_by(s, inflight)
+            # A run a person resumed is writable too (#131433). Same order as the session-detail
+            # path (cron_run_scheduler_owned): a closed row is never owned, stamped or not.
+            resumed = s.get("ended_at") is None and _cron_run_user_reopened(s)
+            s["scheduler_owned"] = resumed or _run_owned_by(s, inflight)
             s["archived"] = bool(s.get("archived"))
             if selected:
                 s["profile"] = selected

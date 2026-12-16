@@ -37,7 +37,10 @@ from ._store.core import is_kanban_owned_session, retag_kanban_worker_sessions
 from ._store.gateway import list_gateway_sessions
 from ._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from ._store.local_migration import LEGACY_PREFIX
-from ._store.model_config import recent_model_config_key_ids, session_ids_with_model_config_key, update_conversation_model_config_value
+from ._store.model_config import (
+    mark_cron_run_user_reopened, recent_model_config_key_ids, session_ids_with_model_config_key,
+    update_conversation_model_config_value,
+)
 from ._store.portability import (
     cron_run_identity, distinct_session_cwds, get_session_rich_row, list_cron_job_runs, list_skill_scaffolded_sessions,
 )
@@ -503,6 +506,13 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             reopen_session(holder, session_id)
+
+    def mark_cron_run_user_reopened(self, session_id: SessionId) -> None:
+        """Stamp ``model_config._cron_user_reopened`` on a cron run session a user turn resumed
+        (#131433) — the durable record that a person, not the scheduler, drives it."""
+        holder = self._store.holder()
+        with refusals(holder, session_id):
+            mark_cron_run_user_reopened(holder, session_id)
 
     def retire_undrained_queue_rows(self, session_id: SessionId) -> int:
         holder = self._store.holder()

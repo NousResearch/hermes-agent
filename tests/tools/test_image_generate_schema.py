@@ -165,10 +165,10 @@ class TestDynamicParamGating(unittest.TestCase):
         FAL limits and upscale, not the Portal plugin's."""
         home = Path(os.environ["HERMES_HOME"])
         home.mkdir(parents=True, exist_ok=True)
-        (home / "config.yaml").write_text("image_gen:\n  provider: nous\n  model: fal-ai/gpt-image-2\n")
+        (home / "config.yaml").write_text("image_gen:\n  provider: nous\n  model: fal-ai/nano-banana-pro\n")
         caps = ig._active_image_capabilities()
         props = _build_dynamic_image_schema()["parameters"]["properties"]
-        cap = int(FAL_MODELS["fal-ai/gpt-image-2"]["max_reference_images"])
+        cap = int(FAL_MODELS["fal-ai/nano-banana-pro"]["max_reference_images"])
         self.assertEqual(caps["provider"], "FAL.ai")
         self.assertEqual(props["reference_image_urls"]["maxItems"], cap)
         self.assertIn("upscale", props)

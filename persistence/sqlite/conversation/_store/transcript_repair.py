@@ -104,8 +104,8 @@ def _active_uid_dedupe(
 ) -> dict[str, list[sqlite3.Row]]:
     """ACTIVE durable rows by uid among *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard.
 
-    Only a row the agent flush marked ``RESTORED_FROM_STORE`` (it saw that uid durable in this session) is a
-    candidate: a copied uid alone is never proof, so a fresh identical message always inserts. A dict rebuilt
+    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of tool results it issued
+    in this session. A copied uid alone is never proof, so a fresh identical message always inserts. A dict rebuilt
     from durable rows (crash/failed-turn history restore, session resume, a repaired sequence, any
     wire-crossing handoff) carries its durable ``message_uid`` — identity is restored on
     EVERY projection — but neither the persistence marker (underscore-prefixed, stripped before the

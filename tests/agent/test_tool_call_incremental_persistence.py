@@ -988,6 +988,34 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
     assert messages[-1].get("_row_id") != stale_id
 
 
+@pytest.mark.parametrize("committed", [False, True])
+def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed):
+    agent = _make_agent()
+    sid = "result-retry"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        if committed:
+            append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    def result():
+        return make_tool_result_message("read_file", "same bytes", "call")
+
+    messages = [result()]
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    assert len(transcript_rows(db, sid)) == int(committed)
+    assert agent._flush_messages_to_session_db(messages)
+    messages.append(result())
+    assert agent._flush_messages_to_session_db(messages)
+    rows = transcript_rows(db, sid)
+    assert [row["content"] for row in rows] == ["same bytes", "same bytes"]
+    assert rows[0]["message_uid"] != rows[1]["message_uid"]
+
+
 def test_flush_atomic_mixed_repair_and_append_rollback_on_failure(tmp_path, monkeypatch):
     """Mixed rewrite + append must be atomic: failure rolls back repair and stamps no markers.
 

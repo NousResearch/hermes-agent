@@ -299,6 +299,13 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             from agent.subagents.auto_resume import boot_notice
             notice, promised = boot_notice(records, recovered)
             promised_ids.update(promised)
+            # A child still running at owner exit has no partial to identify its slot.
+            slots = {r["task_index"]: r for r in recovered_results or () if r.get("status") == "unknown"}
+            for sid, auto in promised.items():
+                if entry := slots.get(records[sid].get("task_index")):
+                    entry.update(subagent_id=sid, waiting_to_resume=True)
+                    if auto:
+                        entry["auto_resume"] = auto
             error += notice or (
                 " Its subagents can be continued on their own conversation and worktree: "
                 "delegate_task(action='continue', subagent_id=..., message=...); check git state and the "
@@ -306,7 +313,7 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             n_tasks = len(task.get("task_indexes") or task.get("goals") or [0])
             finished = any(r.get("status") != "unknown" and not waiting_on_resume(r) for r in recovered_results or ())
             silent = len(promised) >= n_tasks and not finished  # the scheduler reports each child: no wake
-            diagnostics.update({"waiting_to_resume": promised} if silent else {})
+            diagnostics.update({"waiting_to_resume": list(promised)} if silent else {})
         event = {
             "type": "async_delegation", "delegation_id": delegation_id, "session_key": row.origin_session,
             "origin_ui_session_id": row.origin_ui_session_id, "origin_session_id": row.origin_session_id or "",

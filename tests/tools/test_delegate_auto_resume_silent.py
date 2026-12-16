@@ -259,8 +259,9 @@ def test_session_stop_keeps_late_results_without_a_retry_or_parent_wake(mixed, a
         assert results[0]["status"] == "completed" and results[0]["summary"]
 
 
-@pytest.mark.parametrize("cancelled", [False, True])
-def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_path, cancelled):
+@pytest.mark.parametrize("cancelled, missing", [(False, False), (True, False), (False, True)])
+def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_path, cancelled, missing):
+    from agent.subagents.background import failed_delegations_for_session
     from agent.subagents import batch
     from agent.subagents.background import recover_abandoned_delegations
     from agent.subagents.auto_resume import tick
@@ -280,6 +281,11 @@ def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_pa
         unit = out["delegation_id"]
         wait_until(lambda: _events(unit), what="the batch's completion event")
     waiting = next(r for r in partials if r["task_index"] == 1)
+    if missing:
+        partials.remove(waiting)
+        _sql(parent, "UPDATE resumable_subagents SET state='running', owner_pid=NULL, "
+                     "record_json=json_set(record_json, '$.outcome', 'running', '$.auto_promised', json('false')) "
+                     "WHERE subagent_id=?", (waiting["subagent_id"],))
     with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn, conn:  # health: allow HX015 -- temp store
         conn.execute("UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state=?, result_json=? "
                      "WHERE delegation_id=?", ("dropped" if cancelled else "pending",
@@ -288,12 +294,25 @@ def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_pa
     with contextlib.closing(sqlite3.connect(_store_path(parent))) as conn:  # health: allow HX015 -- temp store
         evt, result = conn.execute("SELECT event_json, result_json FROM async_delegations WHERE delegation_id=?",
                                    (unit,)).fetchone()
-    assert json.loads(result)["results"][1]["status"] == waiting["status"]
+    assert json.loads(result)["results"][1]["status"] == ("unknown" if missing else waiting["status"])
+    if missing:
+        assert failed_delegations_for_session(parent_session_id="parent-sess") == []
+        assert json.loads(evt)["results"][1]["subagent_id"] == waiting["subagent_id"]
     assert json.loads(evt)["results"][1]["status"] == (waiting["status"] if cancelled else "waiting_to_resume")
     if not cancelled:
         _deadline(1)
         tick(lambda *args: None, capacity=0, now=time.time() + 120)
         assert [e["results"][0]["task_index"] for e in _events(unit)] == [1]
+
+
+def test_give_up_without_a_partial_never_borrows_a_siblings_transcript():
+    from agent.subagents.auto_resume import _gave_up_completion
+    record = {"unit_id": "unit", "subagent_id": "tests", "task_index": 1}
+    row = {"parent_session_id": "parent", "task": {"goals": ["parser", "tests"]}}
+    with patch("agent.subagents.recovery_hints.transcript_tails", return_value={"0": "parser tail"}):
+        event, _ = _gave_up_completion(record, "expired", row)
+    entry = event["results"][0]
+    assert (entry["task_index"], entry.get("transcript_tail")) == (1, None)
 
 
 def test_a_mixed_batch_reports_each_child_once_and_no_early_failure_for_the_waiting_one(tmp_path):

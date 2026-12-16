@@ -142,9 +142,9 @@ def gave_up_line(sid: str, reason: str) -> str:
             f"delegate_task(action='continue', subagent_id='{sid}', message=...), or re-dispatch the task.")
 
 
-def boot_notice(records: dict[str, dict[str, Any]], recovered: dict[str, Any]) -> tuple[str, list[str]]:
-    """Boot recovery's sentence for crashed children the scheduler will continue ('' when none will) and the ids
-    the parent hears about only from the scheduler: the promised ones, and the ones whose crashed run was their last
+def boot_notice(records: dict[str, dict[str, Any]], recovered: dict[str, Any]) -> tuple[str, dict[str, Optional[dict]]]:
+    """Boot recovery's sentence for crashed children the scheduler will continue ('' when none will) and notices by id
+    (None for a pending give-up). The scheduler alone reports these children: the promised ones, and the ones whose crashed run was their last
     chance (attempts used or deadline passed). Boot recovery stamps each ``auto_promised`` in its own write, so the
     scheduler's next tick resumes it or, for the second kind, delivers its ONE give-up failure (:func:`_give_up`)
     instead of boot recovery's generic "outcome unknown"."""
@@ -166,7 +166,7 @@ def boot_notice(records: dict[str, dict[str, Any]], recovered: dict[str, Any]) -
         elif gave_up(candidate):
             spent.append(sid)
     lines = [notice_line(sid, auto) for sid, auto in promised.items()]
-    return ((" " + " ".join(lines)) if lines else ""), [*promised, *spent]
+    return ((" " + " ".join(lines)) if lines else ""), {**promised, **dict.fromkeys(spent)}
 
 
 # ── storage ────────────────────────────────────────────────────────────────
@@ -450,9 +450,13 @@ def _gave_up_completion(record: dict[str, Any], reason: str, row: dict[str, Any]
     sid = record["subagent_id"]
     task, prior = row.get("task") or {}, row.get("result") or {}
     last = next((r for r in (prior.get("results") or [prior]) if r.get("subagent_id") == sid), {})
-    index = last.get("task_index", (task.get("task_indexes") or [0])[0])
+    index = last.get("task_index", record.get("task_index"))
+    if not isinstance(index, int):
+        index = (task.get("task_indexes") or [0])[0]
     tails = transcript_tails(task.get("task_transcripts") or {})
-    tail = tails.get(str(index)) or tails.get(index) or next(iter(tails.values()), None)
+    tail = tails.get(str(index))
+    if not tail and len(task.get("goals") or []) <= 1:
+        tail = next(iter(tails.values()), None)
     entry = {"task_index": index, "subagent_id": sid, "status": "failed", "summary": last.get("summary"),
              "error": f"automatic resume {reason}", "auto_gave_up": reason, "failure_reason": record.get("failure_reason"),
              **({"transcript_tail": tail} if tail else {})}

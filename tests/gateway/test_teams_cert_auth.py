@@ -250,6 +250,10 @@ def _app_namespace(captured: dict):
         def __init__(self, **kwargs):
             captured.update(kwargs)
             self.id = kwargs.get("client_id")
+            # connect() offloads webhook validation after initialize(). A null
+            # validator is the SDK's local-development opt-out, so these tests
+            # stay on credential wiring.
+            self.server = SimpleNamespace(_token_validator=None)
 
         def on_message(self, func):
             return func

@@ -32,8 +32,8 @@ from hermes_cli.web_models import (
     MemoryReset, PairingApprove, PairingRevoke, WebhookCreate, WebhookEnabledToggle,
 )
 from hermes_cli.web_routers._common import (
-    config_scoped_to_thread, config_write_scope, destructive_profile, http_failure,
-    spawn_profile_action,
+    config_scoped_to_thread, config_write_allowed_or_409, config_write_scope, destructive_profile,
+    http_failure, spawn_profile_action,
 )
 from hermes_cli.web_routers import import_ops
 from hermes_cli.web_routers.files import stream_upload_to_path
@@ -181,6 +181,7 @@ async def list_webhooks(profile: Optional[str] = None):
 async def enable_webhooks(profile: Optional[str] = None):
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409("enable the webhook platform")
             _write_platform_enabled("webhook", True)
 
     with http_failure("Failed to enable webhook platform from dashboard", 500, detail="Failed to enable webhook platform."):
@@ -542,6 +543,7 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
         # reads as "not ready" (refused) and one configured only in the launch profile reads as
         # ready and gets written into the target as a broken setting.
         with config_write_scope(profile):
+            config_write_allowed_or_409(f"save memory provider {provider}")
             _require_memory_provider_ready(provider)
             cfg = load_config()
             if not isinstance(cfg.get("memory"), dict):
@@ -816,6 +818,7 @@ async def create_hook(body: HookCreate, profile: Optional[str] = None):
 
     def _run():
         with config_write_scope(profile):
+            config_write_allowed_or_409("add shell hook")
             cfg = load_config()
             hooks_cfg = cfg.get("hooks")
             if not isinstance(hooks_cfg, dict):
@@ -854,6 +857,7 @@ async def delete_hook(body: HookDelete, profile: Optional[str] = None):
     def _run():
         removed = False
         with config_write_scope(profile):
+            config_write_allowed_or_409("remove shell hook")
             cfg = load_config()
             hooks_cfg = cfg.get("hooks")
             if isinstance(hooks_cfg, dict) and isinstance(hooks_cfg.get(event), list):

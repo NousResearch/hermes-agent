@@ -130,7 +130,8 @@ def test_parallel_interrupt_flags_only_workers_still_running():
     worker.start()
     try:
         assert started[1].wait(5) and started[2].wait(5)
-        time.sleep(0.7)  # one poll tick: child 0's finished result is collected
+        from tests.waiting import wait_until
+        wait_until(lambda: any(entry["task_index"] == 0 for entry in results), timeout=5)
         parent._interrupt_requested = True
         worker.join(5)
         by_index = {e["task_index"]: e for e in results}

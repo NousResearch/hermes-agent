@@ -135,14 +135,20 @@ class PreparedSummary(_Window):
     telemetry: dict[str, Any] = field(default_factory=dict, compare=False)  # _SUMMARY_CALL_TELEMETRY of the pass
     waited: Optional[float] = field(default=None, compare=False)  # seconds the taking compaction waited on the pass
     restored: bool = field(default=False, compare=False)  # loaded from the session row a closed agent saved it on
+    # What opt-in shared metrics attribute to the summary's outcome: the chat's cache tier when the pass started,
+    # the seconds the pass took to write it, and the wall-clock time it was ready (``time.time()``: survives a save).
+    cache_tier: Optional[str] = field(default=None, compare=False)
+    summary_seconds: Optional[float] = field(default=None, compare=False)
+    ready_at: Optional[float] = field(default=None, compare=False)
 
 
 class _PendingPass:
     """The one running pass allowed to publish: its planned window, completion and cancel events, and
     the progress and prompt-reading hooks of a compaction waiting on it."""
 
-    def __init__(self, window: _Window) -> None:
+    def __init__(self, window: _Window, cache_tier: str = "unknown") -> None:
         self.window = window
+        self.cache_tier = cache_tier
         self.done = threading.Event()
         # Set once nothing can use the pass any more; its summary stream is closed (the aux hard-cancel path).
         self.cancelled = threading.Event()
@@ -222,6 +228,27 @@ def _origin(entry: Optional[PreparedSummary]) -> Optional[str]:
     return "restored" if entry is not None and entry.restored else None
 
 
+def _outcome(entry: Optional[PreparedSummary], **dims: Any) -> dict[str, Any]:
+    """Dimensions of a used, discarded or saved outcome: its origin plus, for a completed summary, the cache tier
+    it was prepared under, what it cost to write and how long it sat ready (a pass discarded mid-run has none)."""
+    if entry is None:
+        return {"origin": None, **dims}
+    ready_age = None if entry.ready_at is None else max(0.0, time.time() - entry.ready_at)
+    return {"origin": _origin(entry), "cache_tier": entry.cache_tier or "unknown",  # saved by an earlier build
+            "summary_seconds": entry.summary_seconds, "ready_age_seconds": ready_age, **dims}
+
+
+def _cache_tier(agent: Any) -> str:
+    """The tier the local prompt-cache clock vouches for (proven or declared), ``unknown`` for any weaker
+    reading, ``none`` when this chat never touched a cache."""
+    from agent.prompt_cache_clock import DECLARED, PROVEN, cache_window
+
+    window = cache_window(agent)
+    if window is None:
+        return "none"
+    return window.tier if window.tier and window.confidence in (PROVEN, DECLARED) else "unknown"
+
+
 def _saved_row(entry: PreparedSummary) -> dict[str, Any]:
     """*entry* as the JSON object saved on the session row. The pass's per-call summary state (the summary model it
     fell back to, its aux failure) is the closed agent's and is not saved: the next agent resolves its own."""
@@ -229,6 +256,7 @@ def _saved_row(entry: PreparedSummary) -> dict[str, Any]:
         "version": _SAVED_VERSION, "session_id": entry.session_id, "compress_start": entry.compress_start,
         "compress_end": entry.compress_end, "identities": [list(identity) for identity in entry.identities],
         "summary": entry.summary, "body": entry.body, "telemetry": entry.telemetry,
+        "cache_tier": entry.cache_tier, "summary_seconds": entry.summary_seconds, "ready_at": entry.ready_at,
     }
 
 
@@ -241,9 +269,16 @@ def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
         return PreparedSummary(
             str(row["session_id"]), int(row["compress_start"]), int(row["compress_end"]), identities,
             str(row["summary"]), str(row["body"]), telemetry=dict(row.get("telemetry") or {}), restored=True,
+            cache_tier=row.get("cache_tier"), summary_seconds=_seconds(row.get("summary_seconds")),
+            ready_at=_seconds(row.get("ready_at")),
         )
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
+
+
+def _seconds(value: Any) -> Optional[float]:
+    """A saved duration or timestamp; rows saved by earlier builds have none."""
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
 
 
 def _no_shrink(entry: PreparedSummary, messages: list[dict[str, Any]], start: int) -> Optional[_Miss]:
@@ -306,7 +341,7 @@ class PreparedCompaction:
         with self._lock:
             taken, self._taken = self._taken, None
         if taken is not None:
-            _record("discarded", reason="compaction_aborted", wait_seconds=taken.waited, origin=_origin(taken))
+            _record("discarded", reason="compaction_aborted", wait_seconds=taken.waited, **_outcome(taken))
 
     def discard(self, reason: str, code: str = "session_boundary") -> None:
         """Drop the candidate and cancel a running pass (it can no longer publish); ``code`` is the closed
@@ -319,7 +354,7 @@ class PreparedCompaction:
             if entry is not None or pending is not None:
                 self._boundaries += 1
         if entry is not None or pending is not None:
-            _record("discarded", reason=code, origin=_origin(entry))
+            _record("discarded", reason=code, **_outcome(entry))
         dropped = entry or (pending.window if pending is not None else None)
         if dropped is not None:
             logger.info(
@@ -341,7 +376,7 @@ class PreparedCompaction:
             "patch_session_model_config", "prepared summary", {SAVED_SUMMARY_KEY: _saved_row(entry)},
         ):
             self._restored_for = None  # should this state serve the session again, it reloads the row
-            _record("saved", reason=code, origin=_origin(entry))
+            _record("saved", reason=code, **_outcome(entry))
             logger.info(
                 "prepared compaction: saved session=%s window=%d-%d reason=%s", session_id, entry.compress_start,
                 entry.compress_end, reason,
@@ -385,7 +420,7 @@ class PreparedCompaction:
             if miss is None:
                 self._entry, self._restored_unchecked = entry, True
         if miss is not None or entry is None:
-            _record("discarded", reason=getattr(miss, "code", "none"), origin="restored")
+            _record("discarded", reason=getattr(miss, "code", "none"), **_outcome(entry, origin="restored"))
             logger.info("prepared compaction: saved summary dropped session=%s reason=%s", session_id, miss)
             return
         logger.info(
@@ -409,7 +444,7 @@ class PreparedCompaction:
             if self._entry is not entry:
                 return
             self._entry = None
-        _record("discarded", reason=miss.code, origin="restored")
+        _record("discarded", reason=miss.code, **_outcome(entry))
         logger.info("prepared compaction: splice miss session=%s reason=%s (restored)", entry.session_id, miss)
 
     def stop_for_provider_context(self) -> None:
@@ -466,7 +501,7 @@ class PreparedCompaction:
             if entry is not None or pending is not None:
                 logger.info("prepared compaction: splice miss session=%s reason=%s", session_id, reason)
                 if reason.code != "discarded_while_waiting":  # the discard() that woke the wait counted it
-                    _record("discarded", reason=reason.code, wait_seconds=waited, origin=_origin(entry))
+                    _record("discarded", reason=reason.code, wait_seconds=waited, **_outcome(entry))
             return None
         logger.info(
             "prepared compaction: splice hit session=%s window=%d-%d", session_id, entry.compress_start,
@@ -567,6 +602,7 @@ class PreparedCompaction:
                 return None
             focus = worker._derive_auto_focus_topic(working)
             window = _Window(compressor._session_id, start, end, prefix_identities(working, end))
+            cache_tier = _cache_tier(agent)  # read before the slot: the clock may load its saved state
             # Never queue threads that retain transcripts while every slot is busy.
             if not _slots.acquire(blocking=False):
                 if self._busy_window != (window.session_id, start, end):  # count refused passes, not tool batches
@@ -577,7 +613,7 @@ class PreparedCompaction:
                 if self._pending is not None or self._entry is not None:
                     _slots.release()
                     return None
-                token = self._pending = _PendingPass(window)
+                token = self._pending = _PendingPass(window, cache_tier)
             # The pass summarizes the window's ORIGINAL rows and writes nothing: the splicing compaction
             # archives what it replaces once its summary is adopted (summarize first, archive after).
             from agent.context_compressor_window import summary_view
@@ -636,6 +672,7 @@ class PreparedCompaction:
                     summary, worker._previous_summary,
                     call_state={name: getattr(worker, name, None) for name in _SUMMARY_CALL_STATE},
                     telemetry={key: telemetry.get(key) for key in _SUMMARY_CALL_TELEMETRY},
+                    cache_tier=token.cache_tier, summary_seconds=time.monotonic() - started, ready_at=time.time(),
                 )
                 logger.info("prepared compaction: pass completed session=%s window=%d-%d in %.1fs",
                             window.session_id, window.compress_start, window.compress_end, time.monotonic() - started)
@@ -749,7 +786,7 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})
         telemetry["prepared_summary"] = True
     _record("used", reason="aux_fallback_main" if prepared.telemetry.get("fallback_used") else None,
-            wait_seconds=prepared.waited, origin=_origin(prepared))
+            wait_seconds=prepared.waited, **_outcome(prepared))
 
 
 def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) -> Optional[threading.Thread]:

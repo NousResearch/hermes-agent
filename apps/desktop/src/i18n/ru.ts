@@ -29,6 +29,7 @@ import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
 import { ruReportExport } from './ru_report_export'
 import { ruSharedMetrics } from './ru_shared_metrics'
+import { ruSpendWindow } from './ru_spend_window'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
 import { ruUpdateWait } from './ru_update_wait'
@@ -1874,6 +1875,7 @@ export const ruOverrides = {
     allAgents: 'Все агенты',
     agentLabel: 'Агент',
     portalBilling: 'Оплата и кредиты управляются в портале',
+    spendWindow: ruSpendWindow,
     status: 'Состояние',
     troubleshooting: 'Диагностика',
     logs: 'Журналы',

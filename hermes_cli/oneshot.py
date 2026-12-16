@@ -49,12 +49,44 @@ def _auxiliary_usage(session_db, session_id: Optional[str], *, persistence=None)
                 "output_tokens": usage.tokens.output_tokens, "cache_read_tokens": usage.tokens.cache_read_tokens,
                 "cache_write_tokens": usage.tokens.cache_write_tokens,
                 "reasoning_tokens": usage.tokens.reasoning_tokens, "estimated_cost_usd": usage.estimated_cost_usd,
+                "actual_cost_usd": usage.actual_cost_usd, "cost_status": usage.cost_status,
             }
             for task, usage in persistence.usage.auxiliary_usage_by_task(session_id).items()
         }
     except Exception:
         logging.debug("oneshot: auxiliary usage read failed", exc_info=True)
         return {}
+
+
+def _run_cost(prior: dict, now: dict) -> dict:
+    """This run's ``actual_cost_usd`` / ``cost_status`` for one task, from the lineage aggregates read
+    before and after it. Without earlier calls the aggregate IS the run. After a resume only what the
+    aggregates prove is reported: ``actual`` while every call ever was reported, ``unknown`` when an
+    unpriced call first appeared in this run; any other status is None (unknowable, never guessed). The
+    reported part is the growth of the aggregate's (never added to the estimate); a reported $0 stays an
+    explicit 0.0, and None means no call of this run is known to have reported one."""
+    if not prior.get("api_calls"):
+        return {"actual_cost_usd": now.get("actual_cost_usd"), "cost_status": now.get("cost_status")}
+    after, before, status = now.get("actual_cost_usd"), prior.get("actual_cost_usd"), now.get("cost_status")
+    if after is None:
+        actual = None
+    elif before is None:
+        actual = after  # nothing was reported before, so every reported call is this run's
+    else:
+        grown = after - before
+        actual = grown if grown or status == "actual" else None  # zero growth: no report, or a reported $0
+    if status == "actual" or (status == "unknown" and prior.get("cost_status") != "unknown"):
+        return {"actual_cost_usd": actual, "cost_status": status}
+    return {"actual_cost_usd": actual, "cost_status": None}
+
+
+def _merged_status(statuses: list) -> Optional[str]:
+    """The cost status of several tasks: ``unknown`` wins, then an unknowable one, ``actual`` only when all are."""
+    if "unknown" in statuses:
+        return "unknown"
+    if not statuses or None in statuses:
+        return None
+    return "actual" if set(statuses) == {"actual"} else "estimated"
 
 
 def _attach_auxiliary_usage(result: dict, session_db, before: dict[str, dict],
@@ -72,14 +104,18 @@ def _attach_auxiliary_usage(result: dict, session_db, before: dict[str, dict],
         prior = before.get(task, {})
         delta = {key: (counters.get(key) or 0) - (prior.get(key) or 0) for key in _AUX_COUNTERS}
         if any(delta.values()):
-            by_task[task] = delta
+            by_task[task] = {**delta, **_run_cost(prior, counters)}
     result["auxiliary_usage"] = by_task
 
 
 def _auxiliary_report(report: dict, by_task: dict[str, dict]) -> None:
-    """Add the ``auxiliary`` breakdown and ``total_including_auxiliary`` to the ledger."""
+    """Add the ``auxiliary`` breakdown and ``total_including_auxiliary`` to the ledger. ``actual_cost_usd``
+    is the provider-reported part of ``estimated_cost_usd`` (None when no task's run reported one)."""
     totals = {key: sum(t.get(key) or 0 for t in by_task.values()) for key in _AUX_COUNTERS}
     totals["total_tokens"] = totals["input_tokens"] + totals["output_tokens"]
+    reported = [t["actual_cost_usd"] for t in by_task.values() if t.get("actual_cost_usd") is not None]
+    totals["actual_cost_usd"] = sum(reported) if reported else None
+    totals["cost_status"] = _merged_status([t.get("cost_status") for t in by_task.values()]) if by_task else None
     report["auxiliary"] = {**totals, "by_task": by_task}
     main_cost = report.get("estimated_cost_usd")
     report["total_including_auxiliary"] = {

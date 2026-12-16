@@ -24,7 +24,9 @@ from ..core.identity import JsonValue, SessionId
 __all__ = [
     "AuxiliaryTaskUsage",
     "BillingRoute",
+    "IncludedResult",
     "PromptCacheClockRecord",
+    "RequestRecord",
     "RouteUsage",
     "TokenCounts",
     "UsageAnalytics",
@@ -62,8 +64,38 @@ class TokenCounts:
 
 
 @dataclass(frozen=True, slots=True)
+class IncludedResult:
+    """One tool result a model request carried, by identifier only (never its content): the call id, the tool that produced it, the skill a ``skill_view`` result loaded, the connector (MCP server or hosted app) that served it (each ``''`` when not applicable) and ``carried_chars``, the size of the body the request carried."""
+
+    tool_call_id: str
+    tool_name: str = ""
+    skill: str = ""
+    connector: str = ""
+    carried_chars: int = 0
+
+    def __post_init__(self) -> None:
+        if not self.tool_call_id:
+            raise ValueError("IncludedResult.tool_call_id must be non-empty")
+        if self.carried_chars < 0:
+            raise ValueError("IncludedResult.carried_chars must be >= 0")
+
+
+@dataclass(frozen=True, slots=True)
+class RequestRecord:
+    """Request-ledger detail of one main-loop API call: when its response was recorded (epoch seconds) and the tool results its messages actually carried at full size. A delta carrying one is never merged with another; it appends one ledger row (the next per-session ``seq``) priced with the delta's own counters and costs, and extends each result's span of consecutive requests. A result carried smaller than the body its session's spans first recorded for it is a context-management stand-in (cleared, summarised, excerpted), so it extends and opens no span."""
+
+    recorded_at: float
+    results: tuple[IncludedResult, ...] = ()
+
+    def as_payload(self) -> dict:
+        """The plain-data form a usage queue or worker receipt carries: ``{"recorded_at", "results": [[call id, tool, skill, connector, carried chars], ...]}``."""
+        return {"recorded_at": self.recorded_at,
+                "results": [[r.tool_call_id, r.tool_name, r.skill, r.connector, r.carried_chars] for r in self.results]}
+
+
+@dataclass(frozen=True, slots=True)
 class UsageDelta:
-    """One API call's accounting: counters and costs to add, the route that served the call, the session's real ``source`` for the row guard, the per-turn route ``task`` (empty for the main loop), and ``prompt_cache_clock``, the JSON text of the call's prompt-cache event that replaces the session's stored clock (``None`` keeps it)."""
+    """One API call's accounting: counters and costs to add, the route that served the call, the session's real ``source`` for the row guard, the per-turn route ``task`` (empty for the main loop), ``prompt_cache_clock``, the JSON text of the call's prompt-cache event that replaces the session's stored clock (``None`` keeps it), and ``request``, the call's request-ledger detail (``None`` records no ledger row)."""
 
     tokens: TokenCounts = field(default_factory=TokenCounts)
     api_call_count: int = 0
@@ -76,6 +108,7 @@ class UsageDelta:
     source: Optional[str] = None
     task: str = ""
     prompt_cache_clock: Optional[str] = None
+    request: Optional[RequestRecord] = None
 
     def __post_init__(self) -> None:
         if self.api_call_count < 0:
@@ -114,12 +147,17 @@ class UsageTotals:
 
 @dataclass(frozen=True, slots=True)
 class AuxiliaryTaskUsage:
-    """Auxiliary usage summed for one task over a session's lineage chain: calls, counters and the estimated spend."""
+    """Auxiliary usage summed for one task over a session's lineage chain: calls, counters, the complete estimated spend and its provider-reported part."""
 
     task: str
     api_call_count: int
     tokens: TokenCounts
     estimated_cost_usd: float
+    #: The provider-reported part of ``estimated_cost_usd`` (never added to it); None when no call reported one.
+    actual_cost_usd: Optional[float] = None
+    #: ``actual`` when every call was provider-reported, ``unknown`` when any call was unpriced, the shared status
+    #: otherwise (``estimated`` for a mix); None for rows written by estimate-only callers alone.
+    cost_status: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -148,8 +186,13 @@ class UsageRepository(Protocol):
         tokens: TokenCounts = TokenCounts(),
         estimated_cost_usd: Optional[float] = None,
         api_call_count: int = 1,
+        actual_cost_usd: Optional[float] = None,
+        cost_status: Optional[str] = None,
+        cost_source: Optional[str] = None,
     ) -> None:
         """Record an auxiliary call's usage (vision, compression, title generation, background review) under ``task``.
+
+        Cost fields: ``estimated_cost_usd`` is the call's complete best-known cost (None = unpriced, stored with status ``unknown`` when the caller says so, never a priced $0). A provider-reported ``actual_cost_usd`` covers the whole call: it needs ``cost_status`` ``actual`` (filled when unset; any other status is ``ValueError``) and becomes the estimate too, so a reported charge is never counted beside a catalog guess. Callers sending only an estimate keep their old rows (status unset). The attribution row is ``actual`` only while every call in it was reported: merging a reported call with an unreported one makes the row ``estimated`` (``unknown`` when either is unknown), its ``actual_cost_usd`` still the reported part.
 
         No-op for an empty id or task. One write: a missing session row is inserted as the ``unknown`` placeholder with the store owner's profile (a deleted session is refused), an existing row with no profile takes the owner's; then the attribution row keyed by (model or ``unknown``, provider or empty, base URL or empty, empty mode, task) adds the counters, ``api_call_count`` (None counts 1) and the estimate. The session counters, cost fields and recent route are untouched.
         """
@@ -255,6 +298,22 @@ class UsageAnalytics(Protocol):
 
     def insight_message_stats(self, *, started_since: float, source: Optional[str] = None) -> dict[str, JsonValue]:
         """One row over the messages of every visibility in the window's sessions: ``total_messages``, and ``user_messages``, ``assistant_messages`` and ``tool_messages`` (``None`` over no rows)."""
+        ...
+
+    def insight_requests(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        """Every request-ledger row of the window's sessions, unordered: ``session_id``, ``seq`` (``None`` for an auxiliary row), ``recorded_at``, ``task``, ``model``, ``billing_provider``, ``api_call_count``, the five token counters, ``estimated_cost_usd`` and ``actual_cost_usd`` (``None`` when unset) and ``cost_status``. ``[]`` on a store that predates the ledger."""
+        ...
+
+    def insight_request_result_spans(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:
+        """Every included-result span of the window's sessions, unordered: ``session_id``, ``tool_call_id``, ``tool_name``, ``skill``, ``connector``, ``first_seq`` and ``last_seq``; the result was carried by exactly the session's main-loop requests whose ``seq`` lies in [``first_seq``, ``last_seq``] of one of its spans. ``[]`` on a store that predates the ledger."""
+        ...
+
+    def requests_between(self, *, start: float, end: float) -> list[dict[str, JsonValue]]:
+        """Request-ledger rows recorded in [``start``, ``end``) (epoch seconds, any session), ordered by ``recorded_at``: ``recorded_at``, ``task``, ``model``, ``billing_provider``, ``api_call_count``, the five token counters, ``estimated_cost_usd`` and ``actual_cost_usd`` (``None`` when unset), ``cost_status``, and the session's ``source``. No session identifier. ``[]`` on a store that predates the ledger."""
+        ...
+
+    def unrecorded_activity_between(self, *, start: float, end: float) -> dict[str, JsonValue]:
+        """Assistant replies in [``start``, ``end``) of sessions with no request-ledger row in that window (usage from before the ledger, or from a runtime that does not record it): ``sessions`` (distinct) and ``replies``, both 0 when every active session recorded its requests."""
         ...
 
     def insight_model_usage(self, *, started_since: float, source: Optional[str] = None) -> list[dict[str, JsonValue]]:

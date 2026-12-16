@@ -12,6 +12,17 @@ from tui_gateway import project_tree as pt
 _SID = 0
 
 
+def test_project_cost_includes_estimated_calls_alongside_reported_charges():
+    # Session totals already include reported calls. The actual column is a subset.
+    rows = [
+        {"estimated_cost_usd": 0.375, "actual_cost_usd": 0.125},
+        {"estimated_cost_usd": None, "actual_cost_usd": 0.25},
+        {"estimated_cost_usd": 0.125, "actual_cost_usd": None},
+    ]
+    node = pt._project_node("p", "P", None, [], len(rows), 0, [], sessions=rows)
+    assert node["totalCostUsd"] == 0.75
+
+
 def _session(cwd, *, branch="", repo_root="", **over):
     global _SID
     _SID += 1

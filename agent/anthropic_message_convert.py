@@ -10,7 +10,7 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
+from agent.image_eviction_policy import SCREENSHOT_RETIRED_TEXT, images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 
 logger = logging.getLogger(__name__)
@@ -680,7 +680,7 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
         many_image_safe=many_image_safe,
     )
     for block, _ in carriers[len(carriers) - retire:]:
-        placeholder = _text_block("[screenshot removed to save context]")
+        placeholder = _text_block(SCREENSHOT_RETIRED_TEXT)
         block["content"] = [
             placeholder if _block_type(b) == "image" else b for b in block["content"]
         ]

@@ -31,6 +31,7 @@ import { zhPreviewWeb } from './zh_preview_web'
 import { zhProjects } from './zh_projects'
 import { zhReportExport } from './zh_report_export'
 import { zhSharedMetrics } from './zh_shared_metrics'
+import { zhSpendWindow } from './zh_spend_window'
 import { zhThemePicker } from './zh_theme_picker'
 import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
@@ -2496,6 +2497,7 @@ export const zhOverrides = {
     allAgents: '所有智能体',
     agentLabel: '智能体',
     portalBilling: '账单和额度在门户中管理',
+    spendWindow: zhSpendWindow,
     status: '状态',
     troubleshooting: '故障排查',
     logs: '日志',

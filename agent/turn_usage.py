@@ -16,9 +16,10 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 from agent.image_token_cost import calibrate_from_usage
+from agent.request_ledger import request_record
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
-from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
+from agent.usage_pricing import CostResult, estimate_usage_cost, normalize_usage, with_served_service_tier
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -62,6 +63,8 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
     source = agent_session_source(agent) if source is None else source
     store = agent_interface(agent)
     if store is None:
+        if (request := counts.pop("request", None)) is not None:
+            counts["request"] = request.as_payload()
         agent._session_db.queue_token_counts(session_id, source=source, **counts)
         return
     from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
@@ -70,6 +73,20 @@ def queue_usage(agent: Any, session_id: Any = None, source: Optional[str] = None
     route = {key: counts.pop(key, None) for key in ("model", "billing_provider", "billing_base_url", "billing_mode")}
     delta = UsageDelta(tokens=tokens, route=BillingRoute(**route) if route["model"] else None, source=source, **counts)
     store.usage.queue_usage(session_id, delta)
+
+
+def cost_columns(cost_result: CostResult, extra_estimate: Optional[float] = None) -> dict[str, Any]:
+    """A call's stored cost fields. ``estimated_cost_usd`` is always the best known total (so session sums
+    stay complete); ``actual_cost_usd`` carries the provider-reported figure only when it covers the whole
+    call, with status ``actual``. *extra_estimate* (MoA advisors, priced at their own catalog rates) makes
+    a reported aggregator charge part of an estimate. An unpriced call stores None, never 0."""
+    amount = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    status = cost_result.status
+    if extra_estimate is not None:
+        amount = (amount or 0.0) + extra_estimate
+        status = "estimated" if status == "actual" else status
+    return {"estimated_cost_usd": amount, "actual_cost_usd": amount if status == "actual" else None,
+            "cost_status": status, "cost_source": cost_result.source}
 
 
 @dataclass
@@ -141,13 +158,26 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _ledger_record(agent: Any, request_messages: Optional[list], request_payload: Any) -> Any:
+    """The ledger detail of this request: results the final payload carried, minus the ones the
+    send path retired (its latched retire set is the explicit record of that replacement)."""
+    if request_messages is None:
+        return None
+    from agent.image_eviction_policy import outbound_retired_image_ids
+    return request_record(request_messages, request_payload, outbound_retired_image_ids(agent))
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
+    request_messages: Optional[list[dict[str, Any]]] = None, request_payload: Any = None,
 ) -> ResponseUsageOutcome:
     """Fold ``response.usage`` into compressor, anchors, session counters, state.db
     and the API-call log line (see module docstring). No-usage responses only
-    consume a pending compaction verdict. Returns the loop-visible outcome."""
+    consume a pending compaction verdict. Returns the loop-visible outcome.
+    *request_messages* (the messages the request actually sent) adds the call's request-ledger
+    row with the tool results it carried (``agent/request_ledger.py``); without them none is kept.
+    *request_payload* (the final provider kwargs) decides which of those results the wire carried."""
     rearmed = False
     compressor = agent.context_compressor
     # Count every completed provider attempt, including providers that omit usage.
@@ -310,19 +340,19 @@ def record_response_usage(
     )
     # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
     # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
-    # token counts.
-    _cost_delta = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    # token counts. A charge the provider reported also lands in actual_cost_usd.
+    _moa_cost = None
     if _moa_ref_cost is not None:
         try:
             _moa_cost = float(_moa_ref_cost)
         except (TypeError, ValueError):  # pragma: no cover - defensive
             _moa_cost = None
-        if _moa_cost is not None:
-            _cost_delta = (_cost_delta or 0.0) + _moa_cost
+    _cost = cost_columns(cost_result, _moa_cost)
+    _cost_delta = _cost["estimated_cost_usd"]
     if _cost_delta is not None:
         with session_totals_lock(agent):
             agent.session_estimated_cost_usd += _cost_delta
-    agent.session_cost_status = cost_result.status
+    agent.session_cost_status = _cost["cost_status"]
     agent.session_cost_source = cost_result.source
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose
@@ -342,9 +372,7 @@ def record_response_usage(
                 cache_read_tokens=canonical_usage.cache_read_tokens,
                 cache_write_tokens=canonical_usage.cache_write_tokens,
                 reasoning_tokens=canonical_usage.reasoning_tokens,
-                estimated_cost_usd=_cost_delta,
-                cost_status=cost_result.status,
-                cost_source=cost_result.source,
+                **_cost,
                 billing_provider=agent.provider,
                 billing_base_url=agent.base_url,
                 billing_mode="subscription_included"
@@ -352,6 +380,7 @@ def record_response_usage(
                 model=agent.model,
                 api_call_count=1,
                 task=getattr(agent, "_turn_route_task", "") or "",
+                request=_ledger_record(agent, request_messages, request_payload),
                 **cache_clock_column(_cache_event),
             )
         except Exception as e:  # silent loss here undercounts analytics

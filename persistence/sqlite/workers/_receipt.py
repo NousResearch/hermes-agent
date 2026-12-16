@@ -7,6 +7,8 @@ refuses any unknown operation. Handlers take the store holder and the transactio
 """
 
 import json
+import math
+import time
 from typing import Any
 
 from persistence.authority.vocabulary import admission_fingerprint
@@ -65,9 +67,45 @@ def _worker_turn(holder, conn, session_id, payload, operation):
     return {'value': value}
 
 
+_REQUEST_RESULTS_MAX = 4096
+
+
+def _valid_request(value: Any) -> bool:
+    """A ``usage.main`` request-ledger payload: ``None``, or ``{"recorded_at": <finite epoch>, "results":
+    [[call_id, tool, skill, connector, chars], ...]}`` with bounded strings, a non-empty call id and a
+    non-negative integer size."""
+    if value is None:
+        return True
+    if not isinstance(value, dict) or set(value) - {'recorded_at', 'results'}:
+        return False
+    at, results = value.get('recorded_at'), value.get('results', [])
+    if type(at) not in (int, float) or not math.isfinite(at) or at < 0:
+        return False
+    if not isinstance(results, list) or len(results) > _REQUEST_RESULTS_MAX:
+        return False
+    return all(isinstance(r, list) and len(r) == 5 and all(isinstance(f, str) and len(f) <= 512 for f in r[:4]) and r[0]
+               and type(r[4]) is int and 0 <= r[4] <= 2**53 for r in results)
+
+
+def _valid_count(value: Any) -> bool:
+    return type(value) is int and 0 <= value <= 2**53
+
+
+def _valid_cost(value: Any) -> bool:
+    return value is None or (type(value) in (int, float) and 0 <= value <= 1e12)
+
+
+def _valid_flag(value: Any) -> bool:
+    return type(value) is bool
+
+
+def _valid_label(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and len(value) <= 4096)
+
+
 def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
     from ..conversation._store.usage import (
-        _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, _update_token_counts_in_transaction,
+        _MODEL_USAGE_FIELDS, _TOKEN_COUNTERS, _record_model_usage, auxiliary_cost_fields, _record_request, _update_token_counts_in_transaction,
     )
     source = None
     if not auxiliary:
@@ -79,25 +117,25 @@ def _worker_usage(holder, conn, session_id, payload, *, auxiliary=False):
         raw = payload.get('source')
         source = raw if isinstance(raw, str) else None
         payload = {k: v for k, v in payload.items() if k != 'source'}
-    allowed = (_MODEL_USAGE_FIELDS - {'billing_mode', 'actual_cost_usd', 'cost_status', 'cost_source'} | {'task'}) if auxiliary else (_MODEL_USAGE_FIELDS | {'pricing_version', 'absolute', 'task', 'prompt_cache_clock'})
+    allowed = (_MODEL_USAGE_FIELDS - {'billing_mode'} | {'task'}) if auxiliary else (_MODEL_USAGE_FIELDS | {'pricing_version', 'absolute', 'task', 'prompt_cache_clock', 'request'})
     if set(payload) - allowed:
         raise AuthorityRefusal('invalid_params')
+    validators = {**dict.fromkeys((*_TOKEN_COUNTERS, 'api_call_count'), _valid_count),
+                  **dict.fromkeys(('estimated_cost_usd', 'actual_cost_usd'), _valid_cost),
+                  'absolute': _valid_flag, 'request': _valid_request}
     for key, value in payload.items():
-        if key in (*_TOKEN_COUNTERS, 'api_call_count'):
-            valid = type(value) is int and 0 <= value <= 2**53
-        elif key in ('estimated_cost_usd', 'actual_cost_usd'):
-            valid = value is None or (type(value) in (int, float) and 0 <= value <= 1e12)
-        elif key == 'absolute':
-            valid = type(value) is bool
-        else:
-            valid = value is None or (isinstance(value, str) and len(value) <= 4096)
-        if not valid:
+        if not validators.get(key, _valid_label)(value):
             raise AuthorityRefusal('invalid_params')
     if auxiliary:
         if not payload.get('task'):
             raise AuthorityRefusal('invalid_params')
         usage_kwargs: dict[str, Any] = {'api_call_count': 1, **payload}
+        try:
+            auxiliary_cost_fields(usage_kwargs)
+        except ValueError:
+            raise AuthorityRefusal('invalid_params') from None
         _record_model_usage(holder, conn, session_id, **usage_kwargs)
+        _record_request(conn, session_id, {'recorded_at': time.time()}, **usage_kwargs)
     else:
         if payload.get('prompt_cache_clock') is not None:
             from ._context import stamp_cache_generation

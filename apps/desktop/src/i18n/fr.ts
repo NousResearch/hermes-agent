@@ -30,6 +30,7 @@ import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
 import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
+import { frSpendWindow } from './fr_spend_window'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
 import { frUpdateWait } from './fr_update_wait'
@@ -2945,6 +2946,7 @@ export const frOverrides = {
     allAgents: 'Tous les agents',
     agentLabel: 'Agent',
     portalBilling: 'La facturation et les crédits sont gérés dans le portail',
+    spendWindow: frSpendWindow,
     status: 'État',
     troubleshooting: 'Dépannage',
     logs: 'Journaux',

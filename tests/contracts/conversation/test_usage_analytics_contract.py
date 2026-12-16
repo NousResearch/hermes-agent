@@ -15,7 +15,7 @@ import pytest
 from persistence import SessionId
 from persistence.conversation.messages import NewMessage
 from persistence.conversation.sessions import NewSession
-from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
+from persistence.conversation.usage import BillingRoute, IncludedResult, RequestRecord, TokenCounts, UsageDelta
 
 C = 1_750_000_000.0  # the window bound every case reads at
 FAR = C + 10 * 86400  # a bound after every seeded session
@@ -416,3 +416,50 @@ def test_insight_message_stats_over_rows_and_over_none(backend, scope_a):
     # CONTRACT: over no rows the count is 0 and the per-role sums None.
     assert stats(started_since=C, source="nope") == none
     assert stats(started_since=FAR) == none
+
+
+def _request(store: Any, session_id: str, at: float, estimated: float, *results: IncludedResult) -> None:
+    store.usage.queue_usage(SessionId(session_id), UsageDelta(
+        tokens=TokenCounts(input_tokens=100, cache_read_tokens=10), api_call_count=1, estimated_cost_usd=estimated,
+        route=BillingRoute("m-a", "p-1"), request=RequestRecord(recorded_at=at, results=results)))
+
+
+def test_request_ledger_keeps_each_call_and_the_requests_that_carried_each_result(backend, scope_a):
+    store = backend.open(scope_a)
+    requests, spans = _reads(store, "insight_requests", "insight_request_result_spans")
+    _session(backend, scope_a, store, "r-1", C + 1)
+    big = IncludedResult("call-big", "web_extract", carried_chars=40_000)
+    big_stand_in = IncludedResult("call-big", "web_extract", carried_chars=300)  # the same result, cleared or summarised
+    skill = IncludedResult("call-skill", "skill_view", skill="alpha", carried_chars=900)
+    mcp = IncludedResult("call-mcp", "mcp_github_search", connector="github", carried_chars=500)
+    # Five main-loop calls queued back to back (one writer pass), an auxiliary call after the first.
+    _request(store, "r-1", C + 10, 1.0, big)
+    store.usage.record_auxiliary_usage(SessionId("r-1"), "vision", model="m-v", tokens=TokenCounts(input_tokens=5))
+    _request(store, "r-1", C + 20, 2.0, big, skill, mcp)
+    _request(store, "r-1", C + 30, 4.0, skill, mcp)
+    _request(store, "r-1", C + 40, 8.0, big_stand_in)
+    _request(store, "r-1", C + 50, 16.0, big)
+    assert store.usage.flush_usage()
+    rows = requests(started_since=C)
+    # CONTRACT: one ledger row per call, never merged with its neighbours; main-loop rows numbered 1..n in queue
+    # order with their own send time and estimate; the auxiliary call has a row of its own without a number.
+    main = sorted((r for r in rows if r["seq"] is not None), key=lambda r: r["seq"])
+    assert [(r["seq"], r["recorded_at"], r["estimated_cost_usd"], r["input_tokens"]) for r in main] == [
+        (1, C + 10, 1.0, 100), (2, C + 20, 2.0, 100), (3, C + 30, 4.0, 100), (4, C + 40, 8.0, 100), (5, C + 50, 16.0, 100)]
+    (aux,) = [r for r in rows if r["seq"] is None]
+    assert (aux["task"], aux["model"], aux["input_tokens"]) == ("vision", "m-v", 5)
+    # CONTRACT: a result's span covers exactly the consecutive main-loop calls that carried it (an auxiliary call in
+    # between does not end it); a call carrying it smaller than first recorded (a cleared or summarised stand-in)
+    # neither extends nor opens a span; a result carried again at full size after a gap opens a new span.
+    assert _bag(spans(started_since=C)) == _bag([
+        {"session_id": "r-1", "tool_call_id": "call-big", "tool_name": "web_extract", "skill": "", "connector": "",
+         "first_seq": 1, "last_seq": 2},
+        {"session_id": "r-1", "tool_call_id": "call-big", "tool_name": "web_extract", "skill": "", "connector": "",
+         "first_seq": 5, "last_seq": 5},
+        {"session_id": "r-1", "tool_call_id": "call-skill", "tool_name": "skill_view", "skill": "alpha", "connector": "",
+         "first_seq": 2, "last_seq": 3},
+        {"session_id": "r-1", "tool_call_id": "call-mcp", "tool_name": "mcp_github_search", "skill": "", "connector": "github",
+         "first_seq": 2, "last_seq": 3},
+    ])
+    # CONTRACT: both reads follow the insights window.
+    assert requests(started_since=FAR) == [] and spans(started_since=FAR) == []

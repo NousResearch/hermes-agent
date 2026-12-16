@@ -1149,6 +1149,8 @@ export interface AnalyticsResponse {
   totals: AnalyticsTotals
 }
 
+export type { RequestWindowBucket, RequestWindowKind, RequestWindowResponse, RequestWindowRow } from './request-window'
+
 export interface AnalyticsToolEntry {
   count: number
   percentage: number

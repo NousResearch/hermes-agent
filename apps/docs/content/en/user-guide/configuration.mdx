@@ -2726,7 +2726,18 @@ Signal is listed as a valid platform key because the setting can be saved per pl
 ```yaml
 privacy:
   redact_pii: false  # Strip PII from LLM context (gateway only)
+  local_request_attribution: false  # Name the tool results each model request carried (local only)
 ```
+
+### Local request attribution
+
+Every model request already records its tokens, route and cost in this profile's local `state.db`, which is what `hermes insights` and the Desktop usage window read. With `local_request_attribution: true`, each request also records which tool results it carried: the call id, the tool name, the skill a `skill_view` loaded and the connector (MCP server or hosted app) that served it, plus the size of the body. It never records the content. `hermes insights` then adds a **Charges by Tool Result** section.
+
+- **Off by default.** With it off, insights shows one line saying so; usage totals, the usage window and export are unchanged.
+- **Local only.** Nothing here is sent anywhere: not to a provider, not with shared metrics (the setting itself is left out of the settings report too).
+- **Per profile.** Each profile reads its own `config.yaml`; turning it on for one profile does not affect another.
+- **Only you turn it on.** Run `hermes config set privacy.local_request_attribution true` in your own terminal. Settings in the Desktop app and dashboard do not show it and a config save from them never changes it, and an agent running that command needs your approval.
+- **Old history stays.** Turning it on or off neither deletes nor back-fills earlier rows; requests are attributed only while it is on.
 
 When `redact_pii` is `true`, the gateway redacts personally identifiable information from the system prompt before sending it to the LLM on supported platforms:
 

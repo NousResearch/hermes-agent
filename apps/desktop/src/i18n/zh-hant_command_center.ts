@@ -1,5 +1,6 @@
 import type { TranslationOverrides } from './define-locale'
 import { zhHantCronControl } from './zh-hant_cron_control'
+import { zhHantSpendWindow } from './zh-hant_spend_window'
 
 export const zhHantCommandCenter = {
   commandCenter: {
@@ -17,6 +18,7 @@ export const zhHantCommandCenter = {
     allAgents: '所有智慧體',
     agentLabel: '智慧體',
     portalBilling: '帳單與額度在入口網站中管理',
+    spendWindow: zhHantSpendWindow,
     status: '狀態',
     troubleshooting: '疑難排解',
     logs: '記錄',

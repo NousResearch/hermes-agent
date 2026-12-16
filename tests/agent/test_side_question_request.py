@@ -279,6 +279,24 @@ def test_side_call_writes_only_one_usage_row(provider, issued, tmp_path):
     assert {p.name: p.read_bytes() for p in memories.iterdir()} == memory_before
 
 
+def test_side_call_lands_in_the_request_ledger_it_is_billed_to(provider, issued, tmp_path):
+    """A spend window reads the request ledger: a billed side call missing from it would leave the
+    session's spend larger than the sum of its recorded requests."""
+    db = storage_handle(tmp_path)
+    parent = _make_parent(persistence=db, session_id="sess-ledger")
+    _run_parent_turn(parent, provider)
+
+    def _ledger():
+        with raw_holder(db)._read_ctx() as conn:
+            return [r[0] for r in conn.execute(
+                "SELECT task FROM request_usage WHERE session_id = ? ORDER BY id", ("sess-ledger",)).fetchall()]
+
+    before = _ledger()
+    provider.replies.append(_response("Ask: why 42?", usage=_usage()))
+    assert redeem_side_question(issued[-1], SIDE_PROMPT, plugin_id="next-prompt") == "Ask: why 42?"
+    assert _ledger() == [*before, PLUGIN_TASK]
+
+
 def test_side_call_bills_the_session_the_token_was_issued_for(provider, issued, tmp_path):
     """The parent's session id can rotate between issue and redeem (``/compress``, a session
     reset): the side call's spend belongs to the session whose turn it replays."""

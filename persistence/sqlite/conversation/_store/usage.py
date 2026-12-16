@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 import time
-from typing import Any, Optional
+from typing import Any, Optional, TypedDict
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.sessions import _insert_session_row, _is_explicit_branch_session, _own_profile_name, _session_lineage_root_to_tip
 
@@ -65,7 +65,11 @@ _MODEL_USAGE_UPSERT_SQL = """INSERT INTO session_model_usage (
                    reasoning_tokens = reasoning_tokens + excluded.reasoning_tokens,
                    estimated_cost_usd = estimated_cost_usd + excluded.estimated_cost_usd,
                    actual_cost_usd = actual_cost_usd + excluded.actual_cost_usd,
-                   cost_status = COALESCE(excluded.cost_status, cost_status),
+                   cost_status = CASE
+                       WHEN 'unknown' IN (cost_status, excluded.cost_status) THEN 'unknown'
+                       WHEN excluded.cost_status IS NULL AND cost_status IS NOT 'actual' THEN cost_status
+                       WHEN (cost_status IS 'actual') = (excluded.cost_status = 'actual') THEN excluded.cost_status
+                       ELSE 'estimated' END,
                    cost_source = COALESCE(excluded.cost_source, cost_source),
                    last_seen = excluded.last_seen"""
 
@@ -74,6 +78,22 @@ _MODEL_USAGE_FIELDS = frozenset((
     "model", "billing_provider", "billing_base_url", "billing_mode", "input_tokens", "output_tokens",
     "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
     "actual_cost_usd", "cost_status", "cost_source", "api_call_count"))
+
+
+def auxiliary_cost_fields(usage: dict[str, Any]) -> dict[str, Any]:
+    """Normalize an auxiliary call's cost fields in place (both writers: the direct store and the worker
+    receipt). ``estimated_cost_usd`` is the call's complete best-known cost and a provider-reported
+    ``actual_cost_usd`` covers the whole call, so it IS the estimate (never a second amount beside it, and a
+    catalog guess sent with it is replaced); a report needs status ``actual`` (filled when unset). ``ValueError`` on a contradiction. A call
+    with no cost fields stays as estimate-only callers always wrote it."""
+    actual, status = usage.get("actual_cost_usd"), usage.get("cost_status")
+    if actual is not None:
+        if status not in (None, "actual"):
+            raise ValueError("a reported auxiliary cost needs status 'actual'")
+        usage["cost_status"], usage["estimated_cost_usd"] = "actual", actual
+    elif status == "actual":
+        raise ValueError("status 'actual' needs the reported cost")
+    return usage
 
 
 def update_session_billing_route(
@@ -105,6 +125,7 @@ def update_token_counts(
     pricing_version: Optional[str]=None, billing_provider: Optional[str]=None, billing_base_url: Optional[str]=None,
     billing_mode: Optional[str]=None, api_call_count: int=0, absolute: bool=False,
     source: Optional[str]=None, task: str = "", prompt_cache_clock: Optional[str]=None,
+    request: Optional[dict[str, Any]]=None,
 ) -> None:
     """Update totals and route attribution, ensuring the legacy missing-row backfill.
     *absolute*=False increments (per-API-call deltas, CLI path); *absolute*=True sets directly
@@ -112,7 +133,9 @@ def update_token_counts(
     real surface for the row-existence guard; callers that don't know it leave the placeholder.
     ``task`` names a per-turn route (``voice_chat``): its calls count in the session totals and
     land in ``session_model_usage`` under that task, but never become the session's recorded route.
-    ``prompt_cache_clock`` (JSON of the latest prompt-cache event) replaces the stored one when given."""
+    ``prompt_cache_clock`` (JSON of the latest prompt-cache event) replaces the stored one when given.
+    ``request`` (``{"recorded_at": epoch, "results": [[call_id, tool, skill, connector, chars], ...]}``) appends
+    the call's request-ledger row and result spans in the same transaction (incremental path only)."""
     values = dict(locals())
     values.pop('holder')
     values.pop('session_id')
@@ -132,7 +155,7 @@ def _update_token_counts_in_transaction(
     actual_cost_usd: Optional[float]=None, cost_status: Optional[str]=None, cost_source: Optional[str]=None,
     pricing_version: Optional[str]=None, billing_provider: Optional[str]=None, billing_base_url: Optional[str]=None,
     billing_mode: Optional[str]=None, api_call_count: int=0, absolute: bool=False, task: str="",
-    prompt_cache_clock: Optional[str]=None,
+    prompt_cache_clock: Optional[str]=None, request: Optional[dict[str, Any]]=None,
 ) -> None:
     usage = {k: v for k, v in locals().items() if k in _MODEL_USAGE_FIELDS}
     sql = _TOKEN_UPDATE_ABSOLUTE_SQL if absolute else _TOKEN_UPDATE_DELTA_SQL
@@ -179,6 +202,8 @@ def _update_token_counts_in_transaction(
         conn.execute("UPDATE sessions SET prompt_cache_clock = ? WHERE id = ?", (prompt_cache_clock, session_id))
     if record_model_usage:
         _record_model_usage(holder, conn, session_id, task=task, **usage)
+    if request and not absolute:
+        _record_request(conn, session_id, request, task=task, **usage)
 
 
 def get_prompt_cache_clock(holder: StoreHolder, session_id: str) -> dict[str, Any]:
@@ -235,11 +260,58 @@ def _record_model_usage(
         float(estimated_cost_usd or 0.0), float(actual_cost_usd or 0.0), cost_status, cost_source, now, now))
 
 
+_REQUEST_INSERT_SQL = """INSERT INTO request_usage (
+                   session_id, seq, recorded_at, task, model, billing_provider, api_call_count,
+                   input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                   estimated_cost_usd, actual_cost_usd, cost_status
+               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+
+
+def _record_request(
+    conn, session_id: str, request: dict[str, Any], *, task: str = "", model: Optional[str] = None,
+    billing_provider: Optional[str] = None, api_call_count: int = 0, input_tokens: int = 0, output_tokens: int = 0,
+    cache_read_tokens: int = 0, cache_write_tokens: int = 0, reasoning_tokens: int = 0,
+    estimated_cost_usd: Optional[float] = None, actual_cost_usd: Optional[float] = None,
+    cost_status: Optional[str] = None, **_route: Any,
+) -> None:
+    """Append one request-ledger row and extend its carried results' spans (caller's write txn).
+
+    A main-loop row (no ``task``) takes the session's next ``seq``. A result carried smaller than the
+    largest body its spans recorded is a context-management stand-in and is skipped; otherwise a span
+    that ended at the previous request extends, else a span opens here. An auxiliary row (``task``
+    set) has no ``seq`` and never touches a span, so it cannot break a main-loop run."""
+    seq = None
+    if not task:
+        seq = int(conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM request_usage WHERE session_id = ?",
+                               (session_id,)).fetchone()[0])
+    conn.execute(_REQUEST_INSERT_SQL, (
+        session_id, seq, float(request.get("recorded_at") or time.time()), task or "", model or "",
+        billing_provider or "", max(1, int(api_call_count or 0)), input_tokens or 0, output_tokens or 0,
+        cache_read_tokens or 0, cache_write_tokens or 0, reasoning_tokens or 0, estimated_cost_usd,
+        actual_cost_usd, cost_status))
+    if seq is None:
+        return
+    for call_id, tool_name, skill, connector, chars in request.get("results") or ():
+        full = conn.execute("SELECT MAX(carried_chars) FROM request_result_spans WHERE session_id = ? AND tool_call_id = ?",
+                            (session_id, call_id)).fetchone()[0]
+        if full is not None and chars < full:
+            continue  # a cleared or summarised stand-in, not the result
+        extended = conn.execute(
+            "UPDATE request_result_spans SET last_seq = ? WHERE session_id = ? AND tool_call_id = ? AND last_seq = ?",
+            (seq, session_id, call_id, seq - 1)).rowcount
+        if not extended:
+            conn.execute(
+                "INSERT OR IGNORE INTO request_result_spans (session_id, tool_call_id, tool_name, skill, connector,"
+                " first_seq, last_seq, carried_chars) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (session_id, call_id, tool_name or "", skill or "", connector or "", seq, seq, chars))
+
+
 def record_auxiliary_usage(
     holder: StoreHolder, session_id: str, task: str, *, model: Optional[str]=None, billing_provider: Optional[str]=None,
     billing_base_url: Optional[str]=None, input_tokens: int=0, output_tokens: int=0, cache_read_tokens: int=0,
     cache_write_tokens: int=0, reasoning_tokens: int=0, estimated_cost_usd: Optional[float]=None,
-    api_call_count: int=1,
+    api_call_count: int=1, actual_cost_usd: Optional[float]=None, cost_status: Optional[str]=None,
+    cost_source: Optional[str]=None,
 ) -> None:
     """Record an auxiliary LLM call's usage (vision, compression, title generation, ...)
     as a per-(model, provider, task) delta in ``session_model_usage`` WITHOUT touching
@@ -254,6 +326,7 @@ def record_auxiliary_usage(
     if not session_id or not task:
         return
     usage["api_call_count"] = 1 if api_call_count is None else int(api_call_count)
+    auxiliary_cost_fields(usage)
     # FK to sessions.id. A missing row is inserted as the ``unknown`` placeholder, which
     # the creator upsert later replaces. An existing row keeps source and created_source,
     # including a NULL surface update_token_counts can still fill; the UPDATE below only
@@ -268,10 +341,23 @@ def record_auxiliary_usage(
                 "UPDATE sessions SET profile_name=? WHERE id=? AND profile_name IS NULL",
                 (own_profile, session_id))
         _record_model_usage(holder, conn, session_id, task=task, **usage)
+        _record_request(conn, session_id, {"recorded_at": time.time()}, task=task, **usage)
     holder._execute_write(_write, patience_s=holder._TRANSCRIPT_WRITE_PATIENCE_S)
 
 
-def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, dict[str, float]]:
+class _AuxiliaryTotals(TypedDict):
+    api_calls: int
+    input_tokens: int
+    output_tokens: int
+    cache_read_tokens: int
+    cache_write_tokens: int
+    reasoning_tokens: int
+    estimated_cost_usd: float
+    actual_cost_usd: float | None
+    cost_statuses: str | None
+
+
+def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, _AuxiliaryTotals]:
     """Per-task auxiliary usage (``task != ''``: vision, compression, title_generation, ...) summed
     over the session's compression lineage. Aux calls bill to the id the turn STARTED with while
     compression mints child ids mid-turn, so a single-id read misses rows (#112848)."""
@@ -292,13 +378,21 @@ def auxiliary_usage_by_task(holder: StoreHolder, session_id: str) -> dict[str, d
                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
                        COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-                       COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd
+                       COALESCE(SUM(estimated_cost_usd), 0) AS estimated_cost_usd,
+                       CASE WHEN SUM(cost_status = 'actual') > 0 OR SUM(actual_cost_usd) > 0
+                            THEN SUM(actual_cost_usd) END AS actual_cost_usd,
+                       GROUP_CONCAT(DISTINCT COALESCE(cost_status, '')) AS cost_statuses
                   FROM session_model_usage
                  WHERE session_id IN ({','.join('?' * len(chain))}) AND task != ''
                  GROUP BY task""",
         chain,
     )
-    return {row["task"]: {k: row[k] for k in row.keys() if k != "task"} for row in rows}
+    return {row["task"]: _AuxiliaryTotals(
+        api_calls=row["api_calls"], input_tokens=row["input_tokens"], output_tokens=row["output_tokens"],
+        cache_read_tokens=row["cache_read_tokens"], cache_write_tokens=row["cache_write_tokens"],
+        reasoning_tokens=row["reasoning_tokens"], estimated_cost_usd=row["estimated_cost_usd"],
+        actual_cost_usd=row["actual_cost_usd"], cost_statuses=row["cost_statuses"],
+    ) for row in rows}
 
 
 def usage_totals(holder: StoreHolder, *, min_message_count: int = 1, include_archived: bool = False) -> dict[str, float]:

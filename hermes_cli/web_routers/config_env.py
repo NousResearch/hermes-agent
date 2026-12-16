@@ -19,7 +19,7 @@ from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavail
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
-    _validated_main_model_selection,
+    _validated_main_model_selection, pin_owner_only_keys,
 )
 from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
@@ -207,7 +207,7 @@ async def update_config(
                 # Strict read: the merge below builds a new dict, so a swallowed read error here
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
-                incoming = _denormalize_config_from_web(body.config)
+                incoming = pin_owner_only_keys(_denormalize_config_from_web(body.config))
                 merged = _deep_merge(_without_paths(existing, body.unset), incoming)
                 _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory

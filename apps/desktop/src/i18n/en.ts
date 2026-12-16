@@ -40,6 +40,7 @@ import { enProjects } from './en_projects'
 import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
+import { enSpendWindow } from './en_spend_window'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
@@ -2495,6 +2496,7 @@ export const en: Translations = {
     allAgents: 'All agents',
     agentLabel: 'Agent',
     portalBilling: 'Billing and credits are managed in Portal',
+    spendWindow: enSpendWindow,
     status: 'Status',
     troubleshooting: 'Troubleshooting',
     logs: 'Logs',

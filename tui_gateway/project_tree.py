@@ -399,11 +399,11 @@ def _project_node(
         "id": pid, "label": label, "path": path, "color": None, "icon": None,
         "isAuto": False, "isNoProject": False,
         "sessionCount": session_count, "lastActive": last_active,
-        # Totals over the same sessions `sessionCount` counts (billed cost, else estimated).
+        # Session estimates include reported charges; actual alone can omit other calls.
         "totalTokens": sum(
             (s.get("input_tokens") or 0) + (s.get("output_tokens") or 0) for s in rows),
         "totalCostUsd": sum(
-            float(s.get("actual_cost_usd") or s.get("estimated_cost_usd") or 0) for s in rows),
+            float(s.get("estimated_cost_usd") or s.get("actual_cost_usd") or 0) for s in rows),
         "repos": repos, "previewSessions": preview_sessions,
         # Every claimed row, not just the preview window: the renderer's live overlay
         # uses this as the ONE owner (a sibling worktree row with git_repo_root NULL

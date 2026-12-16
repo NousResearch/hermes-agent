@@ -29,5 +29,6 @@ _HERMES_CONFIG_SET_APPROVAL_POLICY = (
     r'[ \t]+config(?>(?:[ \t]+' + _HERMES_PROFILE_OPTION + r')*)'  # `-p` also parses after a subcommand
     r'[ \t]+(?:set|unset)\b[ \t]*'  # the `config set` / `config unset` subcommand
     r'(?>(?:(?:' + _HERMES_PROFILE_OPTION + r'|--?[\w-]++)[ \t]+)*)'  # `--force`, `-p work`
-    r'["\']?(?:approvals(?:\.[\w.-]++)*|command_allowlist)\b'  # the approval-policy key, maybe quoted
+    r'["\']?(?:approvals(?:\.[\w.-]++)*|command_allowlist'  # the approval-policy key, maybe quoted
+    r'|privacy\.local_request_attribution)\b'  # and the owner-only local request-attribution opt-in
 )

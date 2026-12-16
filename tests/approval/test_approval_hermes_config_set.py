@@ -38,6 +38,9 @@ def _policy_rule_fires(command: str) -> bool:
     # `config unset` removes a policy the same way `config set` rewrites it.
     "hermes config unset approvals.deny",
     "hermes config unset command_allowlist",
+    # The owner-only local request-attribution opt-in: an agent turning it on needs the user's yes.
+    "hermes config set privacy.local_request_attribution true",
+    "hermes -p work config set 'privacy.local_request_attribution' true",
     # A global option in front of the subcommand, both spellings.
     "hermes --profile work config set approvals.mode off",
     "hermes -p work config set approvals.mode off",
@@ -94,6 +97,7 @@ def test_a_real_config_set_invocation_is_gated(command):
     "hermes config get approvals.mode",
     "hermes config set model.default gpt-4o",
     "hermes config set display.language en",
+    "hermes config set privacy.redact_pii true",
     # `unset` of a key that is not the approval policy.
     "hermes config unset display.language",
     # The module form, but not a policy write.

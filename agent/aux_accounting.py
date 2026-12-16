@@ -139,12 +139,13 @@ def record_aux_usage(
         ):
             return
         model = str(getattr(response, "model", "") or "") or "unknown"
-        estimated_cost = None
+        # The stored cost fields of the main loop's rule: the complete best-known cost, plus the
+        # provider-reported charge (OpenRouter usage.cost) as actual when it covers the call.
+        cost_fields: dict[str, Any] = {"estimated_cost_usd": None}
         try:
-            cost = estimate_usage_cost(model, usage, provider=provider, base_url=base_url,
-                                       api_key=_pricing_api_key(base_url, serving))
-            if cost.amount_usd is not None:
-                estimated_cost = float(cost.amount_usd)
+            from agent.turn_usage import cost_columns
+            cost_fields = cost_columns(estimate_usage_cost(model, usage, provider=provider, base_url=base_url,
+                                                           api_key=_pricing_api_key(base_url, serving)))
         except Exception:
             logger.debug("Aux usage cost estimation failed", exc_info=True)
         # Inside a Relay-driven tool callback the thread runs Relay's loop; a worker store refuses
@@ -160,7 +161,7 @@ def record_aux_usage(
                     cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
                     reasoning_tokens=usage.reasoning_tokens,
                 ),
-                estimated_cost_usd=estimated_cost,
+                **cost_fields,
             )
             return
         call_off_event_loop(
@@ -168,7 +169,7 @@ def record_aux_usage(
             session_id, task, model=model, billing_provider=provider, billing_base_url=base_url,
             input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
             cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
-            reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=estimated_cost,
+            reasoning_tokens=usage.reasoning_tokens, **cost_fields,
         )
     except Exception:
         logger.debug("Aux usage recording failed (non-fatal)", exc_info=True)

@@ -125,6 +125,45 @@ async def get_usage_analytics(
         return await asyncio.to_thread(_get_usage_analytics, days, profile)
 
 
+_MAX_WINDOW_SECONDS = 366 * 86400
+
+
+def _get_request_window(start: float, end: float, provider: Optional[str], source: Optional[str], profile: Optional[str]):
+    from agent.insights import spend_window_report
+    from agent.request_ledger import attribution_enabled
+
+    with _profile_scope(profile):
+        attribution = attribution_enabled()  # that agent's own opt-in, read-only; nothing here can set it
+
+    persistence = _open_session_db_for_profile(profile, read_only=True)
+    try:
+        analytics = persistence.usage_analytics
+        rows = analytics.requests_between(start=start, end=end)
+        unrecorded = analytics.unrecorded_activity_between(start=start, end=end)
+    finally:
+        persistence.close()
+    return {"start": start, "end": end, "attribution": attribution,
+            **spend_window_report(rows, unrecorded, provider=provider or None, source=source or None)}
+
+
+@router.get("/api/analytics/requests")
+async def get_request_window(
+    start: float = Query(..., ge=0),
+    end: float = Query(..., ge=0),
+    provider: Optional[str] = None,
+    source: Optional[str] = None,
+    profile: Optional[str] = None,
+):
+    """Every recorded model request in [``start``, ``end``) (epoch seconds; the client converts its local
+    time), itemized by token kind and by main / subagent / auxiliary work, observed spend apart from
+    estimates, plus the replies in the window that have no recorded request, and ``attribution``: whether
+    that agent opted in to naming the tool results each request carried. Bounded to 366 days."""
+    if not end > start or end - start > _MAX_WINDOW_SECONDS:
+        raise HTTPException(status_code=400, detail="end must be after start, at most 366 days later")
+    with corrupt_store_as_status(_session_db_path_for_profile(profile)):
+        return await asyncio.to_thread(_get_request_window, start, end, provider, source, profile)
+
+
 _USAGE_KEYS = (
     "input_tokens", "output_tokens", "cache_read_tokens", "reasoning_tokens",
     "estimated_cost", "actual_cost", "api_calls", "tool_calls",

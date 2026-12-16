@@ -968,6 +968,10 @@ Returns log lines. Query parameters: `file` (agent/errors/gateway), `lines` (cou
 
 Returns token usage, cost, and session analytics. Query parameter: `days` (default 30). Response includes daily breakdowns and per-model aggregates.
 
+### GET /api/analytics/requests
+
+Returns every recorded model request in one time window. Query parameters: `start` and `end` (epoch seconds, `end` after `start`, at most 366 days apart; clients convert their local time), optional `provider` and `source` filters, and `profile`. The response counts each request once: `total` and `by_kind` (`main`, `child` for subagents, `auxiliary` for side-model tasks such as compression) itemize input, cache-read, cache-write, output and reasoning tokens, with provider-reported spend (`observed_usd`) kept apart from estimates (`estimated_usd`) and requests with no price counted as `unpriced_requests`. `unrecorded` counts the assistant replies in the window whose session has no recorded request (activity from before the request ledger), so missing data is never shown as zero. `rows` is the export: per request its time, kind, task, model, provider, source and numbers, with no session id, message text, payment detail or account identity.
+
 ### GET /api/cron/jobs
 
 Returns all configured cron jobs with their state, schedule, and run history.

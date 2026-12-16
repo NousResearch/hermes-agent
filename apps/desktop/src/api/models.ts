@@ -6,7 +6,8 @@ import type {
   MoaConfigResponse,
   ModelAssignmentRequest,
   ModelAssignmentResponse,
-  ModelInfoResponse
+  ModelInfoResponse,
+  RequestWindowResponse
 } from '@/types/hermes'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped, STARTUP_REQUEST_TIMEOUT_MS } from './client'
@@ -30,6 +31,34 @@ export function getUsageAnalytics(days = 30, profile?: ProfileScope): Promise<An
   return window.hermesDesktop.api<AnalyticsResponse>({
     ...capabilityScoped(profile),
     path: `/api/analytics/usage?days=${Math.max(1, Math.floor(days))}`
+  })
+}
+
+export interface RequestWindowFilters {
+  provider?: string
+  source?: string
+}
+
+/** Every recorded model request in [start, end) (epoch seconds), itemized server-side. */
+export function getRequestWindow(
+  start: number,
+  end: number,
+  filters: RequestWindowFilters = {},
+  profile?: ProfileScope
+): Promise<RequestWindowResponse> {
+  const params = new URLSearchParams({ end: String(end), start: String(start) })
+
+  if (filters.provider) {
+    params.set('provider', filters.provider)
+  }
+
+  if (filters.source) {
+    params.set('source', filters.source)
+  }
+
+  return window.hermesDesktop.api<RequestWindowResponse>({
+    ...capabilityScoped(profile),
+    path: `/api/analytics/requests?${params.toString()}`
   })
 }
 

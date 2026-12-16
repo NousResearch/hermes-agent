@@ -78,6 +78,114 @@ def _day(ts: Any) -> str:
     return safe_strftime(datetime.fromtimestamp(ts), "%b %d") if ts and (ts := coerce_epoch(ts)) else "?"
 
 
+_RESULT_DIMENSIONS = ("tool", "skill", "connector")
+
+
+def _request_charge(row: dict) -> float:
+    """What one ledger row cost: the provider-reported figure when present, else the estimate."""
+    actual = row.get("actual_cost_usd")
+    return float(actual if actual is not None else (row.get("estimated_cost_usd") or 0.0))
+
+
+def compute_result_charges(requests: list[dict], spans: list[dict]) -> dict[str, Any]:
+    """Join main-loop request charges to the tool results each request actually carried.
+
+    A name's ``shared_charge`` sums every request that carried at least one of its results, so shares
+    overlap whenever a request carried results of several names (and across dimensions always);
+    ``sole_charge`` sums only requests whose carried results in that dimension all belong to it, so a
+    dimension's sole charges never exceed ``charge_with_results``. Only that total is a bill."""
+    carried: dict[tuple[str, int], dict[str, set[str]]] = defaultdict(lambda: {d: set() for d in _RESULT_DIMENSIONS})
+    for span in spans:
+        names = {"tool": span.get("tool_name") or "", "skill": span.get("skill") or "", "connector": span.get("connector") or ""}
+        for seq in range(int(span["first_seq"]), int(span["last_seq"]) + 1):
+            entry = carried[(span["session_id"], seq)]
+            for dim, name in names.items():
+                if name:
+                    entry[dim].add(name)
+    main = [r for r in requests if r.get("seq") is not None]
+    shares = {d: defaultdict(lambda: {"requests": 0, "shared_charge": 0.0, "sole_charge": 0.0, "prompt_tokens": 0})
+              for d in _RESULT_DIMENSIONS}
+    with_results = 0
+    charge_with_results = 0.0
+    for row in main:
+        entry = carried.get((row["session_id"], int(row["seq"])))
+        if not entry or not any(entry.values()):
+            continue
+        charge = _request_charge(row)
+        prompt = sum(int(row.get(k) or 0) for k in ("input_tokens", "cache_read_tokens", "cache_write_tokens"))
+        with_results += 1
+        charge_with_results += charge
+        for dim, names in entry.items():
+            for name in names:
+                share = shares[dim][name]
+                share["requests"] += 1
+                share["shared_charge"] += charge
+                share["prompt_tokens"] += prompt
+                if len(names) == 1:
+                    share["sole_charge"] += charge
+    return {
+        "requests": len(main), "charge": sum(_request_charge(r) for r in main),
+        "requests_with_results": with_results, "charge_with_results": charge_with_results,
+        "dimensions": {dim: sorted(({"name": name, **share} for name, share in shares[dim].items()),
+                                   key=lambda x: (x["shared_charge"], x["requests"], x["name"]), reverse=True)
+                       for dim in _RESULT_DIMENSIONS},
+    }
+
+
+_WINDOW_TOKENS = ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens", "reasoning_tokens")
+_WINDOW_KINDS = ("main", "child", "auxiliary")
+
+
+def _request_kind(row: dict) -> str:
+    """``auxiliary`` for a side-model task, ``child`` for a delegated subagent's call, else ``main``."""
+    if row.get("task"):
+        return "auxiliary"
+    return "child" if row.get("source") == "subagent" else "main"
+
+
+def _empty_bucket() -> dict[str, Any]:
+    return {"requests": 0, **dict.fromkeys(_WINDOW_TOKENS, 0), "observed_usd": 0.0, "estimated_usd": 0.0, "unpriced_requests": 0}
+
+
+def _add_to_bucket(bucket: dict[str, Any], row: dict) -> None:
+    bucket["requests"] += 1
+    for key in _WINDOW_TOKENS:
+        bucket[key] += int(row.get(key) or 0)
+    if row.get("actual_cost_usd") is not None:
+        bucket["observed_usd"] += float(row["actual_cost_usd"])
+    elif row.get("estimated_cost_usd") is not None:
+        bucket["estimated_usd"] += float(row["estimated_cost_usd"])
+    else:
+        bucket["unpriced_requests"] += 1
+
+
+def spend_window_report(rows: list[dict], unrecorded: dict, *, provider: str | None = None,
+                        source: str | None = None) -> dict[str, Any]:
+    """Itemize the ledger rows of one time window: each recorded request counted once, split into input,
+    cache read, cache write, output and reasoning tokens, by main / child (subagent) / auxiliary work, with
+    provider-reported (observed) spend kept apart from estimates. *unrecorded* (replies in the window with
+    no ledger row) is passed through so missing data shows instead of reading as zero. The ``rows`` list is
+    the redacted export: times, kinds, routes and numbers only, never a session, message or person."""
+    providers = sorted({r.get("billing_provider") or "" for r in rows} - {""})
+    sources = sorted({r.get("source") or "" for r in rows} - {""})
+    kept = [r for r in rows if (not provider or r.get("billing_provider") == provider) and (not source or r.get("source") == source)]
+    total, by_kind = _empty_bucket(), {kind: _empty_bucket() for kind in _WINDOW_KINDS}
+    export = []
+    for row in kept:
+        kind = _request_kind(row)
+        _add_to_bucket(total, row)
+        _add_to_bucket(by_kind[kind], row)
+        export.append({
+            "recorded_at": row.get("recorded_at"), "kind": kind, "task": row.get("task") or "", "model": row.get("model") or "",
+            "provider": row.get("billing_provider") or "", "source": row.get("source") or "",
+            "api_calls": int(row.get("api_call_count") or 1), **{k: int(row.get(k) or 0) for k in _WINDOW_TOKENS},
+            "observed_usd": row.get("actual_cost_usd"), "estimated_usd": None if row.get("actual_cost_usd") is not None else row.get("estimated_cost_usd"),
+        })
+    return {"total": total, "by_kind": by_kind, "providers": providers, "sources": sources,
+            "unrecorded": {"sessions": int(unrecorded.get("sessions") or 0), "replies": int(unrecorded.get("replies") or 0)},
+            "rows": export}
+
+
 class InsightsEngine:
     """Analyzes session history through the usage analytics reads of a session store."""
 
@@ -123,6 +231,7 @@ class InsightsEngine:
             "skills": self._compute_skill_breakdown(skill_usage),
             "activity": self._compute_activity_patterns(sessions),
             "top_sessions": self._compute_top_sessions(sessions),
+            "result_charges": self._get_result_charges(cutoff, source),
         }
 
     def get_usage_breakdown(self, days: int = 30, source: str | None = None) -> dict[str, Any]:
@@ -193,6 +302,14 @@ class InsightsEngine:
         with self._analytics() as analytics:
             return analytics.insight_message_stats(started_since=cutoff, source=source)
 
+    def _get_result_charges(self, cutoff: float, source: str | None = None) -> dict[str, Any]:
+        """Request charges joined to the tool results each request carried (``compute_result_charges``)."""
+        with self._analytics() as analytics:
+            requests = analytics.insight_requests(started_since=cutoff, source=source)
+            spans = analytics.insight_request_result_spans(started_since=cutoff, source=source)
+        from agent.request_ledger import attribution_enabled
+        return {**compute_result_charges(requests, spans), "attribution_enabled": attribution_enabled()}
+
     def _get_model_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
         """Per-model usage rows; [] on a store from before them, so the caller falls back to the per-session aggregate."""
         with self._analytics() as analytics:
@@ -215,13 +332,17 @@ class InsightsEngine:
         for s in sessions:
             model = s.get("model") or ""
             estimated, status = _estimate_cost(s)
+            # A stored provider-reported charge is the bill: a route with no catalog entry is priced, not unknown.
+            if s.get("actual_cost_usd") is not None and s.get("cost_status") == "actual":
+                estimated, status = float(s.get("estimated_cost_usd") or s["actual_cost_usd"]), "actual"
             total_cost += estimated
             actual_cost += s.get("actual_cost_usd") or 0.0
             status_counts[status] += 1
-            known = has_known_pricing(model, s.get("billing_provider"), s.get("billing_base_url"))
+            known = status == "actual" or has_known_pricing(model, s.get("billing_provider"), s.get("billing_base_url"))
             (models_with_pricing if known else models_without_pricing).add(_short_model(model))
-        if models:
+        if models:  # the per-model rows carry auxiliary spend (and its reported part) the session rows lack
             total_cost = sum(float(m.get("cost") or 0.0) for m in models)
+            actual_cost = sum(float(m.get("actual_cost") or 0.0) for m in models)
         # Guard against negative durations from clock drift.
         durations = [s["ended_at"] - s["started_at"] for s in sessions
                      if s.get("started_at") and s.get("ended_at") and s["ended_at"] > s["started_at"]]
@@ -274,7 +395,7 @@ class InsightsEngine:
             d["cost"] += estimate
             d["actual_cost"] += float(actual_cost or 0.0)
             d["cost_status"] = status
-            d["has_pricing"] = has_known_pricing(model, provider or None, base_url) or d.get("has_pricing", False)
+            d["has_pricing"] = status == "actual" or has_known_pricing(model, provider or None, base_url) or d.get("has_pricing", False)
         usage_totals = defaultdict(lambda: dict.fromkeys(count_keys, 0) | {"estimated_cost_usd": 0.0, "actual_cost_usd": 0.0})
         for r in self._get_model_usage(cutoff, source):
             totals: dict[str, Any] = usage_totals[r["session_id"]]
@@ -393,12 +514,28 @@ class InsightsEngine:
         return [f"  {title}", "  " + "─" * 56]
 
     @staticmethod
-    def _cost_lines(o: dict, templates: tuple) -> list[str]:
-        """One formatted line per non-zero cost bucket (estimated, included, unknown)."""
+    def _cost_total(o: dict) -> str:
+        """The priced total, worded by what backs it: catalog estimate, provider-reported charges, or a mix;
+        marked partial when sessions without any price sit outside it (never folded in as $0)."""
+        total, reported = o.get("estimated_cost", 0.0), o.get("actual_cost", 0.0) or 0.0
+        if total <= 0:
+            return ""
+        if reported <= 0:
+            text = f"{_fmt_est_cost(total)} estimated"
+        elif reported >= total - 1e-9:
+            text = f"{_fmt_est_cost(total).lstrip('~')} provider-reported"
+        else:
+            text = f"{_fmt_est_cost(total)} ({_fmt_est_cost(reported).lstrip('~')} provider-reported, rest estimated)"
+        if unknown := o.get("unknown_cost_sessions", 0):
+            text += f" (partial: {unknown} unpriced session(s) not counted)"
+        return text
+
+    @classmethod
+    def _cost_lines(cls, o: dict, templates: tuple) -> list[str]:
+        """One formatted line per non-zero cost bucket (priced total, included, unknown)."""
         # Cost breakdown — surface the three buckets so subscription-included and unknown-cost sessions are
         # visible instead of silently collapsing to $0. See #77223.
-        est_cost = o.get("estimated_cost", 0.0)
-        values = (_fmt_est_cost(est_cost) if est_cost > 0 else "", o.get("included_cost_sessions", 0), o.get("unknown_cost_sessions", 0))
+        values = (cls._cost_total(o), o.get("included_cost_sessions", 0), o.get("unknown_cost_sessions", 0))
         return [tpl.format(v) for tpl, v in zip(templates, values) if v]
 
     def format_terminal(self, report: dict) -> str:
@@ -434,7 +571,7 @@ class InsightsEngine:
             lines.append(f"  Active time:       ~{format_duration_compact(o['total_hours'] * 3600):<11}  Avg session:     ~{format_duration_compact(o['avg_session_duration'])}")
         lines += [f"  Avg msgs/session:  {o['avg_messages_per_session']:.1f}", ""]
         # Cost buckets: show included/unknown sessions instead of collapsing to $0.
-        cost_lines = self._cost_lines(o, ("  Estimated:          {}", "  Included:           {} session(s) (subscription — no provider invoice)",
+        cost_lines = self._cost_lines(o, ("  Total:              {}", "  Included:           {} session(s) (subscription — no provider invoice)",
                                           "  Unknown:            {} session(s) (no pricing data)"))
         if cost_lines:
             lines += self._section("💰 Cost") + cost_lines + [""]
@@ -461,6 +598,7 @@ class InsightsEngine:
             summary = skills.get("summary", {})
             lines += [f"  Distinct skills: {summary.get('distinct_skills_used', 0)}  Loads: {summary.get('total_skill_loads', 0):,}  "
                       f"Edits: {summary.get('total_skill_edits', 0):,}", ""]
+        lines += self._result_charge_lines(report.get("result_charges") or {})
         act = report.get("activity", {})
         if act.get("by_day"):
             lines += self._section("📅 Activity Patterns")
@@ -480,6 +618,32 @@ class InsightsEngine:
             lines += [f"  {ts['label']:<20} {ts['value']:<18} ({ts['date']}, {ts['session_id']})" for ts in report["top_sessions"]] + [""]
         return "\n".join(lines)
 
+    _DIMENSION_LABELS = (("tool", "Tool"), ("skill", "Skill"), ("connector", "Connector"))
+
+    def _result_charge_lines(self, rc: dict) -> list[str]:
+        """The "charges by tool result" section; when no recorded request carried a result, one line
+        saying the (default-off) attribution opt-in is off, else nothing."""
+        if not rc.get("requests_with_results"):
+            if rc.get("attribution_enabled", True):
+                return []
+            return self._section("🧾 Charges by Tool Result") + [
+                "  Off: requests record tokens and cost, not which tool results they carried.",
+                "  Turn on for this profile (local only, never sent): hermes config set privacy.local_request_attribution true", ""]
+        lines = self._section("🧾 Charges by Tool Result") + [
+            f"  Requests carrying tool results: {rc['requests_with_results']:,} of {rc['requests']:,}"
+            f"  ({_fmt_est_cost(rc['charge_with_results'])} of {_fmt_est_cost(rc['charge'])})"]
+        for dim, label in self._DIMENSION_LABELS:
+            rows = rc["dimensions"].get(dim) or []
+            if not rows:
+                continue
+            lines += ["", f"  {label:<28} {'Requests':>8} {'Shared':>11} {'Sole':>11}"]
+            lines += [f"  {r['name'][:28]:<28} {r['requests']:>8,} {_fmt_est_cost(r['shared_charge']):>11} "
+                      f"{_fmt_est_cost(r['sole_charge']) if r['sole_charge'] else '—':>11}" for r in rows[:10]]
+        lines.append("  Shared overlaps when one request carried several results; only the total above is a bill.")
+        if not rc.get("attribution_enabled", True):
+            lines.append("  Attribution is off now: these are earlier requests; new ones are not attributed.")
+        return lines + [""]
+
     def format_gateway(self, report: dict) -> str:
         """Format the insights report for gateway/messaging (shorter)."""
         if report.get("empty"):
@@ -493,7 +657,7 @@ class InsightsEngine:
         if o["total_hours"] > 0:
             lines.append(f"**Active time:** ~{format_duration_compact(o['total_hours'] * 3600)} | **Avg session:** ~{format_duration_compact(o['avg_session_duration'])}")
         lines.append("")
-        cost_parts = self._cost_lines(o, ("{} estimated", "{} included (subscription)", "{} unknown"))
+        cost_parts = self._cost_lines(o, ("{}", "{} included (subscription)", "{} unknown"))
         if cost_parts:
             lines += [f"**Cost:** {' | '.join(cost_parts)}", ""]
         if report["models"]:
@@ -509,6 +673,12 @@ class InsightsEngine:
                 suffix = f", last used {_day(skill['last_used_at'])}" if skill.get("last_used_at") else ""
                 lines.append(f"  {skill['skill']} — {skill['view_count']:,} loads, {skill['manage_count']:,} edits{suffix}")
             lines.append("")
+        rc = report.get("result_charges") or {}
+        if rc.get("requests_with_results"):
+            top = (rc["dimensions"].get("tool") or [])[:3]
+            lines += [f"**🧾 Requests carrying tool results:** {rc['requests_with_results']:,} of {rc['requests']:,} "
+                      f"({_fmt_est_cost(rc['charge_with_results'])})"]
+            lines += [f"  {t['name']} — {t['requests']:,} requests, {_fmt_est_cost(t['shared_charge'])} shared" for t in top] + [""]
         act = report.get("activity", {})
         if act.get("busiest_day") and act.get("busiest_hour"):
             lines.append(f"**📅 Busiest:** {act['busiest_day']['day']}s ({act['busiest_day']['count']} sessions), {_hour12(act['busiest_hour']['hour'])} ({act['busiest_hour']['count']} sessions)")

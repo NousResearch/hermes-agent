@@ -30,6 +30,7 @@ import { jaPreviewWeb } from './ja_preview_web'
 import { jaProjects } from './ja_projects'
 import { jaReportExport } from './ja_report_export'
 import { jaSharedMetrics } from './ja_shared_metrics'
+import { jaSpendWindow } from './ja_spend_window'
 import { jaThemePicker } from './ja_theme_picker'
 import { jaUpdateChannel } from './ja_update_channel'
 import { jaUpdateWait } from './ja_update_wait'
@@ -1755,6 +1756,7 @@ export const jaOverrides = {
     allAgents: 'すべてのエージェント',
     agentLabel: 'エージェント',
     portalBilling: '請求とクレジットはポータルで管理されます',
+    spendWindow: jaSpendWindow,
     status: 'ステータス',
     troubleshooting: 'トラブルシューティング',
     logs: 'ログ',

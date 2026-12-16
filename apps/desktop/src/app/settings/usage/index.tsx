@@ -19,9 +19,13 @@ import { SettingsContent } from '../primitives'
 import { SettingsCard, SettingsOverview, SettingsPageDescription } from '../settings-card'
 
 import { type AgentUsageScope, loadUsageAnalytics } from './load'
+import { SpendWindow } from './spend-window'
 
 const PERIODS: readonly UsagePeriod[] = [7, 30, 90]
+const CUSTOM = 'custom'
 const ALL_AGENTS = 'all'
+
+type PeriodChoice = typeof CUSTOM | UsagePeriod
 
 /** Stable empty list: a fresh `[]` per render busts `useSimplifiedAgents`' memo, which would feed
  *  this page a new agent array every render and refetch in a loop. */
@@ -59,15 +63,7 @@ function uniqueScopes(agents: readonly SimplifiedAgent[]): AgentUsageScope[] {
   })
 }
 
-function useAgentUsage(
-  period: UsagePeriod,
-  agentId: string,
-  machineAgents: readonly SimplifiedAgent[]
-): UsageResult & { refresh: () => void } {
-  const [result, setResult] = useState<UsageResult>({ error: '', loading: true, usage: null })
-  const [reloadToken, setReloadToken] = useState(0)
-  const requestRef = useRef(0)
-
+function useAgentScopes(agentId: string, machineAgents: readonly SimplifiedAgent[]) {
   const scopes = useMemo(() => uniqueScopes(machineAgents), [machineAgents])
   const selectedScope = useMemo(() => {
     if (agentId === ALL_AGENTS) {
@@ -80,15 +76,32 @@ function useAgentUsage(
     const target = agentScope(agent)
     return scopes.find(scope => scopeKey(scope) === scopeKey(target)) ?? null
   }, [agentId, machineAgents, scopes])
+  const asked = useMemo(() => (selectedScope ? [selectedScope] : scopes), [scopes, selectedScope])
+
+  return asked
+}
+
+function useAgentUsage(
+  period: UsagePeriod,
+  asked: readonly AgentUsageScope[],
+  enabled: boolean
+): UsageResult & { refresh: () => void } {
+  const [result, setResult] = useState<UsageResult>({ error: '', loading: true, usage: null })
+  const [reloadToken, setReloadToken] = useState(0)
+  const requestRef = useRef(0)
 
   useEffect(() => {
+    if (!enabled) {
+      return
+    }
+
     const requestId = ++requestRef.current
 
     setResult(previous => ({ error: '', loading: true, usage: previous.usage }))
 
     const run = async () => {
       try {
-        const loaded = await loadUsageAnalytics(period, selectedScope ? [selectedScope] : scopes)
+        const loaded = await loadUsageAnalytics(period, asked)
         if (requestRef.current === requestId) {
           setResult({ ...loaded, loading: false })
         }
@@ -104,7 +117,7 @@ function useAgentUsage(
     }
 
     void run()
-  }, [period, reloadToken, scopes, selectedScope])
+  }, [asked, enabled, period, reloadToken])
 
   const refresh = useCallback(() => setReloadToken(token => token + 1), [])
 
@@ -121,7 +134,8 @@ export function UsageSettings() {
   const owner = useSimplifiedOwner()
   const activeConnectionId = useStore($activeConnectionId)
   const { agents } = useSimplifiedAgents(EMPTY_SESSIONS)
-  const [period, setPeriod] = useState<UsagePeriod>(30)
+  const [choice, setChoice] = useState<PeriodChoice>(30)
+  const period: UsagePeriod = choice === CUSTOM ? 30 : choice
   const [agentId, setAgentId] = useState(ALL_AGENTS)
   const billing = useBillingState(portal)
   const billingData = billing.data?.ok ? billing.data.data : undefined
@@ -138,7 +152,8 @@ export function UsageSettings() {
     }
   }, [agentId, machineAgents])
 
-  const { error, loading, refresh, usage } = useAgentUsage(period, agentId, machineAgents)
+  const asked = useAgentScopes(agentId, machineAgents)
+  const { error, loading, refresh, usage } = useAgentUsage(period, asked, choice !== CUSTOM)
 
   return (
     <SettingsContent>
@@ -147,9 +162,12 @@ export function UsageSettings() {
         <SettingsCard>
           <div className="usage-settings-toolbar">
             <SegmentedControl
-              onChange={id => setPeriod(Number(id) as UsagePeriod)}
-              options={PERIODS.map(value => ({ id: String(value), label: cc.days(value) }))}
-              value={String(period)}
+              onChange={id => setChoice(id === CUSTOM ? CUSTOM : (Number(id) as UsagePeriod))}
+              options={[
+                ...PERIODS.map(value => ({ id: String(value), label: cc.days(value) })),
+                { id: CUSTOM, label: cc.spendWindow.custom }
+              ]}
+              value={String(choice)}
             />
             {machineAgents.length > 0 && (
               <Select onValueChange={setAgentId} value={agentId}>
@@ -168,7 +186,11 @@ export function UsageSettings() {
             )}
           </div>
           <div className="global-settings-card-body usage-settings-panel">
-            <UsagePanel error={error} loading={loading} onRefresh={refresh} period={period} usage={usage} />
+            {choice === CUSTOM ? (
+              <SpendWindow scopes={asked} />
+            ) : (
+              <UsagePanel error={error} loading={loading} onRefresh={refresh} period={period} usage={usage} />
+            )}
             <Button
               className="mt-3 text-(--portal-text-brand)"
               onClick={() => openExternal(billingUrl)}

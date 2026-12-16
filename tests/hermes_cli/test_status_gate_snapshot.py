@@ -215,3 +215,41 @@ def test_issuer_map_is_keyed_by_the_registry_key_not_a_reread_name(listener):
     issuers = body["auth_provider_issuers"]
     assert issuers == {"nous": CLIENT_ID, "stub": None, "lookalike": "agent:not-the-nous-client"}
     assert issuers["nous"] == get_provider("nous").issuer_id
+
+
+def test_provider_list_and_issuer_map_carry_the_same_registry_keys(listener):
+    """A provider reporting another provider's name is listed once, under the key it registered
+    with, in both status fields: no duplicate ``nous`` and no missing ``lookalike``."""
+    renaming = _RenamingIssuerProvider()
+    register_provider(renaming)
+    renaming.name = "nous"
+    body = _status("http://127.0.0.1:9120")
+
+    assert body["auth_providers"] == ["nous", "stub", "lookalike"]
+    assert body["auth_providers"] == list(body["auth_provider_issuers"])
+
+
+class _ProfileIssuerProvider(StubAuthProvider):
+    name = "profile-idp"
+
+    @property
+    def issuer_id(self):
+        return "agent:profile-only-client"
+
+
+def test_profile_overlay_provider_is_reported_only_for_its_profile(listener, tmp_path, monkeypatch):
+    """Both fields read the active profile's view of the registry (global plus that profile's
+    overlay), so a profile-scoped provider appears for its profile and nowhere else."""
+    profile_home = tmp_path / "profiles" / "work"
+    profile_home.mkdir(parents=True)
+    register_provider(_ProfileIssuerProvider(), scope=str(profile_home))
+
+    default_body = _status("http://127.0.0.1:9120")
+    monkeypatch.setenv("HERMES_HOME", str(profile_home))
+    profile_body = _status("http://127.0.0.1:9120")
+
+    assert "profile-idp" not in default_body["auth_providers"]
+    assert "profile-idp" not in default_body["auth_provider_issuers"]
+    assert profile_body["auth_providers"] == ["nous", "stub", "profile-idp"]
+    assert profile_body["auth_provider_issuers"]["profile-idp"] == "agent:profile-only-client"
+    assert profile_body["auth_providers"] == list(profile_body["auth_provider_issuers"])

@@ -562,7 +562,7 @@ curl -s http://127.0.0.1:9120/api/status | jq '.bound_host, .auth_provider_issue
 ```
 
 - `bound_host`: the address this listener bound (`webapp.host`, or the dashboard's `--host`).
-- `auth_provider_issuers`: each provider's registered name (the key sign-in dispatches on, not whatever its `name` reports later) mapped to its public client id: the effective one for `nous` (the Webapp's own registration, then `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, then `dashboard.oauth.client_id`), the configured one for `self-hosted`, and `null` for providers that have none.
+- `auth_provider_issuers`: each provider's registered name (the key sign-in dispatches on, not whatever its `name` reports later) mapped to its public client id: the effective one for `nous` (the Webapp's own registration, then `HERMES_DASHBOARD_OAUTH_CLIENT_ID`, then `dashboard.oauth.client_id`), the configured one for `self-hosted`, and `null` for providers that have none. Its keys are exactly the `auth_providers` list, in the same order: both come from one read of the registry.
 
 Neither field is a secret. Both are left out unless the request is a direct local connection: a loopback socket peer, a loopback Host, and none of the headers a proxy adds when it relays a request (`Forwarded`, `X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Forwarded-Port`, `X-Forwarded-Server`, `X-Real-IP`, `CF-Connecting-IP`, `CF-Ray`, `True-Client-IP`, `Via`). So a request from another machine, a tunnel on the same machine that forwards the public hostname as Host, and a same-machine proxy that rewrites Host to `localhost` but adds forwarding headers never see them.
 

@@ -112,7 +112,7 @@ def test_skill_confirmation_uses_display_language(monkeypatch, action, expected,
 def test_batch_review_uses_parent_profile_language_in_worker(monkeypatch):
     from agent.background_review import _classify_review_result, _publish_review_summary
     from agent.secret_scope import reset_secret_scope, set_secret_scope
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
 
     monkeypatch.setenv("HERMES_LANGUAGE", "en")
     result = {"name": "hermes-agent", "action": "patch", "success": True}

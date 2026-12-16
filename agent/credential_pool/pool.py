@@ -1383,19 +1383,22 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if model_cooldown_until(entry, model) is not None:
                 continue
             if entry.last_status == STATUS_EXHAUSTED:
-                if active_exhaustion(entry, now=now, sole=sole_credential):
+                reopened_early = active_exhaustion(entry, now=now, sole=sole_credential)
+                if reopened_early:
                     # Codex quota windows can reopen EARLY; a throttled live probe lifts a stale cooldown (#43747).
                     # An expired token is rotated outside the lock first, and the caller's re-select probes with it.
                     if clear_expired and self._codex_probe_needs_grant(entry):
                         pending_refresh.append(entry)
                         continue
-                    if not (clear_expired and self._codex_quota_restored_upstream(entry)):
+                    if not (clear_expired and self._codex_quota_restored_upstream(entry, pending_refresh)):
                         continue
                 if clear_expired:
                     # The probe may have rotated this row's single-use token pair: clear the
                     # cooldown on the live row, not on this pre-probe copy.
                     entry = self._find(lambda e, i=entry.id: e.id == i) or entry
-                    entry = self._adopt(entry, persist=False, **_MARK_OK)
+                    # Stamp a confirmed reopen so the disk merge sees it as newer than the old 429.
+                    healthy = {**_MARK_OK, "last_status_at": now} if reopened_early else _MARK_OK
+                    entry = self._adopt(entry, persist=False, **healthy)
                     cleared_any = True
             if refresh and self._entry_needs_refresh(entry):
                 if self.provider in _TOKENS_SINGLETON_PROVIDERS:

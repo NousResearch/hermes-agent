@@ -724,6 +724,13 @@ def _apply_launch_overrides(params, config):
     if 'reasoning' in params:
         if not isinstance(params['reasoning'], str) or parse_reasoning_effort(params['reasoning']) is None:
             _refuse('reasoning', f"not a known effort level: {params['reasoning']!r}")
+        from hermes_cli.reasoning_persistent import persistent_rejection
+        block = config.get('model') if isinstance(config.get('model'), dict) else {}
+        refusal = persistent_rejection(params['reasoning'], block.get('provider'),
+                                       params.get('model') or block.get('default') or block.get('model'),
+                                       block.get('base_url'), block.get('api_mode'))
+        if refusal is not None:  # the launch's resolved route, not just the vocabulary
+            _refuse('reasoning', refusal)
         pin_reasoning_effort(config, params['reasoning'])
 
 

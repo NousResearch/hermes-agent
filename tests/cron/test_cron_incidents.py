@@ -182,11 +182,19 @@ def test_failure_type_classification(monkeypatch, tmp_path):
         ("delivery failed for telegram chat", "delivery"),
         ("Provider read timed out after 60s", "timeout"),
         ("authentication failed: invalid API key", "auth"),
+        ("HTTP 401 unauthorized", "auth"),
         ("HTTP 429: rate limit exceeded", "rate_limit"),
         ("configuration validation blocked the run", "config"),
         ("script exited with code 1", "script"),
         ("agent crashed mid-conversation", "agent"),
         ("something completely unexpected happened", "unknown"),
+        # A path or skill name containing "auth" is not an auth failure.
+        (
+            "Script exited with code 2\nstdout:\n[ERROR] troubleshooting-vertex-ai-auth: "
+            "R1 reference file over 100 lines",
+            "script",
+        ),
+        ("skill authoring-skills rejected the edit", "unknown"),
     ]
     for error, expected in cases:
         assert inc._classify_failure_type(error) == expected, (error, expected)

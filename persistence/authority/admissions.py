@@ -377,6 +377,10 @@ class AdmissionRepository(Protocol):
         """Whether a row targets one of ``session_ids`` (any target when empty) with a status in ``statuses`` (any status when ``None``)."""
         ...
 
+    def has_budgeted_run(self, *, session_id: str) -> bool:
+        """Whether a row of any status targets ``session_id`` whose payload's ``cli_turn_v1`` holds a truthy ``spend_ceiling`` (a ``--max-budget-usd`` run), stopping at the first such row. A truthy ``cli_turn_v1`` that is not an object counts (fail closed); a falsy one, or any other payload, does not."""
+        ...
+
     def ledger_busy(self, session_id: str, target: str) -> bool:
         """A queued, started or unknown admission on ``session_id``, or a live worker on ``session_id`` or ``target``."""
         ...

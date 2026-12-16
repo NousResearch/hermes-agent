@@ -151,6 +151,55 @@ def test_latest_admission_is_the_newest_row_carrying_the_marker(backend, scope_a
     assert settled.seq < started.seq < queued.seq
 
 
+_UNBUDGETED = ({"text": "t"}, {"spend_ceiling": {"usd": 1.0}}, {"local_automation_v1": {"spend_ceiling": {"usd": 1.0}}},
+               {"cli_turn_v1": {"api_text": "t"}}, {"cli_turn_v1": None}, {"cli_turn_v1": 0}, {"cli_turn_v1": ""}, {"cli_turn_v1": []},
+               {"cli_turn_v1": {}}, *({"cli_turn_v1": {"spend_ceiling": v}} for v in (None, False, 0, 0.0, "", [], {})))
+_BUDGETED = ({"cli_turn_v1": {"spend_ceiling": {"usd": 0.5}}}, {"cli_turn_v1": {"spend_ceiling": True}},
+             {"cli_turn_v1": {"spend_ceiling": 0.01}}, {"cli_turn_v1": {"spend_ceiling": "x"}}, {"cli_turn_v1": {"spend_ceiling": [0]}},
+             {"cli_turn_v1": "x"}, {"cli_turn_v1": [{}]}, {"cli_turn_v1": 1}, {"cli_turn_v1": True})
+
+
+def test_has_budgeted_run_reads_the_session_rows_like_the_gateway(backend, scope_a, scope_b):
+    store = backend.open(scope_a)
+    cases = [(f"u{i}", p, False) for i, p in enumerate(_UNBUDGETED)] + [(f"b{i}", p, True) for i, p in enumerate(_BUDGETED)]
+    epoch = _seed(store, SESSION, "other", *(sid for sid, _p, _b in cases))
+    # CONTRACT: the gateway's predicate per payload: a truthy cli_turn_v1.spend_ceiling, or (fail closed) a truthy
+    # cli_turn_v1 that is not an object; the marker nowhere else counts.
+    for sid, payload, budgeted in cases:
+        _admit(store, epoch, "r-" + sid, session_id=sid, payload=payload)
+        assert store.admissions.has_budgeted_run(session_id=sid) is budgeted, payload
+    assert store.admissions.has_budgeted_run(session_id="absent") is False
+    budget = {"cli_turn_v1": {"spend_ceiling": {"usd": 2.0}}}
+    _admit(store, epoch, "plain", payload={"text": "plain"})
+    _admit(store, epoch, "elsewhere", session_id="other", payload=budget)
+    # CONTRACT: scoped to the one session and the one profile store.
+    assert store.admissions.has_budgeted_run(session_id=SESSION) is False
+    other = backend.open(scope_b)
+    _seed(other, "other")
+    assert other.admissions.has_budgeted_run(session_id="other") is False
+    # CONTRACT: every status counts: started, unknown, terminal (completed or cancelled), queued.
+    _admit(store, epoch, "budgeted", payload=budget)
+    _settle_next(store, epoch)
+    claimed = store.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert claimed.status == "started" and store.admissions.has_budgeted_run(session_id=SESSION) is True
+    store.admissions.mark_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+    assert store.admissions.has_budgeted_run(session_id=SESSION) is True
+    store.admissions.resolve_unknown(epoch=epoch, admission_id=claimed.admission_id, generation=claimed.generation)
+    assert store.admissions.get(admission_id=claimed.admission_id).status == "terminal"
+    assert store.admissions.has_budgeted_run(session_id=SESSION) is True
+    queued = _admit(store, epoch, "budgeted-q", session_id="u0", payload=budget)
+    assert store.admissions.has_budgeted_run(session_id="u0") is True
+    store.admissions.cancel(epoch=epoch, admission_id=queued.admission_id)
+    assert store.admissions.has_budgeted_run(session_id="u0") is True
+    # CONTRACT: a malformed session id answers as ``list`` does: no row (None) or the same refusal.
+    assert store.admissions.has_budgeted_run(session_id=None) is False
+    for bad in ({"x": 1}, object()):
+        with pytest.raises(Exception) as listed:
+            store.admissions.list(session_id=bad, pending_only=False)
+        with pytest.raises(type(listed.value)):
+            store.admissions.has_budgeted_run(session_id=bad)
+
+
 def test_compact_api_payloads_rewrites_the_settled_candidates(backend, scope_a):
     store = backend.open(scope_a)
     epoch = _seed(store)

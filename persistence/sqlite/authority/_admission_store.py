@@ -50,6 +50,7 @@ __all__ = [
     "claim_session_input",
     "find_session_admission",
     "get_session_admission",
+    "has_budgeted_run",
     "latest_session_admission",
     "list_session_admissions",
     "recover_session_inputs",
@@ -157,6 +158,27 @@ def latest_session_admission(holder, *, session_id: str, payload_marker: str) ->
         finally:
             for cursor in cursors:  # before the connection goes back to the pool
                 cursor.close()
+
+
+def _json_truthy(path: str) -> str:
+    """SQL true when the JSON value at ``path`` of ``payload_json`` is truthy as its decoded Python value would be."""
+    at = f"payload_json, '{path}'"
+    return (f"CASE json_type({at}) WHEN 'true' THEN 1 WHEN 'object' THEN json_extract({at}) <> '{{}}' "
+            f"WHEN 'array' THEN json_array_length({at}) > 0 WHEN 'text' THEN json_extract({at}) <> '' "
+            f"WHEN 'integer' THEN json_extract({at}) <> 0 WHEN 'real' THEN json_extract({at}) <> 0 ELSE 0 END")
+
+
+# A budgeted CLI run: ``cli_turn_v1.spend_ceiling`` truthy, or a truthy ``cli_turn_v1`` that is not an object
+# (fail closed: its ceiling cannot be read, so the session may have had one).
+_BUDGETED_SQL = ("SELECT 1 FROM session_admissions WHERE target_session_id=? AND "
+                 f"CASE WHEN json_type(payload_json, '$.cli_turn_v1') = 'object' "
+                 f"THEN {_json_truthy('$.cli_turn_v1.spend_ceiling')} ELSE {_json_truthy('$.cli_turn_v1')} END LIMIT 1")
+
+
+def has_budgeted_run(holder, *, session_id: str) -> bool:
+    """Whether any admission of ``session_id``, of any status, carries a budgeted CLI run: one existence probe over
+    the (target, status, seq) index, the JSON read in SQLite, never the session's rows decoded here."""
+    return bool(holder._read_all(_BUDGETED_SQL, (session_id,)))
 
 
 _ANY_HEAD = object()

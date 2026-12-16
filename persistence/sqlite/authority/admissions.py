@@ -231,6 +231,10 @@ class SQLiteAdmissionRepository:
         with refused():
             return owner.has_pending(self._store.holder(), session_ids=tuple(session_ids), statuses=statuses)
 
+    def has_budgeted_run(self, *, session_id: str) -> bool:
+        with refused():
+            return store.has_budgeted_run(self._store.holder(), session_id=session_id)
+
     def ledger_busy(self, session_id: str, target: str) -> bool:
         with refused():
             return owner._busy(self._store.holder(), session_id, target)

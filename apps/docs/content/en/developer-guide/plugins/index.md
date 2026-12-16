@@ -628,7 +628,10 @@ tokens are single-use: a plugin that refreshes on its own races Hermes's locked
 refresh, and the loser's rotation chain gets revoked, signing the user out.
 Ask Hermes to make the request instead. Hermes resolves the credential through
 its own refresh path, attaches `Authorization` itself and returns only the
-response. Your code never sees the token.
+response. Hermes never hands your code its auth objects, and replaces the
+exact token it attached with `[REDACTED]` wherever the response headers or body
+echo it. Encoded or derived forms of the token (base64 of it, for example) are
+not detected.
 
 Declare the sign-in in `plugin.yaml`:
 

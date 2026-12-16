@@ -168,6 +168,12 @@ def _stale_entry_message(entry: str) -> str:
             f"pending record has been preserved.")
 
 
+def _not_created_message(entry: str) -> str:
+    return (f"'{entry}' was already in memory, so this batch did not create it and its later operations "
+            f"would have edited an entry another session wrote. Nothing was applied; the pending record "
+            f"has been preserved.")
+
+
 # Optional third value of an _apply closure: a dict merged into the success payload —
 # e.g. the full text an entry-level replace overwrote, so a whole-entry write is never
 # silent about the loss (#117952). Same convention as _error(**extra).
@@ -412,7 +418,7 @@ class MemoryStore:
 
         def _add(entries, limit):
             if content in entries:
-                return self._success_response(target, "Entry already exists (no duplicate added).")
+                return self._success_response(target, "Entry already exists (no duplicate added).", duplicate=True)
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
             return entries + [content], "Entry added."
@@ -521,19 +527,24 @@ class MemoryStore:
 
     @staticmethod
     def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
-                        matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+                        matched_entry: Optional[str] = None,
+                        must_create: bool = False) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
         Previous content is captured before each replace/remove, under the store lock.
         It is published only after the entire batch has been validated and persisted.
         A staged op's *matched_entry* selects exactly that entry, as in ``_locate``.
+        An add marked *must_create* (a later op in its batch edits the entry it creates) fails
+        instead of skipping a duplicate, so that op can never land on someone else's entry.
         """
         if act == "add":
             if not content:
                 return f"{pos}: content is required.", None, "missing_content", None
             if content not in working:  # idempotent -- skip duplicate, don't fail the batch
                 working.append(content)
+            elif must_create:
+                return f"{pos}: {_not_created_message(content)}", None, "stale_entry", None
             return None, None, "none", None
         if act not in ("replace", "remove", "patch"):
             return f"{pos}: unknown action. Use add, patch, or remove.", None, "invalid_args", None
@@ -598,14 +609,17 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            skipped = []  # 1-based indices of adds that were already present (idempotent no-ops)
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
+                if act == "add" and content and content in working:
+                    skipped.append(i + 1)
                 msg, previous_content, failure_class, after = self._apply_batch_op(
                     working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
-                    op.get("matched_entry"))
+                    op.get("matched_entry"), bool(op.get("must_create")))
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
@@ -645,12 +659,14 @@ class MemoryStore:
                     result_map = {"replace": replaced, "patch": patched, "remove": removed}.get(op.get("action"))
                     if result_map is not None:
                         result_map[i] = previous_content
-            replaced_fields = {"replaced_entries": replaced} if replaced else {}
+            replaced_fields: dict[str, Any] = {"replaced_entries": replaced} if replaced else {}
             if patched:
                 replaced_fields["patched_entries"] = patched
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
+            if skipped:
+                replaced_fields["skipped_duplicate_adds"] = skipped
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
 

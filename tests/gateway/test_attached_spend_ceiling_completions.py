@@ -90,13 +90,34 @@ async def test_no_budgeted_viewer_left_means_completions_and_resumes_run_unbound
                                                                    'spend_ceiling': ceiling}, 'queue'))
         await authority._drain(ref)
         await authority.detach(actor, snapshot.subscription_id)
+        await authority.attach(actor, ref)  # reconnect before the next event can prune stale state
         evt = _process_event(authority, ref, target, 'proc_after')
         assert await runner._deliver_completion_notification('[finished] RESULT_proc_after', evt) is True
         await authority._drain(ref)
-        await authority.attach(actor, ref)  # a separate plain resume carries no flags of its own
         await authority.submit(actor, Submission('resume-1', ref, {'text': 'R'}, 'queue'))
         await authority._drain(ref)
         assert [c for _t, c in seen] == [ceiling, None, None]
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+async def test_refused_budget_retry_cannot_restrict_a_plain_viewer(tmp_path, monkeypatch):
+    from persistence.core.errors import AuthorityRefusal
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        seen = _bound_ceilings(runner)
+        await authority.attach(actor, ref)
+        await authority.submit(actor, Submission('plain', ref, {'text': 'Q'}, 'queue'))
+        await authority._drain(ref)
+        with pytest.raises(AuthorityRefusal, match='admission_conflict'):
+            await authority.submit(actor, Submission('plain', ref, {'text': 'Q', 'finite': True,
+                'spend_ceiling': {'usd': 2.0, 'require_pricing': True}}, 'queue'))
+        evt = _process_event(authority, ref, target, 'proc_retry')
+        assert await runner._deliver_completion_notification('[finished] RESULT_proc_retry', evt) is True
+        await authority._drain(ref)
+        assert [c for _t, c in seen] == [None, None]
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 

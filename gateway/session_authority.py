@@ -70,8 +70,8 @@ class LiveSession:
     pause_notified: bool = False
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
-    # (viewer actor, balance) of each attached `--max-budget-usd` viewer (session_cli_turn.note_attached_ceiling).
-    spend_ledgers: list = field(default_factory=list)
+    # Only the subscription that submitted an admitted, budgeted turn owns this marker.
+    spend_limits: dict[str, float] = field(default_factory=dict)
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
     # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds
@@ -499,6 +499,7 @@ class SessionAuthority:
         for subscription, member in list(live.subscribers.items()):
             if self.events.get(member.transport_id) is transport:
                 del live.subscribers[subscription]
+                live.spend_limits.pop(subscription, None)
         from gateway.session_presence import detached
         detached(self, transport, session_id)
 
@@ -508,6 +509,7 @@ class SessionAuthority:
                 if live.subscribers[subscription_id] != actor:
                     raise AuthorityRefusal('permission_denied')
                 del live.subscribers[subscription_id]
+                live.spend_limits.pop(subscription_id, None)
                 transport = self.events.get(actor.transport_id)
                 if transport is not None:
                     live.event_stream.fanout.detach(transport)
@@ -1033,9 +1035,10 @@ class SessionAuthority:
                    **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
-        from gateway.session_cli_turn import note_attached_ceiling
-        note_attached_ceiling(self.sessions[request.ref.session_id], actor, request.request_id, payload)
-        source = self.sessions[request.ref.session_id].source
+        live = self.sessions[request.ref.session_id]
+        ceiling = (payload.get('cli_turn_v1') or {}).get('spend_ceiling')
+        subscription = next((sid for sid, member in live.subscribers.items() if member == actor), None) if ceiling else None
+        source = live.source
         from gateway.owner_identity import same_owner
         if source is not None and not same_owner(source.user_id, actor.subject):
             # Durable server authorization, not a client payload field. The original
@@ -1059,6 +1062,10 @@ class SessionAuthority:
 
         def admitted(result):
             row, created = result
+            # The write can outlive a detach. Never attach a refused retry or a previous
+            # connection's budget to a new subscription for the same actor.
+            if created and row and ceiling and subscription is not None and subscription in live.subscribers:
+                live.spend_limits[subscription] = ceiling['usd']
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if resumes_hold and created:

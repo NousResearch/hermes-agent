@@ -258,17 +258,6 @@ def bind_turn_spend_ceiling(turn, agent):
     return unenforceable_refusal(agent)
 
 
-def note_attached_ceiling(live, actor, request_id, payload):
-    """A ``--max-budget-usd`` submission marks its viewer as a budgeted run attached to the live
-    session (``attached_spend_row``). Only the limit is kept, never a balance: the one-shot client owns
-    its invocation total, so a detach, reconnect or later resume never inherits spend from here."""
-    ceiling = (payload.get('cli_turn_v1') or {}).get('spend_ceiling')
-    if ceiling is None or live is None:
-        return
-    live.spend_ledgers[:] = [(member, held) for member, held in live.spend_ledgers if member != actor]
-    live.spend_ledgers.append((actor, {'usd': ceiling['usd']}))
-
-
 def attached_spend_row(authority, ref, row):
     """The ``cli_turn_v1`` fields to bind for executing *row*. A completion the gateway admitted itself
     (``local_automation_v1`` that resumes or wakes the parent: a background process's exit, an async
@@ -280,15 +269,11 @@ def attached_spend_row(authority, ref, row):
     before. Bound for this execution only (``cli_turn_scope``): the stored row never changes."""
     committed = row['payload'].get('cli_turn_v1') or {}
     live = authority.sessions.get(ref.session_id)
-    if live is None or not live.spend_ledgers:
-        return committed
-    attached = list(live.subscribers.values())
-    live.spend_ledgers[:] = [(member, held) for member, held in live.spend_ledgers if member in attached]
     automation = row['payload'].get('local_automation_v1') or {}
-    if (committed.get('spend_ceiling') is not None or not live.spend_ledgers
+    if (live is None or not live.spend_limits or committed.get('spend_ceiling') is not None
             or not (automation.get('resumes_parent') or automation.get('wakes_parent'))):
         return committed
-    tightest = min(held['usd'] for _m, held in live.spend_ledgers)
+    tightest = min(live.spend_limits.values())
     return {**committed, 'spend_ceiling': {'usd': tightest, 'require_pricing': True, 'spent_usd': 0.0,
                                            'unmetered': True, 'unattributed': True}}
 

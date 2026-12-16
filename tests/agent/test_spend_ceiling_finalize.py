@@ -29,6 +29,10 @@ class _ToolCallingProvider(BaseHTTPRequestHandler):
         call = {"id": f"call_{len(type(self).requests)}", "type": "function",
                 "function": {"name": "todo", "arguments": "{}"}}
         finish_reason = getattr(type(self), "finish_reason", "tool_calls")
+        if req.get("model") == "fallback-model":
+            finish_reason = "stop"
+        usage_fields = {"usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}} \
+            if getattr(type(self), "metered", True) else {}
         answer = {"content": "Done."} if finish_reason == "stop" else {"tool_calls": [{"index": 0, **call}]}
         if req.get("stream") is True:
             self.send_response(200)
@@ -38,12 +42,13 @@ class _ToolCallingProvider(BaseHTTPRequestHandler):
                                   (answer, None), ({}, finish_reason)):
                 chunk = {"id": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
-            usage = {"id": "m", "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}}
-            self.wfile.write(f"data: {json.dumps(usage)}\n\ndata: [DONE]\n\n".encode())
+            if usage_fields:
+                usage = {"id": "m", "choices": [], **usage_fields}
+                self.wfile.write(f"data: {json.dumps(usage)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
             return
         body = json.dumps({"id": "m", "choices": [{"index": 0, "finish_reason": finish_reason, "message": {
-            "role": "assistant", **answer}}],
-            "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}}).encode()
+            "role": "assistant", **answer}}], **usage_fields}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -66,15 +71,19 @@ def run_turn(monkeypatch, tmp_path):
     hooks: list = []
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: hooks.append((name, kw)) or [])
 
-    def _run(max_iterations, ceiling=0.05):
+    def _run(max_iterations, ceiling=0.05, *, strict=False, fallback=False, session_db=None):
         from run_agent import AIAgent
-        agent = AIAgent(api_key="test-key", base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1",
+        base_url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
+        agent = AIAgent(api_key="test-key", base_url=base_url,
                         provider="openai-compat", model="test-model", max_iterations=max_iterations,
                         enabled_toolsets=["todo"], quiet_mode=True, skip_context_files=True, skip_memory=True,
-                        save_trajectories=True, platform="cli")
-        spend_ceiling.bind(agent, ceiling, False)
+                        save_trajectories=True, platform="cli", session_db=session_db, persistence=session_db,
+                        fallback_model=[{"provider": "custom", "model": "fallback-model", "base_url": base_url,
+                                         "api_key": "test-key"}] if fallback else None)
+        spend_ceiling.bind(agent, ceiling, strict)
         result = agent.run_conversation("keep going", conversation_history=[], task_id="t")
         ends = [kw for name, kw in hooks if name == "on_session_end"]
+        _run.agent = agent
         return result, ends
 
     try:
@@ -116,3 +125,36 @@ def test_stopped_turn_is_recorded_stopped_by_trajectory_hooks_and_result(run_tur
     assert not (tmp_path / "trajectory_samples.jsonl").exists()
     saved = [json.loads(line) for line in (tmp_path / "failed_trajectories.jsonl").read_text().splitlines()]
     assert [entry["completed"] for entry in saved] == [False]
+
+
+# Only the primary has a known price: a strict stop that blames the fallback names a route never used.
+def _PRIMARY_ONLY_PRICED(model, **_kw):
+    return model == "test-model"
+
+
+@pytest.mark.parametrize("strict,metered,ceiling,code,cause", [
+    (False, True, 0.01, 6, None),                   # the refusal itself spent past the ceiling
+    (True, False, 1.00, 5, "response_unmetered"),   # strict: the refusal came back with no usage
+])
+def test_spend_stop_on_a_refusal_never_activates_the_fallback(
+        run_turn, monkeypatch, tmp_path, strict, metered, ceiling, code, cause):
+    from persistence_assembly import open_persistence, profile_scope
+    monkeypatch.setattr(_ToolCallingProvider, "finish_reason", "content_filter", raising=False)
+    monkeypatch.setattr(_ToolCallingProvider, "metered", metered, raising=False)
+    monkeypatch.setattr("agent.usage_pricing.has_known_pricing", _PRIMARY_ONLY_PRICED)
+    db = open_persistence(profile_scope(home=tmp_path / "home"))  # real SQLite: the boundary row is durable
+    result, _ = run_turn(max_iterations=5, ceiling=ceiling, strict=strict, fallback=True, session_db=db)
+    assert [r["model"] for r in _ToolCallingProvider.requests] == ["test-model"]
+    assert run_turn.agent._fallback_activated is False and run_turn.agent.model == "test-model"
+    assert result["failure_reason"] == "content_policy_blocked" and result["failed"] is True
+    assert result["messages"] == [] and isinstance(result.get("refused_turn_boundary_row_id"), int)
+    assert result["spend_ceiling"].get("cause") == cause
+    assert turn_exit_code(result, kanban_worker=False) == code
+
+
+def test_refusal_under_the_ceiling_still_takes_the_configured_fallback(run_turn, monkeypatch):
+    monkeypatch.setattr(_ToolCallingProvider, "finish_reason", "content_filter", raising=False)
+    result, _ = run_turn(max_iterations=5, ceiling=1.00, fallback=True)
+    assert [r["model"] for r in _ToolCallingProvider.requests] == ["test-model", "fallback-model"]
+    assert result["final_response"] == "Done." and result.get("failure_reason") is None
+    assert turn_exit_code(result, kanban_worker=False) == 0

@@ -755,10 +755,13 @@ def handle_content_policy_refusal(
     conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
     current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
+    spend_stopped: bool = False,
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
-    else surface the refusal (explanation may live only in the reasoning channel)."""
+    else surface the refusal (explanation may live only in the reasoning channel).
+    ``spend_stopped``: the invocation's spend ceiling already stops the run after this refused
+    request, so no fallback is tried: the run ends on the refusal, judged on the route that answered."""
     from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
 
     # The refused request is a failed request on this route, counted before any fallback moves on.
@@ -797,12 +800,12 @@ def handle_content_policy_refusal(
         getattr(response, "stop_reason", None) or "n/a", str(_stop_details or "n/a")[:500],
         _refusal_log or "(no text)",
     )
-    if agent._has_pending_fallback():
+    if not spend_stopped and agent._has_pending_fallback():
         agent._buffer_diagnostic_status("⚠️ Model declined to respond (safety refusal) — trying fallback...")
     # Name the cause: without a reason the switch notice reads "unavailable (provider failure)",
     # while the same refusal raised as an HTTP 400 (DeepSeek's "Content Exists Risk") says
     # "content policy blocked the request" (#124874). Not a rate-limit reason, so no cooldown is armed.
-    if agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
+    if not spend_stopped and agent._try_activate_fallback(reason=FailoverReason.content_policy_blocked):
         active_system_prompt = _arm_fallback_restart(agent, api_messages, active_system_prompt, _retry)
         return RefusalVerdict("break", None, active_system_prompt)
 

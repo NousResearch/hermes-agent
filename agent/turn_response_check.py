@@ -16,7 +16,7 @@ from typing import Any, Dict, Optional
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
-from agent.spend_ceiling import bound_ceiling
+from agent.spend_ceiling import bound_ceiling, stop_before_call
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_retry_state import RouteAttemptTally
@@ -193,6 +193,9 @@ def check_api_response(
             api_request_id=api_request_id, api_start_time=api_start_time, retry_count=retry_count,
             max_retries=max_retries, current_turn_user_idx=current_turn_user_idx,
             route_attempts=route_attempts,
+            # Already metered above: a ceiling this refusal reached ends the run on it. Switching first
+            # would drop the refusal and judge a strict stop on a fallback route that was never called.
+            spend_stopped=capped and stop_before_call(agent, api_call_count) is not None,
         )
         thinking_spinner = None
         active_system_prompt = _rv.active_system_prompt

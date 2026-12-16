@@ -17,6 +17,7 @@ SPEND_CEILING_EXIT_CODE = 6
 UNPRICED_EXIT_CODE = 5
 CEILING_EXIT_REASON = "spend_ceiling_reached"
 UNPRICED_EXIT_REASON = "spend_ceiling_unpriced"
+UNENFORCEABLE_EXIT_REASON = "spend_ceiling_unenforceable"
 
 
 def parse_ceiling(value: str) -> float:
@@ -69,9 +70,31 @@ def stop_before_call(agent: Any, api_call_count: int) -> Optional[tuple[str, str
     return None
 
 
+# Runtimes that run the whole turn outside the generic loop's per-call gate (``_may_call_model``):
+# the codex app-server makes its own model calls in its subprocess, so no ceiling check reaches them.
+_UNGATED_API_MODES = frozenset({"codex_app_server"})
+
+
+def unenforceable_refusal(agent: Any) -> Optional[dict[str, Any]]:
+    """The turn's result when a bound ceiling cannot be enforced on *agent*'s runtime, else None.
+    Refused before anything is sent (exit 5, like an unpriced route under ``--require-pricing``),
+    never run without the requested ceiling."""
+    ceiling = getattr(agent, "spend_ceiling_usd", None)
+    api_mode = getattr(agent, "api_mode", None)
+    if ceiling is None or api_mode not in _UNGATED_API_MODES:
+        return None
+    report = {"ceiling_usd": ceiling, "estimated_usd": 0.0, "model_calls": 0, "stop": "unenforceable",
+              "api_mode": api_mode, "model": getattr(agent, "model", None)}
+    message = (f"Spend ceiling ${ceiling:.2f} cannot be enforced on the {api_mode} runtime (it makes its own "
+               "model calls); nothing was sent. Run without --max-budget-usd, or switch "
+               "model.openai_runtime back to the default for this run.")
+    return {"final_response": message, "messages": [], "api_calls": 0, "completed": False, "failed": False,
+            "turn_exit_reason": UNENFORCEABLE_EXIT_REASON, "spend_ceiling": report}
+
+
 def exit_code_for(result: Any) -> Optional[int]:
     """The one-shot exit code for a ceiling stop, else None."""
     stop = (result or {}).get("spend_ceiling") if isinstance(result, dict) else None
     if not isinstance(stop, dict) or not stop.get("stop"):
         return None
-    return UNPRICED_EXIT_CODE if stop["stop"] == "unpriced" else SPEND_CEILING_EXIT_CODE
+    return UNPRICED_EXIT_CODE if stop["stop"] in ("unpriced", "unenforceable") else SPEND_CEILING_EXIT_CODE

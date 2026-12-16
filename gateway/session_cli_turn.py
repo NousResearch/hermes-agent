@@ -240,10 +240,12 @@ def turn_selects_route(turn) -> bool:
 
 def bind_turn_spend_ceiling(turn, agent):
     """Bind the executing admission's spend ceiling to the (possibly cached) agent, or clear it: a
-    ceiling never outlives the admission that carried it."""
-    from agent.spend_ceiling import bind
+    ceiling never outlives the admission that carried it. Returns the turn's refusal result when the
+    agent's runtime cannot enforce it, else None."""
+    from agent.spend_ceiling import bind, unenforceable_refusal
     ceiling = cli_turn(turn._ctx.inbound_message_id).get('spend_ceiling') or {}
     bind(agent, ceiling.get('usd'), bool(ceiling.get('require_pricing')))
+    return unenforceable_refusal(agent)
 
 
 def one_turn_reasoning(turn, reasoning_config):

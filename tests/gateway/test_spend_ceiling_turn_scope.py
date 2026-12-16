@@ -41,3 +41,23 @@ def test_resume_with_a_new_ceiling_is_not_refused_by_the_frozen_launch():
     frozen = {"info": {"launch_request": {"max_budget_usd": 50.0}}}  # created under a looser ceiling
     _check_resume_launch(_gateway_launch(cli), frozen)
     _check_resume_launch(_gateway_launch(cli), {"info": {"launch_request": {}}})
+
+
+def test_codex_app_server_turn_is_refused_before_anything_is_sent():
+    """The codex app-server makes its own model calls past the loop's per-call gate: a ceiling bound
+    to its turn refuses the turn (exit 5) instead of running it unbounded. Other runtimes and turns
+    without a ceiling are not refused."""
+    from hermes_cli.turn_exit import turn_exit_code
+    payload = {"text": "x", "spend_ceiling": {"usd": 0.05}}
+    codex = SimpleNamespace(model="gpt-5", api_mode="codex_app_server", session_estimated_cost_usd=0.0)
+    committed = admit_cli_turn(payload).get("cli_turn_v1")
+    turn = SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="c1"))
+    with cli_turn_scope("c1", committed):
+        refusal = bind_turn_spend_ceiling(turn, codex)
+    assert refusal["spend_ceiling"]["stop"] == "unenforceable" and refusal["api_calls"] == 0
+    assert turn_exit_code(refusal, kanban_worker=False) == spend_ceiling.UNPRICED_EXIT_CODE
+    with cli_turn_scope("c2", admit_cli_turn({"text": "x"}).get("cli_turn_v1")):
+        assert bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="c2")), codex) is None
+    loop = SimpleNamespace(model="m", api_mode="chat_completions", session_estimated_cost_usd=0.0)
+    with cli_turn_scope("c3", committed):
+        assert bind_turn_spend_ceiling(SimpleNamespace(_ctx=SimpleNamespace(inbound_message_id="c3")), loop) is None

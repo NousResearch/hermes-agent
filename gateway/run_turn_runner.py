@@ -1605,7 +1605,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from agent.primary_auth_fallback import attach_primary_auth_failure
         attach_primary_auth_failure(agent, pending_primary_auth)
         from gateway.session_cli_turn import bind_turn_spend_ceiling
-        bind_turn_spend_ceiling(self, agent)  # every turn: a cached agent never keeps an earlier run's ceiling
+        # Every turn: a cached agent never keeps an earlier run's ceiling. A runtime that cannot enforce
+        # it (codex app-server) refuses the turn here, before anything is sent.
+        ceiling_refusal = bind_turn_spend_ceiling(self, agent)
         self._wire_turn_agent_callbacks(agent, turn_route, reasoning_config, stream_delta_cb, interim_cb, want_interim)
         from gateway.run_turn_progress import local_viewer_turn
         local_sinks = None
@@ -1628,8 +1630,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             from gateway.session_sudo_prompt import sudo_prompt_scope
             from gateway.session_vault_prompt import vault_prompt_scope
             with sudo_prompt_scope(self, agent), secret_prompt_scope(self, agent), vault_prompt_scope(self, agent):
-                result = run_classic_cli_turn(self, lambda: self._run_conversation_with_approval(
-                    agent, agent_history, observed_group_context, persist_msg, persist_ts))
+                result = run_classic_cli_turn(self, lambda: {**ceiling_refusal, "messages": list(agent_history or ())}
+                    if ceiling_refusal else self._run_conversation_with_approval(
+                        agent, agent_history, observed_group_context, persist_msg, persist_ts))
         finally:
             user_device_bridge.release_turn(device_token)
             if local_sinks is not None:

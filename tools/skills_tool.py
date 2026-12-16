@@ -982,7 +982,9 @@ def _skill_view_with_bump(args, **kw):
         if isinstance(parsed, dict) and parsed.get("success"):
             if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
                 return stub
-            if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
+            from agent.learn_review_turn import active_mode
+            # A /learn proposal turn's overlap reads are not use: they must not move curator timers.
+            if (resolved := parsed.get("name") or name) and active_mode() is None:
                 from tools.skill_usage import bump_use, bump_view
                 bump_view(str(resolved))
                 # Viewing is actively loading the skill to act on it — that counts as use

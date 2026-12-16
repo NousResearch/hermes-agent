@@ -409,9 +409,10 @@ def handle_function_call(
     function_name = _LEGACY_TOOL_ALIASES.get(function_name, function_name)
     ids = CallIds(task_id, session_id, tool_call_id, turn_id, api_request_id, conversation_id)
     start = time.monotonic()
-    if refusal := tool_context.hosted_tool_refusal(function_name):
+    from agent import learn_review_turn
+    if refusal := tool_context.hosted_tool_refusal(function_name) or learn_review_turn.refusal(function_name):
         # Callers outside the agent loop (execute_code RPC, the session kernel, the MCP bridge,
-        # connector batches) meet the same allowlist before bridges, connectors or the registry.
+        # connector batches) meet the same allowlists before bridges, connectors or the registry.
         return tool_error(refusal)
 
     def _emit(result: Any, **extra: Any) -> Any:

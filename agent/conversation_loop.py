@@ -1612,8 +1612,10 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     veto finalizes with no inference request (the block message closes the transcript pair);
     the opt-in codex app-server runtime runs the whole turn in its subprocess
     (agent/transports/codex_app_server_session.py)."""
-    if block_message:
-        s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
+    from agent.learn_review_turn import unsupported_runtime_message
+    refusal = block_message or unsupported_runtime_message(agent)
+    if refusal:
+        s.final_response, s._turn_exit_reason = refusal, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
     return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
 
@@ -1823,6 +1825,7 @@ def run_conversation(
     from agent.voice_turn_route import end_voice_turn_route
     from agent.turn_observer_lifecycle import observe_turn_completion
     from tools.vision_tools_history_budget import native_turn_images
+    from agent import learn_review_turn
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
@@ -1830,6 +1833,8 @@ def run_conversation(
     agent._voice_review_reasoning = None
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
+    # A /learn --propose|--revise turn is read-only for THIS call only (mode read from this message, never history).
+    _learn_review_token = learn_review_turn.begin_turn(agent, user_message)
     with native_turn_images(user_message), observe_turn_completion(agent) as observation:
         try:
             result = _run_conversation_turn(
@@ -1849,6 +1854,7 @@ def run_conversation(
                 prelude=prelude,
             )
         finally:
+            learn_review_turn.end_turn(agent, _learn_review_token)
             end_voice_turn_route(agent)
             # Every turn exit (early returns included): a machine session stops warming; a chat a
             # person types into keeps its budget of keep-alives while idle (prompt_cache_lifecycle).

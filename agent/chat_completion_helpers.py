@@ -1498,6 +1498,9 @@ def _build_api_kwargs_for_mode(agent, api_messages: list, tools_for_api: list | 
     reasoning_config = _reasoning_config_for_wire(agent)
     if tools_for_api is None:
         tools_for_api = agent.tools
+    # Every api_mode's tool list passes here: a /learn proposal turn offers only its read-only tools.
+    from agent.learn_review_turn import filter_tool_schemas
+    tools_for_api = filter_tool_schemas(agent, tools_for_api)
     # The one place request_overrides are consumed: static /fast values are already pinned
     # in agent.request_overrides; auto/cold windows layer the fast override per request.
     request_overrides = effective_request_overrides(agent)

@@ -702,7 +702,10 @@ def _dispatch_authorized_once(
     # sequential, concurrent and batched call reaches its executor (inline, memory provider, context
     # engine, registry) only through here.
     from tools.context import hosted_tool_refusal
+    from agent import learn_review_turn
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
+    if block_message is None:  # a /learn proposal turn is read-only, whatever the model calls
+        block_message, block_error_type = learn_review_turn.refusal(ref.name, agent), "learn_review_read_only"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
     if block_message is None:
@@ -786,9 +789,10 @@ def _run_agent_tool_execution_middleware(
     trace = middleware_trace if middleware_trace is not None else []
     state = _ManagedToolResult(result=None, args=function_args, middleware_trace=trace, blocked=False, dispatched=False)
     from tools.context import hosted_tool_refusal
-    if hosted_tool_refusal(function_name) is not None:
-        # Refused in a hosted scope before Relay and every request/execution middleware: no
-        # host-side callback sees, rewrites or acts on a call that will not run.
+    from agent import learn_review_turn
+    if hosted_tool_refusal(function_name) is not None or learn_review_turn.refusal(function_name, agent) is not None:
+        # Refused in a hosted scope (or a read-only /learn proposal turn) before Relay and every
+        # request/execution middleware: no host-side callback sees, rewrites or acts on a call that will not run.
         state.dispatched = True
         state.result = _dispatch_authorized_once(
             agent, state, _ToolCallRef(function_name, function_args, effective_task_id, tool_call_id, trace),

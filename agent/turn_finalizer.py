@@ -640,6 +640,11 @@ def _mirror_turn_to_memory(
     ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
     if vetoed:
         return
+    from agent.learn_review_turn import suppresses_learning_side_effects
+    if suppresses_learning_side_effects(agent):
+        # A /learn proposal turn saves nothing until the user approves it: no memory-provider
+        # sync of the turn and no background memory/skill review writing from it.
+        return
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages,
@@ -795,6 +800,8 @@ def finalize_turn(
         if final_response and not interrupted:
             _raw = final_response
             final_response, _, _ = apply_llm_output_transform(agent, final_response, turn_id=turn_id, logger=logger)
+            from agent.learn_review_turn import render_review
+            final_response = render_review(agent, original_user_message, final_response)
             _store_rewrite_on_tail(agent, messages, _raw, final_response)
         _close_transcript_tail(agent, messages, final_response, interrupted, _recovered_from_stream)
         if not interrupted and not failed and not vetoed:
@@ -820,7 +827,10 @@ def finalize_turn(
 
     # Skill trigger: decided ONCE, from the tool iterations THIS turn used, before post_llm_call so
     # the hook's review_signals and the review spawn below agree.
-    _should_review_skills = skill_review_due(agent)
+    from agent.learn_review_turn import suppresses_learning_side_effects
+    _learn_review = suppresses_learning_side_effects(agent)
+    _should_review_skills = False if _learn_review else skill_review_due(agent)
+    _should_review_memory = False if _learn_review else _should_review_memory
     _platform = getattr(agent, "platform", None) or ""
     _response_transformed = False
     _pre_transform_response = None

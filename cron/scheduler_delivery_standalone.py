@@ -15,6 +15,8 @@ import functools
 import logging
 from typing import TYPE_CHECKING, Any, Optional
 
+from gateway.session_context import mask_session_context
+
 if TYPE_CHECKING:
     from cron.scheduler_delivery import _TargetDelivery
 
@@ -22,11 +24,12 @@ logger = logging.getLogger("cron.scheduler")
 
 # Live-lane rejections an adapter returns BEFORE sending anything (no client while it rebuilds): the
 # only ones whose ``retryable`` proves the chat has nothing yet. ``SendResult.retryable`` alone means
-# "can try again" and is also set after a failed POST that may have landed (QQBot ``_send_chunk``,
-# Teams, Slack), so it never licenses a full replay by itself.
+# "can try again" and is also set after a failed POST that may have landed (Teams,
+# Slack), so it never licenses a full replay by itself.
 _PRE_SEND_LIVE_REJECTIONS = frozenset({"Not connected"})
 
 
+@mask_session_context()
 def _standalone_send(
     t: _TargetDelivery, content: str, media_files: list) -> tuple[Any, Optional[str]]:
     """Run the standalone sender for one target: ``(result, None)`` or ``(None, error)`` (already
@@ -55,7 +58,7 @@ def _standalone_send(
 
     def _failed(e) -> tuple[None, str]:
         msg = f"delivery to {t.where} failed: {e}"
-        logger.error("Job '%s': %s", job["id"], msg, exc_info=True)
+        logger.error("Job '%s': %s", job["id"], msg, exc_info=e)
         # An exception escaping the sender says nothing about what already went out, unless it
         # proves the request never left.
         from gateway.platforms._shared import request_never_left

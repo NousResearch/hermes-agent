@@ -125,9 +125,17 @@ _SCHEMA_DDL = (
             PRIMARY KEY (room_id, member_id, grant_digest)
         )""")
 # (table, required columns) parsed from the DDL, in the order _schema_is_current probes them.
-_REQUIRED_COLUMNS = tuple(
-    (re.search(r"EXISTS (\w+)", ddl).group(1),
-     frozenset(re.findall(r"^\s*(\w+) (?:TEXT|INTEGER|REAL)\b", ddl.split("(", 1)[1], re.MULTILINE))) for ddl in _SCHEMA_DDL)
+def _parse_ddl_columns(ddl: str) -> tuple[str, frozenset[str]]:
+    match = re.search(r"EXISTS (\w+)", ddl)
+    if match is None:
+        raise ValueError(f"hosted rooms DDL missing table name: {ddl!r}")
+    return (
+        match.group(1),
+        frozenset(re.findall(r"^\s*(\w+) (?:TEXT|INTEGER|REAL)\b", ddl.split("(", 1)[1], re.MULTILINE)),
+    )
+
+
+_REQUIRED_COLUMNS = tuple(_parse_ddl_columns(ddl) for ddl in _SCHEMA_DDL)
 _REMOTE_RUN_SCHEMA_COLUMNS = _REQUIRED_COLUMNS[4][1]
 
 _RETIRE_FROM_ROOMS = (

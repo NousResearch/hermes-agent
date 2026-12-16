@@ -1,0 +1,31 @@
+name: obsidian-memex
+repo: https://github.com/m1n1m0th42/ObsidianMemex
+sha: b14117057b045984f7a1d046f8fc0339587e6e26
+version: "0.6.1"
+title: "Obsidian Memex"
+description: "Long-term memory for a Hermes agent, kept as Markdown notes in an Obsidian vault the user already owns: ranked full-text search across every vault, link trails, a date clock, and guarded write, supersede, annotate and follow-up tools confined to the folders the agent owns. Local only, no server, no API key, no network. Disclosure — local only, no network: finds every Obsidian vault on the machine (Obsidian's obsidian.json, ~/Documents and any roots you configure) and indexes all of them, including notes the agent never writes to, into a SQLite cache under the Hermes home (cache/obsidian-index); the agent writes only inside the folders it owns in the configured memory vault (memory/ by default), adding or releasing an owned folder asks you through Hermes's approval prompt, the owned-folder list is kept in the vault (.obsidian-memex/ownership.json and an _ownership.md note), there is no delete tool, supersede keeps the old text in a History block, and annotate appends a dated note to an existing note in the memory vault."
+maintainer: m1n1m0th42
+tier: community
+category: memory
+docs_url: https://github.com/m1n1m0th42/ObsidianMemex#readme
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - vault_list
+    - vault_search
+    - vault_read
+    - vault_links
+    - vault_recent
+    - vault_trails
+    - vault_clock
+    - vault_write
+    - vault_supersede
+    - vault_annotate
+    - vault_followup
+    - vault_own
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.22.0"

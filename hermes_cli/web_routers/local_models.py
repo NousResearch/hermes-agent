@@ -604,7 +604,9 @@ def local_models_hardware():
         "ram_total_bytes": ram_total, "ram_available_bytes": ram_avail, "vram_label": _human_gb(budget.total_device_bytes),
         "gpu_name": None, "gpu_util_percent": None, "vram_used_bytes": None,
     }
-    out.update(_quiet(_nvidia_smi_facts, {}))
+    # The CPU engine's budget is system RAM: the card's memory reading would be set against it.
+    if not budget.cpu_engine:
+        out.update(_quiet(_nvidia_smi_facts, {}))
     return out
 
 
@@ -1062,7 +1064,7 @@ async def local_models_sideload(body: SideloadBody):
     dest.parent.mkdir(parents=True, exist_ok=True)
     try:
         os.link(src, dest)          # hardlink: instant, no extra disk
-    except OSError:
+    except (OSError, AttributeError):
         try:
             os.symlink(src, dest)   # cross-volume fallback
         except OSError:

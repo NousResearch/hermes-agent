@@ -330,7 +330,7 @@ def test_root_data_dirs_travel_with_the_core_snapshot(tmp_path, find_section):
         encoding="utf-8",
     )
     (core / "pm").mkdir()
-    data_dirs = ("locales", "skills", "optional-skills", "plugin-catalog", "optional-mcps")
+    data_dirs = ("locales", "skills", "optional-skills", "plugin-catalog")
     for name in data_dirs:
         (core / name).mkdir()
         (core / name / "entry.yaml").write_text(f"name: {name}\n", encoding="utf-8")

@@ -49,8 +49,9 @@ class Changes:
     """A write to one profile's user layer.
 
     ``document`` replaces the whole user-layer document (``atomic_config_write``: the file backend
-    merges it onto the on-disk document, comment-preserving); ``set`` / ``unset`` are single dotted
-    keys (``atomic_roundtrip_yaml_update`` semantics). A backend applies ``document`` first.
+    merges it onto the on-disk document, comment-preserving); ``set`` / ``unset`` are dotted keys
+    applied atomically (``atomic_roundtrip_yaml_patch`` on the file backend: ``None`` in ``set``
+    writes an explicit YAML ``null``; keys in ``unset`` are deleted). A backend applies ``document`` first.
     """
     document: Optional[dict] = None
     set: Mapping[str, Any] = field(default_factory=dict)
@@ -156,6 +157,13 @@ class ConfigWriteError(RuntimeError):
         self.code = code
 
 
+class ConfigVersionConflictError(ConfigWriteError):
+    """Optimistic concurrency refusal: config changed since the caller's ``expected_version``."""
+
+    def __init__(self, message: str = "Configuration was modified since last read. Reload and retry.") -> None:
+        super().__init__(message, code="config_version_conflict")
+
+
 class ConfigLockedError(ConfigWriteError):
     """The write touches a path locked by an upper level (D7, D10)."""
 
@@ -170,6 +178,24 @@ class ConfigValueError(ConfigWriteError):
 
     def __init__(self, message: str, *, code: str = "config_value_invalid") -> None:
         super().__init__(message, code=code)
+
+
+def user_config_ignored() -> bool:
+    """``--ignore-user-config`` / ``HERMES_IGNORE_USER_CONFIG=1``."""
+    return os.environ.get("HERMES_IGNORE_USER_CONFIG") == "1"
+
+
+class ConfigIgnoredError(ConfigWriteError):
+    """A config write while :func:`user_config_ignored`."""
+
+    def __init__(self) -> None:
+        super().__init__("config.yaml is ignored in this run (--ignore-user-config, --safe-mode): "
+                         "start Hermes without it to change settings", code="config_ignored")
+
+
+def refuse_ignored_write() -> None:
+    if user_config_ignored():
+        raise ConfigIgnoredError()
 
 
 def drop_other_access(path: Path) -> None:
@@ -190,6 +216,36 @@ def drop_other_access(path: Path) -> None:
             os.chmod(path, mode & ~0o007)
     except (OSError, NotImplementedError):
         pass
+
+
+_WRITE_LOCK_HOLDERS: dict[str, threading.local] = {}
+_WRITE_LOCK_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def path_write_lock(target_path: Path, label: str = "environment"):
+    """Serialize a local read-modify-write. Order: CONFIG_MUTATION_LOCK → _CONFIG_LOCK → config → env.
+
+    Each canonical lock file has its own reentrancy tracker: a nested save may target another profile.
+    """
+    from hermes_cli.auth import _file_lock
+    from hermes_cli.auth_store_paths import _resolved_key, store_lock_path
+    from pm.filesystem import lock_matches_path
+
+    for _ in range(3):
+        lock_path = store_lock_path(target_path, append_suffix=True)
+        key = _resolved_key(lock_path)
+        with _WRITE_LOCK_GUARD:
+            holder = _WRITE_LOCK_HOLDERS.setdefault(key, threading.local())
+        message = f"Timed out waiting for the {label} file lock ({target_path})"
+        with _file_lock(lock_path, holder, 15.0, message) as handle:
+            # Publication can replace a symlink, or a directory swap can replace
+            # the lock file without changing its canonical path.
+            current = store_lock_path(target_path, append_suffix=True)
+            if _resolved_key(current) == key and (handle is None or lock_matches_path(handle.fileno(), current)):
+                yield
+                return
+    raise OSError(f"The {label} lock path kept changing ({target_path})")
 
 
 class FileBackend:
@@ -218,13 +274,28 @@ class FileBackend:
 
     @staticmethod
     def write_path(path: Path, changes: Changes) -> None:
-        from utils import atomic_roundtrip_yaml_save, atomic_roundtrip_yaml_update
+        import utils
+        from utils.files import atomic_roundtrip_yaml_patch
         if changes.document is not None:
-            atomic_roundtrip_yaml_save(path, changes.document, extra_content_on_create=changes.extra_content_on_create)
-        for key, value in changes.set.items():
-            atomic_roundtrip_yaml_update(path, key, value)
-        for key in changes.unset:
-            atomic_roundtrip_yaml_update(path, key, None)
+            utils.atomic_roundtrip_yaml_save(
+                path, changes.document, extra_content_on_create=changes.extra_content_on_create
+            )
+        if changes.set or changes.unset:
+            # Single non-null set or single unset routes through atomic_roundtrip_yaml_update so
+            # existing hooks/mocks on that symbol stay effective; multi-key batches and explicit
+            # YAML-null sets apply in ONE atomic round-trip load + replace.
+            if len(changes.set) == 1 and not changes.unset:
+                ((key, value),) = changes.set.items()
+                if value is not None:
+                    utils.atomic_roundtrip_yaml_update(path, key, value)
+                else:
+                    atomic_roundtrip_yaml_patch(path, set_keys=changes.set)
+            elif len(changes.unset) == 1 and not changes.set:
+                utils.atomic_roundtrip_yaml_update(path, changes.unset[0], None)
+            else:
+                atomic_roundtrip_yaml_patch(
+                    path, set_keys=changes.set, unset_keys=changes.unset
+                )
         drop_other_access(path)
 
     def config_path(self, home: Path) -> Path:
@@ -258,7 +329,11 @@ class FileBackend:
             f.read(1)
 
     def write_changes(self, home: Path, changes: Changes) -> None:
-        self.write_path(self.config_path(home), changes)
+        path = self.config_path(home)
+        if changes.document is None and not changes.set and not path.exists():
+            return  # deleting an absent key must not create a home or lock file
+        with path_write_lock(path, "config") if path.name == CONFIG_FILENAME else contextlib.nullcontext():
+            self.write_path(path, changes)
 
     def locked(self, home: Path, dotted: str) -> Optional[str]:
         return None  # a local file has no levels; the managed scope is a separate overlay
@@ -327,15 +402,19 @@ def _ensure_bootstrap_env() -> None:
         _bootstrap(None, None, once=True)
 
 
-def bootstrap_deployment(home: Optional[PathLike] = None, project_env: Optional[PathLike] = None) -> None:
+def bootstrap_deployment(home: Optional[PathLike] = None, project_env: Optional[PathLike] = None, *,
+                         home_elsewhere: Optional[bool] = None) -> None:
     """Publish the deployment from an explicit dotenv load's layers (``load_hermes_dotenv``: its
     home and project ``.env``) before that load's first config read. Runs even when the
-    once-per-process bootstrap already ran: an earlier one did not know this load's project file."""
+    once-per-process bootstrap already ran: an earlier one did not know this load's project file.
+    *home_elsewhere* is that load's answer to whether a plugin runs the home's profile elsewhere
+    (its ``.env`` is then no layer); None lets the bootstrap ask."""
     _bootstrap(Path(home) if home is not None else None,
-               Path(project_env) if project_env is not None else None, once=False)
+               Path(project_env) if project_env is not None else None, once=False, home_elsewhere=home_elsewhere)
 
 
-def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool) -> None:
+def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
+               home_elsewhere: Optional[bool] = None) -> None:
     global _BOOTSTRAPPED, _BOOTSTRAP_OWNER
     with _BOOTSTRAP_LOCK:  # another thread's bootstrap in progress: wait for it to publish
         if (once and _BOOTSTRAPPED) or _BOOTSTRAP_OWNER == threading.get_ident():
@@ -344,7 +423,7 @@ def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool)
         try:
             from hermes_cli.env_loader import apply_config_bootstrap_env
             # names resolved only for the kind the .env layers select
-            apply_config_bootstrap_env(_bootstrap_names, home, project_env)
+            apply_config_bootstrap_env(_bootstrap_names, home, project_env, home_elsewhere=home_elsewhere)
         except ImportError:  # no usable python-dotenv (a bare installer interpreter): no .env loads either
             pass
         finally:
@@ -418,9 +497,11 @@ def _route(config_path: PathLike) -> tuple[ConfigBackend, Path]:
 def local_file_layer(config_path: PathLike) -> tuple[ConfigBackend, Path]:
     """``(backend, home)`` for the LOCAL file at *config_path*, whichever backend is selected.
 
-    Only for PM's dependency runtime: it publishes plugin selections to the local file and
-    compare-and-swaps those bytes, and it carries neither the remote backend's client nor the
-    plane credential. Everything else goes through :func:`_route`."""
+    Only for callers that must see the bytes on disk: PM's dependency runtime publishes plugin
+    selections to the local file and compare-and-swaps those bytes, uninstall's ownership
+    check asks whether this directory holds a Hermes config, and a root service command reads
+    another account's home without that account's credentials. None of them carries the remote
+    backend's client nor the plane credential. Everything else goes through :func:`_route`."""
     path = Path(config_path)
     return _ExplicitFile(path), path.parent
 
@@ -467,6 +548,31 @@ def config_version_or_none(config_path: PathLike) -> Optional[tuple[Any, ...]]:
         return None
 
 
+def versioned_cache_entry(
+    cache: Mapping[str, tuple[Any, ...]],
+    path_key: str,
+    cache_key: Optional[tuple[Any, ...]],
+) -> Optional[tuple[Any, ...]]:
+    """Payload tail after ``cache_key`` when ``cache[path_key]`` starts with ``cache_key``, else ``None``."""
+    if cache_key is None:
+        return None
+    cached = cache.get(path_key)
+    n = len(cache_key)
+    if cached is None or cached[:n] != cache_key:
+        return None
+    return cached[n:]
+
+
+def versioned_cache_value(
+    cache: Mapping[str, tuple[Any, ...]],
+    path_key: str,
+    cache_key: Optional[tuple[Any, ...]],
+) -> Any:
+    """First payload item after ``cache_key`` when ``cache[path_key]`` starts with ``cache_key``, else ``None``."""
+    payload = versioned_cache_entry(cache, path_key, cache_key)
+    return payload[0] if payload is not None else None
+
+
 def version_token(version: Optional[tuple[Any, ...]]) -> float:
     """A number that changes with a backend ``version`` (0 = no config), for clients that only
     compare successive values: the file backend's version leads with ``st_mtime_ns``, kept as seconds.
@@ -490,10 +596,52 @@ def config_exists(config_path: PathLike) -> bool:
     return backend.exists(home)
 
 
+# Bumped by every write through this module: state prepared from a config before a write is stale
+# after it (``agent.prepared_scopes``). Bumped even when the write raises: it may have half-landed.
+_WRITE_GENERATION = 0
+_WRITE_GENERATION_LOCK = threading.Lock()
+
+
+def config_write_generation() -> int:
+    """How many config writes this process has made through this module."""
+    return _WRITE_GENERATION
+
+
+def _write(config_path: PathLike, changes: Changes) -> None:
+    global _WRITE_GENERATION
+    refuse_ignored_write()
+    backend, home = _route(config_path)
+    try:
+        backend.write_changes(home, changes)
+    finally:
+        with _WRITE_GENERATION_LOCK:
+            _WRITE_GENERATION += 1
+
+
 def write_config_document(config_path: PathLike, document: dict, *, extra_content_on_create: Optional[str] = None) -> None:
     """Replace a config file's document (comment-preserving merge for the file backend)."""
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(document=document, extra_content_on_create=extra_content_on_create))
+    _write(config_path, Changes(document=document, extra_content_on_create=extra_content_on_create))
+
+
+def create_config_if_absent(config_path: PathLike, document: dict) -> bool:
+    """Create a local *config_path* with *document* only if absent; return whether created."""
+    global _WRITE_GENERATION
+    refuse_ignored_write()
+    backend, _home = _route(config_path)
+    if not backend.supports_file_tooling():
+        raise ConfigWriteError(
+            f"exclusive config creation is not supported by the {backend.name!r} backend",
+            code="config_exclusive_create_unsupported",
+        )
+    from utils.files import atomic_roundtrip_yaml_create_exclusive
+
+    target = Path(config_path)
+    created = atomic_roundtrip_yaml_create_exclusive(target, document)
+    if created:
+        drop_other_access(target)
+        with _WRITE_GENERATION_LOCK:
+            _WRITE_GENERATION += 1
+    return created
 
 
 def config_destination(config_path: PathLike) -> str:
@@ -515,9 +663,8 @@ def write_config_keys(config_path: PathLike, updates: Mapping[str, Any]) -> None
     check) changes none of them: a grouped edit such as a model switch (default + provider + ...)
     never lands half-applied. The file backend applies them key by key, as before."""
     _refuse_redacted_sets(config_path, {k: v for k, v in updates.items() if v is not None})
-    backend, home = _route(config_path)
-    backend.write_changes(home, Changes(set={k: v for k, v in updates.items() if v is not None},
-                                        unset=tuple(k for k, v in updates.items() if v is None)))
+    _write(config_path, Changes(set={k: v for k, v in updates.items() if v is not None},
+                                unset=tuple(k for k, v in updates.items() if v is None)))
 
 
 def _refuse_redacted_sets(config_path: PathLike, sets: Mapping[str, Any]) -> None:
@@ -592,8 +739,7 @@ def write_changes(config_path: PathLike, changes: Changes) -> None:
     an explicit null (Remote Config: "no value", masking an inherited scalar); the file backend
     writes it as YAML null."""
     _refuse_redacted_sets(config_path, changes.set)
-    backend, home = _route(config_path)
-    backend.write_changes(home, changes)
+    _write(config_path, changes)
 
 
 def deployment_env_names() -> frozenset:

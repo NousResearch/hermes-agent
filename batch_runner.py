@@ -31,7 +31,7 @@ from rich.progress import BarColumn, MofNCompleteColumn, Progress, SpinnerColumn
 
 from agent.conversation_compression_checkpoint import checkpoint_required_from_config
 from agent.trajectory import redact_trajectory_value
-from model_tools import get_all_tool_names
+from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
 from toolset_distributions import (
     list_distributions,
@@ -580,7 +580,7 @@ class BatchRunner:
 
         return completed_prompts
 
-    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[dict], list[int]]:
+    def _filter_dataset_by_completed(self, completed_prompts: set) -> tuple[list[tuple[int, dict[str, Any]]], list[int]]:
         """Return ``([(index, entry)] not yet completed, [skipped indices])``."""
         filtered_dataset = []
         skipped_indices = []
@@ -947,10 +947,10 @@ def main(
         python batch_runner.py --list_distributions
     """
     if list_distributions:
-        from toolset_distributions import print_distribution_info
+        from toolset_distributions import list_distributions as get_distributions, print_distribution_info
         print("📊 Available Toolset Distributions")
         print("=" * 70)
-        all_dists = list_distributions()
+        all_dists = get_distributions()
         for dist_name in sorted(all_dists.keys()):
             print_distribution_info(dist_name)
 

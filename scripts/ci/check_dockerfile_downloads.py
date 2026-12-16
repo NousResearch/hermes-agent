@@ -27,6 +27,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 _DOCKERFILES = ("Dockerfile", "*.Dockerfile", "**/Dockerfile", "**/*.Dockerfile")
+
+
+def matches_dockerfile(rel: str) -> bool:
+    """Match the exact Dockerfile names tracked by ``_DOCKERFILES``."""
+    name = rel.replace("\\", "/").rsplit("/", 1)[-1]
+    return name == "Dockerfile" or name.endswith(".Dockerfile")
+
+
 _STREAMED = re.compile(
     r"\b(?:curl|wget)\b[^|;&]*\|\s*(?:sudo\s+)?(?:\S*/)?"
     r"(?:tar|bsdtar|unzip|gunzip|gzip|xz|zstd|bzip2|sh|bash|dash|zsh|python3?|perl|node)\b"

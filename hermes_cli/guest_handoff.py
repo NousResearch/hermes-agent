@@ -143,8 +143,9 @@ def note_replacement(previous: Any, new: Any) -> None:
         return record
 
     record = _update(path, _token_key(anon_token), change)
-    logger.info("Nous sign-in replaced the free tier; handoff %s (%s)", record["state"],
-                _token_key(anon_token)[:8])
+    if record is not None:
+        logger.info("Nous sign-in replaced the free tier; handoff %s (%s)", record["state"],
+                    _token_key(anon_token)[:8])
 
 
 # --- The runner: outside every lock ---------------------------------------------------------------

@@ -87,6 +87,26 @@ def test_reader_rejects_symlink_marker(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_image_markers_are_not_read_on_windows():
+    """No Docker image runs on Windows, and ``/etc/hermes`` there is ``<drive>:\\etc\\hermes``."""
+    from hermes_cli.image_provenance import reads_image_markers
+
+    assert reads_image_markers("win32") is False
+    assert reads_image_markers("linux") is True
+    assert reads_image_markers("darwin") is True
+
+
+@pytest.mark.platforms("windows")
+def test_windows_admission_ignores_a_marker_file(tmp_path, monkeypatch):
+    import hermes_cli.image_provenance as ip
+
+    monkeypatch.setattr(ip, "IMAGE_PROVENANCE_PATH", _valid_marker(tmp_path))
+    monkeypatch.setattr("hermes_cli.config.detect_install_method", lambda *a, **k: "git")
+    assert ip.read_image_provenance() is None
+    assert evaluate_update_admission(tmp_path) is None
+
+
+@pytest.mark.platforms("posix")
 def test_admission_marker_refuses_even_on_git_checkout(tmp_path, monkeypatch):
     """The bind-mounted-checkout case: heuristics say git, marker says image
     — the marker wins."""
@@ -102,6 +122,7 @@ def test_admission_marker_refuses_even_on_git_checkout(tmp_path, monkeypatch):
     assert "docker pull" in refusal.update_command
 
 
+@pytest.mark.platforms("posix")
 def test_admission_invalid_marker_fails_closed(tmp_path, monkeypatch):
     import hermes_cli.image_provenance as ip
 
@@ -135,6 +156,22 @@ def test_admission_git_checkout_no_marker_is_admitted(tmp_path, monkeypatch):
     assert evaluate_update_admission(tmp_path) is None
 
 
+def test_admission_refuses_a_process_whose_launcher_named_its_install_state(tmp_path, monkeypatch):
+    """Its dependency sync is refused, and an update reaches that sync only after the pull: the checkout would
+    move onto code its environment does not match. The CLI, the dashboard and --check share this gate."""
+    import hermes_cli.image_provenance as ip
+
+    monkeypatch.setattr(ip, "IMAGE_PROVENANCE_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr("hermes_cli.config.detect_install_method", lambda *a, **k: "git")
+    (tmp_path / ".git").mkdir()
+    monkeypatch.delenv("HERMES_INSTALL_STATE_DIR", raising=False)
+    assert evaluate_update_admission(tmp_path) is None
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+    refusal = evaluate_update_admission(tmp_path)
+    assert refusal is not None and refusal.code == "launcher-environment"
+    assert "HERMES_INSTALL_STATE_DIR" in refusal.message
+
+
 def test_admission_nix_refuses(tmp_path, monkeypatch):
     import hermes_cli.image_provenance as ip
 
@@ -145,6 +182,18 @@ def test_admission_nix_refuses(tmp_path, monkeypatch):
     monkeypatch.setattr("hermes_cli.config.detect_install_method", _detect)
     refusal = evaluate_update_admission(tmp_path)
     assert refusal is not None and refusal.code == "nix"
+
+
+def test_admission_keeps_a_sealed_installs_guidance_for_a_launcher_named_state(tmp_path, monkeypatch):
+    """A launcher-named state does not replace a sealed install's own remediation: running Hermes outside the
+    launcher still could not update it in place."""
+    import hermes_cli.image_provenance as ip
+
+    monkeypatch.setattr(ip, "IMAGE_PROVENANCE_PATH", tmp_path / "absent.json")
+    monkeypatch.setattr("hermes_cli.config.detect_install_method", lambda *a, **k: "nix")
+    monkeypatch.setenv("HERMES_INSTALL_STATE_DIR", str(tmp_path / "named"))
+    refusal = evaluate_update_admission(tmp_path)
+    assert refusal is not None and refusal.code == "nix" and refusal.update_command
 
 
 # ---------------------------------------------------------------------------

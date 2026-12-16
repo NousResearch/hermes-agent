@@ -17,6 +17,7 @@ from typing import Optional
 from gateway.bot_loop_guard import BotLoopGuard
 from gateway.config import Platform
 from gateway.session import SessionSource
+from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import (
     expand_whatsapp_aliases as _expand_whatsapp_auth_aliases,
     normalize_whatsapp_identifier as _normalize_whatsapp_identifier,
@@ -178,8 +179,9 @@ def _principal_matches_allowlist(source, user_id: str, allowed_ids: set) -> bool
 
     # WhatsApp (Baileys + Cloud): phone<->LID / JID aliases match the same principal.
     if source.platform in {Platform.WHATSAPP, Platform.WHATSAPP_CLOUD}:
-        allowed_ids = set().union(*(_expand_whatsapp_auth_aliases(a) for a in allowed_ids)) or allowed_ids
-        check_ids.update(_expand_whatsapp_auth_aliases(user_id))
+        bridge_home = receiving_bridge_home(source)
+        allowed_ids = set().union(*(_expand_whatsapp_auth_aliases(a, bridge_home) for a in allowed_ids)) or allowed_ids
+        check_ids.update(_expand_whatsapp_auth_aliases(user_id, bridge_home))
         normalized_user_id = _normalize_whatsapp_identifier(user_id)
         if normalized_user_id:
             check_ids.add(normalized_user_id)
@@ -569,8 +571,8 @@ class GatewayAuthorizationMixin:
 
     def _adapter_flag(self, platform, name: str, profile) -> bool:
         """Adapter-declared boolean, False when unknown. ``authorization_is_upstream`` (relay: a trusted
-        authenticated upstream decides) is honored directly; ``enforces_own_access_policy`` (WeCom, Weixin,
-        QQBot, WhatsApp and plugin adapters that gate at intake) is NOT "already authorized" — those adapters default to
+        authenticated upstream decides) is honored directly; ``enforces_own_access_policy`` (WeCom,
+        WhatsApp and plugin adapters such as Weixin and QQ Bot that gate at intake) is NOT "already authorized" — those adapters default to
         ``open``, so ``_is_user_authorized`` only trusts them under an actual ``allowlist`` policy."""
         if not platform:
             return False
@@ -690,7 +692,7 @@ class GatewayAuthorizationMixin:
                 keys = ("allow_from", "group_allow_from") if source.platform in _GROUP_USER_ENV else ("allow_from",)
             adapter_allow = [entry for key in keys for entry in _coerce_allow_set(extra.get(key))]
             if not adapter_allow:
-                # Plugin platforms (Buzz, DingTalk) spell their env allowlist as ``extra.allowed_users``;
+                # Plugin platforms (e.g. Buzz) spell their env allowlist as ``extra.allowed_users``;
                 # under multiplex only the default profile's list reaches the env (first-writer-wins
                 # bridge), so read the live adapter's.
                 entry = _registry_entry(source.platform)
@@ -702,6 +704,7 @@ class GatewayAuthorizationMixin:
             if not adapter_allow:
                 return False
             allowed = _coerce_allow_set(adapter_allow)
+            allowed |= self._adapter_allowlist_aliases(source, allowed)
             normalize = getattr(adapter, "normalize_user_id", None)
             if callable(normalize):
                 # Ids and entries may spell the same principal differently (Buzz hex vs npub).
@@ -734,6 +737,19 @@ class GatewayAuthorizationMixin:
         if not isinstance(resolved_ids, (set, frozenset, list, tuple)):
             return set()
         return {s for e in resolved_ids if isinstance(e, (str, int)) and (s := str(e).strip())}
+
+    def _adapter_allowlist_aliases(self, source, entries: set[str]) -> set[str]:
+        """User IDs the adapter's optional ``allowlist_user_id_alias`` hook reads out of *entries*
+        (Discord ``<@123>``, ``user:123`` or a connect-resolved username -> ``123``), as its intake
+        does. Added beside the raw entries: a wildcard grant stays a raw ``*``, never one read out of
+        a wrapper."""
+        adapter = None
+        with contextlib.suppress(Exception):
+            adapter = self._delivery_adapter_for(source)
+        alias = getattr(adapter, "allowlist_user_id_alias", None)
+        if not callable(alias):
+            return set()
+        return {a for e in entries if isinstance(a := alias(e), str) and a and a != "*"}
 
     def _chat_scoped_grant(self, source, adapter_profile, is_group: bool, allow_adapter_delegation: bool) -> bool:
         """Grants that need no ``user_id`` (checked before the no-user-id guard)."""
@@ -852,6 +868,15 @@ class GatewayAuthorizationMixin:
             self._under_authorization_profile(source, lambda: self._bot_loop_guard_instance().note_reply(
                 self._bot_loop_guard_conversation(source), str(source.user_id or "")))
 
+    def _hold_bot_chain_after_failure(self, source, agent_result) -> None:
+        """This turn's result holds or releases its conversation's bot chain (``BotLoopGuard.settle_turn``):
+        only a failure can hold, and only an open chain can need releasing."""
+        guard = self._bot_loop_guard_instance()
+        if not ((isinstance(agent_result, dict) and agent_result.get("failed")) or guard.tracking_chains):
+            return
+        self._under_authorization_profile(source, lambda: guard.settle_turn(
+            self._bot_loop_guard_conversation(source), agent_result))
+
     def _is_user_authorized(self, source: SessionSource, *, allow_adapter_delegation: bool = True) -> bool:
         """Whether a user may use the bot.
 
@@ -936,6 +961,7 @@ class GatewayAuthorizationMixin:
         )
         if platform_allowlist:
             allowed_ids |= self._adapter_resolved_allowlist_ids(source)
+            allowed_ids |= self._adapter_allowlist_aliases(source, _coerce_allow_set(platform_allowlist))
         return "*" in allowed_ids or _principal_matches_allowlist(source, user_id, allowed_ids)
 
     def _get_unauthorized_dm_behavior(self, platform: Optional[Platform], *, profile: Optional[str] = None) -> str:

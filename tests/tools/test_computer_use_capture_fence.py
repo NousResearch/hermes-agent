@@ -8,7 +8,7 @@ import json
 
 import pytest
 
-from tools.bot_desktop import lease
+from bots.desktop import lease
 from tools.computer_use import tool
 from tools.computer_use.backend import ActionResult, CaptureResult
 from tests.bot_desktop_lease import reset_lease

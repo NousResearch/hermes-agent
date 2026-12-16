@@ -64,6 +64,26 @@ def select_backend(gpu_vendor: str | None, os_name: str | None = None) -> str:
     return "cpu"
 
 
+def _pinned_cuda_driver_reason() -> str | None:
+    """Why the pinned CUDA build cannot load on this machine's NVIDIA driver, or None when it can
+    or the driver does not say."""
+    from hermes_platform.host import cuda_driver
+
+    name = BACKEND_PACKAGES["cuda"]
+    package = pm.get_package(name)
+    version = pm.Lockfile(pm.paths.lockfile_path()).version(name)
+    driver = cuda_driver.cuda_driver_version()
+    # Listing the GPUs initialises the driver. One as new as the toolkit loads the build on every
+    # card, so only an older driver is asked.
+    if version is None or driver is None or driver >= package.toolkit(version):
+        return None
+    return package.driver_reason(version, driver, cuda_driver.cuda_compute_capabilities())
+
+
+# The status pane resolves the backend every few seconds; each reason is logged once per process.
+_CUDA_REASONS_LOGGED: set[str] = set()
+
+
 def _candidates(requested: str, gpu_vendor: str | None, target: str) -> tuple[str, ...]:
     if requested != "auto":
         if requested not in BACKEND_PACKAGES:
@@ -71,7 +91,17 @@ def _candidates(requested: str, gpu_vendor: str | None, target: str) -> tuple[st
         return (requested,)
     preferred = select_backend(gpu_vendor, "macos" if target.startswith("darwin-") else "other")
     fallback = ("vulkan", "cpu") if gpu_vendor else ("cpu",)
-    return tuple(dict.fromkeys((preferred, *fallback)))
+    order = tuple(dict.fromkeys((preferred, *fallback)))
+    if preferred == "cuda" and target == pm.current_target():
+        reason = _pinned_cuda_driver_reason()
+        if reason is not None:
+            if reason not in _CUDA_REASONS_LOGGED:
+                _CUDA_REASONS_LOGGED.add(reason)
+                logger.warning("local runtime: %s; auto prefers the %s build", reason, order[1])
+            # Last, not gone: an older CUDA engine that already runs on this driver keeps serving
+            # until a build that loads here is installed.
+            return (*order[1:], preferred)
+    return order
 
 
 def unavailable_reason(backend: str, target: str | None = None) -> str | None:
@@ -159,8 +189,9 @@ def _legacy_artifacts(package, version: str, target: str, assets: dict) -> list[
     The pre-PM installer fetched only llama.cpp's own release assets. On Linux PM also pins the
     libgomp .deb, so an adopted engine there records fewer archives than the lock and counts as
     outdated: usable now (its manifest proves it ran against the host's libgomp), update offered."""
-    shas = [assets.get(name) for name in package._asset_names(version, target)]
-    if not shas or not all(isinstance(sha, str) and _SHA256.fullmatch(sha) for sha in shas):
+    raw_shas = [assets.get(name) for name in package._asset_names(version, target)]
+    shas = [sha for sha in raw_shas if isinstance(sha, str) and _SHA256.fullmatch(sha)]
+    if not shas or len(shas) != len(raw_shas):
         return None
     return shas
 

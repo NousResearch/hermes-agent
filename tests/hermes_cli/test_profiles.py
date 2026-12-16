@@ -442,7 +442,7 @@ class TestCreateProfile:
         """Copied Chromium markers must not route the clone through the source profile's CDP port."""
         import http.server
         import threading
-        from tools.browser_launcher import running_instance
+        from browser.launcher import running_instance
 
         default_home = profile_env / ".hermes"
         (default_home / "config.yaml").write_text("model: test", encoding="utf-8")
@@ -1216,12 +1216,13 @@ class TestRenameProfile:
 
         # (name, old_exists, new_exists, old_tombstoned): unroute first, hot-serve last.
         assert calls[0] == ("oldname", True, False, True)
-        assert calls[-1] == ("newname", False, True, False)
+        assert calls[-1] == ("newname", False, True, True)
         assert not old_dir.exists() and new_dir.is_dir()
-        assert not profiles.named_profile_is_deleted(old_dir)  # a future 'oldname' is not born deleted
+        assert profiles.named_profile_is_deleted(old_dir)  # a writer still bound to it cannot rebuild it
+        assert create_profile("oldname", no_alias=True).is_dir()  # the name stays free to reuse
 
     def test_unmultiplexed_rename_does_not_signal_multiplexer(self, profile_env):
-        """No live multiplexer → rename must neither tombstone nor ping (single-profile installs)."""
+        """No live multiplexer → rename does not ping; the old name is still retired after the move."""
         tmp_path = profile_env
         create_profile("oldname", no_alias=True)
         old_dir = tmp_path / ".hermes" / "profiles" / "oldname"
@@ -1232,7 +1233,7 @@ class TestRenameProfile:
             new_dir = rename_profile("oldname", "newname")
 
         notify.assert_not_called()
-        assert not (tmp_path / ".hermes" / "profiles" / ".deleted").exists()
+        assert profiles.named_profile_is_deleted(old_dir)
         assert not old_dir.exists() and new_dir.is_dir()
 
     def test_rename_migrates_session_identity_without_live_gateway(self, profile_env):
@@ -1841,7 +1842,7 @@ def _live_bot_desktop_launcher(profile_dir: Path):
     """A synthetic Bot Desktop launcher for ``profile_dir``: its own session (like launcher.sh) with the
     identity file + env runtime.status() reads, so the profile op sees a running screen."""
     import subprocess
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
 
     proc = subprocess.Popen(["sleep", "60"], start_new_session=True)
     sd = profile_dir / "bot-desktop"
@@ -1858,7 +1859,7 @@ def test_profile_delete_and_rename_stop_the_profiles_bot_desktop(profile_env, op
     Xvnc/Xfce session otherwise keeps running against a directory that no longer exists (or now belongs to
     another name), holding its display number and an rfb.sock nobody can reach through status()."""
     import time
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
 
     profile_dir = create_profile("coder", no_alias=True)
     proc = _live_bot_desktop_launcher(profile_dir)

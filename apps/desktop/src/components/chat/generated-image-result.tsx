@@ -167,6 +167,8 @@ export const GeneratedImage: FC<{ aspectRatio?: string; result?: unknown }> = ({
           onClick={download}
           onOpenChange={open => setLightboxOpen(open ? media.key : null)}
           open={lightboxOpen === media.key}
+          pinEditing
+          pinSource={image ? { path: image, sessionId: storedSessionId } : null}
           saving={saving}
           src={src}
         />

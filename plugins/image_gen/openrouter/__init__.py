@@ -752,6 +752,7 @@ class OpenRouterCompatImageProvider(ImageGenProvider):
             return fail(f"Could not save generated image: {exc}", "io_error"), None
         return success_response(
             image=str(saved_path), model=model_id, prompt=prompt, aspect_ratio=aspect, provider=self._name,
+            modality="image" if any(part.get("type") == "image_url" for part in content) else "text",
         ), None
 
     def generate(

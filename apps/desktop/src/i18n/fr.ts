@@ -15,6 +15,7 @@ import { frErrorCodes } from './fr_error_codes'
 import { frFirstRun } from './fr_first_run'
 import { frGatewayHost } from './fr_gateway_host'
 import { frImageBrief } from './fr_image_brief'
+import { frImagePins } from './fr_image_pins'
 import { frInbox } from './fr_inbox'
 import { frLocalModels } from './fr_local_models'
 import { frMemoryLayers } from './fr_memory_layers'
@@ -39,6 +40,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  imagePins: frImagePins,
   catalog: {
     searchCategories: 'Rechercher des catégories',
     noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,

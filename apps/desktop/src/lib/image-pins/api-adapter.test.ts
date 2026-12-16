@@ -1,0 +1,123 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+
+const hermesApi = vi.fn()
+const resolveSessionOwner = vi.fn()
+
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  capabilityScoped: (scope: { connectionId?: null | string; profile?: string }) => ({
+    ...(scope.connectionId ? { connectionId: scope.connectionId } : {}),
+    profile: scope.profile,
+    priority: 'foreground'
+  }),
+  hermesApi: (request: unknown) => hermesApi(request)
+}))
+vi.mock('@/app/session/hooks/use-session-actions/utils', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  resolveSessionOwner: (id: null | string) => resolveSessionOwner(id)
+}))
+
+const { imagePinApiAdapter, imagePinSourcePath } = await import('./api-adapter')
+
+const TARGET = { model: 'edit-1', provider: 'W30 edit fixture', provider_id: 'w30fixture' }
+const SHA = 'a'.repeat(64)
+
+describe('image pin API adapter', () => {
+  beforeEach(() => {
+    hermesApi.mockReset()
+    resolveSessionOwner.mockReset()
+  })
+
+  it('routes target and edit to the chat owner and sends the real file path, digest and confirmed target', async () => {
+    resolveSessionOwner.mockResolvedValue({ connectionId: 'box-2', profile: 'designer', targetProfile: 'art' })
+    hermesApi.mockResolvedValueOnce({ notice: 'approx', reason: null, supports_edit: true, target: TARGET })
+
+    const capability = await imagePinApiAdapter.capability({
+      path: 'file:///home/u/.hermes/cache/images/a.png',
+      sessionId: 's1'
+    })
+
+    expect(resolveSessionOwner).toHaveBeenCalledWith('s1')
+    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+      connectionId: 'box-2',
+      path: '/api/image-pins/target?profile=art',
+      profile: 'art'
+    })
+    expect(capability).toMatchObject({ kind: 'supported', model: 'edit-1', provider: 'W30 edit fixture' })
+
+    hermesApi.mockResolvedValueOnce({ image: '/home/u/.hermes/cache/images/edit.png', notice: 'approx' })
+    const result = await imagePinApiAdapter.submit({
+      confirmed: capability as Extract<typeof capability, { kind: 'supported' }>,
+      coordinateSpace: 'normalized',
+      pins: [{ note: 'red cup', number: 2, x: 0.25, y: 0.6 }],
+      sourceSha256: SHA,
+      sourceUrl: 'data:image/png;base64,xx'
+    })
+
+    expect(hermesApi.mock.calls[1][0]).toMatchObject({
+      body: {
+        confirmed: true,
+        pins: [{ note: 'red cup', x: 0.25, y: 0.6 }],
+        source: { path: '/home/u/.hermes/cache/images/a.png', sha256: SHA },
+        target: TARGET
+      },
+      connectionId: 'box-2',
+      method: 'POST',
+      timeoutMs: 300_000,
+      path: '/api/image-pins/edit?profile=art'
+    })
+    expect(result).toEqual({
+      image: '/home/u/.hermes/cache/images/edit.png',
+      notice: 'approx',
+      ok: true,
+      route: { connectionId: 'box-2', profile: 'art' }
+    })
+
+    // A refused edit keeps its code so the UI can drop pins / re-confirm.
+    hermesApi.mockRejectedValueOnce(
+      new Error('409: {"detail":{"code":"source_changed","sha256":"b","message":"changed"}}')
+    )
+    expect(
+      await imagePinApiAdapter.submit({
+        confirmed: capability as Extract<typeof capability, { kind: 'supported' }>,
+        coordinateSpace: 'normalized',
+        pins: [{ note: 'x', number: 1, x: 0, y: 0 }],
+        sourceSha256: SHA,
+        sourceUrl: ''
+      })
+    ).toEqual({ code: 'source_changed', error: 'changed', ok: false })
+  })
+
+  it('never calls the backend without a local file or a known owner, and reports a text-only backend', async () => {
+    expect(imagePinSourcePath('https://cdn.example/x.png')).toBeNull()
+    expect(imagePinSourcePath('images/x.png')).toBeNull()
+    expect(await imagePinApiAdapter.capability({ path: 'https://cdn.example/x.png', sessionId: 's1' })).toEqual({
+      kind: 'unsupported',
+      reason: 'source-not-local'
+    })
+
+    resolveSessionOwner.mockResolvedValue(undefined)
+    expect(await imagePinApiAdapter.capability({ path: '/a/x.png', sessionId: null })).toEqual({
+      kind: 'unsupported',
+      reason: 'no-profile'
+    })
+    expect(hermesApi).not.toHaveBeenCalled()
+
+    resolveSessionOwner.mockResolvedValue('default')
+    hermesApi.mockResolvedValueOnce({
+      reason: 'edit_unsupported',
+      supports_edit: false,
+      target: { ...TARGET, model: 'txt' }
+    })
+    expect(await imagePinApiAdapter.capability({ path: '/a/x.png', sessionId: 's2' })).toEqual({
+      kind: 'unsupported',
+      model: 'txt',
+      provider: 'W30 edit fixture',
+      reason: 'provider-cannot-edit'
+    })
+    expect(hermesApi.mock.calls[0][0]).toMatchObject({
+      path: '/api/image-pins/target?profile=default',
+      profile: 'default'
+    })
+  })
+})

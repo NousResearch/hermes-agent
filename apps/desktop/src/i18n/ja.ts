@@ -15,6 +15,7 @@ import { jaErrorCodes } from './ja_error_codes'
 import { jaFirstRun } from './ja_first_run'
 import { jaGatewayHost } from './ja_gateway_host'
 import { jaImageBrief } from './ja_image_brief'
+import { jaImagePins } from './ja_image_pins'
 import { jaInbox } from './ja_inbox'
 import { jaLocalModels } from './ja_local_models'
 import { jaMemoryLayers } from './ja_memory_layers'
@@ -38,6 +39,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  imagePins: jaImagePins,
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

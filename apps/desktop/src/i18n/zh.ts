@@ -16,6 +16,7 @@ import { zhErrorCodes } from './zh_error_codes'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
 import { zhImageBrief } from './zh_image_brief'
+import { zhImagePins } from './zh_image_pins'
 import { zhInbox } from './zh_inbox'
 import { zhLocalModels } from './zh_local_models'
 import { zhMemoryLayers } from './zh_memory_layers'
@@ -37,6 +38,7 @@ import { zhUpdateChannel } from './zh_update_channel'
 import { zhUpdateWait } from './zh_update_wait'
 
 export const zhOverrides = {
+  imagePins: zhImagePins,
   githubPrLink: {
     stateMerged: '已合并',
     stateOpen: '开放',

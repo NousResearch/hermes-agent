@@ -328,9 +328,11 @@ class TestGenerate:
         with patch(_RUNTIME, return_value=_runtime_ok()), \
              patch("requests.post", return_value=_mock_chat_response([_PNG_DATA_URI])) as mock_post, \
              patch("plugins.image_gen.openrouter.save_b64_image", return_value=Path("/tmp/x.png")):
-            _openrouter().generate(
+            result = _openrouter().generate(
                 prompt="a pet", aspect_ratio="square", reference_images=[str(ref)]
             )
+
+        assert result["modality"] == "image"
 
         payload = mock_post.call_args.kwargs["json"]
         assert payload["modalities"] == ["image", "text"]

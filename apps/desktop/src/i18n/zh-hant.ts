@@ -13,10 +13,12 @@ import { zhHantCommon } from './zh-hant_common'
 import { zhHantConnectors } from './zh-hant_connectors'
 import { zhHantDiagnostics } from './zh-hant_diagnostics'
 import { zhHantFirstRun } from './zh-hant_first_run'
+import { zhHantImagePins } from './zh-hant_image_pins'
 import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  imagePins: zhHantImagePins,
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

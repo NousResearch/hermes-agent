@@ -29,6 +29,7 @@ import type { GatewayAutostartCopy } from './types_gateway_autostart'
 import type { GatewayHostTranslations } from './types_gateway_host'
 import type { GithubPrLinkCopy } from './types_github_pr'
 import type { ImageBriefCopy } from './types_image_brief'
+import type { ImagePinsCopy } from './types_image_pins'
 import type { InboxCopy } from './types_inbox'
 import type { LinearIssueLinkCopy } from './types_linear_issue'
 import type { MemoryLayersTranslations } from './types_memory_layers'
@@ -120,6 +121,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   inbox: InboxCopy
   firstRun: FirstRunCopy
   externalOpenFailed: ExternalOpenFailedCopy
+  /** Lightbox correction pins (WORK-030). */
+  imagePins: ImagePinsCopy
   githubPrLink: GithubPrLinkCopy
   linearIssueLink: LinearIssueLinkCopy
   intro: {

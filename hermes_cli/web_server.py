@@ -830,6 +830,7 @@ from hermes_cli.web_routers import (
     webapp_access as _webapp_access_routes,
     ui_preferences as _ui_preferences_routes,
     image_brief as _image_brief_routes,
+    image_pins as _image_pins_routes,
     gateway_connections as _gateway_connections_routes,
     gateway_connections_reach as _gateway_connections_reach_routes,
     webapp_relay_proxy as _webapp_relay_proxy_routes,
@@ -876,6 +877,7 @@ app.include_router(_profiles_routes.router)
 app.include_router(_skills_routes.router)
 app.include_router(_tools_routes.router)
 app.include_router(_image_brief_routes.router)
+app.include_router(_image_pins_routes.router)
 app.include_router(_analytics_routes.router)
 app.include_router(_chat_ws_routes.router)
 app.include_router(_chat_workspaces_routes.router)

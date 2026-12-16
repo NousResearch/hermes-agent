@@ -133,3 +133,67 @@ def test_xai_edit_under_a_brief_refuses_instead_of_billing_the_fallback_model(mo
     image_brief.clear_brief()
     ig._handle_image_generate(edit)
     assert posted == [plugin._EDIT_FALLBACK_MODEL]
+
+
+def _edit_source(home) -> str:
+    path = home / "src.png"
+    path.write_bytes(base64.b64decode(_PNG))
+    return str(path)
+
+
+def test_pinned_edit_submits_the_checked_model_and_honours_the_brief(monkeypatch, _home):
+    """A pinned-correction edit runs the route it checked: a config edit landing after that check
+    cannot move the submitted model, and a brief left unconfirmed or confirmed elsewhere refuses."""
+    from tools import image_generation_tool as ig
+
+    sent: list = []
+    provider, wire = _openai(monkeypatch, sent)
+    plugin = importlib.import_module("plugins.image_gen.openai")
+    images = SimpleNamespace(edit=lambda **req: sent.append(f"{req['model']}/{req.get('quality')}")
+                             or SimpleNamespace(data=[SimpleNamespace(b64_json=_PNG, url=None)], usage=None))
+    monkeypatch.setattr(plugin, "_build_client", lambda *a: SimpleNamespace(images=images))
+    model_a, model_b = wire
+    image_gen_registry.register_provider(provider)
+    _config(_home, "openai", model_a)
+    target = ig.pinned_edit_target()
+    assert target["supports_edit"] and target["target"]["model"] == model_a
+    real_route = ig._resolve_image_route
+
+    def _route_then_config_edit():
+        route = real_route()
+        _config(_home, "openai", model_b)  # a concurrent `hermes tools` / dashboard edit
+        return route
+
+    monkeypatch.setattr(ig, "_resolve_image_route", _route_then_config_edit)
+    result = ig.run_confirmed_edit(target["target"], "p", _edit_source(_home), "square")
+    assert result.get("success") is True and sent == [wire[model_a]], result
+    monkeypatch.setattr(ig, "_resolve_image_route", real_route)
+
+    # Brief confirmed for model A while the active route (and the shown target) is now model B.
+    image_brief.save_brief(image_brief.confirm({}, {**ig.active_image_shapes(), "model": model_a}))
+    now = ig.pinned_edit_target()["target"]
+    assert ig.run_confirmed_edit(now, "p", _edit_source(_home), "square")["error_type"] == "brief_blocked"
+    image_brief.save_brief({"shape": "square", "edited": True})  # edited after confirming, not reconfirmed
+    assert ig.run_confirmed_edit(now, "p", _edit_source(_home), "square")["error_type"] == "brief_blocked"
+    assert sent == [wire[model_a]]
+
+
+def test_pinned_edit_never_swaps_in_another_model(monkeypatch, _home):
+    """xAI's edit-model swap and an unknown FAL model's default fallback both refuse up front."""
+    from tools import image_generation_tool as ig
+
+    plugin = importlib.import_module("plugins.image_gen.xai")
+    posted: list = []
+    monkeypatch.setattr(plugin, "resolve_xai_http_credentials", lambda: {"api_key": "k", "provider": "xai"})
+    monkeypatch.setattr(plugin, "_live_models", dict)
+    monkeypatch.setattr(plugin, "post_json", lambda url, *, payload, **kw: posted.append(payload["model"]))
+    image_gen_registry.register_provider(plugin.XAIImageGenProvider())
+    _config(_home, "xai", "grok-imagine-image")
+    target = ig.pinned_edit_target()["target"]
+    refused = ig.run_confirmed_edit(target, "p", _edit_source(_home), "square")
+    assert "cannot edit images" in refused.get("error", "") and posted == [], refused
+
+    (_home / "config.yaml").write_text(json.dumps({"image_gen": {"model": "not-a-fal-model"}}), encoding="utf-8")
+    state = ig.pinned_edit_target()
+    assert (state["target"]["provider_id"], state["supports_edit"], state["reason"]) == ("fal", False, "edit_unsupported")
+    assert ig.run_confirmed_edit(state["target"], "p", _edit_source(_home), "square")["error_type"] == "stale_target"

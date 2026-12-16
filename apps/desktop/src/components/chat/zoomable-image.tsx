@@ -7,7 +7,8 @@ import { Dialog, DialogContent } from '@/components/ui/dialog'
 import { useZoomPan } from '@/components/ui/use-zoom-pan'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
-import { ChevronLeft, ChevronRight, Download, ZoomIn, ZoomOut } from '@/lib/icons'
+import { ChevronLeft, ChevronRight, Download, Pin, ZoomIn, ZoomOut } from '@/lib/icons'
+import type { ImagePinSourceRef } from '@/lib/image-pins/adapter'
 import {
   LIGHTBOX_SRC_ATTR,
   lightboxNeighbors,
@@ -17,6 +18,8 @@ import {
 } from '@/lib/lightbox-gallery'
 import { cn } from '@/lib/utils'
 import { $transcriptLightbox, closeTranscriptLightbox, openTranscriptLightbox } from '@/store/transcript-lightbox'
+
+import { ImagePinMarkers, ImagePinPanel, useImagePinEditor } from './image-pin-editor'
 
 export interface ZoomableImageProps extends ComponentProps<'img'> {
   /** Classes for the click target around the image, e.g. a definite height inside a reserved frame. */
@@ -28,6 +31,8 @@ export interface ZoomableImageProps extends ComponentProps<'img'> {
    * zoom view and Save action use the original — so a click-to-zoom shows real
    * detail instead of an upscaled thumbnail. Defaults to `src`. */
   zoomSrc?: string
+  /** The file this image was read from and its chat, for pinned corrections (WORK-030). */
+  pinSource?: ImagePinSourceRef | null
 }
 
 export interface ImageActionCopy {
@@ -52,6 +57,7 @@ export function ZoomableImage({
   src,
   zoomSrc,
   alt,
+  pinSource,
   slot,
   ...props
 }: ZoomableImageProps) {
@@ -122,6 +128,8 @@ export function ZoomableImage({
           onClick={download}
           onOpenChange={open => (open ? openTranscriptLightbox(fullSrc) : closeTranscriptLightbox(fullSrc))}
           open={lightboxOpen}
+          pinEditing
+          pinSource={pinSource}
           // Closing returns to this image's own thumbnail, also when the
           // viewer was opened on another one and stepped here. A step away
           // hands the open viewer to the next image, which keeps focus.
@@ -134,6 +142,24 @@ export function ZoomableImage({
   )
 }
 
+function lightboxLayout(editing: boolean, panning: boolean, scale: number) {
+  return {
+    body: editing
+      ? 'grid h-[calc(100dvh-3rem)] grid-rows-[minmax(0,1fr)_auto_auto] items-center justify-items-center gap-2 overflow-hidden p-0 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)_auto] lg:gap-4'
+      : 'flex flex-col items-center gap-4 overflow-visible p-0',
+    shell: cn(
+      'border-0 bg-transparent! shadow-none!',
+      editing
+        ? 'w-[calc(100vw-2rem)] max-h-[calc(100dvh-3rem)] max-w-none'
+        : 'w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]'
+    ),
+    stage: editing
+      ? 'grid size-full min-h-0 min-w-0 place-items-center overflow-hidden [container-type:size]'
+      : 'contents',
+    cursor: panning ? 'grabbing' : editing ? 'crosshair' : scale > 1 ? 'grab' : 'zoom-out'
+  }
+}
+
 export function ImageLightbox({
   alt,
   copy,
@@ -141,6 +167,8 @@ export function ImageLightbox({
   onClick,
   onOpenChange,
   open,
+  pinEditing = false,
+  pinSource,
   returnFocus,
   saving,
   src
@@ -152,12 +180,22 @@ export function ImageLightbox({
   onClick: () => void
   onOpenChange: (open: boolean) => void
   open: boolean
+  /** Offer the explicit "Mark corrections" mode (pins bound to the image bytes). Off for viewers of user-picked files. */
+  pinEditing?: boolean
+  /** The file the image came from and its chat; pinned edits are routed to that chat's owner. */
+  pinSource?: ImagePinSourceRef | null
   /** Where focus goes on close (null: leave it to the viewer that replaced this one); defaults to the opener. */
   returnFocus?: () => HTMLElement | null
   saving: boolean
   src: string
 }) {
+  const { t } = useI18n()
   const openerRef = useRef<HTMLElement | null>(null)
+  const imgRef = useRef<HTMLImageElement | null>(null)
+  // Marking mode is entered explicitly from the toolbar and never survives a close.
+  const [marking, setMarking] = useState(false)
+  const editing = pinEditing && open && marking
+  const pins = useImagePinEditor({ editing, pinSource, src })
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
   const step = (target: null | string | undefined) => {
@@ -173,31 +211,43 @@ export function ImageLightbox({
   // zoom). `moved` lets a clean click close while pans/pinches leave it open.
   const { moved, panning, ref, reset, scale, stageProps, style, zoomIn, zoomOut } = useZoomPan<HTMLDivElement>({
     enabled: open,
-    onSwipe: direction => step(direction > 0 ? gallery?.next : gallery?.previous)
+    // A swipe while marking would leave the image under the pins.
+    onSwipe: direction => !editing && step(direction > 0 ? gallery?.next : gallery?.previous)
   })
 
   // Reset zoom whenever the lightbox opens.
   useEffect(() => {
     if (open) {
       reset()
+    } else {
+      setMarking(false)
     }
   }, [open, reset])
 
   // A clean click anywhere on the stage closes: on the image, or on the empty
   // part of its box a zoomed-out image no longer covers.
-  const onStageClick = () => {
-    if (!moved) {
-      onOpenChange(false)
+  // While marking, a clean click places a pin at that spot instead.
+  const onStageClick = (event: { clientX: number; clientY: number }) => {
+    if (moved) {
+      return
     }
+
+    if (editing) {
+      pins.place(event.clientX, event.clientY, imgRef.current)
+
+      return
+    }
+
+    onOpenChange(false)
   }
 
-  const cursor = scale > 1 ? (panning ? 'grabbing' : 'grab') : 'zoom-out'
+  const layout = lightboxLayout(editing, panning, scale)
 
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
-        bodyClassName="flex flex-col items-center gap-4 overflow-visible p-0"
-        className="w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]"
+        bodyClassName={layout.body}
+        className={layout.shell}
         // The media-lightbox shell variant. styles.css paints every
         // [data-slot='dialog-content'] with the themed elevated background +
         // --shadow-md — fine for opaque dialogs, but this shell is meant to be
@@ -228,7 +278,7 @@ export function ImageLightbox({
           // thumbnail's ancestors, and the plugin catalog dialog pages on them.
           event.stopPropagation()
 
-          if (hasGallery) {
+          if (hasGallery && !editing) {
             event.preventDefault()
             step(event.key === 'ArrowLeft' ? gallery?.previous : gallery?.next)
           }
@@ -240,33 +290,39 @@ export function ImageLightbox({
         overlayClassName="media-lightbox-overlay bg-black/60"
         showCloseButton={false}
       >
-        <div
-          className="group/lightbox relative inline-block"
-          onClick={onStageClick}
-          ref={ref}
-          style={{ cursor, touchAction: 'none' }}
-          {...stageProps}
-        >
-          <img
-            alt={alt ?? ''}
-            className={cn(
-              'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
-              panning && 'cursor-grabbing'
-            )}
-            src={src}
-            style={style}
-          />
-          {/* A box carrying the image's own transform, so the Save button rides
+        <div className={layout.stage}>
+          <div
+            className="group/lightbox relative inline-block"
+            onClick={onStageClick}
+            ref={ref}
+            style={{ cursor: layout.cursor, touchAction: 'none' }}
+            {...stageProps}
+          >
+            <img
+              alt={alt ?? ''}
+              className={cn(
+                'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
+                editing && 'max-h-[100cqh] max-w-[100cqw] sm:max-h-[100cqh] sm:max-w-[100cqw]',
+                panning && 'cursor-grabbing'
+              )}
+              onLoad={pins.rehash}
+              ref={imgRef}
+              src={src}
+              style={style}
+            />
+            {/* A box carrying the image's own transform, so the Save button rides
               the visible image's top-right corner at any zoom or pan; the
               button undoes the scale to keep its size. */}
-          <div className="pointer-events-none absolute inset-0" style={style}>
-            <ImageActionButton
-              className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
-              copy={copy}
-              onClick={onClick}
-              saving={saving}
-              style={{ transform: `scale(${1 / scale})` }}
-            />
+            <div className="pointer-events-none absolute inset-0" style={style}>
+              <ImageActionButton
+                className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
+                copy={copy}
+                onClick={onClick}
+                saving={saving}
+                style={{ transform: `scale(${1 / scale})` }}
+              />
+              {editing && <ImagePinMarkers editor={pins} scale={scale} />}
+            </div>
           </div>
         </div>
         {/* Rendered in normal flow below the stage (HADESK-482) rather than `fixed` inside the
@@ -279,7 +335,7 @@ export function ImageLightbox({
         >
           {hasGallery && (
             <ToolbarButton
-              disabled={!gallery?.previous}
+              disabled={!gallery?.previous || editing}
               label={copy.previousImage}
               onClick={() => step(gallery?.previous)}
             >
@@ -300,12 +356,31 @@ export function ImageLightbox({
           <ToolbarButton disabled={scale >= 8} label={copy.zoomIn} onClick={() => zoomIn()}>
             <ZoomIn className="size-4" />
           </ToolbarButton>
+          {pinEditing && (
+            <button
+              aria-label={marking ? t.imagePins.stopMarking : t.imagePins.markCorrections}
+              aria-pressed={marking}
+              className={cn(
+                'grid size-8 place-items-center rounded-full text-muted-foreground transition-colors hover:bg-accent hover:text-foreground',
+                marking && 'bg-accent text-foreground'
+              )}
+              onClick={() => setMarking(value => !value)}
+              type="button"
+            >
+              <Pin className="size-4" />
+            </button>
+          )}
           {hasGallery && (
-            <ToolbarButton disabled={!gallery?.next} label={copy.nextImage} onClick={() => step(gallery?.next)}>
+            <ToolbarButton
+              disabled={!gallery?.next || editing}
+              label={copy.nextImage}
+              onClick={() => step(gallery?.next)}
+            >
               <ChevronRight className="size-4" />
             </ToolbarButton>
           )}
         </div>
+        {editing && <ImagePinPanel editor={pins} src={src} />}
       </DialogContent>
     </Dialog>
   )

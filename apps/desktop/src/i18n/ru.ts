@@ -14,6 +14,7 @@ import { ruErrorCard } from './ru_error_codes'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
 import { ruImageBrief } from './ru_image_brief'
+import { ruImagePins } from './ru_image_pins'
 import { ruInbox } from './ru_inbox'
 import { ruMemoryLayers } from './ru_memory_layers'
 import { ruModelMenu } from './ru_model_menu'
@@ -36,6 +37,7 @@ import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  imagePins: ruImagePins,
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',

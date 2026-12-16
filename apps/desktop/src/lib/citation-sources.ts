@@ -358,7 +358,7 @@ const SECTION_END_RE = /^[ \t]{0,3}#{1,6}(?:[ \t]|$)/
  */
 export function collectCitationSources(text: string): Map<string, CitationSource | null> {
   const sources = new Map<string, CitationSource | null>()
-  const lines = text.split('\n')
+  const lines = text.split(/\r?\n/)
   const code = markdownCodeLines(lines)
   const headerIndex = lastSourcesHeader(lines, code)
 

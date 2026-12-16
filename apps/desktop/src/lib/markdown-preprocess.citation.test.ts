@@ -162,11 +162,10 @@ describe('citation markers inside authored links', () => {
 
       expect(reply(`${head}${tail}${SOURCES}`)).toContain('Read the [manual].')
       expect(linked).toContain('Read the [manual][3].')
+      expect(linked).toContain('More text.[\\[1\\]](#cite/1)')
       expect(linked).toContain('[chart[1]](https://example.net/c "Fig [2]")')
       expect(reply(`${head}${tail}${SOURCES}`)).toContain('Read the [manual].')
     }
-
-    expect(preprocessMarkdown(`${head}${tail}${definition}${SOURCES}`)).toContain('More text.[\\[1\\]](#cite/1)')
   })
 
   it('keeps a literal U+E005 the reply itself holds', () => {

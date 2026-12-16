@@ -53,6 +53,8 @@ const COMPARED_FIELDS = [
   'interrupted',
   // Hides the stopped mark of a reply the next turn went on with.
   'continued',
+  // Ends the reply's work fold: an unprompted turn (cron output, bot message) started after it.
+  'hiddenPromptAfter',
   // Not painted, but the view's copy can seed session state again (resume
   // reads $messages), so a started queued turn must reach it.
   'queuedTurnStarted',

@@ -183,6 +183,36 @@ def test_fail_fast_preserves_finished_work_stops_the_writers_and_names_the_trigg
     assert result["fail_fast"]["trigger_task_index"] == 1 and result["fail_fast"]["trigger_key"] == "item-1"
 
 
+def test_stale_monitor_only_charges_time_to_the_group_holding_the_slot(monkeypatch):
+    from agent.subagents import background as bg
+    from agent.subagents.batch import _dispatch_unit
+
+    records = {}
+    monkeypatch.setattr(bg, "_records", records)
+    monkeypatch.setattr(bg, "dispatch_async_delegation_batch", lambda **kw: kw)
+    tasks = _tasks(2)
+    children = [_Child(i) for i in range(2)]
+    from agent.subagents.waves import WaveGate
+    from types import SimpleNamespace
+
+    gate = WaveGate(tasks, children, 1, None, False)
+    for i, child in enumerate(children):
+        unit = SimpleNamespace(children=[(i, tasks[i], child)], task_list=tasks, waves=gate, unit_key=(i,),
+                               context=None, top_role="leaf", creds={"model": "m"}, live_writers=[])
+        dispatch = _dispatch_unit(unit, str(i), None, {})
+        records[i] = dict(status="running", delegation_id=str(i), _started=True,
+                          progress_fn=dispatch["progress_fn"], _progress_ts=1)
+    assert gate._acquire((0,), 0, children[0], None) is None
+    bg._sweep_stale_locked(1)
+    later = bg._STALE_IDLE_SECONDS + 2
+    stalled, _, _ = bg._sweep_stale_locked(later)
+    assert [row[0] for row in stalled] == ["0"]
+    gate._finish((0,), 0, _entry(0))
+    assert gate._acquire((1,), 1, children[1], None) is None
+    assert not bg._sweep_stale_locked(later * 2)[0]
+    assert [row[0] for row in bg._sweep_stale_locked(later * 3)[0]] == ["1"]
+
+
 def test_fail_fast_leaves_other_delivery_groups_running(monkeypatch):
     from tests.tools.test_async_delegation import _drain_one
 

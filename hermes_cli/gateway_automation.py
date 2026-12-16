@@ -66,11 +66,13 @@ class _Remote:
         error = reply.get("error")
         if error:
             raise _ERRORS.get(error.get("type"), RuntimeError)(error.get("message") or "")
+        if call == "state":
+            return True  # A successful read, including a cleared goal.
         value = _decode(reply.get("value"))
         return self._state if isinstance(value, str) and value == reply.get("state") and value else value
 
-    def refresh(self):
-        self._rpc("state")
+    def refresh(self) -> bool:
+        return bool(self._rpc("state"))
 
 
 class GatewayGoalManager(_Remote):

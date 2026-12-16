@@ -163,3 +163,90 @@ def test_due_loop_does_not_swallow_a_parked_goals_first_idle_wakeup(cli, monkeyp
     viewer._last_goal_barrier_check = viewer._last_loop_tick_check = 0.0
     CLITuiRuntimeMixin._tui_idle_tick(viewer)
     assert viewer._pending_input.empty()
+
+
+@pytest.fixture
+def viewer(cli, monkeypatch):
+    import queue
+    from unittest.mock import Mock
+
+    from cli import HermesCLI
+
+    viewer = HermesCLI.__new__(HermesCLI)
+    viewer.session_id = cli.cli.session_id
+    viewer._session_db = cli.cli._session_db
+    viewer._gateway_session_open = True
+    viewer._pending_input = queue.Queue()
+    viewer._pending_resume_sessions = []
+    viewer._typed_voice_stop = viewer.handle_bang_shell = lambda text: False
+    viewer._turn_summary_begin = viewer._tui_after_turn = lambda: None
+    viewer._app = Mock()
+    viewer.chat = Mock()
+    viewer._print_user_message_preview = Mock()
+    monkeypatch.setattr('cli._cprint', lambda *args: None)
+
+    return viewer
+
+
+@pytest.mark.parametrize('gateway', [False, True], ids=['local', 'gateway'])
+@pytest.mark.parametrize('change', ['clear', 'replace', 'same-text', 'pause', 'unchanged'])
+def test_queued_goal_is_checked_again_before_preview_and_chat(viewer, gateway, change):
+    """A second viewer can change the goal while its wakeup sits in the classic CLI queue."""
+    import time
+
+    from hermes_cli.goals import GoalManager
+
+    if not gateway:
+        viewer._session_db = None
+    writer = GoalManager(session_id=viewer.session_id)
+    writer.set('finish the migration')
+
+    def queue_wakeup():
+        writer.wait_for_seconds(60)
+        writer.state.waiting_until = time.time() - 1
+        writer._save()
+        viewer._get_goal_manager().refresh()
+        viewer._last_goal_barrier_check = 0.0
+        viewer._maybe_resume_parked_goal()
+        assert not viewer._pending_input.empty()
+
+    queue_wakeup()
+    if change == 'clear':
+        writer.clear()
+    elif change == 'pause':
+        writer.pause()
+    elif change in ('replace', 'same-text'):
+        writer.set('replace the deployment' if change == 'replace' else 'finish the migration')
+
+    queued = viewer._pending_input.get_nowait()
+    viewer._tui_process_one_input(queued)
+    if change != 'unchanged':
+        viewer._print_user_message_preview.assert_not_called()
+        viewer.chat.assert_not_called()
+        if change == 'clear':
+            # Identical text typed by a user is not a synthetic continuation.
+            viewer._tui_process_one_input(str(queued))
+            viewer.chat.assert_called_once()
+        if change != 'replace':
+            return
+        queue_wakeup()
+        viewer._tui_process_one_input(viewer._pending_input.get_nowait())
+
+    viewer.chat.assert_called_once()
+    assert viewer.chat.call_args.args[0] == writer.next_continuation_prompt()
+
+
+def test_post_turn_continuation_does_not_use_cached_state_on_gateway_disconnect(cli, viewer, monkeypatch):
+    from unittest.mock import Mock
+
+    from hermes_cli.gateway_client import GatewayClientError
+
+    monkeypatch.setattr('hermes_cli.goals.manager.judge_goal',
+                        lambda *a, **k: ('continue', 'more work', False, None, False))
+    viewer._get_goal_manager().set('finish the migration')
+    viewer.conversation_history = [{'role': 'assistant', 'content': 'started the migration'}]
+    viewer._maybe_continue_goal_after_turn()
+    monkeypatch.setattr(cli.conn, 'call', Mock(side_effect=GatewayClientError('disconnected')))
+    viewer._tui_process_one_input(viewer._pending_input.get_nowait())
+    viewer._print_user_message_preview.assert_not_called()
+    viewer.chat.assert_not_called()

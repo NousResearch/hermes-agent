@@ -78,6 +78,31 @@ def _goal_blocks_loop_tick(mgr) -> bool:
     return goal_blocks_loop_tick(mgr.session_id)
 
 
+class _GoalContinuation(str):
+    """A synthetic queue entry, distinct from user input even when the text is identical."""
+
+    session_id: str
+    identity: tuple
+
+    def __new__(cls, prompt, mgr):
+        from hermes_cli.goals.manager import _identity
+        item = super().__new__(cls, prompt)
+        item.session_id = mgr.session_id
+        item.identity = _identity(mgr.state)
+        return item
+
+    def is_current(self, cli) -> bool:
+        from hermes_cli.goals.manager import _identity
+        mgr = cli._get_goal_manager()
+        if mgr is None or mgr.session_id != self.session_id:
+            return False
+        if mgr.refresh() is False:  # The gateway could not refresh its cached state.
+            return False
+        state = mgr.state
+        return (state is not None and _identity(state) == self.identity
+                and self == mgr.next_continuation_prompt())
+
+
 class CLILoopsMixin:
     """Simple slash-command wrappers plus goal/heartbeat/loop manager hooks for the interactive CLI"""
 
@@ -739,7 +764,7 @@ class CLILoopsMixin:
             if prompt:
                 from cli import _DIM, _RST, _cprint
                 _cprint(f"  {_DIM}{t('cli.goal.barrier_lifted')}{_RST}")
-                self._pending_input.put(prompt)
+                self._pending_input.put(_GoalContinuation(prompt, mgr))
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
 
@@ -915,6 +940,6 @@ class CLILoopsMixin:
             prompt = decision.get("continuation_prompt")
             if prompt:
                 try:
-                    self._pending_input.put(prompt)
+                    self._pending_input.put(_GoalContinuation(prompt, mgr))
                 except Exception as exc:
                     logging.debug("goal continuation enqueue failed: %s", exc)

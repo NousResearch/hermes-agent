@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ Worktree создан, но войти в него не удалось: {error}"
       ready: "✅ Worktree готов: {path}"
       tools_in_worktree: "Терминал и файловые инструменты теперь работают в worktree."
+      setup_running: "⏳ Подготовка worktree идёт в фоне; /worktree покажет, когда он будет готов."
+      setup_status: "Подготовка worktree: {status}"
     personality:
       title: "(^o^)/ Личности"
       none_option: "(без наложения личности)"

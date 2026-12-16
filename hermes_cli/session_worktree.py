@@ -36,6 +36,9 @@ def create() -> dict | None:
         # The session's frozen cwd keeps this checkout; name the store from creation so a
         # launcher killed with its terminal still leaves the tree to its sessions.
         wt_info = _setup_worktree(retain_db=_retention_store())
+        if wt_info:
+            from hermes_cli.worktree_ops import _bootstrap_lane
+            _bootstrap_lane(wt_info)
     except Exception as exc:  # health: allow BLE001 -- every failure is told to the user and the launch stops
         print(f"✗ Failed to create the session worktree: {exc}", file=sys.stderr)
     return wt_info

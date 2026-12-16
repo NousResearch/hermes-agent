@@ -2969,6 +2969,8 @@ cli:
       enter_failed: "⚠ Worktree criado, mas não foi possível entrar nele: {error}"
       ready: "✅ Worktree pronto: {path}"
       tools_in_worktree: "As ferramentas de terminal e de arquivos agora operam no worktree."
+      setup_running: "⏳ A preparação do worktree está rodando em segundo plano; /worktree mostra quando estiver pronto."
+      setup_status: "Preparação do worktree: {status}"
     personality:
       title: "(^o^)/ Personalidades"
       none_option: "(sem camada de personalidade)"

@@ -48,6 +48,22 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   deleteConfirm: '这会从 Hermes 中移除已保存的项目。文件、git 仓库和工作树保持不变。',
   startWork: '新建工作树',
   newWorktreeTitle: '新建工作树',
+  laneSetupOptIn: count => `运行项目准备（${count} 项）`,
+  laneSetupOptInHint: '在新工作树中运行你已批准的准备任务。聊天会立即打开。',
+  laneSetupTitle: '工作树准备',
+  laneSetupRunning: branch => `正在准备 ${branch}…`,
+  laneSetupReady: (branch, count) => `${branch} 已就绪：${count} 项准备任务已通过。`,
+  laneSetupNotReady: branch => `${branch} 可以使用，但尚未就绪。工作树已保留。`,
+  laneSetupRetry: host => (host ? `在 ${host}（远程主机）上重试：` : '在这台电脑上重试：'),
+  laneSetupReason: status =>
+    ({
+      cancelled: '已取消',
+      changed: '脚本在批准后已更改',
+      error: '无法启动',
+      failed: '失败',
+      needs_consent: '尚未批准',
+      timed_out: '已超时'
+    })[status] ?? status,
   newWorktreeDesc: '为这个工作树命名分支。',
   branchPlaceholder: '例如 my-feature',
   branchOff: () => ({ after: ' 分支', before: '从 ' }),

@@ -8,6 +8,7 @@ import concurrent.futures
 import json
 import logging
 import os
+import shlex
 import re
 import shutil
 import subprocess
@@ -473,6 +474,47 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     print(f"  Branch: {branch_name}")
     print(f"  Base:   {base_label}")
     return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref}
+
+
+_LANE_SETUP_REASON = {"failed": "failed", "needs_consent": "needs approval", "cancelled": "was cancelled"}
+
+
+def _bootstrap_lane(info: dict[str, str]) -> Optional[str]:
+    """Run the user's ``hooks.project_setup`` ``phase: worktree`` tasks in a new lane and say whether
+    it is ready. Returns the setup status (None = no tasks configured). Never removes the lane."""
+    try:
+        from agent import project_setup
+        from hermes_cli.config import load_config
+        report = project_setup.bootstrap_lane(load_config(), lane=info["path"], repo_root=info["repo_root"])
+    except Exception:  # health: allow BLE001 -- setup is advisory; the lane is already usable
+        logger.debug("lane setup failed to start", exc_info=True)
+        return None
+    if report is None:
+        return None
+    info["setup"] = report["status"]
+    if report["status"] == "ready":
+        _cprint(f"\033[32m✓ Lane setup ready:\033[0m {len(report['tasks'])} task(s) passed")
+        return report["status"]
+    bad = next((t for t in report["tasks"] if t["status"] not in ("ok", "skipped")), report["tasks"][0])
+    detail = {"failed": f"exit {bad.get('returncode')}", "timed_out": "timed out", "error": str(bad.get("error")),
+              "changed": "script changed since approval", "needs_consent": "not approved yet",
+              "cancelled": "cancelled"}.get(bad["status"], bad["status"])
+    _cprint(f"\033[33m⚠ Lane setup {_LANE_SETUP_REASON.get(report['status'], report['status'])}:\033[0m "
+            f"{bad['command']} ({detail})")
+    print("  The lane is usable but NOT ready.")
+    print(f"  Retry: hermes{_profile_flag()} hooks setup --phase worktree --project {shlex.quote(info['path'])}")
+    return report["status"]
+
+
+def _profile_flag() -> str:
+    """`` -p <name>`` for the profile this process runs, so a printed retry reads that profile's
+    config. Default is named too: a bare ``hermes`` follows a sticky ``hermes profile use`` choice."""
+    from hermes_cli.profiles import get_active_profile_name, profile_matches_home
+    name = get_active_profile_name()
+    # An arbitrary home and a profile literally named custom share this label.
+    if name == "custom" and not profile_matches_home(name):
+        return ""
+    return f" -p {shlex.quote(name)}"
 
 
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")

@@ -2986,6 +2986,8 @@ cli:
       enter_failed: "⚠ A worktree létrejött, de nem sikerült belépni: {error}"
       ready: "✅ Worktree kész: {path}"
       tools_in_worktree: "A terminál- és fájleszközök mostantól a worktree-ben dolgoznak."
+      setup_running: "⏳ A worktree előkészítése a háttérben fut; a /worktree mutatja, mikor kész."
+      setup_status: "Worktree előkészítése: {status}"
     personality:
       title: "(^o^)/ Személyiségek"
       none_option: "(nincs személyiségréteg)"

@@ -275,6 +275,22 @@ export const arChrome = {
       deleteConfirm: 'هذا يزيل المشروع المحفوظ من Hermes. تبقى الملفات ومستودعات git وأشجار العمل دون تغيير.',
       startWork: 'شجرة عمل جديدة',
       newWorktreeTitle: 'شجرة عمل جديدة',
+      laneSetupOptIn: count => `تشغيل تجهيز المشروع (${count} ${count === 1 ? 'مهمة' : 'مهام'})`,
+      laneSetupOptInHint: 'يشغّل تجهيز شجرة العمل الذي وافقت عليه في المسار الجديد. تُفتح المحادثة فورًا.',
+      laneSetupTitle: 'تجهيز شجرة العمل',
+      laneSetupRunning: branch => `جارٍ تجهيز ${branch}…`,
+      laneSetupReady: (branch, count) => `${branch} جاهز: نجحت ${count} ${count === 1 ? 'مهمة' : 'مهام'} تجهيز.`,
+      laneSetupNotReady: branch => `يمكن استخدام ${branch} لكنه غير جاهز. تم الإبقاء على شجرة العمل.`,
+      laneSetupRetry: (host: null | string) => (host ? `إعادة المحاولة على ${host} (مضيف بعيد):` : 'إعادة المحاولة على هذا الكمبيوتر:'),
+      laneSetupReason: status =>
+        ({
+          cancelled: 'أُلغيت',
+          changed: 'تغيّر البرنامج النصي منذ موافقتك',
+          error: 'تعذّر البدء',
+          failed: 'فشلت',
+          needs_consent: 'لم تتم الموافقة بعد',
+          timed_out: 'انتهت المهلة'
+        })[status] ?? status,
       newWorktreeDesc: 'سمِّ الفرع لشجرة العمل هذه.',
       branchPlaceholder: 'مثال: my-feature',
       startWorkFailed: 'تعذّر إنشاء شجرة العمل',

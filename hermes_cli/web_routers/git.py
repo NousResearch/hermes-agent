@@ -29,6 +29,7 @@ from hermes_cli.web_models import (
     GitBranchSwitchBody,
     GitCommitBody,
     GitFileBody,
+    GitLaneSetupBody,
     GitPathBody,
     GitPrListBody,
     GitWorktreeAddBody,
@@ -165,6 +166,41 @@ async def github_pr_preview_route(
 @router.get("/api/git/worktrees")
 async def git_worktrees_route(path: str):
     return {"worktrees": await _git_op(_web_git.worktree_list, _git_path(path))}
+
+
+def _lane_setup(repo: str, lane: str, run: bool, plan_id: Optional[str] = None) -> Optional[dict]:
+    """Plan (``run=False``) or run the user's ``phase: worktree`` setup tasks in a lane the user
+    just created. Only the Desktop's explicit opt-in sends ``run=True``; nothing here prompts, an
+    unapproved or edited script is reported, and the lane is never removed on failure."""
+    from agent import project_setup
+    from hermes_cli.config import load_config
+    trees = _web_git.worktree_list(repo)
+    repo = trees[0]["path"] if trees else repo
+    if run:
+        # The CLI retry's exact-lane rule: never a parent, a deleted lane, or a borrowed `.git` pointer.
+        try:
+            lane = project_setup.registered_lane_root(lane, repo)
+        except ValueError as exc:
+            raise RuntimeError(f"Setup requires a registered worktree of this repository: {exc}") from None
+        if Path(lane).parent != Path(repo).resolve() / ".worktrees":
+            raise RuntimeError("Setup requires a registered worktree of this repository.")
+    else:
+        lane = repo
+    cfg = load_config()
+    tasks = project_setup.lane_tasks(cfg, lane=lane, repo_root=repo)
+    current = project_setup.lane_plan_id(tasks, repo)
+    if not run:
+        if not tasks:
+            return None
+        return {**project_setup.plan(tasks, root=lane, phase=project_setup.LANE_PHASE), "plan_id": current}
+    if not tasks or plan_id != current:
+        raise RuntimeError("Worktree setup changed. Review the tasks again before running setup.")
+    return project_setup.run_lane_tasks(cfg, tasks, lane)
+
+
+@router.post("/api/git/worktree/setup")
+async def git_worktree_setup_route(body: GitLaneSetupBody):
+    return {"setup": await _git_op(_lane_setup, _git_path(body.path), _git_path(body.lane), body.run, body.plan_id)}
 
 
 @router.get("/api/git/branches")

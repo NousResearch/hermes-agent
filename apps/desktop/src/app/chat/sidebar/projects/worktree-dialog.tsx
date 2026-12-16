@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import {
   Command,
@@ -27,6 +28,7 @@ import { useI18n } from '@/i18n'
 import type { GitOwnerRoute } from '@/lib/desktop-git'
 import { isSubmitEnter } from '@/lib/ime'
 import { gitRef } from '@/lib/sanitize'
+import { type LaneSetupPlan, laneSetupTargetKey, planLaneSetup, runLaneSetup } from '@/store/lane-setup'
 import { notifyError } from '@/store/notifications'
 import {
   $projectTree,
@@ -94,6 +96,15 @@ export function WorktreeDialog() {
   // Set while `repoPath` is another gateway's project: its git and its new session run there.
   const [owner, setOwner] = useState<GitOwnerRoute | undefined>()
   const [projectOpen, setProjectOpen] = useState(false)
+  // The user's `phase: worktree` setup plan for this repo, and their explicit opt-in to run it in
+  // the new lane. Off on every open and every target change: setup never runs unless the user
+  // ticks it for the target on screen now.
+  const [setupPlan, setSetupPlan] = useState<LaneSetupPlan | null>(null)
+  const [runSetup, setRunSetup] = useState(false)
+  const targetKey = laneSetupTargetKey(repoPath, owner)
+  // A plan fetched for another repo / owner is never shown or run, even for the render before
+  // the refetch effect clears it.
+  const plan = setupPlan?.target === targetKey ? setupPlan : null
 
   // Every project with a working root is a valid target. The list is deduped by
   // path, because an auto project and a user project can share one folder.
@@ -133,6 +144,15 @@ export function WorktreeDialog() {
 
   const activeProjectLabel = activeOption?.label ?? repoPath.split('/').pop() ?? repoPath
 
+  // Point the dialog at another repo / owner. The plan and the opt-in belong to the old target, so
+  // both are dropped in the same update: no render shows a ticked box over another repo's tasks.
+  const retarget = (nextRepo: string, nextOwner?: GitOwnerRoute) => {
+    setRepoPath(nextRepo)
+    setOwner(nextOwner)
+    setSetupPlan(null)
+    setRunSetup(false)
+  }
+
   // Reset to a fresh state each time the dialog opens. Apply the resolved repo
   // and the base branch that the caller selected, for example "branch off from
   // main" in the dropdown menu of the coding row.
@@ -141,11 +161,29 @@ export function WorktreeDialog() {
       setName('')
       setConvertMode(false)
       setSelectedBase(state.base ?? '')
-      setRepoPath(state.repoPath)
-      setOwner(state.owner)
+      retarget(state.repoPath, state.owner)
       setBranches([])
     }
   }, [state])
+
+  // Offer the opt-in only when setup tasks apply to the target repo (re-read on a target change).
+  useEffect(() => {
+    let live = true
+
+    if (open && repoPath) {
+      void planLaneSetup(repoPath, owner).then(next => {
+        if (live) {
+          // A new plan id is a new list: the opt-in given for the old one does not carry over.
+          setSetupPlan(next)
+          setRunSetup(false)
+        }
+      })
+    }
+
+    return () => {
+      live = false
+    }
+  }, [open, owner, repoPath])
 
   const onOpenChange = (next: boolean) => {
     if (!next && !pending) {
@@ -188,6 +226,12 @@ export function WorktreeDialog() {
       const result = await startWorkInRepo(repoPath, { base: selectedBase || undefined, branch, name: branch }, owner)
 
       if (result) {
+        if (runSetup && plan) {
+          // Fire-and-forget: the session opens now; a card reports ready / not ready. The run quotes
+          // the plan id of the list on screen, so the backend refuses it if the tasks changed.
+          void runLaneSetup({ branch: result.branch, lane: result.path, owner, plan, repoPath })
+        }
+
         started(result.path)
         setName('')
       }
@@ -276,13 +320,17 @@ export function WorktreeDialog() {
                       <CommandItem
                         key={option.path}
                         onSelect={() => {
-                          setRepoPath(option.path)
-                          // The picker lists this window's projects.
-                          setOwner(undefined)
-                          // The new repo has its own branches. Drop the old
-                          // list and the old base, so nothing stale stays.
-                          setBranches([])
-                          setSelectedBase('')
+                          // The picker lists this window's projects. Reselecting the
+                          // current target changes nothing: no refetch would restore a
+                          // dropped plan, so the plan, opt-in and base all stay.
+                          if (laneSetupTargetKey(option.path) !== targetKey) {
+                            retarget(option.path, undefined)
+                            // The new repo has its own branches. Drop the old
+                            // list and the old base, so nothing stale stays.
+                            setBranches([])
+                            setSelectedBase('')
+                          }
+
                           setProjectOpen(false)
                         }}
                         value={`${option.label} ${option.path}`}
@@ -357,6 +405,23 @@ export function WorktreeDialog() {
               repoPath={repoPath}
               value={selectedBase}
             />
+            {plan && (
+              <label
+                className="flex items-start gap-2 text-xs text-(--ui-text-secondary)"
+                data-slot="lane-setup-opt-in"
+              >
+                <Checkbox
+                  checked={runSetup}
+                  className="mt-0.5"
+                  disabled={pending}
+                  onCheckedChange={value => setRunSetup(value === true)}
+                />
+                <span className="grid gap-0.5">
+                  <span className="text-foreground">{p.laneSetupOptIn(plan.tasks.length)}</span>
+                  <span>{p.laneSetupOptInHint}</span>
+                </span>
+              </label>
+            )}
           </>
         )}
 

@@ -768,10 +768,10 @@ def _flock_unlock(lock_fh: Any) -> None:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
-def _prompt_and_record(event: str, command: str, *, accept_hooks: bool) -> bool:
+def _prompt_and_record(event: str, command: str, *, accept_hooks: bool, cwd: Optional[str] = None) -> bool:
     """Approve an unseen ``(event, command)`` pair; True iff granted and recorded."""
     if accept_hooks:
-        _record_approval(event, command)
+        _record_approval(event, command, cwd=cwd)
         logger.info("shell hook auto-approved via --accept-hooks / env / config: %s -> %s", event, command)
         return True
     if not sys.stdin.isatty():
@@ -787,13 +787,14 @@ def _prompt_and_record(event: str, command: str, *, accept_hooks: bool) -> bool:
         print()  # keep the terminal tidy after ^C
         return False
     if answer in {"y", "yes"}:
-        _record_approval(event, command)
+        _record_approval(event, command, cwd=cwd)
     return answer in {"y", "yes"}
 
 
-def _record_approval(event: str, command: str) -> None:
+def _record_approval(event: str, command: str, *, cwd: Optional[str] = None) -> None:
     entry = {"event": event, "command": command, "approved_at": _utc_now_iso(),
-             "script_mtime_at_approval": script_mtime_iso(command), "script_sha256_at_approval": script_sha256(command)}
+             "script_mtime_at_approval": script_mtime_iso(command, cwd=cwd),
+             "script_sha256_at_approval": script_sha256(command, cwd=cwd)}
     with _locked_update_approvals() as data:
         data["approvals"] = [e for e in data.get("approvals", []) if not _entry_matches(e, event, command)] + [entry]
 
@@ -811,14 +812,121 @@ def revoke(command: str) -> int:
 _SCRIPT_EXTENSIONS: tuple[str, ...] = (".sh", ".bash", ".zsh", ".fish", ".py", ".pyw", ".rb", ".pl", ".lua", ".js", ".mjs", ".cjs", ".ts")
 
 
+# Interpreters whose first operand is the script they run, so ``sh build`` (no suffix, no slash) is
+# identified by ``build``, not by ``sh``. Per family: (inline-code options: no script file follows;
+# options taking a value; options whose value IS the script).
+_INTERPRETER_FAMILY = re.compile(r"(?P<sh>(?:ba|da|z|k|mk)?sh|fish)|(?P<python>python(?:\d+(?:\.\d+)*)?|pypy3?)"
+                                 r"|(?P<node>node(?:js)?)|(?P<ruby>ruby)|(?P<perl>perl)|(?P<lua>lua(?:jit)?)|(?P<php>php)")
+_INTERPRETER_OPTIONS: dict[str, tuple[frozenset[str], frozenset[str], frozenset[str]]] = {
+    "sh": (frozenset({"-c", "-s"}), frozenset({"-o", "+o", "-O", "+O", "--rcfile", "--init-file"}), frozenset()),
+    "python": (frozenset({"-c", "-m"}), frozenset({"-W", "-X", "--check-hash-based-pycs"}), frozenset()),
+    "node": (frozenset({"-e", "--eval", "-p", "--print"}),
+             frozenset({"-r", "--require", "--import", "--loader", "--experimental-loader", "-C", "--conditions",
+                        "--input-type"}), frozenset()),
+    "ruby": (frozenset({"-e"}), frozenset({"-r", "-I", "-C", "-E"}), frozenset()),
+    "perl": (frozenset({"-e", "-E"}), frozenset(), frozenset()),
+    "lua": (frozenset({"-e"}), frozenset({"-l"}), frozenset()),
+    "php": (frozenset({"-r"}), frozenset({"-c", "-d"}), frozenset({"-f"})),
+}
+
+
+def _program_name(word: str) -> str:
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name.removesuffix(".exe")
+
+
+def _interpreter_family(word: str) -> Optional[str]:
+    m = _INTERPRETER_FAMILY.fullmatch(_program_name(word))
+    return m.lastgroup if m else None
+
+
+def _is_inline_option(tok: str, family: str, inline: frozenset[str]) -> bool:
+    if tok in inline:
+        return True
+    if not tok.startswith("-") or tok.startswith("--"):
+        return False
+    short = [o for o in inline if len(o) == 2]
+    if family in ("sh", "python"):  # clustered flags (``sh -ec``, ``python -Bc``): the letter anywhere counts
+        return bool({o[1] for o in short} & set(re.split(r"[WXoO]", tok[1:], maxsplit=1)[0]))  # a value ends the cluster
+    return any(tok.startswith(o) for o in short)  # glued code (``node -e'...'``, ``ruby -eCODE``)
+
+
+def _skip_env_prefix(parts: list[str]) -> Optional[int]:
+    """Index of the program ``env`` launches; ``None`` when ``env`` rewrites the command line or
+    the directory (``-S``, ``-C``), so the script operand cannot be resolved from the text."""
+    i = 1
+    while i < len(parts):
+        tok = parts[i]
+        if tok.startswith(("-S", "--split-string", "-C", "--chdir")):
+            return None
+        if tok in ("-u", "--unset"):
+            i += 2
+        elif tok.startswith("-") or "=" in tok:
+            i += 1
+        else:
+            return i
+    return i
+
+
+def _interpreter_operand(parts: list[str]) -> tuple[Optional[str], bool]:
+    """``(script operand, resolvable)`` for an interpreter command line; ``(None, True)`` when the
+    command is not an interpreter invocation or runs inline code / stdin (the text is its identity)."""
+    i = 0
+    if parts and _program_name(parts[0]) == "env":
+        if (found := _skip_env_prefix(parts)) is None:
+            return None, False
+        i = found
+    family = _interpreter_family(parts[i]) if i < len(parts) else None
+    if family is None:
+        return None, True
+    inline, valued, script_opts = _INTERPRETER_OPTIONS[family]
+    j = i + 1
+    while j < len(parts):
+        tok = parts[j]
+        if tok == "--":
+            j += 1
+            break
+        if tok in script_opts:
+            return (parts[j + 1], True) if j + 1 < len(parts) else (None, False)
+        if _is_inline_option(tok, family, inline):
+            return None, True
+        if tok in valued:
+            j += 2
+        elif tok.startswith(("-", "+")) and tok not in ("-", "+"):
+            j += 1
+        else:
+            break
+    operand = parts[j] if j < len(parts) else None
+    return (None if operand == "-" else operand), True
+
+
 def _command_script_path(command: str) -> str:
-    """First token with a script extension, else the first path-like token, else the first token."""
+    """An interpreter's script operand, else the first token with a script extension, else the first
+    path-like token, else the first token."""
     try:
         parts = split_command_line(command) or [command]
     except ValueError:
         return command
-    return (next((p for p in parts if p.lower().endswith(_SCRIPT_EXTENSIONS)), None)
+    operand, _ = _interpreter_operand(parts)
+    return (operand or next((p for p in parts if p.lower().endswith(_SCRIPT_EXTENSIONS)), None)
             or next((p for p in parts if "/" in p or p.startswith("~")), None) or parts[0])
+
+
+def script_identity_verifiable(command: str, *, cwd: Optional[str] = None) -> bool:
+    """False when ``command`` runs an interpreter on a script whose content cannot be hashed from
+    ``cwd`` (missing, unreadable, a directory) or whose operand the text does not determine
+    (``env -S``/``-C``): consent recorded for it would bind nothing. Commands that are not
+    interpreter invocations, or run inline code, keep their command text as identity."""
+    try:
+        parts = split_command_line(command)
+    except ValueError:
+        return False
+    if not parts:
+        return False
+    operand, resolvable = _interpreter_operand(parts)
+    if not resolvable:
+        return False
+    return operand is None or script_sha256(command, cwd=cwd) is not None
 
 
 def _resolve_effective_accept(cfg: dict[str, Any], accept_hooks_arg: bool) -> bool:
@@ -838,20 +946,20 @@ def allowlist_entry_for(event: str, command: str) -> Optional[dict[str, Any]]:
     return next((e for e in load_allowlist().get("approvals", []) if _entry_matches(e, event, command)), None)
 
 
-def script_mtime_iso(command: str) -> Optional[str]:
+def script_mtime_iso(command: str, *, cwd: Optional[str] = None) -> Optional[str]:
     """ISO-8601 mtime of the resolved script path, or ``None`` if missing."""
     path = _command_script_path(command)
     try:
-        mtime = os.path.getmtime(os.path.expanduser(path)) if path else None
+        mtime = os.path.getmtime(Path(cwd or ".") / os.path.expanduser(path)) if path else None
     except OSError:
         return None
     return None if mtime is None else datetime.fromtimestamp(mtime, tz=UTC).isoformat().replace("+00:00", "Z")
 
 
-def script_sha256(command: str) -> Optional[str]:
+def script_sha256(command: str, *, cwd: Optional[str] = None) -> Optional[str]:
     """Content hash of the resolved script path, or ``None`` when it is not a readable file."""
     try:
-        data = Path(os.path.expanduser(_command_script_path(command))).read_bytes()
+        data = (Path(cwd or ".") / os.path.expanduser(_command_script_path(command))).read_bytes()
     except (OSError, ValueError):
         return None
     return hashlib.sha256(data).hexdigest()

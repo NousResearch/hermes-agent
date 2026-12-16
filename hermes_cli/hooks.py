@@ -375,9 +375,11 @@ def _doctor_one(spec, shell_hooks) -> int:
 # ---------------------------------------------------------------------------
 
 # Exit status per overall result: only ``ready`` (and an empty selection) is success.
-_SETUP_EXIT = {"ready": 0, "no_tasks": 0, "plan": 0, "failed": 1, "needs_consent": 2}
+_SETUP_EXIT = {"ready": 0, "no_tasks": 0, "plan": 0, "failed": 1, "not_a_worktree": 1, "needs_consent": 2,
+               "cancelled": 130}
 _CONSENT_LABEL = {"approved": "approved", "needs_consent": "needs consent",
-                  "changed": "script changed since approval: needs consent again"}
+                  "changed": "script changed since approval: needs consent again",
+                  "unverifiable": "cannot verify setup script; check the interpreter arguments and file in this checkout"}
 
 
 def _cmd_setup(args) -> None:
@@ -385,7 +387,15 @@ def _cmd_setup(args) -> None:
     from agent import project_setup, shell_hooks
 
     cfg = load_config()
-    root = project_setup.project_root(args.project)
+    if args.phase == project_setup.LANE_PHASE:
+        # A lane's setup runs only in that exact lane: a deleted or unregistered path must not
+        # resolve to the repository it sat in and run lane scripts there.
+        try:
+            root = project_setup.registered_lane_root(args.project)
+        except ValueError as exc:
+            _refuse_lane_setup(args, str(exc))
+    else:
+        root = project_setup.project_root(args.project)
     tasks = project_setup.select_tasks(project_setup.configured_tasks(cfg), phase=args.phase, root=root)
     if args.plan:
         report = project_setup.plan(tasks, root=root, phase=args.phase)
@@ -398,6 +408,17 @@ def _cmd_setup(args) -> None:
     else:
         _print_setup_report(report)
     raise SystemExit(_SETUP_EXIT[report["status"]])
+
+
+def _refuse_lane_setup(args, reason: str) -> None:
+    """Exit non-ready without running anything: ``--project`` is not an existing registered lane."""
+    if args.json:
+        print(json.dumps({"status": "not_a_worktree", "phase": args.phase, "project_root": args.project,
+                          "error": reason, "tasks": []}, indent=2))
+    else:
+        print(f"Setup refused: --phase worktree needs an existing registered worktree ({reason}). "
+              "Nothing was run.", file=sys.stderr)
+    raise SystemExit(_SETUP_EXIT["not_a_worktree"])
 
 
 def _print_setup_report(report: dict[str, Any]) -> None:
@@ -420,6 +441,7 @@ def _print_setup_report(report: dict[str, Any]) -> None:
             print(f"      {_truncate(tail, 400)}")
     verdict = {"plan": "Plan only: nothing was run.", "ready": "Project ready.",
                "failed": "Setup failed: project is NOT ready.",
+               "cancelled": "Setup cancelled: project is NOT ready.",
                "needs_consent": "Setup stopped: approve the task (run at a terminal, or pass --accept-hooks)."}
     print(verdict[report["status"]])
 

@@ -62,7 +62,7 @@ def repo(tmp_path, monkeypatch):
     repo = tmp_path / "proj"
     repo.mkdir()
     _git(repo, "init", "-b", "main")
-    (repo / "a.txt").write_text("hello\n")
+    (repo / "a.txt").write_text("hello\n", encoding="utf-8")
     _git(repo, "add", "-A")
     _git(repo, "commit", "-m", "init")
     monkeypatch.chdir(repo)
@@ -99,7 +99,7 @@ def test_new_named_creates_and_retargets(repo):
     assert cli_mod._active_worktree is not None
     assert cli_mod._active_worktree["branch"] == "hermes/fix-login"
     # Same file contents as the base commit.
-    assert (wt / "a.txt").read_text() == "hello\n"
+    assert (wt / "a.txt").read_text(encoding="utf-8-sig") == "hello\n"
 
 @requires_git
 def test_new_named_collision_refused(repo):
@@ -117,6 +117,47 @@ def test_new_unnamed_uses_random_hermes_prefix(repo):
     assert t("cli.commands.worktree.ready", path=cli_mod._active_worktree["path"]) in out
     name = os.path.basename(cli_mod._active_worktree["path"])
     assert name.startswith("hermes-")
+
+@requires_git
+@pytest.mark.platforms("posix")  # the setup task is a /bin/sh script
+def test_new_runs_declared_lane_setup_off_the_input_thread_and_reports_readiness(repo, tmp_path, monkeypatch):
+    """/worktree new runs the user's approved ``phase: worktree`` tasks in the new tree without
+    holding the prompt: the command returns while setup still runs, and /worktree shows readiness."""
+    import time
+    from agent import shell_hooks
+    from hermes_cli import config
+    gate = tmp_path / "release"
+    script = tmp_path / "prep.sh"
+    script.write_text(f"#!/bin/sh\ni=0; while [ ! -f '{gate}' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done\ntouch deps-installed\n",
+                      encoding="utf-8")
+    script.chmod(0o755)
+    shell_hooks.reset_for_tests()
+    shell_hooks._prompt_and_record("project_setup", str(script), accept_hooks=True)
+    monkeypatch.setattr(config, "load_config", lambda: {"hooks": {"project_setup": [
+        {"command": str(script), "phase": "worktree", "project": str(repo)}]}})
+    out = _run(_Stub(), "/worktree new lane")
+    lane = repo / ".worktrees" / "lane"
+    assert t("cli.commands.worktree.setup_running") in out
+    assert not (lane / "deps-installed").exists()  # the task is still blocked: the command did not wait
+    assert t("cli.commands.worktree.setup_status", status="running") in _run(_Stub(), "/worktree")
+    gate.touch()
+    deadline = time.monotonic() + 30
+    while cli_mod._active_worktree.get("setup") == "running" and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert (lane / "deps-installed").exists()
+    assert t("cli.commands.worktree.setup_status", status="ready") in _run(_Stub(), "/worktree")
+    shell_hooks.reset_for_tests()
+
+
+@requires_git
+def test_new_without_declared_lane_setup_runs_nothing(repo, monkeypatch):
+    from hermes_cli import config
+    monkeypatch.setattr(config, "load_config", lambda: {"hooks": {"project_setup": [
+        {"command": "touch deps-installed", "phase": "init"}]}})
+    out = _run(_Stub(), "/worktree new plain")
+    assert t("cli.commands.worktree.setup_running") not in out
+    assert "setup" not in cli_mod._active_worktree
+
 
 @requires_git
 def test_new_sanitizes_name(repo):

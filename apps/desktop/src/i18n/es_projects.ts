@@ -51,6 +51,22 @@ export const esProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
     'Esto elimina el proyecto guardado de Hermes. Los archivos, los repositorios de git y los árboles de trabajo permanecen intactos.',
   startWork: 'Nuevo worktree',
   newWorktreeTitle: 'Nuevo worktree',
+  laneSetupOptIn: count => `Ejecutar la preparación del proyecto (${count} ${count === 1 ? 'tarea' : 'tareas'})`,
+  laneSetupOptInHint: 'Ejecuta tu preparación de worktree aprobada en la nueva rama. El chat se abre al instante.',
+  laneSetupTitle: 'Preparación del worktree',
+  laneSetupRunning: branch => `Preparando ${branch}…`,
+  laneSetupReady: (branch, count) => `${branch} está listo: ${count} ${count === 1 ? 'tarea' : 'tareas'} de preparación correctas.`,
+  laneSetupNotReady: branch => `${branch} se puede usar, pero no está listo. El worktree se conservó.`,
+  laneSetupRetry: host => (host ? `Reintentar en ${host} (host remoto):` : 'Reintentar en este equipo:'),
+  laneSetupReason: status =>
+    ({
+      cancelled: 'cancelada',
+      changed: 'el script cambió desde que lo aprobaste',
+      error: 'no se pudo iniciar',
+      failed: 'falló',
+      needs_consent: 'aún no aprobado',
+      timed_out: 'tiempo agotado'
+    })[status] ?? status,
   newWorktreeDesc: 'Asigna un nombre a la rama de este worktree.',
   branchPlaceholder: 'p.ej. mi-característica',
   branchOff: () => ({ after: '', before: 'ramificar desde ' }),

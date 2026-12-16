@@ -2334,8 +2334,15 @@ hermes hooks setup --json         # machine-readable status, never prompts
 hermes hooks setup --phase maintenance
 ```
 
+#### Prepare new worktrees
+
+Set `phase: worktree` on a setup task to run it in each new checkout created by `hermes -w` or `hermes --tui -w`. Leave the phase at `init` for manual setup only. Review the script first: it runs with your user permissions, and any installer it calls can execute code from the checkout.
+
+The launch notice reports readiness or the task that failed or needs approval. The checkout remains usable either way. To retry, use `hermes -p <profile> hooks setup --phase worktree --project <lane-path>` with the profile that created the lane (`default` included, so a sticky `hermes profile use` choice cannot swap in another profile's tasks) and the new checkout path; the notice prints this command filled in. For a registered lane under the main checkout’s `.worktrees` directory, this also selects worktree tasks bound to the main checkout. A retry runs the selected tasks again, so make them safe to repeat. Creation results are recorded in `logs/lane_setup.jsonl` under your Hermes home, without script output.
+
 - **Selection.** The project is the git checkout (main or linked worktree) containing `--project` (default: the current directory), or that directory when it is not in a checkout. A task runs when its `phase` equals `--phase` and its `project`, if set, is that checkout's root.
 - **Execution.** Each selected task runs once, in config order, with the project root as its working directory and the [shell-hook stdin payload](#json-wire-protocol) (`hook_event_name: "project_setup"`, `cwd` = the project root, `extra.phase`, `extra.project_root`). No agent is built, no session is created and no model is called.
+- **Interpreter scripts.** For `sh build`, approval follows the contents of `build` in the target checkout, even without a file extension. If Hermes cannot identify or read the script, the plan reports `unverifiable` and setup fails before launch, even with `--accept-hooks`. Fix the command or file and retry.
 - **Consent.** Tasks come only from your `config.yaml`; nothing in the repository can add or approve one. A task runs only when its `(project_setup, command)` pair is in the allowlist **and** the script's content hash matches the one recorded at approval. An edited script reports `changed` and must be approved again: at the terminal prompt, or with `--accept-hooks` / `HERMES_ACCEPT_HOOKS=1` / `hooks_auto_accept: true`. `--json` never prompts.
 - **Status.** The run stops at the first task that is not approved or does not exit 0 (later tasks report `skipped`). Overall `status` is `ready` only when every selected task exited 0:
 

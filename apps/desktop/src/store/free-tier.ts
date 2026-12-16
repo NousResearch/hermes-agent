@@ -49,6 +49,13 @@ $freeTierStatus.listen(status => {
     setFreeTierNotices([])
   }
 })
+
+/** Unconditionally drop cached free-tier state and invalidate in-flight reads, even if status was already `null`. */
+export function resetFreeTierStatus() {
+  freeTierRefreshSequence += 1
+  $freeTierStatus.set(null)
+  setFreeTierNotices([])
+}
 function isFreeTierStatus(value: unknown): value is FreeTierStatus {
   return typeof value === 'object' && value !== null && typeof (value as FreeTierStatus).has_guest === 'boolean'
 }

@@ -214,10 +214,17 @@ const $failedFreeTierExperimentKeys = atom<readonly string[]>([])
 let noticeGeneration = 0
 const pendingExperimentKeys = new Set<string>()
 
-/** Allow previously failed experiment evaluations to be retried on a fresh display attempt. */
+/** Allow failed or control fallback evaluations to retry on a fresh display attempt while preserving active treatments. */
 export function clearFailedFreeTierNoticeExperiments() {
   if ($failedFreeTierExperimentKeys.get().length > 0) {
     $failedFreeTierExperimentKeys.set([])
+  }
+
+  const current = $freeTierExperimentVariants.get()
+  const entries = Object.entries(current)
+
+  if (entries.some(([, variant]) => variant === 'control')) {
+    $freeTierExperimentVariants.set(Object.fromEntries(entries.filter(([, variant]) => variant !== 'control')))
   }
 }
 

@@ -1,11 +1,6 @@
 import { useStore } from '@nanostores/react'
-import { useEffect } from 'react'
 
-import {
-  evaluateFreeTierNoticeExperiments,
-  limitCardNoticeForOwner,
-  pendingLimitCardExperimentForOwner
-} from '@/store/free-tier-notices'
+import { limitCardNoticeForOwner } from '@/store/free-tier-notices'
 import { $connection } from '@/store/session'
 
 import { useChatOwner } from './use-chat-owner'
@@ -41,13 +36,6 @@ export function useFreeTierChatOwner(
   const ambient = connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')
   const ownerConnectionId = surfaceConnectionId || chatOwner.connectionId || (ambient || null)
   const readOnly = Boolean(useStore(limitCardNoticeForOwner(ownerConnectionId)))
-  const pendingExperiment = useStore(pendingLimitCardExperimentForOwner(ownerConnectionId))
-
-  useEffect(() => {
-    if (pendingExperiment) {
-      void evaluateFreeTierNoticeExperiments('limit_card', ownerConnectionId)
-    }
-  }, [ownerConnectionId, pendingExperiment])
 
   return { ownerConnectionId, readOnly, writable: !readOnly }
 }

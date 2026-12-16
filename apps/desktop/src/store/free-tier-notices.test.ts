@@ -414,9 +414,16 @@ describe('experiment-gated notices', () => {
     await evaluateFreeTierNoticeExperiments('tray', undefined, evaluate({ 'key-a': 'treatment' }))
     expect($trayFreeTierNotice.get()?.id).toBe('treatment')
 
-    setFreeTierNotices([notice({ id: 'any-treatment', placement: 'tray', experiment: 'key-b' })])
-    await evaluateFreeTierNoticeExperiments('tray', undefined, vi.fn(async () => ({ 'key-b': '' })))
+    // `evaluateExperiments` returns `'control'` on transient offline/timeout errors without throwing;
+    // refresh or reopen must still allow recovery on the next display attempt.
+    setFreeTierNotices([notice({ id: 'recoverable', placement: 'tray', experiment: 'key-b' })])
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluate({ 'key-b': 'control' }))
     expect($trayFreeTierNotice.get()).toBeNull()
+
+    clearFailedFreeTierNoticeExperiments()
+    expect($pendingTrayNoticeExperiment.get()).toBe('key-b')
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluate({ 'key-b': 'treatment' }))
+    expect($trayFreeTierNotice.get()?.id).toBe('recoverable')
   })
   it('preserves distinct variants sharing a logical (placement, id) and selects the assigned variant', async () => {
     const raw = [

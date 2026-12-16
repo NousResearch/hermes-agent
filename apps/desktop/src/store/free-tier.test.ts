@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { FreeTierStatus } from '@/types/hermes'
 
-import { $freeTierStatus, type FreeTierRequester, refreshFreeTierStatus } from './free-tier'
+import { $freeTierStatus, type FreeTierRequester, refreshFreeTierStatus, resetFreeTierStatus } from './free-tier'
 import {
   $freeTierNoticeConnectionId,
   $freeTierNotices,
@@ -155,5 +155,23 @@ describe('refreshFreeTierStatus notices', () => {
 
     expect($freeTierNotices.get()).toEqual([])
     expect($limitCardFreeTierNotice.get()).toBeNull()
+  })
+
+  it('invalidates an in-flight refresh on resetFreeTierStatus even when status was already null', async () => {
+    let resolveOld: (value: FreeTierStatus) => void = () => undefined
+    const oldGateway: FreeTierRequester = async <T,>() =>
+      new Promise<T>(resolve => {
+        resolveOld = value => resolve(value as T)
+      })
+
+    expect($freeTierStatus.get()).toBeNull()
+    const inflight = refreshFreeTierStatus(oldGateway, undefined, 'conn-old')
+
+    resetFreeTierStatus()
+    resolveOld(status({ notices: [notice({ id: 'stale-from-null', placement: 'limit_card' })] }))
+    await inflight
+
+    expect($freeTierStatus.get()).toBeNull()
+    expect($freeTierNotices.get()).toEqual([])
   })
 })

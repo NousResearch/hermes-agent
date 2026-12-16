@@ -3,6 +3,7 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { NotificationBell } from '@/app/discovery/notification-tray'
+import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
 import {
   $dismissedFreeTierNoticeIds,
   $freeTierNoticeClock,
@@ -361,26 +362,58 @@ describe('the composer slot (Figma 666:1406)', () => {
     expect(await screen.findByText('This chat is read-only')).toBeTruthy()
   })
 
-  it('keeps the composer mounted while a turn is actively running so Stop stays reachable', () => {
+  it('replaces the writable composer mid-turn while keeping Stop and Escape reachable', () => {
+    const onCancel = vi.fn()
     setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan' })])
 
     const view = render(
-      <ComposerSlot busy empty={false} fallback={<p>loading</p>}>
-        <p>the composer</p>
-      </ComposerSlot>
-    )
-
-    expect(screen.getByText('the composer')).toBeTruthy()
-    expect(screen.queryByText('This chat is read-only')).toBeNull()
-
-    view.rerender(
-      <ComposerSlot busy={false} empty={false} fallback={<p>loading</p>}>
+      <ComposerSlot busy empty={false} fallback={<p>loading</p>} onCancel={onCancel}>
         <p>the composer</p>
       </ComposerSlot>
     )
 
     expect(screen.queryByText('the composer')).toBeNull()
     expect(screen.getByText('This chat is read-only')).toBeTruthy()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(onCancel).toHaveBeenCalledTimes(1)
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
+    view.rerender(
+      <ComposerSlot busy={false} empty={false} fallback={<p>loading</p>} onCancel={onCancel}>
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
+  })
+
+  it('defers limit-card experiment evaluation while a keep-alive tab is hidden', async () => {
+    evaluate.mockResolvedValueOnce({ 'hidden-tab-offer': 'treatment' })
+    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan', experiment: 'hidden-tab-offer' })], 'cloud-1')
+
+    const view = render(
+      <PaneVisibleContext value={false}>
+        <ComposerSlot empty={false} fallback={<p>loading</p>} ownerConnectionId="cloud-1">
+          <p>the composer</p>
+        </ComposerSlot>
+      </PaneVisibleContext>
+    )
+
+    expect(evaluate).not.toHaveBeenCalled()
+
+    view.rerender(
+      <PaneVisibleContext value>
+        <ComposerSlot empty={false} fallback={<p>loading</p>} ownerConnectionId="cloud-1">
+          <p>the composer</p>
+        </ComposerSlot>
+      </PaneVisibleContext>
+    )
+
+    await vi.waitFor(() => expect(evaluate).toHaveBeenCalledWith(['hidden-tab-offer']))
+    expect(await screen.findByText('This chat is read-only')).toBeTruthy()
   })
 
   it('marks a gated tray notice as seen when it resolves while Notifications is already open', async () => {

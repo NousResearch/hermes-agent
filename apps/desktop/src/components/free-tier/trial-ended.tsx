@@ -4,6 +4,7 @@ import { useStore } from '@nanostores/react'
 import { type ReactNode, Suspense, useEffect } from 'react'
 
 import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
@@ -40,16 +41,40 @@ function noticeAction(notice: FreeTierNotice, raw: string | undefined, fallback:
  * renders nothing at all: the ordinary composer and the free-limit surfaces are untouched.
  */
 export function FreeTierTrialEndedSurface({
+  busy = false,
   empty,
-  notice: resolvedNotice
+  notice: resolvedNotice,
+  onCancel
 }: {
+  /** While an active turn is still streaming, expose Stop + Escape without keeping the writable composer mounted. */
+  busy?: boolean
   empty: boolean
   /** The notice already resolved for this chat's owner. Omitted → the shared placement selector. */
   notice?: FreeTierNotice | null
+  /** Cancels an active streaming turn when a limit notice arrives mid-turn. */
+  onCancel?: () => void
 }) {
   const placementNotice = useStore($limitCardFreeTierNotice)
   const notice = resolvedNotice === undefined ? placementNotice : resolvedNotice
+  const paneVisible = usePaneVisible()
   const { t } = useI18n()
+
+  useEffect(() => {
+    if (!notice || !busy || !onCancel || !paneVisible) {
+      return
+    }
+
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        event.preventDefault()
+        onCancel()
+      }
+    }
+
+    window.addEventListener('keydown', onKeyDown)
+
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [busy, notice, onCancel, paneVisible])
 
   if (!notice) {
     return null
@@ -78,6 +103,11 @@ export function FreeTierTrialEndedSurface({
         <h2 className="free-tier-trial-title">{notice.title}</h2>
         {notice.body && <p className="free-tier-trial-body">{notice.body}</p>}
         <div className="free-tier-trial-actions">
+          {busy && onCancel && (
+            <button className="free-tier-notice-secondary" onClick={onCancel} type="button">
+              {t.composer.stop}
+            </button>
+          )}
           <button className="free-tier-notice-primary" onClick={openPrimary} type="button">
             {primary}
           </button>
@@ -103,6 +133,11 @@ export function FreeTierTrialEndedSurface({
         </span>
       </div>
       <div className="free-tier-paused-actions">
+        {busy && onCancel && (
+          <button className="free-tier-notice-secondary" onClick={onCancel} type="button">
+            {t.composer.stop}
+          </button>
+        )}
         {secondary && (
           <button className="free-tier-notice-secondary" onClick={openSecondary} type="button">
             {secondary}
@@ -117,13 +152,15 @@ export function FreeTierTrialEndedSurface({
 }
 
 interface ComposerSlotProps {
-  /** Keep the composer (and its Stop / Escape controls) mounted while an active turn is still streaming. */
+  /** While a turn is actively streaming, the paused notice exposes Stop + Escape so the writable composer stays unmounted. */
   busy?: boolean
   children: ReactNode
   /** Whether the chat has nothing in it yet: the card's place rather than the bar's. */
   empty: boolean
   /** The composer's own pending skeleton, kept for the dormant path. */
   fallback: ReactNode
+  /** Cancels the active turn when a limit notice replaces the composer mid-turn. */
+  onCancel?: () => void
   /** The connection this chat runs on; a notice read from another gateway never replaces this composer. */
   ownerConnectionId?: string | null
 }
@@ -136,18 +173,19 @@ interface ComposerSlotProps {
  * alone. Absent a matching notice the composer mounts inside this slot's own suspense boundary
  * exactly as it did before.
  */
-export function ComposerSlot({ busy = false, children, empty, fallback, ownerConnectionId }: ComposerSlotProps) {
+export function ComposerSlot({ busy = false, children, empty, fallback, onCancel, ownerConnectionId }: ComposerSlotProps) {
   const notice = useStore(limitCardNoticeForOwner(ownerConnectionId))
   const pendingExperiment = useStore(pendingLimitCardExperimentForOwner(ownerConnectionId))
+  const paneVisible = usePaneVisible()
 
   useEffect(() => {
-    if (pendingExperiment) {
+    if (paneVisible && pendingExperiment) {
       void evaluateFreeTierNoticeExperiments('limit_card', ownerConnectionId)
     }
-  }, [ownerConnectionId, pendingExperiment])
+  }, [ownerConnectionId, paneVisible, pendingExperiment])
 
-  return notice && !busy ? (
-    <FreeTierTrialEndedSurface empty={empty} notice={notice} />
+  return notice ? (
+    <FreeTierTrialEndedSurface busy={busy} empty={empty} notice={notice} onCancel={onCancel} />
   ) : (
     <Suspense fallback={fallback}>{children}</Suspense>
   )

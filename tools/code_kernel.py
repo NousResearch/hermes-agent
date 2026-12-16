@@ -70,41 +70,65 @@ RUNNER_CELL_SOURCE = '''\
 GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
 # Only terminal-initiated cwd changes override Python's own os.chdir between cells.
 _LAST_TERMINAL_CWD = None
-# Relative PYTHONPATH entries were made absolute against the launch directory at startup; a
-# terminal cd re-roots them so imports resolve where a fresh kernel in that directory would.
-_PYTHONPATH_ENTRIES = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
-# The directory those entries are currently rooted at: the launch dir, then each terminal cwd.
-# A cell's own os.chdir() does not move them, so this is tracked apart from os.getcwd().
-try:
-    _PYTHONPATH_ROOT = os.getcwd()
-except OSError:  # launch dir already gone: nothing was rooted anywhere reachable
-    _PYTHONPATH_ROOT = ""
+# Relative PYTHONPATH components (an empty one means the cwd) were made absolute against the
+# launch directory at startup; a terminal cd re-roots them so imports resolve where a fresh
+# kernel in that directory would.
+def _rooted(root, component):
+    return os.path.normpath(os.path.join(root, component))
 
 
-def _pythonpath_at(root):
-    """The PYTHONPATH search entries as startup builds them in *root*: absolute, deduplicated."""
-    rooted = []
-    for entry in _PYTHONPATH_ENTRIES:
-        entry = os.path.normpath(os.path.join(root, entry))
-        if entry not in rooted:
-            rooted.append(entry)
-    return rooted
+def _capture_pythonpath_block():
+    """The sys.path entries startup derived from PYTHONPATH, captured once: ``[value, components]``
+    in order. sys.path[0] (this runner's directory, prepended after startup) is never part of it,
+    and a component startup deduplicated joins the entry it collapsed into."""
+    components = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    try:
+        launch = os.getcwd()
+    except OSError:  # launch dir already gone: nothing was rooted anywhere reachable
+        return []
+    if not any(not os.path.isabs(component) for component in components):
+        return []  # nothing a cd can move
+    block, slot = [], 1
+    for component in components:
+        value = _rooted(launch, component)
+        owner = next((entry for entry in block if entry[0] == value), None)
+        if owner is not None:
+            owner[1].append(component)
+        elif slot < len(sys.path) and sys.path[slot] == value:
+            block.append([value, [component]])
+            slot += 1
+    return block
+
+
+_PYTHONPATH_BLOCK = _capture_pythonpath_block()
 
 
 def _move_to_terminal_cwd(new_cwd):
-    global _PYTHONPATH_ROOT
+    global _PYTHONPATH_BLOCK
     os.chdir(new_cwd)
+    if not _PYTHONPATH_BLOCK:
+        return
     new_root = os.getcwd()
-    if _PYTHONPATH_ROOT and any(not os.path.isabs(entry) for entry in _PYTHONPATH_ENTRIES):
-        # Rebuild relative AND fixed entries together: a fixed entry equal to an old relative
-        # one was deduplicated into it at startup and must survive the move.
-        # Only the first copy of each is the startup entry; a later copy is a cell's own addition.
-        found = sorted({sys.path.index(entry) for entry in _pythonpath_at(_PYTHONPATH_ROOT) if entry in sys.path})
-        if found:
-            kept = [entry for i, entry in enumerate(sys.path) if i not in found]
-            fresh = [entry for entry in _pythonpath_at(new_root) if entry not in kept]
-            sys.path[:] = kept[:found[0]] + fresh + kept[found[0]:]
-    _PYTHONPATH_ROOT = new_root
+    # Each tracked entry is replaced in place by its components' values in the new directory;
+    # everything else (sys.path[0], a cell's own additions) stays. A tracked entry a cell
+    # removed stays removed: it is not recreated.
+    pending, moved, rebuilt = list(_PYTHONPATH_BLOCK), [], sys.path[:1]
+    for entry in sys.path[1:]:
+        owner = next((tracked for tracked in pending if tracked[0] == entry), None)
+        if owner is None:
+            rebuilt.append(entry)
+            continue
+        pending.remove(owner)
+        for component in owner[1]:
+            value = _rooted(new_root, component)
+            merged = next((tracked for tracked in moved if tracked[0] == value), None)
+            if merged is not None:
+                merged[1].append(component)
+            else:
+                moved.append([value, [component]])
+                rebuilt.append(value)
+    sys.path[:] = rebuilt
+    _PYTHONPATH_BLOCK = moved
 
 
 def _clip(text):

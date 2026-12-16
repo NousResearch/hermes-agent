@@ -807,6 +807,10 @@ def _apply_replacements(content: str, matches: list[Span],
                 match_starts_mid_line=_match_starts_mid_line(content, start, end),
             )
         if keep_line_endings:
+            # An LF at the start of a nonempty match owns the entire CRLF,
+            # even when the replacement joins the two lines or deletes text.
+            if end > start and start and content[start - 1:start + 1] == "\r\n":
+                start -= 1
             adjusted = _with_local_line_endings(content, start, end, adjusted)
         result = result[:start] + adjusted + result[end:]
     return result

@@ -162,6 +162,16 @@ def test_patch_beginning_on_lf_borrows_the_preceding_cr(tmp_path, mode):
     assert target.read_bytes() == b"a\r\nx\r\nb\r\nc\r\n" * copies
 
 
+@pytest.mark.parametrize("mode", ["replace", "replace_all", "v4a"])
+@pytest.mark.parametrize("replacement", ["x", ""])
+def test_removing_leading_newline_consumes_both_crlf_bytes(tmp_path, mode, replacement):
+    target = tmp_path / "f.txt"
+    copies = 2 if mode == "replace_all" else 1
+    target.write_bytes(b"a\r\nb\r\nc\r\n" * copies)
+    _edit(mode, target, "\nb", replacement)
+    assert target.read_bytes() == (b"a" + replacement.encode() + b"\r\nc\r\n") * copies
+
+
 _DISTANT_V4A = """*** Begin Patch
 *** Update File: {path}
 @@

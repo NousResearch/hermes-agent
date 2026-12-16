@@ -31,20 +31,21 @@ export interface RunStateStore {
   write(text: string): void
 }
 
-export function fileRunStateStore(userDataDir: string): RunStateStore {
-  const file = path.join(userDataDir, RUN_STATE_FILENAME)
+/** `userDataDir` is read per call: Electron's userData path can be overridden before ready. */
+export function fileRunStateStore(userDataDir: () => string): RunStateStore {
+  const file = () => path.join(userDataDir(), RUN_STATE_FILENAME)
 
   return {
     read: () => {
       try {
-        return readFileSync(file, 'utf8')
+        return readFileSync(file(), 'utf8')
       } catch {
         return null
       }
     },
     write: text => {
-      mkdirSync(userDataDir, { recursive: true })
-      writeFileSync(file, text, 'utf8')
+      mkdirSync(userDataDir(), { recursive: true })
+      writeFileSync(file(), text, 'utf8')
     }
   }
 }

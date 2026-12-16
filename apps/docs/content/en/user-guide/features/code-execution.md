@@ -180,7 +180,7 @@ setting is no longer a separate switch.
 | **Stderr** | 10 KB | Included in output on non-zero exit for debugging |
 | **Tool calls** | 50 per execution | Error returned when limit reached |
 
-All limits are configurable via `config.yaml`:
+The table shows defaults. New sessions show the model the configured timeout and tool-call budget. Set both as integers in `config.yaml`:
 
 ```yaml
 # In ~/.hermes/config.yaml

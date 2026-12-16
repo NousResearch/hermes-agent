@@ -572,6 +572,24 @@ class TestStubSchemaDrift(unittest.TestCase):
 # build_execute_code_schema
 # ---------------------------------------------------------------------------
 
+def test_session_schema_matches_configured_execution_limits(tmp_path, monkeypatch):
+    from tools.schemas import _rewrite_execute_code
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config = tmp_path / "config.yaml"
+    config.write_text("code_execution: {timeout: 90, max_tool_calls: 2}\n", encoding="utf-8")
+    definition = _rewrite_execute_code({}, {"read_file"})
+    assert definition is not None
+    desc = definition["function"]["description"]
+    assert "90-second timeout, max 2 tool calls per call" in desc
+    result = json.loads(execute_code(
+        f"from hermes_tools import read_file\nprint([bool(read_file({__file__!r}).get('error')) for _ in range(3)])",
+        task_id="limits", enabled_tools=["read_file"],
+    ))
+    assert result["tool_calls_made"] == 2
+    assert result["output"].strip() == "[False, False, True]"
+
+
 class TestBuildExecuteCodeSchema(unittest.TestCase):
     """Tests for build_execute_code_schema — the dynamic schema generator."""
 

@@ -181,6 +181,134 @@ def _write_data_locked(path: Path, entries: dict[str, str]) -> None:
     atomic_json_write(path / "data.json", entries)
 
 
+# -- Approved actions (DEV-060) ---------------------------------------------------------------
+#
+# A button the HOST renders beside a kept app, never inside its page. The owner approves each
+# action once (label + the list it adds to); running it needs that approval, a typed text value
+# and a request id. The page's frame has no path here: its only channel is the saved-entries
+# message, and actions write ``proposals.json``, which that channel never reads or writes.
+
+MAX_ACTIONS = 8
+MAX_VALUE_CHARS = 280
+_REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
+
+
+def _profile_name() -> str:
+    from hermes_cli.profiles import get_active_profile_name
+    return get_active_profile_name()
+
+
+def approve_action(app_id: str, *, label: str, target: str) -> dict:
+    """Approve one host-rendered action: each run proposes one item on the *target* list."""
+    label = _clean_title(label)[:60]
+    target = " ".join(str(target or "").split())[:60]
+    if not target:
+        raise ValueError("an action needs the list it adds to")
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        meta = read_json_or_empty(path / "app.json")
+        actions = [a for a in meta.get("actions") or [] if isinstance(a, dict)]
+        if len(actions) >= MAX_ACTIONS:
+            raise ValueError(f"an app keeps at most {MAX_ACTIONS} approved actions")
+        action_id = re.sub(r"[^a-z0-9]+", "-", label.lower()).strip("-")[:30] or "action"
+        if any(a.get("id") == action_id for a in actions):
+            action_id = f"{action_id}-{uuid.uuid4().hex[:4]}"
+        action = {"id": action_id, "kind": "propose_item", "label": label, "target": target,
+                  "approved_at": int(time.time() * 1000)}
+        meta["actions"] = [*actions, action]
+        atomic_json_write(path / "app.json", meta)
+        return action
+
+
+def revoke_action(app_id: str, action_id: str) -> None:
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        meta = read_json_or_empty(path / "app.json")
+        meta["actions"] = [a for a in meta.get("actions") or [] if a.get("id") != action_id]
+        atomic_json_write(path / "app.json", meta)
+
+
+def run_action(app_id: str, action_id: str, *, value: str, request_id: str) -> dict:
+    """Run an approved action once per *request_id*: a repeat returns the first receipt and
+    writes nothing, so a double click or a resent request proposes at most one item."""
+    if not _REQUEST_ID_RE.match(str(request_id or "")):
+        raise ValueError("an action run needs a request id")
+    value = " ".join(str(value or "").split())
+    if not value or len(value) > MAX_VALUE_CHARS:
+        raise ValueError(f"the proposed item is 1-{MAX_VALUE_CHARS} characters of text")
+    _app_dir(app_id)
+    with _apps_lock():
+        path = _app_dir(app_id)
+        action = next((a for a in _meta(path).get("actions") or [] if a.get("id") == action_id), None)
+        if action is None:
+            raise ValueError("this action is not approved for this app")
+        store = read_json_or_empty(path / "proposals.json")
+        raw = store.get("receipts")
+        receipts: dict[str, dict] = raw if isinstance(raw, dict) else {}
+        if request_id in receipts:
+            return {**receipts[request_id], "repeated": True}
+        items = [i for i in store.get("items") or [] if isinstance(i, dict)]
+        receipt = {"id": uuid.uuid4().hex[:12], "action": action_id, "label": action["label"],
+                   "target": action["target"], "value": value, "at": int(time.time() * 1000),
+                   "profile": _profile_name()}
+        items.append(receipt)
+        receipts[request_id] = receipt
+        atomic_json_write(path / "proposals.json", {"items": items, "receipts": receipts})
+        return {**receipt, "repeated": False}
+
+
+def list_proposals(app_id: str) -> list[dict]:
+    store = read_json_or_empty(_app_dir(app_id) / "proposals.json")
+    return [i for i in store.get("items") or [] if isinstance(i, dict)]
+
+
+# -- Snapshots (DEV-059) -----------------------------------------------------------------------
+#
+# A snapshot is what a kept app showed at one moment, frozen for someone else to open: the page,
+# its saved entries inlined, no network, no actions, and a visible banner naming the source,
+# the profile it was taken from and when. Nothing the author's profile can authorize rides
+# along (approved actions, proposals), so opening a snapshot never acts or fetches as its author.
+
+_SNAPSHOT_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; "
+                    "img-src data:; font-src data:; media-src data:; connect-src 'none'; "
+                    "form-action 'none'")
+
+
+def _script_json(value: Any) -> str:
+    return json.dumps(value).replace("<", "\\u003c")
+
+
+def export_snapshot(app_id: str) -> dict:
+    """The app as one offline HTML file plus what it carries (``panels``: source, identity,
+    taken-at), for the user to share. Entries are copied read-only into the file."""
+    import html as _html
+    got = get_app(app_id)
+    app, entries = got["app"], got["data"]
+    taken = int(time.time() * 1000)
+    identity = _profile_name()
+    stamp = {"source": app.get("title"), "revision": app.get("revision"), "identity": identity,
+             "taken_at": taken, "live": False}
+    shim = ("<script>(function(){var d=" + _script_json(entries) + ";var s={getItem:function(k)"
+            "{return Object.prototype.hasOwnProperty.call(d,k)?d[k]:null},setItem:function(){},"
+            "removeItem:function(){},clear:function(){},key:function(i){return Object.keys(d)[i]"
+            "||null},get length(){return Object.keys(d).length}};Object.defineProperty(window,"
+            "'localStorage',{configurable:true,get:function(){return s}});})();</script>")
+    banner = (f'<div data-hermes-snapshot style="font:12px system-ui;padding:6px 10px;'
+              f'background:#fef3c7;color:#713f12">Snapshot of {_html.escape(str(app.get("title")))}'
+              f' (revision {app.get("revision")}) from profile {_html.escape(identity)}. '
+              f'Read-only: saved entries as of <time data-taken-at="{taken}"></time>; no live data, '
+              f'no actions.</div><script>document.querySelector("[data-taken-at]").textContent='
+              f'new Date({taken}).toLocaleString()</script>')
+    doc = (f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv='
+           f'"Content-Security-Policy" content="{_SNAPSHOT_POLICY}">'
+           f'<meta name="hermes-snapshot" content="{_html.escape(json.dumps(stamp))}">{shim}'
+           f'</head><body>{banner}{got["html"]}</body></html>')
+    return {"html": doc, "snapshot": stamp,
+            "panels": [{"panel": "entries", **stamp, "keys": sorted(entries)}]}
+
+
 def remove_app(app_id: str) -> None:
     _app_dir(app_id)
     with _apps_lock():

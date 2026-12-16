@@ -2119,6 +2119,15 @@ export interface KeptApp {
   created_at: number
   updated_at: number
   source_path: string
+  actions?: KeptAppAction[]
+}
+/** An owner-approved, host-rendered action: each run proposes one item on ``target``. */
+export interface KeptAppAction {
+  id: string
+  kind: 'propose_item'
+  label: string
+  target: string
+  approved_at: number
 }
 /** ``source`` names the preview the page came from; keeping it again adds a revision. */
 export interface KeptAppKeepParams {
@@ -2145,6 +2154,65 @@ export interface KeptAppDataParams {
   profile?: string | null
   id: string
   entries: Record<string, string>
+}
+export interface KeptAppActionApproveParams {
+  profile?: string | null
+  id: string
+  label: string
+  target: string
+}
+export interface KeptAppActionResult {
+  action: KeptAppAction
+}
+export interface KeptAppActionParams {
+  profile?: string | null
+  id: string
+  action: string
+}
+/** ``request_id`` is minted once per confirmation; a repeat returns the first receipt. */
+export interface KeptAppActionRunParams {
+  profile?: string | null
+  id: string
+  action: string
+  value: string
+  request_id: string
+}
+export interface KeptAppReceiptResult {
+  receipt: KeptAppReceipt
+}
+export interface KeptAppReceipt {
+  id: string
+  action: string
+  label: string
+  target: string
+  value: string
+  at: number
+  profile: string
+  repeated?: boolean
+}
+export interface KeptAppProposalsResult {
+  items: KeptAppReceipt[]
+}
+export interface KeptAppSnapshotResult {
+  html: string
+  snapshot: KeptAppSnapshotStamp
+  panels: KeptAppSnapshotPanel[]
+}
+export interface KeptAppSnapshotStamp {
+  source?: string | null
+  revision?: number | null
+  identity: string
+  taken_at: number
+  live: boolean
+}
+export interface KeptAppSnapshotPanel {
+  source?: string | null
+  revision?: number | null
+  identity: string
+  taken_at: number
+  live: boolean
+  panel: string
+  keys: string[]
 }
 export type PingParams = Record<string, never>
 export interface PingResult {
@@ -6929,6 +6997,12 @@ export interface RpcMethods {
   'approval.received': { params: ApprovalReceivedParams; result: ApprovalReceivedResult }
   /** Deliver the user's decision on a dangerous command (falls back to durable identity on a stale sid). */
   'approval.respond': { params: ApprovalRespondParams; result: ApprovalRespondResult }
+  /** Owner approves a host-rendered action; each run proposes one item on its target list. */
+  'apps.action.approve': { params: KeptAppActionApproveParams; result: KeptAppActionResult }
+  /** Withdraw an approved action; later runs are refused (5083). */
+  'apps.action.revoke': { params: KeptAppActionParams; result: OkResult }
+  /** Run an approved action once per request id; a repeat returns the first receipt. */
+  'apps.action.run': { params: KeptAppActionRunParams; result: KeptAppReceiptResult }
   /** Replace a stateful app's saved entries; refused (5083) for a static app. */
   'apps.data.set': { params: KeptAppDataParams; result: OkResult }
   /** One kept app with its current source and saved entries (5082 when the id is unknown). */
@@ -6937,8 +7011,12 @@ export interface RpcMethods {
   'apps.keep': { params: KeptAppKeepParams; result: KeptAppResult }
   /** Every kept app of the profile, most recently kept first. */
   'apps.list': { params: ProfileParams; result: KeptAppsPayload }
+  /** Items approved actions proposed for this app, oldest first. */
+  'apps.proposals': { params: KeptAppIdParams; result: KeptAppProposalsResult }
   /** Delete a kept app, its revisions and its saved entries. */
   'apps.remove': { params: KeptAppIdParams; result: OkResult }
+  /** One offline read-only HTML file of the app and its entries, without actions or live data. */
+  'apps.snapshot': { params: KeptAppIdParams; result: KeptAppSnapshotResult }
   /** Enable/disable auto top-up with its threshold and reload amount (billing:manage). */
   'billing.auto_reload': { params: BillingAutoReloadParams; result: BillingMutationResult }
   /** Start a one-off top-up charge (billing:manage, idempotent). */
@@ -7480,11 +7558,16 @@ export const RPC_METHODS = [
   'approval.pending',
   'approval.received',
   'approval.respond',
+  'apps.action.approve',
+  'apps.action.revoke',
+  'apps.action.run',
   'apps.data.set',
   'apps.get',
   'apps.keep',
   'apps.list',
+  'apps.proposals',
   'apps.remove',
+  'apps.snapshot',
   'billing.auto_reload',
   'billing.charge',
   'billing.charge_status',

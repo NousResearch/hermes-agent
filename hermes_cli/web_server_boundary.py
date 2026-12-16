@@ -176,14 +176,30 @@ def _is_accepted_host(
     return host_only == bound_lc
 
 
-def is_loopback_request(conn) -> bool:
-    """True when *conn* (a Starlette request or WebSocket) came from this machine to a loopback name:
-    a loopback socket peer AND a loopback Host. A tunnel or reverse proxy on this machine
-    (cloudflared) also connects from loopback but forwards the public hostname as Host, so the
-    callers it relays never count; a LAN peer that names ``localhost`` fails the peer check."""
+#: Headers a reverse proxy, tunnel or CDN adds when it relays a request. The repo's trusted-proxy
+#: normalisation (uvicorn ``proxy_headers`` with ``dashboard.trusted_proxies``) reads the
+#: X-Forwarded-For/Proto pair; the rest are the other common relay markers (RFC 7239, nginx,
+#: Cloudflare, Akamai). Any one of them means the request did not come straight from a local client.
+_RELAY_HEADERS = frozenset({
+    "forwarded", "x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-forwarded-port",
+    "x-forwarded-server", "x-real-ip", "cf-connecting-ip", "cf-ray", "true-client-ip", "via"})
+
+
+def is_direct_loopback_request(conn) -> bool:
+    """True when *conn* (a Starlette request or WebSocket) reached this listener directly from a
+    client on this machine: a loopback socket peer (the gateway's saved raw peer when there is one),
+    a loopback Host, and no relay header (``_RELAY_HEADERS``).
+
+    This proves a direct local connection, not where the caller started. A same-machine tunnel that
+    keeps the public Host fails the Host check; one that rewrites Host to ``localhost`` but adds
+    forwarding headers fails the relay check; a LAN peer naming ``localhost`` fails the peer check.
+    A local proxy that both rewrites Host AND strips every forwarding header is indistinguishable
+    from a local client and still passes, so gate only values that are safe to leak that way."""
     peer = conn.scope.get("hermes.gateway_socket_peer") or conn.scope.get("client")
+    headers = conn.headers
     return (bool(peer) and peer[0] in _LOOPBACK_HOSTS
-            and _host_header_hostname(conn.headers.get("host", "")) in _LOOPBACK_HOST_VALUES)
+            and _host_header_hostname(headers.get("host", "")) in _LOOPBACK_HOST_VALUES
+            and not any(name in _RELAY_HEADERS for name in headers.keys()))
 
 
 def should_require_auth(host: str, allow_public: bool = False) -> bool:

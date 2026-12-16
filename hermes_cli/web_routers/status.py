@@ -467,22 +467,32 @@ def _auth_gate_status() -> dict[str, Any]:
             "auth_flows": auth_flows, "peer_access": peer_access}
 
 
+def _provider_issuer_id(provider) -> Optional[str]:
+    """``provider.issuer_id`` read once; a plugin property that raises reports None rather than
+    failing the public status probe."""
+    try:
+        issuer_id = provider.issuer_id
+    except Exception:  # third-party property; status must stay up
+        _log.debug("issuer_id of dashboard auth provider %r failed", provider.name, exc_info=True)
+        return None
+    return issuer_id if isinstance(issuer_id, str) and issuer_id else None
+
+
 def _loopback_gate_snapshot(request: Optional[Request]) -> dict[str, Any]:
     """What a supervisor on this machine needs to confirm the gate it relies on: the address this
     listener bound (``bound_host``) and each registered provider's public ``issuer_id`` (the Nous
-    provider's effective client id). Read-only and non-secret, and still only for a loopback
-    request (``is_loopback_request``): a tunnel's callers arrive with the public Host and never
-    see it. Empty for any other caller."""
+    provider's effective client id). Only for a direct local connection
+    (``is_direct_loopback_request``): a tunnel's callers arrive with the public Host or with
+    forwarding headers. A local proxy that rewrites Host and strips those headers still passes,
+    which is acceptable only because both values are public. Empty for any other caller."""
     from hermes_cli.dashboard_auth import list_providers
-    from hermes_cli.web_server_boundary import is_loopback_request
+    from hermes_cli.web_server_boundary import is_direct_loopback_request
 
-    if request is None or not is_loopback_request(request):
+    if request is None or not is_direct_loopback_request(request):
         return {}
     bound_host = getattr(request.app.state, "bound_host", None)
-    issuers = {p.name: p.issuer_id if isinstance(p.issuer_id, str) and p.issuer_id else None
-               for p in list_providers()}
     return {"bound_host": bound_host if isinstance(bound_host, str) and bound_host else None,
-            "auth_provider_issuers": issuers}
+            "auth_provider_issuers": {p.name: _provider_issuer_id(p) for p in list_providers()}}
 
 
 def _nous_session_validity() -> str:

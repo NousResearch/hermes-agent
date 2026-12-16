@@ -35,6 +35,19 @@ def _backoff_wait_seconds(interval: float, consecutive_failures: int) -> float:
     return min(interval * (2 **(consecutive_failures - 1)), _EMFILE_BACKOFF_MAX_SECONDS)
 
 
+def _next_aligned_deadline(interval: float) -> float:
+    """Monotonic deadline for the next wall-clock multiple of ``interval``.
+
+    A ticker started (or re-anchored after an overrun) at an arbitrary second
+    fires every 60 s schedule that far past the minute (observed ~56 s late).
+    Aligning the wait to the wall clock keeps minute schedules firing at :00.
+    """
+    now = time.monotonic()
+    if interval <= 0:
+        return now
+    return now + (interval - time.time() % interval)
+
+
 def _note_tick_failure(exc: BaseException, consecutive_failures: int) -> int:
     """On fd exhaustion: reclaim fds and bump the backoff counter; any other failure resets it —
     backoff is reserved for the EMFILE storm.
@@ -599,6 +612,7 @@ class InProcessCronScheduler(CronScheduler):
         # EMFILE backoff: don't hammer the store while fds are exhausted; a clean tick resets it.
         consecutive_failures = 0
         next_tick = time.monotonic()
+        aligned = False
         while not stop_event.is_set():
             ok = False
             try:
@@ -640,12 +654,16 @@ class InProcessCronScheduler(CronScheduler):
                 _guarded_store_write(clear_ticker_error, "error clear")
                 consecutive_failures = 0
             wait_for = _backoff_wait_seconds(interval, consecutive_failures)
-            next_tick += wait_for
+            if aligned:
+                next_tick += wait_for
+            else:
+                next_tick = _next_aligned_deadline(wait_for)
+                aligned = True
             now = time.monotonic()
             if next_tick < now:
                 # Tick overran interval or host was suspended; re-anchor to avoid
                 # burst-firing zero-length sleep cycles (#114467).
-                next_tick = now + wait_for
+                next_tick = _next_aligned_deadline(wait_for)
             stop_event.wait(max(0.0, next_tick - now))
 
     def _start_multiplex(
@@ -722,6 +740,7 @@ class InProcessCronScheduler(CronScheduler):
 
         consecutive_failures = 0
         next_tick = time.monotonic()
+        aligned = False
         while not stop_event.is_set():
             ok = False
             _tick_error = None
@@ -783,10 +802,14 @@ class InProcessCronScheduler(CronScheduler):
             if ok:
                 consecutive_failures = 0
             wait_for = _backoff_wait_seconds(interval, consecutive_failures)
-            next_tick += wait_for
+            if aligned:
+                next_tick += wait_for
+            else:
+                next_tick = _next_aligned_deadline(wait_for)
+                aligned = True
             now = time.monotonic()
             if next_tick < now:
                 # Tick overran interval or host was suspended; re-anchor to avoid
                 # burst-firing zero-length sleep cycles (#114467).
-                next_tick = now + wait_for
+                next_tick = _next_aligned_deadline(wait_for)
             stop_event.wait(max(0.0, next_tick - now))

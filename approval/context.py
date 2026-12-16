@@ -15,6 +15,7 @@ from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
+from hermes_cli import config as _hermes_config
 from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import get_config_backend
 from hermes_cli.config_read_errors import FailedConfigRead
@@ -512,9 +513,8 @@ def _get_approval_transport_config() -> tuple[str, str | None]:
 
 def _get_approval_transport_mode() -> str:
     """Mirror only under an exact opt-in; preserve replacement for every other value."""
-    from hermes_cli.config import load_config_readonly
     try:
-        cfg = ((load_config_readonly() or {}).get("security") or {}).get("approval") or {}
+        cfg = ((_hermes_config.load_config_readonly() or {}).get("security") or {}).get("approval") or {}
         return "mirror" if cfg.get("transport_mode") == "mirror" else "replace"
     except (OSError, ValueError, TypeError, AttributeError):
         return "replace"

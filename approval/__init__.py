@@ -5,6 +5,7 @@
 - ``floors``: pre-gate floors, decisions that never reach a prompt.
 - ``smart``: the auxiliary-LLM risk verdict.
 - ``prompt``: the CLI prompt and the plugin approval transport.
+- ``mirror``: optional parallel presentation through a selected plugin approval transport.
 - ``gateway_wait``: the blocking gateway approval wait.
 - ``human_wait``: per-session accounting of time spent waiting on a person.
 - ``notify_lease``: the dispatch-owned approval transport for background children.

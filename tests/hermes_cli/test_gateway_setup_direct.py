@@ -241,7 +241,9 @@ def test_explicit_work_home(setup_env, tmp_path, monkeypatch, capsys):
     assert exited.value.code == 0
     assert dotenv_values(work / ".env")["TELEGRAM_BOT_TOKEN"] == TOKEN
     assert not (setup_env / ".env").exists()
-    assert "hermes -p work config set TELEGRAM_ALLOWED_USERS" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "hermes -p work config set TELEGRAM_ALLOWED_USERS" in out
+    assert "Next: hermes -p work gateway ensure" in out
 
 
 def test_tty_qr_and_link_before_poll(setup_env, monkeypatch, capsys):

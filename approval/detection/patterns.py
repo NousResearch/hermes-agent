@@ -76,17 +76,47 @@ _CREDENTIAL_UPLOAD_DESCRIPTION = "upload a secret or credential file via curl/wg
 # flag, so a long run that never reaches the subcommand fails in linear time instead of holding the
 # GIL for minutes (#129281). Whole groups still backtrack to expose the target flag or verb.
 _GLOBAL_FLAGS = r'(?:-\S++(?:\s++(?!-\S)\S++)?\s++)*'
-# Flags in a `hermes <group> <verb>` path. Before the group: global flags, one shell word each (quoted parts
-# may hold spaces: -p " work "), each with an optional value that is neither a flag nor the bare word
-# hermes (the search restarts there), so a long run stays linear. After the group only the profile flag
-# can appear (main._scan_profile_flag strips the first -p NAME, --profile NAME or --profile=NAME anywhere
-# before `--`; quotes may sit anywhere in its name), then argparse's `--`; both are matched possessively
-# so the path words never nest backtracking loops.
+def _quoted_word(word: str) -> str:
+    """Match *word* with shell quote characters allowed anywhere inside or around it."""
+    q = r'["\']*+'
+    return q + q.join(re.escape(ch) for ch in word) + q
+
+
+def _quoted_flag_prefix(prefix: str, rest: str) -> str:
+    """Match *prefix* plus any prefix of *rest* (argparse long-option abbreviation), quotes allowed anywhere."""
+    q = r'["\']*+'
+    tail = ""
+    for ch in reversed(rest):
+        tail = f"(?:{q}{re.escape(ch)}{tail})?+"
+    return q + q.join(re.escape(ch) for ch in prefix) + tail + q
+
+
+# `hermes gateway setup` path. Anchored at `_CMDPOS` with the same program forms as
+# `approval.detection.config_set` (`hermes`/`ai.hermes`/path-qualified binaries and `python -m hermes_cli.main`),
+# so quoted prose (`grep "hermes gateway setup"`, `git commit -m "..."`) stays ungated. Before `gateway`:
+# global flags, one shell word each (quoted values may hold spaces: `-p " work "`). Between `gateway` and
+# `setup`: `-p`/`--profile` (stripped by `_parser.scan_profile_flag` anywhere before `--`) and `--accept-hooks`
+# (attached to `gateway_parser`, including argparse prefix abbreviations down to `--a`) in any order, then
+# optional `--`; both the option run and `--` are possessive so the scan stays linear.
 _SHELL_WORD = r'(?:[^\s"\']++|"[^"]*+"|\'[^\']*+\')++'
-_HERMES_FLAGS = r'(?:(?=["\']?-)' + _SHELL_WORD + r'(?:\s++(?!["\']?-|hermes\s)' + _SHELL_WORD + r')?\s++)*'
-_PROFILE_FLAG_NAME = r'["\']*(?:' + r'["\']*'.join("-p") + "|" + r'["\']*'.join("--profile") + r')["\']*'
-_HERMES_PROFILE_FLAG = (r'(?:(?:(?=' + _PROFILE_FLAG_NAME + r'=)' + _SHELL_WORD + r'|(?=' + _PROFILE_FLAG_NAME + r'\s)'
-                        + _SHELL_WORD + r'\s++' + _SHELL_WORD + r')\s++)?+(?:["\']*-["\']*-["\']*\s++)?+')
+_HERMES_ASSIGN_WORD = r'''(?:[^\s'"]++|'[^']*+'|"[^"]*+")*+'''
+_HERMES_PROGRAM = (
+    r'(?>(?:\w++=' + _HERMES_ASSIGN_WORD + r'[ \t]++)*)'
+    r'(?:(?:(?:[a-z]:)?[^\s:]*?/)?(?:ai\.)?hermes(?:\.exe)?\b'
+    r'|(?:(?:[a-z]:)?[^\s:]*?/)?python[0-9.]*(?:\.exe)?\b[ \t]++'
+    r'(?:-[^\s]++[ \t]++)*?' + _quoted_word("-m") + r'[ \t]*+' + _quoted_word("hermes_cli.main") + r'(?![\w.-]))'
+)
+_HERMES_FLAGS = r'(?:(?=["\']*+-)' + _SHELL_WORD + r'(?:[ \t]++(?!["\']*+-)' + _SHELL_WORD + r')?[ \t]++)*'
+_PROFILE_FLAG_NAME = r'(?:' + _quoted_word("-p") + r'|' + _quoted_word("--profile") + r')'
+_GATEWAY_PROFILE_OPT = (
+    r'(?:(?=' + _PROFILE_FLAG_NAME + r'=)' + _SHELL_WORD
+    + r'|(?=' + _PROFILE_FLAG_NAME + r'[ \t])' + _SHELL_WORD + r'[ \t]++' + _SHELL_WORD + r')'
+)
+_ACCEPT_HOOKS_OPT = _quoted_flag_prefix("--a", "ccept-hooks") + r'(?=[ \t])'
+_HERMES_GATEWAY_FLAGS = (
+    r'(?:(?:' + _GATEWAY_PROFILE_OPT + r'|' + _ACCEPT_HOOKS_OPT + r')[ \t]++)*+'
+    r'(?:' + _quoted_word("--") + r'[ \t]++)?+'
+)
 # macOS: /etc, /var, /tmp, /home are symlinks to /private/*, so /private/etc/sudoers would bypass a plain
 # "/etc/" check. Match both forms.
 _MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
@@ -898,7 +928,8 @@ DANGEROUS_PATTERNS = [
 # first finding, and approving a setup command for the session must not cover anything else in the same command.
 _LAST_PATTERNS = [
     # Messaging setup changes who can reach the agent.
-    (r'\bhermes\s+' + _HERMES_FLAGS + r'["\']?gateway["\']?\s+' + _HERMES_PROFILE_FLAG + r'["\']?setup(?![\w-])',
+    (_CMDPOS + _HERMES_PROGRAM + r'[ \t]++' + _HERMES_FLAGS
+     + _quoted_word("gateway") + r'[ \t]++' + _HERMES_GATEWAY_FLAGS + _quoted_word("setup") + r'(?![\w-])',
      "configure a messaging platform (changes who can reach the agent)"),
 ]
 

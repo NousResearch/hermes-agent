@@ -14,7 +14,7 @@ from hermes_cli.telegram_managed_bot import (
 
 def run_platform_setup(args) -> int:
     """Configure one platform, returning the command's exit status."""
-    platforms = {p["key"]: p for p in _gw()._all_platforms()}
+    platforms = {p["key"]: p for p in _gw()._all_platforms(catalog=True)}
     if args.platform not in platforms:
         print(f"Unknown platform. Valid keys: {', '.join(platforms)}")
         return 2
@@ -73,8 +73,16 @@ def _pair_telegram(timeout: float, allowed: list[str]) -> int:
     _save_telegram(result, allowed)
     connected = f"@{result.bot_username} connected." if result.bot_username else "Telegram bot connected."
     next_step = "restart" if _gw()._is_service_running() else "ensure"
-    print(f"{connected} Next: hermes gateway {next_step}")
+    print(f"{connected} Next: hermes {_profile_flag()}gateway {next_step}")
     return 0
+
+
+def _profile_flag() -> str:
+    from hermes_cli.profiles import get_active_profile_name
+
+    explicit = getattr(sys.modules.get("hermes_cli.main"), "_explicit_cli_profile", None)  # -p NAME given
+    profile = explicit or get_active_profile_name()
+    return f"-p {profile} " if explicit or profile not in ("default", "custom") else ""
 
 
 def _save_telegram(result, allowed: list[str]) -> None:
@@ -86,12 +94,8 @@ def _save_telegram(result, allowed: list[str]) -> None:
     else:
         kept = "the existing allowlist stays in force" if get_env_value("TELEGRAM_ALLOWED_USERS") else (
             "with no other access rule the gateway denies everyone")
-        from hermes_cli.profiles import get_active_profile_name
-        explicit = getattr(sys.modules.get("hermes_cli.main"), "_explicit_cli_profile", None)  # -p NAME given
-        profile = explicit or get_active_profile_name()
-        flag = f"-p {profile} " if explicit or profile not in ("default", "custom") else ""
         print(f"No owner was detected, so no user was added; {kept}. "
-              f"Set allowed user IDs with: hermes {flag}config set TELEGRAM_ALLOWED_USERS ID1,ID2")
+              f"Set allowed user IDs with: hermes {_profile_flag()}config set TELEGRAM_ALLOWED_USERS ID1,ID2")
     write_platform_config_field("telegram", "enabled", True)
     if owner and not get_env_value("TELEGRAM_HOME_CHANNEL"):
         save_env_value("TELEGRAM_HOME_CHANNEL", owner)

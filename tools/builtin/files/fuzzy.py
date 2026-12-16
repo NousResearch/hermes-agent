@@ -794,6 +794,7 @@ def _apply_replacements(content: str, matches: list[Span],
     ``unicode_plan`` (unicode_normalized match) keeps each region's typography, and
     ``keep_line_endings`` gives it the endings of the lines it replaces."""
     result = content
+    right_start = len(content)
     for start, end in sorted(matches, key=lambda x: x[0], reverse=True):
         adjusted = new_string
         if old_string is not None:
@@ -811,6 +812,10 @@ def _apply_replacements(content: str, matches: list[Span],
             # even when the replacement joins the two lines or deletes text.
             if end > start and start and content[start - 1:start + 1] == "\r\n":
                 start -= 1
+            # The match on the right may already own the CR at this end.
+            # Never splice into its replacement or restore that CR here.
+            end = min(end, right_start)
+            right_start = start
             adjusted = _with_local_line_endings(content, start, end, adjusted)
         result = result[:start] + adjusted + result[end:]
     return result

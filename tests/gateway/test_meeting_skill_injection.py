@@ -1,5 +1,6 @@
 """The meeting skill reaching a session through `-s` preload or `/meeting-action-items` (never through the
-``skill_view`` tool call) marks that session before the content is handed out (WORK-043). Driven against a
+``skill_view`` tool call) marks that session before the content is handed out (WORK-043), and a reset's fresh
+transcript before it serves a frozen preload, never inheriting the former chat's tag. Driven against a
 real gateway daemon in a disposable home; markers are read back from its own ``state.db``."""
 import asyncio
 from http.server import ThreadingHTTPServer
@@ -14,6 +15,7 @@ import pytest
 from agent.meeting_recall import _session_prefix
 from tests.gateway.fixtures.local_recovery_probe import Model, daemon, rpc, websocket
 from tests.fixtures.child_env import hermes_child_env
+from tests.waiting import async_wait_until
 
 
 def _skill(home, name, body):
@@ -50,6 +52,17 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
             prefix = _session_prefix(sid) if sid else 'meeting_recall:'
             return [k for (k,) in db.execute('SELECT key FROM state_meta WHERE key LIKE ?', (prefix + '%',))]
 
+    def refuse_tags(on):
+        with sqlite3.connect(home / 'state.db') as db:
+            db.execute("CREATE TRIGGER refuse_meeting_tag BEFORE INSERT ON state_meta "
+                       "WHEN NEW.key LIKE 'meeting_recall:%' BEGIN SELECT RAISE(ABORT, 'tag refused'); END"
+                       if on else 'DROP TRIGGER refuse_meeting_tag')
+
+    def admission(request_id):
+        with sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True) as db:
+            row = db.execute('SELECT status FROM session_admissions WHERE request_id=?', (request_id,)).fetchone()
+        return row and row[0]
+
     async def probe(desc):
         async with websocket(home, desc) as ws:
             async def create(request_id, **params):
@@ -61,6 +74,13 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
                 reply = await rpc(ws, 'slash.exec', session_id=sid, command=command)
                 assert reply.get('result', {}).get('type') == 'skill', reply
                 return reply['result']['message']
+
+            async def new_chat(*, target_of, request_id, revision=0, generation=0):
+                reply = await rpc(ws, 'session.mutate', session_id=target_of, request_id=request_id,
+                                  expected_revision=revision, expected_generation=generation, operation='reset',
+                                  payload={})
+                assert 'result' in reply, reply
+                return reply['result']['target_session_id']
 
             preloaded = await create('preload', skills=['meeting-action-items'])
             assert len(markers(preloaded)) == 1  # marked at creation, before any turn serves the preload
@@ -85,12 +105,34 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
             assert target != logical, reset
             assert '# Meeting Action Items' in await slash(logical, 'meeting-action-items')
             assert (len(markers(target)), markers(logical)) == (1, [])
+            # ...and resetting that slash-tagged chat starts an untagged one: its tag is never copied forward.
+            again = await new_chat(target_of=logical, request_id='reset-again', revision=1, generation=1)
+            assert markers(again) == []
+
+            # A frozen meeting preload survives /new, so the fresh transcript is tagged before it serves it.
+            # When the tag cannot be stored the reset refuses, a queued turn waits unserved and resume refuses;
+            # the exact retry after the store recovers tags the new transcript before that turn runs.
+            assert len(markers(await new_chat(target_of=preloaded, request_id='reset-preload'))) == 1
+            frozen = await create('frozen-preload', skills=['meeting-action-items'])
+            refuse_tags(True)
+            refused = await rpc(ws, 'session.mutate', session_id=frozen, request_id='reset-refused', expected_revision=0,
+                                expected_generation=0, operation='reset', payload={})
+            assert refused.get('error', {}).get('message') == 'storage_unavailable', refused
+            queued = await rpc(ws, 'prompt.submit', session_id=frozen, input_id='after-reset', text='AFTER_RESET')
+            assert queued['result']['status'] == 'queued', queued
+            assert 'error' in await rpc(ws, 'session.resume', session_id=frozen)
+            await asyncio.sleep(3)
+            assert not peer.requests and admission('after-reset') == 'queued'
+            refuse_tags(False)
+            fresh = await new_chat(target_of=frozen, request_id='reset-refused')
+            assert len(markers(fresh)) == 1
+            await async_wait_until(lambda: admission('after-reset') == 'terminal', timeout=30, what='turn after reset')
+            assert len(markers(fresh)) == 1 and len(peer.requests) == 1
+            assert '# Meeting Action Items' in json.dumps(peer.requests[0]['messages'])
 
             # A tag write that fails after the creation committed: neither the exact request_id retry nor a
             # resume may serve the frozen preload untagged; once the store accepts the tag, the retry tags it.
-            with sqlite3.connect(home / 'state.db') as db:
-                db.execute("CREATE TRIGGER refuse_meeting_tag BEFORE INSERT ON state_meta "
-                           "WHEN NEW.key LIKE 'meeting_recall:%' BEGIN SELECT RAISE(ABORT, 'tag refused'); END")
+            refuse_tags(True)
             for attempt in range(2):
                 reply = await rpc(ws, 'session.create', request_id='refused-tag', source='gui', toolsets=[],
                                   skills=['meeting-action-items'])
@@ -101,15 +143,14 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
             assert 'error' in await rpc(ws, 'session.resume', session_id=sid)
             assert markers(sid) == []
             assert await create('plain-while-refused', skills=['plain-fixture'])  # ordinary creates unaffected
-            with sqlite3.connect(home / 'state.db') as db:
-                db.execute('DROP TRIGGER refuse_meeting_tag')
+            refuse_tags(False)
             assert await create('refused-tag', skills=['meeting-action-items']) == sid
             assert len(markers(sid)) == 1
 
     try:
         with daemon(root, home, env, barrier=False) as (proc, desc):
             asyncio.run(probe(desc))
-            assert not peer.requests  # resolution alone served nothing to a model
+            assert len(peer.requests) == 1  # only the turn after the reset: resolution alone served nothing
             proc.send_signal(signal.SIGINT)
             assert proc.wait(timeout=20) == 0
     finally:

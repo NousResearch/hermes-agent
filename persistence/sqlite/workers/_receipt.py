@@ -125,9 +125,10 @@ def _worker_finish(holder, conn, session_id, payload):
 
 
 def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generation,
-                            sequence, operation, payload):
-    """One closed durable mutation and receipt; never call a self-committing API here."""
-    from ._context import (worker_inherit_meeting, worker_meeting_tagged, worker_prompt, worker_row_role, worker_sidecars, worker_tail_role,
+                            sequence, operation, payload, profile_key=None):
+    """One closed durable mutation and receipt; never call a self-committing API here. ``profile_key`` is the
+    ``hermes_home_key`` of the store's scope, which ``session.mark_meeting`` tags with."""
+    from ._context import (worker_inherit_meeting, worker_mark_meeting, worker_meeting_tagged, worker_prompt, worker_row_role, worker_sidecars, worker_tail_role,
                            worker_tool_names)
     from ._compression import WORKER_COMPRESSION_HANDLERS
     from ._lifecycle import WORKER_LIFECYCLE_HANDLERS
@@ -141,6 +142,8 @@ def mutate_worker_execution(holder, *, epoch, execution_id, session_id, generati
         'session.row_role': worker_row_role,
         'session.meeting_tagged': worker_meeting_tagged,
         'session.inherit_meeting': worker_inherit_meeting,
+        'session.mark_meeting': lambda holder, conn, sid, p: worker_mark_meeting(holder, conn, sid, p,
+                                                                                 profile_key=profile_key),
         'transcript.append': _worker_append,
         'execution.finish': _worker_finish,
         'usage.main': _worker_usage,

@@ -561,6 +561,13 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         return bool(call_off_event_loop(
             self._apply, 'session.inherit_meeting', {'source': str(source_session_id)})['value'])
 
+    def mark_meeting_session(self, session_id):
+        """``tools.meeting_ingest.mark_session`` for this worker's session: the owner writes its session-scoped
+        meeting tag (a worker writes no ``state_meta``). Raises like every owner write, so the meeting call is
+        refused. Hops off a running loop: the mark runs inside a Relay-driven tool callback."""
+        self._session(session_id)
+        return bool(call_off_event_loop(self._apply, 'session.mark_meeting', {})['value'])
+
     def get_compression_failure_cooldown_row(self, session_id):
         row = self.get_session(session_id)
         return {'session_exists': True, 'cooldown_until': row.get('compression_failure_cooldown_until'),

@@ -17,6 +17,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Optional
 
+from persistence.conversation.sessions import SESSION_MEETING_WORKSPACE
+
 logger = logging.getLogger(__name__)
 
 # Tools that return meeting transcripts, notes or recall, by the plugin that ships them (catalog
@@ -31,7 +33,7 @@ _CONTENT_TOOL_NAMES = frozenset().union(*MEETING_CONTENT_TOOLS.values())
 
 MEETING_SKILLS = frozenset({"meeting-action-items"})
 
-DEFAULT_WORKSPACE = "session"
+DEFAULT_WORKSPACE = SESSION_MEETING_WORKSPACE
 
 
 def _bare_tool_name(name: str) -> str:
@@ -84,6 +86,12 @@ def mark_session(session_id: str, *, store: Any = None) -> None:
     from agent import meeting_recall  # health: allow PLC0415 -- recall policy loads only on a meeting call
 
     if store is None:
+        from agent.subagents.worker_ledger import worker_session_store  # health: allow PLC0415 -- worker wiring loads only on a meeting call
+
+        worker = worker_session_store()
+        if worker is not None:  # a managed worker opens no profile store: its owner writes the tag
+            worker.mark_meeting_session(session_id)
+            return
         with _open_store() as own:
             mark_session(session_id, store=own)
         return

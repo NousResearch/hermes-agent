@@ -31,6 +31,11 @@ def worker_ledger():
         return WorkerDelegationLedger(_store)
 
 
+def worker_session_store():
+    """The bound ``RuntimeSessionStore`` of this registered worker process, else None (an owner process)."""
+    return worker_ledger().store if is_worker_process() else None
+
+
 def require_ledger_owner():
     if is_worker_process():
         raise WorkerPersistenceError('worker_delegation_owner_only')

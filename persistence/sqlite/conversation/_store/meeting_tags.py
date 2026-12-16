@@ -1,6 +1,7 @@
 """Meeting tags travel with copied content: a child row inherits its lineage's tags when it is created."""
 
-from persistence.conversation.sessions import meeting_tag_session_prefix, parse_model_config
+from persistence.conversation.sessions import (SESSION_MEETING_WORKSPACE, meeting_tag_digest, meeting_tag_row,
+                                               meeting_tag_session_prefix, parse_model_config)
 
 # Fork markers in the order the first non-blank one names a row's kind (``sessions._MARKERS``).
 _MARKER_ORDER = ("_delegate_from", "_branched_from", "_reset_from")
@@ -38,6 +39,19 @@ def lineage_meeting_tagged(conn, session_id):
             return False
         current = link[0]
     return False
+
+
+def mark_session_meeting(conn, session_id, profile_key):
+    """Tag *session_id* with its own session-scoped meeting identity (meeting id = the session id, workspace
+    ``session``, the profile of the store's scope *profile_key*) unless its lineage already holds a tag, on the caller's write transaction:
+    ``tools.meeting_ingest.mark_session`` answered by the owner for a managed worker. Returns whether a row was added."""
+    if lineage_meeting_tagged(conn, session_id):
+        return False  # keep the existing marker and its meeting identity
+    key, value = meeting_tag_row(session_id, meeting_tag_digest("meeting", session_id),
+                                 meeting_tag_digest("workspace", SESSION_MEETING_WORKSPACE),
+                                 meeting_tag_digest("profile", profile_key))
+    conn.execute("INSERT OR IGNORE INTO state_meta(key, value) VALUES(?, ?)", (key, value))
+    return True
 
 
 def carry_meeting_tags(conn, child_session_id):

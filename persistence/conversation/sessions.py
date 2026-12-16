@@ -212,6 +212,21 @@ def meeting_tag_session_prefix(session_id: str) -> str:
     return MEETING_TAG_PREFIX + hashlib.sha256(("session\0" + session_id).encode()).hexdigest() + ":"
 
 
+#: The workspace of a session-scoped meeting identity (``tools.meeting_ingest``): the meeting id is the session id.
+SESSION_MEETING_WORKSPACE = "session"
+
+
+def meeting_tag_digest(kind: str, value: str) -> str:
+    """The SHA-256 digest a meeting tag stores for one facet (``meeting``, ``workspace``, ``profile``)."""
+    return hashlib.sha256(f"{kind}\0{value}".encode()).hexdigest()
+
+
+def meeting_tag_row(session_id: str, meeting: str, workspace: str, profile: str) -> tuple[str, str]:
+    """The ``state_meta`` ``(key, value)`` of one tag on *session_id*, from the three facet digests."""
+    key = meeting_tag_session_prefix(session_id) + meeting_tag_digest("tag", "\0".join((meeting, workspace, profile)))
+    return key, json.dumps({"m": meeting, "w": workspace, "p": profile})
+
+
 def is_automatic_end_reason(reason: object) -> bool:
     """Whether ``reason`` is an automatic-cleanup end stamp."""
     return isinstance(reason, str) and reason in AUTOMATIC_END_REASONS

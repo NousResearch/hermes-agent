@@ -89,6 +89,18 @@ def worker_meeting_tagged(holder, conn, session_id, payload):
     return {'value': bool(lineage_meeting_tagged(conn, session_id))}
 
 
+def worker_mark_meeting(holder, conn, session_id, payload, *, profile_key):
+    """``tools.meeting_ingest.mark_session`` for this worker's own session: the owner writes the session-scoped tag
+    (the worker names no meeting, workspace or profile; *profile_key* is the owner store's scope); an existing lineage
+    tag is kept. Without the store's scope there is no profile to tag with: ``unsupported_operation``."""
+    if payload:
+        raise AuthorityRefusal('invalid_params')
+    if not profile_key:
+        raise AuthorityRefusal('unsupported_operation')
+    from ..conversation._store.meeting_tags import mark_session_meeting
+    return {'value': bool(mark_session_meeting(conn, session_id, profile_key))}
+
+
 def worker_inherit_meeting(holder, conn, session_id, payload):
     """``agent.meeting_recall.inherit_meeting`` for this worker's own session: copy the meeting tags of a subagent
     it delegated (``parent_session_id`` names this session) before the worker receives its summary."""

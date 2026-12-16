@@ -33,12 +33,11 @@ Facades. ``store`` is a ``persistence_assembly.Persistence`` handle (or the boun
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 from typing import Any, NamedTuple, Optional
 
-from persistence.conversation.sessions import meeting_tag_session_prefix
+from persistence.conversation.sessions import meeting_tag_digest, meeting_tag_row, meeting_tag_session_prefix
 
 logger = logging.getLogger(__name__)
 
@@ -70,8 +69,7 @@ class _Tag(NamedTuple):
     profile: str
 
 
-def _sha(kind: str, value: str) -> str:
-    return hashlib.sha256(f"{kind}\0{value}".encode()).hexdigest()
+_sha = meeting_tag_digest
 
 
 def _checked_id(name: str, value: object) -> str:
@@ -85,8 +83,8 @@ def _checked_id(name: str, value: object) -> str:
 _session_prefix = meeting_tag_session_prefix
 
 
-def _tag_key(session_id: str, tag: _Tag) -> str:
-    return _session_prefix(session_id) + _sha("tag", "\0".join(tag))
+def _set_tag(store: Any, session_id: str, tag: _Tag) -> None:
+    _meta_set(store, *meeting_tag_row(session_id, *tag))
 
 
 # ── facade adapters ─────────────────────────────────────────────────────────
@@ -201,7 +199,7 @@ def mark_meeting(store: Any, session_id: str, *, meeting_id: str, workspace: str
     existing = _lineage_tags(store, session_id)
     if existing - {tag}:
         raise MeetingTagConflict("session is already tagged with a different meeting, workspace or profile")
-    _meta_set(store, _tag_key(session_id, tag), json.dumps({"m": tag.meeting, "w": tag.workspace, "p": tag.profile}))
+    _set_tag(store, session_id, tag)
     if _lineage_tags(store, session_id) != {tag}:
         raise MeetingTagConflict("a concurrent mark left a different meeting tag on this session")
 
@@ -248,7 +246,7 @@ def inherit_meeting(store: Any, session_id: str, *, from_session_id: str) -> boo
     if tags and _session_link(store, session_id) is None:
         raise LookupError(f"no session {session_id!r} in this store")
     for tag in tags:
-        _meta_set(store, _tag_key(session_id, tag), json.dumps({"m": tag.meeting, "w": tag.workspace, "p": tag.profile}))
+        _set_tag(store, session_id, tag)
     return bool(tags)
 
 

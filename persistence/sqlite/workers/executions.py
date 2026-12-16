@@ -84,7 +84,8 @@ class SQLiteWorkerExecutionRepository:
         with refused():
             return mutate_worker_execution(self._store.holder(), epoch=epoch, execution_id=execution_id,
                                            session_id=session_id, generation=generation, sequence=sequence,
-                                           operation=operation, payload=payload)
+                                           operation=operation, payload=payload,
+                                           profile_key=self._store.scope.hermes_home_key)
 
     def _value(self, operation: str, payload: Any, epoch: Any, execution_id: Any, session_id: Any, generation: Any,
                sequence: Any) -> Any:

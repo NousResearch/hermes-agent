@@ -121,3 +121,42 @@ def test_worker_parent_inherits_its_delegated_childs_meeting_tag_through_the_own
             meeting_recall.inherit_meeting(store, "child", from_session_id="parent")
     finally:
         _close(store)
+
+
+def test_worker_meeting_skill_view_marks_through_the_owner_without_opening_the_store(
+        backend, scope_a, tmp_path, monkeypatch):
+    """A managed worker loading the meeting skill marks its session via the owner's receipt transaction (the
+    session-scoped tag ``mark_meeting`` writes), never by opening the profile's SQLite store itself."""
+    import os
+    import sqlite3
+
+    import pytest
+
+    from agent import runtime_session_store
+    from agent.subagents import worker_ledger
+    from tools.meeting_ingest import meeting_mark_refusal
+
+    persistence, store = _worker_on_child(backend, scope_a, tmp_path)
+    try:
+        monkeypatch.setattr(runtime_session_store, "_worker_process", True)
+        monkeypatch.setattr(worker_ledger, "_store", None)
+        store.scope["pid"] = os.getpid()  # a registered worker's scope names its process; the owner's RPC drops it
+        # The owner's production entry (``gateway.session_worker``): the scoped repository, not the bare holder.
+        store.rpc = lambda method, pid=None, **params: persistence.worker_executions.persist_operation(**params)
+        worker_ledger.bind_worker_delegation_store(store)
+        assert meeting_recall.is_meeting(persistence, "parent") is False  # the owner's connection is open
+        real_connect = sqlite3.connect
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: pytest.fail("worker opened canonical SQLite"))
+        assert meeting_mark_refusal("skill_view", {"name": "meeting-action-items"}, "child") is None
+        assert meeting_mark_refusal("skill_view", {"name": "meeting-action-items"}, "child") is None  # kept
+        monkeypatch.setattr(sqlite3, "connect", real_connect)
+        assert meeting_recall.is_meeting(persistence, "child") is True
+        assert meeting_recall.is_meeting(persistence, "parent") is False
+        own = persistence.state_meta.list_prefix(meeting_recall._session_prefix("child"))
+        assert len(own) == 1  # same row an in-process mark writes: same meeting, workspace and profile
+        meeting_recall.mark_meeting(persistence, "child", meeting_id="child", workspace="session")
+        assert len(persistence.state_meta.list_prefix(meeting_recall._session_prefix("child"))) == 1
+        with pytest.raises(Exception):  # the owner refuses a payload: the worker names no meeting identity
+            store._apply("session.mark_meeting", {"meeting_id": "other"})
+    finally:
+        _close(store)

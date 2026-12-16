@@ -22,6 +22,7 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
+from hermes_constants import get_hermes_home_override
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
@@ -197,12 +198,11 @@ def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str
     _backends[sid], _backend_permission_modes[sid] = backend, permission_mode
     _backend_displays[sid] = desktop_identity()
     _backend_call_locks[sid] = threading.RLock()
-    from bots.desktop.runtime import idle_stop_seconds
+    from bots.desktop.runtime import idle_stop_seconds  # health: allow PLC0415 -- like handle_computer_use's Bot Desktop imports: the screen runtime loads on first use, not with computer_use
     # A device="user" backend (``<sid>#<task>``) drives the user's computer, not this Bot Desktop: its
     # daemon's own watchdog ends it, so this machine's screen window never applies to it.
     device = "#" in sid.partition("@")[0]
     _backend_idle_limits[sid], _backend_last_used[sid] = (0.0 if device else idle_stop_seconds()), time.monotonic()
-    from hermes_constants import get_hermes_home_override
     _backend_homes[sid] = get_hermes_home_override()  # the profile only: a whole context would pin the call's objects
     if _backend_idle_limits[sid] > 0 and not _idle_sweeper_started.is_set():
         _idle_sweeper_started.set()
@@ -233,7 +233,7 @@ def _idle_due_locked(sid: str, now: float) -> bool:
 def _stop_in_profile(sid: str, backend: ComputerUseBackend, home: Optional[str]) -> None:
     """Stop a detached backend under its owning profile. It is already out of the cache, so nothing else
     will ever stop it: a profile bind that fails must not skip the stop (it then runs unbound)."""
-    from agent.runtime_scope import bind_profile_scope
+    from agent.runtime_scope import bind_profile_scope  # health: allow PLC0415 -- only an idle teardown binds a profile; computer_use import stays off the profile-scope chain
 
     def on_error(e: Exception) -> None:
         logger.debug("computer_use idle release failed for session %s", sid, exc_info=e)

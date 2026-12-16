@@ -258,6 +258,74 @@ def bind_turn_spend_ceiling(turn, agent):
     return unenforceable_refusal(agent)
 
 
+def note_attached_ceiling(live, actor, request_id, payload):
+    """A ``--max-budget-usd`` submission opens (or continues) its viewer's invocation balance on the
+    live session: while that viewer stays attached, turns the gateway admits itself (a background
+    process's exit, an async delegation's result) run under the same limit and spend
+    (``attached_spend_row``). Keyed by the submitting actor, so another viewer's resume never inherits it."""
+    ceiling = (payload.get('cli_turn_v1') or {}).get('spend_ceiling')
+    if ceiling is None or live is None:
+        return
+    ledger = next((held for member, held in live.spend_ledgers if member == actor), None)
+    if ledger is None:
+        ledger = {'requests': set(), 'spent_usd': 0.0, 'unmetered': False}
+        live.spend_ledgers.append((actor, ledger))
+    ledger.update(usd=ceiling['usd'], require_pricing=ceiling['require_pricing'],
+                  spent_usd=max(ceiling['spent_usd'], ledger['spent_usd']),
+                  unmetered=ceiling['unmetered'] or ledger['unmetered'])
+    ledger['requests'].add(request_id)
+
+
+def attached_spend_row(authority, ref, row):
+    """``(cli_turn_v1 fields to bind, balance to settle into)`` for executing *row*. A gateway-admitted
+    turn (``local_automation_v1``) runs under the balance of a ``--max-budget-usd`` viewer still
+    attached (the tightest one); that viewer's own admissions continue the balance those turns spent.
+    A detached viewer's balance is dropped: nothing outside its attached run reads it. Bound for this
+    execution only (``cli_turn_scope``): the stored row never changes, so a retry decides afresh."""
+    committed = row['payload'].get('cli_turn_v1') or {}
+    live = authority.sessions.get(ref.session_id)
+    if live is None or not live.spend_ledgers:
+        return committed, None
+    attached = list(live.subscribers.values())
+    live.spend_ledgers[:] = [(member, held) for member, held in live.spend_ledgers if member in attached]
+    own = committed.get('spend_ceiling')
+    if own is not None:
+        ledger = next((held for _m, held in live.spend_ledgers if row.get('request_id') in held['requests']), None)
+        if ledger is None:
+            return committed, None
+        ceiling = {**own, 'spent_usd': max(own['spent_usd'], ledger['spent_usd']),
+                   'unmetered': own['unmetered'] or ledger['unmetered']}
+    elif 'local_automation_v1' in row['payload'] and live.spend_ledgers:
+        ledger = min((held for _m, held in live.spend_ledgers), key=lambda held: held['usd'] - held['spent_usd'])
+        ceiling = {key: ledger[key] for key in ('usd', 'require_pricing', 'spent_usd', 'unmetered')}
+    else:
+        return committed, None
+    return {**committed, 'spend_ceiling': ceiling}, ledger
+
+
+def turn_message_id(row):
+    """The id the executing turn reads its CLI fields by (``cli_turn``): a gateway-admitted turn's event
+    carries its producer identity (``restore_local_automation``), any other its admission id."""
+    automation = row['payload'].get('local_automation_v1')
+    return automation['identity'] if automation else row.get('admission_id')
+
+
+def settle_attached_spend(authority, row, ledger):
+    """Carry the turn's invocation total (its ``spend_ceiling`` tally) into the viewer's balance; a turn
+    that called the model without one spent an unknown amount (``--require-pricing`` then refuses)."""
+    if ledger is None:
+        return
+    result = (authority.pending_results.get(row['admission_id']) or {}).get('result') or {}
+    report = result.get('spend_ceiling')
+    spent = report.get('estimated_usd') if isinstance(report, dict) else None
+    if _dollars(spent):
+        ledger['spent_usd'] = max(ledger['spent_usd'], float(spent))
+        if report.get('cost_status') == 'unknown' and (report.get('model_calls') or 0) > 0:
+            ledger['unmetered'] = True
+    elif (result.get('api_calls') or 0) > 0:
+        ledger['unmetered'] = True
+
+
 def one_turn_reasoning(turn, reasoning_config):
     """The executing admission's one-turn reasoning level (``model_override.reasoning``), else
     *reasoning_config* (the session's)."""

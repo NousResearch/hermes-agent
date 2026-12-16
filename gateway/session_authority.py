@@ -70,6 +70,8 @@ class LiveSession:
     pause_notified: bool = False
     # Failed-delegation wakes run in a row with no viewer (session_completion_notes.UNATTENDED_WAKE_LIMIT).
     unattended_wakes: int = 0
+    # (viewer actor, balance) of each attached `--max-budget-usd` viewer (session_cli_turn.note_attached_ceiling).
+    spend_ledgers: list = field(default_factory=list)
     mutation_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     # Held by the FIFO claim and by compress across its summarization (LOCAL compress runs outside
     # ``mutation_lock`` so admissions are not parked behind an LLM call; messaging /compress holds
@@ -1031,6 +1033,8 @@ class SessionAuthority:
                    **admit_attachments(request.payload.get('attachments'), admitted=admitted)}
         if _kanban_card is not None:
             payload['kanban_card_v1'] = _kanban_card
+        from gateway.session_cli_turn import note_attached_ceiling
+        note_attached_ceiling(self.sessions[request.ref.session_id], actor, request.request_id, payload)
         source = self.sessions[request.ref.session_id].source
         from gateway.owner_identity import same_owner
         if source is not None and not same_owner(source.user_id, actor.subject):

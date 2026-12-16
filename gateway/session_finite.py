@@ -144,12 +144,16 @@ async def execute_finite_admission(authority, ref, row):
     from gateway.session_ingress import execute_admission
     from gateway.session_display import display_turn_scope, submission_turn_scope
     from gateway.session_surface import execution_surface_row, surface_turn_scope
-    from gateway.session_cli_turn import cli_turn_scope
+    from gateway.session_cli_turn import attached_spend_row, cli_turn_scope, settle_attached_spend, turn_message_id
     row = await execution_surface_row(authority, ref, row)
-    with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
-                           row['payload'].get('hermes_launched') is True), \
-            surface_turn_scope(row['payload'].get('surface_v1')), \
-            display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
-            submission_turn_scope(row['admission_id'], row.get('request_id')), \
-            cli_turn_scope(row['admission_id'], row['payload'].get('cli_turn_v1')):
-        return await execute_admission(authority, ref, row)
+    committed, ledger = attached_spend_row(authority, ref, row)  # an attached `--max-budget-usd` viewer's balance
+    try:
+        with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,
+                               row['payload'].get('hermes_launched') is True), \
+                surface_turn_scope(row['payload'].get('surface_v1')), \
+                display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
+                submission_turn_scope(row['admission_id'], row.get('request_id')), \
+                cli_turn_scope(turn_message_id(row), committed):
+            return await execute_admission(authority, ref, row)
+    finally:
+        settle_attached_spend(authority, row, ledger)

@@ -106,6 +106,7 @@ describe('citation markers inside authored links', () => {
       'Read the [manual][3].',
       'The [first\nrelease[1] notes](https://example.net/notes) moved.',
       'Call [`run` step[2]](https://example.net/run) first.',
+      '$5 for [`run` step[1]](https://example.net/run) and $10.',
       'Per [docs][ref][2] and [2, 3]. done[1]',
       'Open [`log` run[1]](/tmp/run[2].txt).'
     ].join('\n\n')
@@ -119,6 +120,7 @@ describe('citation markers inside authored links', () => {
       // The autolinker may angle-bracket an address (same link); labels are what matter here.
       expect(out).toMatch(/\[first\nrelease\[1\] notes\]\(<?https:\/\/example\.net\/notes>?\)/)
       expect(out).toMatch(/\[`run` step\[2\]\]\(<?https:\/\/example\.net\/run>?\)/)
+      expect(out).toMatch(/\[`run` step\[1\]\]\(<?https:\/\/example\.net\/run>?\)/)
       // Its destination keeps its own bracketed number.
       expect(out).toContain('Open [`log` run[1]](/tmp/run[2].txt).')
       expect(out).toContain('x[1]')

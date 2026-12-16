@@ -836,7 +836,7 @@ function encodeEscapedOpenBrackets(text: string): string {
  * prose rewrites cannot match. `restore` puts each back shielded: inline
  * markdown backslash-escaped so the parser yields it as plain text.
  */
-function liftDirectives(text: string): { text: string; restore: (rewritten: string) => string } {
+function liftDirectives(text: string, escapeMarkdown = true): { text: string; restore: (rewritten: string) => string } {
   const lifted: string[] = []
 
   if (text.includes('::') && !text.includes('\uE000')) {
@@ -854,7 +854,7 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
       lifted.length === 0
         ? rewritten
         : rewritten.replace(DIRECTIVE_SLOT_RE, (_slot, index: string) =>
-            lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&')
+            escapeMarkdown ? lifted[Number(index)].replace(MARKDOWN_INLINE_META_RE, '\\$&') : lifted[Number(index)]
           )
   }
 }
@@ -1650,12 +1650,22 @@ export function preprocessMarkdown(text: string): string {
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectCitationSources).
   const sources = collectCitationSources(strippedEmptyFences)
-  const parked = parkAuthoredLinkMarkers(strippedEmptyFences, sources)
-  const linksParked = parked !== strippedEmptyFences
+  // Parse links on the same math-normalized prose the renderer sees. Otherwise
+  // two prices can hide a whole link inside a spurious inline math span.
+  const segments = splitFencedCode(strippedEmptyFences).map(segment => {
+    if (segment.code || !/[\\$]/.test(segment.text)) {
+      return segment
+    }
+    const { text: prose, restore } = liftDirectives(segment.text, false)
+    return { ...segment, text: restore(normalizeProseMath(prose)) }
+  })
+  const normalized = segments.map(segment => segment.text).join('')
+  const parked = parkAuthoredLinkMarkers(normalized, sources)
+  const linksParked = parked !== normalized
 
   const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)
 
-  const rewritten = splitFencedCode(parked)
+  const rewritten = (linksParked ? splitFencedCode(parked) : segments)
     .map(({ code, text: part }) => {
       // Fence blocks pass through untouched.
       if (code) {
@@ -1669,9 +1679,7 @@ export function preprocessMarkdown(text: string): string {
       // Directives sit out the rewrites entirely (see liftDirectives).
       const { text: prose, restore } = liftDirectives(part)
 
-      const visible = clampHtmlNestingDepth(
-        normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
-      )
+      const visible = clampHtmlNestingDepth(normalizeVisibleProse(stripPreviewTargets(prose), sources, linksParked))
 
       return restore(encodeBrackets ? encodeEscapedOpenBrackets(visible) : visible)
     })

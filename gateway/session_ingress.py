@@ -44,6 +44,18 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
                           'version was not saved. Send it again as a new message to continue.')
 
 
+async def holds_native_admission(authority, event):
+    """Whether *event*'s message id is already admitted in its session (an exact replay resolves to
+    that row, other content is refused): a busy copy of it must not preempt the running turn. Never
+    refuses anything itself; an error reads as not admitted, so the follow-up keeps its busy action."""
+    try:
+        return await asyncio.to_thread(authority.holds_native_admission, event) is True
+    except Exception:  # health: allow BLE001 -- a read-only hint: any failure keeps today's busy action
+        logger.debug('Admission lookup for busy message %s failed', getattr(event, 'message_id', None),
+                     exc_info=True)
+        return False
+
+
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
     accepted, committed = busy_acceptance.get(), busy_commit.get()

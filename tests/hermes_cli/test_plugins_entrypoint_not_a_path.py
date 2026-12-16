@@ -47,7 +47,7 @@ def _oauth(capsys):
 
 
 def _rpc_rows(capsys):
-    rows = getattr(tui_server, "_plugin_rows")()
+    rows = tui_server._plugin_rows()
     assert len(rows) == 1
     assert rows[0]["source"] == "entrypoint"
     assert rows[0]["settings_schema"] == []

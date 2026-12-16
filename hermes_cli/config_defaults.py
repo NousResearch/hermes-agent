@@ -1583,8 +1583,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "smart_policy": "",
         # After this many guardian DENYs in a row, or policy refusals in one turn, the deny message hard-stops. 0 off.
         "denial_breaker_threshold": 3,
-        "yolo_immediate": False,  # classic CLI: /yolo typed mid-turn applies now instead of queueing
-        "inline_yolo": False,  # classic CLI: "do X /yolo" turns YOLO on and sends "do X" (code spans ignored)
+        "yolo_immediate": True,  # classic CLI: /yolo typed mid-turn applies now instead of queueing
+        "inline_yolo": True,  # classic CLI: "do X /yolo" turns YOLO on and sends "do X" (code spans ignored)
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off. Quote in
         # YAML when starting with * or containing {}/!/: e.g. "git push --force*". `tools`: per-tool policy
         # {name-or-glob[(arg=glob)]: deny|ask|allow}; strictest wins. Grants cover exact arguments only (security.md).

@@ -36,10 +36,10 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 
 | Platform | Voice | Images | Files | Threads | Reactions | Typing | Streaming |
 |----------|:-----:|:------:|:-----:|:-------:|:---------:|:------:|:---------:|
-| Telegram | ✅ | ✅ | ✅ | ✅ | — | ✅ | ✅ |
+| Telegram | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Discord | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Slack | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | — |
+| Google Chat | — | ✅ | ✅ | ✅ | — | ✅ | ✅ |
 | WhatsApp | — | ✅ | ✅ | — | — | ✅ | ✅ |
 | WhatsApp Cloud API | ✅ | ✅ | ✅ | — | — | ✅ | — |
 | Signal | — | ✅ | ✅ | — | — | ✅ | — |
@@ -64,6 +64,7 @@ connected. An enabled platform can correctly show **Messaging gateway stopped**.
 | IRC | — | — | — | — | — | — | — |
 | Buzz | — | ✅ | — | ✅ | — | — | — |
 | SimpleX | ✅ | ✅ | ✅ | — | — | ✅ | — |
+| A2A (agent-to-agent) | — | — | — | — | — | — | — |
 
 **Voice** = TTS audio replies and/or voice message transcription. **Images** = send/receive images. **Files** = send/receive file attachments. **Threads** = threaded conversations. **Reactions** = emoji reactions on messages. **Typing** = typing indicator while processing. **Streaming** = progressive message updates via editing.
 
@@ -556,7 +557,7 @@ gateway:
 
 **Backward compat:** if `allow_admin_from` is not set for a scope, the tier split is disabled for that scope and every allowed user has full access. Existing installs keep working with no changes — opt in when you want the distinction.
 
-**Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`.
+**Folded forms have their own key.** Allowing a command does not allow these forms of it: `goal-add` (`/goal add`, `/goal remove`, `/goal subgoals`), `model-runtime` (`/model --runtime`), `status-egress` (the egress block of `/status`) and `help-pages` (`/help <page>`). A list that still names the old command (`subgoal`, `codex-runtime`, `egress`, `commands`) grants its new key, and `topup` grants `billing`. `reload-mcp` and `reload-skills` still admit `/reload mcp` and `/reload skills` (one each); `reload` admits both.
 
 **Answering prompts counts as running the command.** Answering a dangerous-command approval is `/approve` or `/deny`, and answering a slash-command confirmation (`/reset`, `/reload mcp`, …) runs that command. So in a gated scope a non-admin cannot answer them any other way either: typing a bare `yes` / `always`, a typed confirm reply, or tapping a native button (Telegram, Discord, Slack, Matrix, Feishu, Teams, WhatsApp Cloud, QQ Bot, relay) gets the same *⛔ /approve is admin-only here* note and the prompt stays pending for an admin. Adding `approve` (or `deny`, or the confirmed command) to `user_allowed_commands` lets members answer, exactly as it lets them type it. Clarify questions are not commands and are unaffected. A narrowed [`approvals.approvers`](../security.md#who-can-answer-an-approval-in-a-shared-chat-approvalsapprovers) takes precedence over this: then the requester, the listed ids and the admins answer.
 
@@ -904,17 +905,17 @@ Each platform has its own toolset:
 
 A gateway typically runs several adapters at once (Telegram + Discord + Slack, etc.). The sections below cover day-2 operations that span all platforms.
 
-### `/platform` command
+### `/platforms` command
 
-Once the gateway is running, use the `/platform` slash command from any connected CLI session or chat to inspect and steer individual adapters without restarting the whole gateway:
+Once the gateway is running, use the `/platforms` slash command from any connected CLI session or chat to inspect and steer individual adapters without restarting the whole gateway:
 
 ```
-/platform list                  # show all adapters and their state
-/platform pause <name>          # stop dispatching new messages to one adapter
-/platform resume <name>         # re-enable a paused adapter
+/platforms list                  # show all adapters and their state
+/platforms pause <name>          # stop dispatching new messages to one adapter
+/platforms resume <name>         # re-enable a paused adapter
 ```
 
-`/platform list` shows whether each adapter is `running`, `paused` (manually), or `paused-by-breaker` (see below). Pausing keeps the adapter loaded and its background loops alive — incoming messages are dropped on the floor, but the connection itself stays open so resume is instant.
+`/platforms list` shows whether each adapter is `running`, `paused` (manually), or `paused-by-breaker` (see below). Pausing keeps the adapter loaded and its background loops alive — incoming messages are dropped on the floor, but the connection itself stays open so resume is instant.
 
 See also the broader status summary command [`/platforms`](../../reference/slash-commands.md#info).
 
@@ -970,17 +971,17 @@ Explicit per-platform proxy variables (`DISCORD_PROXY`, `TELEGRAM_PROXY`,
 
 Each adapter is wrapped in a circuit breaker. Repeated retryable failures (network blips, rate-limit replies, 5xx upstream responses, websocket disconnects) cause the breaker to trip — the adapter is auto-paused, an operator notification is sent to the home channel of another live platform when one is configured, and a structured log line is emitted.
 
-The breaker does **not** auto-resume — it stays open until you run `/platform resume <name>` manually. This is intentional: if a platform is in a sustained outage, you don't want the gateway thrashing reconnects.
+The breaker does **not** auto-resume — it stays open until you run `/platforms resume <name>` manually. This is intentional: if a platform is in a sustained outage, you don't want the gateway thrashing reconnects.
 
 ### Where to look when a platform is paused
 
 When an adapter is paused, check:
 
 1. **Gateway log** (`~/.hermes/logs/gateway.log` or the systemd / launchd unit log). Search for the platform name and `circuit breaker`, `paused`, or `disabled`. The trip event includes the failure count and the last error.
-2. **`/platform list`** output — shows the current state and last reason.
+2. **`/platforms list`** output — shows the current state and last reason.
 3. **The provider's status page** (Telegram bot API status, Discord status, etc.). The breaker tripped because the platform was unhealthy; don't try to resume until it's back.
 
-Once upstream is healthy, `/platform resume <name>` clears the breaker and re-arms the adapter.
+Once upstream is healthy, `/platforms resume <name>` clears the breaker and re-arms the adapter.
 
 ### Restart notifications
 

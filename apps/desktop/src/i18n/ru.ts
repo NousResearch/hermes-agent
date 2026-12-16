@@ -27,6 +27,7 @@ import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
+import { ruReportExport } from './ru_report_export'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
@@ -137,8 +138,6 @@ export const ruOverrides = {
   },
   boot: ruBoot.boot,
   notifications: {
-    sharedProfileWarning:
-      'Другая установка Hermes использует этот профиль. Обе установки используют общие настройки и данные, поэтому изменения могут конфликтовать. Можно продолжить работу или закрыть другую установку перед внесением изменений.',
     region: 'Уведомления',
     hide: 'Скрыть',
     show: 'Показать',
@@ -200,6 +199,7 @@ export const ruOverrides = {
       autoFallback: (engine, vendor, next) => `${engine} не запустился с вашим аккаунтом ${vendor}, поэтому Auto использует для этого звонка ${next}.`,
       authFallbackQuota: (engine, account, vendor) => `Голосовой лимит ${account} исчерпан, поэтому этот звонок ${engine} идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
       authFallbackRefused: (engine, account, vendor) => `План ${account} отклонил ${engine}, поэтому этот звонок идёт через ваш API-ключ ${vendor} (поминутная оплата).`,
+      authFallbackToNous: (engine, account, vendor, fromKey) => (fromKey ? `API-ключ ${vendor} не смог принять этот звонок ${engine}, поэтому он идёт за счёт ваших кредитов Nous (посекундная оплата).` : `План ${account} не смог принять этот звонок ${engine}, поэтому он идёт за счёт ваших кредитов Nous (посекундная оплата).`),
       subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Переключите ${engine} на API-ключ ${vendor}, чтобы продолжить.` : `${engine} не запустился по плану ${account}: голосовой лимит исчерпан или голос не входит в план. Добавьте API-ключ ${vendor}, чтобы продолжить.`,
       useApiKey: vendor => `Использовать API-ключ ${vendor}`,
       microphoneAccessDenied: 'Доступ к микрофону запрещён.',
@@ -650,6 +650,8 @@ export const ruOverrides = {
       },
       backdropTitle: 'Фон чата',
       backdropDesc: 'Блёклый силуэт позади диалога.',
+      edgeHoverRevealTitle: 'Показывать скрытые боковые панели при наведении на край',
+      edgeHoverRevealDesc: 'Наведение на край окна выдвигает скрытую боковую панель или панель файлов. Если выключено, они остаются закрытыми до нажатия кнопки или сочетания клавиш.',
       userBubbleTitle: 'Пузырь сообщения',
       userBubbleDesc: 'Насколько прозрачны ваши сообщения. 0 — сплошная заливка, 100 — остаётся только контур.',
       textDirectionTitle: 'Направление текста',
@@ -1158,7 +1160,29 @@ export const ruOverrides = {
       shortcutDesc: 'Нужен хотя бы один модификатор, например CommandOrControl+Shift+Space.',
       active: 'Горячий ключ активен.',
       takenBy: 'Это сочетание уже занято другим приложением — выберите другое.',
-      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.'
+      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.',
+      ask: 'Спросите Hermes…',
+      disconnected: 'Нет подключения. Откройте Hermes, чтобы подключиться снова.',
+      sendTo: 'Куда отправить',
+      targetSession: 'Целевой сеанс',
+      currentChat: 'Текущий чат',
+      newSession: 'Новый сеанс',
+      captureExpired: 'Срок действия снимка окна истёк.',
+      unconfirmed: 'Отправка не подтверждена. Проверьте чат перед повторной отправкой. Esc — закрыть.',
+      sendFailed: 'Не удалось отправить запрос.',
+      wrongChat: 'Запрос мог попасть в другой чат. Проверьте перед повторной отправкой.',
+      attachWindow: 'Окно…',
+      windowSearch: 'Найти окно по названию',
+      windowNone: 'Нет подходящих открытых окон.',
+      windowRemove: 'Убрать окно',
+      windowCaptureFailed: 'Это окно закрыто или его не удалось снять. Ничего не прикреплено.',
+      windowExpired: 'Список окон устарел. Повторите поиск.',
+      windowPermission: 'Разрешите Hermes запись экрана, чтобы снимать окно другого приложения.',
+      windowOwnerUnavailable: 'Не удалось определить, какому приложению принадлежат окна. Попробуйте окно другого приложения.',
+      windowX11FrameUnavailable: 'Не удалось проверить рамки окон X11. Используйте оконный менеджер с отдельной рамкой для каждого окна или отправьте только текст.',
+      windowX11Unavailable: 'Не удалось получить список окон. Проверьте, что запущен X11 или XWayland и установлены xprop и xwininfo.',
+      windowListFailed: 'Не удалось получить список открытых окон.',
+      windowReattach: 'Изображение окна не отправлено. Прикрепите окно снова, чтобы включить его.'
     },
     credentials: {
       pasteKey: 'Вставить ключ',
@@ -1379,6 +1403,7 @@ export const ruOverrides = {
       saving: 'Сохранение…',
       updated: 'Сохранённый элемент обновлён',
       keepSecretPlaceholder: 'Оставьте пустым, чтобы не менять',
+      editOutdated: 'Запись изменилась. Закройте и снова откройте её, чтобы изменить последнюю версию.',
       editUnsupported:
         'Эта версия Hermes пока не умеет изменять сохранённые элементы. Обновите Hermes или удалите элемент и добавьте его заново.'
     },
@@ -1527,6 +1552,9 @@ export const ruOverrides = {
       clearDirFailed: 'Не удалось очистить папку по умолчанию'
     },
     backup: {
+      restoreUnknown:
+        'Не удалось выяснить, завершилось ли восстановление. Агент остаётся зарезервированным. «Проверить снова» запрашивает статус, не запуская восстановление заново.',
+      sourceChanged: 'Адрес источника изменился или его не удалось проверить. Начните заново, чтобы подтвердить источник перед переносом.',
       unavailableHere:
         'Недоступно для этого агента: его настройки хранятся в удалённой конфигурации, а не в файле настроек на его машине, а резервная копия и перенос копируют этот файл.'
     },
@@ -2743,6 +2771,9 @@ export const ruOverrides = {
     noMatch: query => `Нет сеансов по запросу «${query}».`,
     results: 'Результаты',
     pinned: 'Закреплённые',
+    resizePinned: 'Изменить размер закреплённых (двойной щелчок — сброс)',
+    hidePinnedDetails: 'Скрыть профиль и шлюз',
+    showPinnedDetails: 'Показать профиль и шлюз',
     sessions: 'Сеансы',
     terminal: 'Терминал',
     files: 'Файлы',
@@ -2904,23 +2935,33 @@ export const ruOverrides = {
     voiceControls: 'Голос',
     sessionControls: 'Управление сеансом',
     voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
-    voiceEngineLiveNeedsKey: 'GPT-Live: войдите или добавьте API-ключ OpenAI',
+    voiceEngineLiveNeedsKey: 'GPT-Live: войдите в Nous или ChatGPT либо добавьте API-ключ OpenAI',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: добавьте API-ключ Gemini',
-    voiceEngineNotInNous: 'Живые голоса работают через ваш собственный аккаунт OpenAI, xAI, Google или ElevenLabs, а не через подписку Nous. Распознавание речи + голос Hermes работает с Nous.',
-    voiceAccessDescription: 'Живые голоса работают по входу в подписку или по вашему API-ключу. Если есть оба, сначала используется подписка, а API-ключ подключается, когда голосовой лимит плана исчерпан.',
+    voiceEngineNotInNous: 'GPT-Live работает через ваш аккаунт Nous (платный доступ), вход в ChatGPT или ключ OpenAI; другие живые голоса — через ваш собственный аккаунт xAI, Google или ElevenLabs. Распознавание речи + голос Hermes работают с Nous.',
+    voiceAccessDescription: 'Живые голоса работают через вход в подписку, ваш API-ключ или (GPT-Live) аккаунт Nous. В режиме «Авто» сначала используется ваша подписка, затем API-ключ, затем кредиты Nous — каждый, когда предыдущий не может принять звонок.',
     voiceAccessUse: engine => `${engine} работает через`,
     voiceAccessAuto: 'Сначала подписка, потом API-ключ',
+    voiceAccessAutoNous: 'Сначала подписка, потом API-ключ, потом Nous',
     voiceAccessSubscriptionOnly: 'Только подписка',
     voiceAccessApiKeyOnly: vendor => `Только API-ключ ${vendor}`,
+    voiceAccessNousOnly: 'Только кредиты Nous',
     voiceAccessSignedIn: account => `Вход ${account}: подключён`,
     voiceAccessNotSignedIn: account => `Вход ${account}: не подключён`,
     voiceAccessNoSubscription: (engine, vendor) =>
       `У ${engine} нет входа по подписке: он работает по вашему API-ключу ${vendor}.`,
     voiceAccessKeyAdded: vendor => `API-ключ ${vendor}: добавлен`,
     voiceAccessKeyMissing: vendor => `API-ключ ${vendor}: не добавлен`,
+    voiceAccessNous: held => (held ? 'Кредиты Nous: доступны (платный аккаунт Nous)' : 'Кредиты Nous: недоступны (нужен платный аккаунт Nous)'),
+    voiceAccessNousRefresh: 'Кредиты Nous: вход в Nous обновится при начале звонка',
     voiceAccessAddKey: 'Добавить API-ключ',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Следующий звонок: план ${account}, затем API-ключ, если лимит закончится` : `Следующий звонок: план ${account}`),
+    voiceAccessNextSubscription: account => `Следующий звонок: план ${account}`,
+    voiceAccessNextChain: steps => `Следующий звонок: ${steps} — каждый, когда предыдущий не может принять звонок`,
+    voiceAccessThen: (before, after) => `${before}, затем ${after}`,
+    voiceAccessStepPlan: account => `план ${account}`,
+    voiceAccessStepApiKey: vendor => `ваш API-ключ ${vendor}`,
+    voiceAccessStepNous: 'ваши кредиты Nous',
     voiceAccessNextApiKey: vendor => `Следующий звонок: ваш API-ключ ${vendor} (поминутная оплата)`,
+    voiceAccessNextNous: 'Следующий звонок: ваши кредиты Nous (посекундная оплата)',
     voiceAccessNextNone: 'Следующий звонок: пока недоступен.',
     voiceAccessNextPinned: 'Следующий звонок: недоступен при этом выборе. Войдите или выберите другой вариант выше.',
     voiceEngineGeminiLiveShort: 'Gemini Live',
@@ -3139,6 +3180,7 @@ export const ruOverrides = {
       criterionLabel: 'Критерий',
       pauseGoal: 'Приостановить цель',
       resumeGoal: 'Возобновить цель',
+      continueGoal: turns => `Продолжить ещё на ${turns} ходов`,
       resumeNow: 'Возобновить сейчас',
       clearGoal: 'Очистить цель',
       clearGoalConfirmTitle: 'Очистить цель?',
@@ -3186,6 +3228,9 @@ export const ruOverrides = {
       stopLoopConfirmTitle: 'Остановить цикл?',
       stopLoopConfirmBody: 'Вы уверены, что хотите остановить этот цикл?',
       dismissLoop: 'Закрыть цикл',
+      dismissGoal: 'Закрыть цель',
+      goalIdleHours: hours => `простой ${hours} ч`,
+      goalIdleDays: days => `простой ${days} д`,
       loopPromptLabel: 'Промпт',
       loopCadenceLabel: 'Интервал',
       loopUntilLabel: 'Условие окончания',
@@ -3690,6 +3735,16 @@ export const ruOverrides = {
       contextUsage: 'Использование контекста',
       compressions: count => `Сжатий: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Не удалось обновить расход (следующая попытка ${when})`,
+          freshChat: 'Общий для всех чатов этого тарифа. Новый чат освобождает контекст, а не лимит.',
+          lastRead: ago => `Последнее чтение ${ago}, не в реальном времени.`,
+          resetsIn: when => `сброс через ${when}`,
+          throttled: when => `Запросы расхода ограничены (следующая попытка ${when})`,
+          title: 'Лимит тарифа',
+          unavailable: 'Данные об использовании сейчас недоступны',
+          used: percent => `использовано ${percent}`
+        },
         categories: {
           conversation: 'Диалог',
           mcp: 'MCP',
@@ -3806,9 +3861,9 @@ export const ruOverrides = {
     binaryTitle: 'Похоже на бинарный файл',
     binaryBody: label => `Предпросмотр ${label} может показать нечитаемый текст.`,
     largeTitle: 'Этот файл большой',
-    largeBody: (label, size) => `${label} — ${size}. Hermes покажет только первые 512 КБ.`,
+    largeBody: (label, size) => `${label} — ${size}. Загрузка больших файлов может занять некоторое время.`,
     previewAnyway: 'Предпросмотр всё равно',
-    truncated: 'Показаны первые 512 КБ.',
+    truncated: 'Предпросмотр обрезан по лимиту размера.',
     noInlineTitle: 'Нет inline-предпросмотра',
     noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,
     edit: 'Изменить',
@@ -3842,7 +3897,8 @@ export const ruOverrides = {
       sentMessage: count =>
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
-    web: ruPreviewWeb
+    web: ruPreviewWeb,
+    reportExport: ruReportExport
   },
   interfaceMode: {
     title: 'Режим интерфейса',
@@ -4250,6 +4306,7 @@ export const ruOverrides = {
     newChatsProfile: name => `Новые чаты будут использовать профиль ${name}.`,
     setProfileFailed: 'Не удалось установить профиль',
     sttDisabled: 'Распознавание речи отключено в настройках.',
+    sttCheckFailed: 'Не удалось проверить, включено ли распознавание речи для этого агента. Попробуйте ещё раз.',
     stopFailed: 'Остановка не удалась',
     stopRetry: 'Повторить',
     regenerateFailed: 'Повторная генерация не удалась',

@@ -97,6 +97,9 @@ export type ChatMessage = {
   /** A stopped reply that the next turn went on with (a hidden prompt, no visible row between): it
    *  did not end there, so its stopped mark is not drawn (use-message-stream/interrupted-reply.ts). */
   continued?: boolean
+  /** The first reply of a turn whose prompt no client paints (a hidden prompt: a muted notice's
+   *  wake, a goal control, a widget intent). It starts new work: the answer before it never folds into it. */
+  afterHiddenPrompt?: true
   /** A projected queued prompt (`user-queued-…`) whose own turn has started:
    *  `message.start` arrived after it was drawn. It is now that turn's user
    *  row, not a prompt still waiting for a later turn. */

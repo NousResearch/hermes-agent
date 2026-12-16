@@ -639,7 +639,7 @@ def _clear_stamped_lock_holder_pid(lock_file: Any) -> None:
 @contextmanager
 def _file_lock(
     lock_path: Path, holder: threading.local, timeout_seconds: float, timeout_message: str):
-    """Cross-process advisory flock helper, reentrant per-thread via ``holder.depth``.
+    """Yield the locked file (or None), reentrant per-thread via ``holder.depth``.
 
     Falls back to a depth-only guard when neither ``fcntl`` nor ``msvcrt`` is available. Callers
     supply their own ``threading.local`` so independent locks (profile store vs global root vs the
@@ -647,7 +647,7 @@ def _file_lock(
     if getattr(holder, "depth", 0) > 0:
         holder.depth += 1
         try:
-            yield
+            yield holder.lock_file
         finally:
             holder.depth -= 1
         return
@@ -682,13 +682,13 @@ def _file_lock(
                         raise TimeoutError(f"{timeout_message}; {hint}" if hint else timeout_message)
                     time.sleep(0.05)
 
-        holder.depth = 1
+        holder.depth, holder.lock_file = 1, lock_file
         try:
             if lock_file is not None:
                 _stamp_lock_holder_pid(lock_file)
-            yield
+            yield lock_file
         finally:
-            holder.depth = 0
+            holder.depth, holder.lock_file = 0, None
             if lock_file is not None:
                 _clear_stamped_lock_holder_pid(lock_file)
                 try:

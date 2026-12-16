@@ -8,6 +8,11 @@ import path from 'node:path'
 import tls from 'node:tls'
 import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test, vi } from 'vitest'
+
+// Retries here are real (real servers cut real streams); only the backoff between them is not, or the
+// HTTP/2 cut case sleeps 1 s + 1 s + 2 s of its 5 s timeout and a busy runner times it out. The module
+// imports timers/promises only for that backoff sleep.
+vi.mock('node:timers/promises', async importOriginal => ({ ...await importOriginal(), setTimeout: async () => {} }))
 import { describeError, downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
 import { validateBundleInputs, validateDownloadedBundle } from '../tests/install/e2e-assets/bundle-manifest.cjs'
 import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generate-e2e-matrix.mjs'

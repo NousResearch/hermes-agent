@@ -103,7 +103,10 @@ jobs:
       - name: Start the leg's job clock
         shell: bash
         run: echo "LEG_JOB_DEADLINE=$(( $(date +%s) + ${{ inputs.timeout-minutes }} * 60 - 180 ))" >> "$GITHUB_ENV"
+      # Exits 0 on a known historical failure (tests/install/KNOWN_FAILURES.md) only after the
+      # user-opened NEW passed every check; its receipt is the step's known_failure output.
       - name: Install, update and observe native relaunch
+        id: leg
         shell: pwsh
         env:
           BUNDLE_MANIFEST: ${{ inputs.bundle-manifest-url }}
@@ -130,5 +133,15 @@ jobs:
             ${{ runner.temp }}/hermes-bundled-update/proof/
             ${{ runner.temp }}/hermes-bundled-update/home/logs/
             ${{ runner.temp }}/hermes-bundled-update-recording.mkv
+          if-no-files-found: error
+          retention-days: 14
+      # Only the classifier's receipt turns this passed leg into a `known [n]` result-chart cell
+      # (scripts/sandbox/generate-e2e-matrix.mjs) instead of a plain pass.
+      - name: Upload known-failure receipt
+        if: steps.leg.outputs.known_failure != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: install-e2e-known-${{ steps.leg.outputs.known_failure }}--${{ inputs.leg-id }}
+          path: ${{ runner.temp }}/hermes-bundled-update/proof/known-failure.json
           if-no-files-found: error
           retention-days: 14

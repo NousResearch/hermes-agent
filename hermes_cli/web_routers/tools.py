@@ -15,6 +15,7 @@ from fastapi import APIRouter, HTTPException
 
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_profiles import _plugin_terminal_backend_rows
+from tools.image_generation_catalog import picker_model_id
 from starlette.concurrency import run_in_threadpool
 from hermes_cli.web_models import (
     TerminalBackendSelect, ToolsetEnvUpdate, ToolsetModelSelect, ToolsetPostSetup,
@@ -468,22 +469,29 @@ async def get_toolset_models(
         return _no_models(name)
 
     def _read():
+        from hermes_cli.tools_config import _is_provider_active
+
         with _profile_scope(profile):
             config = load_config()
             row = _find_toolset_provider_row(name, config, provider)
-            plugin = _resolve_toolset_model_plugin(name, row) if row else None
+            if not row:
+                return None
+            plugin = _resolve_toolset_model_plugin(name, row)
             if not plugin:
                 return None
 
             catalog, default_model = _toolset_model_catalog(name, plugin, config)
-            section_cfg = config.get(section)
             current = None
-            if isinstance(section_cfg, dict):
-                raw = section_cfg.get("model")
-                if isinstance(raw, str) and raw.strip():
-                    current = raw.strip()
-            if current not in catalog:
-                current = default_model if default_model in catalog else None
+            if _is_provider_active(row, config, force_fresh=True):
+                section_cfg = config.get(section)
+                if isinstance(section_cfg, dict):
+                    raw = section_cfg.get("model")
+                    if isinstance(raw, str) and raw.strip():
+                        current = raw.strip()
+                        if section == "image_gen":
+                            current = picker_model_id(current, plugin, catalog)
+                if current not in catalog:
+                    current = default_model if default_model in catalog else None
         models = [
             {
                 "id": model_id, "display": meta.get("display", model_id),
@@ -541,7 +549,7 @@ async def select_toolset_provider(
     entitlement (``needs_nous_auth`` + ``feature``): the GUI has no inline
     login, so an unentitled selection would write config and never activate.
     """
-    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities
+    from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities, _write_web_tier
     from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
@@ -580,8 +588,13 @@ async def select_toolset_provider(
                     # would read as the user's OWN Firecrawl key. Its pin is "nous" (gateway route).
                     from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 
-                    _dict_section(config, "web")[f"{body.capability}_backend"] = (
+                    web_cfg = _dict_section(config, "web")
+                    web_cfg[f"{body.capability}_backend"] = (
                         NOUS_MANAGED_PROVIDER if prov.get("managed_nous_feature") else backend)
+                    # Tiered rows (Exa/Parallel/Keenable Free vs Paid) share one backend name; persist the
+                    # picked tier like the whole-toolset path, or runtime resolution (and the next reload's
+                    # highlighted row) keeps auto-detecting from the key instead of the pick.
+                    _write_web_tier(web_cfg, backend, prov.get("web_tier"))
                 else:
                     try:
                         apply_provider_selection(name, body.provider, config)

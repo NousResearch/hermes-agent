@@ -566,6 +566,9 @@ class CLISessionMixin:
         old_session_id = self.session_id
         _boundary_snapshot = None
         if self.agent:
+            # The user ended this chat: its prepared summary must not be saved for it at the boundary below.
+            from agent.prepared_compaction import forget_for_agent
+            forget_for_agent(getattr(self, "agent", None))
             if self.conversation_history:
                 # Context-engine boundary now; provider extraction is queued below (after
                 # rotation) so /new never blocks on the LLM-bound call.
@@ -1222,21 +1225,32 @@ class CLISessionMixin:
             with contextlib.suppress(Exception):
                 session_title = self._session_db.get_session_title(self._title_session_id())
 
-        print(t("cli.session.exit_resume_hint"))
-        # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
-        # the hint ("default"/"custom" use the standard HERMES_HOME).
-        try:
-            from hermes_cli.profiles import get_active_profile_name
-            _active_profile = get_active_profile_name()
-        except Exception:
-            _active_profile = "default"
-        profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
-        print(f"  hermes --resume {self.session_id}{profile_flag}")
-        if session_title:
-            print(f"  hermes -c \"{session_title}\"{profile_flag}")
+        _print_resume_hint(self, session_title)
         print()
         print(t("cli.session.exit_label_session", session_id=self.session_id))
         if session_title:
             print(t("cli.session.exit_label_title", title=session_title))
         print(t("cli.session.exit_label_duration", duration=duration_str))
         print(t("cli.session.exit_label_messages", count=msg_count, user=user_msgs, tool_calls=tool_calls))
+
+
+def _print_resume_hint(cli, session_title):
+    """How to resume this session, unless one of its replies never reached the store: then
+    resuming would not bring it back, and saying so replaces the command."""
+    sid, cause = getattr(cli, "_unsaved_reply", None) or (None, None)
+    if cause and sid == cli.session_id:
+        from storage_user_copy import unsaved_exit_notice
+        print(unsaved_exit_notice(cause))
+        return
+    print(t("cli.session.exit_resume_hint"))
+    # Session IDs are profile-constrained: non-default profiles need `-p <profile>` in
+    # the hint ("default"/"custom" use the standard HERMES_HOME).
+    try:
+        from hermes_cli.profiles import get_active_profile_name
+        _active_profile = get_active_profile_name()
+    except Exception:  # health: allow BLE001 -- moved from _print_exit_summary: the epilogue never fails on it
+        _active_profile = "default"
+    profile_flag = "" if _active_profile in ("default", "custom") else f" -p {_active_profile}"
+    print(f"  hermes --resume {cli.session_id}{profile_flag}")
+    if session_title:
+        print(f"  hermes -c \"{session_title}\"{profile_flag}")

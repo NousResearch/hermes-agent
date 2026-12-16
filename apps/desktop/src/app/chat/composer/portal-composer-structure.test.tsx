@@ -154,13 +154,17 @@ describe('portal composer card structure (HADESK-378)', () => {
 })
 
 function DictatingComposer({
+  disabled = false,
   draft = '',
+  onDictate = vi.fn(),
   partial,
   status = 'recording'
 }: {
+  disabled?: boolean
   draft?: string
+  onDictate?: () => void
   partial?: string
-  status?: 'recording' | 'transcribing'
+  status?: 'idle' | 'recording' | 'transcribing'
 }) {
   const runtime = useRuntime()
 
@@ -183,6 +187,8 @@ function DictatingComposer({
             conversation={{
               active: false,
               levelStore: atom(0),
+              micLevelStore: atom(0),
+              wordsStore: atom(''),
               muted: false,
               onEnd: vi.fn(),
               onStart: vi.fn(),
@@ -197,7 +203,7 @@ function DictatingComposer({
               stop: vi.fn(),
               stopAndSend: vi.fn()
             }}
-            disabled={false}
+            disabled={disabled}
             editorRef={{ current: null }}
             hasComposerPayload={false}
             input={
@@ -206,7 +212,7 @@ function DictatingComposer({
               </div>
             }
             model={{ canSwitch: false, model: 'm', provider: 'p' }}
-            onDictate={vi.fn()}
+            onDictate={onDictate}
             onInsertText={vi.fn()}
             onOpenUrlDialog={vi.fn()}
             onQueue={vi.fn()}
@@ -226,40 +232,85 @@ function DictatingComposer({
   )
 }
 
-describe('portal composer while dictating (HADESK-378)', () => {
-  it('renders the strip alone: no `+` and no tool lane beside it', () => {
+describe('portal composer while dictating: one on/off switch', () => {
+  it('keeps every control; the mic reads on, with its waveform, and no record/stop strip', () => {
     const { container } = render(<DictatingComposer />)
     const body = container.querySelector<HTMLElement>("[data-slot='portal-composer-body']")
+    const mic = container.querySelector<HTMLElement>('.portal-composer-mic')
 
     expect(body?.hasAttribute('data-dictating')).toBe(true)
-    expect(body?.hasAttribute('data-empty')).toBe(true)
-    expect(container.querySelector('.portal-composer-add')).toBeNull()
-    expect(container.querySelector('.portal-composer-tools')).toBeNull()
-    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
+    expect(container.querySelector('.portal-composer-add')).toBeTruthy()
+    expect(container.querySelector('.portal-composer-tools')).toBeTruthy()
+    expect(container.querySelector("[aria-label='Talk to Hermes']")).toBeTruthy()
+    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeNull()
+    expect(container.querySelector("[data-slot='portal-dictation-timer']")).toBeNull()
+    expect(mic?.getAttribute('aria-pressed')).toBe('true')
+    expect(mic?.getAttribute('aria-label')).toBe('Turn off dictation')
+    expect(mic?.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
+  })
+
+  it('still turns recording off after the gateway disconnects', () => {
+    const onDictate = vi.fn()
+    const view = render(<DictatingComposer onDictate={onDictate} />)
+    view.rerender(<DictatingComposer disabled onDictate={onDictate} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Turn off dictation' }))
+    expect(onDictate).toHaveBeenCalledTimes(1)
+  })
+
+  it('reads off (no waveform) while the last words land in the draft', () => {
+    const { container } = render(<DictatingComposer partial="three" status="transcribing" />)
+    const mic = container.querySelector<HTMLElement>('.portal-composer-mic')
+
+    expect(mic?.getAttribute('aria-pressed')).toBe('false')
+    expect(mic?.getAttribute('aria-label')).toBe('Dictate')
+    expect(mic?.querySelector("[data-slot='portal-mic-waveform']")).toBeNull()
   })
 })
 
 describe('portal composer live dictation transcript (HADESK-621)', () => {
-  it('stays a plain strip while the engine streams nothing', () => {
+  it('shows pending transcription after recording stops, even without partial words', () => {
+    const view = render(<DictatingComposer />)
+    const pending = () => view.container.querySelector<HTMLElement>("[data-slot='portal-dictation-pending']")
+    expect(pending()?.textContent ?? '').toBe('')
+    expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeTruthy()
+
+    view.rerender(<DictatingComposer status="transcribing" />)
+    expect(pending()?.getAttribute('role')).toBe('status')
+    expect(pending()?.textContent).toBe('Transcribing')
+    expect(pending()?.querySelector('svg.animate-spin')).toBeTruthy()
+    expect(view.container.querySelector("[data-slot='portal-mic-waveform']")).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(true)
+
+    view.rerender(<DictatingComposer partial="three" status="transcribing" />)
+    expect(screen.getByText('three')).toBeTruthy()
+    expect(pending()?.textContent).toBe('Transcribing')
+
+    view.rerender(<DictatingComposer draft="three" status="idle" />)
+    expect(pending()?.textContent ?? '').toBe('')
+    expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
+    expect(screen.getByRole('button', { name: 'Dictate' }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('shows no words pane while the engine streams nothing', () => {
     const { container } = render(<DictatingComposer />)
 
     expect(container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
-    expect(container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
   })
 
   it('leaves the draft in the editor above the live words and the words alone in the pane', async () => {
     const { container } = render(<DictatingComposer draft="Hi, can you summarize" partial="three?" />)
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
     const pane = container.querySelector<HTMLElement>("[data-slot='portal-dictation-transcript']")
-    const strip = container.querySelector<HTMLElement>("[data-slot='portal-dictation-strip']")
+    const tools = container.querySelector<HTMLElement>("[data-slot='composer-tools']")
 
     // The draft keeps the editor it was typed in — never a second copy inside the pane.
     expect(editor!.textContent).toBe('Hi, can you summarize')
     await waitFor(() => expect(container.querySelector('.portal-composer-body')!.hasAttribute('data-empty')).toBe(false))
     expect(editor!.compareDocumentPosition(pane!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(pane!.textContent).toBe('three?')
-    // Directly above the strip, inside the same card.
-    expect(strip!.previousElementSibling).toBe(pane)
+    // Between the draft and the controls, inside the same card.
+    expect(pane!.compareDocumentPosition(tools!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(pane!.getAttribute('aria-live')).toBe('polite')
     expect(pane!.hasAttribute('data-live')).toBe(true)
   })
@@ -282,10 +333,9 @@ describe('portal composer live dictation transcript (HADESK-621)', () => {
     expect(settled!.textContent).toBe('three four')
     expect(settled!.hasAttribute('data-live')).toBe(false)
 
-    // Cancel / stop clears the partial with the take: the card is its plain strip again.
+    // The transcript took their place in the draft: the pane goes with the take.
     view.rerender(<DictatingComposer />)
     expect(view.container.querySelector("[data-slot='portal-dictation-transcript']")).toBeNull()
-    expect(view.container.querySelector("[data-slot='portal-dictation-strip']")).toBeTruthy()
   })
 })
 
@@ -325,6 +375,39 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
       expect(container.querySelector("[data-slot='portal-composer-placeholder']")).toBeNull()
     )
     expect(editor!.textContent).toBe('こんにちは')
+  })
+
+  it('never re-mounts the headline in the frame after a committing compositionend (#168319)', async () => {
+    const { container } = renderPortal('rt-ime-commit-frame')
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+    const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+    fireEvent.compositionStart(editor!)
+    editor!.textContent = '你好'
+    await waitFor(() => expect(placeholder()).toBeNull())
+
+    let mounts = 0
+    const observer = new MutationObserver(() => {
+      if (placeholder()) {
+        mounts += 1
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    fireEvent.compositionEnd(editor!)
+    // Right after the commit, before the composer store catches up with the flushed text.
+    expect(placeholder()).toBeNull()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    observer.disconnect()
+
+    expect(mounts).toBe(0)
+    expect(placeholder()).toBeNull()
+
+    // The hold lets go once the store has the text: emptying the draft brings the hint back
+    // without a blur or a session switch.
+    editor!.textContent = ''
+    fireEvent.input(editor!)
+    await waitFor(() => expect(placeholder()).toBeTruthy())
   })
 
   it('heals the reactive flag when a keydown proves the composition already ended', async () => {
@@ -390,5 +473,28 @@ describe('portal composer placeholder over a draft (#166717)', () => {
     editor!.textContent = ''
     fireEvent.input(editor!)
     await waitFor(() => expect(placeholder()).toBeTruthy())
+  })
+})
+
+// The status drawer's relations are anchored on the drawer and the grip, never on the dock (an
+// ancestor of the editor, where a `:has()` restyled the thread per keystroke). Those sibling
+// selectors only match while the composer renders the drawer before the composer root, and the
+// grip before the surface, under one parent each.
+describe('status drawer sibling order the drawer relations read', () => {
+  it.each([
+    ['classic', false],
+    ['portal', true]
+  ])('%s: the drawer precedes the composer root and the grip precedes the surface', (_shell, portal) => {
+    $shellChoice.set(portal)
+    const { container } = render(<Harness />)
+
+    expect(container.querySelector("[data-slot='composer-dock'] > .status-drawer ~ [data-slot='composer-root']")).toBeTruthy()
+    expect(container.querySelector(".status-drawer-toggle ~ [data-slot='composer-surface']")).toBeTruthy()
+  })
+
+  it('portal: the open drawer relation reaches the portal composer', () => {
+    const { container } = renderPortal()
+
+    expect(container.querySelector('[data-redesigned-composer] > .status-drawer ~ [data-portal-composer]')).toBeTruthy()
   })
 })

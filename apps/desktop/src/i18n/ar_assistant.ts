@@ -270,6 +270,10 @@ export const arAssistant = {
       errorChooseModelLink: 'اختيار نموذج آخر',
       errorRetryAtResetShort: time => `إعادة المحاولة عند ${time}`,
       errorRateLimitResetBody: (provider, time) => `بلغت حد الطلبات في ${provider}. يُعاد ضبطه عند ${time}.`,
+      errorRateLimitQuotaTitle: provider => `بلغت حد الاستخدام في ${provider}`,
+      errorRateLimitQuotaResetBody: provider =>
+        `أُعيد ضبط حد الاستخدام في ${provider}. أعد المحاولة لإرساله مجددًا.`,
+      errorResolvedNote: title => `${title} · تم الحل، وصل رد لاحق.`,
       errorRetry: 'إعادة المحاولة',
       errorSwitchToModel: (model, note) => (note ? `التبديل إلى ${model} (${note})` : `التبديل إلى ${model}`),
       errorSwitchModelFailed: 'تعذر تبديل النموذج',
@@ -363,13 +367,8 @@ export const arAssistant = {
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
       },
       device: {
-        title: 'هل تريد التشغيل على حاسوبك؟',
-        allowOnce: 'السماح مرة واحدة',
-        allowSession: 'السماح لهذه المحادثة',
-        deny: 'رفض',
         badge: 'حاسوبك',
-        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
-        sendFailed: 'تعذر إرسال إجابتك'
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.'
       }
     },
     clarify: {

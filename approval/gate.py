@@ -1524,6 +1524,9 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     if pending is None:
         return _approved_with_provenance(findings, scopes)
     keys, description = pending
+    from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
+    if machine_id := current_machine_id():
+        description = f"[machine: {machine_id}] {description}"
     # One combined prompt; a session/always answer persists every key in it.
     return _human_decision(
         _COMMAND_GATE, command=command, description=description,

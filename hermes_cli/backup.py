@@ -905,11 +905,7 @@ def _import_members_exclusive(
                 print(f"  {restored}/{file_count} files ...")
             continue
 
-        # Strip prefix if detected
-        if prefix and member.startswith(prefix):
-            rel = member[len(prefix):]
-        else:
-            rel = member
+        rel = member[len(prefix):] if prefix and member.startswith(prefix) else member
 
         if not rel:
             continue
@@ -952,12 +948,16 @@ def _import_members_exclusive(
                     kanban_shrunk.append((rel, kanban_before, after))
             elif keep_host is None or not keep_host.publish(zf, member, parts, target, new_file_mode):
                 _extract_member_atomically(zf, member, target, new_file_mode)
+            if keep_host is not None:
+                keep_host.record_published(parts)
             if target.name == "config.yaml":  # extraction keeps the live file's mode
                 drop_other_access(target)
             if target.name in _SECRET_FILE_NAMES:
                 os.chmod(target, 0o600)
             restored += 1
         except (OSError, *_ZIP_MEMBER_READ_ERRORS) as exc:
+            if keep_host is not None and keep_host.messaging_off and target.name == "config.yaml":
+                keep_host.failed_configs.add(target.parent)
             errors.append(f"  {rel}: {exc}")
 
         if restored % 500 == 0:

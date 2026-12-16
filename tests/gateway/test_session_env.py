@@ -140,6 +140,24 @@ def test_clear_session_env_restores_previous_state(monkeypatch):
     assert get_session_env("HERMES_SESSION_THREAD_ID") == ""
 
 
+def test_mask_session_context_restores_enclosing_turn(monkeypatch):
+    from gateway.session_context import bound_session_env, mask_session_context
+
+    monkeypatch.setenv("HERMES_SESSION_ID", "stale")
+    tokens = set_session_vars(session_id="asking", chat_id="123", profile="ops")
+    try:
+        before = {name: var.get() for name, var in _VAR_MAP.items()}
+        with mask_session_context():
+            with mask_session_context():
+                assert bound_session_env("HERMES_SESSION_ID") == ""
+            for name in _VAR_MAP:
+                expected = "ops" if name == "HERMES_SESSION_PROFILE" else ""
+                assert get_session_env(name) == bound_session_env(name) == expected
+        assert {name: var.get() for name, var in _VAR_MAP.items()} == before
+    finally:
+        clear_session_vars(tokens)
+
+
 def test_get_session_env_falls_back_to_os_environ(monkeypatch):
     """get_session_env should fall back to os.environ when contextvar is unset."""
     monkeypatch.setenv("HERMES_SESSION_PLATFORM", "discord")

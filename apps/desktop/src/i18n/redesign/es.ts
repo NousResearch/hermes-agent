@@ -650,6 +650,8 @@ export const esRedesign: RedesignOverlay = {
       grouping: 'Máquina y agente',
       aliasHint: 'Solo el nombre visible; los nombres de la máquina y del agente no cambian.'
     },
+    hidePinnedDetails: 'Ocultar agente y máquina',
+    showPinnedDetails: 'Mostrar agente y máquina',
     profileRail: 'Barra de agentes',
     nav: {
       cron: 'Rutinas',
@@ -731,6 +733,7 @@ export const esRedesign: RedesignOverlay = {
     voiceEngineLive: 'GPT-Live (full-duplex, delega en el agente)',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en el agente)',
     voiceEngineGrokLive: 'Grok Voice (full-duplex, delega en el agente)',
+    voiceEngineElevenLabsLive: 'ElevenLabs Realtime (full-duplex, delega en el agente)',
     attachUrlDesc: 'El agente obtendrá la página y la incluirá como contexto para este turno.',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su chat no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',

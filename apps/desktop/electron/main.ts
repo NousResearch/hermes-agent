@@ -221,6 +221,7 @@ import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } 
 import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
+import { createCrashRecoveryTracker, fileRunStateStore } from './crash-recovery-notice'
 import { resolveDesktopUserData } from './data-paths'
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
@@ -1297,11 +1298,23 @@ let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
   applyLaunchSwitches(app.commandLine, desktopLaunchConfig, process.argv.slice(1))
 }
 
+// Remembers whether the last run quit normally and whether this window was
+// reloaded after its renderer died, so the renderer can say so once.
+const crashRecovery = createCrashRecoveryTracker({
+  store: {
+    read: () => fileRunStateStore(app.getPath('userData')).read(),
+    write: text => fileRunStateStore(app.getPath('userData')).write(text)
+  },
+  version: app.getVersion(),
+  log: line => rememberLog(line)
+})
+
 // Linux: a runtime `--no-sandbox` kills renderers on /dev/shm (linux-sandbox-relaunch.ts).
 if (isPrimaryInstance) {
   // A deliberate restart is no GPU failure: settle both ladders' boot witnesses before it.
   relaunchIfNoSandboxCameTooLate(relauncher, () => {
     nvidiaEglRecovery.cleanExit()
+    crashRecovery.markCleanExit()
     clearLinuxGpuBootMarker(app.getPath('userData'), linuxGpuFallbackSticky)
   })
 }
@@ -10913,6 +10926,7 @@ async function teardownSshForQuit(): Promise<void> {
 
 async function exitAfterBackendShutdown(code) {
   nvidiaEglRecovery.cleanExit()
+  crashRecovery.markCleanExit()
 
   try {
     await backendShutdown.run()
@@ -13153,7 +13167,13 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
     reloadMax: RENDERER_RELOAD_MAX,
     recentReloadTimesRef: rendererReloadTimesRef,
     reloadOnFailedLoad: true,
-    onRendererGone: reason => desktopMetrics.recordRendererGone(mainContentsId, reason)
+    onRendererGone: reason => {
+      desktopMetrics.recordRendererGone(mainContentsId, reason)
+
+      if (!isQuittingForHandoff && !backendShutdown.hasStarted()) {
+        crashRecovery.recordRendererGone(reason)
+      }
+    }
   })
 
   // Electron always passes the event first. The canonical (Electron 36+) shape
@@ -16117,6 +16137,11 @@ ipcMain.handle('hermes:fetchLinkTitle', (_event, url) => fetchLinkTitle(url))
 
 ipcMain.handle('hermes:resolveFavicon', (_event, url) => resolveFaviconCached(url))
 
+// Only the primary window shows the notice; a pop-out or helper window must not consume it.
+ipcMain.handle('hermes:crash-notice:take', event =>
+  mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents ? crashRecovery.take() : []
+)
+
 ipcMain.handle('hermes:logs:reveal', async () => {
   try {
     await fs.promises.mkdir(path.dirname(DESKTOP_LOG_PATH), { recursive: true })
@@ -16924,6 +16949,7 @@ app.whenReady().then(async () => {
   // updated to vX.Y.Z" once its bridge is up. Same-version markers (update
   // never landed) are deleted silently.
   const relaunchInfo: ConsumedRelaunch = consumePendingRelaunch(app, app.getVersion())
+  crashRecovery.beginRun()
 
   if (relaunchInfo.wasUpdateRelaunch) {
     rememberLog(`[updates] post-update relaunch detected (from ${relaunchInfo.fromVersion})`)
@@ -17273,6 +17299,7 @@ app.on('before-quit', event => {
   appQuitting = true
   quitInProgress = true
   nvidiaEglRecovery.cleanExit()
+  crashRecovery.markCleanExit()
 
   minimizeToTray.beginQuit()
   mainProcessLagWatchdog.stop()

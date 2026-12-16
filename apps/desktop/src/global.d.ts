@@ -587,6 +587,13 @@ declare global {
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
+      /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
+      takeCrashRecoveryNotices?: () => Promise<
+        Array<
+          | { kind: 'renderer-recovered'; reason: string; at: number }
+          | { kind: 'previous-run-unclean'; startedAt: number | null; version: string | null }
+        >
+      >
       getRecentLogs: () => Promise<{ path: string; lines: string[] }>
       /** Persist a renderer error-boundary catch to desktop.log (fire-and-forget). */
       reportRendererError?: (report: {

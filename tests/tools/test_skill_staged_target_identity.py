@@ -30,6 +30,18 @@ def skills_root(tmp_path, monkeypatch):
     return skill
 
 
+def test_batch_preview_follows_full_rewrite_then_patch(skills_root):
+    from approval import write_approval as wa
+    name = "fixture-deploy"
+    rewrite = dict(action="patch", name=name, file_path="references/notes.md",
+                   content=SKILL_MD.format(name=name).replace("/srv/a", "/srv/b"))
+    follow = dict(action="patch", name=name, old_string="/srv/b", new_string="/srv/c")
+    diff = wa.skill_pending_diff({"payload": {"action": "batch", "operations": [rewrite, follow]}})
+    first, second = diff.split("## op 2/2")
+    assert "rewrite" in first and "notes.md" not in first and "+- cache in /srv/b" in first
+    assert "-- cache in /srv/b" in second and "+- cache in /srv/c" in second
+
+
 def _stage(**kwargs):
     from approval import write_approval as wa
     from tools.skill_manager_tool import skill_manage

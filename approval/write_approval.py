@@ -272,7 +272,7 @@ def skill_gist(action: str, name: str, *, content: str = "", file_path: str = ""
                old_string: str = "", new_string: str = "") -> str:
     """One-line heuristic gist (no model call) for a pending skill write: create/edit use
     the frontmatter ``description:``; patch/write_file describe the size of the change."""
-    if action in {"create", "edit"} and content:
+    if action in {"create", "edit", "patch"} and content:
         desc = _frontmatter_description(content)
         size = f"{len(content) // 1024 + 1} KB" if len(content) >= 1024 else f"{len(content)} chars"
         return f"{'create' if action == 'create' else 'rewrite'} '{name}'{f' — {desc}' if desc else ''} ({size})"
@@ -361,8 +361,9 @@ def skill_pending_diff(
         return {"remove_file": f"remove file: {payload.get('file_path')} from skill '{name}'",
                 "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')")
 
-    # patch/write_file target a file inside the skill; edit always targets SKILL.md.
-    target_label = "SKILL.md" if action == "edit" else (payload.get("file_path") or "SKILL.md")
+    target_label = _op_target_file(payload)
+    if action == "patch" and payload.get("content"):
+        action = "edit"
     current = _staged_base(name, target_label, staged)
 
     if action == "patch":
@@ -413,9 +414,9 @@ def _fold_staged(staged: dict[str, dict[str, str]], action: str, name: str,
     if action == "delete":
         staged.pop(name, None)
         return
-    label = "SKILL.md" if action == "edit" else (op.get("file_path") or "SKILL.md")
+    label = _op_target_file(op)
     files = staged.setdefault(name, {})
-    if action in {"create", "edit"}:
+    if action in {"create", "edit"} or (action == "patch" and op.get("content")):
         files["SKILL.md"] = op.get("content") or ""
     elif action == "write_file":
         files[label] = op.get("file_content") or ""

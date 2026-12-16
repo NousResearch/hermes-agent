@@ -801,6 +801,13 @@ class GatewayGoalsMixin:
         # fired. The context-preserving executor keeps the profile HERMES_HOME override under multiplex.
         wakeup = await self._run_in_executor_with_context(mgr.fire_tick)
         if not wakeup:
+            # A coalesced release that FINISHED the loop (the last --times/--max_ticks run) carries
+            # its user-visible one-liner on the release decision fire_tick exposes — deliver it.
+            # Silently flipping the loop to done reads as a dead session (sys-8xces5 review).
+            decision = getattr(mgr, "last_coalesce_decision", None)
+            if decision and decision.get("message"):
+                await self._defer_goal_status_notice_after_delivery(source, decision["message"])
+                await self._publish_local_control(source)
             return
         # The claim token fire_tick wrote (one compare-and-set write with the claim) names the tick's turn:
         # no other turn completes the tick, and a /loop stop or replace drops the claim and with it the turn.

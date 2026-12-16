@@ -373,6 +373,9 @@ class LoopManager:
 
     def __init__(self, session_id: str):
         self.session_id = session_id
+        # Set by fire_tick() when a coalesced re-fire released the claim through complete_tick:
+        # the release decision (status/reason/message) the driver should surface — see fire_tick.
+        self.last_coalesce_decision: Optional[dict] = None
         self._state: Optional[LoopState]
         self._state, self._raw = _load_raw(session_id)
 
@@ -525,8 +528,12 @@ class LoopManager:
         Coalescing (sys-8xces5): when a prior injection raised AFTER the prompt persisted
         (``abandon_tick(payload=...)``), re-firing the same tick index re-claims the tick and
         returns None instead of re-rendering the '#N' prompt — one persisted user turn per index.
+        That release goes through ``complete_tick`` (the caps live only there); its decision is
+        exposed on ``last_coalesce_decision`` (reset per call) so a driver can surface a finish
+        the re-fire swallowed — a silent done reads as a dead loop.
         """
         s = self._state
+        self.last_coalesce_decision = None
         if s is None or not self.is_due():
             return None
         next_index = s.ticks_fired + 1
@@ -544,7 +551,7 @@ class LoopManager:
             # loop (persisted) — and the --times/max_ticks caps live ONLY in complete_tick, so
             # a manual release let a coalesced last tick run one run past the user's cap.
             s.landed_tick, s.landed_digest = 0, ""
-            self.complete_tick("")
+            self.last_coalesce_decision = self.complete_tick("")
             return None
         if not self._save_claimed():
             return None

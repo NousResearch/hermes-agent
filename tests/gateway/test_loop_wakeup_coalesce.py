@@ -280,6 +280,34 @@ async def test_snapshot_executor_raise_still_abandons_the_tick(loop_env):
     assert state.landed_tick == 0  # snapshot unmeasurable -> blind rollback, never a coalesce stamp
 
 
+@pytest.mark.asyncio
+async def test_coalesced_last_tick_reports_the_finish_through_the_watcher(loop_env):
+    """Review fix (sys-8xces5): when the coalesced re-fire is the LAST allowed tick, the release
+    completes the loop inside fire_tick and swallows complete_tick's '✓ Loop finished' one-liner.
+    The watcher must deliver it — a silent flip to done reads as a dead session."""
+    store = _FakeStore()
+    runner = _make_runner(store, _Adapter(store, fail="after"))
+    notices = []
+
+    async def _notice(source, message, *, run_generation=None):
+        notices.append(message)
+
+    runner._defer_goal_status_notice_after_delivery = _notice
+    _set_loop(times=1)
+    await _watcher_pass(runner)  # inject, persist, raise -> rolled back WITH the landed stamp
+
+    loops.LoopManager(session_id=SID).abandon_tick()  # viewer rollback, same index
+    state = loops.load_loop(SID)
+    state.next_due_at = time.time() - 1
+    loops.save_loop(SID, state)
+    await _watcher_pass(runner)  # coalesced re-fire completes the loop here
+
+    assert len(_wakeup_turns(store, 1)) == 1  # still one persisted turn for '#1'
+    state = loops.load_loop(SID)
+    assert state.status == "done" and state.ticks_fired == 1
+    assert notices == ["✓ Loop finished — ran 1/1 times."]
+
+
 class TestLoopManagerCoalesce:
     """Shared-manager surface (covers the CLI/TUI firers and the viewer RPC too)."""
 
@@ -323,6 +351,9 @@ class TestLoopManagerCoalesce:
         state = loops.load_loop(SID)
         assert state.status == "done"  # cap enforced at the coalesce, not one tick later
         assert state.ticks_fired == 1 and state.awaiting_response is False
+        decision = mgr.last_coalesce_decision
+        assert decision is not None and decision["status"] == "done"
+        assert decision["message"] == "✓ Loop finished — ran 1/1 times."  # surfaced, not swallowed
 
     def test_plain_abandon_reuses_index_when_nothing_persisted(self, loop_env):
         _set_loop()

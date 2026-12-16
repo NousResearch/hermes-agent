@@ -10,6 +10,12 @@ The size is what keeps a cleared result from being charged for every later turn:
 replaces old bodies in place (the pruned placeholder, the duplicate marker, a one-line summary or an
 excerpt), always smaller than the body first sent, and the store skips a result carried smaller than
 the body its spans first recorded. The rule lives in the store, so it holds across a resumed process.
+
+Naming the results is an explicit opt-in (``privacy.local_request_attribution`` in the profile's own
+config.yaml, default off): with it off every request still records its counters, route and cost, and
+its detail names no result. The answer is read per call from the config of the profile the call runs
+in (a scoped home under the multiplex gateway, the worker's own home in a managed worker), and only a
+literal ``true`` turns it on.
 """
 
 from __future__ import annotations
@@ -111,6 +117,18 @@ def included_results(messages: list[dict]) -> tuple[IncludedResult, ...]:
     return tuple(carried)
 
 
+def attribution_enabled() -> bool:
+    """Whether this profile opted in to naming the tool results each request carried (default off)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        privacy = load_config_readonly().get("privacy")
+    except Exception:  # health: allow BLE001 -- an unreadable config is not an opt-in
+        return False
+    return isinstance(privacy, dict) and privacy.get("local_request_attribution") is True
+
+
 def request_record(messages: Optional[list[dict]]) -> RequestRecord:
-    """The request-ledger detail of a main-loop request sent with *messages*, recorded now."""
-    return RequestRecord(recorded_at=time.time(), results=included_results(list(messages or ())))
+    """The request-ledger detail of a main-loop request sent with *messages*, recorded now; it names
+    the carried results only when the profile opted in (:func:`attribution_enabled`)."""
+    results = included_results(list(messages or ())) if attribution_enabled() else ()
+    return RequestRecord(recorded_at=time.time(), results=results)

@@ -1045,6 +1045,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
 
     "privacy": {
         "redact_pii": False,  # hash user IDs and strip phone numbers from LLM context
+        # Request ledger: also record which tool results (tool, skill, connector names; never content)
+        # each model request carried. Local state.db only, never sent anywhere. Off: requests still
+        # record tokens, route and cost. Only the profile owner turns it on (`hermes config set`, which
+        # asks for approval when an agent runs it); Settings and remote clients cannot.
+        "local_request_attribution": False,
     },
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI

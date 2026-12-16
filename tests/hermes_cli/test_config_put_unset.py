@@ -144,3 +144,16 @@ def test_a_managed_install_refuses_the_save_and_advertises_no_removal(client):
     assert "managed" in r.json()["detail"]
     assert path.read_bytes() == before
     assert "poet" in _effective(path)["personalities"]
+
+
+def test_a_settings_save_never_turns_on_the_owner_only_attribution_opt_in(client):
+    """Local request attribution is turned on from the owner's terminal only: Settings never renders it,
+    and a REST save (Desktop, dashboard, a remote client) that sends it leaves disk as it was."""
+    from hermes_cli.web_server_config import CONFIG_SCHEMA
+
+    c, path = client
+    assert "privacy.local_request_attribution" not in CONFIG_SCHEMA and "privacy.redact_pii" in CONFIG_SCHEMA
+    r = c.put("/api/config", json={"config": {"privacy": {"local_request_attribution": True, "redact_pii": True}}})
+    assert r.status_code == 200, r.text
+    raw = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert raw["privacy"] == {"redact_pii": True}  # the sibling saved; the opt-in did not

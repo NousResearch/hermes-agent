@@ -304,6 +304,23 @@ _CATEGORY_MERGE: dict[str, str] = {
 }
 
 
+# Opt-ins only the profile owner sets from their own terminal (`hermes config set`): Settings never
+# renders them and a REST save never changes them (``pin_owner_only_keys``), so no dashboard, Desktop
+# or remote client can turn them on.
+OWNER_ONLY_CONFIG_PATHS: tuple[tuple[str, ...], ...] = (("privacy", "local_request_attribution"),)
+
+
+def pin_owner_only_keys(incoming: dict[str, Any]) -> dict[str, Any]:
+    """*incoming* without the owner-only keys, so a deep merge keeps whatever disk holds."""
+    for path in OWNER_ONLY_CONFIG_PATHS:
+        parent = incoming
+        for key in path[:-1]:
+            parent = parent.get(key) if isinstance(parent, dict) else None
+        if isinstance(parent, dict):
+            parent.pop(path[-1], None)
+    return incoming
+
+
 _UI_TYPES = ((bool, "boolean"), (int, "number"), (float, "number"), (list, "list"), (dict, "object"))
 
 
@@ -317,7 +334,7 @@ def _build_schema_from_config(config: dict[str, Any], prefix: str = "") -> dict[
     schema: dict[str, dict[str, Any]] = {}
     for key, value in config.items():
         full_key = f"{prefix}.{key}" if prefix else key
-        if full_key == "_config_version":
+        if full_key == "_config_version" or tuple(full_key.split(".")) in OWNER_ONLY_CONFIG_PATHS:
             continue
         if isinstance(value, dict):
             schema.update(_build_schema_from_config(value, full_key))

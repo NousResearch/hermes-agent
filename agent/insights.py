@@ -307,7 +307,8 @@ class InsightsEngine:
         with self._analytics() as analytics:
             requests = analytics.insight_requests(started_since=cutoff, source=source)
             spans = analytics.insight_request_result_spans(started_since=cutoff, source=source)
-        return compute_result_charges(requests, spans)
+        from agent.request_ledger import attribution_enabled
+        return {**compute_result_charges(requests, spans), "attribution_enabled": attribution_enabled()}
 
     def _get_model_usage(self, cutoff: float, source: str | None = None) -> list[dict]:
         """Per-model usage rows; [] on a store from before them, so the caller falls back to the per-session aggregate."""
@@ -600,9 +601,14 @@ class InsightsEngine:
     _DIMENSION_LABELS = (("tool", "Tool"), ("skill", "Skill"), ("connector", "Connector"))
 
     def _result_charge_lines(self, rc: dict) -> list[str]:
-        """The "charges by tool result" section; nothing when no recorded request carried a result."""
+        """The "charges by tool result" section; when no recorded request carried a result, one line
+        saying the (default-off) attribution opt-in is off, else nothing."""
         if not rc.get("requests_with_results"):
-            return []
+            if rc.get("attribution_enabled", True):
+                return []
+            return self._section("🧾 Charges by Tool Result") + [
+                "  Off: requests record tokens and cost, not which tool results they carried.",
+                "  Turn on for this profile (local only, never sent): hermes config set privacy.local_request_attribution true", ""]
         lines = self._section("🧾 Charges by Tool Result") + [
             f"  Requests carrying tool results: {rc['requests_with_results']:,} of {rc['requests']:,}"
             f"  ({_fmt_est_cost(rc['charge_with_results'])} of {_fmt_est_cost(rc['charge'])})"]

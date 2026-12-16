@@ -366,6 +366,7 @@ def explicit_route_efforts(
 
 def offered_effort_levels(
     provider: Optional[str], model: Optional[str], base_url: Optional[str] = None,
+    api_mode: Optional[str] = None,
 ) -> tuple[str, ...]:
     """Levels ``/reasoning`` offers for the route: ``none`` plus the model's explicitly declared
     levels (:func:`explicit_route_efforts`), else ``none`` plus the full ladder."""
@@ -375,7 +376,14 @@ def offered_effort_levels(
     except Exception:  # a menu must never break on a catalog read
         logging.getLogger(__name__).debug("explicit efforts lookup failed for %s", model, exc_info=True)
         explicit = ()
-    return ("none", *(lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit))
+    levels = [lv for lv in VALID_REASONING_EFFORTS if not explicit or lv in explicit]
+    if "persistent" in levels:
+        from agent.codex_service_tiers import persistent_offered
+        if not route_supports_persistent_reasoning(provider, model, api_mode, base_url) or not persistent_offered(
+            model, provider=provider, base_url=base_url,
+        ):
+            levels.remove("persistent")
+    return ("none", *levels)
 
 
 def route_supported_efforts(

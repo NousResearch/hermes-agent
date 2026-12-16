@@ -13,7 +13,7 @@ from typing import Any, Callable, Optional
 from agent.reasoning_effort import (
     CODEX_ASTRA_EFFORTS, CODEX_LEGACY_EFFORTS,
     XAI_GROK46_EFFORTS, XAI_LEGACY_EFFORTS, clamp_effort, is_astra_model, is_gpt62_model,
-    is_gpt63_astra_model,
+    is_gpt63_astra_model, route_supports_persistent_reasoning,
     # Same declared vocabulary + shared clamp as the main Codex transport (agent.reasoning_effort):
     # per-model — "max" availability varies; "minimal"/"ultra" clamp to a listed level.
     codex_supported_efforts,
@@ -345,8 +345,10 @@ def _persistent_wire_mode(model: str, params: dict[str, Any]) -> Optional[str]:
         return None
     base_url = str(params.get("base_url") or "").strip()
     provider = str(params.get("provider") or "").strip().lower()
-    is_codex_backend = params.get("is_codex_backend") is True
-    if is_codex_backend or is_official_codex_base_url(base_url) or (provider == "openai-codex" and not base_url):
+    # A provider label alone is not evidence that a custom relay implements this mode.
+    if not route_supports_persistent_reasoning(provider, model, "codex_responses", base_url):
+        return None
+    if is_official_codex_base_url(base_url) or (provider == "openai-codex" and not base_url):
         return "codex_oauth"
     if _is_public_openai_responses_origin(base_url) or (provider in {"openai", "openai-api"} and not base_url):
         return "responses_api"
@@ -947,18 +949,19 @@ class ResponsesApiTransport(ProviderTransport):
         context_management = params.get("context_management")
         native_compaction_active = _native_compaction_active(context_management)
 
-        persistent_mode = _persistent_wire_mode(model, params)
-        reasoning_effort, reasoning_enabled = _resolve_reasoning(model, params)
-        response_tools, self._last_wire_aliases = _alias_wire_tools(
-            self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
-        )
-        response_tools = _attach_persistent_clock_tool(response_tools, self._last_wire_aliases, persistent_mode)
-
         # Lazy: provider plugins import this transport during model_metadata init.
         from agent.model_metadata import strip_codex_context_variant_suffix as _strip_ctx_variant
         request_overrides = params.get("request_overrides") or {}
         # An override may rewrite the wire model; provenance must be stamped with what actually goes out.
         wire_model = _strip_ctx_variant(request_overrides.get("model", model))
+
+        persistent_mode = _persistent_wire_mode(wire_model, params)
+        reasoning_effort, reasoning_enabled = _resolve_reasoning(wire_model, params)
+        response_tools, self._last_wire_aliases = _alias_wire_tools(
+            self.convert_tools(tools), params, is_xai_responses, is_codex_backend,
+        )
+        response_tools = _attach_persistent_clock_tool(response_tools, self._last_wire_aliases, persistent_mode)
+
         # GPT-6.3 Astra's client video_read tool exists only on the OpenAI API (the Codex backend 400s it).
         from agent.transports.video_read import WIRE_TOOL, model_reads_video
         client_video_read = (
@@ -1005,7 +1008,7 @@ class ResponsesApiTransport(ProviderTransport):
             and _sends_all_turns(wire_model, params) and wire_model not in self._all_turns_rejected
         )
         kwargs.update(_reasoning_fields(
-            model, params, effort=reasoning_effort, enabled=reasoning_enabled,
+            wire_model, params, effort=reasoning_effort, enabled=reasoning_enabled,
             replay_encrypted_reasoning=replay_encrypted_reasoning,
             is_xai_responses=is_xai_responses, profile_reasoning=endpoint.profile_reasoning,
             all_turns=self._last_sent_all_turns, persistent_mode=persistent_mode,
@@ -1018,6 +1021,10 @@ class ResponsesApiTransport(ProviderTransport):
         if request_overrides:
             kwargs.update(request_overrides)
             kwargs["model"] = wire_model
+            # The final sanitizer must not rewrite the saved defaults for the next request.
+            if isinstance(request_overrides.get("reasoning"), dict):
+                from copy import deepcopy
+                kwargs["reasoning"] = deepcopy(request_overrides["reasoning"])
 
         apply_developer_instructions_if_needed(
             kwargs, wire_model, is_xai_responses=is_xai_responses,
@@ -1039,7 +1046,7 @@ class ResponsesApiTransport(ProviderTransport):
                 )
 
         _sanitize_astra_request_kwargs(
-            kwargs, model, params.get("base_url"), wire_aliases=self._last_wire_aliases,
+            kwargs, wire_model, params.get("base_url"), wire_aliases=self._last_wire_aliases,
         )
 
         _bound_prompt_cache_key_field(kwargs)

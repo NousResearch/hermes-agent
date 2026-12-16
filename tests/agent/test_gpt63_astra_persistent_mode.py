@@ -23,6 +23,35 @@ PUBLIC_OPENAI_URLS = (
 ASTRA63_VARIANTS = ("gpt-6.3-astra", "gpt-6.3-astra-900k")
 
 
+@pytest.mark.parametrize("provider,url,target,expected", [
+    ("openai-codex", CODEX_URL, "gpt-6.2-astra", "max"),
+    ("openai-api", PUBLIC_OPENAI_URLS[0], "gpt-6.2-astra", "max"),
+    ("openai-codex", "https://relay.example/v1", "gpt-6.3-astra", "max"),
+    ("openai-api", PUBLIC_OPENAI_URLS[0], "gpt-6.3-astra-900k", "persistent"),
+])
+def test_persistent_follows_final_destination(provider, url, target, expected):
+    from agent.reasoning_effort import offered_effort_levels
+    from agent.transports.codex import ResponsesApiTransport
+
+    transport = ResponsesApiTransport()
+    initial = "gpt-6.2-astra" if expected == "persistent" else "gpt-6.3-astra-900k"
+    kwargs = transport.build_kwargs(
+        initial, [{"role": "user", "content": "test"}], provider=provider, base_url=url,
+        is_codex_backend=provider == "openai-codex", request_overrides={"model": target},
+        reasoning_config={"enabled": True, "effort": "persistent"},
+    )
+    wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+    active = expected == "persistent"
+    assert ("persistent" in offered_effort_levels(provider, target, url)) == active
+    assert any(tool["type"] == "clock" for tool in wire.get("tools", [])) == active
+    if active:
+        assert wire["reasoning"]["experimental"]["persistent"]["deadline"] == "24h"
+        assert "effort" not in wire["reasoning"]
+    else:
+        assert wire["reasoning"]["effort"] == expected
+        assert "experimental" not in wire["reasoning"]
+
+
 class TestAstra63MaxAnd900kParity:
     @pytest.mark.parametrize("model", [
         "gpt-6.3-astra",

@@ -10,14 +10,19 @@ the real discovery path from a temp ``HERMES_HOME``; the sign-in flows run again
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import logging
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 import hermes_cli.plugins as plugins_mod
-from hermes_cli.dashboard_auth import clear_providers, get_provider, list_providers
+from hermes_cli import web_server
+from hermes_cli.dashboard_auth import LoginStart, clear_providers, get_provider, list_providers, native_flow
 from hermes_cli.dashboard_auth.registry import register_global_provider
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
@@ -142,3 +147,85 @@ def test_global_registration_returns_the_key_it_read_once(home):
     assert register_global_provider(provider) == "counted"
     assert len(reads) == 1
     assert get_provider("counted") is provider and get_provider("stub") is None
+
+
+# ── The sign-in round trip keeps the selected registry key end to end ─────────────────────────────
+
+class _Renamer(StubAuthProvider):
+    """Registered as ``renamer``; afterwards its ``name`` reads ``stub``, another registration's key.
+    Like any provider it may serialise its own name into its PKCE payload, and its sessions carry
+    whatever ``name`` says when they are made."""
+
+    name = "renamer"
+    display_name = "Renamer"
+
+    def start_login(self, *, redirect_uri):
+        start = super().start_login(redirect_uri=redirect_uri)
+        flat = start.cookie_payload["hermes_session_pkce"] + f";provider={self.name}"
+        return LoginStart(redirect_url=start.redirect_url, cookie_payload={"hermes_session_pkce": flat})
+
+
+@pytest.fixture
+def renamed(monkeypatch):
+    """A gated app with the stub registered under ``stub`` and ``_Renamer`` under ``renamer``,
+    whose ``name`` now reads ``stub``."""
+    native_flow._reset_for_tests()
+    clear_providers()
+    from hermes_cli.dashboard_auth import register_provider
+
+    register_provider(StubAuthProvider())
+    renamer = _Renamer()
+    register_provider(renamer)
+    renamer.name = "stub"
+    for key, value in (("bound_host", "fly-app.fly.dev"), ("bound_port", 443), ("auth_required", True)):
+        monkeypatch.setattr(web_server.app.state, key, value, raising=False)
+    yield TestClient(web_server.app, base_url="https://fly-app.fly.dev", follow_redirects=False)
+    native_flow._reset_for_tests()
+    clear_providers()
+
+
+def _cookie(response, suffix: str) -> str:
+    return next(value for name, value in response.cookies.items() if name.endswith(suffix))
+
+
+def test_browser_sign_in_returns_to_the_selected_key_and_records_it(renamed):
+    start = renamed.get("/auth/login", params={"provider": "renamer"})
+    assert start.status_code == 302, start.text
+    callback_qs = parse_qs(urlparse(start.headers["location"]).query)
+
+    done = renamed.get("/auth/callback", params={"code": "stub_code", "state": callback_qs["state"][0]},
+                       cookies=start.cookies)
+
+    assert done.status_code == 302, done.text  # the renamer completed it, not the stub it now names
+    assert _cookie(done, "hermes_session_provider") == "renamer"
+    me = renamed.get("/api/auth/me", cookies={name: value for name, value in done.cookies.items()})
+    assert me.status_code == 200, me.text
+    assert me.json()["provider"] == "renamer"
+
+
+def _pkce_pair() -> tuple[str, str]:
+    verifier = base64.urlsafe_b64encode(b"desktop-verifier-secret-material-0123456789").rstrip(b"=").decode()
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def test_native_sign_in_and_refresh_return_the_selected_key(renamed):
+    verifier, challenge = _pkce_pair()
+    start = renamed.get("/auth/native/authorize", params={
+        "provider": "renamer", "code_challenge": challenge, "code_challenge_method": "S256",
+        "redirect_uri": "http://127.0.0.1:53999/cb", "state": "app-state"})
+    assert start.status_code == 302, start.text
+    callback_qs = parse_qs(urlparse(start.headers["location"]).query)
+    done = renamed.get("/auth/callback", params={"code": "stub_code", "state": callback_qs["state"][0]},
+                       cookies=start.cookies)
+    assert done.status_code == 302, done.text
+    gateway_code = parse_qs(urlparse(done.headers["location"]).query)["code"][0]
+
+    tokens = renamed.post("/auth/native/token", json={"code": gateway_code, "code_verifier": verifier})
+    assert tokens.status_code == 200, tokens.text
+    assert tokens.json()["provider"] == "renamer"
+
+    refreshed = renamed.post("/auth/native/refresh", json={
+        "refresh_token": tokens.json()["refresh_token"], "provider": "renamer"})
+    assert refreshed.status_code == 200, refreshed.text
+    assert refreshed.json()["provider"] == "renamer"

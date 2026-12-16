@@ -373,13 +373,16 @@ def _keep_paired_line_endings(old: list[tuple[str, str]], new: list[tuple[str, s
     ending."""
     out: list[str] = []
     after, landed = 0, 0  # original line after the last kept one; other lines since
-    for j, ((body, ending), i) in enumerate(zip(new, kept_lines)):
+    # Advance once per context row, not once per added line in the gap.
+    anchors = (k for k in kept_lines if k is not None)
+    gap_end = next(anchors, len(old))
+    for (body, ending), i in zip(new, kept_lines):
         if i is not None:
+            gap_end = next(anchors, len(old))
             after, landed, body = i + 1, 0, old[i][0]
         if i is not None and bool(old[i][1]) == bool(ending):
             ending = old[i][1]
         elif ending:
-            gap_end = next((k for k in kept_lines[j + 1:] if k is not None), len(old))
             near = i if i is not None else min(after + landed, max(after, gap_end - 1))
             ending = next((old[k][1] for k in (near, near - 1) if 0 <= k < len(old) and old[k][1]),
                           fallback or ending)

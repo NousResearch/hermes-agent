@@ -221,7 +221,7 @@ Notes:
 - Completion requests are debounced by 60 ms. Input starting with `/` uses `complete.slash`. A trailing token that starts with `./`, `../`, `~/`, `/`, or `@` uses `complete.path`.
 - Text pastes are inserted inline directly into the draft. Nothing is newline-flattened.
 - `Cmd/Ctrl+G` (or `Alt+G` in VSCode/Cursor, which intercept the primary keystroke for Find Next) writes the current draft, including any multiline buffer, to a temp file, suspends Ink, launches `$EDITOR`, then restores the TUI and submits the saved text if the editor exits cleanly.
-- Input history is stored in `~/.hermes/.hermes_history` or under `HERMES_HOME`.
+- Input history is kept by the gateway owner in `~/.hermes/.hermes_history` (or under `HERMES_HOME`), and the TUI reads and adds to it through the owner, as Desktop does. The owner leaves out a prompt that carries a credential shape, and keeps the file owner-only. The TUI recalls a prompt only after the owner kept it, and asks only an owner that advertises `prompt-history-filter-v1`. The client checks this at the moment of each send, on the open socket that the owner described, so a prompt typed while the link is down, while the client is redialling, or before the next owner has described itself is not sent and not remembered. With an older owner, or none (an explicit `HERMES_TUI_GATEWAY_URL` without session authority), it asks and sends nothing. Entries written by an older version stay in the file; rotate any key that you pasted into a prompt.
 
 ## Rendering
 

@@ -53,6 +53,14 @@ export const prepareSubmission = (display: string, tokens: ComposerToken[]) => (
 })
 
 /**
+ * What a draft stores in prompt history: its `\`-continued lines and the text behind every chip,
+ * joined as a submit joins them. Recall is then self-contained, and the owner's credential check
+ * sees the text, not a chip label that holds only the ends of a paste.
+ */
+export const draftHistoryText = (inputBuf: readonly string[], input: string, tokens: ComposerToken[]) =>
+  prepareSubmission([...inputBuf, input].join('\n'), tokens).text
+
+/**
  * Split a slash submission into the two things it has to be at once.
  *
  * A slash command's argument is ordinary user text, so a collapsed paste in it

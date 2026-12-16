@@ -53,7 +53,7 @@ function escHarness(messages: unknown[] = rows) {
   const prompts = messages.filter((row: any) => row.role === 'user').length
   const actions = { appendMessage: vi.fn(), countPrompts: () => prompts, openBacktrack: vi.fn(), sys: vi.fn() } as any
   const cActions = { clearIn: vi.fn(), pushHistory: vi.fn() } as any
-  const cState = { input: '', inputBuf: [], queueEditIdx: null } as any
+  const cState = { input: '', inputBuf: [], queueEditIdx: null, tokens: [] } as any
 
   const esc = (over: Record<string, unknown> = {}) =>
     handleEscBacktrack({
@@ -147,6 +147,24 @@ describe('Esc backtrack prime', () => {
     expect(cActions.clearIn).toHaveBeenCalled()
     expect(actions.openBacktrack).not.toHaveBeenCalled()
     expect($backtrackPrime.get()).toBeNull()
+  })
+
+  it('a discarded draft goes to history as the text a submit would store, not its chip label or its last line', () => {
+    const { cActions, cState, esc } = escHarness()
+    // A pasted env file of eight lines, collapsed to a chip, after a `\`-continued first line. The secret
+    // is long enough that the chip label keeps all of it but not the name that makes it a credential.
+    const secret = ['Zx9q', 'LmN4', 'pT7v', 'K2w8', 'Qa3s', 'Ed'].join('')
+    const body = `${Array.from({ length: 7 }, (_, i) => `LINE_${i}=value`).join('\n')}\nDB_PASSWORD=${secret}`
+    const label = pasteTokenLabel(body, 8)
+
+    cState.inputBuf = ['export before=1']
+    cState.input = label
+    cState.tokens = [{ kind: 'paste', label, text: body }]
+    expect(label).toContain(secret)
+    expect(label).not.toContain('DB_PASSWORD')
+
+    expect(esc({ isDouble: true })).toBe(true)
+    expect(cActions.pushHistory).toHaveBeenCalledExactlyOnceWith(`export before=1\n${body}`)
   })
 })
 

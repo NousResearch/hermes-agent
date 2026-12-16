@@ -1,10 +1,17 @@
-import * as inputHistory from '@hermes/shared/prompt-history'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
-export function useInputHistory() {
-  const historyRef = useRef<string[]>(inputHistory.load())
+import type { GatewayClient } from '../gatewayClient.js'
+import { ownerPromptHistory } from '../lib/ownerPromptHistory.js'
+
+export function useInputHistory(gw: GatewayClient) {
+  const history = ownerPromptHistory(gw)
+  const historyRef = useRef<string[]>(history.ring)
   const [historyIdx, setHistoryIdx] = useState<number | null>(null)
   const historyDraftRef = useRef('')
 
-  return { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory: inputHistory.append }
+  // Mounted when the TUI is already attached to its owner: ask now. Otherwise `gateway.ready` asks
+  // (`handleReady` in createGatewayEventHandler), through this same per-gateway object.
+  useEffect(() => void history.load(), [history])
+
+  return { historyRef, historyIdx, setHistoryIdx, historyDraftRef, pushHistory: history.push }
 }

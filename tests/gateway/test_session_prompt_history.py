@@ -105,3 +105,35 @@ async def test_desktop_adds_no_credential_to_the_shared_file(connect):
             path.chmod(0o644)
             await call('prompt.history.add', {'text': 'one more plain prompt'})
             assert stat.S_IMODE(path.stat().st_mode) == 0o600, repeated
+
+
+@pytest.mark.asyncio
+async def test_the_tui_attaches_with_an_identity_that_can_use_the_history(connect):
+    """The TUI reads and adds history through the owner, so the grant it is minted must reach these methods,
+    and the owner must advertise the filter that the TUI waits for."""
+    from gateway.runtime_bootstrap import TicketStore
+    from gateway.session_worker_reservation import owner_worker_subject
+
+    connect, path = connect
+    store = TicketStore('current', frozenset({str(path.parent)}))
+
+    def attach(subject):
+        # The grant `ui-tui/scripts/gateway_bootstrap.py` is minted ('interactive', the owner's OS user), as
+        # `gateway/run_api.py` turns a redeemed grant into the socket's identity.
+        grant = store.redeem(store.mint(profile_id=str(path.parent), subject=subject, purpose='interactive'),
+                             profile_id=None, purpose='interactive')
+        return connect({'user_id': grant['subject'], 'provider': 'local', 'profile_id': grant['profile_id'],
+                        'instance_id': grant['instance_id'], 'capabilities': grant['capabilities'],
+                        'native_bootstrap': True, 'profile_scope': grant['scope']})
+
+    FileHistory(str(path)).store_string('typed in the classic cli')
+    call = attach(owner_worker_subject())
+
+    # The TUI asks only an owner that says it filters: an older one has these methods and no filter.
+    assert 'prompt-history-filter-v1' in (await call('runtime.describe', {}))['result']['capabilities']
+    assert (await call('prompt.history.list', {}))['result'] == {'entries': ['typed in the classic cli']}
+    assert (await call('prompt.history.add', {'text': 'fix the flaky test'}))['result'] == {'ok': True, 'remembered': True}
+    assert (await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}))['result'] == {'ok': True, 'remembered': False}
+    # A local grant for another OS user is not the owner.
+    other = attach('uid:' + str(os.getuid() + 1))
+    assert (await other('prompt.history.list', {}))['error']['data']['reason'] == 'permission_denied'

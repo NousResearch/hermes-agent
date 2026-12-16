@@ -7788,9 +7788,9 @@ export interface CanonicalRpcMethods {
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
-  /** Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape). */
+  /** Append one prompt the owner sent from Desktop or the TUI to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape). */
   'prompt.history.add': { params: PromptHistoryAddParams; result: PromptHistoryAddResult }
-  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out. */
+  /** The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI writes), for the composer suggestions of Desktop and the Up arrow of the TUI. A prompt with a credential shape is left out. An owner that does this advertises `prompt-history-filter-v1` in `runtime.describe`; an older owner serves the whole file, so a client that recalls prompts waits for the capability. */
   'prompt.history.list': { params: ProfileParams; result: PromptHistoryListResult }
   /** Current receipt of one admission the caller submitted (or controls). */
   'prompt.receipt': { params: PromptReceiptParams; result: PromptReceiptResult }

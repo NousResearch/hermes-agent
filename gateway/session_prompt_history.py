@@ -1,10 +1,11 @@
-"""``prompt.history.list`` / ``prompt.history.add``: the profile's typed-prompt history for Desktop.
+"""``prompt.history.list`` / ``prompt.history.add``: the profile's typed-prompt history, for Desktop and the TUI.
 
-The classic CLI and the TUI keep every prompt the owner typed in ``<profile home>/.hermes_history``
-(prompt_toolkit's ``FileHistory`` format) and ghost-complete new input from it. Desktop reads and
-appends the same file through the owner, so a prompt typed on any surface completes on every other.
-Only the machine owner reads it: it spans every chat, so a peer or bot principal never does.
-A prompt with a credential shape is the exception: it is neither served nor added.
+The classic CLI keeps the prompts the owner typed in ``<profile home>/.hermes_history`` (prompt_toolkit's
+``FileHistory`` format) and ghost-complete new input from it. Desktop and the TUI read and append the same
+file through the owner, so a prompt typed on any surface completes on every other. Only the machine owner
+reads it: it spans every chat, so a peer or bot principal never does.
+A prompt with a credential shape is the exception: through this module Desktop and the TUI neither serve nor
+add it. (The classic CLI writes the file itself.)
 """
 import asyncio
 import os

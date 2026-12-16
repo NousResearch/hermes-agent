@@ -15,6 +15,8 @@ const { FakeWebSocket } = vi.hoisted(() => {
 
     readyState = FakeWebSocket.CONNECTING
     sent: string[] = []
+    /** A peer that does not answer: `close()` leaves the socket CLOSING and no close event comes (undici). */
+    stalled = false
     readonly url: string
     private listeners = new Map<string, ListenerEntry[]>()
 
@@ -63,6 +65,12 @@ const { FakeWebSocket } = vi.hoisted(() => {
 
     close(code = 1000) {
       if (this.readyState === FakeWebSocket.CLOSED) {
+        return
+      }
+
+      if (this.stalled) {
+        this.readyState = FakeWebSocket.CLOSING
+
         return
       }
 
@@ -309,7 +317,7 @@ describe('GatewayClient websocket attach mode', () => {
     } finally { gw.kill(); vi.useRealTimers() }
   })
 
-  it('remembers clarify-batch-v1 from runtime.describe and forgets it on reconnect to an owner without it', async () => {
+  it('remembers clarify-batch-v1 and prompt-history-filter-v1 from runtime.describe and forgets them on reconnect to an owner without them', async () => {
     vi.useFakeTimers()
     delete process.env.HERMES_TUI_GATEWAY_URL
     delete process.env.HERMES_TUI_SIDECAR_URL
@@ -337,17 +345,163 @@ describe('GatewayClient websocket attach mode', () => {
     try {
       gw.start(); gw.drain()
       await vi.advanceTimersByTimeAsync(0)
-      const first = await describe(await open(), ['clarify-batch-v1'])
+      const first = await describe(await open(), ['clarify-batch-v1', 'prompt-history-filter-v1'])
       expect(gw.clarifyBatch).toBe(true)
+      expect(gw.promptHistoryFilter).toBe(true)
 
       first.close()
+      // While the link is down nothing that the owner advertised is usable: a prompt typed now is not
+      // sent on its word to the next owner (which may be an older one) before that owner is described.
+      expect(gw.clarifyBatch).toBe(false)
+      expect(gw.promptHistoryFilter).toBe(false)
       await vi.advanceTimersByTimeAsync(RECONNECT_MAX_MS)
       expect(FakeWebSocket.instances.at(-1)).not.toBe(first)
       const second = await open()
       // The previous owner's list must not outlive it while the new owner is still describing.
       expect(gw.clarifyBatch).toBe(false)
-      await describe(second)
+      expect(gw.promptHistoryFilter).toBe(false)
+      await describe(second) // an owner that advertises neither: it has the history methods but no filter
       expect(gw.clarifyBatch).toBe(false)
+      expect(gw.promptHistoryFilter).toBe(false)
+
+      // A restart that follows no transport exit forgets them as well.
+      gw.start()
+      await vi.advanceTimersByTimeAsync(0)
+      await describe(await open(), ['prompt-history-filter-v1'])
+      expect(gw.promptHistoryFilter).toBe(true)
+      gw.start()
+      expect(gw.promptHistoryFilter).toBe(false)
+    } finally { gw.kill(); vi.useRealTimers() }
+  })
+
+  it('sends prompt.history.* only on an open socket whose owner advertised the filter, checked at the send', async () => {
+    vi.useFakeTimers()
+    delete process.env.HERMES_TUI_GATEWAY_URL
+    delete process.env.HERMES_TUI_SIDECAR_URL
+    const gw = new GatewayClient(async () => ({ url: 'ws://gateway.test/api/ws', protocols: [], instance_id: 'owner', profile_id: 'fixture' }))
+    const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+    const gated = (socket: InstanceType<typeof FakeWebSocket>) => socket.sent.map(text => JSON.parse(text) as { method: string })
+      .filter(frame => frame.method.startsWith('prompt.history.'))
+
+    const open = async () => {
+      const socket = FakeWebSocket.instances.at(-1)!
+      socket.open()
+      await advance()
+
+      return socket
+    }
+
+    const describe = async (socket: InstanceType<typeof FakeWebSocket>, capabilities?: string[]) => {
+      const request = socket.sent.map(text => JSON.parse(text) as { id: number; method: string })
+        .find(frame => frame.method === 'runtime.describe')!
+
+      socket.message(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: {
+        session_create: { sources: ['tui'], parameters: ['source', 'request_id'] }, capabilities } }))
+      await advance()
+    }
+
+    // 'refused' = the request failed; 'pending' = a frame left and nobody answers (the fake owner is silent).
+    const attempt = async (method: string) => {
+      let outcome = 'pending'
+      void gw.request(method, { text: 'a prompt' }).then(() => { outcome = 'answered' }, () => { outcome = 'refused' })
+      await advance()
+
+      return outcome
+    }
+
+    try {
+      gw.start(); gw.drain()
+      await advance()
+      const first = await open()
+      first.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: { heartbeat: true } } }))
+      await describe(first, ['clarify-batch-v1', 'prompt-history-filter-v1'])
+      expect(gw.promptHistoryFilter).toBe(true)
+      // Control: an open socket whose owner advertised the filter carries both methods.
+      expect([await attempt('prompt.history.add'), await attempt('prompt.history.list')]).toEqual(['pending', 'pending'])
+      expect(gated(first).map(frame => frame.method)).toEqual(['prompt.history.add', 'prompt.history.list'])
+
+      // A heartbeat drop against a peer that does not answer: the client closes the socket and no close event
+      // comes, so no transport exit has run yet and nothing but the socket's own state says that the link is gone.
+      first.stalled = true
+      await advance(WS_HEARTBEAT_INTERVAL_MS + WS_HEARTBEAT_DEAD_MS + WS_HEARTBEAT_INTERVAL_MS)
+      expect(first.readyState).toBe(FakeWebSocket.CLOSING)
+      expect(FakeWebSocket.instances).toHaveLength(1)
+      expect(gw.promptHistoryFilter).toBe(false)
+      expect(gw.clarifyBatch).toBe(false)
+
+      // A request that finds the link dead redials on its own, after any caller read the gate. The owner behind
+      // the new socket has not answered runtime.describe, so nothing is sent on the word of the one that left.
+      let outcome = 'pending'
+      void gw.request('prompt.history.add', { text: 'a prompt' }).then(() => { outcome = 'answered' }, () => { outcome = 'refused' })
+      await advance()
+      const second = await open()
+      expect(second).not.toBe(first)
+      expect(outcome).toBe('refused')
+      expect(second.sent.map(text => (JSON.parse(text) as { method: string }).method)).toContain('runtime.describe')
+      expect(gated(second)).toEqual([])
+      expect(await attempt('prompt.history.list')).toBe('refused')
+      expect(gated(second)).toEqual([])
+
+      // An owner that answers describe without the filter (it has the methods and stores every prompt): still refused.
+      await describe(second)
+      expect([await attempt('prompt.history.add'), await attempt('prompt.history.list')]).toEqual(['refused', 'refused'])
+      expect(gated(second)).toEqual([])
+
+      // Control: a restart onto an owner that does advertise the filter is served again.
+      gw.start()
+      await advance()
+      const third = await open()
+      expect(await attempt('prompt.history.add')).toBe('refused') // not described yet
+      await describe(third, ['prompt-history-filter-v1'])
+      expect(await attempt('prompt.history.add')).toBe('pending')
+      expect(gated(third).map(frame => frame.method)).toEqual(['prompt.history.add'])
+    } finally { gw.kill(); vi.useRealTimers() }
+  })
+
+  it('does not send prompt.history.* to an explicit listener that answers without session authority after a described filtering owner', async () => {
+    vi.useFakeTimers()
+    process.env.HERMES_TUI_GATEWAY_URL = 'ws://remote.test/api/ws'
+    delete process.env.HERMES_TUI_SIDECAR_URL
+    const gw = new GatewayClient()
+    const advance = (ms = 0) => vi.advanceTimersByTimeAsync(ms)
+    const ready = (socket: InstanceType<typeof FakeWebSocket>, payload: Record<string, unknown>) =>
+      socket.message(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload } }))
+
+    try {
+      gw.start()
+      gw.drain()
+      await advance()
+      const first = FakeWebSocket.instances.at(-1)!
+      first.open()
+      await advance()
+      ready(first, { heartbeat: true, session_authority: true })
+      await advance()
+      const describe = first.sent.map(text => JSON.parse(text) as { id: number; method: string })
+        .find(frame => frame.method === 'runtime.describe')!
+
+      first.message(JSON.stringify({ jsonrpc: '2.0', id: describe.id, result: {
+        session_create: { sources: ['tui'], parameters: ['source', 'request_id'] },
+        capabilities: ['prompt-history-filter-v1'] } }))
+      await advance()
+      expect([gw.isCanonical, gw.promptHistoryFilter]).toEqual([true, true])
+
+      // The same URL answers again, this time as a plain listener (its session authority is unbound). Neither
+      // the earlier describe nor the canonical flag of the earlier connection may carry over to it.
+      first.close()
+      await advance(RECONNECT_MAX_MS)
+      const second = FakeWebSocket.instances.at(-1)!
+      expect(second).not.toBe(first)
+      second.open()
+      await advance()
+      ready(second, { heartbeat: true })
+      await advance()
+      expect([gw.isCanonical, gw.promptHistoryFilter]).toEqual([false, false])
+
+      let outcome = 'pending'
+      void gw.request('prompt.history.add', { text: 'a prompt' }).then(() => { outcome = 'answered' }, () => { outcome = 'refused' })
+      await advance()
+      expect(outcome).toBe('refused')
+      expect(second.sent.map(text => (JSON.parse(text) as { method: string }).method)).not.toContain('prompt.history.add')
     } finally { gw.kill(); vi.useRealTimers() }
   })
 

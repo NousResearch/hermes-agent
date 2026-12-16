@@ -74,7 +74,7 @@ hermes memory snapshot --session <id>     # a specific session of this profile
 hermes memory snapshot --session <id> --json
 ```
 
-Each store (`MEMORY.md`, `USER.md`) reads `same` or `changed`. `changed` means memory was edited after the chat loaded it: start a new chat to use the current version. The running chat is never modified. Older sessions that never stored a prompt show `unknown`, not empty. Apps read the same receipt through the `session.memory_snapshot` gateway method. External memory providers are not covered.
+Each store (`MEMORY.md`, `USER.md`) reads `same` or `changed`. `changed` means memory was edited after the chat loaded it: start a new chat to use the current version. The running chat is never modified. Older sessions that never stored a prompt show `unknown`, not empty. Apps read the same receipt through the `session.memory_snapshot` gateway method; the desktop app shows it in the context usage popover and re-checks memory on disk each time you open it. External memory providers are not covered.
 
 ## Troubleshooting: "I told it to remember, and the next session it forgot"
 

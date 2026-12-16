@@ -86,7 +86,7 @@ const sessionRefs = {
   sessionStateByRuntimeIdRef: { current: new Map() }
 }
 
-function ContextPopover() {
+function ContextPopover({ open = true }: { open?: boolean }) {
   const { startFreshSessionDraft } = useSessionActions({
     ...sessionRefs,
     activeSessionId: useStore($activeSessionId),
@@ -98,7 +98,8 @@ function ContextPopover() {
 
   const content = useStatusbarItems(statusbarOptions).statusbarItems.find(item => item.id === 'context-usage')?.menuContent
 
-  return <>{typeof content === 'function' ? content(() => {}) : content}</>
+  // The statusbar dropdown mounts its content only while open, like this.
+  return <>{open && (typeof content === 'function' ? content(() => {}) : content)}</>
 }
 
 /** Focus a stored chat owned by `profile` (or a draft with none). */
@@ -161,6 +162,54 @@ describe('memory receipt follows the chat and its owner', () => {
     await act(async () => invalidateContextBreakdown('shared'))
 
     expect(calls).toHaveLength(2)
+  })
+
+  it('opening the popover while idle re-reads memory on disk; an answer for a chat left behind is dropped', async () => {
+    calls = []
+    setStatusbarItemVisible('context-usage', true)
+    focus('shared', 'first')
+
+    const view = render(
+      <MemoryRouter>
+        <ContextPopover open={false} />
+      </MemoryRouter>
+    )
+
+    await act(async () => {})
+    expect(calls).toHaveLength(1)
+    // Loaded while the popover was closed: memory matched then.
+    await act(async () => calls[0].resolve({ ...CHANGED, fresh_chat_recommended: false, stale: false }))
+
+    // Memory changed on disk while the chat sat idle; opening the popover must not show the old answer.
+    view.rerender(
+      <MemoryRouter>
+        <ContextPopover open />
+      </MemoryRouter>
+    )
+    await act(async () => {})
+    expect(calls).toHaveLength(2)
+    expect(calls[1].id).toBe('shared')
+    await act(async () => calls[1].resolve(CHANGED))
+    expect(freshButton()).toBeTruthy()
+
+    // Close, reopen, then switch chats before that refresh answers: its late answer is not this chat's.
+    view.rerender(
+      <MemoryRouter>
+        <ContextPopover open={false} />
+      </MemoryRouter>
+    )
+    view.rerender(
+      <MemoryRouter>
+        <ContextPopover open />
+      </MemoryRouter>
+    )
+    await act(async () => {})
+    expect(calls).toHaveLength(3)
+    await act(async () => focus('other', 'first'))
+    await act(async () => calls[2].resolve(CHANGED))
+
+    expect(freshButton()).toBeNull()
+    expect(calls.at(-1)?.id).toBe('other')
   })
 })
 

@@ -1,5 +1,5 @@
 import type { MemorySnapshotScope, MemorySnapshotSide } from '@hermes/shared'
-import { useContext } from 'react'
+import { useContext, useEffect } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -30,12 +30,17 @@ function sideText(side: MemorySnapshotSide, copy: Copy): string {
 
 /** The chat's memory receipt beside its context: which agent notes and user profile its prompt
  *  carries against what a new chat would load now. Counts only, never memory text. Hidden against a
- *  gateway that predates the receipt. */
+ *  gateway that predates the receipt. Mounts with the popover, so each opening re-reads memory on
+ *  disk (it can change while the chat sits idle). */
 export function MemorySnapshotSection({ onStartFresh, state }: MemorySnapshotSectionProps) {
   const { t } = useI18n()
   const closeMenu = useContext(StatusbarMenuCloseContext)
   const copy = t.shell.statusbar.contextUsagePanel.memory
-  const { sessionId, snapshot, status } = state
+  const { refresh, sessionId, snapshot, status } = state
+
+  useEffect(() => {
+    refresh?.()
+  }, [refresh])
 
   if (status === 'idle' || status === 'unsupported' || !sessionId) {
     return null

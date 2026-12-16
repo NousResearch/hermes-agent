@@ -1,6 +1,6 @@
 import type { SessionMemorySnapshotResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { startSimplifiedAgentSession } from '@/app/chat/sidebar/simplified-new-session-model'
 import { useContextInvalidationGeneration } from '@/app/shell/hooks/use-context-breakdown'
@@ -28,6 +28,10 @@ export type MemorySnapshotStatus = 'error' | 'idle' | 'loading' | 'ready' | 'uns
 export interface MemorySnapshotState {
   /** The agent owning the chat the receipt describes: the one its fresh chat goes to. */
   owner?: FocusedAgentOwner | null
+  /** Re-reads the receipt for the same chat (the popover opening): memory on disk can change while
+   *  the chat sits idle. The previous answer stays up until the new one lands; no-op while a read
+   *  is already pending, the gateway lacks the method, or a turn is running (its end refetches). */
+  refresh?: () => void
   /** The chat the snapshot describes, so an action can check it still matches the focused chat. */
   sessionId: null | string
   snapshot: SessionMemorySnapshotResult | null
@@ -84,10 +88,11 @@ function isMethodNotFound(error: unknown): boolean {
 /** The focused chat's memory receipt: which built-in memory (agent notes, user profile) its prompt
  *  loaded, against what a new chat would load now. Content-free counts and fingerprints only.
  *
- *  Refetched when the focused chat or the agent owning it changes, when a turn ends, and when its
+ *  Refetched when the focused chat or the agent owning it changes, when a turn ends, when its
  *  prompt is rebuilt outside a turn (compression or reclaim: `invalidateContextBreakdown`, or a rise
- *  in `compressions`). Held keyed by chat, owner and that revision: any change hands out nothing
- *  until the matching answer lands, and a late answer for anything else is dropped. */
+ *  in `compressions`), and on `refresh` (the popover opening while idle). Held keyed by chat, owner
+ *  and that revision: any change hands out nothing until the matching answer lands, and a late
+ *  answer for anything else is dropped. */
 export function useMemorySnapshot({
   busy,
   compressions,
@@ -107,6 +112,8 @@ export function useMemorySnapshot({
     snapshot: SessionMemorySnapshotResult | null
     status: MemorySnapshotStatus
   } | null>(null)
+
+  const [refreshTick, setRefreshTick] = useState(0)
 
   useEffect(() => {
     if (!key || !sessionId || busy) {
@@ -136,11 +143,24 @@ export function useMemorySnapshot({
     return () => {
       cancelled = true
     }
-  }, [busy, key, requestGateway, sessionId])
+  }, [busy, key, refreshTick, requestGateway, sessionId])
 
   const current = key && fetched?.key === key ? fetched : null
   const snapshot = current?.snapshot ?? null
   const status: MemorySnapshotStatus = current?.status ?? (key ? 'loading' : 'idle')
 
-  return useMemo(() => ({ owner, sessionId, snapshot, status }), [owner, sessionId, snapshot, status])
+  // Read by `refresh` at call time, so its identity stays stable (the popover refreshes on mount).
+  const refreshable = useRef(false)
+
+  useLayoutEffect(() => {
+    refreshable.current = !busy && (status === 'ready' || status === 'error')
+  })
+
+  const refresh = useCallback(() => {
+    if (refreshable.current) {
+      setRefreshTick(tick => tick + 1)
+    }
+  }, [])
+
+  return useMemo(() => ({ owner, refresh, sessionId, snapshot, status }), [owner, refresh, sessionId, snapshot, status])
 }

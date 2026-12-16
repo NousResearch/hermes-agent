@@ -1409,6 +1409,39 @@ mod driver_tests {
     }
 
     #[test]
+    fn gateway_env_settings_fill_and_override_identity_config() {
+        let mut config = HermesConfig::default().gateway;
+        config.msgraph_tenant_id = Some("configured-tenant".to_owned());
+
+        let preserved =
+            commands::apply_gateway_env_settings(config.clone(), &SecretScope::in_memory());
+        assert_eq!(preserved, config);
+
+        let mut blank_secrets = SecretScope::in_memory();
+        blank_secrets.set("WHATSAPP_PHONE_NUMBER_ID", "").unwrap();
+        blank_secrets.set("MSGRAPH_TENANT_ID", "  \t ").unwrap();
+        let blank_preserved = commands::apply_gateway_env_settings(config.clone(), &blank_secrets);
+        assert_eq!(blank_preserved, config);
+
+        let mut secrets = SecretScope::in_memory();
+        secrets
+            .set("WHATSAPP_PHONE_NUMBER_ID", "  environment-phone  ")
+            .unwrap();
+        secrets
+            .set("MSGRAPH_TENANT_ID", "  environment-tenant  ")
+            .unwrap();
+        let configured = commands::apply_gateway_env_settings(config, &secrets);
+        assert_eq!(
+            configured.whatsapp_phone_number_id.as_deref(),
+            Some("environment-phone")
+        );
+        assert_eq!(
+            configured.msgraph_tenant_id.as_deref(),
+            Some("environment-tenant")
+        );
+    }
+
+    #[test]
     fn telegram_security_env_flags_parse_and_default_safely() {
         let secrets = SecretScope::in_memory();
         let defaults = commands::apply_telegram_poller_env_settings(

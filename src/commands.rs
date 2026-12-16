@@ -9,7 +9,8 @@ use std::time::Duration;
 use chrono::{SecondsFormat, Utc};
 use hermes_agent::{AllowAllApprovalHandler, ApprovalHandler};
 use hermes_core::{
-    ApprovalMode, HermesConfig, HermesError, HermesResult, SecretScope, SessionId, ThemeName,
+    ApprovalMode, GatewayConfig, HermesConfig, HermesError, HermesResult, SecretScope, SessionId,
+    ThemeName,
 };
 use hermes_cron::{CronExpr, CronScheduler, MissedRunPolicy, parse_schedule_input};
 use hermes_gateway::{
@@ -800,6 +801,23 @@ pub(crate) fn apply_telegram_poller_env_settings(
         .with_bot_username(bot_username))
 }
 
+pub(crate) fn apply_gateway_env_settings(
+    mut config: GatewayConfig,
+    secrets: &SecretScope,
+) -> GatewayConfig {
+    config.whatsapp_phone_number_id = secrets
+        .get("WHATSAPP_PHONE_NUMBER_ID")
+        .map(|value| value.as_str().trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or(config.whatsapp_phone_number_id);
+    config.msgraph_tenant_id = secrets
+        .get("MSGRAPH_TENANT_ID")
+        .map(|value| value.as_str().trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .or(config.msgraph_tenant_id);
+    config
+}
+
 /// Start the shared HTTP/WebSocket/Webhook gateway and cron scheduler until Ctrl+C.
 pub(crate) async fn serve_gateway(
     cli: &Cli,
@@ -820,7 +838,8 @@ pub(crate) async fn serve_gateway(
     let (runtime, cron_agent) = environment
         .build_agent_with_cron(cli, approval_handler)
         .await?;
-    let mut config = runtime.config.gateway.clone();
+    let mut config =
+        apply_gateway_env_settings(runtime.config.gateway.clone(), environment.secrets.as_ref());
     if let Some(bind) = bind {
         if bind.trim().is_empty() {
             return Err(HermesError::Validation(

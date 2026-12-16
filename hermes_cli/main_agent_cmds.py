@@ -79,7 +79,12 @@ def _cmd_memory_snapshot(args):
         if not session_id:
             print(f"No session matches {target!r}." if target else "No sessions in this profile yet.")
             return 1
-        record = store.sessions.get(store.lineage.tip(session_id))
+        # A gateway chat's receipt names its current segment (``/new`` moves it to a fresh row);
+        # the compression tip is then followed from that segment, as ``session.memory_snapshot`` does.
+        current = session_id
+        if store.bindings.binding_marks(session_id).policy:
+            current = store.bindings.receipt(session_id).current_target
+        record = store.sessions.get(store.lineage.tip(current))
         prompt = record.system_prompt if record is not None else None
     payload = snapshot_for_prompt(prompt)
     if getattr(args, "json", False):

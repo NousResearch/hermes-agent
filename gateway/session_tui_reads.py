@@ -198,21 +198,22 @@ async def memory_snapshot(connection, ref, params) -> dict:
     """``session.memory_snapshot``: counts and fingerprints of the built-in memory blocks in this chat's
     stored system prompt (its compression tip, the latest build) against what a new chat in the owning
     profile would load now (``agent/memory_snapshot.py``). Reads one row and the profile's memory files;
-    returns no memory text and changes nothing."""
-    from gateway.session_busy_controls import authorize
+    returns no memory text and changes nothing. The chat is resolved as ``session.transcript`` resolves it
+    (``_readable_target``: the same read check, the receipt's current segment after a reset, an old
+    unadopted row the picker lists), then followed to its compression tip."""
+    from gateway.session_stored_reads import _readable_target
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
         raise AuthorityRefusal('invalid_params')
-    authorize(connection, ref, params, 'session:read')
     authority = connection.authority
-    if authority.sessions.get(ref.session_id) is None:
-        raise AuthorityRefusal('not_found')
+    target = _readable_target(connection, ref, params)
     from gateway.session_authorities import owner_scope
 
     def build():
         from agent.memory_snapshot import snapshot_for_prompt
         with owner_scope(authority):
-            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
+            store = authority_persistence(authority)
+            row = store.sessions.get(store.lineage.tip(target))
             return snapshot_for_prompt(row.system_prompt if row is not None else None)
     return await asyncio.to_thread(build)
 

@@ -898,8 +898,11 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if not enter_new_worktree(self, wt_info):
             return
         _cli._active_worktree = wt_info
-        _pr(f"  {_t('worktree.ready', path=wt_info['path'])}",
-            f"  {_t('worktree.branch', branch=wt_info['branch'])}", f"  {_t('worktree.tools_in_worktree')}")
+        # _cprint, not print: the lane setup thread reports through it, and prompt_toolkit flushes
+        # print() later, which would put its outcome above these lines.
+        for line in (_t('worktree.ready', path=wt_info['path']), _t('worktree.branch', branch=wt_info['branch']),
+                     _t('worktree.tools_in_worktree')):
+            _cli._cprint(f"  {line}")
         from hermes_cli.cli_commands_worktree import start_lane_setup
         start_lane_setup(self, wt_info)
 

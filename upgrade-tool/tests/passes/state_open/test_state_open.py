@@ -120,15 +120,6 @@ def test_create(tmp_path: Path) -> None:
     # The seed also calls delivery-ledger (DRIVER.md:1651). Everything else is created by this pass.
     objects = [r["name"] for r in expected["sqlite_master"] if r["tbl_name"] != "delivery_obligations"]
     owned = set(expected["tables"]) - {"delivery_obligations"}
-    # Empty FTS5 structure records depend on the builder's SQLite version. Keep their schema
-    # under exact comparison, but use SQLite's integrity check for a differing empty payload.
-    for index in ("messages_fts", "messages_fts_trigram"):
-        shadow = index + "_data"
-        if actual["tables"].get(shadow) != expected["tables"][shadow]:
-            with closing(sqlite3.connect(root / "state.db")) as db:
-                db.execute(f"insert into {index}({index}) values('integrity-check')")
-                assert db.execute(f"select count(*) from {index}_docsize").fetchone() == (0,)
-            owned.remove(shadow)
     created = [
         harness.Owned(CACHE),
         harness.Owned("state.db", objects=objects, tables=owned, pragmas=["*"], metadata=True),
@@ -140,7 +131,11 @@ def test_create(tmp_path: Path) -> None:
         "store_created_at_utc",
         "db_file_generation",
     }
-    harness.assert_owned_matches(root, lineage, TARGET, owned=created, created=True, run=(start, end))
+    # This pass builds both FTS5 indexes with this host's SQLite; the golden pages came from the
+    # builder's. Compare what the indexes hold and FTS5's integrity check, not page bytes.
+    harness.assert_owned_matches(
+        root, lineage, TARGET, owned=created, created=True, run=(start, end), fts="logical"
+    )
     assert set(actual["tables"]) == set(expected["tables"]) - {"delivery_obligations"}
     assert {r["name"] for r in actual["sqlite_master"]} == set(objects)
     harness.assert_rest_untouched(

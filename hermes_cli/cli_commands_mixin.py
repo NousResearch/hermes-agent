@@ -1044,7 +1044,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         args = " ".join(_shlex_args(cmd))
         try:
             from hermes_cli.suggestions_cmd import handle_suggestions_command
-            output = handle_suggestions_command(args, on_draft=self._prefill_input_buffer)
+            # HermesCLI mixes in CLIModalMixin, which owns the input buffer.
+            output = handle_suggestions_command(args, on_draft=self._prefill_input_buffer)  # ty: ignore[missing-attribute]
         except Exception as e:
             output = _t("suggestions.failed", error=e)
         self._console_print(output)

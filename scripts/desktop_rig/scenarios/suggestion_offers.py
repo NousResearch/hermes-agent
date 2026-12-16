@@ -52,30 +52,31 @@ def _seed(leg) -> None:
     cron = _home(leg) / "cron"
     cron.mkdir(parents=True, exist_ok=True)
     rows = [{**o, "status": "pending", "created_at": "2026-12-15T09:00:00"} for o in OFFERS]
-    (cron / "suggestions.json").write_text(json.dumps({"suggestions": rows, "updated_at": "2026-12-15T09:00:00"}))
+    (cron / "suggestions.json").write_text(json.dumps({"suggestions": rows, "updated_at": "2026-12-15T09:00:00"}), encoding="utf-8")
     (cron / "jobs.json").unlink(missing_ok=True)
 
 
 def _store(leg) -> dict:
-    data = json.loads((_home(leg) / "cron" / "suggestions.json").read_text())
+    data = json.loads((_home(leg) / "cron" / "suggestions.json").read_text(encoding="utf-8-sig"))
     return {row["id"]: row["status"] for row in data["suggestions"]}
 
 
 def _jobs(leg) -> int:
     path = _home(leg) / "cron" / "jobs.json"
-    return len(json.loads(path.read_text()).get("jobs", [])) if path.exists() else 0
+    return len(json.loads(path.read_text(encoding="utf-8-sig")).get("jobs", [])) if path.exists() else 0
 
 
 def _db(leg) -> dict:
     """Sessions and messages in the leg's state.db: an opened or edited draft writes neither."""
-    with sqlite3.connect(f"file:{_home(leg) / 'state.db'}?mode=ro", uri=True, timeout=10) as conn:
+    db = _home(leg) / "state.db"
+    with sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=10) as conn:  # health: allow HX015 -- rig leg scratch home, read-only
         return {table: conn.execute(f"select count(*) from {table}").fetchone()[0] for table in ("sessions", "messages")}
 
 
 def _model_calls(leg) -> int:
     """Requests the run's loopback model received (every leg shares the one log)."""
     path = leg.out_dir.parent / "requests.jsonl"
-    return len(path.read_text().splitlines()) if path.exists() else 0
+    return len(path.read_text(encoding="utf-8-sig").splitlines()) if path.exists() else 0
 
 
 def _double_click(leg, title: str, label: str) -> None:

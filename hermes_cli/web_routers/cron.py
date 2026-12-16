@@ -1130,7 +1130,7 @@ async def accept_cron_suggestion(suggestion_id: str, profile: Optional[str] = No
         result = await _run_cron_dashboard_io(_suggestions_sync, profile, "accept", suggestion_id)
     except HTTPException:
         raise
-    except Exception as e:
+    except Exception as e:  # health: allow BLE001 -- route boundary: logs the traceback, answers 400
         _raise_if_cron_registration_error(e)
         _log.exception("POST /api/cron/suggestions/accept failed")
         raise HTTPException(status_code=400, detail=str(e))

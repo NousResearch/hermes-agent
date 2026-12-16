@@ -239,6 +239,101 @@ mod tests {
         assert!(!missing.exists());
     }
 
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn filesystem_tools_reject_symlinks_and_skip_them_in_search() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let workspace = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let secret = outside.path().join("secret.txt");
+        std::fs::write(&secret, "needle-secret").unwrap();
+        std::fs::write(workspace.path().join("safe.txt"), "needle-safe").unwrap();
+        std::fs::create_dir(workspace.path().join("sub")).unwrap();
+        symlink(&secret, workspace.path().join("leak.txt")).unwrap();
+        symlink(
+            outside.path().join("dangling"),
+            workspace.path().join("d.txt"),
+        )
+        .unwrap();
+        symlink(outside.path(), workspace.path().join("escape_dir")).unwrap();
+        let fifo = workspace.path().join("pipe.fifo");
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let ctx = context(workspace.path());
+        for bad in ["leak.txt", "d.txt", "escape_dir/secret.txt", "pipe.fifo"] {
+            assert!(
+                ReadFileTool::new()
+                    .execute(json!({"path": bad}), &ctx)
+                    .await
+                    .is_err(),
+                "read_file accepted {bad}"
+            );
+            assert!(
+                WriteFileTool::new()
+                    .execute(json!({"path": bad, "content": "x"}), &ctx)
+                    .await
+                    .is_err(),
+                "write_file accepted {bad}"
+            );
+        }
+        assert!(
+            PatchFileTool::new()
+                .execute(
+                    json!({"path": "leak.txt", "old_text": "needle", "new_text": "x"}),
+                    &ctx,
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            SearchFilesTool::new()
+                .execute(json!({"pattern": "needle", "path": "escape_dir"}), &ctx)
+                .await
+                .is_err()
+        );
+
+        let search = SearchFilesTool::new()
+            .execute(json!({"pattern": "needle"}), &ctx)
+            .await
+            .unwrap();
+        assert!(search.output.contains("safe.txt:1:needle-safe"));
+        assert!(!search.output.contains("needle-secret"));
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "needle-secret");
+        assert!(!outside.path().join("dangling").exists());
+
+        // Nested write + atomic overwrite + patch roundtrip.
+        let created = WriteFileTool::new()
+            .execute(json!({"path": "a/b/c.txt", "content": "hello world"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(created.metadata["created"], true);
+        let overwritten = WriteFileTool::new()
+            .execute(json!({"path": "a/b/c.txt", "content": "hello rust"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(overwritten.metadata["created"], false);
+        PatchFileTool::new()
+            .execute(
+                json!({"path": "a/b/c.txt", "old_text": "rust", "new_text": "hermes"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let read = ReadFileTool::new()
+            .execute(json!({"path": "a/b/c.txt"}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(read.output, "1\thello hermes");
+    }
+
     #[tokio::test]
     async fn terminal_tool_executes_bounded_command() {
         let directory = TempDir::new().unwrap();

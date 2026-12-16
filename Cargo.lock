@@ -1095,6 +1095,7 @@ dependencies = [
  "hmac",
  "regex",
  "reqwest",
+ "rustix",
  "rustls",
  "rustls-pki-types",
  "serde",

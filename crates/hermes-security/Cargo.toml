@@ -23,6 +23,9 @@ tracing.workspace = true
 url.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs", "std"] }
+
 [dev-dependencies]
 rustls.workspace = true
 rustls-pki-types.workspace = true

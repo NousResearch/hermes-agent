@@ -7,14 +7,14 @@
 
 #![forbid(unsafe_code)]
 
-use std::fs::{File, OpenOptions};
-use std::io::{Read, Write};
+use std::ffi::OsStr;
+use std::io::Read;
+use std::ops::ControlFlow;
 use std::path::Path;
 
 use hermes_core::{HermesError, HermesResult};
 use regex::Regex;
 use serde_json::{Value, json};
-use walkdir::WalkDir;
 
 use crate::trait_def::{Tool, ToolContext, ToolError, ToolResult};
 
@@ -93,16 +93,9 @@ impl Tool for ReadFileTool {
             .into());
         }
 
-        let resolved = ctx.path_policy.check_read(Path::new(&requested_path))?;
-        if !resolved.is_file() {
-            return Err(ToolError::InvalidArguments(format!(
-                "read target is not a regular file: {}",
-                resolved.display()
-            ))
-            .into());
-        }
-
-        let file = File::open(&resolved)?;
+        let (file, resolved) = ctx
+            .path_policy
+            .open_read_resolved(Path::new(&requested_path))?;
         let mut bytes = Vec::with_capacity(READ_FILE_MAX_BYTES + 1);
         let mut reader = file.take((READ_FILE_MAX_BYTES as u64) + 1);
         reader.read_to_end(&mut bytes)?;
@@ -207,19 +200,20 @@ impl Tool for WriteFileTool {
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let requested_path = required_string(&args, "path")?;
         let content = required_string(&args, "content")?;
-        let resolved = ctx.path_policy.check_write(Path::new(&requested_path))?;
-        let existed = resolved.exists();
-
-        atomic_write(&resolved, content.as_bytes())?;
+        let outcome = ctx.path_policy.write_atomic_with_status(
+            Path::new(&requested_path),
+            content.as_bytes(),
+            true,
+        )?;
 
         let bytes_written = content.len();
         Ok(ToolResult {
-            output: format!("wrote {bytes_written} bytes to {}", resolved.display()),
+            output: format!("wrote {bytes_written} bytes to {}", outcome.path.display()),
             is_error: false,
             metadata: json!({
-                "path": resolved.display().to_string(),
+                "path": outcome.path.display().to_string(),
                 "bytes_written": bytes_written,
-                "created": !existed
+                "created": outcome.created
             }),
         })
     }
@@ -282,29 +276,31 @@ impl Tool for PatchFileTool {
             );
         }
 
-        let resolved = ctx.path_policy.check_write(Path::new(&requested_path))?;
-        let original = std::fs::read_to_string(&resolved)?;
-        let occurrences = original.matches(&old_text).count();
-        match occurrences {
-            0 => {
-                return Err(ToolError::Execution(format!(
-                    "search text was not found in {}",
-                    resolved.display()
-                ))
-                .into());
-            }
-            1 => {}
-            count => {
-                return Err(ToolError::Execution(format!(
-                    "search text occurs {count} times in {}; patch requires exactly one match",
-                    resolved.display()
-                ))
-                .into());
-            }
-        }
-
-        let patched = original.replacen(&old_text, &new_text, 1);
-        atomic_write(&resolved, patched.as_bytes())?;
+        let (resolved, bytes_written) = ctx.path_policy.update_file_atomic(
+            Path::new(&requested_path),
+            |resolved, raw_bytes| {
+                let original = std::str::from_utf8(raw_bytes).map_err(|_| {
+                    HermesError::Io(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "stream did not contain valid UTF-8",
+                    ))
+                })?;
+                let occurrences = original.matches(&old_text).count();
+                match occurrences {
+                    0 => Err(ToolError::Execution(format!(
+                        "search text was not found in {}",
+                        resolved.display()
+                    ))
+                    .into()),
+                    1 => Ok(original.replacen(&old_text, &new_text, 1).into_bytes()),
+                    count => Err(ToolError::Execution(format!(
+                        "search text occurs {count} times in {}; patch requires exactly one match",
+                        resolved.display()
+                    ))
+                    .into()),
+                }
+            },
+        )?;
 
         Ok(ToolResult {
             output: format!("patched {} (1 replacement)", resolved.display()),
@@ -312,7 +308,7 @@ impl Tool for PatchFileTool {
             metadata: json!({
                 "path": resolved.display().to_string(),
                 "replacements": 1,
-                "bytes_written": patched.len()
+                "bytes_written": bytes_written
             }),
         })
     }
@@ -369,84 +365,66 @@ impl Tool for SearchFilesTool {
         let regex = Regex::new(&pattern).map_err(|error| {
             ToolError::InvalidArguments(format!("invalid search regex '{pattern}': {error}"))
         })?;
-        let root = ctx.path_policy.check_read(Path::new(&requested_path))?;
-        let walker = WalkDir::new(&root)
-            .follow_links(false)
-            .into_iter()
-            .filter_entry(|entry| entry.depth() == 0 || !is_skipped_directory(entry.path()));
-
         let mut hits: Vec<String> = Vec::new();
         let mut truncated = false;
-        'walk: for entry in walker {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    tracing::warn!(%error, "skipping unreadable search entry");
-                    continue;
-                }
-            };
-            if !entry.file_type().is_file() {
-                continue;
-            }
-            let canonical = match ctx.path_policy.check_read(entry.path()) {
-                Ok(path) => path,
-                Err(error) => {
+        let root = ctx.path_policy.walk_files_read(
+            Path::new(&requested_path),
+            is_skipped_directory_name,
+            |display_path, file| {
+                let metadata = match file.metadata() {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %display_path.display(),
+                            %error,
+                            "skipping search file with unreadable metadata"
+                        );
+                        return Ok(ControlFlow::Continue(()));
+                    }
+                };
+                if metadata.len() > SEARCH_MAX_FILE_BYTES {
                     tracing::warn!(
-                        path = %entry.path().display(),
-                        %error,
-                        "skipping search file outside confinement policy"
+                        path = %display_path.display(),
+                        bytes = metadata.len(),
+                        "skipping oversized search file"
                     );
-                    continue;
+                    return Ok(ControlFlow::Continue(()));
                 }
-            };
-            let metadata = match std::fs::metadata(&canonical) {
-                Ok(metadata) => metadata,
-                Err(error) => {
+                let mut bytes = Vec::new();
+                let read_limit = SEARCH_MAX_FILE_BYTES.saturating_add(1);
+                if let Err(error) = file.take(read_limit).read_to_end(&mut bytes) {
                     tracing::warn!(
-                        path = %canonical.display(),
-                        %error,
-                        "skipping search file with unreadable metadata"
-                    );
-                    continue;
-                }
-            };
-            if metadata.len() > SEARCH_MAX_FILE_BYTES {
-                tracing::warn!(
-                    path = %canonical.display(),
-                    bytes = metadata.len(),
-                    "skipping oversized search file"
-                );
-                continue;
-            }
-            let bytes = match std::fs::read(&canonical) {
-                Ok(bytes) => bytes,
-                Err(error) => {
-                    tracing::warn!(
-                        path = %canonical.display(),
+                        path = %display_path.display(),
                         %error,
                         "skipping unreadable search file"
                     );
-                    continue;
+                    return Ok(ControlFlow::Continue(()));
                 }
-            };
-            let text = String::from_utf8_lossy(&bytes);
-            let display_path = canonical
-                .strip_prefix(ctx.path_policy.root())
-                .unwrap_or(canonical.as_path());
-            for (line_index, line) in text.lines().enumerate() {
-                if regex.is_match(line) {
-                    hits.push(format!(
-                        "{}:{}:{line}",
-                        display_path.display(),
-                        line_index + 1
-                    ));
-                    if hits.len() >= SEARCH_MAX_HITS {
-                        truncated = true;
-                        break 'walk;
+                if (bytes.len() as u64) > SEARCH_MAX_FILE_BYTES {
+                    tracing::warn!(
+                        path = %display_path.display(),
+                        bytes = bytes.len(),
+                        "skipping search file that grew past size limit"
+                    );
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                for (line_index, line) in text.lines().enumerate() {
+                    if regex.is_match(line) {
+                        hits.push(format!(
+                            "{}:{}:{line}",
+                            display_path.display(),
+                            line_index + 1
+                        ));
+                        if hits.len() >= SEARCH_MAX_HITS {
+                            truncated = true;
+                            return Ok(ControlFlow::Break(()));
+                        }
                     }
                 }
-            }
-        }
+                Ok(ControlFlow::Continue(()))
+            },
+        )?;
 
         Ok(ToolResult {
             output: hits.join("\n"),
@@ -459,32 +437,6 @@ impl Tool for SearchFilesTool {
             }),
         })
     }
-}
-
-/// Atomically replace `path` by writing a sibling temporary file and renaming
-/// it into place.
-fn atomic_write(path: &Path, contents: &[u8]) -> HermesResult<()> {
-    let parent = path.parent().ok_or_else(|| {
-        ToolError::Execution(format!("write target has no parent: {}", path.display()))
-    })?;
-    std::fs::create_dir_all(parent)?;
-    let temporary = parent.join(format!(".hermes-write-{}.tmp", uuid::Uuid::new_v4()));
-
-    let result = (|| -> std::io::Result<()> {
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)?;
-        file.write_all(contents)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&temporary, path)
-    })();
-
-    if result.is_err() {
-        drop(std::fs::remove_file(&temporary));
-    }
-    result.map_err(HermesError::from)
 }
 
 /// Extract the required string field `key`.
@@ -548,10 +500,9 @@ fn patch_or_query_string(args: &Value, key: &str, alias: &str) -> Result<String,
 }
 
 /// Return `true` for directory names excluded from recursive searches.
-fn is_skipped_directory(path: &Path) -> bool {
-    path.file_name()
-        .and_then(|name| name.to_str())
-        .is_some_and(|name| matches!(name, ".git" | "target" | "node_modules"))
+fn is_skipped_directory_name(name: &OsStr) -> bool {
+    name.to_str()
+        .is_some_and(|text| matches!(text, ".git" | "target" | "node_modules"))
 }
 
 /// Clip `value` to at most `max_len` bytes without splitting a UTF-8 code point.

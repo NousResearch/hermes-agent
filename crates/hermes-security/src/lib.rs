@@ -31,7 +31,7 @@ pub use pairing::{
     DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,
     MAX_TRACKED_SENDERS, PairingGate,
 };
-pub use path::PathPolicy;
+pub use path::{PathPolicy, WriteOutcome};
 pub use redact::Redactor;
 pub use ssrf::SsrfPolicy;
 pub use tls::reqwest_client_builder_with_extra_ca;
@@ -862,6 +862,320 @@ mod tests {
         std::os::unix::fs::symlink("real", root.path().join("alias")).unwrap();
         let inside = policy.check_write(Path::new("alias/file.txt")).unwrap();
         assert!(inside.starts_with(policy.root()));
+    }
+
+    #[test]
+    fn path_descriptor_ops_roundtrip_nested_and_update_atomically() {
+        use std::io::Read;
+
+        let root = tempdir().unwrap();
+        let policy = PathPolicy::new(root.path()).unwrap();
+
+        // Missing parent fails when create_parents is false.
+        assert!(
+            policy
+                .write_atomic(Path::new("missing/file.txt"), b"nope", false)
+                .is_err()
+        );
+
+        // Nested create succeeds when create_parents is true.
+        let created = policy
+            .write_atomic_with_status(Path::new("nested/dir/file.txt"), b"v1", true)
+            .unwrap();
+        assert!(created.created);
+        assert_eq!(created.path, policy.root().join("nested/dir/file.txt"));
+
+        // Overwrite reports created = false and replaces content.
+        let replaced = policy
+            .write_atomic_with_status(Path::new("nested/dir/file.txt"), b"v2-body", false)
+            .unwrap();
+        assert!(!replaced.created);
+
+        let mut content = String::new();
+        policy
+            .open_read(Path::new("nested/dir/file.txt"))
+            .unwrap()
+            .read_to_string(&mut content)
+            .unwrap();
+        assert_eq!(content, "v2-body");
+
+        // Relative `..` staying inside root is allowed on read when the directory is real.
+        let mut via_parent = String::new();
+        policy
+            .open_read(Path::new("nested/dir/../dir/file.txt"))
+            .unwrap()
+            .read_to_string(&mut via_parent)
+            .unwrap();
+        assert_eq!(via_parent, "v2-body");
+
+        // Confined absolute path works for read and write.
+        let abs = policy.root().join("nested/dir/file.txt");
+        let (updated_path, written) = policy
+            .update_file_atomic(&abs, |_, raw| {
+                assert_eq!(raw, b"v2-body");
+                Ok(b"v3-updated".to_vec())
+            })
+            .unwrap();
+        assert_eq!(updated_path, abs);
+        assert_eq!(written, 10);
+        assert_eq!(std::fs::read(&abs).unwrap(), b"v3-updated");
+
+        // Rejects empty, NUL, directory-like, escaping `..`, and outside absolute paths.
+        for bad in [
+            "",
+            ".",
+            "nested/",
+            "nested/.",
+            "../outside.txt",
+            "nested/../../outside.txt",
+            "/etc/passwd",
+        ] {
+            assert!(
+                policy.open_read(Path::new(bad)).is_err(),
+                "open_read accepted '{bad}'"
+            );
+            assert!(
+                policy.write_atomic(Path::new(bad), b"x", true).is_err(),
+                "write_atomic accepted '{bad}'"
+            );
+        }
+        assert!(
+            policy
+                .write_atomic(Path::new("nested/dir/../sibling.txt"), b"x", true)
+                .is_err()
+        );
+        assert!(
+            policy
+                .open_read(Path::new("bad\0name"))
+                .is_err_and(|e| matches!(e, HermesError::Security(_)))
+        );
+        assert!(
+            policy
+                .write_atomic(Path::new("bad\0name"), b"x", true)
+                .is_err_and(|e| matches!(e, HermesError::Security(_)))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_descriptor_ops_reject_symlinks_dangling_links_and_fifos() {
+        use std::os::unix::fs::symlink;
+        use std::process::Command;
+
+        let root = tempdir().unwrap();
+        let outside = tempdir().unwrap();
+        let outside_file = outside.path().join("secret.txt");
+        std::fs::write(&outside_file, "top-secret").unwrap();
+        std::fs::create_dir(root.path().join("real_dir")).unwrap();
+        std::fs::write(root.path().join("real_dir/inside.txt"), "inside").unwrap();
+
+        let policy = PathPolicy::new(root.path()).unwrap();
+
+        // Final file symlinks: outside, inside, and dangling.
+        symlink(&outside_file, root.path().join("out_link")).unwrap();
+        symlink(
+            root.path().join("real_dir/inside.txt"),
+            root.path().join("in_link"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("does_not_exist.txt"),
+            root.path().join("dangling_link"),
+        )
+        .unwrap();
+
+        for name in ["out_link", "in_link", "dangling_link"] {
+            assert!(
+                policy
+                    .open_read(Path::new(name))
+                    .is_err_and(|e| matches!(e, HermesError::Security(_))),
+                "open_read followed symlink '{name}'"
+            );
+            assert!(
+                policy
+                    .write_atomic(Path::new(name), b"pwned", true)
+                    .is_err_and(|e| matches!(e, HermesError::Security(_))),
+                "write_atomic overwrote symlink '{name}'"
+            );
+            assert!(
+                policy
+                    .update_file_atomic(Path::new(name), |_, _| Ok(b"pwned".to_vec()))
+                    .is_err_and(|e| matches!(e, HermesError::Security(_))),
+                "update_file_atomic followed symlink '{name}'"
+            );
+        }
+        assert_eq!(std::fs::read(&outside_file).unwrap(), b"top-secret");
+        assert!(!outside.path().join("does_not_exist.txt").exists());
+        assert_eq!(
+            std::fs::read(root.path().join("real_dir/inside.txt")).unwrap(),
+            b"inside"
+        );
+
+        // Intermediate directory symlinks: outside, inside, and dangling.
+        symlink(outside.path(), root.path().join("out_dir_link")).unwrap();
+        symlink("real_dir", root.path().join("in_dir_link")).unwrap();
+        symlink(
+            outside.path().join("missing_dir"),
+            root.path().join("dangling_dir_link"),
+        )
+        .unwrap();
+
+        for rel in [
+            "out_dir_link/secret.txt",
+            "in_dir_link/inside.txt",
+            "dangling_dir_link/new.txt",
+            "out_dir_link/sub/new.txt",
+            "out_dir_link/../real_dir/inside.txt",
+        ] {
+            assert!(
+                policy
+                    .open_read(Path::new(rel))
+                    .is_err_and(|e| matches!(e, HermesError::Security(_))),
+                "open_read traversed symlink dir '{rel}'"
+            );
+        }
+        for rel in [
+            "out_dir_link/new.txt",
+            "out_dir_link/sub/new.txt",
+            "in_dir_link/new.txt",
+            "dangling_dir_link/new.txt",
+        ] {
+            assert!(
+                policy
+                    .write_atomic(Path::new(rel), b"pwned", true)
+                    .is_err_and(|e| matches!(e, HermesError::Security(_))),
+                "write_atomic traversed symlink dir '{rel}'"
+            );
+            assert!(
+                policy
+                    .ensure_dir_and_open_parent(Path::new(rel), true)
+                    .is_err_and(|e| matches!(e, HermesError::Security(_))),
+                "ensure_dir_and_open_parent traversed symlink dir '{rel}'"
+            );
+        }
+        assert!(!outside.path().join("new.txt").exists());
+        assert!(!outside.path().join("sub").exists());
+        assert!(!root.path().join("real_dir/new.txt").exists());
+        assert!(!outside.path().join("missing_dir").exists());
+
+        // Directory target and FIFO target (without blocking).
+        assert!(
+            policy
+                .open_read(Path::new("real_dir"))
+                .is_err_and(|e| matches!(e, HermesError::Security(_)))
+        );
+        assert!(
+            policy
+                .write_atomic(Path::new("real_dir"), b"x", false)
+                .is_err_and(|e| matches!(e, HermesError::Security(_)))
+        );
+
+        let fifo = root.path().join("pipe.fifo");
+        let status = Command::new("mkfifo").arg(&fifo).status().unwrap();
+        assert!(status.success());
+        assert!(
+            policy
+                .open_read(Path::new("pipe.fifo"))
+                .is_err_and(|e| matches!(e, HermesError::Security(_)))
+        );
+        assert!(
+            policy
+                .write_atomic(Path::new("pipe.fifo"), b"x", false)
+                .is_err_and(|e| matches!(e, HermesError::Security(_)))
+        );
+
+        // No stray temp files remain after rejected writes.
+        let leftover: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(".hermes-write-")
+            })
+            .collect();
+        assert!(leftover.is_empty(), "leftover temp files: {leftover:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn path_descriptor_ops_detect_concurrent_replace_preserve_mode_and_stay_pinned() {
+        use std::io::Read;
+        use std::os::unix::fs::PermissionsExt;
+
+        let parent = tempdir().unwrap();
+        let original_root = parent.path().join("workspace");
+        let relocated_root = parent.path().join("workspace-moved");
+        let decoy_root = parent.path().join("workspace-decoy");
+        std::fs::create_dir(&original_root).unwrap();
+        std::fs::create_dir(&decoy_root).unwrap();
+        std::fs::write(original_root.join("pinned.txt"), "from-original").unwrap();
+        std::fs::write(decoy_root.join("pinned.txt"), "from-decoy").unwrap();
+
+        let policy = PathPolicy::new(&original_root).unwrap();
+
+        // Concurrent replacement during update_file_atomic is rejected with Conflict.
+        let target = original_root.join("race.txt");
+        std::fs::write(&target, "before").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let err = policy
+            .update_file_atomic(Path::new("race.txt"), |resolved, raw| {
+                assert_eq!(raw, b"before");
+                std::fs::remove_file(resolved).unwrap();
+                std::fs::write(resolved, "concurrent").unwrap();
+                Ok(b"stale".to_vec())
+            })
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Conflict(_)), "got {err:?}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"concurrent");
+
+        // Concurrent symlink swap during update_file_atomic is rejected with Security.
+        let outside_victim = parent.path().join("victim.txt");
+        std::fs::write(&outside_victim, "untouched").unwrap();
+        let swap_err = policy
+            .update_file_atomic(Path::new("race.txt"), |resolved, _| {
+                std::fs::remove_file(resolved).unwrap();
+                std::os::unix::fs::symlink(&outside_victim, resolved).unwrap();
+                Ok(b"pwned".to_vec())
+            })
+            .unwrap_err();
+        assert!(
+            matches!(swap_err, HermesError::Security(_)),
+            "got {swap_err:?}"
+        );
+        assert_eq!(std::fs::read(&outside_victim).unwrap(), b"untouched");
+
+        // Preserves existing file mode on atomic overwrite.
+        let exec = original_root.join("script.sh");
+        std::fs::write(&exec, "#!/bin/sh\necho 1\n").unwrap();
+        std::fs::set_permissions(&exec, std::fs::Permissions::from_mode(0o750)).unwrap();
+        policy
+            .write_atomic(Path::new("script.sh"), b"#!/bin/sh\necho 2\n", false)
+            .unwrap();
+        assert_eq!(
+            std::fs::metadata(&exec).unwrap().permissions().mode() & 0o777,
+            0o750
+        );
+
+        // Renaming the workspace root directory away and substituting a decoy cannot
+        // redirect descriptor-relative reads/writes to the decoy directory.
+        std::fs::rename(&original_root, &relocated_root).unwrap();
+        std::fs::rename(&decoy_root, &original_root).unwrap();
+        let mut pinned = String::new();
+        policy
+            .open_read(Path::new("pinned.txt"))
+            .unwrap()
+            .read_to_string(&mut pinned)
+            .unwrap();
+        assert_eq!(pinned, "from-original");
+        policy
+            .write_atomic(Path::new("after-move.txt"), b"ok", false)
+            .unwrap();
+        assert_eq!(
+            std::fs::read(relocated_root.join("after-move.txt")).unwrap(),
+            b"ok"
+        );
+        assert!(!original_root.join("after-move.txt").exists());
     }
 
     // ------------------------------------------------------------------- ssrf

@@ -111,7 +111,7 @@ def test_rmtree_force_is_a_noop_when_path_is_already_gone(tmp_path: Path) -> Non
     assert not missing.exists()
 
 
-@pytest.mark.skipif(not IS_WINDOWS, reason="POSIX unlinks open files; no retry window")
+@pytest.mark.platforms("windows")  # POSIX unlinks open files; no retry window
 def test_rmtree_force_rides_out_a_handle_that_closes_mid_flight(tmp_path: Path) -> None:
     """The outer retry loop, not the chmod hook, is what saves a closing handle.
 
@@ -135,6 +135,22 @@ def test_rmtree_force_rides_out_a_handle_that_closes_mid_flight(tmp_path: Path) 
             handle.close()
 
     assert not target.exists()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("mode", [0o000, 0o400])
+def test_rmtree_force_removes_directory_without_owner_search(
+    tmp_path: Path, mode: int
+) -> None:
+    """Restoring only the write bit leaves such a directory impossible to empty."""
+    locked = tmp_path / "tree" / "locked"
+    locked.mkdir(parents=True)
+    (locked / "leaf").write_text("payload", encoding="utf-8")
+    os.chmod(locked, mode)
+
+    rmtree_force(tmp_path / "tree")
+
+    assert not (tmp_path / "tree").exists()
 
 
 def test_retry_hook_propagates_non_permission_errors(tmp_path: Path) -> None:

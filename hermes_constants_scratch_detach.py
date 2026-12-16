@@ -7,6 +7,7 @@ launched it, so each due pass runs to the end, with the same rules as an inline 
 """
 from __future__ import annotations
 
+import importlib
 import logging
 import os
 import subprocess
@@ -23,11 +24,23 @@ logger = logging.getLogger(__name__)
 _CHILD = ("import sys; sys.path[:] = sys.argv[3:]; "
           "import hermes_constants_scratch_detach as d; d.run(*sys.argv[1:3])")
 
+# Fork in a fresh interpreter; the launcher reaps only the intermediate, not the long prune.
+_TRAMPOLINE = "import os, sys\nif os.fork():\n    os._exit(0)\nos.execv(sys.argv[1], sys.argv[1:])"
+# The intermediate is gone in about 20 ms. This bounds what a start of Hermes can lose to it.
+_INTERMEDIATE_WAIT_SECONDS = 2.0
 
-def spawn_prune(scratch: Path) -> None:
+
+def spawn_prune(scratch: Path, *, running_service: bool = False) -> None:
     """Start one detached prune of *scratch*, the path the caller resolved (a child never
     re-resolves the profile home). A failed spawn is logged and dropped: the stamp is already
     spent, so the next pass is the next process past the hourly mark.
+
+    Who collects the pass when it ends follows from what the caller does next. A process that is
+    still booting may replace itself with another program before the pass ends (the container's
+    ``gateway run`` execs ``sleep infinity``, the dashboard re-execs itself), and a waiting thread
+    does not survive that: its pass is handed to init through an intermediate that exits at once.
+    *running_service* is a caller that stays up as itself (the gateway's hourly chore): the pass
+    stays its child and a thread waits for it.
 
     This process's ancestry is captured here, before the spawn: once this command and its
     parents exit, the child can no longer see that the user's shell was the caller's."""
@@ -37,17 +50,35 @@ def spawn_prune(scratch: Path) -> None:
     if sys.pycache_prefix:  # a sealed payload must never get __pycache__ writes
         argv += ["-X", f"pycache_prefix={sys.pycache_prefix}"]
     argv += ["-c", _CHILD, os.fspath(scratch), _encode_lineage(rules.lineage_with_start_times()), *sys.path]
-    from hermes_cli._subprocess_compat import windows_detach_flags_without_breakaway, windows_detach_popen_kwargs
+    from hermes_cli._subprocess_compat import popen_detached
+    # v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+    reap = getattr(importlib.import_module("hermes_cli._subprocess_compat"), "reap_in_background", None)
 
-    stdio = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.DEVNULL}
+    # As PID 1 there is no init above this process to hand the pass to, so it takes the service path.
+    hand_to_init = sys.platform != "win32" and not running_service and os.getpid() != 1
     try:
-        try:
-            subprocess.Popen(argv, close_fds=True, **stdio, **windows_detach_popen_kwargs())
-        except PermissionError:
-            if sys.platform != "win32":
-                raise
-            # A job object without BREAKAWAY_OK rejects CREATE_BREAKAWAY_FROM_JOB.
-            subprocess.Popen(argv, close_fds=True, **stdio, creationflags=windows_detach_flags_without_breakaway())
+        if hand_to_init:
+            intermediate = popen_detached([sys.executable, "-I", "-c", _TRAMPOLINE, *argv], close_fds=True,
+                                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                          stderr=subprocess.DEVNULL)
+            try:
+                # The intermediate's exit code is all the launcher learns: non-zero is a fork that
+                # was refused, so no pass runs this hour.
+                code = intermediate.wait(timeout=_INTERMEDIATE_WAIT_SECONDS)
+            except subprocess.TimeoutExpired:
+                # An interpreter that will not start (a stalled disk, a stopped process) must not
+                # hold up this one: a thread collects the intermediate whenever it does exit.
+                if reap is not None:
+                    reap(intermediate)
+                return
+            if code:
+                logger.debug("scratch prune: the pass for %s was not started (the intermediate exited %s)",
+                             scratch, code)
+        else:
+            proc = popen_detached(argv, close_fds=True, stdin=subprocess.DEVNULL,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if reap is not None:
+                reap(proc)
     except (OSError, RuntimeError) as exc:
         logger.debug("scratch prune: could not start the detached pass for %s: %s", scratch, exc)
 

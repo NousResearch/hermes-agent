@@ -17,7 +17,7 @@ _SUBAGENT_TAIL_BYTES = 16384
 
 
 def _owned_subagent_records(session_id, transport, owner):
-    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock, _subagent_transport_matches
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock, _subagent_transport_matches
 
     with _active_subagents_lock:
         return [dict(r) for r in _active_subagents.values()
@@ -35,7 +35,7 @@ def _visible_subagent_records(session_id, transport, owner):
     resume remints the id and rebuilds the session record, and compression rotates the durable key,
     so the exact match alone hid every still-running child from the panel for good (#114909).
     Control RPCs (steer / interrupt / tail) keep the exact generation authority."""
-    from tools.delegate_tool_registry import (
+    from agent.subagents.registry import (
         _active_subagents, _active_subagents_lock, _owns_subagent_record, _subagent_transport_matches,
     )
 
@@ -70,24 +70,35 @@ def _child_session_id(record):
     return child if isinstance(child, str) and child else None
 
 
-def _live_work_owners():
-    """``(kind, owner candidates)`` for every live top-level child and running background process in this
-    process. A child names its durable conversation (``owner_agent_session_id``, the spine completion delivery
-    routes by). A process names the conversation that spawned it (``parent_session_id``, from
-    ``HERMES_SESSION_ID``) and its routing ``session_key``, which on the gateway path is a route
-    (``agent:main:local:dm:...``), never a stored id."""
-    from tools.delegate_tool_registry import _active_subagents, _active_subagents_lock
-    from tools.process_registry import process_registry
+def _live_work_snapshot():
+    """Immutable snapshot of live top-level children and running background processes in this process.
+    Children carry their stamped ``owner_profile_home`` and ``goal_preview`` (computed at registration
+    outside the registry lock); background processes carry ``(parent_session_id, session_key)``."""
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+    from terminal_backends.process_registry import process_registry
 
     with _active_subagents_lock:
-        owners = [("subagents", (str(r.get("owner_agent_session_id") or ""), ""))
-                  for r in _active_subagents.values() if not r.get("depth")]
+        children = [
+            (
+                str(r.get("owner_agent_session_id") or ""),
+                r.get("owner_profile_home") if isinstance(r.get("owner_profile_home"), str) else None,
+                str(r.get("subagent_id") or sid),
+                r.get("goal_preview") if isinstance(r.get("goal_preview"), str) else "",
+                r.get("status"),
+                float(r["started_at"]),
+            )
+            for sid, r in _active_subagents.items()
+            if not r.get("depth")
+        ]
+    processes = []
     for entry in process_registry.list_sessions():
         proc = process_registry.get(entry.get("session_id"))
         if proc is not None and not getattr(proc, "exited", True):
-            owners.append(("background", (str(getattr(proc, "parent_session_id", "") or ""),
-                                          str(getattr(proc, "session_key", "") or ""))))
-    return owners
+            processes.append((
+                str(getattr(proc, "parent_session_id", "") or ""),
+                str(getattr(proc, "session_key", "") or ""),
+            ))
+    return children, processes
 
 
 def _route_namespaces(profile_home):
@@ -124,10 +135,13 @@ def _(rid, params):
     """App-wide sidebar feed: which conversations still have children or background processes running.
     ``subagent.list`` needs the conversation's live, transport-attached session record, so it cannot answer
     for a row that is not open or for any row right after a renderer reload; this read needs neither. One
-    process hosts several profiles, so only conversations stored in the requested profile's state.db are
-    returned — a caller never learns another profile's session ids."""
-    owners = _live_work_owners()
-    if not owners:
+    process hosts several profiles, so only conversations stored in the requested profile's state.db (and
+    children positively owned by that profile's home) are returned — a caller never learns another profile's
+    session ids or task labels."""
+    from persistence_assembly import store_home_key
+
+    children, processes = _live_work_snapshot()
+    if not children and not processes:
         return _ok(rid, {"sessions": []})
     scope = params if isinstance(params, dict) else {}
     if not str(scope.get("profile") or "").strip():
@@ -140,9 +154,26 @@ def _(rid, params):
     with _profile_db(scope) as db:
         if db is None:
             return _ok(rid, {"sessions": []})
-        for kind, owner_ids in owners:
+        target_key = store_home_key(db)
+        if target_key is not None:
+            for owner_sid, owner_home, sub_id, goal_preview, status, started_at in children:
+                if not owner_home or owner_home != target_key:
+                    continue
+                if sid := _stored_owner(db, (owner_sid, ""), namespaces):
+                    row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+                    row["subagents"] += 1
+                    row["tasks"].append({
+                        "subagent_id": sub_id,
+                        "goal": goal_preview,
+                        "status": status,
+                        "started_at": started_at,
+                    })
+        for owner_ids in processes:
             if sid := _stored_owner(db, owner_ids, namespaces):
-                counts.setdefault(sid, {"subagents": 0, "background": 0})[kind] += 1
+                row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
+                row["background"] += 1
+    for row in counts.values():
+        row["tasks"].sort(key=lambda t: (t["started_at"], t["subagent_id"]))
     return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
 
 
@@ -150,7 +181,7 @@ def _failed_delegations(session_id, owner):
     """Recently failed async delegation tasks for this session from the durable store (the live
     roster forgets ended children and dies with a renderer reload, #97202). Read under the session's
     profile home, where its delegations were persisted; a store error degrades to no rows."""
-    from tools.async_delegation import failed_delegations_for_session
+    from agent.subagents.background import failed_delegations_for_session
 
     agent_session_id = str(getattr(owner.get("agent"), "session_id", "") or "")
     try:

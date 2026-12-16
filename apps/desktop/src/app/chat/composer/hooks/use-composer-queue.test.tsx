@@ -106,6 +106,10 @@ describe('useComposerQueue park integration', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    // Queue writes merge into the localStorage copy (the cross-window source of truth), not the atom:
+    // resetting only the atom leaves this test's rows in storage, and the next test's first enqueue
+    // brings them back.
+    window.localStorage.clear()
     $queuedPromptsBySession.set({})
     $parkedQueueSessions.set({})
     resetFrozenQueuedTransportsForTests()
@@ -945,5 +949,42 @@ describe('useComposerQueue scope', () => {
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
 
     expect(hook.result.current.queueEdit).toBeNull()
+  })
+
+  it('holds auto-drain while the routed session loads, then drains once it settles', async () => {
+    setSessionsLoading(false)
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'after the switch' })
+    const onSubmit = vi.fn<ChatBarProps['onSubmit']>(async () => true)
+    const draftRef = { current: '' }
+
+    const hook = renderHook(
+      ({ sessionLoading }: { sessionLoading: boolean }) =>
+        useComposerQueue({
+          activeQueueSessionKey: SESSION_KEY,
+          attachments: [],
+          busy: false,
+          clearDraft: () => undefined,
+          draftRef,
+          focusInput: () => undefined,
+          loadIntoComposer: () => undefined,
+          onCancel: vi.fn(),
+          onSteer: undefined,
+          onSubmit,
+          queueEditRef: { current: null },
+          queueSessionKey: SESSION_KEY,
+          sessionId: SESSION_KEY,
+          sessionLoading
+        }),
+      { initialProps: { sessionLoading: true } }
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    hook.rerender({ sessionLoading: false })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith('after the switch', expect.objectContaining({ storedSessionId: SESSION_KEY }))
   })
 })

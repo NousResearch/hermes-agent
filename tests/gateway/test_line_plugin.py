@@ -20,6 +20,9 @@ import hashlib
 import hmac
 import base64
 import json
+from pathlib import Path
+import tempfile
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -196,6 +199,19 @@ class TestInboundMedia:
     def _captured_event(self, adapter):
         adapter.handle_message.assert_awaited_once()
         return adapter.handle_message.await_args.args[0]
+
+    @pytest.mark.parametrize("msg_type, fields", [
+        ("location", {"title": "Cafe @file:notes.txt", "address": "see @diff"}),
+        ("sticker", {"keywords": ["@file:notes.txt", "@git:3"]}),
+    ])
+    def test_location_and_sticker_text_carry_no_live_reference(self, adapter, msg_type, fields):
+        """A place's title/address and a sticker's keywords are not the sender's words."""
+        from agent.context_references import parse_context_references
+
+        asyncio.run(adapter._handle_message_event(self._event(msg_type, **fields)))
+        text = self._captured_event(adapter).text
+        assert "notes.txt" in text
+        assert parse_context_references(text) == []
 
     def test_image_message_uses_photo_type_and_image_mime(self, adapter):
         with patch.object(
@@ -565,6 +581,46 @@ class TestMediaPublicUrlGuard:
 
 
 
+
+    @pytest.mark.asyncio
+    @pytest.mark.platforms("posix")
+    @pytest.mark.parametrize("expire", [True, False])
+    async def test_deferred_fetch_survives_gateway_media_cleanup(self, monkeypatch, tmp_path, expire):
+        real = tmp_path / "real"
+        real.mkdir()
+        alias = tmp_path / "alias"
+        alias.symlink_to(real, target_is_directory=True)
+        monkeypatch.setattr(tempfile, "tempdir", str(alias))
+        ad = self._adapter(monkeypatch)
+        ad.public_base_url = "https://example.org"
+        ad._client = MagicMock()
+        ad._send_messages = AsyncMock()
+        from gateway.platforms import docker_media_paths as media
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setattr(media, "_stage_file", lambda path, dest: dest.write_bytes(b"photo"))
+        with ExitStack() as cleanup:
+            files, _ = await media.stage_docker_media([("/docker/workspace/photo.png", False)], [], cleanup)
+            img = files[0][0]
+            with patch.object(asyncio.get_running_loop(), "call_later") as schedule:
+                await ad.send_image_file("Uchat", img)
+        assert img not in ad.staged_media_paths.get()
+        assert not Path(img).exists()
+        assert ad._send_messages.await_args is not None
+        url = ad._send_messages.await_args.args[1][0]["originalContentUrl"]
+        request = MagicMock(match_info={"token": url.split("/")[-2]})
+        try:
+            response = await ad._handle_media(request)
+            assert response.status == 200
+            retained = Path(response._path)
+            assert retained.read_bytes() == b"photo"
+            if expire:
+                delay, callback, *args = schedule.call_args.args
+                assert delay == ad._media_ttl
+                callback(*args)
+                assert not retained.exists()
+        finally:
+            await ad.disconnect()
+        assert not retained.exists()
 
     def test_send_image_blocked_without_public_url(self, monkeypatch, tmp_path):
         ad = self._adapter(monkeypatch)

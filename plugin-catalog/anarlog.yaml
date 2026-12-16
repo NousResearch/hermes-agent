@@ -1,0 +1,19 @@
+name: anarlog
+title: Anarlog
+repo: https://github.com/fastrepl/anarlog
+sha: 4a4a6363752a4f0a04fafdfe4f97c42125a3678b
+subdir: agent-plugins/anarlog
+version: "1.3.5"
+description: "Ask your agent about your meetings from Anarlog, the open-source (MIT), local-first AI meeting notepad. Bundles one skill that teaches Hermes to find meetings and read notes, summaries, participants, action items, bounded transcript excerpts and recurring-meeting history, and to export a complete record only when you ask. On your computer it uses the local `anarlog` CLI, which reads the local database including unsynced changes with no account, Pro plan or cloud sync needed (the same data is also available as a local stdio MCP server, `anarlog mcp`, which opens no port and sends nothing to Anarlog). Optionally it uses the hosted read-only Anarlog Cloud MCP. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no Python or JS code. Disclosure — the package declares one hosted MCP server, https://api.anarlog.so/mcp (Streamable HTTP, OAuth 2.1 discovered from that URL, no API key in config), which does nothing until you sign in; it needs an Anarlog Pro plan (personal or paid Team) and the opt-in Settings > Developers > Cloud API & Connectors, and it reads only the separate meeting snapshots you chose to upload, never encrypted Cloud Sync data. The server is registered with Hermes' default trust, so its tools run without a per-call prompt; all five Cloud tools (list_meetings, get_meeting, get_meeting_transcript, get_recurring_meeting_history, export_meeting) are read-only, and the hosted tool set is served at runtime and is not covered by the pinned sha. The skill tells the agent to run the local `anarlog` CLI through the shell: read-only meeting queries and `doctor` by default; `meetings export --output <file>` writes a file only when you ask and never with `--force` unless you approve that exact path; `meetings import` (explicitly requested recordings only; configured transcription providers may receive audio and charge for it) and `proposals create` act only on request, and a proposal only stages an edit that you apply or decline in the Anarlog app. The bundled CLI reference also documents a guarded permanent `meetings delete` that needs an export hash and a closed desktop app; the skill never tells the agent to run it. It never reads or edits the SQLite database directly. No telemetry, no self-updater, no compiled binaries."
+maintainer: Fastrepl
+tier: community
+category: tools
+docs_url: https://docs.anarlog.so/agents/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

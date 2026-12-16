@@ -130,7 +130,7 @@ test.runIf(process.platform !== 'win32')(
       const dir = path.dirname(conn.controlPath)
       const st = fs.lstatSync(dir)
       assert.ok(st.isDirectory() && !st.isSymbolicLink())
-      assert.equal(st.uid, process.getuid())
+      assert.equal(st.uid, process.getuid?.())
       assert.equal(st.mode & 0o777, 0o700)
       const temporaryPath = `${conn.controlPath}.0123456789abcdef`
       assert.ok(Buffer.byteLength(temporaryPath) <= 104)
@@ -1110,7 +1110,7 @@ test('validateSshTarget rejects a password glued into the host field', () => {
     validateSshTarget('100.84.204.123:hunter2', 'root', 22)
     assert.fail('expected throw')
   } catch (err) {
-    assert.ok(!String(err.message).includes('hunter2'), 'error message must not leak the credential')
+    assert.ok(!String(err instanceof Error ? err.message : err).includes('hunter2'), 'error message must not leak the credential')
   }
 })
 

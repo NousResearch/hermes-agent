@@ -23,6 +23,7 @@ import { type GatewayClient } from '../gatewayClient.js'
 import { t } from '../i18n/runtime.js'
 import { launchRouteServes, localCreationOptions } from '../launchOptions.js'
 import { migratePendingInputs } from '../lib/pendingInputs.js'
+import { markSessionPersisted } from '../lib/programResume.js'
 import { asRpcResult } from '../lib/rpc.js'
 import type { Msg, PanelSection } from '../types.js'
 
@@ -36,7 +37,7 @@ import { captureDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { patchTurnState } from './turnStore.js'
 import { getUiState, patchUiState } from './uiStore.js'
-import { describeCredentialWarning } from './userMessages.js'
+import { describeCredentialWarning, describeRpcError } from './userMessages.js'
 
 export { refreshSessionView, scheduleResumeScrollToBottom } from './sessionResumeView.js'
 
@@ -69,13 +70,35 @@ const reportNewSessionNotices = (info: null | SessionInfo, msg: string | undefin
   }
 }
 
-export const writeActiveSessionFile = (sessionId: null | string, file = process.env.HERMES_TUI_ACTIVE_SESSION_FILE) => {
-  if (!file || !sessionId) {
+// Session id -> the storage cause once one of its replies was not saved (message.complete). Kept
+// for the process so a later write of the same session (reconnect, resume) still carries it.
+const unsavedCauses = new Map<string, string>()
+
+// `unsaved` reaches the shell epilogue, which then offers no resume command that would come back
+// without that reply.
+export const writeActiveSessionFile = (
+  sessionId: null | string,
+  file = process.env.HERMES_TUI_ACTIVE_SESSION_FILE,
+  unsaved: null | string = null
+) => {
+  if (!sessionId) {
+    return
+  }
+
+  if (unsaved) {
+    unsavedCauses.set(sessionId, unsaved)
+  }
+
+  const cause = unsavedCauses.get(sessionId)
+
+  if (!file) {
     return
   }
 
   try {
-    writeFileSync(file, JSON.stringify({ session_id: sessionId }), { mode: 0o600 })
+    writeFileSync(file, JSON.stringify(cause ? { session_id: sessionId, unsaved: cause } : { session_id: sessionId }), {
+      mode: 0o600
+    })
   } catch {
     // Best-effort shell epilogue hint only; never break live session changes.
   }
@@ -524,8 +547,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
                 return
               }
 
-              const message = err instanceof Error ? err.message : String(err)
-              sys(`warning: ${t('session.lifecycle.failedToSetTitle', message)}`)
+              sys(`warning: ${t('session.lifecycle.failedToSetTitle', describeRpcError(err))}`)
             })
         }
 
@@ -647,7 +669,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
             return
           }
 
-          sys(`error: ${e.message}`)
+          sys(`error: ${describeRpcError(e)}`)
           patchUiState({ status: 'ready' })
         })
         .finally(() => {
@@ -740,6 +762,11 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
               setHistoryItems(info ? [introMsg(info), ...resumed] : resumed)
               writeActiveSessionFile(storedSid)
+
+              if (r.messages?.length || r.message_count) {
+                markSessionPersisted(storedSid) // stored history (message_count covers a hydrating resume)
+              }
+
               patchUiState({
                 busy: running,
                 info,
@@ -773,7 +800,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
                 return
               }
 
-              sys(`error: ${e.message}`)
+              sys(`error: ${describeRpcError(e)}`)
 
               const setup = gw.isCanonical ? await rpc<SetupStatusResponse>('setup.status', {}) : null
 

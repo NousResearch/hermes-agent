@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote as _urlquote
 
+from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms._shared import (
     get_scoped_secret as _get_scoped_secret, secrets_match, seed_extra_from_env as _seed_extra_from_env, send_error
@@ -559,10 +560,10 @@ class LineAdapter(BasePlatformAdapter):
             if local_path:
                 media_urls, media_types = [local_path], [media_type]
             text = f"[{msg_type}]"
-        elif msg_type == "sticker":
-            text = f"[sticker: {', '.join(msg['keywords'])}]" if msg.get("keywords") else "[sticker]"
+        elif msg_type == "sticker":  # sticker keywords and a place's title/address are not the sender's words
+            text = inert_references(f"[sticker: {', '.join(msg['keywords'])}]") if msg.get("keywords") else "[sticker]"
         elif msg_type == "location":
-            text = f"[location: {msg.get('title', '')} {msg.get('address', '')}]".strip()
+            text = inert_references(f"[location: {msg.get('title', '')} {msg.get('address', '')}]".strip())
         else:
             text = f"[unsupported message type: {msg_type}]"
         if chat_type == "dm" and self._client:  # best-effort typing indicator (DM only)
@@ -742,9 +743,7 @@ class LineAdapter(BasePlatformAdapter):
         for token, (path, exp) in list(self._media_tokens.items()):
             if now > exp:
                 self._media_tokens.pop(token, None)
-                if path in self._media_temp_paths:
-                    self._media_temp_paths.discard(path)
-                    _unlink_quietly(path)
+                self._expire_link(path)
         resolved = str(Path(file_path).resolve())
         token = secrets.token_urlsafe(32)
         self._media_tokens[token] = (resolved, now + self._media_ttl)
@@ -765,7 +764,21 @@ class LineAdapter(BasePlatformAdapter):
         return f"{base}{DEFAULT_MEDIA_PATH_PREFIX}/{token}/{_urlquote(filename, safe='')}"
 
     def _serve_file(self, path: Path) -> str:
-        return self._media_url(self._register_media(str(path.resolve())), path.name)
+        resolved = path.resolve()
+        # LINE fetches after send returns, when the gateway drops its private staging
+        # directory. Keep an independent link for this URL, not a second media copy.
+        if str(resolved) in self.staged_media_paths.get():
+            link = Path(tempfile.gettempdir()).resolve() / f"line-{secrets.token_hex(16)}{resolved.suffix}"
+            os.link(resolved, link)
+            token = self._register_media(str(link), cleanup=True)
+            asyncio.get_running_loop().call_later(self._media_ttl, self._expire_link, str(link))
+            return self._media_url(token, path.name)
+        return self._media_url(self._register_media(str(resolved)), path.name)
+
+    def _expire_link(self, path: str) -> None:
+        if path in self._media_temp_paths:
+            self._media_temp_paths.discard(path)
+            _unlink_quietly(path)
 
     def _missing_public_url(self) -> bool:
         """True when no LINE_PUBLIC_URL is set and the bind host is wildcard/dual-stack ``None``."""

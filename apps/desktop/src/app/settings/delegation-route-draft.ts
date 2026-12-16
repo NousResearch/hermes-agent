@@ -25,7 +25,7 @@ const PROVIDER_PREFIX = 'provider:'
 // Provider item values have a separate namespace from editor actions.
 export const providerItem = (provider: string) => `${PROVIDER_PREFIX}${provider}`
 
-// Match tools/delegate_tool_config.py: native SDK routes ignore a direct URL.
+// Match agent/subagents/config.py: native SDK routes ignore a direct URL.
 const NATIVE_SDK_PROVIDERS = new Set(['bedrock', 'vertex', 'google', 'google-genai'])
 
 export function directEndpointActive({ provider, baseUrl }: SavedRoute): boolean {

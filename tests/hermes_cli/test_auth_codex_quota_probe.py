@@ -386,6 +386,43 @@ def _fake_refresh(monkeypatch, fresh_token, calls):
     monkeypatch.setattr(auth_mod, "refresh_codex_oauth_pure", _refresh)  # the pool's refresh path
 
 
+@pytest.mark.parametrize("via_pool", [False, True])
+@pytest.mark.parametrize("retry_status", [200, 401, 429])
+def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch, via_pool, retry_status):
+    """The second GET, not token expiry or the old cooldown, decides whether the row can serve."""
+    from agent.credential_pool import load_pool
+
+    now = time.time()
+    home = tmp_path / "hermes"
+    store = _expired_jwt_pool_store(now)
+    old, fresh = _jwt({"exp": now + 3600}), _jwt({"exp": now + 7200})
+    store["credential_pool"]["openai-codex"][0].update(access_token=old, source="manual:device_code")
+    _write_auth_store(home, store)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    rotations = []
+    _fake_refresh(monkeypatch, fresh, rotations)
+    calls = []
+    replies = iter([_StubResponse(401, {}), _StubResponse(retry_status, _usage_payload(0, 0))])
+    monkeypatch.setattr(auth_mod.httpx, "Client", lambda **kw: _StubClient(calls, next(replies)))
+    if via_pool:
+        selected = load_pool("openai-codex").select()
+        assert (selected.access_token if selected else None) == (fresh if retry_status == 200 else None)
+        assert rotations == ["rf-old"]
+    for _ in range(2):
+        if retry_status == 200:
+            assert resolve_codex_runtime_credentials()["api_key"] == fresh
+        else:
+            with pytest.raises(AuthError) as err:
+                resolve_codex_runtime_credentials()
+            assert err.value.relogin_required == (retry_status == 401)
+            assert ("429" in str(err.value)) == (retry_status == 429)
+    assert rotations == ["rf-old"]
+    assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {old}", f"Bearer {fresh}"]
+    row = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"][0]
+    assert row["refresh_token"] == "rf-new"
+    assert row.get("last_error_code") == (None if retry_status == 200 else 429)
+
+
 def test_resolver_refreshes_expired_token_before_probe(tmp_path, monkeypatch):
     """Exhausted entries are skipped by the refresh chain, so the stored access token has
     expired by the time the probe runs: /usage answers 401 -> None -> cooldown kept forever,

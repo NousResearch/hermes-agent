@@ -32,6 +32,7 @@ _MAIN_LOGGER_NAMES = frozenset({
     "hermes_state_reconcile",
     "hermes_state_registry",
     "agent.subagents.background",
+    "agent.subagents.spawn",
 })
 
 

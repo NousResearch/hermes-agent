@@ -20,6 +20,7 @@ VALID = [
     ("edit_policy", {"policy": "session"}, rt.EditPolicy("session")),
     ("compress", {"focus": "x", "partial": True, "keep_last": 2}, rt.Compress(focus="x", partial=True, keep_last=2)),
     ("delete", {}, rt.Delete()),
+    ("delete", {"keep_pinned": True}, rt.Delete(keep_pinned=True)),
     ("reset", {}, rt.Reset()),
     ("import", {"sessions": [{"id": "s"}]}, rt.Import(({"id": "s"},))),
     ("rewind", {"target_message_id": 4, "preserve_compaction_handoff": False}, rt.Rewind(4, False)),
@@ -32,7 +33,7 @@ INVALID = [
     ("model", {"model": " "}), ("model", {"model": "m", "reasoning": "hgih"}), ("model", {"model": "m", "extra": "x"}),
     ("branch", {"through_message_id": 0}), ("branch", {"mcp_servers": {"fingerprint": 1}}), ("reasoning", {"effort": "loud"}),
     ("workspace", {"cwd": "  "}), ("edit_policy", {"policy": "never"}), ("compress", {"keep_last": 2}), ("compress", {"preview": 1}),
-    ("delete", {"x": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
+    ("delete", {"x": 1}), ("delete", {"keep_pinned": 1}), ("import", {"sessions": {}}), ("rewind", {"target_message_id": True}), ("rename", {"title": 1}),
     ("archive", {"archived": 1}), ("sidebar", {}), ("sidebar", {"color": "red"}), ("unknown", {}), (None, {}), ("rename", ["title"]),
 ]
 

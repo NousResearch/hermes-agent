@@ -175,8 +175,9 @@ def _prioritize_telegram_menu_candidates(
             "configured": configured_rank.get(raw_name, configured_rank.get(final_name)),
             "default": default_rank.get(final_name) if source == "core" else None}
         for tier, table in enumerate(tiers):
-            if indexes[table] is not None:
-                return (tier, indexes[table], stable_index)
+            idx_val = indexes[table]
+            if idx_val is not None:
+                return (tier, idx_val, stable_index)
         return (len(tiers), 0, stable_index)
 
     return [c for _i, c in sorted(enumerate(candidates), key=lambda item: _rank(*item))]
@@ -269,7 +270,7 @@ def _collect_gateway_skill_entries(
                     out.append((name, _truncate_desc(desc, desc_limit), cmd_key, name))
         except Exception:
             pass
-        return _clamp_command_names(out, reserved_names)
+        return [(r[0], r[1], r[2], r[3]) for r in _clamp_command_names(out, reserved_names)]
 
     def _plugin_rows():
         from hermes_cli.plugins import get_plugin_commands

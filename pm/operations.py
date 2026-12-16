@@ -218,7 +218,8 @@ def ensure_environment(
 
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
-    root: Path | None = None, explicit: bool = False, timeout: int = 1800,
+    root: Path | None = None, env: Mapping[str, str] | None = None,
+    explicit: bool = False, timeout: int = 1800,
 ) -> Path:
     """Make an isolated environment of a project's LOCKED dependencies current.
 
@@ -239,7 +240,7 @@ def ensure_project_environment(
 
     def build(generation: Path, base_python: Path) -> Path:
         return build_environment(source=project, out=generation / "venv", python=base_python,
-                                 extras=extras, groups=groups, no_install_project=True,
+                                 env=env, extras=extras, groups=groups, no_install_project=True,
                                  frozen=True, explicit=explicit, timeout=timeout)
 
     return _ensure_generation(name, root, {"manifests": manifests, "extras": extras, "groups": groups},

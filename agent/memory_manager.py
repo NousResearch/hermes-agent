@@ -23,6 +23,7 @@ from agent.memory_caller_scope import bound_scope, caller_scope, claim_instance,
 # Moved to agent.memory_context / agent.memory_manager_tools / session_rules.turns; still importable here because agent.memory_manager is a public
 # module for plugins (hermes_cli/data/plugin_api.json).
 from agent.memory_context import StreamingContextScrubber, build_memory_context_block
+from agent.memory_cron_retention import CronRunRetention
 from session_rules.turns import sanitize_context
 from agent.memory_manager_tools import (inject_memory_provider_tools, memory_provider_tools_enabled,
                                         memory_provider_tools_exposed, normalize_tool_schema)
@@ -266,6 +267,7 @@ class MemoryManager:
         # turn writes and recall must not reach the user's memory. "primary" until initialized, so the legacy
         # construction path keeps writing.
         self._agent_context = "primary"
+        self._cron_retention = CronRunRetention()  # a quiet cron run hands nothing over (memory_cron_retention)
         self._tool_call_keywords_cache: dict[int, Optional[frozenset[str]]] = {}
 
     def _each_provider(self, label: str, call: Callable[[MemoryProvider], Any], *, level: int = logging.DEBUG,
@@ -464,7 +466,7 @@ class MemoryManager:
 
     def queue_prefetch_all(self, query: str, *, session_id: str = "") -> None:
         """Queue background prefetch on all providers for the next turn (see ``sync_all``)."""
-        if self._fork_turn_hooks_suppressed():
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_followups():
             return
         providers = list(self._providers)
         clean_query = self._strip_skill_scaffolding(query) if providers else None
@@ -496,7 +498,7 @@ class MemoryManager:
         (tool outputs included) go through ``_redact_for_provider`` so secrets are never archived
         verbatim in a provider's store (#115104).
         """
-        if self._fork_turn_hooks_suppressed():
+        if self._fork_turn_hooks_suppressed() or not self._cron_retention.admit_turn(assistant_content):
             return
         providers = list(self._providers)
         clean_user_content = self._strip_skill_scaffolding(user_content) if providers else None
@@ -677,10 +679,11 @@ class MemoryManager:
         self._each_provider("on_turn_start failed", _tick)
 
     def on_session_end(self, messages: list[dict[str, Any]]) -> None:
-        if self._fork_turn_hooks_suppressed() or not self._owner_allows("on_session_end"):
+        if (self._fork_turn_hooks_suppressed() or not self._cron_retention.admits_session_end(messages)
+                or not self._owner_allows("on_session_end")):
             return
-        messages = _redact_messages_for_egress(messages or [])
-        self._each_provider("on_session_end failed", lambda p: p.on_session_end(messages), level=logging.WARNING,
+        redacted = _redact_messages_for_egress(messages or []) or []
+        self._each_provider("on_session_end failed", lambda p: p.on_session_end(redacted), level=logging.WARNING,
                             exc_info=True)
 
     def commit_session_boundary_async(self, messages: list[dict[str, Any]], *, new_session_id: str,
@@ -982,6 +985,7 @@ class MemoryManager:
         self._bound_scope = bound_scope(kwargs["hermes_home"], kwargs.get("agent_identity"))
         _context = kwargs.get("agent_context")
         self._agent_context = _context if isinstance(_context, str) and _context.strip() else "primary"
+        self._cron_retention = CronRunRetention(self._agent_context)
         # One instance, one profile: never rebind an instance another profile's manager bound (#140058).
         for provider in [p for p in self._providers if p.name != "builtin"]:
             if not claim_instance(provider, kwargs["hermes_home"], manager=self):

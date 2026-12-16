@@ -22,8 +22,8 @@ export interface PageFrame {
   description?: string
   /** The header leads with a tile (the agent avatar). */
   leading?: boolean
-  /** The header has a line over the H1 (the agent's home path). */
-  eyebrow?: boolean
+  /** The header opens with the page's breadcrumb (the agent page's trail). */
+  breadcrumb?: boolean
   /** The header carries a tab bar, underlined (`true`) or segmented. */
   tabs?: boolean | 'segmented'
   /** The artwork band behind the top of the stage (PageHero). */
@@ -39,9 +39,9 @@ export function usePageFrame(kind: PageFrameKind): PageFrame {
   const copy = usePageFrameCopy()
 
   const frames: Record<PageFrameKind, PageFrame> = {
-    agent: { panel: t.simplifiedAgents.agents, leading: true, eyebrow: true, tabs: 'segmented', hero: 'tide' },
+    agent: { panel: t.simplifiedAgents.agents, breadcrumb: true, leading: true, tabs: 'segmented', hero: 'tide' },
     agents: { title: t.profiles.title, description: copy.agentsDescription },
-    capabilities: { title: t.sidebar.nav.capabilities, tabs: true },
+    capabilities: { title: 'Hermes Market', tabs: true },
     library: { title: t.simplifiedAgents.library, description: copy.libraryDescription, tabs: true },
     messaging: { title: t.sidebar.nav.messaging, description: copy.messagingDescription },
     page: {},
@@ -61,9 +61,9 @@ export function PageHeaderSkeleton({ className, frame = {} }: { className?: stri
     <PageHeader
       aria-busy
       aria-label={t.common.loading}
+      breadcrumb={frame.breadcrumb ? <CountSkeleton className="page-frame-skeleton-breadcrumb" /> : undefined}
       className={className}
       description={frame.description ?? <CountSkeleton className="page-frame-skeleton-line" />}
-      eyebrow={frame.eyebrow ? <CountSkeleton className="page-frame-skeleton-eyebrow" /> : undefined}
       leading={frame.leading ? <span aria-hidden className="page-frame-skeleton-tile" /> : undefined}
       tabs={
         frame.tabs ? (

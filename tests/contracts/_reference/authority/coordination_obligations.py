@@ -138,7 +138,8 @@ class ObligationLedger:
                 obligation_id=row["obligation_id"], session_key=row["session_key"], platform=row["platform"], chat_id=row["chat_id"],
                 thread_id=row["thread_id"], content=row["content"], profile=profile, attempts=row["attempts"], adopted=True,
                 not_before=flood_not_before(row["updated_at"], row["last_error"]))
-        claimed = _claimed_row(row, profile, needs_marker=row["state"] != "pending" or row["attempts"] > 0, flood=flood_row)
+        claimed = _claimed_row(row, profile, needs_marker=row["state"] != "pending" or row["attempts"] > 0, flood=flood_row,
+                               last_error=row["last_error"])
         row.update(owner_pid=owner.pid, owner_started_at=owner.started_at, attempts=row["attempts"] + 1, updated_at=now,
                    adapter_profile=profile, state="attempting", last_error=None if flood_row else row["last_error"])
         return claimed
@@ -186,3 +187,7 @@ class ObligationLedger:
         return tuple(RetryCandidate(obligation_id=row["obligation_id"], updated_at=row["updated_at"], last_error=row["last_error"], attempts=row["attempts"])
                      for row in self._obligations().values()
                      if row["state"] == "failed" and row["platform"] == platform and row["adapter_profile"] == expected_profile and _stamped(row, owner))
+
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        return frozenset(row["session_key"] for row in self._obligations().values()
+                         if row["state"] in ("pending", "attempting", "failed"))

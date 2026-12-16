@@ -65,7 +65,12 @@ via `tasks/get`.
   `A2A_PUBLIC_URL` to a name you control.
 - **Per-peer tokens**: `A2A_PEER_TOKENS="alice:tok1,bob:tok2"` gives each
   remote agent its own credential; that authenticated name (never anything
-  in the request body) drives rate limiting, trust, and audit.
+  in the request body) drives rate limiting, trust, and audit, and owns its
+  tasks and contexts: other peers cannot read, list, cancel, subscribe to or
+  continue them. Shared-token and localhost callers share one pool.
+  Conversations logged before this ownership existed, or while no named
+  peers were configured, have no owner: once named tokens are configured,
+  the first caller to send to one claims it, a shared-token caller included.
 - Inbound text — including `/`-prefixed text — is run through
   prompt-injection filters and framed as untrusted peer input; remote peers
   cannot invoke operator slash commands.

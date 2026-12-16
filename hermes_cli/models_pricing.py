@@ -365,9 +365,15 @@ def fetch_ai_gateway_pricing(timeout: float = 8.0, *, force_refresh: bool = Fals
     return _cache_catalog(cache_key, result)
 
 
+def _scoped_env(name: str) -> str:
+    """Provider key/base-URL read through the profile secret scope (never another profile's env)."""
+    from hermes_cli.model_switch import _scoped_key_env
+    return _scoped_key_env(name)
+
+
 def _resolve_openrouter_api_key() -> str:
     """Best-effort OpenRouter API key for pricing fetch."""
-    return os.getenv("OPENROUTER_API_KEY", "").strip()
+    return _scoped_env("OPENROUTER_API_KEY")
 
 
 _DEFAULT_NOUS_INFERENCE_BASE = "https://inference-api.nousresearch.com"
@@ -467,8 +473,12 @@ def _remember_provider_cache_key(provider: str, cache_key: str) -> None:
     _pricing_provider_cache_keys[(_pricing_profile_key(), provider)] = cache_key
 
 
+def _openrouter_pricing_cache_key(api_key: str) -> str:
+    """The key ``fetch_models_with_pricing`` writes OpenRouter's catalog under for *api_key*."""
+    return _OPENROUTER_PRICING_BASE + _pricing_auth_fingerprint(api_key)
+
+
 def _fetch_openrouter_pricing(*, force_refresh: bool = False) -> dict[str, dict[str, Any]]:
-    _remember_provider_cache_key("openrouter", _OPENROUTER_PRICING_BASE)
     return fetch_models_with_pricing(
         api_key=_resolve_openrouter_api_key(),
         base_url=_OPENROUTER_PRICING_BASE,
@@ -493,7 +503,7 @@ def _kilo_pricing_scope() -> str:
     from providers import get_provider_profile
 
     base_url = (
-        os.getenv("KILOCODE_BASE_URL", "").strip()
+        _scoped_env("KILOCODE_BASE_URL")
         or getattr(get_provider_profile("kilocode"), "base_url", "")
         or ""
     )
@@ -521,7 +531,7 @@ def _fetch_kilocode_pricing(timeout: float = 8.0, *, force_refresh: bool = False
             return cached
 
     headers = {"Accept": "application/json", "User-Agent": hermes_user_agent()}
-    api_key = os.getenv("KILOCODE_API_KEY", "").strip()
+    api_key = _scoped_env("KILOCODE_API_KEY")
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
     payload = _get_json(cache_key + "/models", headers, timeout)
@@ -583,7 +593,7 @@ def _ai_gateway_pricing_scope() -> str:
 
 
 def _novita_pricing_scope() -> str:
-    return (os.getenv("NOVITA_BASE_URL", "").strip() or "https://api.novita.ai/openai/v1").rstrip("/")
+    return (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
 
 
 def get_cached_nous_inference_base_url() -> str:
@@ -681,8 +691,12 @@ def _cached_only_pricing(normalized: str) -> dict[str, dict[str, str]]:
     if normalized == "deepinfra":
         cache_key, _url = _deepinfra_catalog_url()
         return _fetch_deepinfra_pricing() if cache_key in _deepinfra_catalog_cache else {}
+    if normalized == "openrouter":
+        # The entry the fetch writes for this profile's CURRENT key: never the bare endpoint an
+        # anonymous fetch filled, nor a rotated-away key's catalog.
+        return _cached_catalog(_openrouter_pricing_cache_key(_resolve_openrouter_api_key())) or {}
     cache_key = _pricing_provider_cache_keys.get((_pricing_profile_key(), normalized))
-    if cache_key is None and normalized in ("openrouter", "ai-gateway", "fireworks"):
+    if cache_key is None and normalized in ("ai-gateway", "fireworks"):
         cache_key = _STATIC_PRICING_SCOPES[normalized]()
     return (_cached_catalog(cache_key) or {}) if cache_key else {}
 
@@ -735,11 +749,11 @@ def _fetch_novita_pricing(timeout: float = 8.0, *, force_refresh: bool = False) 
     """NovitaAI /v1/models pricing (per-million prices in units of 0.0001 USD → per-token strings),
     cached on the resolved base URL so menu renders don't re-hit the network."""
     from hermes_cli.version_info import hermes_user_agent
-    api_key = os.getenv("NOVITA_API_KEY", "").strip()
+    api_key = _scoped_env("NOVITA_API_KEY")
     if not api_key:
         return {}
 
-    cache_key = (os.getenv("NOVITA_BASE_URL", "").strip() or "https://api.novita.ai/openai/v1").rstrip("/")
+    cache_key = (_scoped_env("NOVITA_BASE_URL") or "https://api.novita.ai/openai/v1").rstrip("/")
     if not force_refresh:
         cached = _cached_catalog(cache_key)
         if cached is not None:

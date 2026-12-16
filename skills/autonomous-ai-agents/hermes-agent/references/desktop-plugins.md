@@ -24,7 +24,7 @@ There are TWO on-disk doors, same contract and hot reload:
   "plugin not appearing" report before checking that toggle.
 
 Full human reference (every export, area payloads, backend, security):
-`website/docs/developer-guide/desktop-plugin-sdk.md`.
+`apps/docs/content/en/developer-guide/desktop-plugin-sdk.md`.
 
 ## When to Use
 
@@ -62,9 +62,9 @@ The ONLY import surface is `@hermes/plugin-sdk` (plus `react` /
   turn-busy), `model`, `profile`, `viewport`, plus the tile-aware focused
   session atoms: `focusedSessionId` (runtime id — key for `session.*` RPC),
   `focusedStoredSessionId` (durable id — navigation / list matching),
-  `focusedSessionProfile` (owner profile of the focused chat — prefer over
-  `profile` for per-bot/profile readouts; `profile` is the gateway socket's
-  home, which does not move with tab focus), and
+  `focusedSessionProfile` (owner profile of the focused chat — the same value
+  as `profile`, which names the agent the plugin is used for and follows focus;
+  `gatewayProfile` is the gateway socket's home, which does not), and
   `focusedUsage` (live streamed `UsageStats` of the focused session, no RPC
   needed). `busy` is true while the focused chat is working after a send
   (thinking and streaming). `awaitingResponse` is true until the first

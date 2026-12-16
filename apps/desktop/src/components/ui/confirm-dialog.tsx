@@ -93,7 +93,7 @@ export function ConfirmDialog({
   // It happens on unmount only, and it clears the handle this component owns.
   // An onConfirm that unmounts the caller (disband leaves the room) resolves
   // after cleanup ran, so the timer must not be armed once unmounted.
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     unmountedRef.current = false
 

@@ -1,0 +1,132 @@
+import type { BrowserWindow, WebContents } from 'electron'
+
+import { browserNavOwner } from './browser-nav-gesture'
+import { commandFocusedGuest } from './preview-guest-offscreen'
+
+interface BrowserNavHost {
+  focusedWebContents: () => null | WebContents
+}
+
+/** A swipe that main answered itself, awaiting the renderer's "was a preview pane focused?" reply. */
+interface PendingPreviewNav {
+  command: 'back' | 'forward'
+  requestId: number
+  window: BrowserWindow
+}
+
+/** One pending swipe per window: a newer gesture supersedes an unanswered one, so a renderer that
+ *  never replies cannot grow this map. */
+const pendingPreviewNav = new Map<number, PendingPreviewNav>()
+let nextPreviewNavRequest = 1
+
+/** Walk ONE entry of the swiped window's own router history — the same stack the band's
+ *  Back/Forward use. The gesture belongs to the window that received it, never to `mainWindow`. */
+function navigateHostHistory(window: BrowserWindow, command: 'back' | 'forward') {
+  if (window.isDestroyed()) {
+    return
+  }
+
+  const contents = window.webContents
+
+  if (!contents || contents.isDestroyed()) {
+    return
+  }
+
+  const history = contents.navigationHistory
+
+  if (command === 'back' ? history.canGoBack() : history.canGoForward()) {
+    if (command === 'back') {
+      history.goBack()
+    } else {
+      history.goForward()
+    }
+  }
+}
+
+/**
+ * Ask the renderer whether a FOCUSED PREVIEW PANE (its chrome, not its guest page) will take the
+ * swipe. Main cannot see that: the preview's own controls live in the host document.
+ *
+ * The renderer answers `notePreviewNavClaim`; only an unclaimed swipe moves the window's history.
+ */
+function requestPreviewNav(window: BrowserWindow, command: 'back' | 'forward') {
+  const requestId = nextPreviewNavRequest++
+
+  pendingPreviewNav.set(window.webContents.id, { command, requestId, window })
+  window.webContents.send('hermes:preview-nav', command, requestId)
+}
+
+/** The renderer's verdict for one swipe request. False = no preview pane claimed it, so the window
+ *  takes the step it would have taken for any other chrome-focused swipe. */
+export function notePreviewNavClaim(sender: WebContents, requestId: number, claimed: boolean): void {
+  const pending = pendingPreviewNav.get(sender.id)
+
+  if (
+    !pending ||
+    pending.requestId !== requestId ||
+    pending.window.isDestroyed() ||
+    pending.window.webContents !== sender
+  ) {
+    return
+  }
+
+  pendingPreviewNav.delete(sender.id)
+
+  if (!claimed) {
+    navigateHostHistory(pending.window, pending.command)
+  }
+}
+
+/**
+ * The native back/forward gestures, which never reach the renderer on their own.
+ *
+ * - macOS: a two/three-finger swipe. Chromium's own overscroll navigation is
+ *   off in an Electron window, so the OS gesture surfaces as this event and
+ *   nothing consumes it. Requires "Swipe between pages" in System Settings.
+ * - Windows/Linux: the dedicated back/forward buttons on a mouse, delivered as
+ *   `WM_APPCOMMAND`.
+ *
+ * One press must move one history entry. Linux already walks the host history
+ * for the mouse's buttons (electron#32763: app commands are emitted in addition
+ * to the native traversal), so there main stays out of the way; claiming the
+ * command too is what made Back skip a session per click. Windows relies on the
+ * renderer's press handler, so main only suppresses Chromium's own traversal.
+ *
+ * A macOS swipe first lets a focused preview page (guest or chrome) take it.
+ * Anything else walks the window that received the gesture — the same stack a
+ * mouse Back would use — rather than the primary window's.
+ */
+export function installBrowserNavGestures(window: BrowserWindow, host: BrowserNavHost): void {
+  window.on('swipe', (_event, direction) => {
+    if (direction !== 'left' && direction !== 'right') {
+      return
+    }
+
+    // Swipe LEFT moves the page left, revealing what's behind it — that's
+    // back. Matches Safari, Chrome, and Finder.
+    const gesture = direction === 'left' ? 'back' : 'forward'
+    const guestFocused = commandFocusedGuest(gesture, host.focusedWebContents())
+
+    if (browserNavOwner('swipe', guestFocused, process.platform) !== 'host') {
+      return
+    }
+
+    // Focus may be in the preview PANE's own chrome instead of its guest; the renderer alone knows.
+    requestPreviewNav(window, gesture)
+  })
+
+  window.on('app-command', (event, command) => {
+    if (command !== 'browser-backward' && command !== 'browser-forward') {
+      return
+    }
+
+    const gesture = command === 'browser-backward' ? 'back' : 'forward'
+    const guestFocused = commandFocusedGuest(gesture, host.focusedWebContents())
+
+    if (browserNavOwner('app-command', guestFocused, process.platform) === 'native') {
+      return
+    }
+
+    event.preventDefault()
+  })
+}

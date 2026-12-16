@@ -9,6 +9,7 @@ import { OLD_NAME_ALIASES, type RenamedDestination } from '@/lib/old-name-aliase
 import { $cronJobs } from '@/store/cron'
 import { dismissRenameSplash, noteRenameSplashRow, type RenameSplashRow } from '@/store/rename-splash'
 import { $sessionProfilesTruncated, $sessions } from '@/store/session'
+import { PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-variant'
 
 import { requestComposerFocus } from '../chat/composer/focus'
 import { useSimplifiedAgents } from '../chat/sidebar/use-simplified-agents'
@@ -32,7 +33,8 @@ function useRenamedCounts(): Record<RenamedDestination, Count> {
   const truncated = useStore($sessionProfilesTruncated)
   const routines = useStore($cronJobs)
   const { agents } = useSimplifiedAgents(sessions)
-  const library = useItemIndex()
+  // The kept index's count only: checking it reads chat transcripts, which is Library's own job.
+  const library = useItemIndex({ autoRefresh: false })
   const chats = sessions.filter(row => !row.hidden && !row.archived).length
 
   return {
@@ -78,7 +80,7 @@ function RenamedGlyph({ row }: { row: RenamedDestination }) {
 /** "Hermes got a new look" (Figma E5 18677:29814): each classic noun beside the name the redesign
  *  gives it, what it is for, and the user's own count of it, in the welcome's card. */
 export function RenameSplash({ reopened }: RenameSplashProps) {
-  const { locale } = useI18n()
+  const { t, locale } = useI18n()
   const copy = useDiscoveryCopy()
   const themeCopy = useFirstTimeCopy().splash
   const counts = useRenamedCounts()
@@ -96,7 +98,8 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
       <section
         aria-describedby={subtitleId}
         aria-labelledby={titleId}
-        className="discovery-welcome-stage"
+        className="discovery-splash"
+        data-slot="discovery-splash"
         data-splash="rename"
         data-step="style"
         ref={styleFrame}
@@ -128,6 +131,18 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
             <Button className="discovery-welcome-action" onClick={() => leave('button', reopened)}>
               {copy.renameSplash.done}
             </Button>
+            {PORTAL_SHELL_RELEASE_ENABLED && (
+              <Button
+                className="discovery-welcome-action"
+                onClick={() => {
+                  dismissRenameSplash('button')
+                  setPortalPreferred(false)
+                }}
+                variant="ghost"
+              >
+                {t.simplifiedAgents.switchBackToClassic}
+              </Button>
+            )}
           </div>
         </div>
       </section>
@@ -177,6 +192,18 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
           >
             {themeCopy.style.action}
           </Button>
+          {PORTAL_SHELL_RELEASE_ENABLED && (
+            <Button
+              className="discovery-welcome-action"
+              onClick={() => {
+                dismissRenameSplash('button')
+                setPortalPreferred(false)
+              }}
+              variant="ghost"
+            >
+              {t.simplifiedAgents.switchBackToClassic}
+            </Button>
+          )}
         </>
       }
       eyebrow={copy.renameSplash.eyebrow}

@@ -30,7 +30,8 @@ def _compaction_candidate(row: Mapping[str, Any]) -> bool:
         return False
     inline = "media" in data and "data:image/" in canonical_json(row["payload"]).lower()
     history = isinstance(data.get("history"), list) and not str(row["request_id"]).lower().startswith("responses:")
-    return inline or history
+    audio = '"input_audio"' in canonical_json(row["payload"]).lower()
+    return inline or history or audio
 
 
 def _webhook_source(payload: Any) -> Mapping[str, Any] | None:

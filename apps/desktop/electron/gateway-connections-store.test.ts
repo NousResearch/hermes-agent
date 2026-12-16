@@ -15,7 +15,8 @@ import {
   readLegacyUserDataRegistry,
   registryChanges
 } from './gateway-connections-store'
-import { loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
+import { createNativeTokenCache, loadNativeTokenSet, persistNativeTokenSet } from './native-token-store'
+import { parseAgentTokenResponse } from './portal-oauth'
 
 // Desktop (this module) and the Webapp's Python server (hermes_cli/gateway_connections.py)
 // keep ONE saved-gateways list. Existing Desktop users must keep everything on the move.
@@ -81,6 +82,199 @@ const tokenSet = (access: string) => ({
   expiresAt: 99,
   provider: 'p',
   userId: 'u'
+})
+
+const link = { accountId: 'u:o', machineId: 'm1' }
+const hand = {
+  id: 'hand', kind: 'remote', label: 'Hand', url: 'https://hand.example', authMode: 'oauth',
+  cloudAccountId: link.accountId, cloudMachineId: link.machineId
+}
+const machinePass = () =>
+  parseAgentTokenResponse({ access_token: 'fixture', expires_in: 900 }, 'm1', Math.floor(Date.now() / 1000))
+
+test('an adopted row loses the gateway machine pass on account detach', async () => {
+  const { dir, root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const other = (id: string) => ({ ...hand, id, label: id, url: `https://${id}.example`, cloudMachineId: id })
+  const connections = [hand, other('legacy'), other('portal'), other('oauth')]
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections })
+  const before = store.read()
+  const io = store.nativeTokenIo()
+  const cache = createNativeTokenCache(io, url => url)
+  const pass = { ...machinePass(), machinePassSource: link }
+  cache.store(hand.url, pass)
+  cache.store(other('legacy').url, { ...machinePass(), userId: 'legacy' })
+  cache.store(other('portal').url, { ...machinePass(), userId: 'portal', machinePassSource: 'portal' })
+  cache.store(other('oauth').url, tokenSet('independent'))
+  assert.equal(cache.load(hand.url)?.accessToken, pass.accessToken)
+  assert.equal(cache.load(other('legacy').url)?.accessToken, pass.accessToken)
+
+  const env = { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+  await promisify(execFile)(python, [
+    '-c', 'from hermes_cli.cloud_agents.sync import detach_account; detach_account("u:o")'
+  ], { env })
+  // The gateway also cleans the shared file when Desktop is not running.
+  assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens).sort(), ['oauth', 'portal'])
+  const after = store.read()
+  assert.deepEqual(registryChanges(before, after), connections.map(c => ({ connectionId: c.id, reason: 'updated' })))
+  assert.equal(after.connections.find(c => c.id === 'hand')?.url, hand.url)
+  assert.equal(cache.load(hand.url), null)
+  assert.equal(cache.load(other('legacy').url), null)
+  assert.equal(loadNativeTokenSet(other('portal').url, io)?.machinePassSource, 'portal')
+  assert.deepEqual(loadNativeTokenSet(other('oauth').url, io), tokenSet('independent'))
+})
+
+test.each([
+  ['unparseable', () => '{'],
+  ['an empty object', () => '{}'],
+  ['no connection list', (doc: object) => JSON.stringify({ ...doc, connections: null })]
+])('a registry that is %s keeps the saved machine passes', (_name, broken) => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const legacy = { ...hand, id: 'legacy', label: 'legacy', url: 'https://legacy.example' }
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand, legacy] })
+  store.read()
+  const io = store.nativeTokenIo()
+  persistNativeTokenSet(hand.url, { ...machinePass(), machinePassSource: link }, io)
+  persistNativeTokenSet(legacy.url, { ...machinePass(), userId: 'legacy' }, io)
+
+  const valid = readJson(file)
+  fs.writeFileSync(file, broken(valid))
+  store.read()
+  assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens).sort(), ['hand', 'legacy'])
+
+  writeJson(file, { ...valid, revision: valid.revision + 5 })
+  assert.deepEqual(loadNativeTokenSet(hand.url, io)?.machinePassSource, link)
+  assert.equal(loadNativeTokenSet(legacy.url, io)?.userId, 'legacy')
+})
+
+test('a detach published while the registry was unreadable still retires the old passes', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const legacy = { ...hand, id: 'legacy', label: 'legacy', url: 'https://legacy.example' }
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand, legacy] })
+  store.read()
+  const io = store.nativeTokenIo()
+  persistNativeTokenSet(hand.url, { ...machinePass(), machinePassSource: link }, io)
+  persistNativeTokenSet(legacy.url, { ...machinePass(), userId: 'legacy' }, io)
+  const valid = readJson(file)
+
+  fs.writeFileSync(file, '{')
+  store.read()
+  // A writer that does not clean the tokens file detaches both rows.
+  const unlink = ({ cloudAccountId: _a, cloudMachineId: _m, ...row }: typeof hand) => row
+  writeJson(file, { ...valid, revision: valid.revision + 5, connections: [unlink(hand), unlink(legacy)] })
+  store.read()
+
+  assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens), [])
+  assert.equal(loadNativeTokenSet(legacy.url, io), null)
+})
+
+test('re-reading a list rebuilt after corruption keeps the passes of rows it left out', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const legacy = { ...hand, id: 'legacy', label: 'legacy', url: 'https://legacy.example' }
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand, legacy] })
+  const registry = structuredClone(store.read())
+  const io = store.nativeTokenIo()
+  persistNativeTokenSet(hand.url, { ...machinePass(), machinePassSource: link }, io)
+  persistNativeTokenSet(legacy.url, { ...machinePass(), userId: 'legacy' }, io)
+  const valid = readJson(file)
+
+  fs.writeFileSync(file, '{')
+  store.write({ ...registry, connections: registry.connections.map(c => (c.id === 'hand' ? { ...c, label: 'Renamed' } : c)) })
+  fs.copyFileSync(file, `${file}.copy`)
+  fs.renameSync(`${file}.copy`, file)
+  store.read()
+  writeJson(file, { ...valid, revision: valid.revision + 50 })
+
+  assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens).sort(), ['hand', 'legacy'])
+  assert.equal(loadNativeTokenSet(legacy.url, io)?.userId, 'legacy')
+})
+
+test('a sign-out cleanup that fails is retried on the next read', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand] })
+  store.read()
+  const io = store.nativeTokenIo()
+  persistNativeTokenSet(hand.url, { ...machinePass(), userId: 'legacy' }, io)
+  const doc = readJson(file)
+  const { cloudAccountId: _a, cloudMachineId: _m, ...detached } = hand
+  writeJson(file, { ...doc, revision: doc.revision + 5, connections: [detached] })
+
+  const mode = fs.statSync(store.tokensFile).mode
+  fs.chmodSync(store.tokensFile, 0o000)
+  try {
+    store.read()
+  } finally {
+    fs.chmodSync(store.tokensFile, mode)
+  }
+
+  assert.equal(loadNativeTokenSet(hand.url, io), null)
+  assert.deepEqual(Object.keys(readJson(store.tokensFile).tokens), [])
+})
+
+test.each(['cloudAccountId', 'cloudMachineId'] as const)('a changed %s retires its pass and rejects a late save', field => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand] })
+  const io = store.nativeTokenIo()
+  const pass = { ...machinePass(), machinePassSource: link }
+  persistNativeTokenSet(hand.url, pass, io)
+  assert.equal(loadNativeTokenSet(hand.url, io)?.accessToken, pass.accessToken)
+  const delayed = storeFor(root, userData)
+  delayed.read()
+  const doc = readJson(file)
+  const row = doc.connections.find((c: typeof hand) => c.id === hand.id)
+  row[field] = 'replacement'
+  writeJson(file, { ...doc, revision: doc.revision + 1 })
+
+  const restarted = storeFor(root, userData)
+  assert.equal(loadNativeTokenSet(hand.url, restarted.nativeTokenIo()), null)
+  store.read()
+  assert.equal(readJson(store.tokensFile).tokens.hand, undefined)
+  const cache = createNativeTokenCache(io, url => url)
+  assert.throws(() => cache.store(hand.url, pass), /Authentication changed/)
+  assert.equal(readJson(store.tokensFile).tokens.hand, undefined)
+
+  // Another Desktop can save a replacement before the first one notices the change.
+  const replacement = {
+    ...pass,
+    userId: row.cloudMachineId,
+    machinePassSource: { accountId: row.cloudAccountId, machineId: row.cloudMachineId }
+  }
+  persistNativeTokenSet(hand.url, replacement, io)
+  assert.deepEqual(loadNativeTokenSet(hand.url, delayed.nativeTokenIo()), replacement)
+})
+
+test('a registry update keeps an independent Portal pass but drops a legacy pass only on detach', () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const file = path.join(root, GATEWAY_CONNECTIONS_FILE)
+  const portal = { ...hand, id: 'portal', label: 'Portal', url: 'https://portal.example' }
+  writeJson(file, { version: 2, revision: 1, primary: 'local', connections: [hand, portal] })
+  const io = store.nativeTokenIo()
+  const legacy = machinePass()
+  const independent = { ...legacy, machinePassSource: 'portal' as const }
+  persistNativeTokenSet(hand.url, legacy, io)
+  persistNativeTokenSet(portal.url, independent, io)
+  const doc = readJson(file)
+  writeJson(file, { ...doc, revision: doc.revision + 1 })
+  assert.deepEqual(loadNativeTokenSet(hand.url, io), legacy)
+  for (const row of doc.connections) {
+    delete row.cloudAccountId
+    delete row.cloudMachineId
+  }
+  writeJson(file, { ...doc, revision: doc.revision + 2 })
+  assert.equal(loadNativeTokenSet(hand.url, io), null)
+  assert.deepEqual(loadNativeTokenSet(portal.url, io), independent)
 })
 
 test('the TypeScript normalizer produces the shared fixture the Python twin is held to', () => {
@@ -371,4 +565,61 @@ test('another writer’s save replays as the same per-connection pushes a local 
     { connectionId: 'd', reason: 'saved' }
   ])
   assert.deepEqual(registryChanges(after, { ...after, primary: 'd' }), [{ connectionId: 'd', reason: 'saved' }])
+})
+
+test('concurrent Electron remove preserves disconnectedCloudMachines alongside another writer’s synced machine', async () => {
+  const { dir, root, userData } = scratch()
+  const store = storeFor(root, userData)
+  const initial = store.read()
+  store.write({
+    ...initial,
+    connections: [
+      ...initial.connections,
+      {
+        id: 'alpha',
+        kind: 'cloud',
+        label: 'Alpha',
+        url: 'https://alpha.example',
+        authMode: 'oauth',
+        cloudAccountId: 'u1:o1',
+        cloudMachineId: 'm1',
+        autoDiscovered: true
+      }
+    ]
+  })
+
+  // Cache is now at rev 2; simulate the gateway adding beta on disk while Electron holds rev 2.
+  const seen = store.read()
+  const diskDoc = readJson(path.join(root, GATEWAY_CONNECTIONS_FILE))
+  diskDoc.revision += 1
+  diskDoc.connections.push({
+    id: 'beta',
+    kind: 'cloud',
+    label: 'Beta',
+    url: 'https://beta.example',
+    authMode: 'oauth',
+    cloudAccountId: 'u1:o1',
+    cloudMachineId: 'm2',
+    autoDiscovered: true
+  })
+  writeJson(path.join(root, GATEWAY_CONNECTIONS_FILE), diskDoc)
+
+  const { removeConnection } = await import('./connection-registry')
+  store.write(removeConnection(seen, 'alpha'))
+
+  const merged = readJson(path.join(root, GATEWAY_CONNECTIONS_FILE))
+  assert.deepEqual(
+    merged.connections.map((c: any) => c.id),
+    ['local', 'beta']
+  )
+  assert.deepEqual(merged.disconnectedCloudMachines, [{ accountId: 'u1:o1', machineId: 'm1' }])
+
+  const env = { HERMES_HOME: root, HOME: dir, PATH: process.env.PATH, PYTHONPATH: repo }
+  const script = [
+    'import json',
+    'from hermes_cli import gateway_connections as g',
+    'print(json.dumps(g.read_registry().get("disconnectedCloudMachines")))'
+  ].join('\n')
+  const { stdout } = await promisify(execFile)(python, ['-c', script], { env })
+  assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
 })

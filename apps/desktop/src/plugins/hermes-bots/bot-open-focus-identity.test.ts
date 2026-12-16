@@ -22,9 +22,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { RosterRow } from './types'
 
-const { ackStoredSessionId, openBotCanonicalChat } = vi.hoisted(() => ({
+const { ackStoredSessionId, openBotCanonicalChat, prepareBotSource } = vi.hoisted(() => ({
   ackStoredSessionId: vi.fn(),
-  openBotCanonicalChat: vi.fn()
+  openBotCanonicalChat: vi.fn(),
+  prepareBotSource: vi.fn(async () => undefined)
 }))
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => {
@@ -38,17 +39,20 @@ vi.mock('./canonical-chat', () => ({
   ensureBotMetadata: vi.fn(async () => ({})),
   notifyBotOpenFailure: vi.fn(),
   openBotCanonicalChat,
-  prepareBotSource: vi.fn(async () => undefined),
+  prepareBotSource,
   PROFILE_SESSION_LIST_LIMIT: 200
 }))
 
 const { $openBotChat } = await import('./bot-state')
+const { $lastRoster } = await import('./data')
 const { openRosterBot } = await import('./roster-actions')
 const { releaseStaleOpenBotChat } = await import('./roster-pane')
 
 beforeEach(() => {
   vi.clearAllMocks()
+  prepareBotSource.mockResolvedValue(undefined)
   $openBotChat.set(null)
+  $lastRoster.set([])
 })
 
 describe('an open claims both identities of the chat it opened', () => {
@@ -58,6 +62,61 @@ describe('an open claims both identities of the chat it opened', () => {
     await openRosterBot({ connectionId: 'local', name: 'ops' } as RosterRow)
 
     expect($openBotChat.get()).toMatchObject({ openedRegistryId: 'reg-1', openedSessionId: 'tip-9' })
+  })
+
+  it('acks both resolved canonical identities under the owning profile even when the caller omitted canonical_session', async () => {
+    openBotCanonicalChat.mockResolvedValue({ openedId: 'tip-9', registryId: 'reg-1' })
+
+    await openRosterBot({
+      connectionId: 'remote-a',
+      name: 'alias-ops',
+      sourceScoped: true,
+      targetProfile: 'backend-ops'
+    } as RosterRow)
+
+    expect(ackStoredSessionId).toHaveBeenCalledWith('reg-1', 'backend-ops')
+    expect(ackStoredSessionId).toHaveBeenCalledWith('tip-9', 'backend-ops')
+  })
+
+  it('hydrates canonical_session from the live roster when a Portal caller passes a bare RosterRow', async () => {
+    $lastRoster.set([
+      {
+        canonical_session: { id: 'reg-1', resolved_id: 'tip-9', last_active: 100 },
+        name: 'home'
+      } as RosterRow
+    ])
+    openBotCanonicalChat.mockResolvedValue({ openedId: 'tip-9', registryId: 'reg-1' })
+
+    await openRosterBot({ connectionId: 'local', name: 'home', sourceScoped: true, targetProfile: 'home' } as RosterRow)
+
+    expect(ackStoredSessionId).toHaveBeenCalledWith('tip-9', 'home')
+    expect(ackStoredSessionId).toHaveBeenCalledWith('reg-1', 'home')
+    expect(openBotCanonicalChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        canonical_session: { id: 'reg-1', resolved_id: 'tip-9', last_active: 100 }
+      }),
+      expect.any(Object)
+    )
+  })
+
+  it('does not ack unread markers when source activation fails before the Bot Chat opens', async () => {
+    $lastRoster.set([
+      {
+        canonical_session: { id: 'reg-1', resolved_id: 'tip-9', last_active: 100 },
+        name: 'home'
+      } as RosterRow
+    ])
+    prepareBotSource.mockRejectedValueOnce(new Error('gateway unreachable'))
+
+    const ok = await openRosterBot({
+      connectionId: 'local',
+      name: 'home',
+      sourceScoped: true,
+      targetProfile: 'home'
+    } as RosterRow)
+
+    expect(ok).toBe(false)
+    expect(ackStoredSessionId).not.toHaveBeenCalled()
   })
 })
 

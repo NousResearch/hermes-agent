@@ -24,11 +24,13 @@ import {
   $botMeta,
   BOT_META_V1_KEY,
   botMetaKey,
+  type BotMetaSnapshot,
   botMetaWriteAt,
   botRosterKey,
   botSelectionKey,
   commitBotMetaV2,
   isDefaultBot,
+  mirrorOrbAppearanceToPortal,
   persistBotMetaSnapshot,
   ROSTER_KEY,
   saveBotMeta
@@ -37,11 +39,25 @@ import { aliasMetaFor, botConnectionRoute, botRouteKey, requestForBot } from './
 import { getPluginCtx } from './shared'
 import type { BotMeta, RosterRow } from './types'
 
+/** The connection whose Redesign avatar record this row owns. */
+function mirrorConnectionId(bot: RosterRow): string | undefined {
+  try {
+    return botConnectionRoute(bot)?.connectionId || bot.connectionId || undefined
+  } catch {
+    return bot.connectionId || undefined
+  }
+}
+
 const avatarFetchInflight = new Set<string>()
 const avatarPushInflight = new Set<string>()
 // Rows whose server avatar is only the plugin's own face raster: nothing to
 // paint, so the roster must not re-fetch it on every tick.
 const avatarFaceOnly = new Set<string>()
+// A cache entry is not proof the asset still matches it: the same profile can
+// be edited from another window (the Agents tab writes the asset directly), so
+// the first roster tick of a session re-reads the asset once and replaces a
+// stale data URL. Without this the roster reloads the pre-edit image forever.
+const avatarValidated = new Set<string>()
 
 /** Asset RPC for a row of the ACTIVE source's roster (#102978, #99336, #102913). These rows
  *  came back from the active gateway's own `profiles.list`, which reads every
@@ -174,11 +190,15 @@ export function pullServerAvatars(roster: RosterRow[]) {
       continue
     }
 
-    if ($botMeta.get()[key]?.image) {
+    // A cached data URL is only skipped once this session has confirmed it
+    // still matches the asset — see `avatarValidated`.
+    if ($botMeta.get()[key]?.image && avatarValidated.has(key)) {
       continue
     }
 
     avatarFetchInflight.add(key)
+
+    const requestedAt = Date.now()
 
     const assetRequest = requestAssetOnActiveSource<ProfilesGetAssetResult>(bot, 'profiles.get_asset', {
       name: bot.name,
@@ -187,6 +207,17 @@ export function pullServerAvatars(roster: RosterRow[]) {
 
     assetRequest
       .then(res => {
+        // A save that landed while this read was in flight is newer than its
+        // answer: never put the old photo back. Any save stamps the fence (a
+        // pin or rename too), so leave the row unread and ask again next pass.
+        if ((botMetaWriteAt.get(key) || 0) >= requestedAt) {
+          return
+        }
+
+        // A definitive answer — including "no asset" — is what closes this
+        // row for the session; a transport failure must stay retryable.
+        avatarValidated.add(key)
+
         if (res?.found && res.data) {
           const current = $botMeta.get()
           const mine = current[key] || {}
@@ -201,18 +232,24 @@ export function pullServerAvatars(roster: RosterRow[]) {
             return
           }
 
-          $botMeta.set({
-            ...current,
-            [key]: {
-              ...mine,
-              image: res.data
-            }
-          })
-          persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
+          if (res.data !== mine.image) {
+            $botMeta.set({
+              ...current,
+              [key]: {
+                ...mine,
+                image: res.data
+              }
+            })
+            void persistBotMetaSnapshot($botMeta.get(), Boolean(bot.sourceScoped))
+          }
+
+          mirrorOrbAppearanceToPortal(bot.name, { image: res.data }, mirrorConnectionId(bot))
         }
       })
       .catch(() => undefined)
-      .finally(() => avatarFetchInflight.delete(key))
+      .finally(() => {
+        avatarFetchInflight.delete(key)
+      })
   }
 }
 
@@ -240,6 +277,129 @@ function overlayBase<T extends BotMeta>(bot: RosterRow, key: string, meta: Recor
   return meta[key] || aliasMetaFor(bot, meta) || {}
 }
 
+interface ReconciledServerRow {
+  key: string
+  merged: BotMeta & { chat?: unknown; pet?: unknown }
+  mine: Partial<BotMeta>
+  server: BotMeta | null
+}
+
+/** Fold one roster row's server metadata over its local record; null when the
+ *  row cannot correct anything (retained/fenced/absent). */
+function reconcileRowImage(
+  merged: BotMeta & { chat?: unknown; pet?: unknown },
+  mine: Partial<BotMeta>,
+  server: BotMeta | null,
+  hasAvatar: boolean
+): void {
+  if (server?.imageKind === 'shape' && !hasAvatar) {
+    delete merged.image
+  } else if (mine.image) {
+    merged.image = mine.image
+  }
+}
+
+function reconcileServerRow(
+  bot: RosterRow,
+  next: BotMetaSnapshot,
+  fetchedAt: number
+): null | ReconciledServerRow {
+  // A row retained from an earlier paint (its source did not answer this
+  // fetch) is as old as that paint: it cannot correct anything.
+  if (bot.retained || bot.sourceReachable === false) {
+    return null
+  }
+
+  const raw = bot.ui_meta?.['hermes-bots']
+  const server = raw && typeof raw === 'object' ? raw : null
+  const title = serverReportedTitle(bot, server)
+
+  if (!server && title === undefined) {
+    return null
+  }
+
+  const key = botMetaKey(bot)
+
+  if (fetchedAt && fetchedAt < (botMetaWriteAt.get(key) || 0)) {
+    return null
+  }
+
+  // A title alone only corrects an existing record. Minting one would shadow
+  // a configured alias's appearance (botRosterMeta prefers the direct key),
+  // and the row already carries its backend's title.
+  if (!server && !next[key]) {
+    return null
+  }
+
+  const mine = overlayBase(bot, key, next)
+  const merged: BotMeta & { chat?: unknown; pet?: unknown } = { ...mine, ...server }
+
+  // The name is the backend's: a local title it does not carry is stale or
+  // another bot's (a restored record, a legacy name-keyed one), never this
+  // bot's identity.
+  if (title) {
+    merged.title = title
+  } else {
+    delete merged.title
+  }
+
+  reconcileRowImage(merged, mine, server, Boolean(bot.has_avatar))
+  // Legacy canonical-chat pointers (meta.chat) are dead: identity is the
+  // profile's "Bot Chat" registry row, resolved by name. Drop the key on sight
+  // so old ui_meta can never look meaningful again.
+  delete merged.chat
+
+  // Canonical multi-group metadata is authoritative for the compatibility
+  // scalar too. A server-side `group: null` is represented by omission, so
+  // retaining the local scalar would resurrect a membership that another
+  // desktop just removed.
+  if (
+    Array.isArray(server?.groups) &&
+    Object.prototype.hasOwnProperty.call(mine, 'group') &&
+    !Object.prototype.hasOwnProperty.call(server, 'group')
+  ) {
+    delete merged.group
+  }
+
+  return { key, merged, mine, server }
+}
+
+/** Redesign reads its own mirror; feed it the server's appearance without ever
+ *  clearing a local photo (no `image: null` here). */
+function mirrorServerRowAppearance(bot: RosterRow, server: BotMeta, mine: Partial<BotMeta>): void {
+  const appearance: Pick<BotMeta, 'color' | 'image' | 'shape'> = {}
+  const serverColor = (server as Record<string, unknown>).color
+
+  if (typeof serverColor === 'string') {
+    appearance.color = serverColor
+  } else if (serverColor === null) {
+    appearance.color = ''
+  }
+
+  if (typeof server.shape === 'string') {
+    appearance.shape = server.shape
+  }
+
+  if (server.imageKind === 'shape' && !bot.has_avatar) {
+    appearance.image = null
+  } else {
+    const preservedImage =
+      mine.image && !isBackfilledFacePng(mine.image)
+        ? mine.image
+        : typeof server.image === 'string' && !isBackfilledFacePng(server.image)
+          ? server.image
+          : undefined
+
+    if (preservedImage) {
+      appearance.image = preservedImage
+    }
+  }
+
+  if (Object.keys(appearance).length > 0) {
+    mirrorOrbAppearanceToPortal(bot.name, appearance, mirrorConnectionId(bot))
+  }
+}
+
 /** Server ui_meta (per roster row) beats local storage for the compact
  *  fields it carries; local-only fields (avatar image data URL, extracted
  *  pet icon) are PRESERVED — the server copy never includes them, so a
@@ -263,72 +423,25 @@ export function mergeServerMeta(roster: RosterRow[], fetchedAt = 0) {
   }
 
   for (const bot of roster) {
-    // A row retained from an earlier paint (its source did not answer this
-    // fetch) is as old as that paint: it cannot correct anything.
-    if (bot.retained || bot.sourceReachable === false) {
+    const reconciled = reconcileServerRow(bot, next, fetchedAt)
+
+    if (!reconciled) {
       continue
     }
 
-    const raw = bot.ui_meta?.['hermes-bots']
-    const server = raw && typeof raw === 'object' ? raw : null
-    const title = serverReportedTitle(bot, server)
+    const { key, merged, mine, server } = reconciled
 
-    if (server || title !== undefined) {
-      const key = botMetaKey(bot)
+    if (JSON.stringify(next[key] || null) === JSON.stringify(merged)) {
+      continue
+    }
 
-      if (fetchedAt && fetchedAt < (botMetaWriteAt.get(key) || 0)) {
-        continue
-      }
+    next[key] = merged
+    changed = true
 
-      // A title alone only corrects an existing record. Minting one would
-      // shadow a configured alias's appearance (botRosterMeta prefers the
-      // direct key), and the row already carries its backend's title.
-      if (!server && !next[key]) {
-        continue
-      }
-
-      const mine = overlayBase(bot, key, next)
-
-      const merged = {
-        ...mine,
-        ...server
-      }
-
-      // The name is the backend's: a local title it does not carry is stale or
-      // another bot's (a restored record, a legacy name-keyed one), never this
-      // bot's identity.
-      if (title) {
-        merged.title = title
-      } else {
-        delete merged.title
-      }
-
-      // Local-only fields survive the server overlay.
-      if (mine.image) {
-        merged.image = mine.image
-      }
-
-      // Legacy canonical-chat pointers (meta.chat) are dead: identity is the
-      // profile's "Bot Chat" registry row, resolved by name. Drop the key on
-      // sight so old ui_meta can never look meaningful again.
-      delete merged.chat
-
-      // Canonical multi-group metadata is authoritative for the compatibility
-      // scalar too. A server-side `group: null` is represented by omission,
-      // so retaining the local scalar would resurrect a membership that another
-      // desktop just removed.
-      if (
-        Array.isArray(server?.groups) &&
-        Object.prototype.hasOwnProperty.call(mine, 'group') &&
-        !Object.prototype.hasOwnProperty.call(server, 'group')
-      ) {
-        delete merged.group
-      }
-
-      if (JSON.stringify(next[key] || null) !== JSON.stringify(merged)) {
-        next[key] = merged
-        changed = true
-      }
+    // Only on an actual reconciliation, so the 5s roster poll cannot churn
+    // the appearance atoms.
+    if (server) {
+      mirrorServerRowAppearance(bot, server, mine)
     }
   }
 
@@ -491,6 +604,7 @@ export async function deleteBot(bot: RosterRow) {
   rosterWatermarks.delete(botSelectionKey(bot))
   avatarFetchInflight.delete(botMetaKey(bot))
   avatarFaceOnly.delete(botMetaKey(bot))
+  avatarValidated.delete(botMetaKey(bot))
   avatarPushInflight.delete(botMetaKey(bot))
 
   if ($selectedBot.get() === botSelectionKey(bot)) {

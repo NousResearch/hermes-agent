@@ -13,7 +13,7 @@ import { markerPath } from '../update-marker'
 import * as updaterProcess from '../updater-process'
 
 import { type CheckoutStrategyDeps, createCheckoutStrategy } from './checkout'
-import { readSourceUpdate, type SourceUpdate } from './checkout-source'
+import { readSourceUpdate, sourceChannelName, type SourceUpdate } from './checkout-source'
 
 const execute: typeof execFile.__promisify__ = promisify(execFile)
 const repository: string = path.resolve(import.meta.dirname, '../../../..')
@@ -192,7 +192,9 @@ function buildManifest(
   }
 }
 
-it('carries each install channel from Python publication checks into the source handoff', async (): Promise<void> => {
+// One case per channel: each round spawns ~6 cold Python checks (~0.25 s idle, ~1.5 s on a loaded
+// runner), so all three in one case crossed the 30 s hang bound on busy CI runners.
+it.each(['stable', 'canary', 'main'] as const)('carries the %s install channel from Python publication checks into the source handoff', async (scenario: 'stable' | 'canary' | 'main'): Promise<void> => {
   const temporary: string = fs.mkdtempSync(path.join(os.tmpdir(), 'checkout-channel-'))
   const origin: string = path.join(temporary, 'origin')
   const root: string = path.join(temporary, 'checkout')
@@ -411,7 +413,7 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     fs.mkdirSync(path.join(root, '.hermes', 'bin'), { recursive: true })
     fs.writeFileSync(path.join(root, '.hermes', 'bin', 'hermes.exe'), '')
 
-    for (const channel of ['stable', 'canary'] as const) {
+    for (const channel of scenario === 'main' ? [] : [scenario]) {
       await setChannel(channel)
       const sha: string = commits[channel === 'stable' ? 1 : 2]
       const checked: unknown = await strategy.check()
@@ -450,6 +452,13 @@ if not getattr(urllib.request, '_hermes_loopback', False):
       git(['checkout', 'feature/gui'], root)
     }
 
+    if (scenario !== 'main') {
+      return
+    }
+
+    // Start where a canary round ends: canary selected, its hand-off script in place.
+    await setChannel('canary')
+    fs.writeFileSync(script, '')
     // The R2 record, not GitHub metadata, decides availability: retire the
     // canary object and the resolver must fail closed before any handoff.
     responses.delete(`/releases/channels/canary.json`)
@@ -490,3 +499,12 @@ if not getattr(urllib.request, '_hermes_loopback', False):
     fs.rmSync(temporary, { recursive: true, force: true })
   }
 }, 30000)
+
+it('validates sourceChannelName for stable, canary, and main and rejects other names', (): void => {
+  expect(sourceChannelName('stable')).toBe('stable')
+  expect(sourceChannelName('canary')).toBe('canary')
+  expect(sourceChannelName('main')).toBe('main')
+  expect(() => sourceChannelName('beta')).toThrow(/stable, canary, or main/i)
+  expect(() => sourceChannelName('')).toThrow(/stable, canary, or main/i)
+  expect(() => sourceChannelName(null)).toThrow(/stable, canary, or main/i)
+})

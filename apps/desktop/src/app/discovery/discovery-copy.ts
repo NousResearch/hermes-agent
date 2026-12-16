@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 import type { OldNameAlias } from '@/lib/old-name-aliases'
 
@@ -29,6 +30,8 @@ export interface DiscoveryCopy {
   }
   renameItem: { title: string; description: string; action: string }
   updateItem: { title: string; description: string; action: string }
+  /** A routine finished with a result: the card's title is the routine's name, this its line. */
+  routineResult: { description: (agent: string, when: string) => string; action: string }
   newVersion: {
     eyebrow: string
     title: string
@@ -81,6 +84,7 @@ const en: DiscoveryCopy = {
     action: 'Open'
   },
   updateItem: { title: 'Update available', description: 'Install when you’re ready', action: 'Update' },
+  routineResult: { description: (agent, when) => `${agent} · finished ${when}`, action: 'Open' },
   newVersion: {
     eyebrow: 'Update ready',
     title: 'A new version of Hermes is ready',
@@ -134,6 +138,7 @@ const fr: DiscoveryCopy = {
     action: 'Ouvrir'
   },
   updateItem: { title: 'Mise à jour disponible', description: 'Installez quand vous voulez', action: 'Mettre à jour' },
+  routineResult: { description: (agent, when) => `${agent} · terminé ${when}`, action: 'Ouvrir' },
   newVersion: {
     eyebrow: 'Mise à jour prête',
     title: 'Une nouvelle version de Hermes est prête',
@@ -187,6 +192,7 @@ const de: DiscoveryCopy = {
     action: 'Öffnen'
   },
   updateItem: { title: 'Update verfügbar', description: 'Installier es, wann du willst', action: 'Aktualisieren' },
+  routineResult: { description: (agent, when) => `${agent} · fertig ${when}`, action: 'Öffnen' },
   newVersion: {
     eyebrow: 'Update bereit',
     title: 'Eine neue Version von Hermes ist bereit',
@@ -240,6 +246,7 @@ const es: DiscoveryCopy = {
     action: 'Abrir'
   },
   updateItem: { title: 'Actualización disponible', description: 'Instálala cuando quieras', action: 'Actualizar' },
+  routineResult: { description: (agent, when) => `${agent} · terminado ${when}`, action: 'Abrir' },
   newVersion: {
     eyebrow: 'Actualización lista',
     title: 'Hay una nueva versión de Hermes lista',
@@ -293,6 +300,7 @@ const ja: DiscoveryCopy = {
     action: '開く'
   },
   updateItem: { title: 'アップデートあり', description: '準備ができたらインストール', action: 'アップデート' },
+  routineResult: { description: (agent, when) => `${agent} · ${when} 完了`, action: '開く' },
   newVersion: {
     eyebrow: 'アップデート準備完了',
     title: 'Hermes の新しいバージョンの準備ができました',
@@ -346,6 +354,7 @@ const zh: DiscoveryCopy = {
     action: '打开'
   },
   updateItem: { title: '有可用更新', description: '准备好时再安装', action: '更新' },
+  routineResult: { description: (agent, when) => `${agent} · ${when} 完成`, action: '打开' },
   newVersion: {
     eyebrow: '更新已就绪',
     title: 'Hermes 新版本已就绪',
@@ -399,6 +408,7 @@ const zhHant: DiscoveryCopy = {
     action: '開啟'
   },
   updateItem: { title: '有可用更新', description: '準備好時再安裝', action: '更新' },
+  routineResult: { description: (agent, when) => `${agent} · ${when} 完成`, action: '開啟' },
   newVersion: {
     eyebrow: '更新已就緒',
     title: 'Hermes 新版本已就緒',
@@ -452,6 +462,7 @@ const ru: DiscoveryCopy = {
     action: 'Открыть'
   },
   updateItem: { title: 'Доступно обновление', description: 'Установите, когда будете готовы', action: 'Обновить' },
+  routineResult: { description: (agent, when) => `${agent} · завершено ${when}`, action: 'Открыть' },
   newVersion: {
     eyebrow: 'Обновление готово',
     title: 'Новая версия Hermes готова',
@@ -505,6 +516,7 @@ const ar: DiscoveryCopy = {
     action: 'فتح'
   },
   updateItem: { title: 'تحديث متاح', description: 'ثبّته عندما تكون جاهزًا', action: 'تحديث' },
+  routineResult: { description: (agent, when) => `${agent} · اكتمل ${when}`, action: 'فتح' },
   newVersion: {
     eyebrow: 'التحديث جاهز',
     title: 'إصدار جديد من Hermes جاهز',
@@ -535,9 +547,7 @@ const ar: DiscoveryCopy = {
 
 const COPY: Record<BundledLocale, DiscoveryCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function discoveryCopy(locale: string): DiscoveryCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const discoveryCopy = redesignCopy('discovery', COPY)
 
 export function useDiscoveryCopy(): DiscoveryCopy {
   return discoveryCopy(useI18n().locale)

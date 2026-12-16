@@ -211,7 +211,8 @@ async def post_agent_plugin_install(request: Request, body: _AgentPluginInstallB
     result = await _plugin_mutation(lambda: _plugin_action(
         dashboard_install_plugin(
             identifier, force=body.force, enable=body.enable, catalog_name=catalog_name or None,
-            ref=body.ref),
+            ref=body.ref, inspected_sha=body.inspected_sha,
+            capability_consent=body.capability_consent.model_dump() if body.capability_consent is not None else None),
         "Install failed.", rescan=True))
     # Strip internal paths from the response
     result.pop("after_install_path", None)

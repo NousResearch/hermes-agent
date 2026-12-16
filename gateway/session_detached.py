@@ -106,11 +106,15 @@ def running_key(runner, route, session_id) -> str:
     return key if key in (getattr(runner, '_running_agents', None) or {}) else route
 
 
-def chat_running_key(runner, route, entry) -> str:
-    """``running_key`` for the conversation the chat's *route* names (*entry*, its routing entry)."""
+def chat_running_key(runner, route, entry=None) -> str:
+    """Resolve the live key without creating a session when the caller has no routing entry yet."""
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
-    return route if authority is None else running_key(runner, route, authority.logical_owner(entry.session_id))
+    if authority is None:
+        return route
+    if entry is None:
+        entry = runner.session_store.lookup_by_session_key(route)
+    return route if entry is None else running_key(runner, route, authority.logical_owner(entry.session_id))
 
 
 def session_env_source(runner, source):

@@ -491,7 +491,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     def _let_go_of_claim(self, claim: asyncio.Future) -> None:
         if not claim.cancelled() and claim.exception() is None and isinstance(claim.result(), int):
-            self._receipts.abandon([claim.result()])
+            self._receipts.let_go([claim.result()])
 
     async def _hand_off(self, row_ids, reason: str = "") -> bool:
         """Durably mark held claims ``handoff`` right before an effect that must not run twice. False when
@@ -500,23 +500,28 @@ class WebhookAdapter(BasePlatformAdapter):
 
     def _drop_claim(self, receipt: Optional[receipts.DeliveryReceipt], why: str) -> None:
         """A request that ends without filing its answer (cancelled, storage error). An effect that may
-        have started leaves the claim to be quarantined; otherwise the claim is given back."""
+        have started leaves the claim to be quarantined; otherwise nothing was attempted, so the claim
+        is given back without counting toward ``max_delivery_attempts``."""
         if receipt is None or receipt.claim_row is None or receipt.buffered:
             return
-        row = receipt.claim_row
-        self._receipts.abandon([row])
         if receipt.effect_started:
+            self._receipts.let_go([receipt.claim_row])
             return
-        identity = receipt.identity
+        self._abandon_claims([receipt.claim_row], why)
 
-        async def _release() -> None:
-            try:
-                await asyncio.to_thread(self._receipts.release, row, identity, why)
-            except sqlite3.Error:  # kept by the store and landed on its next claim
-                logger.warning("[webhook] Could not give back the claim of delivery %s yet", identity.delivery_id)
-        task = asyncio.get_running_loop().create_task(_release())
+    def _abandon_claims(self, rows, why: str) -> None:
+        """Give back claims whose work was dropped before any effect, off the cancelled caller. The
+        store holds each until its write lands, so a repeat meanwhile is told to retry."""
+        task = asyncio.get_running_loop().create_task(self._abandon_rows(tuple(rows), why))
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+
+    async def _abandon_rows(self, rows, why: str) -> None:
+        for row in rows:
+            try:
+                await asyncio.to_thread(self._receipts.abandon, row, why)
+            except sqlite3.Error:  # kept by the store and landed on its next claim
+                logger.warning("[webhook] Could not give back delivery claim %s yet", row)
 
     async def _replay_response(self, identity: _WebhookDeliveryIdentity, route_name: str) -> web.Response:  # ty: ignore[missing-union-attribute]
         """Answer a repeat of a claimed non-ledger delivery with the receipt it already has, never a second
@@ -936,7 +941,7 @@ class WebhookAdapter(BasePlatformAdapter):
                 await receipts.file_receipt(self._receipts, receipt, response)
             finally:
                 if receipt.claim_row is not None and not receipt.buffered:
-                    self._receipts.abandon([receipt.claim_row])  # settled, or unsettleable: never stuck in flight
+                    self._receipts.let_go([receipt.claim_row])  # settled, or unsettleable: never stuck in flight
                 if receipt.filed is not None:
                     receipt.filed.set()
         return response
@@ -1082,7 +1087,9 @@ class WebhookAdapter(BasePlatformAdapter):
         deliveries are not in the ledger under their own ids, so they are handed off first: if this
         process dies mid-admission they are quarantined, never run again. A refused admission gives every
         claim back, so a resend of any of them is processed; a cancelled task lets go of them (a
-        ``pending`` claim is retaken by the next retry)."""
+        ``pending`` claim is retaken by the next retry). A batch dropped before its admission was
+        invoked (cancelled mid-handoff, a handoff that could not be marked) made no attempt: its claims
+        are abandoned, never counted toward ``max_delivery_attempts``."""
         state = {"started": False}
         claims = tuple(claims)
         batch_ids = (*superseded, delivery_id)
@@ -1099,7 +1106,7 @@ class WebhookAdapter(BasePlatformAdapter):
             if not handed_off:
                 logger.error("[webhook] Coalesced batch %s on route %s could not be handed off; its deliveries "
                              "are given back", delivery_id, route_name)
-                await self._release_batch(claims, profile, route_name, batch_ids, "coalesced batch was not handed off")
+                await self._abandon_rows(claims, "coalesced batch was not handed off")
                 return
             state["started"] = True
             outcome = await self._admit_agent_run(payload, prompt, delivery_id, now, route_config=route_config,
@@ -1115,13 +1122,11 @@ class WebhookAdapter(BasePlatformAdapter):
 
         def _let_go(task: asyncio.Task) -> None:
             # Whatever the task did not settle has no holder left. Cut short before its admission was
-            # invoked, nothing ran: give the claims back. After, the outcome is ambiguous: let go only.
-            self._receipts.abandon(claims)
+            # invoked, nothing ran: give the claims back, uncounted. After, it is ambiguous: let go only.
             if task.cancelled() and not state["started"] and claims:
-                release = asyncio.get_running_loop().create_task(self._release_batch(
-                    claims, profile, route_name, batch_ids, "coalesced batch was cancelled before admission"))
-                self._background_tasks.add(release)
-                release.add_done_callback(self._background_tasks.discard)
+                self._abandon_claims(claims, "coalesced batch was cancelled before admission")
+            else:
+                self._receipts.let_go(claims)
 
         task = asyncio.create_task(_admit_or_log())
         self._background_tasks.add(task)

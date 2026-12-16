@@ -16,6 +16,11 @@ The receipt log answers two questions the in-process idempotency cache could not
   the process) is taken over by the retry; an abandoned ``handoff`` is ``quarantined`` instead,
   because its effect may have happened. Liveness is tracked per claim row id, so a stale holder
   can never settle or release a newer generation of the same delivery.
+* **Did it fail, or was it only dropped?** A claim given back because its effect failed (a
+  refused send, a batch that was not admitted) counts toward ``max_delivery_attempts``. One given
+  back because its work was dropped before any effect was invoked (the request was cancelled
+  mid-handoff, the store could not mark the handoff) is ``abandon``ed: no attempt was made, so the
+  retry still runs even under a cap of one.
 * **What happened to it?** Every authenticated delivery (accepted, duplicate, ignored by the route's
   ``events``/``filters``/``script``, or failed) gets a row with the reason and a link to what it
   started (cron job, delivery target). Payload bodies are never stored. ``hermes webhook history``
@@ -153,6 +158,7 @@ class WebhookReceipts:
         self._lock = threading.Lock()
         # Claims a failed write could not give back, by claim row id. Kept until a later write lands
         # them: a claim that stays held answers the provider's retry as a duplicate although nothing ran.
+        # The identity is set for a failed attempt (counted when it lands) and None for an abandonment.
         self._unreleased: dict[int, tuple[Any, str]] = {}
         # Claim rows (``pending`` / ``handoff``) a request, buffer or batch of THIS process still works
         # on. A row in one of those states that is not in here has no holder left.
@@ -274,10 +280,32 @@ class WebhookReceipts:
             conn.execute("UPDATE receipts SET reason = ? WHERE id = ? AND claim = 1 AND outcome = ?",
                          (reason, row_id, PENDING))
 
-    def abandon(self, row_ids) -> None:
-        """Drop this process's hold on claims whose holder is gone (cancelled, failed to file). No write:
-        a ``pending`` one is retaken by the next retry, a ``handoff`` one is quarantined."""
+    def let_go(self, row_ids) -> None:
+        """Drop this process's hold on claims whose holder is gone (settled, failed to file, or cut short
+        after its effect may have started). No write: a ``pending`` one is retaken by the next retry, a
+        ``handoff`` one is quarantined."""
         self._live.difference_update(int(r) for r in row_ids)
+
+    def abandon(self, row_id: int, reason: str) -> None:
+        """Give back the claim row *row_id* whose work was dropped before any effect was invoked (a
+        request or batch cancelled mid-handoff, a handoff the store could not mark). Not an attempt: no
+        failure is counted, so a cap of one still lets the retry run. Only that generation, and only
+        while it is still ``pending``/``handoff`` (a settled row is never rewritten). The hold is kept
+        until the write lands, so a repeat arriving meanwhile is told to retry, never quarantined."""
+        try:
+            with self._connect() as conn, conn:
+                self._abandon(conn, row_id, reason)
+        except sqlite3.Error:
+            self._remember_unreleased(row_id, None, reason)
+            raise
+        finally:
+            self._live.discard(row_id)
+
+    def _abandon(self, conn: sqlite3.Connection, row_id: int, reason: str) -> None:
+        dropped = conn.execute(
+            "UPDATE receipts SET outcome = ?, reason = ?, claim = 0 WHERE id = ? AND claim = 1 AND outcome IN (?, ?)",
+            (FAILED, reason, row_id, PENDING, HANDOFF)).rowcount
+        self._note_history(conn, dropped)
 
     def recover_abandoned(self) -> int:
         """Close claims an earlier process left mid-flight (a gateway start): a ``pending`` one never
@@ -387,9 +415,9 @@ class WebhookReceipts:
             self._live.difference_update(rows)
 
     def release(self, row_id: int, identity, reason: str) -> None:
-        """Give back the claim row *row_id* whose work was dropped before it took effect (a coalesced batch
-        that was not admitted, a request cut short before its handoff). A newer generation of the same
-        delivery is never touched."""
+        """Give back the claim row *row_id* whose effect failed without taking hold (a coalesced batch
+        whose admission was refused), counting it as a failed attempt. A newer generation of the same
+        delivery is never touched. Work dropped before any effect was invoked is ``abandon``ed instead."""
         try:
             with self._connect() as conn, conn:
                 self._release(conn, row_id, identity, reason)
@@ -407,14 +435,17 @@ class WebhookReceipts:
             self._count_failure(conn, identity.profile, identity.route, identity.delivery_id, time.time())
             self._note_history(conn, released)
 
-    def _remember_unreleased(self, row_id: int, identity, reason: str) -> None:
+    def _remember_unreleased(self, row_id: int, identity: Any, reason: str) -> None:
         with self._lock:
             self._unreleased[row_id] = (identity, reason)
 
     def _drain_unreleased(self, conn: sqlite3.Connection) -> None:
         """Land releases an earlier failed write dropped (caller holds ``_lock`` via ``_connect``)."""
         for row_id, (identity, reason) in list(self._unreleased.items()):
-            self._release(conn, row_id, identity, reason)
+            if identity is None:
+                self._abandon(conn, row_id, reason)
+            else:
+                self._release(conn, row_id, identity, reason)
         self._unreleased.clear()
 
     def record(self, identity, event_type: str, outcome: str, reason: str, ref: str, now: float) -> None:

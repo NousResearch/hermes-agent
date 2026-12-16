@@ -283,3 +283,23 @@ async def test_a_cron_run_whose_start_cannot_be_recorded_never_fires_and_its_ret
     locker.close()
     assert retried[0] == 202 and fired == ["count"]
     assert replay[1]["status"] == "duplicate" and replay[1]["receipt"]["run"] == "completed", replay
+
+
+def test_abandoning_a_claim_counts_no_attempt_and_touches_only_its_unsettled_generation(tmp_path):
+    from gateway.platforms.webhook import _WebhookDeliveryIdentity
+    from gateway.platforms.webhook_receipts import ACCEPTED, Exhausted, WebhookReceipts
+    store = WebhookReceipts(tmp_path / "r.db")
+    identity = _WebhookDeliveryIdentity.from_parts(None, "alerts", "d-1")
+    first = store.claim(identity, "push", 1_000.0, max_attempts=1)
+    assert store.handoff([first], "handed off")
+    store.abandon(first, "cut short before the send")  # handed off, but the send was never invoked
+    second = store.claim(identity, "push", 1_001.0, max_attempts=1)
+    assert isinstance(second, int) and second != first and store.failed_attempts(identity, 1_001.0) == 0
+    store.abandon(first, "late")  # a stale generation never reaches the newer claim
+    store.settle(second, identity, ACCEPTED, "", "", keep_claim=True)
+    store.abandon(second, "late")  # nor rewrites a settled one
+    assert store.claim(identity, "push", 1_002.0, max_attempts=1) is None
+    # A failed effect still spends the attempt.
+    other = _WebhookDeliveryIdentity.from_parts(None, "alerts", "d-2")
+    store.release(store.claim(other, "push", 1_000.0, max_attempts=1), other, "batch was not admitted")
+    assert store.claim(other, "push", 1_001.0, max_attempts=1) == Exhausted(1)

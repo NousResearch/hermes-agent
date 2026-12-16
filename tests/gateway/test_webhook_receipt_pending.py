@@ -118,3 +118,55 @@ async def test_a_buffered_batch_lost_with_its_gateway_is_retaken_and_an_ambiguou
     assert admitted == []
     # A gateway start closes what is left: the batch head (pending, the ledger dedupes it) is given back.
     assert await asyncio.to_thread(_make_adapter(routes=route)._receipts.recover_abandoned) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_delivery_cut_short_during_its_handoff_still_gets_its_one_attempt():
+    """max_delivery_attempts=1: a direct send or a coalesced batch cancelled while its handoff commits
+    never invoked its effect, so it made no attempt and the provider's retry still runs."""
+    sent = []
+    direct = _gateway(sent, max_delivery_attempts=1)
+    batched = _make_adapter(routes={"pr": {**_coalesce_route(key="pull_request.number", window_seconds=60),
+                                           "max_delivery_attempts": 1}})
+    committed, resume = threading.Event(), threading.Event()
+
+    def park_handoff(store):  # the handoff commits; its caller is cancelled before it hears back
+        real = store.handoff
+
+        def handoff_then_stall(*args):
+            try:
+                return real(*args)
+            finally:
+                committed.set()
+                resume.wait(10)
+        store.handoff = handoff_then_stall
+        return real
+
+    async def cancel_once_committed(task):
+        assert await asyncio.to_thread(committed.wait, 10)
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        resume.set()
+
+    real = park_handoff(direct._receipts)
+    await cancel_once_committed(asyncio.ensure_future(direct._handle_webhook(_request("d-cut"))))
+    direct._receipts.handoff = real
+    await async_wait_until(lambda: not direct._background_tasks, timeout=10, what="the claim given back")
+    assert sent == []
+    assert await _post(direct, "d-cut") == (200, "delivered")
+    assert sent == ["alert 1"]
+
+    for delivery in ("b-1", "b-2"):
+        assert await _post(batched, delivery, "pr", _payload(7)) == (202, "coalesced")
+    committed.clear(), resume.clear()
+    real = park_handoff(batched._receipts)
+    flushing = asyncio.ensure_future(batched._coalescer.flush())
+    assert await asyncio.to_thread(committed.wait, 10)
+    for task in list(batched._background_tasks):
+        task.cancel()
+    await asyncio.gather(flushing, return_exceptions=True)
+    resume.set()
+    batched._receipts.handoff = real
+    await async_wait_until(lambda: not batched._background_tasks, timeout=10, what="the batch given back")
+    for delivery in ("b-1", "b-2"):
+        assert await _post(batched, delivery, "pr", _payload(7)) == (202, "coalesced")

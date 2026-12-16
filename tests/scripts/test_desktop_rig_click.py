@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import urllib.request
 from pathlib import Path
 from urllib.parse import quote
@@ -51,6 +52,13 @@ def _chromium() -> str | None:
 
 @pytest.fixture
 def leg(tmp_path: Path):
+    # A pytest node path can be 96 bytes on CI, before Chrome appends its SingletonSocket
+    # suffix. Keep the browser's socket directory short and private, not under the node.
+    with tempfile.TemporaryDirectory(prefix="cdp-") as socket_dir:
+        yield from _browser(tmp_path, socket_dir)
+
+
+def _browser(tmp_path: Path, socket_dir: str):
     exe = _chromium()
     if not exe:
         pytest.skip("no Chromium on PATH (set HERMES_TEST_CHROMIUM)")
@@ -61,13 +69,18 @@ def leg(tmp_path: Path):
          f"--user-data-dir={tmp_path / 'ud'}", "about:blank"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
         # The suite's own environment (guards, fenced resolvers) is not the browser's.
-        env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": str(tmp_path)})
+        env={"HOME": str(tmp_path), "PATH": os.environ.get("PATH", "/usr/bin:/bin"), "TMPDIR": socket_dir})
     try:
         # The stderr banner, not <user-data-dir>/DevToolsActivePort: a confined (snap) Chromium
         # serves DevTools but never writes that file where it was told to.
-        port = wait_until(lambda: (m := DEVTOOLS.search(log.read_text(errors="replace"))) and m.group(1),
-                          timeout=30, interval=0.1,
-                          what=f"DevTools banner (exit={proc.poll()}): {log.read_text(errors='replace')[-800:]}")
+        def ready():
+            output = log.read_text(errors="replace")
+            if proc.poll() is not None:
+                pytest.fail(f"Chromium exited ({proc.returncode}): {output[:1200]}")
+            match = DEVTOOLS.search(output)
+            return match.group(1) if match else None
+
+        port = wait_until(ready, timeout=30, interval=0.1, what="DevTools banner")
         with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=10) as resp:
             page = next(t for t in json.load(resp) if t["type"] == "page")
         driver = Leg("probe", page["webSocketDebuggerUrl"], tmp_path, (800, 400))

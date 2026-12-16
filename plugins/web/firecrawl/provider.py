@@ -213,10 +213,22 @@ def _get_firecrawl_client(capability: Optional[str] = None) -> Any:
         logger.error("Firecrawl client initialization failed: %s", log)
         raise ValueError(message())
     client_mode, kwargs, client_config = resolved
+    self_hosted_extract = (
+        capability == "extract"
+        and client_config[0] == "direct"
+        and kwargs.get("api_url") not in (None, _FIRECRAWL_CLOUD_API_URL)
+    )
+    if self_hosted_extract:
+        client_config = (*client_config, "rest-extract")
     cached = getattr(wt, "_firecrawl_client", None)
     if cached is not None and getattr(wt, "_firecrawl_client_config", None) == client_config:
         return cached
-    wt._firecrawl_client = _KeylessFirecrawlClient(api_url=kwargs["api_url"]) if client_mode == "keyless" else Firecrawl(**kwargs)
+    if self_hosted_extract:
+        wt._firecrawl_client = _SelfHostedFirecrawlScraper(**kwargs)
+    elif client_mode == "keyless":
+        wt._firecrawl_client = _KeylessFirecrawlClient(api_url=kwargs["api_url"])
+    else:
+        wt._firecrawl_client = Firecrawl(**kwargs)
     wt._firecrawl_client_config = client_config
     return wt._firecrawl_client
 
@@ -299,46 +311,29 @@ def _normalize_scrape_metadata(payload: dict[str, Any]) -> dict[str, Any]:
     if isinstance(metadata, dict):
         for key in ("proxyUsed", "proxy_used"):
             val = metadata.get(key)
-            if val is not None and val not in ("basic", "stealth"):
+            if val == "none":
                 metadata[key] = None
     return payload
 
 
-def _scrape_via_rest(client: Any, *, url: str, formats: list[str], timeout: int) -> dict[str, Any]:
-    """Direct ``POST /v2/scrape`` fallback when the SDK fails strict response validation."""
-    http_client = getattr(client, "http_client", None)
-    api_url = (
-        getattr(client, "api_url", None)
-        or getattr(http_client, "api_url", None)
-        or _env("FIRECRAWL_API_URL")
-        or _FIRECRAWL_CLOUD_API_URL
-    ).rstrip("/")
-    api_key = (
-        getattr(client, "api_key", None)
-        or getattr(http_client, "api_key", None)
-        or _env("FIRECRAWL_API_KEY")
-    )
-    headers = {"Content-Type": "application/json"}
-    if api_key:
-        headers["Authorization"] = f"Bearer {api_key}"
-    response = httpx.post(
-        f"{api_url}/v2/scrape",
-        json={"url": url, "formats": formats, "timeout": timeout},
-        headers=headers,
-        timeout=60.0,
-    )
-    response.raise_for_status()
-    return _normalize_scrape_metadata(response.json())
+class _SelfHostedFirecrawlScraper:
+    """Use the configured REST endpoint without re-fetching after SDK validation."""
 
+    def __init__(self, api_url: str, api_key: str = ""):
+        self.api_url = api_url
+        self.headers = {"Content-Type": "application/json"}
+        if api_key:
+            self.headers["Authorization"] = f"Bearer {api_key}"
 
-def _call_scrape(client: Any, *, url: str, formats: list[str], timeout: int) -> Any:
-    try:
-        return client.scrape(url=url, formats=formats, timeout=timeout)
-    except Exception as exc:
-        if "proxy_used" in str(exc) or "proxyUsed" in str(exc):
-            logger.debug("Firecrawl SDK rejected metadata.proxy_used for %s; retrying via REST", url)
-            return _scrape_via_rest(client, url=url, formats=formats, timeout=timeout)
-        raise
+    def scrape(self, *, url: str, formats: list[str], timeout: int) -> dict[str, Any]:
+        response = httpx.post(
+            f"{self.api_url}/v2/scrape",
+            json={"url": url, "formats": formats, "timeout": timeout},
+            headers=self.headers,
+            timeout=60.0,
+        )
+        response.raise_for_status()
+        return _normalize_scrape_metadata(response.json())
 
 
 async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> dict[str, Any]:
@@ -356,8 +351,7 @@ async def _scrape_one(url: str, formats: list[str], format: Optional[str]) -> di
             # client-side wait expires. See #43272.
             scrape_result = await asyncio.wait_for(
                 asyncio.to_thread(
-                    _call_scrape,
-                    _get_firecrawl_client("extract"),
+                    _get_firecrawl_client("extract").scrape,
                     url=url,
                     formats=formats,
                     timeout=60_000,

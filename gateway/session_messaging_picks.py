@@ -138,7 +138,9 @@ def _messaging_route(runner, live):
         model, provider = channel.model or model, channel.provider or provider
     override = runner._session_model_override(live.route) or runner.session_store.get_model_override(live.route) or {}
     model = override.get('model') or model
-    provider, base_url = override.get('provider') or provider, override.get('base_url') or base_url
+    provider = override.get('provider') or provider
+    # A channel or session provider without an explicit endpoint uses its own default.
+    base_url = override.get('base_url') or (base_url if provider == block.get('provider') else None)
     # The wire level clamps per api_mode (a Codex app-server route keeps ``ultra``); config.yaml's
     # api_mode belongs to its own provider only.
     api_mode = override.get('api_mode') or (block.get('api_mode') if provider == block.get('provider') else None)

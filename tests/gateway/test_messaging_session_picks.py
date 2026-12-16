@@ -76,6 +76,22 @@ async def test_a_messaging_chat_opens_with_its_model_and_effort(tmp_path, monkey
 
 
 @pytest.mark.asyncio
+async def test_channel_codex_does_not_inherit_global_openai_endpoint(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    runner, _, _, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        monkeypatch.setattr('gateway.run._load_gateway_config', lambda: {'model': {
+            'default': 'gpt-6.3-astra', 'provider': 'openai-api', 'base_url': 'https://api.openai.com/v1'}})
+        monkeypatch.setattr(runner, '_channel_override_for', lambda source: SimpleNamespace(
+            model=None, provider='openai-codex'))
+        picked = await viewer.dispatch(_mutate(root, fences, 'reasoning', {'effort': 'persistent'}, 'channel'))
+        assert picked.get('result', {}).get('effort') == 'persistent', picked
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_reasoning_pick_on_a_compressed_messaging_chat_is_the_chats_next_turn_level(tmp_path):
     runner, source, route, viewer, root, fences = await _compressed_chat(tmp_path)
     try:

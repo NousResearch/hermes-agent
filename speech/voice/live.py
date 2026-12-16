@@ -69,6 +69,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_LIVE_MODEL = "gpt-live-1.1"
 DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
+MAX_SESSION_INSTRUCTIONS_LENGTH = 32_768
+MAX_SESSION_VOICE_LENGTH = 128
 # Voices the vendor lists for GPT-Live (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.
 GPT_LIVE_VOICES = (
@@ -244,6 +246,26 @@ def gpt_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def validate_session_overrides(
+    *,
+    instructions: Optional[str] = None,
+    voice: Optional[str] = None,
+) -> None:
+    """Reject invalid call-local settings before resolving credentials or contacting a provider."""
+    for name, value, limit in (
+        ("instructions", instructions, MAX_SESSION_INSTRUCTIONS_LENGTH),
+        ("voice", voice, MAX_SESSION_VOICE_LENGTH),
+    ):
+        if value is None:
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"GPT-Live {name} must be a nonblank string")
+        if len(value) > limit:
+            raise ValueError(f"GPT-Live {name} must not exceed {limit} characters")
+    if voice is not None and (voice != voice.strip() or not voice.isprintable()):
+        raise ValueError("GPT-Live voice must be a printable name without surrounding spaces")
+
+
 def build_session_config(
     history: Optional[list] = None,
     *,
@@ -251,7 +273,12 @@ def build_session_config(
     voice: Optional[str] = None,
 ) -> dict[str, Any]:
     """The ``session`` object for ``POST /v1/live/sessions`` (client delegation, WebRTC — the
-    transport negotiates the audio format, so none is set)."""
+    transport negotiates the audio format, so none is set).
+
+    Call instructions append to the native persona and profile instructions; a call voice
+    replaces the profile voice for this session only. None leaves the profile setting intact.
+    """
+    validate_session_overrides(instructions=instructions, voice=voice)
     voice_cfg = voice_section()
     live = _live_section(voice_cfg)
     prompt = live_instructions(live, voice_cfg)
@@ -393,9 +420,11 @@ def create_webrtc_session(
     "sdp": ...}}`` (the ChatGPT call is reshaped to match), plus ``auth_fallback`` when the
     credential the call tried first refused it and the call moved on, and
     ``release_id`` for a session on Nous credits (``release_session`` at hang-up).
-    Raises ``MissingLiveCredential`` for a missing credential and ``RuntimeError`` (with the
-    vendor status/detail and the way out) for a rejected request.
+    Raises ``ValueError`` for invalid call settings, ``MissingLiveCredential`` for a missing
+    credential, and ``RuntimeError`` (with the vendor status/detail and the way out) for a
+    rejected request.
     """
+    validate_session_overrides(instructions=instructions, voice=voice)
     creds = _resolve_credentials(_live_section())
     candidates = creds.candidates
     if not candidates:

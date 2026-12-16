@@ -232,10 +232,15 @@ def _cmd_test(args) -> None:
             print(f"(with matcher filter --for-tool={for_tool})")
         return
 
-    print(f"Firing {len(specs)} hook(s) for event '{event}':\n")
-    for spec in specs:
-        print(f"  → {spec.command}")
-        _print_run_result(shell_hooks.run_once(spec, payload))
+    # Runtime never spawns a hook whose ``when:`` filter rejects the payload, so neither does the test.
+    fires = [s.matches_event(payload) for s in specs]
+    print(f"Firing {sum(fires)} of {len(specs)} hook(s) for event '{event}':\n")
+    for spec, fire in zip(specs, fires):
+        print(f"  → {spec.command}{_when_part(shell_hooks, spec)}")
+        if fire:
+            _print_run_result(shell_hooks.run_once(spec, payload))
+        else:
+            print("      skipped: when filter does not match this payload (it would not fire at runtime)")
         print()
 
 
@@ -330,12 +335,18 @@ def _doctor_one(spec, shell_hooks) -> int:
     # 4. JSON smoke test on a synthetic payload — ONLY when already allowlisted. Otherwise doctor
     # would execute every script in a freshly-pulled config before the user reviewed it, which
     # contradicts the documented workflow ("spot newly-added hooks *before they register*").
+    payload = _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}})
     if not entry:
         print("      ℹ skipped JSON smoke test — not allowlisted yet. "
               "Approve the hook first (via TTY prompt or --accept-hooks), "
               "then re-run `hermes hooks doctor`.")
+    elif not spec.matches_event(payload):
+        # Runtime would never spawn it on this payload; test it with a matching --payload-file.
+        print(f"      ℹ skipped JSON smoke test — the synthetic payload does not match "
+              f"when: {shell_hooks._when_text(spec.when)}. Try "
+              f"`hermes hooks test {spec.event} --payload-file <matching.json>`.")
     elif shell_hooks.script_is_executable(spec.command):
-        result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
+        result = shell_hooks.run_once(spec, payload)
         if result.get("timed_out"):
             problems += 1
             print(f"      ✗ timed out after {result['elapsed_seconds']}s "

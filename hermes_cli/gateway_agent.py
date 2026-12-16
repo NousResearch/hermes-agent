@@ -1522,6 +1522,11 @@ class GatewayAgent:
         elif (out.get("api_calls") or 0) > 0:
             self.spend_ceiling_prior_unmetered = True
 
+        balance = vars(self).get("_invocation_spend")
+        if balance is not None:
+            balance.spent_usd = max(balance.spent_usd, self.spend_ceiling_prior_usd)
+            balance.unmetered |= self.spend_ceiling_prior_unmetered
+
     def _paint_owed(self, turn, out, complete, stream_callback):
         """After a replay gap, the reply once (``owed_reply``): a reuse this terminal showed whole stays
         the only copy; otherwise main's panel shows what streaming did not."""

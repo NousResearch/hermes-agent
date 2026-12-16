@@ -30,6 +30,7 @@ def test_agent_built_for_any_one_shot_path_carries_the_invocation_ceiling(monkey
     """The ceiling is bound where the client agent is built, before either -q or -Q can submit."""
     from hermes_cli import gateway_agent, gateway_tools
 
+    client_type = gateway_agent.GatewayAgent
     monkeypatch.setattr(gateway_agent, "GatewayAgent", lambda **kw: SimpleNamespace(**kw))
     monkeypatch.setattr(gateway_tools, "bind", lambda agent: None)
     host = MagicMock(agent=None, _spend_ceiling=(0.05, True), _resumed=False, _pending_title=None,
@@ -37,6 +38,12 @@ def test_agent_built_for_any_one_shot_path_carries_the_invocation_ceiling(monkey
     host._ensure_runtime_credentials.return_value = True
     assert CLIAgentSetupMixin._init_agent(host) is True
     assert (host.agent.spend_ceiling_usd, host.agent.spend_ceiling_strict) == (0.05, True)
+    client_type._tally_spend(host.agent, {"spend_ceiling": {"estimated_usd": 0.04}})
+    client_type._tally_spend(host.agent, {"api_calls": 1})
+    vars(host)["agent"] = None  # e.g. a one-turn model override rebuilds the client
+    assert CLIAgentSetupMixin._init_agent(host) is True
+    assert host.agent.spend_ceiling_prior_usd == 0.04
+    assert host.agent.spend_ceiling_prior_unmetered is True
 
 
 def test_nonquiet_one_shot_stopped_by_the_ceiling_exits_6_with_its_record(monkeypatch, capsys):

@@ -772,8 +772,8 @@ class CLIAgentSetupMixin:
             self.agent._finite = single_query_mode  # -q/-Q: a finite gateway admission (headless clarify)
             # This invocation's `--max-budget-usd` / `--require-pricing`, bound where the agent is built so
             # every one-shot path (-Q and -q) and every rebuilt agent submits with them.
-            from agent.spend_ceiling import bind as bind_spend_ceiling
-            bind_spend_ceiling(self.agent, *getattr(self, "_spend_ceiling", (None, False)))
+            from agent.spend_ceiling import bind_client
+            bind_client(self, self.agent)
             from hermes_cli.gateway_tools import bind
             bind(self.agent)  # main's dock / status bar / /stop read this session's gateway processes
             # Hydrate credits notices at session OPEN (parity with the TUI) so a depletion

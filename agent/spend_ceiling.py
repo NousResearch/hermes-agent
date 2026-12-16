@@ -12,6 +12,7 @@ per-attempt hook (agent/turn_api_call.py) both ask ``stop_before_call``.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import Any, Optional
 
 # Distinct one-shot exit codes (0 done, 1 failed, 130 interrupted, 75/78 Kanban provider walls).
@@ -32,6 +33,24 @@ def parse_ceiling(value: str) -> float:
     if not math.isfinite(amount) or amount <= 0:
         raise argparse.ArgumentTypeError(f"must be a positive dollar amount: {value!r}")
     return amount
+
+
+@dataclass
+class InvocationSpend:
+    """Kept by the one-shot CLI, not by the replaceable gateway client or the resumed session."""
+
+    spent_usd: float = 0.0
+    unmetered: bool = False
+
+
+def bind_client(cli: Any, client: Any) -> None:
+    ceiling, strict = getattr(cli, "_spend_ceiling", (None, False))
+    if ceiling is None:
+        bind(client, None, False)
+        return
+    balance = vars(cli).setdefault("_invocation_spend", InvocationSpend())
+    client._invocation_spend = balance
+    bind(client, ceiling, strict, balance.spent_usd, balance.unmetered)
 
 
 def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: float = 0.0,

@@ -13,7 +13,9 @@
 //! - outbound delivery: [`PlatformAdapter::send`] chunks long text at 4096
 //!   characters and POSTs each chunk to `{api_base}/{phone_number_id}/messages`
 //!   with a bearer token, redirects disabled, and an SSRF-validated,
-//!   address-pinned connection.
+//!   address-pinned connection. Outbound text is bounded to 256 KiB across at
+//!   most 32 chunks, and the pinned client is reused for every chunk of one
+//!   send batch.
 
 use std::fmt;
 
@@ -44,6 +46,12 @@ const DEFAULT_WHATSAPP_API_BASE: &str = "https://graph.facebook.com/v21.0";
 
 /// WhatsApp Cloud API text message length limit, in characters.
 const WHATSAPP_MAX_TEXT_CHARS: usize = 4_096;
+
+/// Maximum outbound text length accepted for one message, in bytes.
+const MAX_OUTBOUND_BYTES: usize = 256 * 1024;
+
+/// Maximum number of platform chunks produced for one outbound message.
+const MAX_OUTBOUND_CHUNKS: usize = 32;
 
 /// Maximum accepted `hub.challenge` length, in characters.
 const MAX_WEBHOOK_CHALLENGE_CHARS: usize = 512;
@@ -366,8 +374,10 @@ impl WhatsAppAdapter {
                     continue;
                 };
                 if reporting_phone != self.config.phone_number_id {
+                    // Never log the untrusted `phone_number_id` from the
+                    // webhook payload: it is attacker-controlled and could
+                    // smuggle control characters or huge strings into logs.
                     tracing::warn!(
-                        reporting_phone,
                         expected = self.config.phone_number_id,
                         "skipping WhatsApp webhook change for another phone number id"
                     );
@@ -432,12 +442,23 @@ impl WhatsAppAdapter {
         self.auth.pair(WHATSAPP_PLATFORM, sender_id, code)
     }
 
-    /// POST one text message chunk to `{api_base}/{phone_number_id}/messages`.
-    async fn post_message_text(&self, to: &str, body: &str) -> HermesResult<()> {
-        let target = format!(
+    /// `{api_base}/{phone_number_id}/messages` endpoint for outbound texts.
+    fn messages_url(&self) -> String {
+        format!(
             "{}/{}/messages",
             self.config.api_base, self.config.phone_number_id
-        );
+        )
+    }
+
+    /// POST one text message chunk to a pre-resolved, address-pinned Graph API
+    /// endpoint.
+    async fn post_message_text(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        to: &str,
+        body: &str,
+    ) -> HermesResult<()> {
         let payload = serde_json::json!({
             "messaging_product": "whatsapp",
             "recipient_type": "individual",
@@ -445,11 +466,9 @@ impl WhatsAppAdapter {
             "type": "text",
             "text": { "body": body, "preview_url": false },
         });
-        let (url, addrs) = resolve_and_validate(&target, self.config.allow_private).await?;
-        let client = pinned_http_client(url.domain(), &addrs)?;
         post_bearer_json(
-            &client,
-            url.as_str(),
+            client,
+            url,
             self.config.access_token.as_str(),
             &payload,
             "whatsapp messages POST",
@@ -477,8 +496,28 @@ impl PlatformAdapter for WhatsAppAdapter {
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         validate_outbound(&msg, WHATSAPP_PLATFORM)?;
         validate_recipient(&msg.channel_id)?;
-        for chunk in chunk_platform_text(&msg.text, WHATSAPP_MAX_TEXT_CHARS) {
-            self.post_message_text(msg.channel_id.trim(), &chunk)
+        if msg.text.len() > MAX_OUTBOUND_BYTES {
+            return Err(HermesError::Validation(format!(
+                "WhatsApp outbound text must be at most {MAX_OUTBOUND_BYTES} bytes"
+            )));
+        }
+        let chunks = chunk_platform_text(&msg.text, WHATSAPP_MAX_TEXT_CHARS);
+        if chunks.len() > MAX_OUTBOUND_CHUNKS {
+            return Err(HermesError::Validation(format!(
+                "WhatsApp outbound text must be at most {MAX_OUTBOUND_CHUNKS} chunks"
+            )));
+        }
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        // Every chunk posts to the same Cloud API endpoint, so resolve and pin
+        // once for the whole batch instead of per chunk.
+        let target = self.messages_url();
+        let (url, addrs) = resolve_and_validate(&target, self.config.allow_private).await?;
+        let client = pinned_http_client(url.domain(), &addrs)?;
+        let recipient = msg.channel_id.trim();
+        for chunk in &chunks {
+            self.post_message_text(&client, url.as_str(), recipient, chunk)
                 .await?;
         }
         Ok(())
@@ -942,6 +981,48 @@ mod tests {
             .map(|call| call.body["text"]["body"].as_str().unwrap())
             .collect();
         assert_eq!(joined, text);
+    }
+
+    #[tokio::test]
+    async fn send_rejects_oversized_outbound_without_network_io() {
+        let server = MockServer::spawn(StatusCode::OK).await;
+        let adapter = loopback_adapter(&server);
+
+        // Four-byte characters keep the chunk count under the cap, so only the
+        // byte bound can reject this message.
+        let oversized_bytes = "\u{1F600}".repeat(MAX_OUTBOUND_BYTES / 4 + 1);
+        assert!(oversized_bytes.len() > MAX_OUTBOUND_BYTES);
+        assert!(
+            chunk_platform_text(&oversized_bytes, WHATSAPP_MAX_TEXT_CHARS).len()
+                <= MAX_OUTBOUND_CHUNKS
+        );
+        let error = adapter
+            .send(OutboundMessage::new(
+                "whatsapp",
+                "15551234567",
+                &oversized_bytes,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+
+        // One chunk past the cap while still inside the byte bound.
+        let too_many_chunks = "a".repeat(WHATSAPP_MAX_TEXT_CHARS * (MAX_OUTBOUND_CHUNKS + 1));
+        assert!(too_many_chunks.len() <= MAX_OUTBOUND_BYTES);
+        let error = adapter
+            .send(OutboundMessage::new(
+                "whatsapp",
+                "15551234567",
+                &too_many_chunks,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+
+        assert!(
+            server.captured().is_empty(),
+            "rejected messages must never reach the network"
+        );
     }
 
     #[tokio::test]

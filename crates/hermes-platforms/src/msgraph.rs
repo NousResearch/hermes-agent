@@ -16,7 +16,8 @@
 //!   characters and POSTs each chunk as a safe plain-text message
 //!   (`body.contentType = "text"`, never HTML) to the Graph API with a bearer
 //!   token, redirects disabled, and an SSRF-validated, address-pinned
-//!   connection.
+//!   connection. Outbound text is bounded to 256 KiB across at most 32 chunks,
+//!   and the pinned client is reused for every chunk of one send batch.
 
 use std::fmt;
 
@@ -42,6 +43,12 @@ const DEFAULT_MSGRAPH_API_BASE: &str = "https://graph.microsoft.com/v1.0";
 
 /// Microsoft Graph chat message length limit, in characters.
 const MSGRAPH_MAX_TEXT_CHARS: usize = 4_000;
+
+/// Maximum outbound text length accepted for one message, in bytes.
+const MAX_OUTBOUND_BYTES: usize = 256 * 1024;
+
+/// Maximum number of platform chunks produced for one outbound message.
+const MAX_OUTBOUND_CHUNKS: usize = 32;
 
 /// Maximum accepted subscription `validationToken` length, in characters.
 const MAX_VALIDATION_TOKEN_CHARS: usize = 512;
@@ -401,17 +408,20 @@ impl MsGraphAdapter {
         }
     }
 
-    /// POST one plain-text message chunk to the Graph API.
-    async fn post_chat_message(&self, channel: &str, content: &str) -> HermesResult<()> {
-        let target = self.message_url(channel);
+    /// POST one plain-text message chunk to a pre-resolved, address-pinned
+    /// Graph API endpoint.
+    async fn post_chat_message(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        content: &str,
+    ) -> HermesResult<()> {
         let payload = serde_json::json!({
             "body": { "contentType": "text", "content": content },
         });
-        let (url, addrs) = resolve_and_validate(&target, self.config.allow_private).await?;
-        let client = pinned_http_client(url.domain(), &addrs)?;
         post_bearer_json(
-            &client,
-            url.as_str(),
+            client,
+            url,
             self.config.access_token.as_str(),
             &payload,
             "Microsoft Graph message POST",
@@ -439,8 +449,27 @@ impl PlatformAdapter for MsGraphAdapter {
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
         validate_outbound(&msg, MSGRAPH_PLATFORM)?;
         let channel = validate_channel_id(&msg.channel_id)?;
-        for chunk in chunk_platform_text(&msg.text, MSGRAPH_MAX_TEXT_CHARS) {
-            self.post_chat_message(channel, &chunk).await?;
+        if msg.text.len() > MAX_OUTBOUND_BYTES {
+            return Err(HermesError::Validation(format!(
+                "Microsoft Graph outbound text must be at most {MAX_OUTBOUND_BYTES} bytes"
+            )));
+        }
+        let chunks = chunk_platform_text(&msg.text, MSGRAPH_MAX_TEXT_CHARS);
+        if chunks.len() > MAX_OUTBOUND_CHUNKS {
+            return Err(HermesError::Validation(format!(
+                "Microsoft Graph outbound text must be at most {MAX_OUTBOUND_CHUNKS} chunks"
+            )));
+        }
+        if chunks.is_empty() {
+            return Ok(());
+        }
+        // Every chunk posts to the same Graph endpoint, so resolve and pin once
+        // for the whole batch instead of per chunk.
+        let target = self.message_url(channel);
+        let (url, addrs) = resolve_and_validate(&target, self.config.allow_private).await?;
+        let client = pinned_http_client(url.domain(), &addrs)?;
+        for chunk in &chunks {
+            self.post_chat_message(&client, url.as_str(), chunk).await?;
         }
         Ok(())
     }
@@ -939,6 +968,48 @@ mod tests {
             .map(|call| call.body["body"]["content"].as_str().unwrap())
             .collect();
         assert_eq!(joined, text);
+    }
+
+    #[tokio::test]
+    async fn send_rejects_oversized_outbound_without_network_io() {
+        let server = MockServer::spawn(StatusCode::OK).await;
+        let adapter = loopback_adapter(&server);
+
+        // Four-byte characters keep the chunk count under the cap, so only the
+        // byte bound can reject this message.
+        let oversized_bytes = "\u{1F600}".repeat(MAX_OUTBOUND_BYTES / 4 + 1);
+        assert!(oversized_bytes.len() > MAX_OUTBOUND_BYTES);
+        assert!(
+            chunk_platform_text(&oversized_bytes, MSGRAPH_MAX_TEXT_CHARS).len()
+                <= MAX_OUTBOUND_CHUNKS
+        );
+        let error = adapter
+            .send(OutboundMessage::new(
+                "msgraph",
+                "19:abc@thread.tacv2",
+                &oversized_bytes,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+
+        // One chunk past the cap while still inside the byte bound.
+        let too_many_chunks = "b".repeat(MSGRAPH_MAX_TEXT_CHARS * (MAX_OUTBOUND_CHUNKS + 1));
+        assert!(too_many_chunks.len() <= MAX_OUTBOUND_BYTES);
+        let error = adapter
+            .send(OutboundMessage::new(
+                "msgraph",
+                "19:abc@thread.tacv2",
+                &too_many_chunks,
+            ))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error}");
+
+        assert!(
+            server.captured().is_empty(),
+            "rejected messages must never reach the network"
+        );
     }
 
     #[tokio::test]

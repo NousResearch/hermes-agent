@@ -198,7 +198,10 @@ def _install_backend(sid: str, backend: ComputerUseBackend, permission_mode: str
     _backend_displays[sid] = desktop_identity()
     _backend_call_locks[sid] = threading.RLock()
     from bots.desktop.runtime import idle_stop_seconds
-    _backend_idle_limits[sid], _backend_last_used[sid] = idle_stop_seconds(), time.monotonic()
+    # A device="user" backend (``<sid>#<task>``) drives the user's computer, not this Bot Desktop: its
+    # daemon's own watchdog ends it, so this machine's screen window never applies to it.
+    device = "#" in sid.partition("@")[0]
+    _backend_idle_limits[sid], _backend_last_used[sid] = (0.0 if device else idle_stop_seconds()), time.monotonic()
     from hermes_constants import get_hermes_home_override
     _backend_homes[sid] = get_hermes_home_override()  # the profile only: a whole context would pin the call's objects
     if _backend_idle_limits[sid] > 0 and not _idle_sweeper_started.is_set():

@@ -12,9 +12,12 @@ sections current in the conversation (``core/src/context/world_state/persistent_
   (deadline-only update); leaving Persistent says the budget no longer applies.
 
 Codex records those updates into history once. Hermes rebuilds ``input`` from its transcript on
-every request, so this module keeps a per-agent ledger of the update items and the position they
+every request, so this module keeps a per-session ledger of the update items and the position they
 were first sent at, replays them byte-identically (prompt cache stays warm), and appends only the
-diff for this request. A rewritten prefix (compaction, history edit) drops the stale ledger and the
+diff for this request. The ledger is durable session data (``state_meta`` key
+``codex.persistent_turn.v1.<session_id>``), so an evicted/rebuilt agent -- a reasoning change through
+``session.mutate`` evicts the cached agent, as does resume -- still replays what was sent and still
+sends the removal notices when leaving Persistent. Only texts this module generates are restored. A rewritten prefix (compaction, history edit) drops the stale ledger and the
 current state is sent in full, matching Codex's fresh-window behaviour.
 """
 from __future__ import annotations
@@ -32,6 +35,8 @@ REPLACEMENT_NOTICE = "These persistent-mode instructions replace all previously 
 REMOVAL_NOTICE = "The previously provided persistent-mode instructions no longer apply."
 BUDGET_REMOVAL_NOTICE = "The previous reasoning budget and deadline no longer apply."
 STATE_ATTR = "_codex_persistent_turn_state"
+SAVED_ATTR = "_codex_persistent_turn_saved"
+META_PREFIX = "codex.persistent_turn.v1."
 
 # Used only on an unavailable catalog. Do not advertise tools the client may not have.
 BUNDLED_PERSISTENT_INSTRUCTIONS = """## Proactivity
@@ -187,6 +192,86 @@ def _budget_update(state: PersistentTurnState, budget: Optional[dict], now: floa
     return f"<developer_instructions>{budget['instructions']}</developer_instructions>\n\n{message}"
 
 
+def _meta_store(agent: Any) -> Any:
+    db = getattr(agent, "_session_db", None)
+    store = getattr(db, "state_meta", None)
+    return store if store is not None and callable(getattr(store, "get", None)) else None
+
+
+def _generated_text(text: Any) -> bool:
+    return isinstance(text, str) and (text.startswith((PERSISTENT_OPEN, "<developer_instructions>"))
+                                      or text in (REMOVAL_NOTICE, BUDGET_REMOVAL_NOTICE))
+
+
+def _state_to_json(state: PersistentTurnState) -> str:
+    data = {k: getattr(state, k) for k in ("session_id", "mode_known", "mode_hash", "budget_known",
+                                           "budget_instr_hash", "budget_deadline_hash", "turn_id",
+                                           "turn_start", "renewal")}
+    data["catalog"] = list(state.catalog) if state.catalog is not None else None
+    data["ledger"] = [{"anchor": e.anchor, "prefix_hash": e.prefix_hash, "span": e.span,
+                       "texts": [i["content"][0]["text"] for i in e.items]} for e in state.ledger]
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
+
+
+def _state_from_json(raw: Optional[str], session_id: Any) -> Optional[PersistentTurnState]:
+    """Rebuild a saved state; anything malformed or foreign is ignored (the next request sends full context)."""
+    try:
+        data = json.loads(raw) if raw else None
+        if not isinstance(data, dict) or data.get("session_id") != session_id:
+            return None
+        ledger = []
+        for e in data.get("ledger") or ():
+            texts = e["texts"]
+            if not (isinstance(e["anchor"], int) and isinstance(e["span"], int) and isinstance(e["prefix_hash"], str)
+                    and isinstance(texts, list) and texts and all(_generated_text(t) for t in texts)):
+                return None
+            ledger.append(_Ledger(e["anchor"], e["prefix_hash"], [_developer(t) for t in texts], e["span"]))
+        catalog = data.get("catalog")
+        state = PersistentTurnState(
+            session_id=session_id, mode_known=bool(data.get("mode_known")), mode_hash=data.get("mode_hash"),
+            budget_known=bool(data.get("budget_known")), budget_instr_hash=data.get("budget_instr_hash"),
+            budget_deadline_hash=data.get("budget_deadline_hash"), turn_id=data.get("turn_id"),
+            turn_start=data.get("turn_start"), renewal=data.get("renewal"),
+            catalog=tuple(catalog) if isinstance(catalog, list) and len(catalog) == 2 else None, ledger=ledger)
+        for name in ("mode_hash", "budget_instr_hash", "budget_deadline_hash", "turn_id"):
+            if getattr(state, name) is not None and not isinstance(getattr(state, name), str):
+                return None
+        for name in ("turn_start", "renewal"):
+            if getattr(state, name) is not None and not isinstance(getattr(state, name), (int, float)):
+                return None
+        return state
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _load_state(agent: Any, session_id: Any) -> Optional[PersistentTurnState]:
+    store = _meta_store(agent)
+    if store is None or not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        raw = store.get(META_PREFIX + session_id)
+    except Exception:  # a store outage must not fail the request; this request starts fresh
+        return None
+    state = _state_from_json(raw, session_id)
+    if state is not None:
+        setattr(agent, SAVED_ATTR, raw)
+    return state
+
+
+def _save_state(agent: Any, state: PersistentTurnState) -> None:
+    store = _meta_store(agent)
+    if store is None or not isinstance(state.session_id, str) or not state.session_id:
+        return
+    raw = _state_to_json(state)
+    if getattr(agent, SAVED_ATTR, None) == raw:
+        return
+    try:
+        store.set(META_PREFIX + state.session_id, raw)
+        setattr(agent, SAVED_ATTR, raw)
+    except Exception:  # keep the in-memory ledger; the next request retries the write
+        pass
+
+
 def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model: Any = None,
                                 now: Optional[float] = None) -> dict[str, Any]:
     """Add Codex Persistent turn context to a final direct Codex OAuth Responses request, in place.
@@ -208,10 +293,13 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     if not persistent_turn_eligible(agent, effective_model):
         return api_kwargs
     active = _persistent_requested(api_kwargs)
-    if not isinstance(items, list) or (state is None and not active):
+    if not isinstance(items, list):
         return api_kwargs
-    if state is None:
-        state = PersistentTurnState(session_id=session_id)
+    if state is None:  # a rebuilt agent (eviction after a reasoning change, resume) picks up the session's ledger
+        state = _load_state(agent, session_id)
+        if state is None and not active:
+            return api_kwargs
+        state = state or PersistentTurnState(session_id=session_id)
         setattr(agent, STATE_ATTR, state)
     now = time.time() if now is None else float(now)
     base = list(items)
@@ -239,6 +327,7 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
         span = min(anchor + 1, len(base))
         state.ledger.append(_Ledger(anchor, _hash(base[:span]), [_developer(text) for text in updates], span))
 
+    _save_state(agent, state)
     if not state.ledger:
         return api_kwargs
     rebuilt, cursor = [], 0
@@ -253,5 +342,6 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
 
 def reset_codex_persistent_turn(agent: Any) -> None:
     """Forget the ledger (new session / ``/new``); the next Persistent request sends full context."""
-    if hasattr(agent, STATE_ATTR):
-        delattr(agent, STATE_ATTR)
+    for attr in (STATE_ATTR, SAVED_ATTR):
+        if hasattr(agent, attr):
+            delattr(agent, attr)

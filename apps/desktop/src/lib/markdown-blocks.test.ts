@@ -225,6 +225,22 @@ describe('parseMarkdownIntoBlocksCached', () => {
 })
 
 describe('referenceBlocks', () => {
+  it('keeps encoded labels distinct and uses the first definition even inside a quote', () => {
+    const refs = '[manual][A&B] and [other][A&amp;B]'
+    const defs = '[A&amp;B]: https://example.org/one\n[A&B]: https://example.org/two'
+    const [block] = referenceBlocks([refs, defs])
+    expect(block.toLowerCase()).toContain('[a&b]: <https://example.org/two>')
+    expect(block.toLowerCase()).toContain('[a&amp;b]: <https://example.org/one>')
+    const duplicate = ['[3]: https://example.org/a\n\n', '> [manual][3]\n>\n> [3]: https://example.org/b']
+    expect(referenceBlocks(duplicate)).toEqual([duplicate.join('')])
+  })
+
+  it('never reuses normalized block offsets in a growing CRLF reply', () => {
+    const initial = 'Long CRLF block.\r\n\r\n'.repeat(140) + 'Tail\r\n\r\nBody.'
+    parseMarkdownIntoBlocksCached(initial)
+    expect(parseMarkdownIntoBlocksCached(`${initial}[1]`)).toEqual(parseMarkdownIntoBlocks(`${initial}[1]`))
+  })
+
   it('appends only the definitions a block uses, keeping the raw split and identities intact', () => {
     const text = [
       'Read the [manual][3] and [Guide].',

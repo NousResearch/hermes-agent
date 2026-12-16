@@ -1,7 +1,4 @@
 import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
-import remarkGfm from 'remark-gfm'
-import remarkParse from 'remark-parse'
-import { unified } from 'unified'
 
 import {
   citationMarkerIds,
@@ -14,7 +11,11 @@ import {
   replaceProseCitationMarkers,
   splitInlineCode
 } from '@/lib/citation-sources'
-import { parseMarkdownIntoBlocksCached, referenceBlocks } from '@/lib/markdown-blocks'
+import {
+  referenceParser as markdownParser,
+  parseMarkdownIntoBlocksCached,
+  referenceBlocks
+} from '@/lib/markdown-blocks'
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
 import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
@@ -832,7 +833,6 @@ const BRACKETED_NUMBER_RE = /\[(?=[\d\s,]+\])/g
 // before file routing could encode it into a destination. Text already holding
 // the mark is left as it is.
 const LINK_MARKER_PARK = '\uE005'
-const markdownParser = unified().use(remarkParse).use(remarkGfm).freeze()
 type MarkdownRoot = ReturnType<typeof markdownParser.parse>
 type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number]
 

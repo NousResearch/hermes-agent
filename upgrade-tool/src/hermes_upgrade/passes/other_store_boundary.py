@@ -8,16 +8,19 @@ from functools import wraps
 from hermes_upgrade.passes.api import Deviation
 
 INTEGRITY = Deviation(
-    "other-stores-original-integrity",
-    "Leave an originally damaged SQLite store untouched",
-    "The engine cannot publish a stage whose original fails SQLite integrity checking",
-    "other-stores.md: proposed original-store integrity guard (G4-6)",
+    "Q07",
+    "Keep a pre-damaged SQLite member unchanged and continue with siblings",
+    "The tagged initializer can write before encountering or without reading the damaged pages",
+    "PASSES.md Q07",
 )
 
 
 @dataclass(frozen=True)
 class _Refusal:
     reason: str
+    # Q07 covers a failed original integrity check and non-database bytes; a
+    # failed opener (stored permissions, OS error) is reported by path only.
+    damage: str = "other-store-open"
 
 
 def _check_readable(db):
@@ -55,11 +58,15 @@ def protect(binding, variants):
                     _check_readable(reader)
                     # Binding only opens for write after a slot probes pending.
                     if write and reader.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-                        refusal = _Refusal("original failed SQLite integrity checking")
+                        refusal = _Refusal("original failed SQLite integrity checking", "Q07")
                 if write and refusal is None and _unwritable(home, key):
                     refusal = _Refusal("stored permissions prevent opening for write")
                 if refusal is None:
                     work = stack.enter_context(binding.open_work(ctx, member, write, machine))
+            except sqlite3.DatabaseError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xFF
+                damaged = code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB)
+                refusal = _Refusal("could not open SQLite store", "Q07" if damaged else "other-store-open")
             except (sqlite3.Error, OSError):
                 refusal = _Refusal("could not open SQLite store")
             if refusal is not None:
@@ -91,7 +98,7 @@ def _wrap(fn, *, probe):
         if isinstance(state.extra, _Refusal):
             if probe:
                 return True
-            state.stop("other-store-open", f"{state.key}: {state.extra.reason}.")
+            state.stop(state.extra.damage, f"{state.key}: {state.extra.reason}.")
         return fn(db, state)
 
     return call

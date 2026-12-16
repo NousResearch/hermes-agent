@@ -66,6 +66,8 @@ def test_damaged_store_does_not_block_healthy_profile(tmp_path, name, target, ke
     original = bad.read_bytes(), bad.stat().st_ino
     owed = execute(tmp_path, name, target)
     assert len(owed) == 1 and owed[0].kind == 'damaged' and key in owed[0].message
+    # PASSES.md Q07: pre-existing damage is reported under its audit ID, path only.
+    assert owed[0].message.startswith('Q07: ')
     assert (bad.read_bytes(), bad.stat().st_ino) == original
     assert good.read_bytes() != original_good
 
@@ -86,6 +88,8 @@ def test_unwritable_opener_keeps_original(tmp_path, name, target, key, entry):
     try:
         owed = execute(root, name, target)
         assert len(owed) == 1 and owed[0].kind == 'damaged' and key in owed[0].message
+        # A failed opener is not Q07 damage: the original is intact.
+        assert not owed[0].message.startswith('Q07')
         assert (bad.read_bytes(), bad.stat().st_ino) == original
     finally:
         readonly.chmod(0o644 if entry == 'file' else 0o755)

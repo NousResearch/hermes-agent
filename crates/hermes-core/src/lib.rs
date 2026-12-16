@@ -158,6 +158,67 @@ mod tests {
     }
 
     #[test]
+    fn mcp_server_pins_require_lowercase_digests_and_valid_tool_keys() {
+        let valid_digest = "0123456789abcdef".repeat(4);
+        let mut config = HermesConfig::default();
+        config.mcp_servers.insert(
+            "strict".to_owned(),
+            McpServerConfig {
+                command: Some("mcp-server".to_owned()),
+                ..McpServerConfig::default()
+            },
+        );
+        let server = config.mcp_servers.get_mut("strict").unwrap();
+        server
+            .pinned_tool_hashes
+            .insert("fleet_health".to_owned(), valid_digest.clone());
+        config.validate().unwrap();
+
+        for invalid_digest in [
+            valid_digest.to_uppercase(),
+            "g".repeat(64),
+            valid_digest[..valid_digest.len() - 1].to_owned(),
+        ] {
+            config
+                .mcp_servers
+                .get_mut("strict")
+                .unwrap()
+                .pinned_tool_hashes
+                .insert("fleet_health".to_owned(), invalid_digest);
+            let error = config.validate().unwrap_err().to_string();
+            assert!(
+                error.contains("lowercase 64-character SHA-256 hex digest"),
+                "{error}"
+            );
+            config
+                .mcp_servers
+                .get_mut("strict")
+                .unwrap()
+                .pinned_tool_hashes
+                .insert("fleet_health".to_owned(), valid_digest.clone());
+        }
+
+        for invalid_tool in [
+            String::new(),
+            "bad tool".to_owned(),
+            "bad\u{009b}\x1btool".to_owned(),
+            "a".repeat(257),
+        ] {
+            let server = config.mcp_servers.get_mut("strict").unwrap();
+            server.pinned_tool_hashes.clear();
+            server
+                .pinned_tool_hashes
+                .insert(invalid_tool, valid_digest.clone());
+            let error = config.validate().unwrap_err().to_string();
+            assert!(
+                error.contains("invalid pinned_tool_hashes tool key"),
+                "{error}"
+            );
+            assert!(!error.chars().any(char::is_control), "{error:?}");
+        }
+    }
+
+    #[test]
     fn secret_scope_persists_quotes_and_redacts() {
         let dir = tempdir().unwrap();
         let env_path = dir.path().join(".env");

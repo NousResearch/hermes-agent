@@ -102,13 +102,13 @@ impl JsonRpcResponse {
         if self.jsonrpc != "2.0" {
             return Err(HermesError::Protocol(format!(
                 "unsupported JSON-RPC version '{}'",
-                self.jsonrpc
+                sanitize_mcp_error_text(&self.jsonrpc)
             )));
         }
         if self.id != json!(expected_id) {
             return Err(HermesError::Protocol(format!(
                 "MCP response id {} does not match request id {expected_id}",
-                self.id
+                sanitize_mcp_error_text(&self.id.to_string())
             )));
         }
         if let Some(error) = self.error {
@@ -245,7 +245,7 @@ impl ToolPinStore {
         let expected = pins.get(&descriptor.name).ok_or_else(|| {
             HermesError::Security(format!(
                 "MCP tool '{}' has no established pin",
-                descriptor.name
+                sanitize_mcp_error_text(&descriptor.name)
             ))
         })?;
         verify_hash(&descriptor.name, expected, &actual)
@@ -343,7 +343,8 @@ fn pin_and_filter_discovered(
 fn verify_hash(name: &str, expected: &str, actual: &str) -> HermesResult<()> {
     if expected != actual {
         return Err(HermesError::Security(format!(
-            "MCP tool rug pull detected for '{name}': descriptor SHA-256 changed from {expected} to {actual}"
+            "MCP tool rug pull detected for '{}': descriptor SHA-256 changed from {expected} to {actual}",
+            sanitize_mcp_error_text(name)
         )));
     }
     Ok(())
@@ -963,14 +964,14 @@ impl Tool for McpToolAdapter {
             .ok_or_else(|| {
                 HermesError::Security(format!(
                     "MCP tool '{}' disappeared during the session",
-                    self.descriptor.name
+                    sanitize_mcp_error_text(&self.descriptor.name)
                 ))
             })?;
         self.client.pin_store().verify(current)?;
         if current != &self.descriptor {
             return Err(HermesError::Security(format!(
                 "MCP tool '{}' descriptor changed during the session",
-                self.descriptor.name
+                sanitize_mcp_error_text(&self.descriptor.name)
             )));
         }
         let result = self.client.call_tool(&self.descriptor.name, args).await?;
@@ -1160,6 +1161,89 @@ mod tests {
     }
 
     #[test]
+    fn pin_verification_errors_strip_controls_from_tool_names() {
+        let raw_name = "fleet\u{009b}\x1b_health";
+        let missing_pin = ToolPinStore::new()
+            .verify(&test_descriptor(raw_name))
+            .unwrap_err()
+            .to_string();
+        assert!(missing_pin.contains("fleet_health"));
+        assert!(!missing_pin.chars().any(char::is_control));
+
+        let mismatch = verify_hash(raw_name, "expected", "actual")
+            .unwrap_err()
+            .to_string();
+        assert!(mismatch.contains("fleet_health"));
+        assert!(!mismatch.chars().any(char::is_control));
+    }
+
+    #[test]
+    fn json_rpc_protocol_errors_strip_controls_from_server_fields() {
+        for response in [
+            JsonRpcResponse {
+                jsonrpc: "2.0\u{009b}\x1b".to_owned(),
+                id: json!(1),
+                result: None,
+                error: None,
+            },
+            JsonRpcResponse {
+                jsonrpc: "2.0".to_owned(),
+                id: json!("1\u{009b}\x1b"),
+                result: None,
+                error: None,
+            },
+        ] {
+            let error = response.into_result(1).unwrap_err().to_string();
+            assert!(!error.chars().any(char::is_control), "{error:?}");
+        }
+    }
+
+    struct EmptyDiscoveryClient {
+        pins: Arc<ToolPinStore>,
+    }
+
+    #[async_trait::async_trait]
+    impl McpClient for EmptyDiscoveryClient {
+        async fn list_tools(&self) -> HermesResult<Vec<McpToolDescriptor>> {
+            Ok(Vec::new())
+        }
+
+        async fn call_tool(&self, _name: &str, _arguments: Value) -> HermesResult<Value> {
+            unreachable!("empty discovery must fail before calling the remote tool")
+        }
+
+        fn pin_store(&self) -> &Arc<ToolPinStore> {
+            &self.pins
+        }
+    }
+
+    fn test_tool_context(root: &std::path::Path) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
+            Arc::new(hermes_terminal::LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(hermes_storage::StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: hermes_core::SessionId::generate(),
+            secrets: Arc::new(hermes_core::SecretScope::in_memory()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[test]
     fn strict_pin_store_rejects_unpinned_and_mismatched_descriptors_atomically() {
         let pinned = test_descriptor("fleet_health");
         let pins = BTreeMap::from([(pinned.name.clone(), pinned.pin_hash().unwrap())]);
@@ -1346,5 +1430,25 @@ mod tests {
         assert!(matches!(dup_err, HermesError::Security(_)), "{dup_err}");
         assert!(dup_err.to_string().contains("dup31m"));
         assert!(!dup_err.to_string().contains('\u{009b}'));
+    }
+
+    #[tokio::test]
+    async fn adapter_discovery_errors_strip_controls_from_tool_names() {
+        let client = Arc::new(EmptyDiscoveryClient {
+            pins: Arc::new(ToolPinStore::new()),
+        });
+        let adapter =
+            McpToolAdapter::new(client, test_descriptor("fleet\u{009b}\x1b_health")).unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let context = test_tool_context(directory.path());
+
+        let error = adapter
+            .execute(json!({}), &context)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("fleet_health"));
+        assert!(error.contains("disappeared during the session"));
+        assert!(!error.chars().any(char::is_control), "{error:?}");
     }
 }

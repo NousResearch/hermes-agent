@@ -471,7 +471,7 @@ pub(crate) async fn register_mcp_tools(
         return;
     }
     let env_require_pins = mcp_require_pins_setting(secrets);
-    let rs_worch_server_name = std::env::var("HERMES_RS_WORCH_SERVER_NAME").ok();
+    let rs_worch_server_name = secrets.get("HERMES_RS_WORCH_SERVER_NAME");
     let mut prefix_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
     for (name, server) in &config.mcp_servers {
@@ -492,7 +492,11 @@ pub(crate) async fn register_mcp_tools(
         else {
             continue;
         };
-        let token_env = mcp_token_env(name, server, rs_worch_server_name.as_deref());
+        let token_env = mcp_token_env(
+            name,
+            server,
+            rs_worch_server_name.as_ref().map(|value| value.as_str()),
+        );
         let credential = if let Some(key) = token_env {
             let token = secrets.get(&key);
             if token.is_none() && server.bearer_token_env.is_some() {

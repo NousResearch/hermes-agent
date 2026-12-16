@@ -409,6 +409,14 @@ impl Default for McpServerConfig {
     }
 }
 
+fn is_valid_mcp_tool_name(tool: &str) -> bool {
+    !tool.is_empty()
+        && tool.len() <= 256
+        && !tool
+            .chars()
+            .any(|character| character.is_control() || character.is_whitespace())
+}
+
 fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()> {
     if name.is_empty()
         || name.len() > 128
@@ -479,20 +487,24 @@ fn validate_mcp_server(name: &str, server: &McpServerConfig) -> HermesResult<()>
         }
     }
     for (tool, digest) in &server.pinned_tool_hashes {
-        if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        if !is_valid_mcp_tool_name(tool) {
             return Err(HermesError::Config(format!(
-                "MCP server '{name}' pin for tool '{tool}' must be a 64-character SHA-256 hex digest"
+                "MCP server '{name}' has an invalid pinned_tool_hashes tool key; expected 1..=256 non-whitespace, non-control characters"
+            )));
+        }
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+        {
+            return Err(HermesError::Config(format!(
+                "MCP server '{name}' pin for tool '{tool}' must be a lowercase 64-character SHA-256 hex digest"
             )));
         }
     }
     let mut seen_allowed = BTreeSet::new();
     for tool in &server.allowed_tools {
-        if tool.is_empty()
-            || tool.len() > 256
-            || tool
-                .chars()
-                .any(|character| character.is_control() || character.is_whitespace())
-        {
+        if !is_valid_mcp_tool_name(tool) {
             return Err(HermesError::Config(format!(
                 "MCP server '{name}' has an invalid allowed_tools entry; expected 1..=256 non-whitespace, non-control characters"
             )));

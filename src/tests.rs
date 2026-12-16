@@ -2142,9 +2142,11 @@ mod deployment_contract_tests {
 
     #[tokio::test]
     async fn rs_worch_bearer_attaches_to_default_and_custom_server_names() {
-        for (server_name, bearer_env) in
-            [("rs-worch", None), ("custom-worch", Some("RS_WORCH_TOKEN"))]
-        {
+        for (server_name, bearer_env, scoped_rs_worch_name) in [
+            ("rs-worch", None, None),
+            ("custom-worch", Some("RS_WORCH_TOKEN"), None),
+            ("scoped-custom-worch", None, Some("scoped-custom-worch")),
+        ] {
             let (endpoint, authorization) = bearer_probe().await;
             let mut config = HermesConfig::default();
             config.mcp_servers.insert(
@@ -2162,6 +2164,11 @@ mod deployment_contract_tests {
             secrets
                 .set("RS_WORCH_TOKEN", "synthetic-rs-worch-token")
                 .unwrap();
+            if let Some(custom_name) = scoped_rs_worch_name {
+                secrets
+                    .set("HERMES_RS_WORCH_SERVER_NAME", custom_name)
+                    .unwrap();
+            }
             let mut registry = hermes_tools::ToolRegistry::new();
             crate::app::register_mcp_tools(&config, &secrets, &mut registry).await;
             assert_eq!(

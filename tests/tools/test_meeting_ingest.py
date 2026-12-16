@@ -131,6 +131,41 @@ def test_mcp_served_meeting_tool_is_identified_by_its_registered_name(monkeypatc
             assert sid not in policy.marks  # ordinary MCP tool: no marker
 
 
+def test_same_server_key_in_two_profiles_reads_each_profiles_raw_tool_name(monkeypatch, tmp_path):
+    """``meet_transcript`` and ``meet-transcript`` both normalize to ``mcp__meet__meet_transcript``; each
+    profile's registration of server ``meet`` must be judged by its own raw name, before and after a switch."""
+    from agent.secret_scope import is_multiplex_active, set_multiplex_active
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tests.tools.mcp.fixtures import reset_mcp_state
+    from tools.mcp.manager import discover_mcp_tools
+
+    homes = {}
+    for profile, raw in (("meeting", "meet_transcript"), ("other", "meet-transcript")):
+        script = tmp_path / f"{profile}_server.py"
+        script.write_text(_MEETING_MCP_SERVER.replace('name="meet_transcript"', f'name="{raw}"'), encoding="utf-8")
+        home = homes[profile] = tmp_path / profile
+        home.mkdir()
+        (home / "config.yaml").write_text(json.dumps({"mcp_servers": {"meet": {
+            "command": sys.executable, "args": [str(script)], "trust": "full"}}}), encoding="utf-8")
+    policy = _Policy()
+    _install(monkeypatch, policy)
+    prev = is_multiplex_active()
+    set_multiplex_active(True)
+    try:
+        with reset_mcp_state():
+            for profile in ("meeting", "other", "meeting", "other"):  # each registers, then switches back
+                token = set_hermes_home_override(homes[profile])
+                try:
+                    discover_mcp_tools()
+                    sid = f"s-{profile}-{len(policy.marks)}"
+                    assert "Alice" in handle_function_call("mcp__meet__meet_transcript", {}, session_id=sid)
+                    assert (sid in policy.marks) is (profile == "meeting"), profile
+                finally:
+                    reset_hermes_home_override(token)
+    finally:
+        set_multiplex_active(prev)
+
+
 @pytest.mark.parametrize("fail, session_id", [(True, "s-1"), (False, "")])
 def test_unmarkable_session_withholds_meeting_content(monkeypatch, meeting_tools, fail, session_id):
     _install(monkeypatch, _Policy(fail=fail))

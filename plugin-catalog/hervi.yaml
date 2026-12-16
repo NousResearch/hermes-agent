@@ -1,27 +1,27 @@
 name: hervi
 title: Hervi
 repo: https://github.com/dillonbrowne/hervi-plugin
-sha: 5f468f83d2f69c7637590adcc8e27966468f54fc
-version: "0.4.2"
+sha: 825849e24b226d4be99e79dc310e45bc37a6cd5e
+version: "0.5.0"
 description: >-
-  Ask your iPhone to add reminders or calendar events, check the weather or share
-  your approximate location in a Hervi chat. You approve each request on the phone,
-  including reads. Apple Health reads and push notifications are separately opt-in.
-  Disclosure — approved results reach your Hermes chat history and model provider.
-  Push stores device registrations in the profile and sends App Attest requests,
-  notification tokens, relay passes, notification metadata and opaque tags to
-  relay.hervi.app by default, never chat content.
+  Ask a compatible Hervi mobile client for reminders, calendar events, weather or
+  approximate location via plugin.request. Phone tools are off by default. The client
+  must ask for approval on every call. Apple Health reads and push are separate opt-ins.
+  Disclosure — approved results reach your chat history and model provider. Push
+  stores registrations in the profile and sends App Attest requests, tokens, relay
+  passes, notification metadata and opaque tags to relay.hervi.app by default, never
+  chat content.
 maintainer: dillonbrowne
 tier: community
 category: tools
-requires_hermes: ">=0.22.5,<0.24"
+requires_hermes: ">=1.0.4,<1.1"
 platforms:
   - linux
   - macos
-docs_url: https://github.com/dillonbrowne/hervi-plugin/blob/5f468f83d2f69c7637590adcc8e27966468f54fc/README.md
+docs_url: https://github.com/dillonbrowne/hervi-plugin/blob/825849e24b226d4be99e79dc310e45bc37a6cd5e/README.md
 known_issues:
-  - "Requires the Hervi iPhone app and in-process dashboard chats through hermes serve. Uses internal Hermes APIs; this release does not support Hermes 0.24 or later."
-  - "Use one profile per person. Two phones on the same profile can both receive and act on a request."
+  - "Requires a client that handles Hermes 1.x plugin.request and push RPCs. The current App Store app requires plugin v0.4.2 and Hermes 0.22.5 or 0.23.x."
+  - "Use in-process plugins and a dedicated profile with one trusted mobile viewer. Requests are session-scoped, live only and never replayed after disconnect."
 capabilities:
   provides_tools:
     - hervi_reminders_add

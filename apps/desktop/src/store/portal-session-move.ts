@@ -1,3 +1,4 @@
+import { getSessionMutationSnapshot } from '@/api/sessions'
 import type { AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
 import {
   $portalAgentProjects,
@@ -12,12 +13,15 @@ import {
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
 import { $portalCarriedSessions, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
-import { type PortalMembershipUndoTarget, portalSessionRowFor } from '@/store/portal-projects-sync'
+import { type PortalMembershipUndoTarget, portalSessionRowFor, scopeForPortalOwner } from '@/store/portal-projects-sync'
 import { $sessions } from '@/store/session'
 
 /** Where one chat sits among its own agent's projects, and what an Undo of a move from there puts back. */
 export interface PortalSessionMoveState {
   currentProjectId: null | string
+  /** Whether the chat's stored `project_id` is known here: false when no loaded row carries it. */
+  storedKnown: boolean
+  backendSupported: boolean
   /** The Undo target of moving this chat into `project` (null = out of every project). */
   undoTarget: (project: null | Pick<PortalProject, 'backend' | 'id'>) => PortalMembershipUndoTarget
 }
@@ -60,7 +64,9 @@ export function portalSessionMoveState(
   const fallbackProject = currentProjectId ? (entry.projects.find(item => item.id === currentProjectId) ?? null) : null
 
   return {
+    backendSupported,
     currentProjectId,
+    storedKnown: Boolean(session && Object.hasOwn(session, 'project_id')),
     undoTarget: project => ({
       backendSupported,
       fallbackProject,
@@ -72,4 +78,33 @@ export function portalSessionMoveState(
       storedProjectId: session?.project_id
     })
   }
+}
+
+/** The Undo target of moving this chat into `project`, from a membership confirmed before the move.
+ *  A chat with no loaded row (an older one found only through search) has its stored membership
+ *  read from its gateway first; when that can't be read it resolves null and must not be moved,
+ *  since an unknown membership saved as "none" would make Undo empty the chat's project. */
+export async function confirmedPortalSessionMoveUndo(
+  owner: AgentSidebarOwner,
+  sessionId: string,
+  project: null | Pick<PortalProject, 'backend' | 'id'>
+): Promise<null | PortalMembershipUndoTarget> {
+  const state = portalSessionMoveState(owner, sessionId)
+  const undo = state.undoTarget(project)
+
+  if (!state.backendSupported || state.storedKnown) {
+    return undo
+  }
+
+  const snapshot = await getSessionMutationSnapshot(sessionId, scopeForPortalOwner(owner)).catch(() => null)
+
+  if (!snapshot?.exists || !Object.hasOwn(snapshot, 'project_id')) {
+    return null
+  }
+
+  const storedProjectId = snapshot.project_id ?? null
+  const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+  const stored = storedProjectId ? entry.projects.find(item => item.id === storedProjectId) : undefined
+
+  return { ...undo, fallbackProject: stored ?? undo.fallbackProject, storedProjectId }
 }

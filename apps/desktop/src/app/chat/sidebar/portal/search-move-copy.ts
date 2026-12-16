@@ -8,6 +8,8 @@ export interface SearchMoveCopy {
   cancel: string
   checkLabel: (title: string) => string
   selected: (count: number) => string
+  /** Heading over checked chats the current results no longer list. */
+  notInResults: string
   moveTo: string
   title: (count: number) => string
   destination: string
@@ -34,6 +36,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'Cancel',
     checkLabel: title => `Select ${title}`,
     selected: count => (count === 1 ? '1 chat selected' : `${count} chats selected`),
+    notInResults: 'Selected, not in these results',
     moveTo: 'Move to project…',
     title: count => (count === 1 ? 'Move 1 chat' : `Move ${count} chats`),
     destination: 'Move into',
@@ -58,6 +61,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'Annuler',
     checkLabel: title => `Sélectionner ${title}`,
     selected: count => (count === 1 ? '1 conversation sélectionnée' : `${count} conversations sélectionnées`),
+    notInResults: 'Sélectionnées, hors de ces résultats',
     moveTo: 'Déplacer vers un projet…',
     title: count => (count === 1 ? 'Déplacer 1 conversation' : `Déplacer ${count} conversations`),
     destination: 'Déplacer dans',
@@ -83,6 +87,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'Abbrechen',
     checkLabel: title => `${title} auswählen`,
     selected: count => (count === 1 ? '1 Chat ausgewählt' : `${count} Chats ausgewählt`),
+    notInResults: 'Ausgewählt, nicht in diesen Ergebnissen',
     moveTo: 'In Projekt verschieben…',
     title: count => (count === 1 ? '1 Chat verschieben' : `${count} Chats verschieben`),
     destination: 'Verschieben nach',
@@ -107,6 +112,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'Cancelar',
     checkLabel: title => `Seleccionar ${title}`,
     selected: count => (count === 1 ? '1 chat seleccionado' : `${count} chats seleccionados`),
+    notInResults: 'Seleccionados, fuera de estos resultados',
     moveTo: 'Mover a un proyecto…',
     title: count => (count === 1 ? 'Mover 1 chat' : `Mover ${count} chats`),
     destination: 'Mover a',
@@ -131,6 +137,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'キャンセル',
     checkLabel: title => `${title} を選択`,
     selected: count => `${count} 件のチャットを選択中`,
+    notInResults: '選択済み（この結果にはありません）',
     moveTo: 'プロジェクトへ移動…',
     title: count => `${count} 件のチャットを移動`,
     destination: '移動先',
@@ -156,6 +163,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: '取消',
     checkLabel: title => `选择 ${title}`,
     selected: count => `已选择 ${count} 个对话`,
+    notInResults: '已选择，但不在当前结果中',
     moveTo: '移动到项目…',
     title: count => `移动 ${count} 个对话`,
     destination: '移动到',
@@ -180,6 +188,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: '取消',
     checkLabel: title => `選取 ${title}`,
     selected: count => `已選取 ${count} 個對話`,
+    notInResults: '已選取，但不在目前結果中',
     moveTo: '移動到專案…',
     title: count => `移動 ${count} 個對話`,
     destination: '移動到',
@@ -204,6 +213,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'Отмена',
     checkLabel: title => `Выбрать ${title}`,
     selected: count => `Выбрано чатов: ${count}`,
+    notInResults: 'Выбраны, но не в этих результатах',
     moveTo: 'Переместить в проект…',
     title: count => `Переместить чаты: ${count}`,
     destination: 'Куда переместить',
@@ -228,6 +238,7 @@ const COPY: Record<BundledLocale, SearchMoveCopy> = {
     cancel: 'إلغاء',
     checkLabel: title => `تحديد ${title}`,
     selected: count => `المحادثات المحددة: ${count}`,
+    notInResults: 'محددة، وليست ضمن هذه النتائج',
     moveTo: 'نقل إلى مشروع…',
     title: count => `نقل المحادثات: ${count}`,
     destination: 'النقل إلى',

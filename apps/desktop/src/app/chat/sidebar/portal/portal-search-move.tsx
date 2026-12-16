@@ -9,7 +9,7 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $portalAgentProjects, agentPortalProjectsFor } from '@/store/portal-projects'
 import { moveSessionToPortalProjectSynced, restorePortalSessionMembershipSynced } from '@/store/portal-projects-sync'
-import { portalSessionMoveState } from '@/store/portal-session-move'
+import { confirmedPortalSessionMoveUndo, portalSessionMoveState } from '@/store/portal-session-move'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -50,7 +50,12 @@ const WRITER: SearchMoveWriter = {
   busy: isBusy,
   currentProjectId: hit => portalSessionMoveState(hit.owner, hit.sessionId).currentProjectId,
   move: async (hit, target) => {
-    const undo = portalSessionMoveState(hit.owner, hit.sessionId).undoTarget(target.project)
+    // Undo needs the chat's confirmed project: an unknown one is never saved as "no project".
+    const undo = await confirmedPortalSessionMoveUndo(hit.owner, hit.sessionId, target.project)
+
+    if (!undo) {
+      return null
+    }
 
     return (await moveSessionToPortalProjectSynced(hit.owner, hit.sessionId, target.project)) ? undo : null
   }
@@ -124,7 +129,7 @@ export function PortalSearchMove({ agents, onSelectingChange, searching, selecti
     }
   }, [selecting])
 
-  if (!searching || groups.length === 0) {
+  if (!searching || (!selecting && groups.length === 0)) {
     return null
   }
 
@@ -140,9 +145,34 @@ export function PortalSearchMove({ agents, onSelectingChange, searching, selecti
   }
 
   const checkedKeys = new Set(checked.map(hitKey))
+  const listedKeys = new Set(groups.flatMap(group => group.hits.map(hitKey)))
+  // A changed query keeps earlier checks: they stay listed here, still removable, so the count
+  // and the move never include a chat the user can't see.
+  const retained = checked.filter(hit => !listedKeys.has(hitKey(hit)))
 
   const toggle = (hit: SearchMoveHit, on: boolean) =>
     setChecked(current => (on ? [...current, hit] : current.filter(item => hitKey(item) !== hitKey(hit))))
+
+  const renderRow = (hit: SearchMoveHit) => {
+    const key = hitKey(hit)
+    const working = hasLiveTurn(dots[hit.sessionId] ?? 'idle')
+
+    return (
+      <label
+        className="portal-session-item portal-session-row flex cursor-pointer items-center gap-2"
+        data-slot="search-select-row"
+        key={key}
+      >
+        <Checkbox
+          aria-label={copy.checkLabel(hit.title)}
+          checked={checkedKeys.has(key)}
+          onCheckedChange={value => toggle(hit, value === true)}
+        />
+        <span className="portal-session-title">{hit.title}</span>
+        {working && <span className="portal-session-meta">{copy.working}</span>}
+      </label>
+    )
+  }
 
   return (
     <section className="portal-section" data-slot="search-select">
@@ -153,28 +183,19 @@ export function PortalSearchMove({ agents, onSelectingChange, searching, selecti
               <span className="portal-section-label">{hits[0].ownerLabel}</span>
             </span>
           </div>
-          {hits.map(hit => {
-            const key = hitKey(hit)
-            const working = hasLiveTurn(dots[hit.sessionId] ?? 'idle')
-
-            return (
-              <label
-                className="portal-session-item portal-session-row flex cursor-pointer items-center gap-2"
-                data-slot="search-select-row"
-                key={key}
-              >
-                <Checkbox
-                  aria-label={copy.checkLabel(hit.title)}
-                  checked={checkedKeys.has(key)}
-                  onCheckedChange={value => toggle(hit, value === true)}
-                />
-                <span className="portal-session-title">{hit.title}</span>
-                {working && <span className="portal-session-meta">{copy.working}</span>}
-              </label>
-            )
-          })}
+          {hits.map(renderRow)}
         </div>
       ))}
+      {retained.length > 0 && (
+        <div data-slot="search-select-retained">
+          <div className="portal-section-header">
+            <span className="portal-section-title">
+              <span className="portal-section-label">{copy.notInResults}</span>
+            </span>
+          </div>
+          {retained.map(renderRow)}
+        </div>
+      )}
       <div className="flex items-center gap-2 px-2 py-1.5" data-slot="search-select-tray">
         <span className="portal-session-meta grow" role="status">
           {copy.selected(checked.length)}
@@ -273,7 +294,9 @@ function SearchMoveDialog({
       }))
 
   return (
-    <Dialog onOpenChange={open => !open && onClose(Boolean(results))} open>
+    // While moves or their Undo are being written the dialog can't be dismissed (Cancel, the X,
+    // Escape, a click outside): closing it would drop the results and Undo of a batch still running.
+    <Dialog onOpenChange={open => !open && !working && onClose(Boolean(results))} open>
       <DialogContent className="sm:max-w-lg" data-slot="search-move-dialog">
         <DialogHeader>
           <DialogTitle>{copy.title(hits.length)}</DialogTitle>
@@ -326,11 +349,13 @@ function SearchMoveDialog({
               >
                 {copy.undo(movedCount)}
               </Button>
-              <Button onClick={() => onClose(true)}>{copy.done}</Button>
+              <Button disabled={working} onClick={() => onClose(true)}>
+                {copy.done}
+              </Button>
             </>
           ) : (
             <>
-              <Button onClick={() => onClose(false)} variant="outline">
+              <Button disabled={working} onClick={() => onClose(false)} variant="outline">
                 {copy.cancel}
               </Button>
               <Button disabled={working || movable === 0} onClick={() => void run()}>

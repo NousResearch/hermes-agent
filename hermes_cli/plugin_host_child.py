@@ -129,8 +129,9 @@ class RemotePluginContext:
         if not callable(callback):
             raise TypeError("on_unload() callback must be callable")
         # Unlike forwarded registrations, these never pass through the parent's load check.
-        if self._runtime.loads.get(self._plugin_key) == self._load:
-            self._runtime.unload_callbacks.setdefault(self._plugin_key, []).append(callback)
+        with self._runtime._lock:
+            if self._runtime.loads.get(self._plugin_key) == self._load:
+                self._runtime.unload_callbacks.setdefault(self._plugin_key, []).append(callback)
 
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_delivery_platforms", job_id)
@@ -330,14 +331,23 @@ class HostRuntime:
 
     def op_load(self, params: dict[str, Any]) -> dict[str, Any]:
         plugin_key = str(params["plugin_key"])
+        # Request workers can start out of order, and import itself can outlive a reload.
+        load = params.get("load")
+        with self._lock:
+            current = self.loads.get(plugin_key)
+            if current is not None and load is not None and current > load:
+                return {}
+            self.loads[plugin_key] = load
         target = _import_plugin(params)
         register = target if callable(target) and not isinstance(target, types.ModuleType) \
             else getattr(target, "register", None)
         if not callable(register):
             raise AttributeError(f"Plugin '{params.get('name')}' has no register() function")
         module_name = getattr(target, "__name__", None) or getattr(register, "__module__", None)
-        self.modules[plugin_key] = str(module_name or "")
-        self.loads[plugin_key] = params.get("load")
+        with self._lock:
+            if self.loads.get(plugin_key) != load:
+                return {}
+            self.modules[plugin_key] = str(module_name or "")
         self._run(register(RemotePluginContext(self, plugin_key, params)))
         return {"module": module_name}
 

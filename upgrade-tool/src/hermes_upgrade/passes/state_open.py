@@ -522,13 +522,43 @@ def _cached_tables(home: HomeView, target: str) -> dict[str, dict[str, str]] | N
     return None
 
 
-# Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: staged leaf replacement.
+# Original: what the tagged cache write (v0.23.0 hermes_state_schema.py:763-769) achieves here,
+# decided from stored permission bits before any write: "write" (mkstemp can create the file),
+# "mkdir" (only the directory the release's mkdir creates remains) or None (nothing is published).
+# mkstemp needs write and search on the directory; its failure is suppressed by the release.
+def _cache_outcome(home: HomeView, machine: Machine) -> tuple[str | None, int | None]:
+    if not machine.platform.posix_modes:
+        return "write", None
+    if home.info("cache", follow_symlinks=False) is None:
+        mode = machine.created_mode(0o777)
+        access = mode >> 6 & 0o7  # The release's own mkdir: owned by the release's process.
+    else:
+        mode = None
+        info = home.info("cache")
+        if info is None or info.kind != "dir" or info.mode is None:
+            return "write", None  # Not a usable directory: the existing best-effort path decides.
+        # Group membership is not a stored fact: a directory owned by someone else counts by
+        # its "other" bits only, so an uncertain write is never attempted.
+        access = info.mode & 0o7 if info.owned_by_effective_user is False else info.mode >> 6 & 0o7
+    if access & 0o3 != 0o3:
+        # The engine moves a new directory into place (owner write) and lists it (owner read):
+        # only such a directory is published; 000, 0400 and 0500 cannot be published yet.
+        return ("mkdir" if mode is not None and access & 0o6 == 0o6 else None), mode
+    if not access & 0o4:
+        # Writable but unlistable (owner 0o300): the release writes the file, but the engine
+        # cannot fingerprint the directory. Omit the best-effort cache rather than risk recovery.
+        return None, mode
+    return "write", mode
+
+
+# Copied from hermes-agent v0.23.0 hermes_state_schema.py:763-769; changes: staged leaf replacement,
+# the outcome of the suppressed mkstemp decided from stored permission bits (_cache_outcome).
 def _save_cache(home: HomeView, machine: Machine, image: Image) -> bool:
-    created = home.info("cache", follow_symlinks=False) is None
-    mode = machine.created_mode(0o777) if created and machine.platform.posix_modes else None
-    # The engine needs owner access to stage and fingerprint this best-effort
-    # cache. An owner-restrictive parent cannot be published with this API.
-    if mode is not None and mode & 0o700 != 0o700:
+    outcome, mode = _cache_outcome(home, machine)
+    if outcome != "write":
+        if outcome == "mkdir" and mode is not None:
+            home.mkdir("cache")
+            home.chmod("cache", mode)
         return False
     stage = CACHE
     entry = home.info(CACHE, follow_symlinks=False)
@@ -646,7 +676,7 @@ def open_work(
     tables = _cached_tables(home, ctx.target) if cache_eligible else None
     memory = Memory(
         version(db),
-        cache_miss=tables is None and cache_eligible,
+        cache_miss=tables is None and cache_eligible and _cache_outcome(home, machine)[0] is not None,
         schema_sql=state_declared_schema.SCHEMAS[ctx.target],
         fts5=machine.fts5,
         trigram=machine.trigram,
@@ -711,7 +741,10 @@ def _floor_work(
     save_cache = partial(_save_cache, home, machine) if write and eligible else None
     main = home.info(key, follow_symlinks=False) if private else None
     yield db, Memory(
-        version(db), cache_miss=eligible and tables is None, fts5=machine.fts5, trigram=machine.trigram,
+        version(db),
+        cache_miss=eligible and tables is None and _cache_outcome(home, machine)[0] is not None,
+        fts5=machine.fts5,
+        trigram=machine.trigram,
         enable_wal=policy == "wal" and header[18:20] != b"\x02\x02", journal_policy=policy,
         needs_mode=main is not None and main.kind == "file",
         schema_cache=tables,

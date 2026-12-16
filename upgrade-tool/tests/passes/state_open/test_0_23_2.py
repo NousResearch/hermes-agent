@@ -201,26 +201,98 @@ def test_state_mode_is_explicit_even_with_container_facts_and_restrictive_umask(
     assert not (tmp_path / "cache").exists()
 
 
-@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
-@pytest.mark.parametrize(
-    ("source", "target"), (("0.22.5", "0.22.6"), ("0.23.1", "0.23.2"), ("1.0.1", "1.0.2"))
-)
-@pytest.mark.parametrize("mask", (0o277, 0o377, 0o777), ids=("mode-500", "mode-400", "mode-000"))
-@pytest.mark.xfail(strict=True, raises=AssertionError, reason="Engine needs full owner access")
-def test_cache_mkdir_survives_unwritable_parent(tmp_path: Path, source: str, target: str, mask: int) -> None:
-    # The tagged mkdir leaves its parent behind when mkstemp cannot enter or write to it.
+PAIRS = (("0.22.5", "0.22.6"), ("0.23.1", "0.23.2"), ("1.0.1", "1.0.2"))
+
+
+def _only(source: str, target: str, mask: int = 0o022) -> Migration:
     machine = replace(Machine.current(), umask=mask)
     only = Registry(plan.PLANS, plan.PASSES, {"state-open": replace(BINDING, machine=machine)}, VARIANTS)
-    move = Migration(source, target, only.steps(target), holds=HOLDS[target])
+    return Migration(source, target, only.steps(target), holds=HOLDS[target])
+
+
+def _cache_state(cache: Path) -> tuple[int, list[str]] | None:
+    # Read the directory as the test owner, then put the stored mode back.
+    if not cache.is_dir():
+        return None
+    mode = cache.stat().st_mode & 0o777
+    cache.chmod(0o700)
+    try:
+        return mode, sorted(p.name for p in cache.iterdir())
+    finally:
+        cache.chmod(mode)
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+@pytest.mark.parametrize(("source", "target"), PAIRS)
+def test_cache_mkdir_without_search_bit_is_published_empty(tmp_path: Path, source: str, target: str) -> None:
+    # v0.22.6 hermes_state_schema.py:763-769, v0.23.2 :723-729, v1.0.2 _schema.py:833-840: mkdir
+    # under the umask, then mkstemp fails without search permission and the failure is suppressed.
     cache = tmp_path / "cache"
     try:
-        execute(tmp_path, move)
-        assert cache.is_dir()
-        assert cache.stat().st_mode & 0o777 == 0o777 & ~mask
+        assert execute(tmp_path, _only(source, target, 0o177)) == [False]
+        assert _cache_state(cache) == (0o600, [])
+        before = cache.stat()
+        assert execute(tmp_path, _only(source, target, 0o177)) == [True]
+        assert (cache.stat().st_ino, cache.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     finally:
         if cache.is_dir():
             cache.chmod(0o700)
-    assert list(cache.iterdir()) == []
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+@pytest.mark.parametrize(("source", "target"), PAIRS)
+@pytest.mark.parametrize("existing", (0o500, 0o400, 0o000), ids=("mode-500", "mode-400", "mode-000"))
+def test_existing_cache_dir_without_owner_write_is_left_as_found(
+    tmp_path: Path, source: str, target: str, existing: int
+) -> None:
+    # The same suppressed mkstemp failure in an existing directory: the open goes on, nothing is
+    # written into the directory and its mode is kept; never recovery or a rolled-back pair.
+    cache = tmp_path / "cache"
+    cache.mkdir()
+    cache.chmod(existing)
+    try:
+        assert execute(tmp_path, _only(source, target)) == [False]
+        assert _cache_state(cache) == (existing, [])
+        assert (tmp_path / "state.db").is_file()
+        assert execute(tmp_path, _only(source, target)) == [True]
+    finally:
+        cache.chmod(0o700)
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+@pytest.mark.parametrize(("source", "target"), PAIRS)
+@pytest.mark.parametrize(
+    ("mask", "existing", "expected"),
+    (
+        (0o277, None, (0o500, [])),
+        (0o377, None, (0o400, [])),
+        (0o777, None, (0o000, [])),
+        (0o477, None, (0o300, ["schema_columns.json"])),
+        (0o022, 0o300, (0o300, ["schema_columns.json"])),
+    ),
+    ids=("new-500", "new-400", "new-000", "new-300", "existing-300"),
+)
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Engine cannot move a directory without owner write into place or list one without owner read",
+)
+def test_cache_dir_the_engine_cannot_publish(
+    tmp_path: Path, source: str, target: str, mask: int, existing: int | None, expected: tuple[int, list[str]]
+) -> None:
+    # The release's end state: its mkdir leaves the directory; mkstemp succeeds only with owner
+    # write and search (0300). The tool omits the cache instead and must never need recovery.
+    cache = tmp_path / "cache"
+    if existing is not None:
+        cache.mkdir()
+        cache.chmod(existing)
+    try:
+        assert execute(tmp_path, _only(source, target, mask)) == [False]
+        assert (tmp_path / "state.db").is_file()
+        assert _cache_state(cache) == expected
+    finally:
+        if cache.is_dir():
+            cache.chmod(0o700)
 
 
 @pytest.mark.parametrize("case", ["waiting", "preindexed", "no-tokenizer", "inline", "update-error"])

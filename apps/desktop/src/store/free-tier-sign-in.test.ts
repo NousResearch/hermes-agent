@@ -178,6 +178,8 @@ describe('free-tier sign-in long-polls', () => {
     await beginFreeTierSignIn(requestGateway)
     await vi.advanceTimersByTimeAsync(10)
     closeFreeTierSignIn()
+    const { activeGatewayProfileKey, ensureGatewayForProfile } = await import('@/store/gateway')
+    await ensureGatewayForProfile(activeGatewayProfileKey())
     queryClient.setQueryData(list, [])
 
     await vi.advanceTimersByTimeAsync(10_000)

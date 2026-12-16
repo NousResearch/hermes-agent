@@ -12,7 +12,7 @@ import {
   startOAuthLogin
 } from '@/hermes'
 import { LONG_POLL_MIN_GAP_MS, pause, restOfLongPollGap } from '@/lib/long-poll'
-import { gatewayActivationEpoch } from '@/store/gateway'
+import { activeGatewayRoute, gatewayActivationEpoch } from '@/store/gateway'
 import type { AppHandoffStatus, FreeTierStatus, OAuthPollResponse } from '@/types/hermes'
 
 import { type FreeTierRequester, NOUS_PROVIDER_ID, refreshFreeTierStatus } from './free-tier'
@@ -508,7 +508,13 @@ export async function followHandoff(
   let current = shown
   let failures = 0
 
-  const isCurrent = sameGatewayRoute()
+  // Re-activating the same route (for example, branching a chat) also bumps the epoch.
+  const route = activeGatewayRoute()
+  const isCurrent = () => {
+    const current = activeGatewayRoute()
+
+    return route.connectionId === current.connectionId && route.profile === current.profile
+  }
 
   while (isCurrent() && handoffStillMoving(current)) {
     const askedAt = Date.now()

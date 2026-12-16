@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- desktop preview: /api/files/extract renders Office/EPUB documents through the existing extractor; the router sits at its cap on main and the endpoint is minimal
 """Managed-files, chat image upload, /api/media and /api/fs dashboard routes.
 
 Helpers/state that tests monkeypatch on ``web_server`` stay there and are

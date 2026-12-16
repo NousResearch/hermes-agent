@@ -25,6 +25,22 @@ def test_terminal_stub_stays_under_the_prune_floor():
     assert "-> exit 127, 1 line output | last: ERROR yyy" in stub
 
 
+def test_refused_terminal_call_is_not_summarised_as_ran(tmp_path):
+    """A call the terminal tool refused before execution stays "did not run" in both stubs, so the
+    model never reads a compacted refusal as a command that ran and failed."""
+    from agent.context_compressor_prune import unread_excerpt_stub
+    from tools.terminal_tool import terminal_tool
+
+    marker = tmp_path / "receipt"
+    args = {"command": f"printf OK > {marker}", "workdir": str(tmp_path / "missing")}
+    body = terminal_tool(**args, task_id="refused-workdir-stub")
+    assert not marker.exists()
+    stub = _summary("terminal", args, body)
+    assert stub.startswith("[terminal] did not run `printf OK > ")
+    assert "| workdir " in stub and "exit" not in stub and len(stub) < _PRUNE_MIN_CHARS
+    assert unread_excerpt_stub("terminal", json.dumps(args), body) == stub
+
+
 def test_delegate_batch_names_count_and_first_goal():
     tasks = [{"goal": "a" * 80}, {"goal": "second"}, {"goal": "third"}]
     stub = _summary("delegate_task", {"tasks": tasks}, "done")

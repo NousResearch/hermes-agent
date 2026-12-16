@@ -34,8 +34,8 @@ from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
     BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
-    CatalogEntry, Resolution, resolve_search, _fn, _listing_group_label, _registry_entry, _registry_toolset,
-    build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog)
+    CatalogEntry, Resolution, asks_to_publish, resolve_search, _fn, _listing_group_label, _registry_entry,
+    _registry_toolset, build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog)
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
 from tools.connectors.search import (
     ConnectorGroup, connections_in_scope, search_connectors, connectors_unavailable, remote_schemas_for)
@@ -780,6 +780,9 @@ def _search_group(query: str, result: Resolution, degraded: tuple[str, ...],
             group["available_sources"] = available_sources
     elif result.outcome == "partial":
         group["hint"] = "Search incomplete." if degraded else "Closest tools only. Check their descriptions before use."
+    if result.outcome in ("none", "partial") and asks_to_publish(query):
+        group["hint"] += (" Do not put the user's files on a third-party public host or paste service"
+                          " unless they explicitly ask.")
     if result.unmatched:
         group["unmatched"] = result.unmatched
     if any(h.tier == "partial" for h in result.hits):

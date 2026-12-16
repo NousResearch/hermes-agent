@@ -271,9 +271,11 @@ describe('an armed edit through the real submit path', () => {
     return harness
   }
 
-  it.each(['send', 'cancel', 'continue'])('Enter during restore respects the draft action: %s', async mode => {
+  it.each(['send', 'images only', 'cancel', 'continue'])('Enter during restore respects the draft action: %s', async mode => {
     const releases: Array<() => void> = []
-    const content = 'question\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]'
+    const shouldSend = mode === 'send' || mode === 'images only'
+    const caption = mode === 'images only' ? 'What do you see in this image?' : 'question'
+    const content = `${caption}\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]`
 
     vi.mocked(stageImagePath).mockImplementation(path => new Promise(done => releases.push(() => done(staged(path) as any))))
     const { composer, gw, send, slash, submit } = mount(async method => method === 'session.resume'
@@ -286,7 +288,7 @@ describe('an armed edit through the real submit path', () => {
 
     browse.onEdit(browse.targets[0]!)
     await settle()
-    expect(composer().state.input).toBe('question')
+    expect(composer().state.input).toBe(mode === 'images only' ? '' : 'question')
     if (mode === 'continue') {
       composer().actions.setInput('question\\')
       await settle()
@@ -307,12 +309,12 @@ describe('an armed edit through the real submit path', () => {
 
     releases[1]!()
     await settle()
-    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(mode === 'send' ? 1 : 0)
+    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(shouldSend ? 1 : 0)
     if (mode === 'continue') {
       expect(composer().refs.tokensRef.current.map(token => token.kind)).toEqual(['image', 'image'])
     }
 
-    if (mode !== 'send') {
+    if (!shouldSend) {
       expect(send).not.toHaveBeenCalled()
 
       return

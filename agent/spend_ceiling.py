@@ -48,6 +48,11 @@ def bind(agent: Any, ceiling_usd: Optional[float], strict: bool, spent_usd: floa
     agent.spend_ceiling_prior_unmetered = bool(unmetered and ceiling_usd is not None)
 
 
+def bound_ceiling(agent: Any) -> Optional[float]:
+    """Only budgeted invocations bind a limit; other agents may lack the field entirely."""
+    return getattr(agent, "spend_ceiling_usd", None)
+
+
 def _route_has_pricing(agent: Any) -> bool:
     from agent.usage_pricing import has_known_pricing
     return has_known_pricing(getattr(agent, "model", "") or "", provider=getattr(agent, "provider", None),
@@ -70,7 +75,7 @@ def tally(agent: Any, api_call_count: int) -> Optional[dict[str, Any]]:
     """The invocation's running spend report (no ``stop``) when a ceiling is bound, else None. Every
     ceilinged turn result carries it: ``estimated_usd`` is the INVOCATION's total so far (earlier turns
     included), which the submitting client sends back as the next turn's ``spent_usd``."""
-    ceiling = getattr(agent, "spend_ceiling_usd", None)
+    ceiling = bound_ceiling(agent)
     if ceiling is None:
         return None
     spent = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0) - float(
@@ -111,7 +116,7 @@ def unenforceable_refusal(agent: Any) -> Optional[dict[str, Any]]:
     """The turn's result when a bound ceiling cannot be enforced on *agent*'s runtime, else None.
     Refused before anything is sent (exit 5, like an unpriced route under ``--require-pricing``),
     never run without the requested ceiling."""
-    ceiling = getattr(agent, "spend_ceiling_usd", None)
+    ceiling = bound_ceiling(agent)
     api_mode = getattr(agent, "api_mode", None)
     if ceiling is None or api_mode not in _UNGATED_API_MODES:
         return None

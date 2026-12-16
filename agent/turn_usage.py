@@ -143,8 +143,7 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
 
 def _usage_less_cost_status(agent: Any) -> tuple[str, str]:
     """``(status, source)`` of a response that reported no usage."""
-    route = resolve_billing_route(getattr(agent, "model", "") or "", provider=getattr(agent, "provider", None),
-                                  base_url=getattr(agent, "base_url", None))
+    route = resolve_billing_route(agent.model or "", provider=agent.provider, base_url=agent.base_url)
     return ("included", "none") if route.billing_mode == "subscription_included" else ("unknown", "none")
 
 

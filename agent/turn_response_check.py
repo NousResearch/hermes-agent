@@ -16,6 +16,7 @@ from typing import Any, Dict, Optional
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
+from agent.spend_ceiling import bound_ceiling
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import invalid_response_failure_reason, provider_label_for, site_copy, stamp_failure
 from agent.turn_retry_state import RouteAttemptTally
@@ -148,7 +149,7 @@ def check_api_response(
             _preflight_compression_blocked = False
             _last_preflight_pressure = None
 
-    capped = getattr(agent, "spend_ceiling_usd", None) is not None
+    capped = bound_ceiling(agent) is not None
     if capped:
         account_response()
     response_invalid, error_details = validate_response_shape(agent, response)

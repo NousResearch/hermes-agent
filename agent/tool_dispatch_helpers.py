@@ -133,6 +133,14 @@ def _is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return False
 
 
+def _is_registered_parallel_safe(tool_name: str) -> bool:
+    """Whether the tool was registered with ``parallel_safe=True`` (e.g. a plugin's read-only tool)."""
+    from tools.registry import registry
+
+    entry = registry.get_entry(tool_name)
+    return entry is not None and entry.parallel_safe
+
+
 # Stateless catalog reads (rebuilt from the current tool-defs on every call) — parallel-safe.
 _PARALLEL_SAFE_BRIDGE_LOOKUPS = frozenset({"tool_search", "tool_describe"})
 
@@ -208,6 +216,8 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
         return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
     if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
+        return name, [], False
+    if _is_registered_parallel_safe(name):
         return name, [], False
     return None
 

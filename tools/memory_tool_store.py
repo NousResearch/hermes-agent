@@ -186,8 +186,10 @@ def _track_root(roots: dict[str, Optional[str]], working: list[str], act: str, c
     if previous is None:
         return
     root = roots.pop(previous, previous)
-    if act in ("patch", "replace"):
-        roots[produced if act == "patch" else content] = root
+    if act == "patch" and produced is not None:
+        roots[produced] = root
+    elif act == "replace":
+        roots[content] = root
 
 
 class MemoryStore:

@@ -213,7 +213,7 @@ def open_source(leg, checks: Checks, tag: str, label: str) -> str:
 def run(leg):
     run_dir = leg.out_dir.parent
     sidecar = run_dir / "legs" / leg.name / "home" / ".hermes" / "memories" / "MEMORY.md.sources.json"
-    entries = json.loads(sidecar.read_text())["entries"] if sidecar.exists() else {}
+    entries = json.loads(sidecar.read_text(encoding="utf-8-sig"))["entries"] if sidecar.exists() else {}
     office_chat = next((r.get("session_id") for r in entries.values() if r.get("files")), None)
     leg.record("seeded_office_chat", office_chat)
     escape(leg)
@@ -230,7 +230,7 @@ def run(leg):
         checks.finish()
         if video:
             concat = leg.stop_video()
-            frames = sum(1 for line in concat.read_text().splitlines() if line.startswith("file "))
+            frames = sum(1 for line in concat.read_text(encoding="utf-8-sig").splitlines() if line.startswith("file "))
             leg.record("video_frames", frames)
             if frames == 0:
                 raise RuntimeError(f"[{leg.name}] the recording has no frames")

@@ -725,6 +725,28 @@ async def _gateway_ws_in_process(ws: WebSocket) -> None:
             return
         ws.scope['hermes.session_authority'] = served
         identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
+    elif not ticket_home and identity is not None and authority is not None:
+        # A native Desktop remote connection (and a token-mode remote) dials ``/api/ws?profile=<name>``
+        # — the shared-remote connection descriptor appends it — but its OAuth/``ws-ticket`` credential
+        # names no profile home. Honor the query selector as the dashboard session relay does
+        # (``web_server_session_relay._home_for``), binding the socket to that profile's authority:
+        # a request that omits ``profile`` (the Desktop's primary-profile route does) then answers
+        # for the profile the client is showing instead of the launch profile, whose store has no
+        # such session (a 4001 ``not_found`` refusal on every prompt).
+        requested = (ws.query_params.get("profile") or "").strip()
+        profile_home = None
+        if requested and requested.lower() != "current":
+            try:
+                profile_home = str(_resolve_profile_dir(requested))
+            except HTTPException:  # unknown or invalid name: keep the launch authority, as before
+                profile_home = None
+        if profile_home is not None:
+            bound = _authority_for_ticket_home(authority, profile_home)
+            if bound is not None:
+                served = bound
+                ws.scope['hermes.session_authority'] = served
+                identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
+                _log.info("gateway ws: bound socket to profile %s from ?profile=%s", served.profile_id, requested)
     # The socket runs in the served profile's scope, as a native ticket's does (``gateway/run_api.py``):
     # legacy handlers (billing, usage, subscription) read that profile's secrets with no scope of
     # their own, and a multiplexed gateway refuses an unscoped read.

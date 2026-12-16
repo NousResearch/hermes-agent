@@ -168,19 +168,29 @@ def test_model_driving_children_carry_the_served_profiles_provider_key(mux_homes
         assert env.get("A_MARKER") is None and env.get("TELEGRAM_BOT_TOKEN") is None, key
 
 
-def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_profiles_keys(mux_homes, monkeypatch):
-    # The chat is Hermes for that profile: it loads the profile's own .env and sources itself.
+def test_a_dashboard_chat_for_another_profile_starts_with_none_of_the_launch_profiles_residue(mux_homes, monkeypatch):
+    # The chat is Hermes for that profile: it loads the profile's own .env and sources itself. A passthrough
+    # name a skill registered must not make it read a secret while no profile scope is bound.
     import hermes_cli.main_tui_launch as tui_launch
     import hermes_cli.web_server_profiles as web_profiles
     from hermes_cli.web_server_chat import _resolve_chat_argv
+    from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
 
     a, b = mux_homes
     monkeypatch.setattr(tui_launch, "_make_tui_argv", lambda *_a, **_k: (["node"], str(a)))
     monkeypatch.setattr(web_profiles, "_resolve_profile_dir", lambda _name: b)
+    with (a / ".env").open("a", encoding="utf-8") as f:
+        f.write("MY_PRIVATE=a-private\n")
+    monkeypatch.setenv("MY_PRIVATE", "a-private")
+    monkeypatch.setenv("TERMINAL_SSH_USER", "operator-user")
+    register_env_passthrough(["THIRD_PARTY_CUSTOM"])
+    try:
+        _argv, _cwd, env = _resolve_chat_argv(profile="b")
+    finally:
+        clear_env_passthrough()
 
-    _argv, _cwd, env = _resolve_chat_argv(profile="b")
-
-    assert (env["HERMES_HOME"], env.get("FIRECRAWL_API_KEY"), env.get("BROWSER_USE_API_KEY")) == (str(b), None, None)
+    assert env["HERMES_HOME"] == str(b) and env.get("TERMINAL_SSH_USER") == "operator-user"
+    assert [env.get(n) for n in ("FIRECRAWL_API_KEY", "MY_PRIVATE", "A_MARKER", "HERMES_MODEL")] == [None] * 4
 
 
 @pytest.mark.parametrize("bound", [False, True])

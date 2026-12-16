@@ -17,10 +17,9 @@ COMPRESSION_RETRY_PAUSE_S = 2.0
 
 
 def is_interrupt_requested(agent: Any) -> bool:
-    """Strict ``True`` check for ``agent._interrupt_requested`` so lightweight test doubles
-    (``SimpleNamespace`` without the field, or ``MagicMock`` with a truthy auto-mock attribute)
-    never spuriously read as interrupted."""
-    return getattr(agent, "_interrupt_requested", False) is True
+    """Strict ``True`` check for the declared ``agent._interrupt_requested`` field, so a ``MagicMock``
+    double's truthy auto-attribute never reads as interrupted."""
+    return agent._interrupt_requested is True
 
 
 def abort_turn_on_interrupt(

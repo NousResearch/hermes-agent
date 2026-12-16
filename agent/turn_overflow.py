@@ -625,8 +625,9 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
 
     # Can't compress further and already at minimum tier. If the summariser itself aborted
     # (auth, quota, network, truncated summary — _TERMINAL_SUMMARY_FAILURES), it did NOT prove
-    # the conversation cannot shrink, so keep the session instead of resetting it.
-    aborted = getattr(getattr(agent, "context_compressor", None), "_last_compress_aborted", False) is True
+    # the conversation cannot shrink, so keep the session instead of resetting it. Plugin context
+    # engines (ContextEngine ABC) do not declare the flag, so it is read like line 74's probe.
+    aborted = getattr(agent.context_compressor, "_last_compress_aborted", False) is True
     return st.fail_turn(
         site_copy("context_overflow", model=agent.model),
         notices=(

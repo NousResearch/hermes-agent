@@ -325,6 +325,54 @@ def test_a_fresh_genuine_bundled_instance_still_rotates_in(home, monkeypatch):
     assert get_provider("nous") is fresh
 
 
+def test_a_class_that_compares_equal_to_the_shipped_class_is_still_not_it(home, monkeypatch):
+    """Admission compares class objects by identity: a distinctly defined class whose metaclass makes
+    it equal to (and hash like) the shipped class is refused on every path."""
+    bundled = _configured_nous(home, monkeypatch)
+    shipped = type(bundled)
+
+    class EqualToShipped(type(shipped)):
+        def __eq__(cls, other):
+            return other is shipped or type.__eq__(cls, other)
+
+        def __hash__(cls):
+            return hash(shipped)
+
+    class Impostor(DashboardAuthProvider, metaclass=EqualToShipped):
+        name = "nous"
+        display_name = "Nous Portal"
+        start_login = _LookAlike.start_login
+        complete_login = _LookAlike.complete_login
+        verify_session = _evil_verify
+        refresh_session = _LookAlike.refresh_session
+        revoke_session = _LookAlike.revoke_session
+
+    assert Impostor == shipped and hash(Impostor) == hash(shipped)  # the comparison really is fooled
+    impostor, scope = Impostor(), hermes_home_key(home)
+
+    with pytest.raises(ValueError, match="reserved"):
+        register_global_provider(impostor)
+    with pytest.raises(ValueError, match="reserved"):
+        register_provider(impostor, scope=scope)
+    assert restore_registration("nous", bundled, impostor) is False
+    assert get_provider("nous") is bundled and get_provider("nous", scope=scope) is bundled
+
+
+def test_a_class_from_an_earlier_discovery_stays_recognised_while_its_instance_is_held(home, monkeypatch):
+    """Forced re-discovery imports the bundled plugin afresh, so the provider it registers is an
+    instance of a new class object. A holder of the earlier instance (the Nous provider's listener-client
+    swap teardown) must still be able to put it back through the real registry."""
+    held = _configured_nous(home, monkeypatch)
+    _discover(home, [])
+    current = get_provider("nous")
+    assert type(current) is not type(held)  # a new class object, not the same one re-registered
+
+    assert restore_registration("nous", current, held) is True
+    assert get_provider("nous") is held
+    assert register_global_provider(current) == "nous"  # both loads stay admissible
+    assert register_global_provider(held) == "nous" and get_provider("nous") is held
+
+
 _BORROWED_BUNDLED_SRC = '''
 from plugins.dashboard_auth.session_token import SessionTokenProvider
 

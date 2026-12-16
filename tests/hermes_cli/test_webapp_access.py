@@ -586,14 +586,14 @@ def _load_nous_plugin_as_discovery_does():
     from pathlib import Path
 
     import plugins.dashboard_auth.nous as source
-    from hermes_cli.dashboard_auth.registry import record_bundled_module
+    from hermes_cli.dashboard_auth.registry import _record_bundled_module
 
     folder = Path(source.__file__).parent
     spec = importlib.util.spec_from_file_location(
         "hermes_plugins_test_f5.dashboard_auth__nous", folder / "__init__.py", submodule_search_locations=[str(folder)])
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    record_bundled_module(module)  # as discovery does for a bundled sign-in plugin it imports
+    _record_bundled_module(module)  # as discovery does for a bundled sign-in plugin it imports
     return module
 
 

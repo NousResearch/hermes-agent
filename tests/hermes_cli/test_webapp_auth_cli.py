@@ -476,7 +476,7 @@ class TestWebappRegisterLifecycleAndSecurity:
     def test_use_own_sign_in_activates_registered_client_without_dotenv(self, reg_env, tmp_path, monkeypatch):
         from gateway.webapp_listener import WebappMount, use_own_sign_in
         from hermes_cli.dashboard_auth import clear_providers, get_provider, listener_client
-        from hermes_cli.dashboard_auth.registry import record_bundled_module, register_global_provider
+        from hermes_cli.dashboard_auth.registry import _record_bundled_module, register_global_provider
         from plugins.dashboard_auth import nous as nous_plugin
 
         for attr in ("_current", "_swap"):
@@ -489,7 +489,7 @@ class TestWebappRegisterLifecycleAndSecurity:
             # Register the Nous plugin with NO .env client_id — it skips initial registration
             # but still offers its listener_client swap hook.
             ctx = SimpleNamespace(register_dashboard_auth_provider=register_global_provider)
-            record_bundled_module(nous_plugin)  # this test imports the bundled plugin in place of discovery
+            _record_bundled_module(nous_plugin)  # this test imports the bundled plugin in place of discovery
             nous_plugin.register(ctx)
             assert get_provider("nous") is None
 

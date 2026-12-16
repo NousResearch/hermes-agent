@@ -16,12 +16,14 @@ A name in :data:`BUNDLED_PROVIDER_NAMES` is reserved for the provider class Herm
 the global map and in every per-profile overlay alike. Which class that is, the registry learns from
 bundled discovery itself: when discovery imports a bundled ``dashboard_auth`` plugin it records each
 provider class that module defines under the reserved name the class declares
-(:func:`record_bundled_module`). Every admission of a reserved name (the plugin hook, the published
+(:func:`_record_bundled_module`). Every admission of a reserved name (the plugin hook, the published
 ``register_provider``, ``register_global_provider``, ``restore_registration``, a per-profile overlay)
 must be an instance of exactly a recorded class: compared by identity, so a subclass, a mixin, a
 class with another metaclass, a copy loaded from another file, or the same source imported under
-another module name does not qualify, and neither does a different shipped class. A plugin that is
-not bundled cannot use a reserved name at all, even with an instance of a shipped class. How an
+another module name does not qualify, and neither does a different shipped class. Through the
+plugin context hook, a plugin that is not bundled cannot use a reserved name at all, even with an
+instance of a shipped class; a direct caller of ``register_provider``/``register_global_provider``
+holding a genuine shipped instance is admitted (the class check is all the registry has). How an
 admitted instance was configured the registry does not know, and code running in-process can still
 rewrite interpreter state (patch the registry, swap an instance's class); only
 ``plugins.isolation: host`` keeps plugins out of the process."""
@@ -42,8 +44,10 @@ _log = logging.getLogger(__name__)
 # those providers even when the bundled provider is not configured.
 BUNDLED_PROVIDER_NAMES = frozenset({"basic", "drain-secret", "nous", "self-hosted", "session-token"})
 # Reserved name -> the classes bundled discovery imported for it (one per load of the bundled plugin:
-# a forced re-discovery imports it afresh). Weak, so a superseded load's class can go away.
-_shipped_classes: dict[str, weakref.WeakSet[type]] = {}
+# a forced re-discovery imports it afresh, and every earlier load stays recognised while anything,
+# such as a registered instance, still holds its class). Weak references compared by identity: a
+# ``WeakSet`` would match by the referents' ``==``/``hash``, which a metaclass can redefine.
+_shipped_classes: dict[str, list[weakref.ref[type]]] = {}
 _registry: ProviderRegistry[DashboardAuthProvider] = ProviderRegistry(
     label="Dashboard-auth", provider_cls=DashboardAuthProvider, logger=_log, normalize=exact_key,
 )
@@ -66,7 +70,7 @@ def _merged(scope: Optional[str] = None) -> dict[str, DashboardAuthProvider]:
 def _is_shipped_class(name: str, cls: type) -> bool:
     """Whether bundled discovery loaded exactly ``cls`` as the class shipped under the reserved ``name``."""
     with _lock:
-        return cls in _shipped_classes.get(name, ())
+        return any(ref() is cls for ref in _shipped_classes.get(name, ()))
 
 
 def _record_shipped_class(cls: type) -> None:
@@ -75,10 +79,13 @@ def _record_shipped_class(cls: type) -> None:
     name = vars(cls).get("name")
     if isinstance(name, str) and name in BUNDLED_PROVIDER_NAMES and issubclass(cls, DashboardAuthProvider):
         with _lock:
-            _shipped_classes.setdefault(name, weakref.WeakSet()).add(cls)
+            live = [ref for ref in _shipped_classes.get(name, ()) if ref() is not None]
+            if not any(ref() is cls for ref in live):
+                live.append(weakref.ref(cls))
+            _shipped_classes[name] = live
 
 
-def record_bundled_module(module: types.ModuleType) -> None:
+def _record_bundled_module(module: types.ModuleType) -> None:
     """Called by plugin discovery for each bundled ``dashboard_auth`` plugin module it imports: every
     provider class that module defines becomes a shipped class for the reserved name it declares.
     Recorded on import, not on registration, so a bundled provider that registers later (the Nous

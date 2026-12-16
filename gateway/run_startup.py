@@ -21,7 +21,7 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
-from gateway.inbound_reply_context import record_cron_delivery, recording_cron_delivery
+from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
@@ -48,21 +48,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger("gateway.run")
 # What adapters' ``get_chat_info`` reports for a chat every member reads (a handoff home that is no DM).
 _HANDOFF_SHARED_CHAT_TYPES = frozenset({"group", "channel", "forum", "room", "supergroup", "thread"})
-
-
-def _record_replayed_cron(row: dict, result: Any) -> None:
-    # A satellite can borrow the primary adapter; its replies read the job owner's index.
-    from gateway.run import _profile_runtime_scope
-    from hermes_cli.profiles import get_profile_dir
-    from hermes_constants import get_process_hermes_home
-
-    with _log_suppressed(logging.DEBUG, "cron replay marker update failed", exc_info=True):
-        # Only a legacy adapter key uses "default" to mean the launch bot.
-        legacy = row.get("profile") if row.get("profile") != "default" else None
-        profile = (row.get("routing_metadata") or {}).get("profile") or legacy
-        home = get_profile_dir(profile) if profile and profile != "custom" else get_process_hermes_home()
-        with _profile_runtime_scope(home, hydrate_secrets=False):
-            record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
 
 
 def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[str]:
@@ -547,7 +532,7 @@ class GatewayStartupMixin:
                 send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
                         adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
                 if (row.get("session_key") or "").startswith("cron:"):
-                    send = recording_cron_delivery(send, partial(_record_replayed_cron, row))
+                    send = recording_cron_delivery(send, partial(record_replayed_cron, row))
                 result = await send
                 if relay and result is None:
                     continue  # deferred before sending; the claim's attempt was refunded

@@ -381,6 +381,23 @@ describe('the composer slot (Figma 666:1406)', () => {
     fireEvent.keyDown(window, { key: 'Escape' })
     expect(onCancel).toHaveBeenCalledTimes(2)
 
+    // Unfocused split panes, inputs, and awaiting-input prompts must not cancel on Escape.
+    view.rerender(
+      <ComposerSlot busy empty={false} fallback={<p>loading</p>} focused={false} onCancel={onCancel}>
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
+    view.rerender(
+      <ComposerSlot awaitingInput busy empty={false} fallback={<p>loading</p>} focused onCancel={onCancel}>
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onCancel).toHaveBeenCalledTimes(2)
+
     view.rerender(
       <ComposerSlot busy={false} empty={false} fallback={<p>loading</p>} onCancel={onCancel}>
         <p>the composer</p>

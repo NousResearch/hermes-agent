@@ -672,6 +672,7 @@ const ChatViewContent = memo(function ChatViewContent({
   const threadLoading = threadLoadingState(loadingSession, busy, awaitingResponse, lastVisibleIsUser)
 
   const showChatBar = useShowChatBar({ resumeExhausted })
+  const awaitingInput = useStore(composerScope.$awaitingInput)
 
   const threadKey = selectedSessionId || activeSessionId || (isRoutedSessionView ? location.pathname : 'new')
 
@@ -783,7 +784,7 @@ const ChatViewContent = memo(function ChatViewContent({
         </div>
         {/* The slot is the surface's own child, so a trial-ended notice is never clipped off-screen with the popped-out dock. */}
         {showChatBar && (
-          <ComposerSlot busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} onCancel={onCancel} ownerConnectionId={ownerConnectionId}>
+          <ComposerSlot awaitingInput={awaitingInput} busy={busy} empty={composerEmpty} fallback={<ChatBarFallback />} focused={surfaceFocused} onCancel={haltRun} ownerConnectionId={ownerConnectionId}>
             <FloatingComposerSurface
               overlay={{ busy, focused: surfaceFocused, landing: landing.centered, sessionId: activeSessionId }}
               suppressOverlay={routeSessionMismatch}

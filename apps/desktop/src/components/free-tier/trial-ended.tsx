@@ -8,6 +8,7 @@ import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
+import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 import {
   $limitCardFreeTierNotice,
   dismissFreeTierNotice,
@@ -41,17 +42,23 @@ function noticeAction(notice: FreeTierNotice, raw: string | undefined, fallback:
  * renders nothing at all: the ordinary composer and the free-limit surfaces are untouched.
  */
 export function FreeTierTrialEndedSurface({
+  awaitingInput = false,
   busy = false,
   empty,
+  focused = true,
   notice: resolvedNotice,
   onCancel
 }: {
+  /** Turn is parked on an interactive prompt (clarify/approval/secret) that owns Escape. */
+  awaitingInput?: boolean
   /** While an active turn is still streaming, expose Stop + Escape without keeping the writable composer mounted. */
   busy?: boolean
   empty: boolean
+  /** Whether this chat pane currently owns focus in a split workspace. */
+  focused?: boolean
   /** The notice already resolved for this chat's owner. Omitted → the shared placement selector. */
   notice?: FreeTierNotice | null
-  /** Cancels an active streaming turn when a limit notice arrives mid-turn. */
+  /** Halts an active streaming turn when a limit notice arrives mid-turn. */
   onCancel?: () => void
 }) {
   const placementNotice = useStore($limitCardFreeTierNotice)
@@ -60,22 +67,35 @@ export function FreeTierTrialEndedSurface({
   const { t } = useI18n()
 
   useEffect(() => {
-    if (!notice || !busy || !onCancel || !paneVisible) {
+    if (!notice || !busy || !onCancel || !paneVisible || !focused || awaitingInput) {
       return
     }
 
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && !event.defaultPrevented) {
-        event.preventDefault()
-        onCancel()
+      if (event.key !== 'Escape' || event.defaultPrevented || composerFocusBlockedBySurface()) {
+        return
       }
+
+      const active = document.activeElement as HTMLElement | null
+
+      if (
+        active &&
+        (active.tagName === 'INPUT' ||
+          active.tagName === 'TEXTAREA' ||
+          active.isContentEditable ||
+          Boolean(active.closest('[data-terminal]')))
+      ) {
+        return
+      }
+
+      event.preventDefault()
+      onCancel()
     }
 
     window.addEventListener('keydown', onKeyDown)
 
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [busy, notice, onCancel, paneVisible])
-
+  }, [awaitingInput, busy, focused, notice, onCancel, paneVisible])
   if (!notice) {
     return null
   }
@@ -152,6 +172,8 @@ export function FreeTierTrialEndedSurface({
 }
 
 interface ComposerSlotProps {
+  /** Turn is parked on an interactive prompt (clarify/approval/secret) that owns Escape. */
+  awaitingInput?: boolean
   /** While a turn is actively streaming, the paused notice exposes Stop + Escape so the writable composer stays unmounted. */
   busy?: boolean
   children: ReactNode
@@ -159,7 +181,9 @@ interface ComposerSlotProps {
   empty: boolean
   /** The composer's own pending skeleton, kept for the dormant path. */
   fallback: ReactNode
-  /** Cancels the active turn when a limit notice replaces the composer mid-turn. */
+  /** Whether this chat pane owns focus in a split workspace. */
+  focused?: boolean
+  /** Halts the active turn (and parks queued prompts) when a limit notice replaces the composer mid-turn. */
   onCancel?: () => void
   /** The connection this chat runs on; a notice read from another gateway never replaces this composer. */
   ownerConnectionId?: string | null
@@ -173,7 +197,16 @@ interface ComposerSlotProps {
  * alone. Absent a matching notice the composer mounts inside this slot's own suspense boundary
  * exactly as it did before.
  */
-export function ComposerSlot({ busy = false, children, empty, fallback, onCancel, ownerConnectionId }: ComposerSlotProps) {
+export function ComposerSlot({
+  awaitingInput = false,
+  busy = false,
+  children,
+  empty,
+  fallback,
+  focused = true,
+  onCancel,
+  ownerConnectionId
+}: ComposerSlotProps) {
   const notice = useStore(limitCardNoticeForOwner(ownerConnectionId))
   const pendingExperiment = useStore(pendingLimitCardExperimentForOwner(ownerConnectionId))
   const paneVisible = usePaneVisible()
@@ -185,7 +218,14 @@ export function ComposerSlot({ busy = false, children, empty, fallback, onCancel
   }, [ownerConnectionId, paneVisible, pendingExperiment])
 
   return notice ? (
-    <FreeTierTrialEndedSurface busy={busy} empty={empty} notice={notice} onCancel={onCancel} />
+    <FreeTierTrialEndedSurface
+      awaitingInput={awaitingInput}
+      busy={busy}
+      empty={empty}
+      focused={focused}
+      notice={notice}
+      onCancel={onCancel}
+    />
   ) : (
     <Suspense fallback={fallback}>{children}</Suspense>
   )

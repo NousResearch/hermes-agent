@@ -30,4 +30,9 @@ def build_memory_parser(subparsers, *, cmd_memory: Callable) -> None:
     _reset_parser.add_argument(
         "--target", choices=["all", "memory", "user"], default="all",
         help="Which store to reset: 'all' (default), 'memory', or 'user'")
+    _snapshot_parser = memory_sub.add_parser(
+        "snapshot", help="Show which memory version a chat loaded vs what a new chat would load (no content)")
+    _snapshot_parser.add_argument(
+        "--session", default=None, help="Session ID or prefix (default: the most recent session)")
+    _snapshot_parser.add_argument("--json", action="store_true", help="Print the receipt as JSON")
     memory_parser.set_defaults(func=cmd_memory)

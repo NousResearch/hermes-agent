@@ -57,12 +57,46 @@ def _cmd_memory_reset(args):
     print(f"  Files were in: {display_hermes_home()}/memories/\n")
 
 
+def _cmd_memory_snapshot(args):
+    """``hermes memory snapshot``: the memory a chat's stored prompt carries vs disk, without content."""
+    import json
+    from agent.memory_snapshot import render_lines, snapshot_for_prompt
+    from hermes_constants import get_hermes_home
+    from persistence_assembly import open_persistence_reader
+    path = get_hermes_home() / "state.db"
+    if not path.exists():
+        print("No sessions in this profile yet.")
+        return 1
+    with open_persistence_reader(path) as store:
+        store.ready()
+        target = getattr(args, "session", None)
+        if target:
+            session_id = store.sessions.resolve_id(target)
+        else:
+            from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+            rows = store.sessions.list_sessions(SessionQuery(order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=1))
+            session_id = rows[0].session.session_id if rows else None
+        if not session_id:
+            print(f"No session matches {target!r}." if target else "No sessions in this profile yet.")
+            return 1
+        record = store.sessions.get(store.lineage.tip(session_id))
+        prompt = record.system_prompt if record is not None else None
+    payload = snapshot_for_prompt(prompt)
+    if getattr(args, "json", False):
+        print(json.dumps({"session_id": session_id, **payload}, indent=2))
+    else:
+        print("\n".join(render_lines(payload, session_id)))
+    return 0
+
+
 def cmd_memory(args):
     sub = getattr(args, "memory_command", None)
     if sub == "off":
         _cmd_memory_off()
     elif sub == "reset":
         _cmd_memory_reset(args)
+    elif sub == "snapshot":
+        return _cmd_memory_snapshot(args)
     else:
         from hermes_cli.memory_setup import memory_command
         memory_command(args)

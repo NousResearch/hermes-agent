@@ -300,3 +300,34 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
     assert db.messages.set_user_message_content(stored, row_id, expanded) is True
     after = await owner.call('session.context_breakdown', session_id=sid)
     assert after['estimated_total'] == len(expanded) > before['estimated_total']
+
+
+@pytest.mark.asyncio
+async def test_memory_snapshot_reports_the_chats_loaded_version_without_content(owner):
+    """LIFE-027: ``session.memory_snapshot`` compares the memory blocks in the chat's stored prompt with
+    what a new chat would load now. No stored prompt is ``unknown`` (never empty); a later correction on
+    disk marks the chat stale while its prompt keeps the old version; no memory text crosses the wire."""
+    sid = (await owner.call('session.create', request_id='r', source='cli', cwd=str(owner.workdir)))['session_id']
+    unknown = await owner.call('session.memory_snapshot', session_id=sid)
+    assert unknown['state'] == 'unknown' and {s['status'] for s in unknown['scopes']} == {'unknown'}
+    assert unknown['scopes'][0]['chat'] == {'loaded': 'unknown', 'entries': None, 'chars': None, 'fingerprint': None}
+
+    memories = owner.home / 'memories'
+    memories.mkdir(exist_ok=True)
+    (memories / 'USER.md').write_text('Lives in Portland\n§\nPrefers metric')
+    from tools.memory_tool import load_on_disk_store
+    prompt = 'You are Hermes.\n\n' + load_on_disk_store().format_for_system_prompt('user') + '\n\nConversation started'
+    from gateway.session_tui_reads import _stored_id
+    owner.authority.persistence.sessions.update_system_prompt(
+        _stored_id(owner.authority, SimpleNamespace(session_id=sid)), prompt)
+    same = await owner.call('session.memory_snapshot', session_id=sid)
+    user = same['scopes'][1]
+    assert same['state'] == 'known' and not same['stale'] and user['status'] == 'same'
+    assert user['chat']['entries'] == 2 and same['scopes'][0]['chat']['loaded'] == 'none'
+
+    (memories / 'USER.md').write_text('Lives in Seattle\n§\nPrefers metric')
+    changed = await owner.call('session.memory_snapshot', session_id=sid)
+    user = changed['scopes'][1]
+    assert changed['stale'] and changed['fresh_chat_recommended'] and user['status'] == 'changed'
+    assert user['chat'] == same['scopes'][1]['chat'] and user['current']['fingerprint'] != user['chat']['fingerprint']
+    assert not any(word in repr(changed) for word in ('Portland', 'Seattle', 'metric'))

@@ -6052,6 +6052,26 @@ export interface StoredTranscriptRow {
   truncated?: boolean | null
   [key: string]: unknown
 }
+/** ``agent/memory_snapshot.py::compare``. ``state: 'unknown'`` (a legacy row, or no prompt built yet) is never an empty snapshot. */
+export interface SessionMemorySnapshotResult {
+  state: 'known' | 'unknown'
+  stale: boolean
+  fresh_chat_recommended: boolean
+  scopes: MemorySnapshotScope[]
+}
+export interface MemorySnapshotScope {
+  scope: 'memory' | 'user'
+  status: 'same' | 'changed' | 'unknown'
+  chat: MemorySnapshotSide
+  current: MemorySnapshotSide
+}
+/** One side of a ``session.memory_snapshot`` scope: counts and a fingerprint, never memory text. ``loaded: 'none'`` = no block (empty file or scope off); ``'unknown'`` = no stored prompt to read. */
+export interface MemorySnapshotSide {
+  loaded: 'loaded' | 'none' | 'unknown'
+  entries: number | null
+  chars: number | null
+  fingerprint: string | null
+}
 /** Open: the plugin's handler owns every other key. ``session_id`` names the session the call acts in and passes that session's authorization first. */
 export interface PluginRpcParams {
   session_id?: string | null
@@ -7801,6 +7821,8 @@ export interface CanonicalRpcMethods {
   'session.info': { params: CanonicalSessionInfoParams; result: CanonicalSessionInfo }
   'session.interrupt': { params: CanonicalInterruptParams; result: CanonicalSessionHandle }
   'session.list': { params: CanonicalListParams; result: CanonicalListResult }
+  /** The built-in memory (MEMORY.md, USER.md) this chat's stored system prompt carries, as entry counts, sizes and fingerprints beside what a new chat in this profile would load now. Never returns memory text and never changes the chat's prompt; `stale` means a new chat would see different memory. `state: 'unknown'` = no stored prompt (legacy or not built yet), never empty. Refusals: invalid_params, not_found, permission_denied, profile_mismatch. */
+  'session.memory_snapshot': { params: CanonicalSessionParams; result: SessionMemorySnapshotResult }
   /** Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import). */
   'session.mutate': { params: SessionMutateParams; result: SessionMutateResult }
   /** Local operator only: the owner deletes the ended sessions `hermes sessions prune` selected, skipping busy sessions and retained reset owners; or the dashboard's bulk delete of named sessions, or its sweep of empty ones. */
@@ -7875,6 +7897,7 @@ export const CANONICAL_RPC_METHODS = [
   'session.info',
   'session.interrupt',
   'session.list',
+  'session.memory_snapshot',
   'session.mutate',
   'session.prune',
   'session.redirect',

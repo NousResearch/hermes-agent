@@ -194,6 +194,29 @@ async def context_breakdown(connection, ref, params) -> dict:
     return await asyncio.to_thread(gauge, payload) if agent is None else payload
 
 
+async def memory_snapshot(connection, ref, params) -> dict:
+    """``session.memory_snapshot``: counts and fingerprints of the built-in memory blocks in this chat's
+    stored system prompt (its compression tip, the latest build) against what a new chat in the owning
+    profile would load now (``agent/memory_snapshot.py``). Reads one row and the profile's memory files;
+    returns no memory text and changes nothing."""
+    from gateway.session_busy_controls import authorize
+    from persistence.core.errors import AuthorityRefusal
+    if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
+        raise AuthorityRefusal('invalid_params')
+    authorize(connection, ref, params, 'session:read')
+    authority = connection.authority
+    if authority.sessions.get(ref.session_id) is None:
+        raise AuthorityRefusal('not_found')
+    from gateway.session_authorities import owner_scope
+
+    def build():
+        from agent.memory_snapshot import snapshot_for_prompt
+        with owner_scope(authority):
+            row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
+            return snapshot_for_prompt(row.system_prompt if row is not None else None)
+    return await asyncio.to_thread(build)
+
+
 def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:
     """``stored_context_breakdown`` over the session row's frozen system prompt and tools[] pin (*row*, a
     ``SessionRecord`` or None), beside its stored usage and saved prompt-cache clock. Tools are measured as

@@ -26435,6 +26435,98 @@
         "title": "MediaAttachParams",
         "type": "object"
       },
+      "MemorySnapshotScope": {
+        "additionalProperties": false,
+        "properties": {
+          "scope": {
+            "enum": [
+              "memory",
+              "user"
+            ],
+            "title": "Scope",
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "same",
+              "changed",
+              "unknown"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "chat": {
+            "$ref": "#/components/schemas/MemorySnapshotSide"
+          },
+          "current": {
+            "$ref": "#/components/schemas/MemorySnapshotSide"
+          }
+        },
+        "required": [
+          "scope",
+          "status",
+          "chat",
+          "current"
+        ],
+        "title": "MemorySnapshotScope",
+        "type": "object"
+      },
+      "MemorySnapshotSide": {
+        "additionalProperties": false,
+        "description": "One side of a ``session.memory_snapshot`` scope: counts and a fingerprint, never memory text.\n``loaded: 'none'`` = no block (empty file or scope off); ``'unknown'`` = no stored prompt to read.",
+        "properties": {
+          "loaded": {
+            "enum": [
+              "loaded",
+              "none",
+              "unknown"
+            ],
+            "title": "Loaded",
+            "type": "string"
+          },
+          "entries": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Entries"
+          },
+          "chars": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Chars"
+          },
+          "fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fingerprint"
+          }
+        },
+        "required": [
+          "loaded",
+          "entries",
+          "chars",
+          "fingerprint"
+        ],
+        "title": "MemorySnapshotSide",
+        "type": "object"
+      },
       "MessageCompletePayload": {
         "additionalProperties": false,
         "description": "``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /\n``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /\n``compute_host_bridge`` (``text`` + ``status``).",
@@ -43014,6 +43106,43 @@
         "title": "SessionLiveInfo",
         "type": "object"
       },
+      "SessionMemorySnapshotResult": {
+        "additionalProperties": false,
+        "description": "``agent/memory_snapshot.py::compare``. ``state: 'unknown'`` (a legacy row, or no prompt built yet)\nis never an empty snapshot.",
+        "properties": {
+          "state": {
+            "enum": [
+              "known",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "fresh_chat_recommended": {
+            "title": "Fresh Chat Recommended",
+            "type": "boolean"
+          },
+          "scopes": {
+            "items": {
+              "$ref": "#/components/schemas/MemorySnapshotScope"
+            },
+            "title": "Scopes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "state",
+          "stale",
+          "fresh_chat_recommended",
+          "scopes"
+        ],
+        "title": "SessionMemorySnapshotResult",
+        "type": "object"
+      },
       "SessionMostRecentParams": {
         "additionalProperties": false,
         "properties": {
@@ -55420,6 +55549,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalListResult"
+        }
+      }
+    },
+    {
+      "name": "session.memory_snapshot",
+      "summary": "The built-in memory (MEMORY.md, USER.md) this chat's stored system prompt carries, as entry counts, sizes and fingerprints beside what a new chat in this profile would load now. Never returns memory text and never changes the chat's prompt; `stale` means a new chat would see different memory. `state: 'unknown'` = no stored prompt (legacy or not built yet), never empty. Refusals: invalid_params, not_found, permission_denied, profile_mismatch.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/CanonicalSessionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/SessionMemorySnapshotResult"
         }
       }
     },

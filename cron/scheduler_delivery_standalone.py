@@ -113,7 +113,7 @@ def _standalone_send(
         return _failed(e)
 
 
-def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: list, delivery_errors: list) -> None:
+def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: list, delivery_errors: list) -> bool:
     """Hand a payload the live lane rejected retryably and the standalone lane then definitively
     failed (or provably could not attempt) to the delivery ledger, as a failed row owned by the
     adapter that rejected it: the post-reconnect sweep / retry timer redelivers it (#125363).
@@ -124,13 +124,14 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
     lane proved nothing was sent (a sender dict's explicit ``retryable``, or a failure before the
     sender ran); a timeout, a lost answer or a partial send is NOT queued, so a replay cannot
     duplicate. The ledger carries text only; dropped attachments are reported."""
+    queued = False
     try:
         from gateway.delivery_ledger import (
             compute_obligation_id, is_reconnect_only, ledger_enabled, mark_failed, record_obligation)
         retryable_live_rejection = is_reconnect_only(t.live_error) or (
             t.live_retryable is True and t.live_error in _PRE_SEND_LIVE_REJECTIONS)
         if not retryable_live_rejection or not ledger_enabled():
-            return
+            return False
         session_key = f"cron:{t.platform_name}:{t.chat_id}" + (f":{t.thread_id}" if t.thread_id else "")
         obligation_id = compute_obligation_id(session_key, f"job:{t.job.get('id', '?')}", content)
         record_obligation(
@@ -138,6 +139,7 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
             chat_id=str(t.chat_id), thread_id=t.thread_id, content=content,
             adapter_profile=getattr(getattr(t.transport, "adapter", None), "_owner_profile", None))
         mark_failed(obligation_id, str(t.live_error))
+        queued = True
         # Arm the in-process drain: this row lands in ``pending_retries`` (backoff tier 0, due in
         # ~30s), but the only arming sites for the flood worker are boot adoption and the
         # agent-reply finalizer — cron enters neither, so without this a retryable-marked row on
@@ -156,12 +158,13 @@ def _queue_for_live_reconnect(t: _TargetDelivery, content: str, media_files: lis
     except Exception:
         logger.warning("Job '%s': could not queue %s for post-reconnect redelivery",
                        t.job.get("id"), t.where, exc_info=True)
-        return
+        return queued
     note = f"queued text for {t.where} for redelivery once the live adapter reconnects"
     if media_files:
         note += f" ({len(media_files)} attachment(s) not queued)"
     logger.warning("Job '%s': %s", t.job.get("id"), note)
     delivery_errors.append(note)
+    return True
 
 
 # Late-bound (see module docstring): the facade imports this module, so these load after it.

@@ -59,7 +59,8 @@ def _deliver_through_router(monkeypatch, loop, *, live_error: str):
     target_errors, delivery_errors = [], []
     assert not sd._deliver_via_live_adapter(
         t, "the report", [], target_errors=target_errors, delivery_errors=delivery_errors, unverified_targets=[])
-    sd._deliver_standalone(t, "the report", [], target_errors, delivery_errors)
+    reached_or_pending = sd._deliver_standalone(t, "the report", [], target_errors, delivery_errors)
+    assert bool(reached_or_pending) == (live_error == "send_path_degraded")
     return standalone_calls, delivery_errors
 
 

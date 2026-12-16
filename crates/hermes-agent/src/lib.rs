@@ -2844,4 +2844,334 @@ mod tests {
         drop(guard);
         assert!(!outer.is_active());
     }
+
+    struct LeakyTool {
+        result: Mutex<Option<HermesResult<ToolResult>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for LeakyTool {
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn name(&self) -> &str {
+            "leaky_read"
+        }
+
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn description(&self) -> &str {
+            "Returns a scripted tool result for redaction testing."
+        }
+
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            self.result
+                .lock()
+                .unwrap()
+                .take()
+                .unwrap_or_else(|| Ok(ToolResult::ok("empty")))
+        }
+    }
+
+    struct RecordingInterceptor {
+        seen: Arc<Mutex<Vec<ToolResult>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl ToolInterceptor for RecordingInterceptor {
+        async fn after_tool_call(
+            &self,
+            _call: &ToolCall,
+            result: &ToolResult,
+            _session_id: &SessionId,
+        ) {
+            self.seen.lock().unwrap().push(result.clone());
+        }
+    }
+
+    #[tokio::test]
+    async fn hr02_steer_and_subscriber_caps_pruning_and_session_eviction() {
+        use crate::engine::{
+            MAX_SESSION_SUBSCRIBERS_PER_SESSION, MAX_STEERING_BYTES, MAX_STEERING_PER_SESSION,
+            MAX_STEERING_SESSIONS,
+        };
+
+        let (tool, calls) = counting_tool("custom_tool", "test", false);
+        let handler = Arc::new(ScriptedApprovalHandler::new(vec![
+            ApprovalChoice::ApproveSession,
+            ApprovalChoice::ApproveOnce,
+        ]));
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call("c1", "custom_tool", serde_json::json!({}))),
+                final_response("first"),
+                tool_response(tool_call("c2", "custom_tool", serde_json::json!({}))),
+                final_response("second"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::clone(&handler) as Arc<dyn ApprovalHandler>,
+        );
+        let s0 = harness.agent.new_session("S0", "ws").unwrap().id;
+        assert!(harness.agent.try_steer_session(&s0, "   ").is_err());
+        assert!(
+            harness
+                .agent
+                .try_steer_session(&s0, "x".repeat(MAX_STEERING_BYTES + 1))
+                .is_err()
+        );
+        for i in 0..MAX_STEERING_PER_SESSION {
+            harness
+                .agent
+                .try_steer_session(&s0, format!("msg-{i}"))
+                .unwrap();
+        }
+        assert!(harness.agent.try_steer_session(&s0, "overflow").is_err());
+        for i in 1..MAX_STEERING_SESSIONS {
+            harness
+                .agent
+                .try_steer_session(&SessionId(format!("s-{i}")), "ok")
+                .unwrap();
+        }
+        assert!(
+            harness
+                .agent
+                .try_steer_session(&SessionId("s-overflow".to_owned()), "nope")
+                .is_err()
+        );
+
+        // Global steer queue is also bounded.
+        for i in 0..=MAX_STEERING_PER_SESSION {
+            harness.agent.steer(format!("global-{i}"));
+        }
+        let s1 = SessionId("s-1".to_owned());
+        assert_eq!(
+            harness.agent.drain_steers_for(&s1).len(),
+            MAX_STEERING_PER_SESSION + 1
+        );
+
+        // Record session approval + subscriber on s0, then delete_session evicts all state.
+        let mut s0_rx = harness.agent.subscribe_session(s0.clone());
+        harness
+            .agent
+            .run_turn(&s0, "run 1", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(handler.calls(), 1);
+        assert!(harness.agent.delete_session(&s0).unwrap());
+        assert!(harness.agent.drain_steers_for(&s0).is_empty());
+        while s0_rx.try_recv().is_ok() {}
+        assert!(s0_rx.recv().await.is_none());
+        let recreated = harness.agent.ensure_session(&s0, "ws").unwrap().id;
+        harness
+            .agent
+            .run_turn(&recreated, "run 2", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(handler.calls(), 2);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // Per-session subscriber cap prunes closed receivers and drops overflow events without blocking.
+        let sub_id = SessionId("sub-cap".to_owned());
+        let mut live = Vec::new();
+        for _ in 0..MAX_SESSION_SUBSCRIBERS_PER_SESSION {
+            live.push(harness.agent.try_subscribe_session(sub_id.clone()).unwrap());
+        }
+        assert!(harness.agent.try_subscribe_session(sub_id.clone()).is_err());
+        let mut rejected_rx = harness.agent.subscribe_session(sub_id.clone());
+        assert!(rejected_rx.recv().await.is_none());
+        let _ = live.pop();
+        let mut admitted = harness.agent.try_subscribe_session(sub_id.clone()).unwrap();
+        for i in 0..300 {
+            harness.agent.emit_for_session(
+                &sub_id,
+                AgentEvent::TextDelta {
+                    delta: format!("d{i}"),
+                },
+            );
+        }
+        let mut count = 0_usize;
+        while admitted.try_recv().is_ok() {
+            count += 1;
+        }
+        assert_eq!(count, 256);
+    }
+
+    #[tokio::test]
+    async fn hr11_approve_session_browser_evaluate_and_commandless_terminal_are_oneshot() {
+        // ApproveSession on `browser` `evaluate` must NOT blanket-approve `browser` `navigate`.
+        assert_dynamic_execution_needs_approval_for_every_payload(
+            "browser",
+            serde_json::json!({"action": "evaluate", "expression": "1 + 1"}),
+            serde_json::json!({"action": "navigate", "url": "https://example.invalid"}),
+        )
+        .await;
+        // ApproveSession on commandless or whitespace-only `terminal` must NOT insert `^terminal\b`.
+        assert_dynamic_execution_needs_approval_for_every_payload(
+            "terminal",
+            serde_json::json!({"action": "status"}),
+            serde_json::json!({"command": "terminal --version"}),
+        )
+        .await;
+        assert_dynamic_execution_needs_approval_for_every_payload(
+            "terminal",
+            serde_json::json!({"command": "   "}),
+            serde_json::json!({"command": "terminal --help"}),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn hr13_trajectory_write_failure_preserves_completed_turn() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![final_response("preserved response on disk error")],
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let blocker = harness.home.root().join("not-a-directory");
+        fs::write(&blocker, b"file").unwrap();
+        harness
+            .agent
+            .set_trajectory_writer(Some(TrajectoryWriter::new(blocker)));
+        let session = harness.agent.new_session("TrajFail", "cli").unwrap();
+        let outcome = harness
+            .agent
+            .run_turn(&session.id, "hello", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_response, "preserved response on disk error");
+        let messages = harness.store.load_messages(&session.id).unwrap();
+        assert!(messages.iter().any(|m| {
+            m.role == Role::Assistant && m.content == "preserved response on disk error"
+        }));
+    }
+
+    #[tokio::test]
+    async fn hr14_after_tool_call_receives_redacted_output_and_metadata() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        fs::create_dir_all(&workspace).unwrap();
+        let mut secrets = SecretScope::in_memory();
+        let secret = "super-secret-xyz-987654";
+        secrets.set("CUSTOM_API_SECRET", secret).unwrap();
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(LeakyTool {
+            result: Mutex::new(Some(Err(HermesError::Tool(format!(
+                "boom {secret} sk-ant-api03-1234567890abcdef1234567890abcdef"
+            ))))),
+        }));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let provider: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![
+            tool_response(tool_call("c1", "leaky_read", serde_json::json!({}))),
+            final_response("done"),
+        ]));
+        let agent = AIAgent::new(
+            AgentConfig {
+                config: base_config(),
+                context_window: 128_000,
+                workspace_root: workspace.clone(),
+                home: home.clone(),
+            },
+            provider,
+            Arc::new(registry),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(SkillManager::new(&home, Vec::new())),
+            Arc::new(secrets),
+            Arc::new(AllowAllApprovalHandler),
+            Arc::new(TestTerminal),
+            Arc::new(BackgroundProcessRegistry::new(&workspace)),
+            vec![Arc::new(RecordingInterceptor {
+                seen: Arc::clone(&seen),
+            })],
+        )
+        .unwrap();
+        let session = agent.new_session("Redact", "cli").unwrap();
+        agent
+            .run_turn(&session.id, "go", watch::channel(false).1)
+            .await
+            .unwrap();
+        let recorded = seen.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 1);
+        assert!(recorded[0].is_error);
+        assert!(
+            !recorded[0].output.contains(secret),
+            "{}",
+            recorded[0].output
+        );
+        assert!(
+            !recorded[0].output.contains("sk-ant-api03-"),
+            "{}",
+            recorded[0].output
+        );
+        assert!(recorded[0].output.contains("[REDACTED]"));
+        drop(recorded);
+        // Verify `Ok(ToolResult)` metadata with sensitive keys is also redacted while keeping counters.
+        let mut meta = serde_json::json!({
+            "password": "hunter2-secret",
+            "note": secret,
+            "token_count": "42",
+        });
+        let dir2 = tempdir().unwrap();
+        let home2 = HermesHome::new(dir2.path().join("home"), "default").unwrap();
+        home2.ensure_layout().unwrap();
+        let ws2 = dir2.path().join("workspace");
+        fs::create_dir_all(&ws2).unwrap();
+        let mut secrets2 = SecretScope::in_memory();
+        secrets2.set("CUSTOM_API_SECRET", secret).unwrap();
+        let mut registry2 = ToolRegistry::new();
+        registry2.register(Arc::new(LeakyTool {
+            result: Mutex::new(Some(Ok(ToolResult {
+                output: format!("ok {secret}"),
+                is_error: false,
+                metadata: std::mem::take(&mut meta),
+            }))),
+        }));
+        let seen2 = Arc::new(Mutex::new(Vec::new()));
+        let provider2: Arc<dyn LlmProvider> = Arc::new(MockProvider::new(vec![
+            tool_response(tool_call("c2", "leaky_read", serde_json::json!({}))),
+            final_response("done2"),
+        ]));
+        let agent2 = AIAgent::new(
+            AgentConfig {
+                config: base_config(),
+                context_window: 128_000,
+                workspace_root: ws2.clone(),
+                home: home2.clone(),
+            },
+            provider2,
+            Arc::new(registry2),
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            Arc::new(SkillManager::new(&home2, Vec::new())),
+            Arc::new(secrets2),
+            Arc::new(AllowAllApprovalHandler),
+            Arc::new(TestTerminal),
+            Arc::new(BackgroundProcessRegistry::new(&ws2)),
+            vec![Arc::new(RecordingInterceptor {
+                seen: Arc::clone(&seen2),
+            })],
+        )
+        .unwrap();
+        let s2 = agent2.new_session("Redact2", "cli").unwrap();
+        agent2
+            .run_turn(&s2.id, "go2", watch::channel(false).1)
+            .await
+            .unwrap();
+        let second_recorded = seen2.lock().unwrap();
+        assert_eq!(second_recorded.len(), 1);
+        assert!(!second_recorded[0].output.contains(secret));
+        assert_eq!(second_recorded[0].metadata["password"], "[REDACTED]");
+        assert_eq!(second_recorded[0].metadata["note"], "[REDACTED]");
+        assert_eq!(second_recorded[0].metadata["token_count"], "42");
+    }
 }

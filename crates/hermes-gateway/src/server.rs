@@ -133,6 +133,8 @@ const MAX_ACTIVE_TURNS_TRACKED: usize = 256;
 const MAX_STEERING_SESSIONS: usize = 1_024;
 /// Maximum number of queued steering messages retained per session.
 const MAX_STEERING_PER_SESSION: usize = 32;
+/// Maximum byte length accepted for a single queued steering instruction (64 KiB).
+const MAX_STEERING_BYTES: usize = 64 * 1024;
 
 /// Maximum number of parked approvals and `call_id` aliases retained by `GatewayApprovalBroker`.
 const MAX_PENDING_APPROVALS: usize = 512;
@@ -706,7 +708,9 @@ pub(crate) trait GatewayAgent: Send + Sync {
     }
 
     /// Queue a mid-turn steering instruction for an active session.
-    fn steer(&self, _session_id: &SessionId, _text: &str) {}
+    fn steer(&self, _session_id: &SessionId, _text: &str) -> HermesResult<()> {
+        Ok(())
+    }
 
     /// Resolve a parked approval prompt handled directly by the agent backend.
     fn respond_approval(&self, _approval_id: &str, _choice: ApprovalChoice) -> bool {
@@ -805,8 +809,8 @@ impl GatewayAgent for AIAgent {
         AIAgent::stop_session(self, session_id, reason).map(|report| report.interrupted_children)
     }
 
-    fn steer(&self, session_id: &SessionId, text: &str) {
-        self.steer_session(session_id, text);
+    fn steer(&self, session_id: &SessionId, text: &str) -> HermesResult<()> {
+        self.try_steer_session(session_id, text)
     }
 
     fn streams_events(&self) -> bool {
@@ -953,10 +957,21 @@ impl TurnControls {
     }
 
     fn steer(&self, session_id: SessionId, text: String) -> HermesResult<()> {
+        if text.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "steering instruction must not be empty".to_owned(),
+            ));
+        }
+        if text.len() > MAX_STEERING_BYTES {
+            return Err(HermesError::Validation(format!(
+                "steering instruction exceeds maximum length of {MAX_STEERING_BYTES} bytes"
+            )));
+        }
         let mut steering = self
             .steering
             .lock()
             .map_err(|_| HermesError::Storage("turn steering registry is poisoned".to_owned()))?;
+        steering.retain(|_, queue| !queue.is_empty());
         if !steering.contains_key(&session_id) && steering.len() >= MAX_STEERING_SESSIONS {
             return Err(HermesError::Validation(
                 "too many sessions with queued steering instructions".to_owned(),
@@ -2710,14 +2725,19 @@ async fn handle_ws_request(
                 .and_then(Value::as_str)
             {
                 Some(text) if !text.trim().is_empty() => {
-                    state.agent.steer(&session_id, text);
-                    if !state.agent.streams_events()
-                        && let Err(error) =
-                            state.controls.steer(session_id.clone(), text.to_owned())
-                    {
-                        Err((-32603, sanitize_hermes_error_message(&error)))
+                    let steer_result = if state.agent.streams_events() {
+                        state.agent.steer(&session_id, text)
                     } else {
-                        Ok(json!({ "session_id": session_id, "queued": true }))
+                        state.agent.steer(&session_id, text).and_then(|()| {
+                            state.controls.steer(session_id.clone(), text.to_owned())
+                        })
+                    };
+                    match steer_result {
+                        Ok(()) => Ok(json!({ "session_id": session_id, "queued": true })),
+                        Err(error @ HermesError::Validation(_)) => {
+                            Err((-32602, sanitize_hermes_error_message(&error)))
+                        }
+                        Err(error) => Err((-32603, sanitize_hermes_error_message(&error))),
                     }
                 }
                 _ => Err((
@@ -5309,6 +5329,12 @@ mod turn_control_tests {
     fn steering_and_approval_maps_enforce_cardinality_caps() {
         let controls = TurnControls::default();
         let s0 = SessionId("steer-0".to_owned());
+        assert!(controls.steer(s0.clone(), "   ".to_owned()).is_err());
+        assert!(
+            controls
+                .steer(s0.clone(), "x".repeat(MAX_STEERING_BYTES + 1))
+                .is_err()
+        );
         for i in 0..MAX_STEERING_PER_SESSION {
             controls.steer(s0.clone(), format!("msg-{i}")).unwrap();
         }

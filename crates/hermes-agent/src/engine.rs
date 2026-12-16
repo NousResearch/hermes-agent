@@ -46,6 +46,21 @@ use crate::trajectory::TrajectoryWriter;
 /// Default broadcast capacity for live [`AgentEvent`] subscribers.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// Maximum number of distinct sessions permitted to hold queued steering instructions.
+pub const MAX_STEERING_SESSIONS: usize = 1_024;
+
+/// Maximum number of queued steering instructions retained per session (and globally).
+pub const MAX_STEERING_PER_SESSION: usize = 32;
+
+/// Maximum byte length accepted for a single queued steering instruction (64 KiB).
+pub const MAX_STEERING_BYTES: usize = 64 * 1024;
+
+/// Maximum concurrent per-session event subscribers retained for one session.
+pub const MAX_SESSION_SUBSCRIBERS_PER_SESSION: usize = 64;
+
+/// Maximum total concurrent per-session event subscribers across all sessions.
+pub const MAX_SESSION_SUBSCRIBERS_TOTAL: usize = 1_024;
+
 /// Default maximum delegation nesting depth exposed to tool contexts.
 const DEFAULT_MAX_DELEGATION_DEPTH: usize = 3;
 
@@ -113,7 +128,7 @@ pub struct AgentInner {
     /// Live event broadcaster for CLI, TUI, and gateway subscribers.
     events: broadcast::Sender<AgentEvent>,
     /// Per-session live event subscribers for multi-session transports.
-    session_events: Mutex<HashMap<SessionId, Vec<mpsc::UnboundedSender<AgentEvent>>>>,
+    session_events: Mutex<HashMap<SessionId, Vec<mpsc::Sender<AgentEvent>>>>,
     /// Live delegated-child lineage and parent-delivery synchronization.
     delegations: Arc<DelegateRegistry>,
     /// Pending session-scoped `/steer` instructions for the active turn.
@@ -384,33 +399,81 @@ impl AIAgent {
     ///
     /// Existing single-session callers can keep using this method; it is drained
     /// alongside the per-session queue selected by [`AIAgent::steer_session`].
+    /// Instructions that are empty, exceed [`MAX_STEERING_BYTES`], or exceed
+    /// [`MAX_STEERING_PER_SESSION`] are dropped with a warning.
     pub fn steer(&self, instruction: impl Into<String>) {
         let instruction = instruction.into();
         if instruction.trim().is_empty() {
             return;
         }
-        match self.global_steers.lock() {
-            Ok(mut queue) => queue.push(instruction),
-            Err(poisoned) => poisoned.into_inner().push(instruction),
+        if instruction.len() > MAX_STEERING_BYTES {
+            tracing::warn!(
+                bytes = instruction.len(),
+                limit = MAX_STEERING_BYTES,
+                "dropping oversized global steering instruction"
+            );
+            return;
         }
+        let mut queue = match self.global_steers.lock() {
+            Ok(queue) => queue,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if queue.len() >= MAX_STEERING_PER_SESSION {
+            tracing::warn!(
+                limit = MAX_STEERING_PER_SESSION,
+                "dropping global steering instruction because queue is full"
+            );
+            return;
+        }
+        queue.push(instruction);
+    }
+
+    /// Queue a `/steer` instruction scoped to exactly one session, returning an
+    /// error if the instruction is empty, exceeds [`MAX_STEERING_BYTES`], or
+    /// would exceed [`MAX_STEERING_PER_SESSION`] / [`MAX_STEERING_SESSIONS`].
+    pub fn try_steer_session(
+        &self,
+        session_id: &SessionId,
+        instruction: impl Into<String>,
+    ) -> HermesResult<()> {
+        let instruction = instruction.into();
+        if instruction.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "steering instruction must not be empty".to_owned(),
+            ));
+        }
+        if instruction.len() > MAX_STEERING_BYTES {
+            return Err(HermesError::Validation(format!(
+                "steering instruction exceeds maximum length of {MAX_STEERING_BYTES} bytes"
+            )));
+        }
+        let mut queues = match self.steer_queue.lock() {
+            Ok(queues) => queues,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queues.retain(|_, queue| !queue.is_empty());
+        if !queues.contains_key(session_id) && queues.len() >= MAX_STEERING_SESSIONS {
+            return Err(HermesError::Validation(
+                "too many sessions with queued steering instructions".to_owned(),
+            ));
+        }
+        let queue = queues.entry(session_id.clone()).or_default();
+        if queue.len() >= MAX_STEERING_PER_SESSION {
+            return Err(HermesError::Validation(format!(
+                "session already has {MAX_STEERING_PER_SESSION} queued steering instructions"
+            )));
+        }
+        queue.push(instruction);
+        Ok(())
     }
 
     /// Queue a `/steer` instruction scoped to exactly one session.
+    ///
+    /// Prefer [`AIAgent::try_steer_session`] when callers need explicit backpressure
+    /// or cap-exceeded errors.
     pub fn steer_session(&self, session_id: &SessionId, instruction: impl Into<String>) {
-        let instruction = instruction.into();
-        if instruction.trim().is_empty() {
-            return;
-        }
-        match self.steer_queue.lock() {
-            Ok(mut queues) => queues
-                .entry(session_id.clone())
-                .or_default()
-                .push(instruction),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .entry(session_id.clone())
-                .or_default()
-                .push(instruction),
+        if let Err(error) = self.try_steer_session(session_id, instruction) {
+            tracing::warn!(session_id = %session_id, %error, "dropping rejected steering instruction");
         }
     }
 
@@ -446,22 +509,105 @@ impl AIAgent {
         self.events.subscribe()
     }
 
+    /// Subscribe to live [`AgentEvent`] updates scoped exclusively to `session_id`
+    /// over a bounded channel, failing if subscriber cardinality caps are reached.
+    ///
+    /// Closed subscribers are pruned before enforcing [`MAX_SESSION_SUBSCRIBERS_TOTAL`]
+    /// and [`MAX_SESSION_SUBSCRIBERS_PER_SESSION`].
+    pub fn try_subscribe_session(
+        &self,
+        session_id: SessionId,
+    ) -> HermesResult<mpsc::Receiver<AgentEvent>> {
+        let mut map = match self.session_events.lock() {
+            Ok(map) => map,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        map.retain(|_, senders| {
+            senders.retain(|sender| !sender.is_closed());
+            !senders.is_empty()
+        });
+        let total: usize = map.values().map(Vec::len).sum();
+        if total >= MAX_SESSION_SUBSCRIBERS_TOTAL {
+            return Err(HermesError::Validation(
+                "too many active session event subscribers".to_owned(),
+            ));
+        }
+        if map
+            .get(&session_id)
+            .is_some_and(|senders| senders.len() >= MAX_SESSION_SUBSCRIBERS_PER_SESSION)
+        {
+            return Err(HermesError::Validation(format!(
+                "session already has {MAX_SESSION_SUBSCRIBERS_PER_SESSION} active event subscribers"
+            )));
+        }
+        let (sender, receiver) = mpsc::channel(EVENT_CHANNEL_CAPACITY);
+        map.entry(session_id).or_default().push(sender);
+        Ok(receiver)
+    }
+
     /// Subscribe to live [`AgentEvent`] updates scoped exclusively to `session_id`.
     ///
     /// Multi-session transports (HTTP SSE, WebSocket, ACP) should use this
     /// instead of [`AIAgent::subscribe`] so concurrent turns on other sessions
-    /// never leak tokens, statuses, or tool events across clients.
-    pub fn subscribe_session(&self, session_id: SessionId) -> mpsc::UnboundedReceiver<AgentEvent> {
-        let (sender, receiver) = mpsc::unbounded_channel();
-        match self.session_events.lock() {
-            Ok(mut map) => map.entry(session_id).or_default().push(sender),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .entry(session_id)
-                .or_default()
-                .push(sender),
+    /// never leak tokens, statuses, or tool events across clients. Returns a
+    /// closed receiver if subscriber cardinality caps are reached.
+    pub fn subscribe_session(&self, session_id: SessionId) -> mpsc::Receiver<AgentEvent> {
+        match self.try_subscribe_session(session_id) {
+            Ok(receiver) => receiver,
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "rejecting session event subscriber; returning closed channel"
+                );
+                let (sender, receiver) = mpsc::channel(1);
+                drop(sender);
+                receiver
+            }
         }
-        receiver
+    }
+
+    /// Evict all cached in-memory per-session state (approvals, steering queue,
+    /// and live event subscribers) for `session_id`.
+    pub fn evict_session_state(&self, session_id: &SessionId) {
+        match self.session_approvals.lock() {
+            Ok(mut map) => {
+                map.remove(session_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(session_id);
+            }
+        }
+        match self.session_approved_tools.lock() {
+            Ok(mut map) => {
+                map.remove(session_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(session_id);
+            }
+        }
+        match self.steer_queue.lock() {
+            Ok(mut map) => {
+                map.remove(session_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(session_id);
+            }
+        }
+        match self.session_events.lock() {
+            Ok(mut map) => {
+                map.remove(session_id);
+            }
+            Err(poisoned) => {
+                poisoned.into_inner().remove(session_id);
+            }
+        }
+    }
+
+    /// Delete a session from persistent storage and evict its in-memory state.
+    pub fn delete_session(&self, session_id: &SessionId) -> HermesResult<bool> {
+        let deleted = self.store.delete_session(session_id)?;
+        self.evict_session_state(session_id);
+        Ok(deleted)
     }
 
     /// Run one complete user turn for `session_id`.
@@ -534,7 +680,17 @@ impl AIAgent {
                 Err(poisoned) => poisoned.into_inner(),
             };
             if let Some(senders) = map.get_mut(session_id) {
-                senders.retain(|sender| sender.send(event.clone()).is_ok());
+                senders.retain(|sender| match sender.try_send(event.clone()) {
+                    Ok(()) => true,
+                    Err(mpsc::error::TrySendError::Full(_)) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            "dropping live agent event for slow session subscriber"
+                        );
+                        true
+                    }
+                    Err(mpsc::error::TrySendError::Closed(_)) => false,
+                });
                 if senders.is_empty() {
                     map.remove(session_id);
                 }
@@ -941,16 +1097,22 @@ impl AIAgent {
         if let Some(writer) = match self.trajectory.lock() {
             Ok(trajectory) => trajectory.clone(),
             Err(poisoned) => poisoned.into_inner().clone(),
-        } {
-            writer.write_turn(
-                session_id,
+        } && let Err(error) = writer.write_turn(
+            session_id,
+            turn_number,
+            &messages,
+            usage,
+            &final_response,
+            compressed,
+            self.secrets.as_ref(),
+        ) {
+            let reason = Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
+            tracing::warn!(
+                session_id = %session_id,
                 turn_number,
-                &messages,
-                usage,
-                &final_response,
-                compressed,
-                self.secrets.as_ref(),
-            )?;
+                error = %reason,
+                "failed to persist turn trajectory; preserving completed turn response"
+            );
         }
 
         self.emit_for_session(
@@ -996,6 +1158,7 @@ impl AIAgent {
         self.store.create_session(&metadata)?;
         if let Err(error) = self.store.append_message(&metadata.id, &system) {
             let _ = self.store.delete_session(&metadata.id);
+            self.evict_session_state(&metadata.id);
             return Err(error);
         }
         self.store
@@ -1443,12 +1606,22 @@ impl AIAgent {
             }
             Err(error) => ToolResult::err(error.to_string()),
         };
-        for interceptor in &self.interceptors {
-            interceptor.after_tool_call(call, &result, session_id).await;
-        }
-
         let ok = !result.is_error;
         let output = Redactor::redact_text(&result.output, Some(self.secrets.as_ref()));
+        if !self.interceptors.is_empty() {
+            let mut metadata = result.metadata;
+            redact_json_value(&mut metadata, Some(self.secrets.as_ref()));
+            let redacted_result = ToolResult {
+                output: output.clone(),
+                is_error: result.is_error,
+                metadata,
+            };
+            for interceptor in &self.interceptors {
+                interceptor
+                    .after_tool_call(call, &redacted_result, session_id)
+                    .await;
+            }
+        }
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         self.emit_for_session(
             session_id,
@@ -1476,13 +1649,7 @@ impl AIAgent {
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
         let requires_per_call_approval = is_mcp_tool
             || tool_name_requires_per_call_approval(&call.name)
-            || (call.name == "browser"
-                && call
-                    .arguments
-                    .get("action")
-                    .and_then(|value| value.as_str())
-                    .map(str::trim)
-                    == Some("evaluate"));
+            || is_browser_evaluate_call(call);
         if !requires_per_call_approval && self.tool_is_session_approved(session_id, &call.name) {
             return self
                 .run_registered_tool(
@@ -1550,18 +1717,23 @@ impl AIAgent {
                         .await
                     }
                     Ok(ApprovalChoice::ApproveSession) => {
-                        if is_mcp_tool
+                        let downgrade_to_oneshot = is_mcp_tool
+                            || is_browser_evaluate_call(call)
+                            || is_commandless_terminal_call(call)
                             || matches!(
                                 call.name.as_str(),
-                                "cronjob" | "memory" | "skills" | "delegate_task"
-                            )
-                        {
+                                "code_execution"
+                                    | "cronjob"
+                                    | "memory"
+                                    | "skills"
+                                    | "delegate_task"
+                            );
+                        if downgrade_to_oneshot {
                             tracing::info!(
                                 tool = %call.name,
                                 "downgraded session approval to one-shot; per-call approval is enforced"
                             );
-                        } else {
-                            let pattern = approval_pattern_for_call(call);
+                        } else if let Some(pattern) = approval_pattern_for_call(call) {
                             if let Err(error) =
                                 self.approve_pattern_for_session(session_id, pattern)
                             {
@@ -1570,7 +1742,9 @@ impl AIAgent {
                                     "failed to persist per-session approval pattern"
                                 );
                             }
-                            self.approve_tool_for_session(session_id, &call.name);
+                            if !tool_name_requires_per_call_approval(&call.name) {
+                                self.approve_tool_for_session(session_id, &call.name);
+                            }
                         }
                         self.run_registered_tool(
                             session_id,
@@ -1758,14 +1932,93 @@ fn tool_name_requires_per_call_approval(tool_name: &str) -> bool {
     )
 }
 
-/// Build a session approval regex for a call.
-fn approval_pattern_for_call(call: &ToolCall) -> String {
-    if call.name == "terminal"
-        && let Some(command) = call.arguments.get("command").and_then(|v| v.as_str())
-    {
-        return format!("^{}$", escape_regex_literal(command));
+fn is_browser_evaluate_call(call: &ToolCall) -> bool {
+    call.name == "browser"
+        && call
+            .arguments
+            .get("action")
+            .and_then(|value| value.as_str())
+            .is_some_and(|action| action.trim().eq_ignore_ascii_case("evaluate"))
+}
+
+fn is_commandless_terminal_call(call: &ToolCall) -> bool {
+    call.name == "terminal"
+        && call
+            .arguments
+            .get("command")
+            .and_then(|value| value.as_str())
+            .is_none_or(|command| command.trim().is_empty())
+}
+
+/// Build a session approval regex for a call, returning `None` for calls that
+/// must remain strictly one-shot (such as `browser` `evaluate` or commandless `terminal`).
+fn approval_pattern_for_call(call: &ToolCall) -> Option<String> {
+    if is_browser_evaluate_call(call) || is_commandless_terminal_call(call) {
+        return None;
     }
-    format!("^{}\\b", escape_regex_literal(&call.name))
+    if call.name == "terminal" {
+        let command = call.arguments.get("command").and_then(|v| v.as_str())?;
+        return Some(format!("^{}$", escape_regex_literal(command)));
+    }
+    Some(format!("^{}\\b", escape_regex_literal(&call.name)))
+}
+
+fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            serde_json::Value::String(text) => {
+                *text = Redactor::redact_text(text, secrets);
+            }
+            serde_json::Value::Array(items) => {
+                for item in items.iter_mut() {
+                    stack.push(item);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                let original = std::mem::take(map);
+                let mut redacted = serde_json::Map::with_capacity(original.len());
+                for (key, mut value) in original {
+                    if is_sensitive_json_key(&key)
+                        && let serde_json::Value::String(ref mut text) = value
+                        && !text.is_empty()
+                    {
+                        "[REDACTED]".clone_into(text);
+                    }
+                    redacted.insert(Redactor::redact_text(&key, secrets), value);
+                }
+                *map = redacted;
+                for value in map.values_mut() {
+                    stack.push(value);
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+}
+
+fn is_sensitive_json_key(key: &str) -> bool {
+    const KEYWORDS: &[&str] = &["password", "secret", "token", "api_key", "api-key"];
+    let trimmed = key.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    KEYWORDS.iter().any(|keyword| {
+        lower.strip_suffix(keyword).is_some_and(|prefix| {
+            if prefix.is_empty() {
+                return true;
+            }
+            let Some(prev) = prefix.chars().next_back() else {
+                return true;
+            };
+            if !prev.is_alphanumeric() {
+                return true;
+            }
+            trimmed
+                .get(prefix.len()..)
+                .and_then(|tail| tail.chars().next())
+                .is_some_and(|next| prev.is_ascii_lowercase() && next.is_ascii_uppercase())
+        })
+    })
 }
 
 /// Escape regex metacharacters without adding a direct `regex` dependency.

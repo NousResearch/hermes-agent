@@ -985,14 +985,29 @@ class WebhookAdapter(BasePlatformAdapter):
         finally:
             receipts.CURRENT.reset(token)
         if receipt is not None and response.status != 429:  # authenticated, and not a flood-shed answer
-            try:
-                await receipts.file_receipt(self._receipts, receipt, response)
-            finally:
-                if receipt.claim_row is not None and not receipt.buffered:
-                    self._receipts.let_go([receipt.claim_row])  # settled, or unsettleable: never stuck in flight
-                if receipt.filed is not None:
-                    receipt.filed.set()
+            filing = asyncio.get_running_loop().create_task(self._file_answer(receipt, response))
+            self._background_tasks.add(filing)
+            filing.add_done_callback(self._background_tasks.discard)
+            # Cut short here (client gone, shutdown), the request only stops waiting: the answer is
+            # still filed exactly once, and the claim is let go only after that write landed.
+            await asyncio.shield(filing)
         return response
+
+    async def _file_answer(self, receipt: receipts.DeliveryReceipt, response: web.Response) -> None:  # ty: ignore[missing-union-attribute]
+        """File one delivery's answer, then drop this process's hold on its claim and wake a cron run
+        waiting on it. Until the settle lands the claim stays held, so a repeat is told to retry rather
+        than quarantined, and a run never finishes before the answer that would overwrite its result."""
+        write = asyncio.ensure_future(receipts.file_receipt(self._receipts, receipt, response))
+        try:
+            await asyncio.shield(write)
+        except asyncio.CancelledError:  # adapter teardown: a few ms of SQLite, landed before letting go
+            await asyncio.wait({write})
+            raise
+        finally:
+            if receipt.claim_row is not None and not receipt.buffered:
+                self._receipts.let_go([receipt.claim_row])  # settled, or unsettleable: never stuck in flight
+            if receipt.filed is not None:
+                receipt.filed.set()
 
     async def _claim_before_dispatch(
         self, delivery_identity: _WebhookDeliveryIdentity, route_config: dict, receipt: receipts.DeliveryReceipt, now: float,

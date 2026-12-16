@@ -355,3 +355,58 @@ async def test_a_cron_request_cut_short_never_strands_its_run_or_fires_twice(cut
         assert retried[0] == 200 and retried[1]["receipt"]["run"] == "completed", retried
     assert fresh[0] == 202 and fired == ["count", "count"], fresh
     assert not store._running and not store._live
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["cron_refused", "cron_admitted", "direct"])
+async def test_a_request_cut_short_while_filing_its_answer_still_files_it_once(path):
+    """The request is cancelled as its answer starts filing. The adapter files it anyway, exactly once,
+    and lets the claim go only after: a refused cron delivery's retry runs, an admitted one runs once
+    and its retry is answered from the receipt, a direct send is a duplicate; none is quarantined."""
+    from gateway.platforms import webhook_receipts
+    fired, sent, filings, gate = [], [], [], asyncio.Event()
+    file_receipt = webhook_receipts.file_receipt
+
+    async def gated_file_receipt(store, receipt, response):
+        filings.append(response.status)
+        if len(filings) == 1:
+            await gate.wait()
+        return await file_receipt(store, receipt, response)
+
+    admit = MagicMock(return_value={"claimed": True, "job": {"id": "count"}})
+    if path == "cron_refused":  # the job is missing, then created before the provider retries
+        admit.side_effect = [{"claimed": False, "error": "Cron job 'count' not found."},
+                             {"claimed": True, "job": {"id": "count"}}]
+    gateway = _gateway(sent)
+    handlers, handle_webhook = [], gateway._handle_webhook
+
+    async def handle(request):  # the request's own task, to cut it short like a dropped connection
+        handlers.append(asyncio.current_task())
+        return await handle_webhook(request)
+
+    gateway._handle_webhook = handle
+    post = (lambda adapter: _post(adapter, "d-1")) if path == "direct" else (
+        lambda adapter: _post_cron(adapter, "nightly"))
+    with patch("tools.cronjob_tools.admit_job_for_event", admit), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}), \
+            patch.object(webhook_receipts, "file_receipt", side_effect=gated_file_receipt):
+        cut = asyncio.ensure_future(post(gateway))
+        await async_wait_until(lambda: filings, timeout=10)
+        handlers[0].cancel()
+        await asyncio.gather(cut, return_exceptions=True)
+        gate.set()
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+        filed, filings_before_retry = _history(), len(filings)
+        retried = await post(_gateway(sent))  # a restarted gateway: nothing held in memory
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    assert filings_before_retry == 1 and len(filed) == 1, (filings, filed)  # filed once, by the adapter
+    assert not gateway._receipts._live and not gateway._receipts._running
+    if path == "cron_refused":
+        assert filed[0][0] == "failed" and retried[0] == 202 and fired == ["count"], (filed, retried)
+    elif path == "cron_admitted":
+        assert filed[0][:1] == ("accepted",) and fired == ["count"], filed
+        assert retried[0] == 200 and retried[1]["status"] == "duplicate", retried
+        assert retried[1]["receipt"]["run"] == "completed", retried
+    else:
+        assert filed[0][0] == "accepted" and retried == (200, "duplicate") and sent == ["alert 1"], retried

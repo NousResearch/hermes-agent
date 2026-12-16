@@ -1,8 +1,9 @@
 //! Persistent cron scheduling with bounded asynchronous job dispatch.
 
+use std::collections::{HashSet, VecDeque};
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -20,6 +21,21 @@ use crate::{CronExpr, parse_schedule_input};
 
 /// Default maximum runtime allowed for a single cron job execution.
 pub const DEFAULT_JOB_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Maximum number of cron jobs that may be persisted in the store.
+pub const MAX_CRON_JOBS: usize = 1024;
+
+/// Maximum byte length of a cron job name.
+pub const MAX_CRON_NAME_BYTES: usize = 128;
+
+/// Maximum byte length of a cron schedule input or normalized expression.
+pub const MAX_CRON_SCHEDULE_BYTES: usize = 256;
+
+/// Maximum byte length of a cron job prompt.
+pub const MAX_CRON_PROMPT_BYTES: usize = 8192;
+
+/// Maximum byte length of a sanitized cron run summary.
+pub const MAX_CRON_SUMMARY_BYTES: usize = 4096;
 
 const MIN_JOB_TIMEOUT: Duration = Duration::from_secs(1);
 const INITIAL_TICK_BACKOFF: Duration = Duration::from_secs(1);
@@ -89,6 +105,8 @@ pub enum MissedRunPolicy {
 pub struct CronScheduler {
     store: Arc<StateStore>,
     semaphore: Arc<Semaphore>,
+    create_lock: Arc<Mutex<()>>,
+    in_flight_jobs: Arc<Mutex<HashSet<String>>>,
     max_concurrency: usize,
     missed_run_policy: MissedRunPolicy,
     job_timeout: Duration,
@@ -127,6 +145,8 @@ impl CronScheduler {
         Ok(Self {
             store,
             semaphore: Arc::new(Semaphore::new(max_concurrency)),
+            create_lock: Arc::new(Mutex::new(())),
+            in_flight_jobs: Arc::new(Mutex::new(HashSet::new())),
             max_concurrency,
             missed_run_policy,
             job_timeout: DEFAULT_JOB_TIMEOUT,
@@ -183,10 +203,25 @@ impl CronScheduler {
                 "cron job name must not be empty".to_owned(),
             ));
         }
+        if name.len() > MAX_CRON_NAME_BYTES {
+            return Err(HermesError::Validation(format!(
+                "cron job name exceeds maximum length of {MAX_CRON_NAME_BYTES} bytes"
+            )));
+        }
+        if schedule.len() > MAX_CRON_SCHEDULE_BYTES {
+            return Err(HermesError::Validation(format!(
+                "cron job schedule exceeds maximum length of {MAX_CRON_SCHEDULE_BYTES} bytes"
+            )));
+        }
         if prompt.trim().is_empty() {
             return Err(HermesError::Validation(
                 "cron job prompt must not be empty".to_owned(),
             ));
+        }
+        if prompt.len() > MAX_CRON_PROMPT_BYTES {
+            return Err(HermesError::Validation(format!(
+                "cron job prompt exceeds maximum length of {MAX_CRON_PROMPT_BYTES} bytes"
+            )));
         }
         if platform.trim().is_empty() {
             return Err(HermesError::Validation(
@@ -195,6 +230,11 @@ impl CronScheduler {
         }
 
         let schedule = parse_schedule_input(schedule)?;
+        if schedule.len() > MAX_CRON_SCHEDULE_BYTES {
+            return Err(HermesError::Validation(format!(
+                "cron job schedule exceeds maximum length of {MAX_CRON_SCHEDULE_BYTES} bytes"
+            )));
+        }
         let expression = CronExpr::parse(&schedule)?;
         let now = Utc::now();
         let job = CronJobRecord {
@@ -210,6 +250,12 @@ impl CronScheduler {
             last_status: None,
             created_at: now,
         };
+        let _create_guard = lock_mutex(&self.create_lock);
+        if self.store.list_cron_jobs()?.len() >= MAX_CRON_JOBS {
+            return Err(HermesError::Validation(format!(
+                "maximum number of cron jobs ({MAX_CRON_JOBS}) reached"
+            )));
+        }
         self.store.upsert_cron_job(&job)?;
         Ok(job)
     }
@@ -262,7 +308,7 @@ impl CronScheduler {
         self.tick_once_inner(now, executor, None).await
     }
 
-    fn collect_due_jobs(
+    async fn collect_due_jobs(
         &self,
         now: DateTime<Utc>,
         shutdown: Option<&watch::Receiver<bool>>,
@@ -288,7 +334,7 @@ impl CronScheduler {
                 ));
             }
         }
-        let jobs = self.store.list_cron_jobs()?;
+        let jobs = run_blocking_store(&self.store, StateStore::list_cron_jobs).await?;
         let mut ready = Vec::new();
         let mut failed_schedules = Vec::new();
 
@@ -299,68 +345,161 @@ impl CronScheduler {
             let Some(scheduled_at) = job.next_run_at else {
                 continue;
             };
-            if !job.enabled || scheduled_at > now {
+            if !job.enabled
+                || scheduled_at > now
+                || lock_mutex(&self.in_flight_jobs).contains(&job.id)
+            {
                 continue;
             }
 
             let expression = match CronExpr::parse(&job.schedule) {
                 Ok(expression) => expression,
                 Err(error) => {
-                    if let Some(run) = self.record_schedule_failure(
-                        &job,
-                        now,
-                        &format!("invalid stored cron schedule: {error}"),
-                    )? {
+                    if let Some(run) = self
+                        .record_schedule_failure(
+                            &job,
+                            now,
+                            &format!("invalid stored cron schedule: {error}"),
+                        )
+                        .await?
+                    {
                         failed_schedules.push(run);
                     }
                     continue;
                 }
             };
-            let Some(next_run_at) = expression.next_after(now) else {
-                if let Some(run) = self.record_schedule_failure(
-                    &job,
-                    now,
-                    &format!("stored cron schedule has no occurrence after {now}"),
-                )? {
-                    failed_schedules.push(run);
+            let (next_run_at, missed) = match evaluate_occurrence(&expression, scheduled_at, now) {
+                Ok(evaluated) => evaluated,
+                Err(reason) => {
+                    if let Some(run) = self.record_schedule_failure(&job, now, &reason).await? {
+                        failed_schedules.push(run);
+                    }
+                    continue;
                 }
-                continue;
             };
-            let Some(following) = expression.next_after(scheduled_at) else {
-                if let Some(run) = self.record_schedule_failure(
-                    &job,
-                    now,
-                    &format!("stored cron schedule has no occurrence after {scheduled_at}"),
-                )? {
-                    failed_schedules.push(run);
-                }
-                continue;
-            };
-            let missed = following <= now;
 
             if missed && self.missed_run_policy == MissedRunPolicy::Skip {
-                if self
-                    .store
-                    .claim_scheduled_cron_job(&job.id, scheduled_at, next_run_at)?
-                    .is_some()
-                {
-                    let event = serde_json::json!({
-                        "event": "cron_run_skipped",
-                        "job_id": &job.id,
-                        "scheduled_at": scheduled_at,
-                        "next_run_at": next_run_at,
-                    });
-                    tracing::info!(event = %event, "stale cron occurrence skipped");
-                }
+                self.skip_stale_occurrence(&job.id, scheduled_at, next_run_at)
+                    .await?;
                 continue;
             }
-            ready.push((job, scheduled_at, next_run_at));
+            ready.push(ReadyJob {
+                job,
+                expression,
+                scheduled_at,
+            });
         }
 
         Ok(DueScan {
             ready,
             failed_schedules,
         })
+    }
+
+    async fn skip_stale_occurrence(
+        &self,
+        job_id: &str,
+        scheduled_at: DateTime<Utc>,
+        next_run_at: DateTime<Utc>,
+    ) -> HermesResult<()> {
+        let id = job_id.to_owned();
+        if run_blocking_store(&self.store, move |store| {
+            store.claim_scheduled_cron_job(&id, scheduled_at, next_run_at)
+        })
+        .await?
+        .is_some()
+        {
+            let event = serde_json::json!({
+                "event": "cron_run_skipped",
+                "job_id": job_id,
+                "scheduled_at": scheduled_at,
+                "next_run_at": next_run_at,
+            });
+            tracing::info!(event = %event, "stale cron occurrence skipped");
+        }
+        Ok(())
+    }
+
+    async fn claim_if_current(
+        &self,
+        ready: &ReadyJob,
+        now: DateTime<Utc>,
+        effective_now: DateTime<Utc>,
+    ) -> HermesResult<ClaimOutcome> {
+        let (next_run_at, missed) =
+            match evaluate_occurrence(&ready.expression, ready.scheduled_at, effective_now) {
+                Ok(evaluated) => evaluated,
+                Err(reason) => {
+                    let run = self
+                        .record_schedule_failure(&ready.job, now, &reason)
+                        .await?;
+                    return Ok(ClaimOutcome::Done(run));
+                }
+            };
+        if missed && self.missed_run_policy == MissedRunPolicy::Skip {
+            self.skip_stale_occurrence(&ready.job.id, ready.scheduled_at, next_run_at)
+                .await?;
+            return Ok(ClaimOutcome::Done(None));
+        }
+        let job_id = ready.job.id.clone();
+        let scheduled_at = ready.scheduled_at;
+        let Some(claim_generation) = run_blocking_store(&self.store, move |store| {
+            store.claim_scheduled_cron_job(&job_id, scheduled_at, next_run_at)
+        })
+        .await?
+        else {
+            return Ok(ClaimOutcome::Done(None));
+        };
+        Ok(ClaimOutcome::Claimed(claim_generation))
+    }
+
+    async fn run_ready_job(
+        &self,
+        ready: ReadyJob,
+        now: DateTime<Utc>,
+        queued_at: tokio::time::Instant,
+        executor: &dyn JobExecutor,
+        mut shutdown: Option<watch::Receiver<bool>>,
+    ) -> HermesResult<Option<CronRunRecord>> {
+        if shutdown_requested(shutdown.as_ref()) {
+            return Ok(None);
+        }
+        let semaphore = Arc::clone(&self.semaphore);
+        let permit = if let Some(receiver) = shutdown.as_mut() {
+            tokio::select! {
+                biased;
+                () = wait_for_shutdown(receiver) => return Ok(None),
+                permit = semaphore.acquire_owned() => permit.map_err(|error| {
+                    HermesError::Cancelled(format!(
+                        "cron execution semaphore closed unexpectedly: {error}"
+                    ))
+                })?,
+            }
+        } else {
+            semaphore.acquire_owned().await.map_err(|error| {
+                HermesError::Cancelled(format!(
+                    "cron execution semaphore closed unexpectedly: {error}"
+                ))
+            })?
+        };
+        if shutdown_requested(shutdown.as_ref()) {
+            return Ok(None);
+        }
+        let Some(in_flight) = InFlightJobGuard::try_acquire(&self.in_flight_jobs, &ready.job.id)
+        else {
+            return Ok(None);
+        };
+        let effective_now = advance_time(now, queued_at.elapsed());
+        let claim_generation = match self.claim_if_current(&ready, now, effective_now).await? {
+            ClaimOutcome::Claimed(generation) => generation,
+            ClaimOutcome::Done(run) => return Ok(run),
+        };
+        let result = self
+            .execute_and_record(ready.job, now, Some(claim_generation), executor, shutdown)
+            .await;
+        drop(in_flight);
+        drop(permit);
+        result
     }
 
     async fn tick_once_inner(
@@ -372,63 +511,33 @@ impl CronScheduler {
         if shutdown_requested(shutdown.as_ref()) {
             return Ok(Vec::new());
         }
-        let scan = self.collect_due_jobs(now, shutdown.as_ref())?;
-        let mut executions: Vec<ExecutionFuture<'_>> = Vec::with_capacity(scan.ready.len());
-
-        for (job, scheduled_at, next_run_at) in scan.ready {
-            let semaphore = Arc::clone(&self.semaphore);
-            let mut execution_shutdown = shutdown.clone();
-            executions.push(Box::pin(async move {
-                let permit = if let Some(receiver) = execution_shutdown.as_mut() {
-                    tokio::select! {
-                        biased;
-                        () = wait_for_shutdown(receiver) => return Ok(None),
-                        permit = semaphore.acquire_owned() => permit.map_err(|error| {
-                            HermesError::Cancelled(format!(
-                                "cron execution semaphore closed unexpectedly: {error}"
-                            ))
-                        })?,
-                    }
-                } else {
-                    semaphore.acquire_owned().await.map_err(|error| {
-                        HermesError::Cancelled(format!(
-                            "cron execution semaphore closed unexpectedly: {error}"
-                        ))
-                    })?
-                };
-                if shutdown_requested(execution_shutdown.as_ref()) {
-                    return Ok(None);
-                }
-                let Some(claim_generation) =
-                    self.store
-                        .claim_scheduled_cron_job(&job.id, scheduled_at, next_run_at)?
-                else {
-                    return Ok(None);
-                };
-                let result = self
-                    .execute_and_record(
-                        job,
-                        now,
-                        Some(claim_generation),
-                        executor,
-                        execution_shutdown,
-                    )
-                    .await;
-                drop(permit);
-                result
-            }));
-        }
+        let queued_at = tokio::time::Instant::now();
+        let scan = self.collect_due_jobs(now, shutdown.as_ref()).await?;
+        let executions: Vec<ExecutionFuture<'_>> = scan
+            .ready
+            .into_iter()
+            .map(|ready| {
+                let execution_shutdown = shutdown.clone();
+                Box::pin(self.run_ready_job(ready, now, queued_at, executor, execution_shutdown))
+                    as ExecutionFuture<'_>
+            })
+            .collect();
 
         let mut runs = scan.failed_schedules;
-        let completed = join_all(executions)
-            .await
-            .into_iter()
-            .collect::<HermesResult<Vec<_>>>()?;
-        runs.extend(completed.into_iter().flatten());
+        for outcome in run_bounded(executions, self.max_concurrency).await {
+            match outcome {
+                Ok(Some(run)) => runs.push(run),
+                Ok(None) => {}
+                Err(error) => {
+                    let detail = self.sanitize_summary(&error.to_string());
+                    tracing::warn!(error = %detail, "cron job execution/persistence failed");
+                }
+            }
+        }
         Ok(runs)
     }
 
-    fn dispatch_due_jobs(
+    async fn dispatch_due_jobs(
         self: &Arc<Self>,
         now: DateTime<Utc>,
         executor: &Arc<dyn JobExecutor>,
@@ -438,32 +547,46 @@ impl CronScheduler {
         if shutdown_requested(Some(shutdown)) {
             return Ok(DispatchOutcome::default());
         }
-        let scan = self.collect_due_jobs(now, Some(shutdown))?;
+        let queued_at = tokio::time::Instant::now();
+        let scan = self.collect_due_jobs(now, Some(shutdown)).await?;
         let mut started = 0_usize;
+        let mut failed_schedules = scan.failed_schedules.len();
         let mut deferred = false;
-        for (job, scheduled_at, next_run_at) in scan.ready {
+        for ready in scan.ready {
             if shutdown_requested(Some(shutdown)) {
                 break;
+            }
+            if lock_mutex(&self.in_flight_jobs).contains(&ready.job.id) {
+                continue;
             }
             let Ok(permit) = Arc::clone(&self.semaphore).try_acquire_owned() else {
                 deferred = true;
                 break;
             };
-            let Some(claim_generation) =
-                self.store
-                    .claim_scheduled_cron_job(&job.id, scheduled_at, next_run_at)?
+            let Some(in_flight) =
+                InFlightJobGuard::try_acquire(&self.in_flight_jobs, &ready.job.id)
             else {
-                drop(permit);
                 continue;
+            };
+            let effective_now = advance_time(now, queued_at.elapsed());
+            let claim_generation = match self.claim_if_current(&ready, now, effective_now).await? {
+                ClaimOutcome::Claimed(generation) => generation,
+                ClaimOutcome::Done(run) => {
+                    if run.is_some() {
+                        failed_schedules += 1;
+                    }
+                    continue;
+                }
             };
             let scheduler = Arc::clone(self);
             let executor = Arc::clone(executor);
             let job_shutdown = shutdown.clone();
             running_jobs.spawn(async move {
                 let _permit = permit;
+                let _in_flight = in_flight;
                 scheduler
                     .execute_and_record(
-                        job,
+                        ready.job,
                         now,
                         Some(claim_generation),
                         executor.as_ref(),
@@ -475,7 +598,7 @@ impl CronScheduler {
         }
         Ok(DispatchOutcome {
             started,
-            failed_schedules: scan.failed_schedules.len(),
+            failed_schedules,
             deferred,
         })
     }
@@ -490,16 +613,23 @@ impl CronScheduler {
         now: DateTime<Utc>,
         executor: &dyn JobExecutor,
     ) -> HermesResult<CronRunRecord> {
-        let job = self.get_job(id)?;
+        let lookup_id = id.to_owned();
+        let job = run_blocking_store(&self.store, move |store| store.get_cron_job(&lookup_id))
+            .await?
+            .ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))?;
+        let in_flight = InFlightJobGuard::try_acquire(&self.in_flight_jobs, id)
+            .ok_or_else(|| HermesError::Conflict(format!("cron job '{id}' is already running")))?;
         let permit = self.semaphore.acquire().await.map_err(|error| {
             HermesError::Cancelled(format!(
                 "cron execution semaphore closed unexpectedly: {error}"
             ))
         })?;
-        let result = self
-            .execute_and_record(job, now, None, executor, None)
-            .await;
-        drop(permit);
+        let result = {
+            let _permit = permit;
+            let _in_flight = in_flight;
+            self.execute_and_record(job, now, None, executor, None)
+                .await
+        };
         result?.ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))
     }
 
@@ -570,7 +700,7 @@ impl CronScheduler {
                     }
                 }
                 () = &mut sleep => {
-                    match self.dispatch_due_jobs(Utc::now(), &executor, &shutdown, &mut running_jobs) {
+                    match self.dispatch_due_jobs(Utc::now(), &executor, &shutdown, &mut running_jobs).await {
                         Ok(dispatched) => {
                             backoff = base_backoff;
                             has_error_backoff = false;
@@ -614,7 +744,11 @@ impl CronScheduler {
             .ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))
     }
 
-    fn record_schedule_failure(
+    fn sanitize_summary(&self, raw: &str) -> String {
+        sanitize_summary(raw, self.secrets.as_ref())
+    }
+
+    async fn record_schedule_failure(
         &self,
         job: &CronJobRecord,
         now: DateTime<Utc>,
@@ -623,13 +757,13 @@ impl CronScheduler {
         let scheduled_at = job.next_run_at.ok_or_else(|| {
             HermesError::Storage(format!("cron job '{}' has no occurrence to fail", job.id))
         })?;
+        let summary = self.sanitize_summary(raw_summary);
         tracing::warn!(
             job_id = %job.id,
             job_name = %job.name,
-            reason = %raw_summary,
+            reason = %summary,
             "cron job has an unusable stored schedule"
         );
-        let summary = Redactor::redact_text(raw_summary, self.secrets.as_ref());
         let mut run = CronRunRecord {
             id: 0,
             job_id: job.id.clone(),
@@ -638,7 +772,12 @@ impl CronScheduler {
             status: "failed".to_owned(),
             summary,
         };
-        let Some(run_id) = self.store.fail_scheduled_cron_job(&run, scheduled_at)? else {
+        let to_store = duplicate_run(&run);
+        let Some(run_id) = run_blocking_store(&self.store, move |store| {
+            store.fail_scheduled_cron_job(&to_store, scheduled_at)
+        })
+        .await?
+        else {
             return Ok(None);
         };
         run.id = run_id;
@@ -666,6 +805,7 @@ impl CronScheduler {
         let dispatch_job = duplicate_job(&job);
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let job_timeout = self.job_timeout;
+        let run_start = tokio::time::Instant::now();
         let (ok, raw_summary) = {
             let mut exec_future = executor.execute_with_cancel(dispatch_job, cancel_rx);
             let sleep = tokio::time::sleep(job_timeout);
@@ -703,21 +843,24 @@ impl CronScheduler {
                 }
             }
         };
-        let summary = Redactor::redact_text(&raw_summary, self.secrets.as_ref());
+        let finished_at = advance_time(now, run_start.elapsed());
+        let summary = self.sanitize_summary(&raw_summary);
         let status = if ok { "success" } else { "failed" }.to_owned();
 
         let mut run = CronRunRecord {
             id: 0,
             job_id: job.id.clone(),
             started_at: now,
-            finished_at: Some(now),
+            finished_at: Some(finished_at),
             status,
-            summary: summary.clone(),
+            summary,
         };
-        let recorded_id = match claim_generation {
-            Some(generation) => self.store.complete_scheduled_cron_run(&run, generation)?,
-            None => Some(self.store.record_cron_run(&run)?),
-        };
+        let to_store = duplicate_run(&run);
+        let recorded_id = run_blocking_store(&self.store, move |store| match claim_generation {
+            Some(generation) => store.complete_scheduled_cron_run(&to_store, generation),
+            None => store.record_cron_run(&to_store).map(Some),
+        })
+        .await?;
         let Some(run_id) = recorded_id else {
             tracing::info!(
                 job_id = %run.job_id,
@@ -741,9 +884,106 @@ impl CronScheduler {
     }
 }
 
+struct ReadyJob {
+    job: CronJobRecord,
+    expression: CronExpr,
+    scheduled_at: DateTime<Utc>,
+}
+
+enum ClaimOutcome {
+    Claimed(i64),
+    Done(Option<CronRunRecord>),
+}
+
 struct DueScan {
-    ready: Vec<(CronJobRecord, DateTime<Utc>, DateTime<Utc>)>,
+    ready: Vec<ReadyJob>,
     failed_schedules: Vec<CronRunRecord>,
+}
+
+struct InFlightJobGuard {
+    in_flight: Arc<Mutex<HashSet<String>>>,
+    job_id: String,
+}
+
+impl InFlightJobGuard {
+    fn try_acquire(in_flight: &Arc<Mutex<HashSet<String>>>, job_id: &str) -> Option<Self> {
+        let mut active = lock_mutex(in_flight);
+        if active.insert(job_id.to_owned()) {
+            Some(Self {
+                in_flight: Arc::clone(in_flight),
+                job_id: job_id.to_owned(),
+            })
+        } else {
+            None
+        }
+    }
+}
+
+impl Drop for InFlightJobGuard {
+    fn drop(&mut self) {
+        lock_mutex(&self.in_flight).remove(&self.job_id);
+    }
+}
+
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+async fn run_blocking_store<T, F>(store: &Arc<StateStore>, operation: F) -> HermesResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce(&StateStore) -> HermesResult<T> + Send + 'static,
+{
+    let store = Arc::clone(store);
+    tokio::task::spawn_blocking(move || operation(&store))
+        .await
+        .map_err(|error| {
+            if error.is_cancelled() {
+                HermesError::Cancelled(format!("cron storage task cancelled: {error}"))
+            } else {
+                HermesError::Storage(format!("cron storage task failed: {error}"))
+            }
+        })?
+}
+
+fn evaluate_occurrence(
+    expression: &CronExpr,
+    scheduled_at: DateTime<Utc>,
+    reference_now: DateTime<Utc>,
+) -> Result<(DateTime<Utc>, bool), String> {
+    let next_run_at = expression
+        .next_after(reference_now)
+        .ok_or_else(|| format!("stored cron schedule has no occurrence after {reference_now}"))?;
+    let following = expression
+        .next_after(scheduled_at)
+        .ok_or_else(|| format!("stored cron schedule has no occurrence after {scheduled_at}"))?;
+    Ok((next_run_at, following <= reference_now))
+}
+
+fn advance_time(base: DateTime<Utc>, elapsed: Duration) -> DateTime<Utc> {
+    chrono::Duration::from_std(elapsed)
+        .ok()
+        .and_then(|delta| base.checked_add_signed(delta))
+        .unwrap_or(DateTime::<Utc>::MAX_UTC)
+}
+
+fn sanitize_summary(raw: &str, secrets: Option<&SecretScope>) -> String {
+    let redacted = Redactor::redact_text(raw, secrets);
+    let mut cleaned = String::with_capacity(redacted.len().min(MAX_CRON_SUMMARY_BYTES));
+    for ch in redacted.chars() {
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            other if other.is_control() => continue,
+            other => other,
+        };
+        if cleaned.len() + mapped.len_utf8() > MAX_CRON_SUMMARY_BYTES {
+            break;
+        }
+        cleaned.push(mapped);
+    }
+    cleaned
 }
 
 #[derive(Default)]
@@ -813,32 +1053,45 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     let _ = shutdown.wait_for(|requested| *requested).await;
 }
 
-async fn join_all<F>(futures: Vec<F>) -> Vec<F::Output>
+/// Poll at most `max_active` futures concurrently while preserving input order.
+///
+/// Unlike an unbounded `join_all` (which re-polls all `N` futures on every wakeup,
+/// `O(N^2)`), waiting futures stay unpinned in a `VecDeque` until a slot opens in
+/// the active window of size `<= max_active.max(1)`. This supports borrowed
+/// non-`'static` futures (such as `&dyn JobExecutor`) without extra dependencies.
+async fn run_bounded<F>(futures: Vec<F>, max_active: usize) -> Vec<F::Output>
 where
     F: Future,
 {
-    let mut pending = futures
-        .into_iter()
-        .map(|future| Some(Box::pin(future)))
-        .collect::<Vec<_>>();
-    let mut completed = Vec::with_capacity(pending.len());
+    let total = futures.len();
+    let window = max_active.max(1).min(total);
+    let mut pending: VecDeque<(usize, F)> = futures.into_iter().enumerate().collect();
+    let mut active: Vec<(usize, Pin<Box<F>>)> = Vec::with_capacity(window);
+    let mut completed = Vec::with_capacity(total);
 
     let mut ordered = poll_fn(move |context| {
-        let mut remaining = 0_usize;
-        for (index, slot) in pending.iter_mut().enumerate() {
-            let Some(future) = slot.as_mut() else {
-                continue;
+        while active.len() < window {
+            let Some((index, future)) = pending.pop_front() else {
+                break;
             };
-            match future.as_mut().poll(context) {
+            active.push((index, Box::pin(future)));
+        }
+
+        let mut index = 0_usize;
+        while index < active.len() {
+            match active[index].1.as_mut().poll(context) {
                 Poll::Ready(output) => {
-                    *slot = None;
-                    completed.push((index, output));
+                    let (slot, _) = active.swap_remove(index);
+                    completed.push((slot, output));
+                    if let Some((next_slot, next_future)) = pending.pop_front() {
+                        active.push((next_slot, Box::pin(next_future)));
+                    }
                 }
-                Poll::Pending => remaining += 1,
+                Poll::Pending => index += 1,
             }
         }
 
-        if remaining == 0 {
+        if active.is_empty() {
             Poll::Ready(std::mem::take(&mut completed))
         } else {
             Poll::Pending
@@ -848,6 +1101,17 @@ where
 
     ordered.sort_unstable_by_key(|(index, _)| *index);
     ordered.into_iter().map(|(_, output)| output).collect()
+}
+
+fn duplicate_run(run: &CronRunRecord) -> CronRunRecord {
+    CronRunRecord {
+        id: run.id,
+        job_id: run.job_id.clone(),
+        started_at: run.started_at,
+        finished_at: run.finished_at,
+        status: run.status.clone(),
+        summary: run.summary.clone(),
+    }
 }
 
 fn duplicate_job(job: &CronJobRecord) -> CronJobRecord {
@@ -1716,5 +1980,278 @@ mod tests {
         let runs = store.list_cron_runs(&job.id, 10).unwrap();
         assert_eq!(runs[0].status, "failed");
         assert!(runs[0].summary.contains("cancelled"));
+    }
+
+    #[test]
+    fn create_job_rejects_oversized_fields() {
+        let (scheduler, _store) = test_scheduler(2, MissedRunPolicy::RunOnce);
+        let long_name = "a".repeat(MAX_CRON_NAME_BYTES + 1);
+        assert!(matches!(
+            scheduler.create_job(&long_name, "* * * * *", "work", "test", None),
+            Err(HermesError::Validation(_))
+        ));
+
+        let long_schedule = format!("* * * * *{}", " ".repeat(MAX_CRON_SCHEDULE_BYTES));
+        assert!(matches!(
+            scheduler.create_job("ok", &long_schedule, "work", "test", None),
+            Err(HermesError::Validation(_))
+        ));
+
+        let long_prompt = "p".repeat(MAX_CRON_PROMPT_BYTES + 1);
+        assert!(matches!(
+            scheduler.create_job("ok", "* * * * *", &long_prompt, "test", None),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn create_job_enforces_max_job_count() {
+        let (scheduler, store) = test_scheduler(2, MissedRunPolicy::RunOnce);
+        let template = create_job(&scheduler, "seed", "* * * * *");
+        for index in 1..MAX_CRON_JOBS {
+            let mut extra = duplicate_job(&template);
+            extra.id = format!("seed-{index}");
+            extra.name = format!("seed-{index}");
+            store.upsert_cron_job(&extra).unwrap();
+        }
+        assert!(matches!(
+            scheduler.create_job("overflow", "* * * * *", "work", "test", None),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn concurrent_run_job_now_rejects_overlap_and_releases_on_finish_or_drop() {
+        let (scheduler, store) = test_scheduler(2, MissedRunPolicy::RunOnce);
+        let job = create_job(&scheduler, "exclusive", "* * * * *");
+        let now = utc(2026, 12, 12, 10, 0);
+        mark_due(&store, &job.id, now);
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let blocking_executor = {
+            let started = Arc::clone(&started);
+            let release = Arc::clone(&release);
+            move |_job: CronJobRecord| -> JobFuture<'static> {
+                let started = Arc::clone(&started);
+                let release = Arc::clone(&release);
+                Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    Ok(JobDispatchResult {
+                        ok: true,
+                        summary: "done".to_owned(),
+                    })
+                })
+            }
+        };
+
+        let first = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            let id = job.id.clone();
+            let executor = blocking_executor.clone();
+            async move { scheduler.run_job_now(&id, now, &executor).await }
+        });
+        timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+
+        let duplicate = scheduler
+            .run_job_now(&job.id, now, &success_executor())
+            .await
+            .unwrap_err();
+        assert!(matches!(duplicate, HermesError::Conflict(_)), "{duplicate}");
+
+        // Scheduled tick also skips the already in-flight job without overlapping.
+        assert!(
+            scheduler
+                .tick_once(now, &success_executor())
+                .await
+                .unwrap()
+                .is_empty()
+        );
+
+        release.notify_one();
+        let first_run = timeout(Duration::from_secs(1), first)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(first_run.status, "success");
+
+        // Cancelling/dropping an in-flight run_job_now releases the guard as well.
+        let second = tokio::spawn({
+            let scheduler = Arc::clone(&scheduler);
+            let id = job.id.clone();
+            async move { scheduler.run_job_now(&id, now, &blocking_executor).await }
+        });
+        timeout(Duration::from_secs(1), started.notified())
+            .await
+            .unwrap();
+        second.abort();
+        let _ = second.await;
+
+        let third = scheduler
+            .run_job_now(&job.id, now, &success_executor())
+            .await
+            .unwrap();
+        assert_eq!(third.status, "success");
+    }
+
+    #[tokio::test]
+    async fn execute_and_record_sanitizes_truncates_and_advances_finished_at() {
+        let directory = tempdir().unwrap();
+        let mut secrets = SecretScope::load(&directory.path().join(".env"), false).unwrap();
+        secrets
+            .set("CRON_SECRET", "super-secret-token-999")
+            .unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+            .unwrap()
+            .with_secret_scope(secrets);
+        let job = create_job(&scheduler, "noisy", "* * * * *");
+        let now = utc(2026, 12, 12, 10, 0);
+
+        let executor = |_job: CronJobRecord| -> JobFuture<'static> {
+            Box::pin(async {
+                sleep(Duration::from_millis(15)).await;
+                let mut text = "line1\nline2\r\t\x1b[31m\x00super-secret-token-999 ".to_owned();
+                text.push_str(&"é".repeat(12 * 1024));
+                Ok(JobDispatchResult {
+                    ok: true,
+                    summary: text,
+                })
+            })
+        };
+
+        let run = scheduler
+            .run_job_now(&job.id, now, &executor)
+            .await
+            .unwrap();
+        assert!(run.summary.len() <= MAX_CRON_SUMMARY_BYTES);
+        assert!(run.summary.starts_with("line1 line2  [31m[REDACTED] "));
+        assert!(!run.summary.contains("super-secret-token-999"));
+        assert!(!run.summary.chars().any(char::is_control));
+        assert!(
+            run.finished_at > Some(now),
+            "expected finished_at > {now}, got {:?}",
+            run.finished_at
+        );
+    }
+
+    #[tokio::test]
+    async fn record_schedule_failure_sanitizes_and_redacts_persisted_summary() {
+        let directory = tempdir().unwrap();
+        let mut secrets = SecretScope::load(&directory.path().join(".env"), false).unwrap();
+        secrets
+            .set("SCHED_SECRET", "leaked-sched-secret-42")
+            .unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+            .unwrap()
+            .with_secret_scope(secrets);
+        let now = utc(2026, 12, 12, 10, 0);
+        let mut job = create_job(&scheduler, "bad-sched", "* * * * *");
+        job.next_run_at = Some(now);
+        store.upsert_cron_job(&job).unwrap();
+
+        let run = scheduler
+            .record_schedule_failure(&job, now, "bad\n\x1b\x00leaked-sched-secret-42\treason")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!run.summary.contains("leaked-sched-secret-42"));
+        assert!(run.summary.contains("[REDACTED]"));
+        assert!(!run.summary.chars().any(char::is_control));
+        assert_eq!(
+            store.list_cron_runs(&job.id, 1).unwrap()[0].summary,
+            run.summary
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_job_going_stale_while_waiting_for_permit_is_skipped() {
+        let (scheduler, store) = test_scheduler(1, MissedRunPolicy::Skip);
+        let scheduled_at = utc(2026, 12, 12, 10, 0);
+        // Start 500 ms before the next minute boundary so both jobs are current at scan time
+        // even under slow `spawn_blocking` scheduling, then hold the sole permit across 10:01:00
+        // (700 ms) so `queued` becomes stale before its permit.
+        let now = scheduled_at + chrono::Duration::milliseconds(59_500);
+        let mut blocker = create_job(&scheduler, "blocker", "* * * * *");
+        blocker.created_at = scheduled_at - chrono::Duration::minutes(2);
+        store.upsert_cron_job(&blocker).unwrap();
+        mark_due(&store, &blocker.id, scheduled_at);
+        let mut queued = create_job(&scheduler, "queued", "* * * * *");
+        queued.created_at = scheduled_at - chrono::Duration::minutes(1);
+        store.upsert_cron_job(&queued).unwrap();
+        mark_due(&store, &queued.id, scheduled_at);
+
+        let queued_calls = Arc::new(AtomicUsize::new(0));
+        let executor = {
+            let queued_calls = Arc::clone(&queued_calls);
+            move |job: CronJobRecord| -> JobFuture<'static> {
+                let queued_calls = Arc::clone(&queued_calls);
+                Box::pin(async move {
+                    if job.name == "blocker" {
+                        sleep(Duration::from_millis(700)).await;
+                    } else {
+                        queued_calls.fetch_add(1, Ordering::SeqCst);
+                    }
+                    Ok(JobDispatchResult {
+                        ok: true,
+                        summary: "done".to_owned(),
+                    })
+                })
+            }
+        };
+
+        let runs = scheduler.tick_once(now, &executor).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].job_id, blocker.id);
+        assert_eq!(queued_calls.load(Ordering::SeqCst), 0);
+        let updated = store.get_cron_job(&queued.id).unwrap().unwrap();
+        assert_eq!(
+            updated.next_run_at,
+            Some(scheduled_at + chrono::Duration::minutes(2))
+        );
+    }
+
+    #[tokio::test]
+    async fn tick_once_preserves_completed_runs_when_another_job_errors() {
+        let (scheduler, store) = test_scheduler(1, MissedRunPolicy::RunOnce);
+        let now = utc(2026, 12, 12, 10, 0);
+        let mut first = create_job(&scheduler, "first", "* * * * *");
+        first.created_at = now - chrono::Duration::minutes(2);
+        store.upsert_cron_job(&first).unwrap();
+        mark_due(&store, &first.id, now);
+        let mut second = create_job(&scheduler, "second", "* * * * *");
+        second.created_at = now - chrono::Duration::minutes(1);
+        store.upsert_cron_job(&second).unwrap();
+        mark_due(&store, &second.id, now);
+        let first_id = first.id.clone();
+
+        // With concurrency 1, closing the semaphore inside `first` forces `second` to
+        // fail `acquire_owned()` with `Err(HermesError::Cancelled)` while `first` finishes.
+        let sem = Arc::clone(&scheduler.semaphore);
+        let executor = move |job: CronJobRecord| -> JobFuture<'static> {
+            let sem = Arc::clone(&sem);
+            let is_first = job.id == first_id;
+            Box::pin(async move {
+                assert!(
+                    is_first,
+                    "second job must not execute after semaphore closes"
+                );
+                sem.close();
+                Ok(JobDispatchResult {
+                    ok: true,
+                    summary: "ok".to_owned(),
+                })
+            })
+        };
+        let runs = scheduler.tick_once(now, &executor).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].job_id, first.id);
+        assert_eq!(runs[0].status, "success");
+        assert!(store.list_cron_runs(&second.id, 10).unwrap().is_empty());
     }
 }

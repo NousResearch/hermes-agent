@@ -6,6 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent.reasoning_effort import session_effort_wire
+from agent.transports.codex import ResponsesApiTransport
+
 
 def _chatgpt_oauth_token() -> str:
     """A JWT-shaped ChatGPT OAuth access token (chatgpt.com only accepts JWTs; #121486)."""
@@ -65,7 +68,6 @@ def test_astra_900k_opt_in_preserves_live_limits_and_wire_contract(monkeypatch, 
     """Only the known stale advertisement is lifted; the alias never reaches the wire."""
     from agent import model_metadata as metadata
     from agent.reasoning_effort import CODEX_ASTRA_EFFORTS, codex_supported_efforts
-    from agent.transports.codex import ResponsesApiTransport
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(metadata, "_codex_oauth_context_cache", {})
@@ -88,6 +90,33 @@ def test_astra_900k_opt_in_preserves_live_limits_and_wire_contract(monkeypatch, 
         kwargs = ResponsesApiTransport().build_kwargs(model="gpt-6-astra-900k", **params)
         assert kwargs["model"] == "gpt-6-astra"
         assert kwargs == ResponsesApiTransport().build_kwargs(model="gpt-6-astra", **params)
+
+
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "gpt-6.3-astra-900k"])
+@pytest.mark.parametrize("reasoning_config,expected_effort", [
+    pytest.param({"enabled": True, "effort": "max"}, "max", id="max"),
+    pytest.param({"enabled": False}, None, id="off"),
+])
+def test_astra_63_codex_reasoning_on_wire(model, reasoning_config, expected_effort):
+    provider = "openai-codex"
+    base_url = "https://chatgpt.com/backend-api/codex"
+    transport = ResponsesApiTransport()
+    kwargs = transport.build_kwargs(
+        model=model,
+        messages=[{"role": "user", "content": "Hi"}],
+        provider=provider,
+        base_url=base_url,
+        is_codex_backend=True,
+        reasoning_config=reasoning_config,
+    )
+    wire = transport.preflight_kwargs(kwargs, sanitize_harmony_tokens=True)
+
+    assert wire["model"] == "gpt-6.3-astra"
+    if expected_effort is None:
+        assert "reasoning" not in wire
+    else:
+        assert wire["reasoning"]["effort"] == expected_effort
+        assert session_effort_wire("max", provider, model, "codex_responses", base_url) == expected_effort
 
 
 @pytest.mark.parametrize("provider,model", [

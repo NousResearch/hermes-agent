@@ -113,10 +113,9 @@ def split_table_row(row: str) -> list[str]:
             return not _is_apostrophe(row, opener, opener_end) and _crossing_span(row, opener, opener_end, closing_end)
         if not _is_apostrophe(row, opener, opener_end):
             return _crossing_span(row, opener, opener_end, closing_end)
-        # A contraction-shaped tick (we`ll, run`ll) opens code only for a closer glued on both
-        # sides like itself (run`ll | grep`now) that left-to-right pairing would otherwise
-        # strand: in don`t | run`ls | grep`now the glued tick opens the next span instead.
-        if _is_space(row, closer - 1) or _is_space(row, closing_end) or row[closing_end] == "|":
+        # A closing tick must touch the code on its left. Its right side may
+        # be a suffix or the end of the cell. Prefer a valid following span.
+        if _is_space(row, closer - 1):
             return False
         following = matching_ends.get(closer)
         return (following is None or _is_apostrophe(row, following - (opener_end - opener), following)

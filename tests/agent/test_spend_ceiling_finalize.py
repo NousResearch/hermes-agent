@@ -92,6 +92,15 @@ def test_first_response_over_ceiling_is_receipted_before_retry_or_completion(run
     assert result["spend_ceiling"]["estimated_usd"] == 0.03
 
 
+def test_spend_stop_keeps_the_refusal_and_its_clean_history(run_turn, monkeypatch):
+    monkeypatch.setattr(_ToolCallingProvider, "finish_reason", "content_filter", raising=False)
+    result, _ = run_turn(max_iterations=5, ceiling=0.01)
+    assert len(_ToolCallingProvider.requests) == 1
+    assert result.get("failure_reason") == "content_policy_blocked"
+    assert result["messages"] == []
+    assert turn_exit_code(result, kanban_worker=False) == 6
+
+
 def test_ceiling_reached_at_the_turn_limit_makes_no_summary_call(run_turn):
     result, _ = run_turn(max_iterations=2)  # call 2 both spends $0.06 and reaches the turn limit
     assert len(_ToolCallingProvider.requests) == 2  # no third, toolless summary request

@@ -1610,8 +1610,15 @@ def _request_iteration(agent: Any, s: _LoopState):
     s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
     early_result = _run_api_retry_loop(agent, s)
+    # A provider refusal already ended the run. Preserve the clean history and its
+    # durable boundary for gateway cleanup; the receipt still determines the CLI exit.
+    stop = stop_before_call(agent, s.api_call_count)
+    if early_result is not None and early_result.get("failure_reason") == "content_policy_blocked":
+        if stop is not None:
+            early_result["spend_ceiling"] = stop[2]
+        return "return", early_result
     # The last response may cross the threshold even when no further call is planned.
-    if (stop := stop_before_call(agent, s.api_call_count)) is not None:
+    if stop is not None:
         s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
         return "break", None
     if early_result is not None:

@@ -523,7 +523,11 @@ def outcome_for_response(status: int, body_text: str) -> tuple[str, str]:
     state = body.get("status")
     if state == FAILED and body.get("terminal"):
         return FAILED, f"gave up after {body.get('attempts')} failed attempts"
-    if state in (DUPLICATE, QUARANTINED):
+    if state == QUARANTINED:
+        prior = body.get("receipt")
+        cron = isinstance(prior, dict) and prior.get("run") == QUARANTINED
+        return state, _QUARANTINE_REASON if cron else _HANDOFF_QUARANTINE_REASON
+    if state == DUPLICATE:
         return state, ""
     if state == IN_PROGRESS:  # a repeat told to retry: not an attempt of its own
         return DUPLICATE, "the first copy is still in flight; the sender was asked to retry"

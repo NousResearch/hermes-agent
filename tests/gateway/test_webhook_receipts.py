@@ -245,7 +245,9 @@ async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_sh
     assert fired == ["count", "count", "count"]
     assert cut_short[0] == 200 and cut_short[1]["status"] == "quarantined", cut_short
     assert again[1]["status"] == "quarantined" and again[1]["receipt"]["run"] == "quarantined"
-    assert ("quarantined", cut_short[1]["delivery_id"], "") in _history(route="nightly")
+    reasons = [reason for outcome, delivery, reason in _history(route="nightly")
+               if outcome == "quarantined" and delivery == cut_short[1]["delivery_id"]]
+    assert len(reasons) >= 2 and all("cron run" in reason for reason in reasons)
 
 @pytest.mark.asyncio
 async def test_a_cron_run_whose_start_cannot_be_recorded_never_fires_and_its_retry_does():

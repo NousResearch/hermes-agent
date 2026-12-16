@@ -6,6 +6,8 @@ which left the gate open: the guard passed the script, and a `background=true` j
 gateway is killed by the gateway's own shutdown, so its `start` never runs.
 """
 
+import time
+
 import pytest
 
 from cron.lifecycle_guard import (
@@ -29,6 +31,9 @@ UNIT = "hermes-gateway-7944f2ae.service"
         f"#!/usr/bin/env bash\nexport GATEWAY_UNIT={UNIT}\nsystemctl disable ${{GATEWAY_UNIT}}\n",
         # Verb and reference split across lines via a line continuation.
         f"#!/usr/bin/env bash\nUNIT={UNIT}\nsystemctl \\\n  stop \"$UNIT\"\n",
+        # Declaration builtins common under `set -euo pipefail`.
+        f'readonly UNIT={UNIT}\nsystemctl stop "$UNIT"\n',
+        f'f() {{\n  local -r unit={UNIT}\n  systemctl try-restart "${{unit:-}}"\n}}\n',
         # Control: the literal form already fired before this fix.
         f"#!/usr/bin/env bash\nsystemctl stop {UNIT}\n",
     ],
@@ -44,12 +49,23 @@ def test_variable_indirected_gateway_lifecycle_is_blocked(script):
         '#!/usr/bin/env bash\nUNIT=nginx.service\nsystemctl stop "$UNIT"\n',
         # The label alone, with only a read-only verb, is not a lifecycle command.
         f'#!/usr/bin/env bash\nUNIT={UNIT}\nsystemctl is-active "$UNIT"\n',
+        # `Restart` as a property name is not a verb.
+        f'UNIT={UNIT}\nsystemctl show "$UNIT" -p Restart\n',
+        f'UNIT={UNIT}\nsystemctl show "$UNIT" --property=Restart\n',
         # The label in a comment plus an unrelated lifecycle verb stays allowed.
         f'#!/usr/bin/env bash\n# restarts {UNIT} out of band\nUNIT=nginx.service\nsystemctl restart "$UNIT"\n',
     ],
 )
 def test_unrelated_scripts_still_pass(script):
     assert contains_gateway_lifecycle_command(script) is False
+
+
+def test_many_assignments_and_spans_scan_quickly():
+    """The scan runs inside the gateway, so it must not grow as variables x systemctl lines."""
+    script = "".join(f"V{i}=hermes-gateway\n" for i in range(1000)) + "systemctl stop nginx\n" * 1000
+    started = time.monotonic()
+    assert contains_gateway_lifecycle_command(script) is False
+    assert time.monotonic() - started < 5
 
 
 def test_referenced_script_is_scanned_end_to_end(tmp_path):

@@ -277,12 +277,14 @@ _HERMES_GATEWAY_LABEL_RE = re.compile(r"(?i)\bhermes[.\-]?gateway\b")
 # (`systemctl stop "$UNIT"`), so no same-span or same-segment regex ever sees verb and label
 # together. Mirrors the launchctl split-label pass (#77083) for the systemctl spelling.
 _UNIT_ASSIGNMENT_RE = re.compile(
-    r"(?im)^[ \t]*(?:export[ \t]+)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*"
+    r"(?im)^[ \t]*(?:(?:export|readonly|local|declare|typeset)[ \t]+(?:-[A-Za-z]+[ \t]+)*)?([A-Za-z_][A-Za-z0-9_]*)[ \t]*=[ \t]*"
     r"(?:\"([^\"\n]*)\"|'([^'\n]*)'|([^\s;&|#]+))"
 )
 _SYSTEMCTL_LIFECYCLE_VERB_RE = re.compile(
-    r"(?i)\bsystemctl\b[^\n;|&]*?\b(?:restart|stop|disable|mask|kill)\b[^\n;|&]*"
+    # Verbs are case-sensitive whole words, so `-p Restart` / `--property=Restart` are not verbs.
+    r"\b(?i:systemctl)\b[^\n;|&]*?(?<!\S)(?:(?:try-|reload-or-)*restart|stop|disable|mask|kill)(?!\S)[^\n;|&]*"
 )
+_SHELL_VAR_REFERENCE_RE = re.compile(r"\$\{?([A-Za-z_][A-Za-z0-9_]*)")
 
 _SHELL_EXECUTABLES = frozenset({"sh", "bash", "dash", "ksh", "zsh"})
 _SHELL_OPTIONS_WITH_VALUES = frozenset({"-O", "+O", "-o", "+o"})
@@ -432,10 +434,9 @@ def _contains_variable_indirected_systemctl(normalized_text: str) -> bool:
     if not unit_vars:
         return False
     for span in _SYSTEMCTL_LIFECYCLE_VERB_RE.finditer(normalized_text):
-        text = span.group(0)
-        for name in unit_vars:
-            if re.search(r"\$\{" + re.escape(name) + r"\}|\$" + re.escape(name) + r"\b", text):
-                return True
+        # One extraction per span: a regex per (variable, span) pair took 48s on an 80 KB script.
+        if not unit_vars.isdisjoint(_SHELL_VAR_REFERENCE_RE.findall(span.group(0))):
+            return True
     return False
 
 

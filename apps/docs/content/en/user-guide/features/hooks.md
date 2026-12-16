@@ -2363,7 +2363,11 @@ Manual allowlisting is useful for non-TTY or service-account deployments where a
 }
 ```
 
-A filtered approval uses `"filtered_event": "on_session_end"` **instead of** `"event"`, along with `"when": {"failure_class": ["billing", "rate_limit"]}`. Older versions ignore that approval rather than treating it as permission to run on every turn. They do not enforce filters: avoid approving the command on an older version. Existing unfiltered `event` approvals still cover narrower filters. The command string must match the configured hook command exactly. A path-keyed object with a `sha256` field is not the expected format and will not approve the hook. Verify manual entries with `hermes hooks list`.
+A filtered approval uses `"filtered_event": "on_session_end"` **instead of** `"event"`, along with `"when": {"failure_class": ["billing", "rate_limit"]}`. Older versions ignore that approval rather than treating it as permission to run on every turn. Existing unfiltered `event` approvals still cover narrower filters.
+
+**Mixed versions:** Older versions ignore `when`. If a command was previously approved without a filter, an older version can still run it on every event of that type. On an older version, `--accept-hooks`, `hooks_auto_accept: true`, and `HERMES_ACCEPT_HOOKS=1` can also save an unrestricted approval that survives later launches. Upgrade all processes sharing the profile before relying on filters. If an older process must remain, check the event fields in the script itself before taking action (for example, `extra.reason` for `post_compaction`).
+
+The command string must match the configured hook command exactly. A path-keyed object with a `sha256` field is not the expected format and will not approve the hook. Verify manual entries with `hermes hooks list`.
 
 ### The `hermes hooks` CLI
 

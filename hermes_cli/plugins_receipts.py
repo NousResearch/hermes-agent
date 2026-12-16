@@ -190,8 +190,10 @@ def cmd_receipts_export(output: Optional[str]) -> None:
 
 def cmd_receipts_restore(path: str, apply: bool = False) -> int:
     """Print the reconciliation plan; with *apply*, install each ``install`` step through the
-    normal install path (its own consent prompts). Returns 1 when any conflict was refused."""
+    normal install path (its own consent prompts). Returns 1 when any conflict was refused or any
+    install failed, 130 when interrupted."""
     from hermes_cli.plugins_cmd import _plugins_dir
+    from hermes_cli.plugins_cmd_install import install_receipt
 
     try:
         doc = json.loads(Path(path).read_text(encoding="utf-8-sig"))
@@ -202,20 +204,23 @@ def cmd_receipts_restore(path: str, apply: bool = False) -> int:
     for step in steps:
         print(f"  {step.action:<16} {step.name:<28} {step.detail}")
     installs = [s for s in steps if s.action == "install"]
+    conflicts = any(s.action == "conflict" for s in steps)
     if not apply:
         print(f"Plan only: {len(installs)} to install. Re-run with --apply to install them "
               "(each asks its own consent; nothing is enabled or granted without asking).")
-    else:
-        from hermes_cli.plugins_cmd import PluginOperationError
-        from hermes_cli.plugins_cmd_install import cmd_install
-
-        for step in installs:
-            receipt = step.receipt
-            print(f"Installing {step.name} from {receipt['origin']} (wanted scope: {receipt['scope']})")
-            try:
-                # Always the receipt's origin, never its catalog name: a receipt cannot redirect an
-                # install to a different source than the one it names.
-                cmd_install(receipt["origin"], ref=receipt["revision"] if receipt["pinned"] else None)
-            except (PluginOperationError, SystemExit) as exc:
-                print(f"  {step.name}: {exc}")
-    return 1 if any(s.action == "conflict" for s in steps) else 0
+        return 1 if conflicts else 0
+    done: list[str] = []
+    for index, step in enumerate(installs):
+        try:
+            ok = install_receipt(step.receipt)
+        except KeyboardInterrupt:
+            left = [s.name for s in installs[index:]]
+            print(f"\nRestore interrupted; not installed (or not finished): {', '.join(left)}. "
+                  f"Installed: {', '.join(done) or 'none'}.")
+            return 130
+        if ok:
+            done.append(step.name)
+    failed = [s.name for s in installs if s.name not in done]
+    print(f"Installed {len(done)} of {len(installs)}"
+          + (f"; not installed: {', '.join(failed)}." if failed else "."))
+    return 1 if conflicts or failed else 0

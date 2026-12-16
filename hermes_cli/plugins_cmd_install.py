@@ -486,6 +486,7 @@ def _install_plugin_core(
     app_title: Optional[str] = None,
     inspected_sha: Optional[str] = None,
     capability_consent: Optional[dict] = None,
+    expected_name: Optional[str] = None,
 ) -> tuple[Path, dict, str]:
     """Clone a Git plugin and atomically record its source and exact revision.
 
@@ -508,7 +509,8 @@ def _install_plugin_core(
     and may raise :class:`PluginOperationError` to abort (re-pin consent). *accept_caution* decides a
     caution scan verdict on its own when *force* only means "replace the existing tree" (an update's
     re-clone); None lets *force* decide both, as ``install --force`` does. *inspected_sha*: see
-    :func:`_clone_at_reviewed_commit`."""
+    :func:`_clone_at_reviewed_commit`. *expected_name* (a restored receipt's reviewed name) refuses a
+    tree whose plugin name differs, before the plugin lock, scan or any publication."""
     requested_revision = _pc()._normalize_exact_revision(ref) if ref is not None else None
     try:
         git_url, subdir = _pc()._resolve_git_url(identifier)
@@ -541,6 +543,10 @@ def _install_plugin_core(
             validate_install_consent(manifest, installed_revision, capability_consent)
         plugin_name = manifest.get("name") or (
             subdir.rstrip("/").rsplit("/", 1)[-1] if subdir else _pc()._repo_name_from_url(git_url))
+        if expected_name is not None and str(plugin_name) != expected_name:
+            raise _pc().PluginOperationError(
+                f"This source now provides plugin '{plugin_name}', not '{expected_name}' as reviewed; "
+                "nothing was installed.", failure_class="invalid_source")
         if not allow_removed:  # every install surface lands here, before any dependency is resolved
             from hermes_cli.plugins_cmd_catalog import raise_if_removed
             raise_if_removed(identifier, git_url, str(plugin_name), *((catalog["name"],) if catalog else ()))
@@ -737,6 +743,8 @@ def cmd_install(
     no_deps: bool = False,
     yes_deps: bool = False,
     brief: bool = False,
+    expected_name: Optional[str] = None,
+    inspected_sha: Optional[str] = None,
 ) -> None:
     """Install a plugin from the curated catalog (bare name), a Git URL, or owner/repo shorthand.
 
@@ -752,12 +760,16 @@ def cmd_install(
     *brief* is for a caller that already told the user what is being installed and why (first-time
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
+    *expected_name* / *inspected_sha* hold a Git-source install to a reviewed identity (a restored
+    receipt): the plugin name and the exact commit, pinned or not, are checked before publication.
     """
     from rich.markup import escape
 
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
+    if entry is not None and (expected_name or inspected_sha):
+        _pc()._fail(console, "[red]Error:[/red] a reviewed identity needs a Git source, not a catalog name.")
     if allow_removed:
         console.print(
             "[bold red]WARNING:[/bold red] [red]--allow-removed set — skipping the catalog kill-list check. "
@@ -785,7 +797,8 @@ def cmd_install(
                 python_deps=not no_deps, assume_deps_consent=yes_deps)
         return _pc()._install_plugin_core(
             identifier, force=force, ref=ref, scan_decision_cb=_interactive_scan_decision,
-            python_deps=not no_deps, allow_removed=allow_removed, assume_deps_consent=yes_deps)
+            python_deps=not no_deps, allow_removed=allow_removed, assume_deps_consent=yes_deps,
+            expected_name=expected_name, inspected_sha=inspected_sha)
 
     from pm.workspace import enabled_plugin_dirs
 
@@ -889,6 +902,29 @@ def cmd_install(
         report_activation(console, installed_name)
     _pc()._settings_cli().offer_settings_after_install(console, installed_name, target, brief=brief)
     console.print()
+
+
+def install_receipt(receipt: dict) -> bool:
+    """Install one receipt through the normal install path, held to its reviewed identity: its
+    origin (never a catalog name, so a receipt cannot redirect the source), its name and its exact
+    revision even when unpinned. Never ``--force`` (no overwrite) and never ``--enable``: the
+    installer's own prompts decide enabling and grants. True only when the install completed."""
+    name, revision = receipt["name"], receipt["revision"]
+    if not revision:
+        print(f"  {name}: not installed: the receipt names no revision, so there is no reviewed commit "
+              "to hold it to. Install it by hand with `hermes plugins install` after reviewing it.")
+        return False
+    print(f"Installing {name} from {receipt['origin']} at {revision[:12]} (wanted scope: {receipt['scope']})")
+    try:
+        cmd_install(receipt["origin"], ref=revision if receipt["pinned"] else None,
+                    expected_name=name, inspected_sha=revision)
+    except _pc().PluginOperationError as exc:
+        print(f"  {name}: not installed: {exc}")
+        return False
+    except SystemExit:  # cmd_install already printed why
+        print(f"  {name}: not installed.")
+        return False
+    return True
 
 
 def _select_memory_provider(name: str, console, *, select: bool) -> None:

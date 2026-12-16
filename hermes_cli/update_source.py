@@ -127,3 +127,32 @@ def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
     print(f"    was: {current_url or '(no origin)'}")
     print(f"    now: {url}")
     return url
+
+def configured_branch(config=None) -> str | None:
+    """Read a short branch name, never an option, revision expression or refspec."""
+    if config is None:
+        from hermes_cli.config import load_config
+        config = load_config()
+    updates = config.get("updates") if isinstance(config, dict) else None
+    name = updates.get("branch") if isinstance(updates, dict) else None
+    if name is None or (isinstance(name, str) and not name.strip()):
+        return None
+    if (not isinstance(name, str) or name in {"HEAD", "@"} or name.startswith(("-", "refs/"))
+            or ".." in name or "@{" in name or name.endswith(".")
+            or re.search(r"[\s\x00-\x1f\x7f~^:?*\[\\]", name)
+            or any(not part or part.startswith(".") or part.endswith(".lock") for part in name.split("/"))):
+        raise ValueError("Invalid updates.branch: use a short Git branch name such as dev-test")
+    return name
+
+
+def use_saved_branch(args) -> None:
+    """A one-run branch or channel wins over the persistent branch."""
+    if getattr(args, "branch", None) or getattr(args, "channel", None):
+        return
+    try:
+        branch = configured_branch()
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
+    if branch:
+        args.branch = branch
+        print(f"→ Update branch: {branch} (updates.branch)")

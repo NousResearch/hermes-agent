@@ -291,8 +291,12 @@ updates:
 
 ```bash
 hermes config set updates.repo_url your-name/hermes-agent
+hermes config set updates.branch dev-test
+hermes update --check
 hermes update
 ```
+
+`updates.branch` saves a short Git branch name (for example `dev-test` or `team/preview`). Both update and check use it instead of the saved channel. An explicit `--branch` or `--channel` overrides it for one invocation. Clear it with `hermes config set updates.branch ""` to resume channel updates. Windows ZIP fallback only supports `main`. Choose a trusted repository: updating installs code from it. Clearing `updates.repo_url` does not undo a previous change to `origin`.
 
 The next `hermes update` points `origin` at that URL (an equivalent SSH origin for the same GitHub repository is kept, with its credentials), reads releases and channel targets from it, and skips the fork-to-official upstream sync a fork checkout normally performs, so nothing from another repository is merged in. `hermes update --check` compares against the configured repository right away. A fork without published releases has no `stable` channel; use `hermes update --set-channel main` to follow its main branch. Values that are not a repository URL (including anything starting with `-`) are ignored with a warning.
 

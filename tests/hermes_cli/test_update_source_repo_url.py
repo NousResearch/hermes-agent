@@ -136,3 +136,50 @@ def test_source_repository_defaults_to_official(monkeypatch):
 
     monkeypatch.setattr(update_source, "configured_repo_url", lambda config=None: None)
     assert source_releases.source_repository() == source_releases.OFFICIAL_REPOSITORY
+
+@pytest.mark.parametrize("check", [False, True])
+def test_saved_branch_drives_check_and_apply(monkeypatch, check):
+    from argparse import Namespace
+    from hermes_cli import config, main, update_cmd, update_contract, update_cmd_check
+
+    monkeypatch.setattr(config, "is_managed", lambda: False)
+    monkeypatch.setattr(update_contract, "evaluate_update_admission", lambda root: None)
+    monkeypatch.setattr(config, "load_config", lambda: {"updates": {"branch": "team/dev-test", "repo_url": "org/fork"}})
+    seen = {}
+    monkeypatch.setattr(update_cmd, "_cmd_update_check", lambda **kw: seen.update(kw))
+    args = Namespace(branch=None, channel=None, check=check)
+    assert main._update_preflight_handled(args) is check
+    assert args.branch == "team/dev-test"
+    if check:
+        assert seen == {"branch": args.branch, "branch_explicit": True}
+    else:
+        assert update_cmd_check.select_apply_target(args, args.branch, {}, git_cmd=None, stop=None) == (
+            "origin/team/dev-test", None, False, "org/fork")
+
+@pytest.mark.parametrize("bad", ["-x", "refs/heads/main", "a..b", "dev:main", "HEAD", "@{-1}", "a b", "dev.lock", True])
+def test_invalid_branch_refused(bad):
+    with pytest.raises(ValueError, match="updates.branch"):
+        update_source.configured_branch({"updates": {"branch": bad}})
+
+
+@pytest.mark.parametrize("branch, channel", [("once", None), (None, "stable")])
+def test_one_run_override(branch, channel, monkeypatch):
+    from argparse import Namespace
+    monkeypatch.setattr(update_source, "configured_branch", lambda: "dev-test")
+    args = Namespace(branch=branch, channel=channel)
+    update_source.use_saved_branch(args)
+    assert args.branch == branch
+
+
+def test_check_fetches_saved_repo_without_changing_origin(repo, monkeypatch):
+    from hermes_cli import update_cmd_check
+    _git(repo, "remote", "add", "origin", "./missing")
+    _git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.org", "commit", "--allow-empty", "-m", "base")
+    _git(repo, "branch", "team/dev-test")
+    url = "https://github.com/example/testing.git"
+    _git(repo, "config", f"url.{repo.as_uri()}.insteadOf", url)
+    monkeypatch.setattr(update_source, "configured_repo_url", lambda: url)
+    result, ref = update_cmd_check.fetch_compare_branch(["git"], repo, "team/dev-test", [])
+    assert result.returncode == 0, result.stderr
+    assert _git(repo, "rev-parse", ref).stdout == _git(repo, "rev-parse", "HEAD").stdout
+    assert _git(repo, "remote", "get-url", "origin").stdout.strip() == "./missing"

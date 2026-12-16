@@ -6,10 +6,15 @@ import sys
 from dataclasses import dataclass
 from threading import Lock
 from time import monotonic
+from typing import Any
 
-from gateway.session_context import get_session_env
-from hermes_constants import hermes_home_key, reset_hermes_home_override, set_hermes_home_override
+from agent import async_utils
+from agent.runtime_scope import bind_profile_scope
 from bots.desktop import lease
+from gateway import wake
+from gateway.session_context import get_session_env
+from hermes_cli.config import load_config_readonly
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
 MAX_AGE_SECONDS = 60 * 60
@@ -23,7 +28,7 @@ HANDBACK_TEXT = (
 
 @dataclass
 class _Driver:
-    runner: object
+    runner: Any
     route: dict
     epoch: int
     timestamp: float
@@ -49,8 +54,6 @@ def note_driver() -> None:
     """Every admitted action supersedes; only eligible live conversations arm continuation."""
     key = hermes_home_key()
     generation = forget(key)
-    from hermes_cli.config import load_config_readonly
-
     if not (load_config_readonly().get("bot_desktop") or {}).get("resume_on_handback", False):
         return
     if not get_session_env("HERMES_SESSION_KEY") or get_session_env("HERMES_CRON_SESSION"):
@@ -87,26 +90,18 @@ def _on_lease_change(profile_key: str, current: lease.Lease) -> None:
             _drivers.pop(profile_key)
             if monotonic() - record.timestamp >= MAX_AGE_SECONDS:
                 return
-        from hermes_cli.config import load_config_readonly
-
-        token = set_hermes_home_override(profile_key)
-        try:
+        with bind_profile_scope(profile_key, hydrate_secrets=False):
             if not (load_config_readonly().get("bot_desktop") or {}).get("resume_on_handback", False):
                 return
-        finally:
-            reset_hermes_home_override(token)
 
         def still_pending():
             with _lock:
                 return (_generations[profile_key] == record.generation
                         and lease.get(profile_key).holder == lease.AGENT)
 
-        from agent.async_utils import safe_schedule_threadsafe
-        from gateway.wake import wake_route
-
         contextvars.Context().run(
-            safe_schedule_threadsafe,
-            wake_route(record.runner, record.route, HANDBACK_TEXT, still_pending, producer="bot-screen-handback"),
+            async_utils.safe_schedule_threadsafe,
+            wake.wake_route(record.runner, record.route, HANDBACK_TEXT, still_pending, producer="bot-screen-handback"),
             record.runner._gateway_loop, logger=logger, log_message="Bot Screen handback wake scheduling failed",
         )
     except Exception:  # health: allow BLE001 -- a failed notice must never break the lease writer

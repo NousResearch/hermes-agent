@@ -112,6 +112,7 @@ def run_fenced(session_info: dict[str, Any], fn: Callable[[], dict[str, Any]]) -
     """
     if not shares_bot_desktop_browser(session_info):
         return fn()
+    # health: allow PLC0415 -- lazy bot-desktop import keeps browser.session import light
     from bots.desktop import handback, lease as _bd_lease
     try:
         admitted = _bd_lease.assert_agent_may_act()

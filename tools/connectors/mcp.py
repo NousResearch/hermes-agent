@@ -11,6 +11,7 @@ from typing import Any, Callable, Mapping, Optional, Sequence
 
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
+from tools.connectors import mcp_sign_in_wake
 from tools.connectors.contract import Actor, SettleReason, TargetState
 from tools.connectors.gateway.config import operation_session_key
 from tools.connectors.mcp_launch import launch_for
@@ -689,8 +690,6 @@ def _no_card_result(
     session_key: str,
     plans: Mapping[str, McpInstallPlan],
 ) -> str:
-    from tools.connectors.mcp_sign_in_wake import arm_sign_in_wakes
-
     if action == "install":
         needing_secrets = [t.name for t in targets if plans[t.name].required_env and any(f.get("required") for f in plans[t.name].required_env)]
         if needing_secrets:
@@ -723,7 +722,7 @@ def _no_card_result(
     for name, work in runner.work.items():
         if work.attempt is not None:
             _LATE_ATTEMPTS.setdefault(key, {})[name] = work.attempt
-    resumes = arm_sign_in_wakes(
+    resumes = mcp_sign_in_wake.arm_sign_in_wakes(
         {name: work.attempt for name, work in runner.work.items() if work.attempt is not None},
         lambda name, attempt: _LATE_ATTEMPTS.get(key, {}).get(name) is attempt)
     payload = operation.result(with_urls=True)

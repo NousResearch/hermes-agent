@@ -6,6 +6,8 @@ import sys
 from threading import Thread
 from typing import Any, Callable
 
+from agent import async_utils
+from gateway import wake
 from gateway.session_context import async_delivery_supported, get_session_env, session_is_messaging_surface
 
 logger = logging.getLogger(__name__)
@@ -32,13 +34,10 @@ def _wait_and_wake(runner, route, name, attempt, still_pending) -> None:
             return
         if not _runner_live(runner) or not still_pending(name, attempt):
             return
-        from agent.async_utils import safe_schedule_threadsafe
-        from gateway.wake import wake_route
-
         contextvars.Context().run(
-            safe_schedule_threadsafe,
-            wake_route(runner, route, SIGN_IN_WAKE_TEXT.format(name=name),
-                       lambda: still_pending(name, attempt), producer="mcp-sign-in-wake"),
+            async_utils.safe_schedule_threadsafe,
+            wake.wake_route(runner, route, SIGN_IN_WAKE_TEXT.format(name=name),
+                            lambda: still_pending(name, attempt), producer="mcp-sign-in-wake"),
             runner._gateway_loop, logger=logger, log_message="MCP sign-in wake scheduling failed",
         )
     except Exception:
@@ -62,6 +61,7 @@ def arm_sign_in_wakes(attempts: dict[str, Any], still_pending: Callable[[str, An
             return False
         for name, attempt in attempts.items():
             if attempt.auth_url and attempt.poll()["status"] == "pending":
+                # health: allow HX012 -- watcher uses captured route and schedules in an empty Context
                 Thread(target=_wait_and_wake, args=(runner, route, name, attempt, still_pending),
                        daemon=True, name="mcp-sign-in-wake").start()
                 armed = True

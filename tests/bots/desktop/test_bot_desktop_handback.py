@@ -54,12 +54,14 @@ def rig(monkeypatch):
     monkeypatch.setattr("agent.async_utils.safe_schedule_threadsafe", schedule)
     monkeypatch.setattr(wake, "wake_route", observe)
 
+    session_tokens = []
+
     def bind(name="A", **kwargs):
         values = dict(platform="local", chat_id="chat-" + name, chat_type="dm",
             thread_id="thread-" + name, user_id="user-" + name, user_name="name-" + name,
             scope_id="scope-" + name, session_key="route-" + name, session_id="parent-" + name,
             cron_session="")
-        session_context.set_session_vars(**(values | kwargs))
+        session_tokens.append(session_context.set_session_vars(**(values | kwargs)))
 
     async def drain():
         while scheduled:
@@ -71,7 +73,8 @@ def rig(monkeypatch):
                           drain=lambda: asyncio.run(drain()))
     for coro in scheduled:
         coro.close()
-    session_context.clear_session_vars([])
+    for tokens in reversed(session_tokens):
+        session_context.clear_session_vars(tokens)
     reset_backend()
 
 
@@ -176,7 +179,7 @@ def test_disabling_after_recording_disarms_handback(rig):
 
 @pytest.mark.parametrize("enabled", [True, False])
 def test_listener_reads_record_profile_config_and_restores_ambient_home(rig, tmp_path, enabled):
-    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from agent.runtime_scope import bind_profile_scope
 
     rig.config.write_text(json.dumps({"bot_desktop": {"resume_on_handback": enabled}}))
     # Record while enabled, then make its profile differ from the lease writer's context.
@@ -187,14 +190,44 @@ def test_listener_reads_record_profile_config_and_restores_ambient_home(rig, tmp
     other = tmp_path / "other-profile"
     other.mkdir()
     (other / "config.yaml").write_text(json.dumps({"bot_desktop": {"resume_on_handback": not enabled}}))
-    token = set_hermes_home_override(other)
-    try:
+    with bind_profile_scope(other, hydrate_secrets=False):
         lease.acquire("v", profile_key=str(rig.config.parent))
         lease.release("v", profile_key=str(rig.config.parent))
         assert get_hermes_home() == other
-    finally:
-        reset_hermes_home_override(token)
     assert len(rig.scheduled) == int(enabled)
+    rig.drain()
+
+
+def test_listener_binds_record_profile_secret_scope_for_config_expansion(rig, tmp_path):
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.config import load_config_readonly
+    from hermes_cli.config_store import ConfigStore
+    from hermes_scope import current_state
+
+    record_home = rig.config.parent
+    (record_home / ".env").write_text("TEST_HANDBACK_SECRET=record-value\n")
+    other = tmp_path / "other-profile"
+    other.mkdir()
+    (other / ".env").write_text("TEST_HANDBACK_SECRET=ambient-value\n")
+    (other / "config.yaml").write_text("bot_desktop:\n  resume_on_handback: false\n")
+
+    _act()
+    rig.config.write_text(
+        "bot_desktop:\n  resume_on_handback: true\n"
+        "custom_secret_probe: ${TEST_HANDBACK_SECRET}\n"
+    )
+    ConfigStore.for_home(record_home).invalidate()
+
+    with bind_profile_scope(other, hydrate_secrets=False):
+        lease.acquire("v", profile_key=str(record_home))
+        lease.release("v", profile_key=str(record_home))
+        assert get_hermes_home() == other
+        secrets = current_state().secrets
+        assert secrets is not None and secrets.mapping.get("TEST_HANDBACK_SECRET") == "ambient-value"
+
+    assert len(rig.scheduled) == 1
+    with bind_profile_scope(record_home, hydrate_secrets=False):
+        assert load_config_readonly().get("custom_secret_probe") == "record-value"
     rig.drain()
 
 

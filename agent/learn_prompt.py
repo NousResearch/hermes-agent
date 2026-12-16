@@ -179,38 +179,35 @@ it), the reason for its destination, the proposed destination (file path,
 skill name, or memory), and any overlap you found."""
 
 
-# ``/learn --propose``: the same discovery, but the turn ends at a reviewable proposal. The
-# approval binds to a version label because the user may revise it several times first.
-_PROPOSE_FLAG = "--propose"
+# The runtime renders the review and binds approval to its digest. A model reply is never approval.
 _PROPOSAL_MODE = """\
-PROPOSAL ONLY (the user ran `/learn --propose`). This overrides every save,
-persist and write step below. Do not change any file, skill or memory in this
-turn: discovery is read-only (`read_file`, `search_files`, `skill_view`,
-`web_extract`, the conversation), and you must not call `write_file`,
-`patch`, `skill_manage`, `memory`, or any command that writes. Reply with:
-1. The lesson table.
-2. For every lesson you would save, the exact change with its source and
-   destination: a unified diff against the destination's current text (the
-   full content for a file or skill you would create), or the exact memory
-   entry.
-3. The label "Proposal v1".
-The user may ask for changes. Answer each with the complete revised proposal
-under the next label (v2, v3, ...), re-reading every destination so each diff
-is against its current text. Apply only after the user approves the CURRENT
-version by its label; an approval naming an older version is not approval:
-show the current version and ask again. Once approved, apply exactly that
-version with the normal writers (`patch`/`write_file` for the instruction
-file, `skill_manage`, `memory`); if a destination changed since you proposed,
-show the new diff instead of writing."""
+PROPOSAL ONLY. Do not change any file, skill or memory in this turn.
+Use read-only discovery. Check trusted project instructions and existing skills for overlap.
+Choose rule for a repository convention, skill for a reusable procedure, memory for a
+personal fact, or skip for a duplicate or one-off. Never put personal facts in shared files.
+Return one JSON object without markdown or commentary:
+{"lessons":[{"kind":"rule","destination":"AGENTS.md","evidence":"brief source quote",
+"reason":"why it belongs here and any overlap","before":"","after":"complete new text"}]}
+For a rule use the repository instruction filename; for a skill use its skill name;
+for memory use user or memory and propose a single new entry. For files return exact
+complete before and after text, preserving unrelated content. Use empty before for a
+new destination. For skip leave destination, before and after empty. On revision return
+the complete updated set, not just the changed row. Do not invent missing source text.
+Hermes renders the unified diff (Proposal v1, v2, ...); approval naming an older version is not approval."""
 
 
 def build_learn_prompt(user_request: str) -> str:
     """Prompt for an open-ended ``/learn`` request (free text after ``/learn``);
     an empty request means "the workflow we just went through"."""
     req = (user_request or "").strip()
-    propose = req == _PROPOSE_FLAG or req.startswith(_PROPOSE_FLAG + " ")
-    if propose:
-        req = req[len(_PROPOSE_FLAG):].strip()
+    parts = req.split(maxsplit=1)
+    if parts and parts[0] in {"--propose", "--revise", "--approve"}:
+        if parts[0] == "--approve":
+            # Only a host-side command handler may approve. Never forward approval to a writer turn.
+            return "[/learn:propose] Approval unavailable here. Do not call tools or make changes."
+        mode = parts[0][2:]
+        lesson = parts[1] if len(parts) == 2 else "Review the corrections in this conversation."
+        return f"[/learn:{mode}] {_PROPOSAL_MODE}\n\nTHE REQUEST:\n{lesson}\n\n"
     req = req or (
         "the workflow we just went through in this conversation — review "
         "the steps taken and the corrections the user made, and distill what "
@@ -221,8 +218,7 @@ def build_learn_prompt(user_request: str) -> str:
         "[/learn] The user wants you to learn from the request below and save "
         "each lesson where it belongs — usually a reusable skill.\n\n"
         f"THE REQUEST:\n{req}\n\n"
-        + (f"{_PROPOSAL_MODE}\n\n" if propose else "")
-        + "The request is open-ended and may mix two kinds of content, in any "
+        "The request is open-ended and may mix two kinds of content, in any "
         "order: SOURCES to gather (directories, file paths, URLs, \"what we "
         "just did\", pasted notes) AND REQUIREMENTS that shape the skill "
         "(what to focus on, what to leave out, scope, naming, the angle to "

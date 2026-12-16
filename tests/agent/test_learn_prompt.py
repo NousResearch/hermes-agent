@@ -40,6 +40,12 @@ class TestProposalMode:
         host._queue_prompt_turn = lambda *a: CLICommandsMixin._queue_prompt_turn(host, *a)
         CLICommandsMixin._handle_learn_command(host, "/learn --propose the test convention we just agreed on")
         prompt = host._pending_input.get_nowait()
+        assert prompt.startswith("[/learn:propose] ")
+        assert '"lessons"' in prompt and "When done, tell the user what you saved" not in prompt
+        for request in ("--revise v1 change the test runner", "--revise\tfix the scope"):
+            assert build_learn_prompt(request).startswith("[/learn:revise] ")
+        assert build_learn_prompt("--propose\nreview this").startswith("[/learn:propose] ")
+        assert build_learn_prompt("--approve v1").startswith("[/learn:propose] ")
         start = prompt.index("THE REQUEST:")
         request = prompt[start:prompt.index("\n\n", start)]
         assert "the test convention we just agreed on" in request and "--propose" not in request

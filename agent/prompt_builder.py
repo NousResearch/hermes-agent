@@ -658,6 +658,15 @@ def hud_surface_note(valid_tool_names: set[str] | None = None,
 # swapped at the API boundary in _build_api_kwargs().
 DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
 
+# The renderer works even when a terminal session has no Desktop tools pinned.
+DESKTOP_REPLY_HINT = (
+    "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
+    "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
+    "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
+    "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
+    "(local markdown images are blocked)."
+)
+
 # Hints for core surfaces only. A messaging platform's hint ships with its plugin
 # (``PlatformEntry.platform_hint``, read by agent/system_prompt._default_platform_hint).
 PLATFORM_HINTS = {
@@ -686,11 +695,7 @@ PLATFORM_HINTS = {
         # Every claim verified against the shipping renderer (inline-preview-directive.tsx). Widget text is
         # recipe-first: HOW (an inline widget IS a ::preview'd HTML file) and WHY (the frame injects the theme
         # prelude first; the frame spans the column up to its cap). setup_mcp is taught by its own tool schema.
-        "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
-        "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
-        "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
-        "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-        "(local markdown images are blocked). A page, app, mockup or game: write a self-contained HTML file with "
+        DESKTOP_REPLY_HINT + " A page, app, mockup or game: write a self-contained HTML file with "
         "its own styling and open it in the preview pane beside the chat with desktop_preview(action=\"open\", "
         "url=\"/abs/path.html\"), never redrawn in the chat; a file you already made that the user asks to see opens "
         "there as-is. Small inline widget "

@@ -473,10 +473,12 @@ def _cron_delivery_hint(agent: Any) -> str:
     return f"Delivery destination ({deliver_key}): {hint}" if hint else ""
 
 
-def platform_hint(agent: Any) -> str:
+def platform_hint(agent: Any, *, reply_surface: str | None = None) -> str:
     """Built-in/plugin platform hint + Telegram rich-messages opt-in + config
     override + desktop TUI clarifier; cron agents also carry their delivery channel's hint."""
-    platform_key = (agent.platform or "").lower().strip()
+    platform_key = (reply_surface or agent.platform or "").lower().strip()
+    if reply_surface == "desktop" and agent.platform != "desktop":
+        return _resolve_platform_hint(agent, platform_key, _pb.DESKTOP_REPLY_HINT)
     _effective_hint = _resolve_platform_hint(
         agent, platform_key, _default_platform_hint(platform_key, getattr(agent, "valid_tool_names", ())))
     if platform_key == "tui" and _effective_hint:

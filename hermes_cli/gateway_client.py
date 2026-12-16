@@ -173,10 +173,16 @@ def put_behind(events, item):
         events.put_nowait(item)
 
 
+def cli_reply_surface(client):
+    """Interactive CLI only: old gateways reject ordinary surface names."""
+    return {"surface": "cli"} if getattr(client, "reply_surface_supported", False) is True else {}
+
+
 class GatewayClient:
     def __init__(self, websocket):
         self.websocket = websocket
         self.events = EventQueue(maxsize=4096)
+        self.reply_surface_supported = False
         self.pending = {}
         self.sequence = 0
         self.reader = None
@@ -190,6 +196,10 @@ class GatewayClient:
             and any(not future.done() for future in self.pending.values()))
 
     async def _deliver(self, frame, size):
+        event = frame.get("params")
+        if frame.get("method") == "event" and isinstance(event, dict) and event.get("type") == "gateway.ready":
+            payload = event.get("payload")
+            self.reply_surface_supported = isinstance(payload, dict) and payload.get("reply_surface") is True
         self.events.hold(frame, size)
         if self._read_on():
             return

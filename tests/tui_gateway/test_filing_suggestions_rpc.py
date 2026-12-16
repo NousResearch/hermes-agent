@@ -79,6 +79,33 @@ def test_filing_suggestions_are_title_only_flag_ties_and_remember_dismissals(tmp
                 filing_choices(pdb, conn, store, {"mixed": notes_id, "private": agent_id})
 
 
+def test_a_compressed_chat_is_filed_against_its_continuations_own_revision(tmp_path, monkeypatch):
+    """The review lists a compressed chat under its continuation's id; the revision it pairs with
+    that id must be the continuation's own, or filing it fails the mutation fence untouched."""
+    from persistence_assembly import open_persistence, open_persistence_reader, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+    from tui_gateway.methods_projects import filing_choices
+
+    monkeypatch.setattr("tui_gateway.git_probe.resolve", lambda _path: None)
+    home, misc = tmp_path / "home", tmp_path / "misc"
+    home.mkdir()
+    misc.mkdir()
+    with pdb.connect_closing(home / "projects.db") as conn:
+        pdb.create_project(conn, name="Release Notes", folders=[str(tmp_path / "notes")])
+    with open_persistence(profile_scope(home=home)) as db:
+        seed_session(db, "root", "cli", cwd=str(misc), title="Release checklist")
+        seed_messages(db, "root", {"role": "user", "content": "steps"})
+        db.sessions.end("root", "compression")
+        seed_session(db, "tip", "cli", cwd=str(misc), parent_session_id="root")
+        seed_messages(db, "tip", {"role": "user", "content": "more"})
+    with contextlib.closing(sqlite3.connect(home / "state.db")) as conn:  # publishing advanced the root
+        conn.execute("UPDATE sessions SET runtime_revision = 3 WHERE id = 'root'")
+        conn.commit()
+    with pdb.connect_closing(home / "projects.db") as conn, open_persistence_reader(home) as store:
+        [choice] = filing_choices(pdb, conn, store, {"tip": "release-notes"})
+        assert choice["expected_revision"] == store.sessions.get("tip").runtime_revision == 0
+
+
 def test_suggestions_follow_the_conversation_and_compare_accents_by_meaning(tmp_path):
     from tui_gateway.project_tree import filing_suggestions
 

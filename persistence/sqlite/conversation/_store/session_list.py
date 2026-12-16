@@ -44,6 +44,9 @@ def project_compression_tips(
         for key in (
             "id", "ended_at", "end_reason", "message_count", "tool_call_count", "title", "last_active",
             "preview", "model", "system_prompt", "cwd", "git_branch", "git_repo_root",
+            # The surfaced id's own mutation fence: pairing the tip's id with the root's revision
+            # makes every write keyed on this row (filing it into a project) fail revision_conflict.
+            "runtime_revision",
         ):
             if key in tip_row:
                 merged[key] = tip_row[key]

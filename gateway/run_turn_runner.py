@@ -1698,6 +1698,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # The loop's proven current-turn row (``export_current_turn_boundary``) for the same `messages`: the
             # stored receipt cuts there instead of re-guessing from text (multimodal or rewritten input + a nudge).
             **({"current_turn_user_idx": result["current_turn_user_idx"]} if "current_turn_user_idx" in result else {}),
+            # The refused run's starting row: owner cleanup rewinds exactly that turn, never the newest
+            # user row (a mid-turn /steer appends one after the real turn start).
+            **({"refused_turn_boundary_row_id": result["refused_turn_boundary_row_id"]}
+               if result.get("refused_turn_boundary_row_id") is not None else {}),
             **usage,
             **({"persisted_turn": persisted_turn} if persisted_turn else {}),
         }

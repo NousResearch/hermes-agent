@@ -9,6 +9,9 @@ from typing import Any
 
 from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
 
+# A result with this failure reason carries the clean pre-turn history as ``messages``.
+REFUSED_FAILURE_REASON = 'content_policy_blocked'
+
 
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
     """Locate this turn's user message after compaction rebuilt ``messages``.
@@ -67,7 +70,14 @@ def compact_result(result, *, user_message=None):
         # assistant/tool suffix; previous_response_id stores its own history. Compression
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
-        if not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
+        if value.get('failure_reason') == REFUSED_FAILURE_REASON and not value.get('_compressed'):
+            # A safety refusal hands back the CLEAN pre-turn history (the refused turn dropped), so
+            # this turn added no rows. Re-anchoring would land on the previous user turn and keep
+            # its answer as this turn's output.
+            value['messages'] = []
+            value['_messages_are_turn_suffix'] = True
+            value.pop('current_turn_user_idx', None)
+        elif not value.get('_compressed') and not value.get('_messages_are_turn_suffix'):
             anchor = value.get('current_turn_user_idx')
             if not (type(anchor) is int and 0 <= anchor < len(messages)
                     and isinstance(messages[anchor], dict) and messages[anchor].get('role') == 'user'):

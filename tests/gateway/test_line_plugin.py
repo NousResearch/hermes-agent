@@ -20,6 +20,8 @@ import hashlib
 import hmac
 import base64
 import json
+from pathlib import Path
+import tempfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -578,6 +580,28 @@ class TestMediaPublicUrlGuard:
 
 
 
+
+    @pytest.mark.asyncio
+    async def test_deferred_fetch_survives_gateway_media_cleanup(self, monkeypatch):
+        ad = self._adapter(monkeypatch)
+        ad.public_base_url = "https://example.org"
+        ad._client = MagicMock()
+        ad._send_messages = AsyncMock()
+        with tempfile.TemporaryDirectory(prefix="hermes-media-") as stage:
+            img = Path(stage) / "photo.png"
+            img.write_bytes(b"photo")
+            await ad.send_image_file("Uchat", str(img))
+        assert ad._send_messages.await_args is not None
+        url = ad._send_messages.await_args.args[1][0]["originalContentUrl"]
+        request = MagicMock(match_info={"token": url.split("/")[-2]})
+        try:
+            response = await ad._handle_media(request)
+            assert response.status == 200
+            retained = Path(response._path)
+            assert retained.read_bytes() == b"photo"
+        finally:
+            await ad.disconnect()
+        assert not retained.exists()
 
     def test_send_image_blocked_without_public_url(self, monkeypatch, tmp_path):
         ad = self._adapter(monkeypatch)

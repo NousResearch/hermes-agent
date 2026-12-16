@@ -1143,7 +1143,7 @@ def _suggestions_sync(profile: Optional[str], action: str, suggestion_id: str = 
             raise _suggestion_not_pending()
         try:
             job = store.accept_suggestion(suggestion_id, guard=_reviewed_guard(name, spec_digest))
-        except store.SuggestionChanged as exc:
+        except (store.SuggestionChanged, store.SuggestionClaimAmbiguous) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         if job is None:
             raise _suggestion_not_pending()

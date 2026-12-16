@@ -327,7 +327,7 @@ def _job_from_dead_claim(record: dict[str, Any], spec: dict[str, Any]) -> Option
         if claimed is None or created is None or created >= claimed:
             raise SuggestionClaimAmbiguous(
                 f"suggestion {record.get('id')}: an interrupted accept may already have created job "
-                f"{job.get('id')}; check `hermes cron list`, then dismiss or accept again")
+                f"{job.get('id')}; check `hermes cron list` before dismissing the suggestion")
     return None
 
 

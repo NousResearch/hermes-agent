@@ -178,6 +178,8 @@ def _accept(store, rest: str, origin, surface: str, on_draft=None) -> str:
     from cron.scheduler import CronSchedulerRegistrationError
     try:
         job = store.accept_suggestion(ref, origin=origin, guard=reviewed)
+    except store.SuggestionClaimAmbiguous as exc:
+        return f"Nothing was changed: {exc}"
     except store.SuggestionChanged:
         current = _find(store, ref)
         if current is None or current.get("status") != "pending":

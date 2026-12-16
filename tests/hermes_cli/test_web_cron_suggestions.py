@@ -109,6 +109,26 @@ def _brief(deliver):
                          "deliver": deliver}}
 
 
+@pytest.mark.asyncio
+async def test_legacy_interrupted_accept_reports_conflict_without_creating_a_duplicate(two_profiles):
+    home = two_profiles["default"]
+    job = _brief("local")
+    job["accepting_at"] = "2026-12-15T09:00:00"
+    _seed(home, job)
+    jobs = home / "cron" / "jobs.json"
+    jobs.write_text(json.dumps({"jobs": [{"id": "other", **job["job_spec"], "created_at": "2026-12-15T09:01:00"}]}))
+    before = jobs.read_bytes()
+    app = FastAPI()
+    app.include_router(_rt_cron.router)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        params = {"profile": "default"}
+        review = (await client.get("/api/cron/suggestions", params=params)).json()["suggestions"][0]["review"]
+        response = await client.post("/api/cron/suggestions/brief/accept", params=params,
+                                     json={"spec_digest": review["spec_digest"]})
+        assert response.status_code == 409 and "cron list" in response.json()["detail"]
+    assert jobs.read_bytes() == before and _statuses(home) == ["pending"]
+
+
 def _statuses(home):
     return [s["status"] for s in json.loads((home / "cron" / "suggestions.json").read_text())["suggestions"]]
 

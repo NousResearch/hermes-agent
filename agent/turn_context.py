@@ -1444,7 +1444,9 @@ def build_turn_context(
     current_turn_user_idx = compaction.current_turn_user_idx
     # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
     # prompt in memory for the whole conversation and would never re-check its skills index.
-    stage_skills_index_note(agent, active_system_prompt, messages)
+    # The current ask has not received its turn notes yet, even after in-place compaction.
+    history = messages[:current_turn_user_idx] if current_turn_user_idx >= 0 else messages
+    stage_skills_index_note(agent, active_system_prompt, history)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(

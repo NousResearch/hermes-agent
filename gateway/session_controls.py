@@ -679,7 +679,7 @@ class AuthorityConnection:
                 'authority_epoch': self.authority.epoch,
                 'capabilities': ['durable-admission-v1', 'event-replay-v1', 'local-cli-create-v1', 'acp-editor-policy-v1',
                                  'acp-session-mcp-v1', 'clarify-batch-v1', 'plugin-rpc-v1', 'session-client-v1', 'session-transcript-v1', 'session-list-picker-v1',
-                                 'session-list-cursor-v1', 'client-identity-v1', 'client-activity-v1'],
+                                 'session-list-cursor-v1', 'session-list-internal-v1', 'client-identity-v1', 'client-activity-v1'],
                 'session_create': {'sources': sorted(SURFACES),
                                    'parameters': sorted(CREATE_FIELDS | {'title'})},
                 # Main's ``gateway.ready.skin``: the canonical client's own ready carries it.
@@ -696,20 +696,24 @@ class AuthorityConnection:
         if 'session:read' not in self.actor.capabilities:
             raise AuthorityRefusal('permission_denied')
         limit, workspace, picker = params.get('limit', 200), params.get('workspace'), params.get('picker', False)
-        if (set(params) - {'limit', 'title', 'include_hidden', 'scope', 'workspace', 'picker', 'query', 'cursor'}
+        include_internal = params.get('include_internal', False)
+        if (set(params) - {'limit', 'title', 'include_hidden', 'scope', 'workspace', 'picker', 'query', 'cursor',
+                           'include_internal'}
                 or type(limit) is not int or not 1 <= limit <= 200
                 or (workspace is not None and not (isinstance(workspace, str) and workspace))
-                or type(picker) is not bool):
+                or type(picker) is not bool
+                or type(include_internal) is not bool):
             raise AuthorityRefusal('invalid_params')
         if (params.get('scope', 'live') not in {'live', 'stored'}
-                or ('title' in params and ('scope' in params or workspace is not None or picker))):
+                or ('title' in params and ('scope' in params or workspace is not None or picker))
+                or ('include_internal' in params and params.get('scope') != 'stored')):
             raise AuthorityRefusal('invalid_params')
         from gateway.session_listing import check_page_params, stored_picker_sessions
         check_page_params(params)
         if params.get('scope') == 'stored':
             return await asyncio.to_thread(stored_picker_sessions, self.authority, self.actor,
                 limit=limit, include_hidden=params.get('include_hidden', False), workspace=workspace, picker=picker,
-                query=params.get('query'), cursor=params.get('cursor'))
+                query=params.get('query'), cursor=params.get('cursor'), include_internal=include_internal)
         if 'title' in params:
             # Title-as-identity lookup (the Bots roster's forever-chat registry): the same
             # resolver `session.resume title=` uses, so a hidden canonical chat answers here

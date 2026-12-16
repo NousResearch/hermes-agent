@@ -5710,6 +5710,7 @@ export interface CanonicalListParams {
   picker?: boolean
   query?: string | null
   cursor?: string | null
+  include_internal?: boolean
 }
 export interface CanonicalListResult {
   sessions: CanonicalSessionListRow[]

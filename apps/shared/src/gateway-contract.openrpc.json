@@ -9852,6 +9852,11 @@
             ],
             "default": null,
             "title": "Cursor"
+          },
+          "include_internal": {
+            "default": false,
+            "title": "Include Internal",
+            "type": "boolean"
           }
         },
         "title": "CanonicalListParams",

@@ -11,14 +11,15 @@ _RMTREE_ATTEMPTS = 4
 
 
 def _clear_readonly(*paths: str) -> None:
-    """Drop FILE_ATTRIBUTE_READONLY (visible as a missing ``S_IWUSR``) on each path."""
+    """Restore owner write access on each path, plus read and search on directories."""
     for p in paths:
         if not p:
             continue
         with contextlib.suppress(OSError):
             mode = os.stat(p).st_mode
-            if not mode & stat.S_IWUSR:
-                os.chmod(p, mode | stat.S_IWUSR)
+            needed = stat.S_IRWXU if stat.S_ISDIR(mode) else stat.S_IWUSR
+            if mode & needed != needed:
+                os.chmod(p, mode | needed)
 
 
 def _retry_with_writable(func, path, exc):
@@ -33,7 +34,10 @@ def _retry_with_writable(func, path, exc):
         exc = exc[1]
     if not isinstance(exc, PermissionError):
         raise exc
-    _clear_readonly(path, os.path.dirname(path))
+    _clear_readonly(os.path.dirname(path), path)
+    # ``os.open`` needs flags and cannot be replayed; the next attempt reopens.
+    if func is os.open:
+        raise exc
     func(path)
 
 

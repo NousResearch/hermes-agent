@@ -440,6 +440,58 @@ describe('excluded items preview', () => {
     }
   })
 
+  it('discards the preview if a finished subfolder is replaced while a sibling is scanned', async () => {
+    const id = await grantVault()
+    for (const dir of ['notes', 'one', 'two']) {
+      fs.mkdirSync(path.join(vault, dir), { recursive: true })
+      fs.writeFileSync(path.join(vault, dir, 'x.md'), 'text')
+      fs.linkSync(path.join(vault, dir, 'x.md'), path.join(scratch, `${dir}-link.md`))
+    }
+    const open = fs.promises.opendir
+    const opened: string[] = []
+    const swap = vi.spyOn(fs.promises, 'opendir').mockImplementation(async (dir: fs.PathLike) => {
+      opened.push(String(dir))
+      if (opened.length === 3) {
+        // The first subfolder is done; swap it for a fresh one holding a plain file.
+        fs.renameSync(opened[1], path.join(scratch, 'replaced'))
+        fs.mkdirSync(opened[1])
+        fs.writeFileSync(path.join(opened[1], 'x.md'), 'text')
+      }
+      return open(dir)
+    })
+    try {
+      const preview = await files.exclusions('plexus', id)
+      expect(opened.length).toBeGreaterThanOrEqual(3)
+      expect(preview).toMatchObject({ ok: false, error: 'folder-changed' })
+      expect(preview).not.toHaveProperty('excluded')
+    } finally {
+      swap.mockRestore()
+    }
+  })
+
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
+    'lists paths every op refuses as invalid instead of passing them as readable',
+    async () => {
+      const id = await grantVault()
+      fs.mkdirSync(path.join(vault, '..namedfork'))
+      fs.writeFileSync(path.join(vault, '..namedfork', 'a'), 'text')
+      fs.writeFileSync(path.join(vault, 'C:notes'), 'text')
+      const preview = await files.exclusions('plexus', id)
+      expect(preview).toMatchObject({ ok: true, truncated: false })
+      const rows = (preview as { excluded: { path: string; reason: string }[] }).excluded
+      expect(rows.map(row => [row.path, row.reason]).sort()).toEqual([
+        ['..namedfork', 'protected'],
+        ['C:notes', 'protected']
+      ])
+      for (const rel of ['..namedfork/a', 'C:notes']) {
+        expect(await files.run('plexus', { op: 'readText', folder: id, path: rel })).toMatchObject({
+          ok: false,
+          error: 'invalid-path'
+        })
+      }
+    }
+  )
+
   it('lists exactly the items inside a granted folder that the door refuses', async () => {
     const id = await grantVault()
     fs.writeFileSync(path.join(vault, '.env'), 'TOKEN=x\n')

@@ -27,6 +27,7 @@ from agent.anthropic_endpoints import (
 )
 from agent.anthropic_message_convert import (
     convert_messages_to_anthropic, convert_tools_to_anthropic, normalize_model_name,
+    parse_completed_tool_input,
 )
 from agent.errors import EmptyStreamError, RedirectRefusedError
 from agent.tool_history_as_text import tool_history_for_request
@@ -876,8 +877,8 @@ def buffer_anthropic_tool_input(api_kwargs: dict[str, Any], base_url: str | None
         tool["eager_input_streaming"] = False
 
 
-class _UsageNormalizingStream:
-    """Raw SSE iterator proxy that fills ``usage: null`` before the SDK accumulates it (#60683)."""
+class _AnthropicStreamGuard:
+    """Raw SSE proxy that normalizes null usage and validates completed tool input JSON."""
 
     def __init__(self, inner):
         self._inner = inner
@@ -889,6 +890,7 @@ class _UsageNormalizingStream:
         # Lazy: the SDK import is deliberately kept off module import (see _anthropic_sdk).
         from anthropic.types import MessageDeltaUsage, Usage
         output_tokens = 0
+        tool_input_json: dict[int, str] = {}
         for event in self._inner:
             etype = getattr(event, "type", None)
             if etype == "message_start":
@@ -898,23 +900,43 @@ class _UsageNormalizingStream:
                     message.usage = Usage(input_tokens=0, output_tokens=0)
                 elif usage is not None:
                     output_tokens = getattr(usage, "output_tokens", 0) or 0
+            elif etype == "content_block_delta":
+                delta = getattr(event, "delta", None)
+                if getattr(delta, "type", None) == "input_json_delta":
+                    index = getattr(event, "index", None)
+                    if isinstance(index, int):
+                        tool_input_json[index] = tool_input_json.get(index, "") + str(
+                            getattr(delta, "partial_json", None) or "")
+            elif etype == "content_block_stop":
+                index = getattr(event, "index", None)
+                if isinstance(index, int):
+                    raw_json = tool_input_json.pop(index, None)
+                    if raw_json:
+                        parse_completed_tool_input(raw_json, index=index)
             elif etype == "message_delta" and getattr(event, "usage", None) is None:
                 # accumulate_event() assigns delta output_tokens unconditionally; carry
                 # message_start's count forward instead of clobbering it with 0.
                 event.usage = MessageDeltaUsage(output_tokens=output_tokens)
+            elif etype == "message_stop":
+                for index, raw_json in sorted(tool_input_json.items()):
+                    if raw_json:
+                        parse_completed_tool_input(raw_json, index=index)
+                tool_input_json.clear()
             yield event
 
 
 def normalize_stream_usage(message_stream: Any) -> Any:
-    """Patch ``usage: null`` on raw SSE events before the SDK accumulates them.
+    """Guard raw SSE events before the SDK accumulates them.
 
     Anthropic-compatible providers (MiniMax) send ``usage: null`` on message_start and/or
     message_delta; the SDK's accumulate_event() then dies on ``usage.output_tokens`` mid-
-    iteration (#60683). Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
+    iteration (#60683). Completed tool_use input buffers are also parsed strictly because the
+    SDK's partial-mode parser can seal truncated parallel arguments as valid-looking calls.
+    Wraps ``MessageStream._raw_stream`` in place; no-op for other shapes."""
     raw = getattr(message_stream, "_raw_stream", None)
     if raw is None or not hasattr(raw, "__iter__"):
         return message_stream
-    message_stream._raw_stream = _UsageNormalizingStream(raw)
+    message_stream._raw_stream = _AnthropicStreamGuard(raw)
     return message_stream
 
 

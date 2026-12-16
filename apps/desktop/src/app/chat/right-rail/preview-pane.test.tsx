@@ -566,8 +566,12 @@ describe('PreviewPane console state', () => {
         }
       })
 
-      await act(async () => rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/two')} />))
-      await act(async () => rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/three')} />))
+      await act(async () =>
+        rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/two')} />)
+      )
+      await act(async () =>
+        rendered.rerender(<PreviewPane tabId="early-steer" target={at('https://example.com/three')} />)
+      )
       expect(loaded).toEqual([])
 
       attached = true
@@ -626,7 +630,12 @@ describe('PreviewPane console state', () => {
       const refuse = vi.fn(() => {
         throw UNATTACHED
       })
-      Object.assign(webview, { canGoBack: refuse, canGoForward: refuse, isDevToolsOpened: refuse, openDevTools: refuse })
+      Object.assign(webview, {
+        canGoBack: refuse,
+        canGoForward: refuse,
+        isDevToolsOpened: refuse,
+        openDevTools: refuse
+      })
 
       fireEvent.click(rendered.getByRole('button', { name: /DevTools/i }))
       expect(fireEvent.keyDown(webview, { key: 'Escape' })).toBe(true)
@@ -1742,7 +1751,13 @@ describe('PreviewPane browser-hosted auto-refresh', () => {
       }
 
       if (req.path.startsWith('/api/fs/read-text')) {
-        return { binary: false, byteSize: 21, language: 'html', path: '/srv/report.html', text: '<h1>After Switch</h1>' }
+        return {
+          binary: false,
+          byteSize: 21,
+          language: 'html',
+          path: '/srv/report.html',
+          text: '<h1>After Switch</h1>'
+        }
       }
 
       return {}

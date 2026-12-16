@@ -1071,7 +1071,13 @@ function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
-  if (method !== 'GET' || resolved.body !== undefined || resolved.upload !== undefined) {
+  // A transfer poll must not share an unpinned request for the same mutable connection ID.
+  if (
+    method !== 'GET' ||
+    resolved.body !== undefined ||
+    resolved.upload !== undefined ||
+    resolved.expectedTransferUrl !== undefined
+  ) {
     return transport<T>(resolved)
   }
 

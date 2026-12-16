@@ -43,6 +43,7 @@ class WaveGate:
         self.cost_cap, self.fail_fast = cost_cap, fail_fast
         self._cond = threading.Condition()
         self._waiting: set[int] = set()
+        self._decided: set[int] = set()
         self._running: dict[Hashable, dict[int, Any]] = {}
         self._spent = 0.0
         self._triggers: dict[Hashable, dict[str, Any]] = {}
@@ -60,6 +61,12 @@ class WaveGate:
     @property
     def queues(self) -> bool:
         return len(self.agents) > self.limit
+
+    def progress_workers(self, unit: tuple) -> Optional[tuple]:
+        """Snapshot admitted workers only. None means queued, an empty tuple means finalizing."""
+        with self._cond:
+            active = tuple(self._running.get(unit, {}).items())
+            return active if active or self._decided.issuperset(unit) else None
 
     def _skip_reason(self, unit: Hashable) -> Optional[str]:
         trigger = self._triggers.get(unit)
@@ -88,6 +95,7 @@ class WaveGate:
                         return None
                     self._cond.wait(_POLL_S)
             finally:
+                self._decided.add(i)
                 self._waiting.discard(i)
                 self._cond.notify_all()
 

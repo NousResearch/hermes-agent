@@ -42,6 +42,7 @@ def test_build_cli_parser_defers_heavy_subcommand_modules():
         capture_output=True,
         text=True,
         timeout=60,
+        check=False,
     )
     assert result.returncode == 0, f"stdout={result.stdout}\nstderr={result.stderr}"
 

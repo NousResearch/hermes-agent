@@ -130,6 +130,15 @@ def _cmd_reload(args) -> None:
         c.print(f"[dim]Total bundles now: {diff['total']}[/]")
 
 
+_HANDLERS = {
+    "list": _cmd_list,
+    "show": _cmd_show,
+    "create": _cmd_create,
+    "delete": _cmd_delete,
+    "reload": _cmd_reload,
+}
+
+
 def register_cli(subparser) -> None:
     """Build the ``hermes bundles`` argparse tree."""
     from hermes_cli.subcommands.bundles import attach_bundles_subcommands
@@ -141,12 +150,5 @@ def bundles_command(args) -> None:
     """Dispatch ``hermes bundles <subcommand>`` to the right handler."""
     # Ensure a fresh scan when any bundles subcommand runs (never during parser construction).
     scan_bundles()
-    handlers = {
-        "list": _cmd_list,
-        "show": _cmd_show,
-        "create": _cmd_create,
-        "delete": _cmd_delete,
-        "reload": _cmd_reload,
-    }
-    handler = getattr(args, "_bundles_handler", None) or handlers.get(getattr(args, "bundles_action", None)) or _cmd_list
+    handler = _HANDLERS.get(getattr(args, "bundles_action", None)) or _cmd_list
     handler(args)

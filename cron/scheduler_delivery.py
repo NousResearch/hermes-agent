@@ -1298,51 +1298,6 @@ def _continuable_gate(job: dict, target: dict, origin: dict, *, mirror_enabled: 
     return origin_target, mirror_this_target, origin_user_id, is_dm_target, inchannel_continuable
 
 
-def _in_channel_surface(job: dict, pconfig, runtime_adapter, platform_name: str) -> bool:
-    """Whether ``cron_continuable_surface: in_channel`` applies; an adapter that cannot deliver it
-    falls back to thread. Without an adapter (review time) the configured surface stands."""
-    if _resolve_cron_surface_mode(pconfig, platform_name) != "in_channel":
-        return False
-    if runtime_adapter is not None and not _inchannel_surface_supported(runtime_adapter, platform_name):
-        logger.debug(
-            "Job '%s': cron_continuable_surface=in_channel not supported on %s, using thread",
-            job.get("id", "?"), platform_name)
-        return False
-    return True
-
-
-def review_delivery_targets(job: dict) -> list[dict]:
-    """Where a running gateway's delivery of ``job`` posts, for a review shown before it exists:
-    ``_resolve_delivery_targets`` plus the per-target surface choice ``_prepare_target_delivery``
-    makes (``in_channel`` posts to the channel itself, not the origin thread) and the workspace
-    (``scope_id``) an origin target is sent under. Reads the current profile's config."""
-    from gateway.config import Platform, load_gateway_config
-    from gateway.relay import relay_fronted_platforms
-
-    origin = _resolve_origin(job) or {}
-    mirror_enabled = _cron_mirror_delivery_enabled(job)
-    config = None
-    reviewed = []
-    for target in _resolve_delivery_targets(job, skipped=[]):
-        platform_name = str(target.get("platform") or "")
-        origin_target, _, _, _, continuable = _continuable_gate(
-            job, target, origin, mirror_enabled=mirror_enabled)
-        thread_id = target.get("thread_id")
-        if continuable:
-            config = config or load_gateway_config()
-            platform = Platform(platform_name.lower())
-            pconfig = config.platforms.get(platform)
-            if (pconfig is None or not pconfig.enabled) and platform_name.lower() in relay_fronted_platforms():
-                pconfig = config.platforms.get(Platform.RELAY)
-            if _in_channel_surface(job, pconfig, None, platform_name):
-                thread_id = None
-        entry = {"platform": platform_name, "chat_id": str(target.get("chat_id") or ""), "thread_id": thread_id}
-        if origin_target and origin.get("scope_id"):
-            entry["scope_id"] = str(origin["scope_id"])
-        reviewed.append(entry)
-    return reviewed
-
-
 def _named_dm_topic(t: _TargetDelivery) -> Optional[str]:
     """The topic NAME of a ``telegram:<positive chat id>:<topic name>`` target, else None."""
     from gateway.config import Platform
@@ -1782,7 +1737,10 @@ def _prepare_target_delivery(
     # Continuable surface (D1/D2/D6) from platform config ``extra``; default "thread".
     # ``in_channel`` delivers FLAT so a plain channel reply continues via the shared session
     # ``(platform, chat_id, None)``. Unsupported adapters fail SAFE to thread.
-    in_channel_surface = _in_channel_surface(job, pconfig, runtime_adapter, platform_name)
+    in_channel_surface = _resolve_cron_surface_mode(pconfig, platform_name) == "in_channel"
+    if in_channel_surface and not _inchannel_surface_supported(runtime_adapter, platform_name):
+        logger.debug("Job '%s': in_channel unsupported on %s, using thread", job.get("id", "?"), platform_name)
+        in_channel_surface = False
     if in_channel_surface and inchannel_continuable and live_adapter_ready:
         # Force flat (D2): an inherited thread_id would never match the flat seed (None). Gated
         # on `inchannel_continuable` (SAME gate as the seed) AND `live_adapter_ready` (fallback

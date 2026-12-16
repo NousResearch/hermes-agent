@@ -370,6 +370,39 @@ def _effective_spec(record: dict[str, Any], origin: Optional[dict[str, Any]]) ->
     return spec
 
 
+def _review_delivery_targets(job: dict) -> list[dict]:
+    """Where a running gateway's delivery of ``job`` posts, for a review shown before it exists:
+    ``_resolve_delivery_targets`` plus the per-target surface choice ``_prepare_target_delivery``
+    makes (``in_channel`` posts to the channel itself, not the origin thread) and the workspace
+    (``scope_id``) an origin target is sent under. Reads the current profile's config."""
+    from cron import scheduler_delivery as delivery
+    from gateway.config import Platform, load_gateway_config
+    from gateway.relay import relay_fronted_platforms
+
+    origin = delivery._resolve_origin(job) or {}
+    mirror_enabled = delivery._cron_mirror_delivery_enabled(job)
+    config = None
+    reviewed = []
+    for target in delivery._resolve_delivery_targets(job, skipped=[]):
+        platform_name = str(target.get("platform") or "")
+        origin_target, _, _, _, continuable = delivery._continuable_gate(
+            job, target, origin, mirror_enabled=mirror_enabled)
+        thread_id = target.get("thread_id")
+        if continuable:
+            config = config or load_gateway_config()
+            platform = Platform(platform_name.lower())
+            pconfig = config.platforms.get(platform)
+            if (pconfig is None or not pconfig.enabled) and platform_name.lower() in relay_fronted_platforms():
+                pconfig = config.platforms.get(Platform.RELAY)
+            if delivery._resolve_cron_surface_mode(pconfig, platform_name) == "in_channel":
+                thread_id = None
+        entry = {"platform": platform_name, "chat_id": str(target.get("chat_id") or ""), "thread_id": thread_id}
+        if origin_target and origin.get("scope_id"):
+            entry["scope_id"] = str(origin["scope_id"])
+        reviewed.append(entry)
+    return reviewed
+
+
 def job_review(record: dict[str, Any], *, origin: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     """What accepting a job suggestion schedules, for a review shown before it exists: the deliver
     value create_job stores, the chats that value resolves to right now (None when it cannot be
@@ -382,9 +415,7 @@ def job_review(record: dict[str, Any], *, origin: Optional[dict[str, Any]] = Non
     deliver = _normalize_deliver_param(spec.get("deliver")) or ("origin" if spec.get("origin") else "local")
     targets: Optional[list[dict[str, Any]]] = None
     try:
-        from cron.scheduler_delivery import review_delivery_targets
-
-        targets = review_delivery_targets({**spec, "deliver": deliver})
+        targets = _review_delivery_targets({**spec, "deliver": deliver})
     except Exception:  # health: allow BLE001 -- the review shows the raw deliver value instead
         logger.debug("could not resolve suggestion delivery for %s", record.get("id"), exc_info=True)
     # The accepting chat counts by where it routes (a renamed chat is the same destination; the same

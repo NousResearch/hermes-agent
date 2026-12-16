@@ -28,19 +28,21 @@ class _ToolCallingProvider(BaseHTTPRequestHandler):
             type(self).requests.append(req)
         call = {"id": f"call_{len(type(self).requests)}", "type": "function",
                 "function": {"name": "todo", "arguments": "{}"}}
+        finish_reason = getattr(type(self), "finish_reason", "tool_calls")
+        answer = {"content": "Done."} if finish_reason == "stop" else {"tool_calls": [{"index": 0, **call}]}
         if req.get("stream") is True:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
             for delta, finish in (({"role": "assistant", "content": ""}, None),
-                                  ({"tool_calls": [{"index": 0, **call}]}, None), ({}, "tool_calls")):
+                                  (answer, None), ({}, finish_reason)):
                 chunk = {"id": "m", "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
                 self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
             usage = {"id": "m", "choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}}
             self.wfile.write(f"data: {json.dumps(usage)}\n\ndata: [DONE]\n\n".encode())
             return
-        body = json.dumps({"id": "m", "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
-            "role": "assistant", "content": "", "tool_calls": [call]}}],
+        body = json.dumps({"id": "m", "choices": [{"index": 0, "finish_reason": finish_reason, "message": {
+            "role": "assistant", **answer}}],
             "usage": {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -64,13 +66,13 @@ def run_turn(monkeypatch, tmp_path):
     hooks: list = []
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", lambda name, **kw: hooks.append((name, kw)) or [])
 
-    def _run(max_iterations):
+    def _run(max_iterations, ceiling=0.05):
         from run_agent import AIAgent
         agent = AIAgent(api_key="test-key", base_url=f"http://127.0.0.1:{srv.server_address[1]}/v1",
                         provider="openai-compat", model="test-model", max_iterations=max_iterations,
                         enabled_toolsets=["todo"], quiet_mode=True, skip_context_files=True, skip_memory=True,
                         save_trajectories=True, platform="cli")
-        spend_ceiling.bind(agent, 0.05, False)
+        spend_ceiling.bind(agent, ceiling, False)
         result = agent.run_conversation("keep going", conversation_history=[], task_id="t")
         ends = [kw for name, kw in hooks if name == "on_session_end"]
         return result, ends
@@ -79,6 +81,15 @@ def run_turn(monkeypatch, tmp_path):
         yield _run
     finally:
         srv.shutdown()
+
+
+@pytest.mark.parametrize("finish", ["length", "stop"])
+def test_first_response_over_ceiling_is_receipted_before_retry_or_completion(run_turn, monkeypatch, finish):
+    monkeypatch.setattr(_ToolCallingProvider, "finish_reason", finish, raising=False)
+    result, _ = run_turn(max_iterations=5, ceiling=0.01)
+    assert len(_ToolCallingProvider.requests) == 1
+    assert turn_exit_code(result, kanban_worker=False) == 6
+    assert result["spend_ceiling"]["estimated_usd"] == 0.03
 
 
 def test_ceiling_reached_at_the_turn_limit_makes_no_summary_call(run_turn):

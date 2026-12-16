@@ -19,7 +19,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
-from agent.spend_ceiling import stop_before_call
+from agent.spend_ceiling import stop_before_call, unenforceable_refusal
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1631,7 +1631,9 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
-    return _codex_app_server_turn(agent, s) if agent.api_mode == "codex_app_server" else None
+    if agent.api_mode == "codex_app_server":
+        return unenforceable_refusal(agent) or _codex_app_server_turn(agent, s)
+    return None
 
 
 def _codex_app_server_turn(agent: Any, s: Any) -> Optional[dict[str, Any]]:
@@ -1773,6 +1775,10 @@ def _run_conversation_turn(
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
         early_result = _run_api_retry_loop(agent, s)
+        # The last response may cross the threshold even when no further call is planned.
+        if (stop := stop_before_call(agent, s.api_call_count)) is not None:
+            s._turn_exit_reason, s.final_response, s.spend_ceiling_report = stop
+            break
         if early_result is not None:
             return early_result
 

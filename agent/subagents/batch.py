@@ -133,9 +133,18 @@ def _record_finished_child(batch: _Batch, entry: Any, honor_parent_interrupt: bo
     death before the unit's join — or anywhere before its durable completion write, the whole remaining window for a
     one-child unit — loses only children still running, never finished work (#116000). Best-effort by construction:
     ``record_unit_child`` never raises into the join."""
+    if isinstance(entry, dict):
+        _stamp_key(batch, entry)  # the durable row and any early failure notice carry it too
     if not honor_parent_interrupt and batch.unit_id and isinstance(entry, dict):
         return record_unit_child(batch.unit_id, entry)
     return None
+
+
+def _stamp_key(batch: _Batch, entry: dict[str, Any]) -> None:
+    """Echo the caller's manifest key on the entry, next to its stable ``task_index``."""
+    idx = entry.get("task_index")
+    if isinstance(idx, int) and 0 <= idx < len(batch.task_list) and batch.task_list[idx].get("key"):
+        entry["key"] = batch.task_list[idx]["key"]
 
 
 def _waiting_on_resume(entry: dict[str, Any]) -> bool:
@@ -290,10 +299,8 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
     if batch.refused:
         results.extend(batch.refused)
         results.sort(key=lambda r: r["task_index"])
-    for entry in results:  # each outcome carries the caller's manifest key next to its stable task_index
-        _idx = entry.get("task_index")
-        if isinstance(_idx, int) and 0 <= _idx < len(batch.task_list) and batch.task_list[_idx].get("key"):
-            entry["key"] = batch.task_list[_idx]["key"]
+    for entry in results:  # each outcome carries the caller's manifest key (interrupt-abandoned entries too)
+        _stamp_key(batch, entry)
     update_manifest_statuses(batch.live_deleg_id, results, home=batch.live_home)
     finish_delegation_unit(batch.task_list, results, background=not honor_parent_interrupt)
 

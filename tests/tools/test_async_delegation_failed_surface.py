@@ -53,6 +53,17 @@ def test_a_batch_that_completed_still_surfaces_its_failed_task():
     assert (row["task_index"], row["goal"], row["status"], row["error"]) == (4, "scan web", "timeout", "no progress")
 
 
+def test_a_fail_fast_cancelled_task_is_listed_as_failed_work():
+    """A task a fail-fast group cancelled before it started did not run: it is a failure the session must see."""
+    _delegation("d-ff", status="completed", is_batch=True, goals=["build", "test"],
+                result={"results": [{"task_index": 0, "status": "failed", "error": "build broke"},
+                                    {"task_index": 1, "status": "cancelled", "not_started": True,
+                                     "error": "Not started: task 0 in this group failed"}]})
+
+    assert [(r["task_index"], r["status"]) for r in ad.failed_delegations_for_session("ui-1")] == [
+        (0, "failed"), (1, "cancelled")]
+
+
 def test_a_split_unit_labels_its_failed_task_with_that_tasks_goal():
     """Through the real producer: a split unit stores the call's goals, so task 1 is 'B goal', not 'A goal'."""
     from terminal_backends.process_registry import process_registry

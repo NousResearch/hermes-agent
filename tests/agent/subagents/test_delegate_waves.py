@@ -269,6 +269,46 @@ def test_fail_fast_leaves_other_delivery_groups_running(monkeypatch):
     assert docs["group"] == "docs" and {r["status"] for r in docs["results"]} == {"completed"}
 
 
+def test_background_fail_fast_keeps_keys_trigger_and_stop_cause_through_to_the_parent_notice(monkeypatch):
+    """A detached fail-fast group: every durably recorded child and the refused task carry their manifest key, and
+    the completion event the parent reads names the trigger, each item's key and who asked a writer to stop."""
+    from dataclasses import replace
+
+    import agent.subagents.batch as batch_mod
+    from agent.completion_notices.rendering import _format_async_delegation
+    from tests.tools.test_async_delegation import _drain_one
+
+    item1_running = threading.Event()
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        if task_index == 0:
+            assert item1_running.wait(30)
+            return _entry(0, status="failed", error="build broke")
+        item1_running.set()
+        assert child.stopped.wait(30), "item 1 was never asked to stop"
+        return _entry(1, status="interrupted", error="stopped")
+
+    recorded = []
+    real_record = batch_mod.record_unit_child
+    monkeypatch.setattr(batch_mod, "record_unit_child", lambda uid, entry: recorded.append(dict(entry)) or real_record(uid, entry))
+    monkeypatch.setattr("agent.subagents.auto_resume.refuse_waiting_duplicates", lambda tasks, routes, parent: [
+        replace(r, error="no route for this task") if i == 3 else r for i, r in enumerate(routes)])
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 4}, run)
+    tasks = _tasks(4, group="build")
+    handle = json.loads(dt.delegate_task(tasks=tasks, fail_fast=True, background=True, parent_agent=_parent()))
+    assert handle["status"] == "dispatched", handle
+    assert [r["key"] for r in handle["refused"]] == ["item-3"]
+
+    evt = _drain_one(timeout=30)
+    assert evt["fail_fast"]["trigger_task_index"] == 0 and evt["fail_fast"]["trigger_key"] == "item-0"
+    assert {r["task_index"]: r.get("key") for r in recorded} == {0: "item-0", 1: "item-1", 2: "item-2"}
+    text = _format_async_delegation(evt)
+    for i in range(3):
+        assert f"key=item-{i}" in text
+    assert "task 1 (key=item-0) failed" in text  # the unit names its trigger
+    assert "asked to stop because task 1 failed" in text  # item 1's stop came from the trigger, not the user
+
+
 @pytest.fixture(autouse=True)
 def _no_live_transcripts(monkeypatch):
     monkeypatch.setattr("agent.subagents.live_log.create_live_transcripts", lambda *a, **k: (None, [], []))

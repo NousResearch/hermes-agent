@@ -678,7 +678,8 @@ def get_durable_delegation(delegation_id: str) -> Optional[dict[str, Any]]:
         "origin_session_id": record.origin_session_id}
 
 
-_FAILED_TASK_STATES = SUBAGENT_FAILURE_STATUSES | {"stalled", "unknown", "interrupted"}
+# ``cancelled``: a task a fail-fast group or the spend ceiling never started; its work is undone like a failure's.
+_FAILED_TASK_STATES = SUBAGENT_FAILURE_STATUSES | {"stalled", "unknown", "interrupted", "cancelled"}
 
 
 def failed_delegations_for_session(
@@ -1082,7 +1083,9 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
             "is_batch": True, "results": children,
             "live_transcripts": result.get("live_transcripts"), "error": result.get("error"),
             "total_duration_seconds": result.get("total_duration_seconds"),
-            **({"group": result["group"]} if result.get("group") is not None else {})}
+            **({"group": result["group"]} if result.get("group") is not None else {}),
+            # A fail-fast group's trigger: which task failed and so cancelled the rest (``waves.WaveGate``).
+            **({"fail_fast": result["fail_fast"]} if result.get("fail_fast") else {})}
     else:
         # A runner with no measured count (a cron run without a session) omits api_calls: never a fake 0.
         payload = {

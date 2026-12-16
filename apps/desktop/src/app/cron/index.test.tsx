@@ -242,6 +242,44 @@ describe('CronView queued trigger feedback (#70826)', () => {
     expect(container.querySelector('[data-slot="cron-run-pending"]')).toBeNull()
   })
 
+  it('settles the queued row on the run the trigger named, never on a scheduled run beside the click', async () => {
+    await renderLoadedCron()
+    let releaseTrigger!: (value: CronJob) => void
+    triggerCronJob.mockReturnValue(new Promise<CronJob>(resolve => (releaseTrigger = resolve)))
+
+    await act(async () => {
+      screen.getByRole('button', { name: 'Trigger now' }).click()
+      await Promise.resolve()
+    })
+
+    // A scheduler tick fired the job a moment before the click: its row is not this click's run.
+    const scheduledAt = Date.now() / 1000 - 1
+    const scheduled = {
+      cron_execution_id: 'exec-sched',
+      id: 'cron_job-1_sched',
+      last_active: scheduledAt,
+      started_at: scheduledAt,
+      title: 'Scheduled run'
+    } as SessionInfo
+    getCronJobRuns.mockResolvedValue([scheduled])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Scheduled run')
+    expect(queuedRow()).toBeTruthy()
+
+    await act(async () => releaseTrigger({ ...job, manual_execution_id: 'exec-manual' } as CronJob))
+    await act(async () => notifyCronChanged())
+    expect(queuedRow()).toBeTruthy()
+
+    // Its own run shows up already finished: that exact row settles it.
+    getCronJobRuns.mockResolvedValue([
+      { cron_execution_id: 'exec-manual', ended_at: scheduledAt + 5, id: 'cron_job-1_manual', started_at: scheduledAt + 1, title: 'Manual run' } as SessionInfo,
+      scheduled
+    ])
+    await act(async () => notifyCronChanged())
+    await screen.findByText('Manual run')
+    await waitFor(() => expect(queuedRow()).toBeNull())
+  })
+
   it('polls fast while the run is queued and not before', async () => {
     await renderLoadedCron()
 

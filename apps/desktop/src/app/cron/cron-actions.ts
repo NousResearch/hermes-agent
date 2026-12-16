@@ -11,10 +11,17 @@ import {
 import { activeGateway } from '@/store/gateway'
 import { reconnectGateway } from '@/store/gateway-reconnect'
 
+import { manualExecutionId } from './manual-run'
+
 export interface CronTriggerRefreshResult {
   jobs: CronJob[] | null
   refreshError: unknown | null
   stale: boolean
+}
+
+/** A trigger's refresh, plus the run it named (`manual_execution_id`; absent on older gateways). */
+export interface CronTriggerResult extends CronTriggerRefreshResult {
+  manualExecutionId?: string
 }
 
 export interface CronMutationRefreshResult<T> extends CronTriggerRefreshResult {
@@ -110,8 +117,8 @@ export async function mutateAndRefreshCronJobs<T>(
 export async function triggerAndRefreshCronJobs(
   jobId: string,
   profile: 'all' | string
-): Promise<CronTriggerRefreshResult> {
-  const { value: _value, ...result } = await mutateAndRefreshCronJobs(profile, () => triggerCronJob(jobId))
+): Promise<CronTriggerResult> {
+  const { value, ...result } = await mutateAndRefreshCronJobs(profile, () => triggerCronJob(jobId))
 
-  return result
+  return { ...result, manualExecutionId: manualExecutionId(value) ?? undefined }
 }

@@ -22,12 +22,14 @@ import {
 } from '@/store/desktop-metrics-test-locks'
 import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { setInterfaceMode } from '@/store/interface-mode'
+import { notifyCronChanged } from '@/store/live-sync'
 import { notify, notifyError } from '@/store/notifications'
 import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
+import { $manualRunIds, $manualRuns } from '../cron/manual-run'
 
 import { $heldRoutine } from './routine-held-delete'
 import { RUNS_BATCH } from './routine-runs'
@@ -194,6 +196,8 @@ afterEach(() => {
   closeRoutineSheet()
   selectRoutine(null)
   $heldRoutine.set(null)
+  $manualRuns.set(new Map())
+  $manualRunIds.set(new Map())
   setCronFocusJobId(null)
   setCronJobs([])
   setInterfaceMode('advanced')
@@ -552,6 +556,36 @@ describe('the run history', () => {
     expect(within(second).getByText(copy.runChips.failed)).toBeTruthy()
     fireEvent.click(within(second).getByRole('button', { name: copy.actions.viewError }))
     expect(screen.getByText('Script exited 1')).toBeTruthy()
+  })
+
+  it('keeps Run now pending past a scheduled run until its own named run is in the history', async () => {
+    const now = Date.now() / 1000
+    const scheduled = run('cron_job-brief_sched', { cron_execution_id: 'exec-sched', started_at: now })
+    const trigger = deferred<CronJob>()
+    api.getCronJobRuns.mockResolvedValue([scheduled])
+    api.triggerCronJob.mockReturnValue(trigger.promise)
+    selectRoutine({ id: brief.id, profile: 'default' })
+    renderPage()
+    await screen.findByRole('table')
+
+    fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow }))
+    await screen.findByRole('button', { name: en.cron.control.stop })
+
+    // A scheduled run that started within the same second finished and is the newest attempt; the
+    // click's own run (named by the trigger) is not in the history yet, so it is still pending.
+    const sched = { ...brief, latest_execution: { id: 'exec-sched', status: 'completed' } } as CronJob
+    api.getCronJobs.mockResolvedValue([sched, failing, paused])
+    await act(async () => trigger.resolve({ ...sched, manual_execution_id: 'exec-manual' } as CronJob))
+    await act(async () => notifyCronChanged())
+    expect(screen.getByRole('button', { name: en.cron.control.stop })).toBeTruthy()
+
+    // Its own run lands, already finished (a reconnect read): that exact row settles it and is labelled.
+    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_manual', { cron_execution_id: 'exec-manual' }), scheduled])
+    await act(async () => notifyCronChanged())
+    await screen.findByRole('button', { name: copy.actions.runNow })
+    const [, mine, theirs] = within(screen.getByRole('table')).getAllByRole('row')
+    expect(within(mine).getByText(copy.runNowRun, { exact: false })).toBeTruthy()
+    expect(within(theirs).queryByText(copy.runNowRun, { exact: false })).toBeNull()
   })
 
   it('draws the history on the shared card-table hook, so its rows fill the card', async () => {

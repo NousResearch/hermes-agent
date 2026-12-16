@@ -259,8 +259,8 @@ def test_session_stop_keeps_late_results_without_a_retry_or_parent_wake(mixed, a
         assert results[0]["status"] == "completed" and results[0]["summary"]
 
 
-@pytest.mark.parametrize("cancelled, missing", [(False, False), (True, False), (False, True)])
-def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_path, cancelled, missing):
+@pytest.mark.parametrize("scenario", ["waiting", "cancelled", "missing", "dismissed", "reported"])
+def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_path, scenario):
     from agent.subagents.background import failed_delegations_for_session
     from agent.subagents import batch
     from agent.subagents.background import recover_abandoned_delegations
@@ -281,6 +281,13 @@ def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_pa
         unit = out["delegation_id"]
         wait_until(lambda: _events(unit), what="the batch's completion event")
     waiting = next(r for r in partials if r["task_index"] == 1)
+    cancelled, missing = scenario == "cancelled", scenario == "missing"
+    if scenario == "dismissed":
+        _stop(parent, waiting["subagent_id"])
+    elif scenario == "reported":
+        _deadline(1)
+        tick(lambda *args: None, capacity=0, now=time.time() + 120)
+        assert len(_events(unit)) == 1
     if missing:
         partials.remove(waiting)
         _sql(parent, "UPDATE resumable_subagents SET state='running', owner_pid=NULL, "
@@ -295,6 +302,10 @@ def test_boot_preserves_mixed_batch_outcomes_and_the_waiting_childs_index(tmp_pa
         evt, result = conn.execute("SELECT event_json, result_json FROM async_delegations WHERE delegation_id=?",
                                    (unit,)).fetchone()
     assert json.loads(result)["results"][1]["status"] == ("unknown" if missing else waiting["status"])
+    if scenario in ("dismissed", "reported"):
+        assert [r["status"] for r in json.loads(evt)["results"]] == ["completed"]
+        assert _ledger(parent, unit)[1] == "pending"
+        return
     if missing:
         assert failed_delegations_for_session(parent_session_id="parent-sess") == []
         assert json.loads(evt)["results"][1]["subagent_id"] == waiting["subagent_id"]

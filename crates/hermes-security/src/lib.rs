@@ -27,7 +27,10 @@ use hermes_core::HermesError;
 use thiserror::Error;
 
 pub use approval::{ApprovalDecision, ApprovalEngine, ApprovalMode, RiskLevel};
-pub use pairing::{DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS, PairingGate};
+pub use pairing::{
+    DEFAULT_LOCKOUT_BASE_SECS, DEFAULT_LOCKOUT_MAX_SECS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TTL_SECS,
+    MAX_TRACKED_SENDERS, PairingGate,
+};
 pub use path::PathPolicy;
 pub use redact::Redactor;
 pub use ssrf::SsrfPolicy;
@@ -1244,18 +1247,186 @@ mod tests {
     }
 
     #[test]
-    fn pairing_locks_out_after_max_failed_attempts() {
-        let mut gate = PairingGate::with_policy(b"gate-secret-3", 300, 2).unwrap();
+    fn pairing_locks_out_only_offending_sender_with_exponential_ttl_and_allows_issuance() {
+        use std::time::{Duration, Instant};
+
+        let mut gate = PairingGate::new(b"gate-secret-3").unwrap();
         let code = gate.issue_code().unwrap();
+        let mut now = Instant::now();
 
-        assert!(gate.pair("telegram", "42", "00000000").is_err());
+        for attempt in 1..DEFAULT_MAX_ATTEMPTS {
+            assert!(gate.pair_at("telegram", "42", "00000000", now).is_err());
+            assert!(
+                !gate.is_sender_locked_at("telegram", "42", now),
+                "attempt {attempt} should not lock yet"
+            );
+        }
+        // 5th failure locks out sender 42 for 60s.
+        assert!(gate.pair_at("telegram", "42", "00000000", now).is_err());
+        assert!(gate.is_sender_locked_at("telegram", "42", now));
         assert!(!gate.is_locked());
-        assert!(gate.pair("telegram", "42", "00000001").is_err());
-        assert!(gate.is_locked());
+        assert_eq!(
+            gate.sender_lockout_remaining_at("telegram", "42", now),
+            Some(Duration::from_secs(60))
+        );
 
-        // Even the correct code cannot unlock a locked gate.
-        assert!(gate.pair("telegram", "42", &code).is_err());
-        assert!(gate.issue_code().is_err());
+        // Even the valid code is rejected while sender 42 is locked out.
+        assert!(
+            gate.pair_at("telegram", "42", &code, now + Duration::from_secs(30))
+                .is_err()
+        );
+        assert!(!gate.is_authorized("telegram", "42"));
+
+        // Another sender and the same sender ID on another platform are NOT locked,
+        // and admins can still issue fresh codes.
+        assert!(!gate.is_sender_locked_at("telegram", "99", now));
+        assert!(!gate.is_sender_locked_at("discord", "42", now));
+        let fresh_code = gate.issue_code().unwrap();
+        gate.pair_at("telegram", "99", &code, now).unwrap();
+        assert!(gate.is_authorized("telegram", "99"));
+
+        // Exponential backoff doubles per subsequent failure after expiry (60, 120, 240, ..., 3600).
+        let expected_secs = [120_u64, 240, 480, 960, 1_920, 3_600, 3_600];
+        let mut prev_secs = 60_u64;
+        for next_secs in expected_secs {
+            now += Duration::from_secs(prev_secs);
+            assert!(!gate.is_sender_locked_at("telegram", "42", now));
+            assert!(gate.pair_at("telegram", "42", "wrong", now).is_err());
+            assert_eq!(
+                gate.sender_lockout_remaining_at("telegram", "42", now),
+                Some(Duration::from_secs(next_secs))
+            );
+            prev_secs = next_secs;
+        }
+
+        // Once expired, successful pairing resets the sender's failure state.
+        now += Duration::from_secs(prev_secs);
+        gate.pair_at("telegram", "42", &fresh_code, now).unwrap();
+        assert!(gate.is_authorized("telegram", "42"));
+        assert!(!gate.is_sender_locked_at("telegram", "42", now));
+        assert_eq!(gate.tracked_sender_count(), 0);
+        // Backoff restarts at 1 failure (no immediate lockout on next miss).
+        assert!(gate.pair_at("telegram", "42", "wrong-again", now).is_err());
+        assert!(!gate.is_sender_locked_at("telegram", "42", now));
+
+        // Explicit admin unlock and reset_lockouts clear active lockouts.
+        let mut admin_gate = PairingGate::with_policy(b"gate-secret-admin", 300, 1).unwrap();
+        assert!(admin_gate.pair_at("telegram", "a", "bad", now).is_err());
+        assert!(admin_gate.pair_at("telegram", "b", "bad", now).is_err());
+        assert!(admin_gate.is_sender_locked_at("telegram", "a", now));
+        assert!(admin_gate.unlock_sender("telegram", "a"));
+        assert!(!admin_gate.unlock_sender("telegram", "a"));
+        assert!(!admin_gate.is_sender_locked_at("telegram", "a", now));
+        assert!(admin_gate.is_sender_locked_at("telegram", "b", now));
+        admin_gate.reset_lockouts();
+        assert!(!admin_gate.is_sender_locked_at("telegram", "b", now));
+        assert_eq!(admin_gate.tracked_sender_count(), 0);
+    }
+
+    #[test]
+    fn pairing_lockout_expires_in_milliseconds_and_bounds_tracked_senders() {
+        use std::time::{Duration, Instant};
+
+        // Real-clock millisecond lockout expiry through `pair` / `is_sender_locked`.
+        let mut fast = PairingGate::with_lockout_policy(
+            b"gate-secret-fast",
+            300,
+            2,
+            Duration::from_millis(25),
+            Duration::from_millis(100),
+        )
+        .unwrap();
+        let code = fast.issue_code().unwrap();
+        assert!(fast.pair("telegram", "7", "bad").is_err());
+        assert!(fast.pair("telegram", "7", "bad").is_err());
+        assert!(fast.is_sender_locked("telegram", "7"));
+        std::thread::sleep(Duration::from_millis(35));
+        assert!(!fast.is_sender_locked("telegram", "7"));
+        fast.pair("telegram", "7", &code).unwrap();
+
+        // Delimiter collision safety: ("a", "b:c") and ("a:b", "c") are distinct.
+        let now = Instant::now();
+        let mut scoped = PairingGate::with_policy(b"gate-secret-scope", 300, 1).unwrap();
+        assert!(scoped.pair_at("a", "b:c", "bad", now).is_err());
+        assert!(scoped.is_sender_locked_at("a", "b:c", now));
+        assert!(!scoped.is_sender_locked_at("a:b", "c", now));
+
+        // Capacity pruning drops non-locked spam without evicting actively locked senders.
+        let mut bounded = PairingGate::with_policy(b"gate-secret-cap", 300, 2).unwrap();
+        assert!(
+            bounded
+                .pair_at("telegram", "locked-victim", "bad", now)
+                .is_err()
+        );
+        assert!(
+            bounded
+                .pair_at("telegram", "locked-victim", "bad", now)
+                .is_err()
+        );
+        for i in 0..(MAX_TRACKED_SENDERS - 1) {
+            assert!(
+                bounded
+                    .pair_at("telegram", &format!("spam-{i}"), "bad", now)
+                    .is_err()
+            );
+        }
+        assert_eq!(bounded.tracked_sender_count(), MAX_TRACKED_SENDERS);
+        assert!(
+            bounded
+                .pair_at("telegram", "spam-overflow", "bad", now)
+                .is_err()
+        );
+        assert_eq!(bounded.tracked_sender_count(), MAX_TRACKED_SENDERS);
+        assert!(bounded.is_sender_locked_at("telegram", "locked-victim", now));
+        // Invalid identities must not be tracked or trigger eviction.
+        let count_before = bounded.tracked_sender_count();
+        assert!(bounded.pair_at("", "u", "bad", now).is_err());
+        assert!(bounded.pair_at("telegram", "", "bad", now).is_err());
+        assert!(
+            bounded
+                .pair_at("telegram", &"x".repeat(129), "bad", now)
+                .is_err()
+        );
+        assert!(bounded.pair_at("telegram", "bad\nid", "bad", now).is_err());
+        assert_eq!(bounded.tracked_sender_count(), count_before);
+
+        // Lockout max above one week (604_800s) is rejected at construction.
+        assert!(
+            PairingGate::with_lockout_policy(
+                b"gate-secret-max",
+                300,
+                5,
+                Duration::from_secs(60),
+                Duration::from_secs(604_801),
+            )
+            .is_err()
+        );
+        assert!(
+            PairingGate::with_lockout_policy(
+                b"gate-secret-max",
+                300,
+                5,
+                Duration::from_secs(60),
+                Duration::MAX,
+            )
+            .is_err()
+        );
+
+        // When all tracked senders are actively locked, the earliest-expiring is evicted.
+        let mut full = PairingGate::with_policy(b"gate-secret-full", 300, 1).unwrap();
+        assert!(full.pair_at("telegram", "earliest", "bad", now).is_err());
+        let later = now + Duration::from_secs(10);
+        for i in 0..(MAX_TRACKED_SENDERS - 1) {
+            assert!(
+                full.pair_at("telegram", &format!("later-{i}"), "bad", later)
+                    .is_err()
+            );
+        }
+        assert_eq!(full.tracked_sender_count(), MAX_TRACKED_SENDERS);
+        assert!(full.pair_at("telegram", "newest", "bad", later).is_err());
+        assert_eq!(full.tracked_sender_count(), MAX_TRACKED_SENDERS);
+        assert!(!full.is_sender_locked_at("telegram", "earliest", later));
+        assert!(full.is_sender_locked_at("telegram", "newest", later));
     }
 
     #[test]
@@ -1284,6 +1455,26 @@ mod tests {
         assert!(PairingGate::new(b"").is_err());
         assert!(PairingGate::with_policy(b"k", 604_801, 5).is_err());
         assert!(PairingGate::with_policy(b"k", 300, 0).is_err());
+        assert!(
+            PairingGate::with_lockout_policy(
+                b"k",
+                300,
+                5,
+                std::time::Duration::ZERO,
+                std::time::Duration::from_secs(60),
+            )
+            .is_err()
+        );
+        assert!(
+            PairingGate::with_lockout_policy(
+                b"k",
+                300,
+                5,
+                std::time::Duration::from_secs(60),
+                std::time::Duration::from_secs(30),
+            )
+            .is_err()
+        );
         // Control characters in identities are refused.
         let mut gate = PairingGate::new(b"k").unwrap();
         let code = gate.issue_code().unwrap();

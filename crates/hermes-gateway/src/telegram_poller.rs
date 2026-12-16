@@ -1105,12 +1105,17 @@ impl TelegramPoller {
                 );
                 return false;
             }
-            if code.is_empty() || self.pairing_lock().is_locked() {
+            let sender_id = sender.id.to_string();
+            if code.is_empty()
+                || self
+                    .pairing_lock()
+                    .is_sender_locked(TELEGRAM_PLATFORM, &sender_id)
+            {
                 tracing::warn!(
                     chat_id = message.chat.id,
                     sender_id = sender.id,
                     message_id = message.message_id,
-                    "Telegram pairing command dropped because the code is empty or pairing is locked"
+                    "Telegram pairing command dropped because the code is empty or sender is locked out"
                 );
                 return false;
             }
@@ -2086,15 +2091,48 @@ mod tests {
                 .unwrap()
                 .pair(TELEGRAM_PLATFORM, "51", "wrong");
             if i == 7 {
-                assert!(fixture.pairing.lock().unwrap().is_locked());
+                assert!(
+                    fixture
+                        .pairing
+                        .lock()
+                        .unwrap()
+                        .is_sender_locked(TELEGRAM_PLATFORM, "51")
+                );
             }
         }
+        // Locked sender 51 is dropped before admission, while sender 52 is unaffected
+        // and admins can still issue a code for sender 52 to redeem.
         assert!(
             !fixture
                 .poller
+                .should_admit_update(&update(8, 51, 7, "/pair 12345678"))
+        );
+        assert!(
+            fixture
+                .poller
                 .should_admit_update(&update(8, 52, 8, "/pair 12345678"))
         );
-        assert_eq!(fixture.api.sent_texts().len(), 0);
+        assert!(
+            !fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .is_sender_locked(TELEGRAM_PLATFORM, "52")
+        );
+        let fresh_code = fixture.pairing.lock().unwrap().issue_code().unwrap();
+        fixture
+            .poller
+            .process_update(&update(10, 52, 8, &format!("/pair {fresh_code}")))
+            .await
+            .unwrap();
+        assert!(
+            fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .is_authorized(TELEGRAM_PLATFORM, "52")
+        );
+        assert_eq!(fixture.api.sent_texts().len(), 1);
 
         assert_eq!(
             crate::server::sanitize_audit_identifier("telegram-42:call_1.a"),
@@ -2157,6 +2195,13 @@ mod tests {
 
         assert_eq!(fixture.api.sent_texts().len(), 0);
         assert!(!fixture.pairing.lock().unwrap().is_locked());
+        assert!(
+            !fixture
+                .pairing
+                .lock()
+                .unwrap()
+                .is_sender_locked(TELEGRAM_PLATFORM, "51")
+        );
         fixture
             .pairing
             .lock()

@@ -162,6 +162,15 @@ impl StateStore {
         Ok(())
     }
 
+    /// Return the connection's active `PRAGMA synchronous` integer mode (`2` = `FULL`).
+    #[cfg(test)]
+    pub(crate) fn synchronous_mode(&self) -> HermesResult<i64> {
+        let connection = self.lock()?;
+        connection
+            .query_row("PRAGMA synchronous", [], |row| row.get::<_, i64>(0))
+            .storage()
+    }
+
     /// Deliberately poison the connection lock to test readiness failure responses.
     #[cfg(any(test, feature = "test-util"))]
     #[doc(hidden)]

@@ -437,6 +437,7 @@ struct RuntimeState {
     web_dist_dir: Option<PathBuf>,
     config: GatewayConfig,
     controls: Arc<TurnControls>,
+    readyz_probes: Arc<tokio::sync::Semaphore>,
     shutdown: Option<watch::Receiver<bool>>,
     ws_auth_timeout: Duration,
     #[cfg(test)]
@@ -1013,6 +1014,7 @@ fn runtime_from_gateway(
         web_dist_dir: state.web_dist_dir.clone(),
         config: state.config.clone(),
         controls: Arc::new(TurnControls::default()),
+        readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         shutdown,
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         #[cfg(test)]
@@ -1074,14 +1076,57 @@ async fn healthz() -> impl IntoResponse {
     }))
 }
 
-async fn readyz(State(state): State<Arc<RuntimeState>>) -> Response {
-    let sqlite_ok = match state.store.check_ready() {
-        Ok(()) => true,
-        Err(error) => {
+/// Maximum time `/readyz` waits for the blocking SQLite readiness query.
+const READYZ_DB_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Maximum number of concurrent `/readyz` blocking SQLite probes permitted so
+/// an unauthenticated probe flood during a DB stall cannot exhaust Tokio's
+/// shared blocking thread pool.
+const READYZ_MAX_CONCURRENT_PROBES: usize = 2;
+
+async fn probe_ready_blocking<F>(
+    permits: &Arc<tokio::sync::Semaphore>,
+    timeout: Duration,
+    check: F,
+) -> bool
+where
+    F: FnOnce() -> HermesResult<()> + Send + 'static,
+{
+    let Ok(permit) = Arc::clone(permits).try_acquire_owned() else {
+        tracing::warn!("gateway readiness probe saturated");
+        return false;
+    };
+    let mut task = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        check()
+    });
+    match tokio::time::timeout(timeout, &mut task).await {
+        Ok(Ok(Ok(()))) => true,
+        Ok(Ok(Err(error))) => {
             tracing::warn!(%error, "gateway readiness probe failed");
             false
         }
-    };
+        Ok(Err(error)) => {
+            tracing::warn!(%error, "gateway readiness probe task failed");
+            false
+        }
+        Err(_) => {
+            task.abort();
+            tracing::warn!(
+                timeout_ms = timeout.as_millis(),
+                "gateway readiness probe timed out"
+            );
+            false
+        }
+    }
+}
+
+async fn readyz(State(state): State<Arc<RuntimeState>>) -> Response {
+    let store = Arc::clone(&state.store);
+    let sqlite_ok = probe_ready_blocking(&state.readyz_probes, READYZ_DB_TIMEOUT, move || {
+        store.check_ready()
+    })
+    .await;
     let Some(health) = state.telegram_health.as_ref() else {
         return if sqlite_ok {
             (
@@ -2937,6 +2982,7 @@ pub(crate) fn build_router_for_test_with_options(
         web_dist_dir: options.web_dist_dir,
         config: options.config,
         controls: controls.clone(),
+        readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         shutdown: None,
         ws_auth_timeout: options.ws_auth_timeout,
         ws_read_hook: options.ws_read_hook,
@@ -2972,6 +3018,7 @@ pub(crate) async fn serve_for_test(
         web_dist_dir: None,
         config: GatewayConfig::default(),
         controls: Arc::new(TurnControls::default()),
+        readyz_probes: Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES)),
         shutdown: Some(shutdown.clone()),
         ws_auth_timeout: WS_AUTH_TIMEOUT,
         ws_read_hook: None,
@@ -3156,5 +3203,58 @@ mod turn_control_tests {
         assert!(!shutdown_requested(opt.as_ref()));
         drop(tx);
         assert!(shutdown_requested(opt.as_ref()));
+    }
+
+    #[tokio::test]
+    async fn readyz_probe_offloads_blocking_work_and_handles_error_panic_and_timeout() {
+        let permits = Arc::new(tokio::sync::Semaphore::new(READYZ_MAX_CONCURRENT_PROBES));
+        let worker_thread = std::thread::current().id();
+        assert!(
+            probe_ready_blocking(&permits, Duration::from_secs(1), move || {
+                assert_ne!(std::thread::current().id(), worker_thread);
+                Ok(())
+            })
+            .await
+        );
+
+        assert!(
+            !probe_ready_blocking(&permits, Duration::from_secs(1), || {
+                Err(HermesError::Storage("busy".to_owned()))
+            })
+            .await
+        );
+
+        assert!(
+            !probe_ready_blocking(&permits, Duration::from_secs(1), || {
+                panic!("simulated readiness probe panic");
+            })
+            .await
+        );
+
+        // When all probe permits are held, excess probes fail closed immediately
+        // without spawning additional blocking tasks.
+        let single = Arc::new(tokio::sync::Semaphore::new(1));
+        let held = Arc::clone(&single).try_acquire_owned().unwrap();
+        let sat_start = tokio::time::Instant::now();
+        assert!(!probe_ready_blocking(&single, Duration::from_secs(5), || Ok(())).await);
+        assert!(sat_start.elapsed() < Duration::from_millis(100));
+        drop(held);
+        assert!(probe_ready_blocking(&single, Duration::from_secs(1), || Ok(())).await);
+
+        // On the default current_thread runtime, a blocking sleep inside the
+        // probe must NOT stall the timeout timer, and the permit stays held
+        // until the blocking closure actually returns.
+        let started = tokio::time::Instant::now();
+        assert!(
+            !probe_ready_blocking(&single, Duration::from_millis(40), || {
+                std::thread::sleep(Duration::from_millis(150));
+                Ok(())
+            })
+            .await
+        );
+        assert!(started.elapsed() < Duration::from_millis(120));
+        assert_eq!(single.available_permits(), 0);
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(single.available_permits(), 1);
     }
 }

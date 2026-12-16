@@ -83,12 +83,17 @@ mod tests {
     }
 
     #[test]
-    fn open_creates_parent_and_enables_wal() {
+    fn open_creates_parent_and_enables_wal_and_full_synchronous() {
         let directory = tempdir().unwrap();
         let database = directory.path().join("nested/state.db");
         let store = StateStore::open(&database).unwrap();
+        assert_eq!(store.synchronous_mode().unwrap(), 2);
         store.create_session(&test_session("wal-session")).unwrap();
         drop(store);
+
+        let reopened = StateStore::open(&database).unwrap();
+        assert_eq!(reopened.synchronous_mode().unwrap(), 2);
+        drop(reopened);
 
         assert!(database.is_file());
         let connection = Connection::open(&database).unwrap();

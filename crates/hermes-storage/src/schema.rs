@@ -14,7 +14,7 @@ const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
 PRAGMA foreign_keys = ON;
 PRAGMA journal_mode = WAL;
-PRAGMA synchronous = NORMAL;
+PRAGMA synchronous = FULL;
 ";
 
 const MIGRATION_V1: &str = "

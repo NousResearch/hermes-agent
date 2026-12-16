@@ -477,6 +477,7 @@ export const arChrome = {
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
 
       address: 'العنوان',
+      cloudMachine: 'جهاز Hermes Cloud',
       deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
       expandAgentsFor: device => `توسيع وكلاء ${device}`,
       collapseAgentsFor: device => `طي وكلاء ${device}`,

@@ -3634,6 +3634,7 @@ export const ruOverrides = {
       machineStatus: (machine, status) => `Состояние ${machine}: ${status}`,
 
       address: 'Адрес',
+      cloudMachine: 'Машина Hermes Cloud',
       deviceActions: device => `Действия и сведения об устройстве: ${device}`,
       expandAgentsFor: device => `Развернуть агентов устройства ${device}`,
       collapseAgentsFor: device => `Свернуть агентов устройства ${device}`,

@@ -14,7 +14,7 @@ import requests
 
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
-    StaticImageGenProvider, brief_pinned_model, catalog_rows, collect_source_images, error_factory,
+    StaticImageGenProvider, catalog_rows, collect_source_images, error_factory,
     load_image_gen_config, materialize_image, post_json)
 from hermes_cli.auth_xai import resolve_xai_http_credentials
 from hermes_cli.version_info import hermes_user_agent
@@ -264,7 +264,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
                 "missing_api_key")
 
         aspect = resolve_aspect_ratio(aspect_ratio)
-        pinned = brief_pinned_model("xai", kwargs.get("model"))
+        pinned = kwargs.get("_brief_model")
         model_id, _meta = _resolve_model(kwargs.get("model"))
         xai_res = _resolve_resolution()
         source_images = collect_source_images(image_url, reference_image_urls)

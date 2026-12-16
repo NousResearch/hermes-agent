@@ -9,7 +9,6 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-from agent import image_brief
 from agent.image_gen_provider import (
     ImageGenProvider, error_response, normalize_reference_images, save_b64_image, save_url_image)
 
@@ -67,26 +66,6 @@ def load_image_gen_config(sub: Optional[str] = None) -> dict[str, Any]:
     except Exception as exc:
         logger.debug("Could not load %s config: %s", label, exc)
         return {}
-
-
-def brief_pinned_model(provider_id: str, caller_model: Any) -> Optional[str]:
-    """``caller_model`` when the profile's confirmed image brief pins exactly this provider and model,
-    else None (the provider keeps its own env / config resolution, unchanged).
-
-    The dispatcher checks the brief, then passes the confirmed model as ``model``; reading the brief
-    again here at submit time lets the provider run that model verbatim, so a config edit landing in
-    between cannot move a confirmed render onto another model. Matching the caller's model (not just
-    any pin) leaves callers outside the brief gate, and an unpinned ``image_gen.model``, untouched."""
-    caller = caller_model.strip() if isinstance(caller_model, str) else ""
-    if not caller:
-        return None
-    try:
-        pin = image_brief.load_brief().get("confirmed")
-    except image_brief.BriefUnreadable:
-        return None
-    if not isinstance(pin, dict) or pin.get("model") != caller:
-        return None
-    return caller if (pin.get("provider_id") or provider_id) == provider_id else None
 
 
 def resolve_static_model(

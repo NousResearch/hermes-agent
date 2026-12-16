@@ -16,7 +16,7 @@ from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
 from plugins.image_gen._common import (
     GPT_IMAGE_2_API_MODEL as API_MODEL, GPT_IMAGE_2_DEFAULT as DEFAULT_MODEL, GPT_IMAGE_2_TIERS,
-    StaticImageGenProvider, brief_pinned_model, collect_source_images, error_factory, import_openai, load_image_gen_config,
+    StaticImageGenProvider, collect_source_images, error_factory, import_openai, load_image_gen_config,
     materialize_image, openai_importable, prompt_required_error, record_token_usage, resolve_static_model,
     size_for)
 
@@ -175,7 +175,7 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         openai, err = import_openai("openai", aspect)
         if err:
             return err
-        tier_id, meta = _resolve_model(brief_pinned_model("openai", kwargs.get("model")))
+        tier_id, meta = _resolve_model(kwargs.get("_brief_model"))
         size = size_for(aspect)
         sources = collect_source_images(image_url, reference_image_urls, limit=16)
         is_edit = bool(sources)

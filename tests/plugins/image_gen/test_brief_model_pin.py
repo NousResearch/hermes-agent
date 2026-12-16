@@ -68,7 +68,8 @@ def _deepinfra(monkeypatch, sent):
 
 
 @pytest.mark.parametrize("rig", [_openai, _codex, _deepinfra], ids=["openai", "openai-codex", "deepinfra"])
-def test_config_change_after_the_brief_check_cannot_move_the_render(monkeypatch, _home, rig):
+@pytest.mark.parametrize("clear_after_check", [False, True])
+def test_config_change_after_the_brief_check_cannot_move_the_render(monkeypatch, _home, rig, clear_after_check):
     """Confirmed for model A, config flips to B between the dispatcher's check and the provider call:
     A is what gets submitted. Without a brief the same config change renders B (unpinned untouched),
     and a direct caller naming a model the brief does not pin keeps the provider's own resolution."""
@@ -88,6 +89,8 @@ def test_config_change_after_the_brief_check_cannot_move_the_render(monkeypatch,
     def _decision_then_config_edit(read_caps):
         decided = real_decision(read_caps)
         _config(_home, provider.name, model_b)  # a concurrent `hermes tools` / dashboard edit
+        if clear_after_check:
+            image_brief.clear_brief()  # a second window clears the brief while the checked request is in flight
         return decided
 
     monkeypatch.setattr(image_brief, "generation_decision", _decision_then_config_edit)

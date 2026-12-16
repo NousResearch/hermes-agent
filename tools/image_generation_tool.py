@@ -664,6 +664,10 @@ def _dispatch_to_plugin_provider(
         _add_provider_kwargs(kwargs, image_url, reference_image_urls, upscale,
                              model=model or _read_configured_image_model(),
                              controls=_declared_controls(provider, controls))
+        # Only these bundled providers re-resolve model preferences or substitute an edit model.
+        # Carry the checked snapshot; a later brief edit must not unpin an in-flight request.
+        if model and pname in ("openai", "openai-codex", "deepinfra", "xai"):
+            kwargs["_brief_model"] = model
         result = provider.generate(**kwargs)
     except Exception as exc:
         # A TypeError from generate() predating image_url support (third-party plugin not yet

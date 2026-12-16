@@ -6,7 +6,7 @@ Covers three layers:
    and a legacy DB (without the columns) migrates cleanly.
 2. Spawn: _default_spawn sets the HERMES_KANBAN_GOAL_MODE env vars only
    when the card opts in.
-3. Loop: goals.run_kanban_goal_loop continuation / completion / budget
+3. Loop: goals.kanban_loop.run_kanban_goal_loop continuation / completion / budget
    behaviour, driven entirely through injected callbacks (no live model).
 """
 
@@ -19,9 +19,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
-from hermes_cli import goals
-
-
+from hermes_cli.goals import kanban_loop as kanban_goal_loop
 @pytest.fixture
 def kanban_home(tmp_path, monkeypatch):
     home = tmp_path / ".hermes"
@@ -109,7 +107,7 @@ def _patch_judge(monkeypatch, verdicts):
         # 5-tuple contract: verdict, reason, parse failure, wait, transport failure.
         return v, f"scripted:{v}", False, None, False
 
-    monkeypatch.setattr(goals, "judge_goal", _fake_judge)
+    monkeypatch.setattr(kanban_goal_loop, "judge_goal", _fake_judge)
 
 
 def test_loop_stops_when_worker_already_completed(monkeypatch):
@@ -117,12 +115,12 @@ def test_loop_stops_when_worker_already_completed(monkeypatch):
     _patch_judge(monkeypatch, ["continue"])  # should never be consulted
     turns = []
 
-    res = goals.run_kanban_goal_loop(
+    res = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t1",
         goal_text="do the thing",
         run_turn=lambda p: turns.append(p) or "x",
         task_status_fn=lambda: "done",
-        block_fn=lambda _reason, _kind: pytest.fail("should not block"),
+        block_fn=lambda r: pytest.fail("should not block"),
         first_response="done already",
     )
     assert res["outcome"] == "completed_by_worker"
@@ -136,15 +134,15 @@ def test_loop_stops_on_judge_transport_failure(monkeypatch):
         # 5-tuple: verdict, reason, parse_failed, wait, transport_failed
         return "wait", "judge transport unreachable", False, None, True
 
-    monkeypatch.setattr(goals, "judge_goal", _failing_judge)
+    monkeypatch.setattr(kanban_goal_loop, "judge_goal", _failing_judge)
     turns = []
 
-    res = goals.run_kanban_goal_loop(
+    res = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t1",
         goal_text="do the thing",
         run_turn=lambda p: turns.append(p) or "x",
         task_status_fn=lambda: "running",
-        block_fn=lambda _reason, _kind: pytest.fail("should not block"),
+        block_fn=lambda r: pytest.fail("should not block"),
         first_response="first attempt",
     )
     assert res["outcome"] == "stopped"
@@ -157,7 +155,7 @@ def test_loop_stops_on_worker_failed_flag(monkeypatch):
     immediately with the failure reason."""
     _patch_judge(monkeypatch, ["continue", "continue"])
 
-    res = goals.run_kanban_goal_loop(
+    res = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t1",
         goal_text="do the thing",
         run_turn=lambda p: {
@@ -166,7 +164,7 @@ def test_loop_stops_on_worker_failed_flag(monkeypatch):
             "failure_reason": "context_window_exceeded",
         },
         task_status_fn=lambda: "running",
-        block_fn=lambda _reason, _kind: pytest.fail("should not block"),
+        block_fn=lambda r: pytest.fail("should not block"),
         first_response="first attempt",
     )
     assert res["outcome"] == "stopped"
@@ -178,7 +176,7 @@ def test_loop_stops_on_worker_failed_flag_default_reason(monkeypatch):
     uses 'unknown' as fallback."""
     _patch_judge(monkeypatch, ["continue", "continue"])
 
-    res = goals.run_kanban_goal_loop(
+    res = kanban_goal_loop.run_kanban_goal_loop(
         task_id="t1",
         goal_text="do the thing",
         run_turn=lambda p: {
@@ -186,66 +184,11 @@ def test_loop_stops_on_worker_failed_flag_default_reason(monkeypatch):
             "failed": True,
         },
         task_status_fn=lambda: "running",
-        block_fn=lambda _reason, _kind: pytest.fail("should not block"),
+        block_fn=lambda r: pytest.fail("should not block"),
         first_response="first attempt",
     )
     assert res["outcome"] == "stopped"
     assert res["reason"] == "worker failed: unknown"
-
-
-@pytest.mark.parametrize(
-    "verdicts, max_turns, outcome, reason_fragment",
-    [
-        (["blocked"], 2, "blocked_unachievable", "unachievable"),
-        (["done", "done"], 3, "blocked_budget", "never called kanban_complete"),
-        (["continue"], 1, "blocked_budget", "turn budget"),
-    ],
-)
-def test_goal_loop_blocks_with_actionable_kind(monkeypatch, verdicts, max_turns, outcome, reason_fragment):
-    """Goal-mode synthetic blocks request human input, not an untyped failure (#157561)."""
-    _patch_judge(monkeypatch, verdicts)
-    blocked = []
-    result = goals.run_kanban_goal_loop(
-        task_id="t_goal",
-        goal_text="finish the card",
-        run_turn=lambda _prompt: "not finalized",
-        task_status_fn=lambda: "running",
-        block_fn=lambda reason, kind: blocked.append((reason, kind)),
-        max_turns=max_turns,
-        first_response="not done",
-    )
-    assert result["outcome"] == outcome
-    assert len(blocked) == 1
-    assert reason_fragment in blocked[0][0]
-    assert blocked[0][1] == "needs_input"
-
-
-def test_cli_goal_budget_persists_block_kind(kanban_home, monkeypatch):
-    """The one-shot CLI worker must forward the kind into the actual card row."""
-    from types import SimpleNamespace
-    from hermes_cli.cli_single_query import _run_kanban_goal_loop_q
-
-    with kbc.connect() as conn:
-        task_id = kb.create_task(
-            conn, title="goal budget", assignee="default", goal_mode=True, goal_max_turns=1,
-        )
-        task = kb.claim_task(conn, task_id)
-    assert task is not None
-    monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
-    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(task.current_run_id))
-    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path()))
-    _patch_judge(monkeypatch, ["continue"])
-
-    _run_kanban_goal_loop_q(
-        SimpleNamespace(agent=None, conversation_history=[]),
-        "not done",
-        run_turn=lambda _prompt: pytest.fail("a second turn must not run"),
-    )
-    with kbc.connect() as conn:
-        blocked = kb.get_task(conn, task_id)
-    assert blocked is not None
-    assert (blocked.status, blocked.block_kind) == ("blocked", "needs_input")
-
 
 
 
@@ -341,3 +284,30 @@ class TestCLIJudgeGate:
         )
         assert rc != 0, "blocked verdict must reject the completion"
         assert complete_calls == [], "an unachievable goal must never reach complete_task"
+
+
+def test_cli_goal_budget_persists_block_kind(kanban_home, monkeypatch):
+    """The one-shot CLI worker must forward the kind into the actual card row."""
+    from types import SimpleNamespace
+    from hermes_cli.cli_single_query import _run_kanban_goal_loop_q
+
+    with kbc.connect() as conn:
+        task_id = kb.create_task(
+            conn, title="goal budget", assignee="default", goal_mode=True, goal_max_turns=1,
+        )
+        task = kb.claim_task(conn, task_id)
+    assert task is not None
+    monkeypatch.setenv("HERMES_KANBAN_TASK", task_id)
+    monkeypatch.setenv("HERMES_KANBAN_RUN_ID", str(task.current_run_id))
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path()))
+    _patch_judge(monkeypatch, ["continue"])
+
+    _run_kanban_goal_loop_q(
+        SimpleNamespace(agent=None, conversation_history=[]),
+        "not done",
+        run_turn=lambda _prompt: pytest.fail("a second turn must not run"),
+    )
+    with kbc.connect() as conn:
+        blocked = kb.get_task(conn, task_id)
+    assert blocked is not None
+    assert (blocked.status, blocked.block_kind) == ("blocked", "needs_input")

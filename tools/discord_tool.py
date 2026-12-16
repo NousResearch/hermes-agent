@@ -84,8 +84,8 @@ def _discord_request(
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             if resp.status == 204:
                 return None
-            body = _read_limited_response_body(resp, _DISCORD_RESPONSE_BODY_MAX_BYTES, label="response body")
-            return json.loads(body.decode("utf-8"))
+            raw_body = _read_limited_response_body(resp, _DISCORD_RESPONSE_BODY_MAX_BYTES, label="response body")
+            return json.loads(raw_body.decode("utf-8"))
     except urllib.error.HTTPError as e:
         try:
             error_body = _read_limited_response_body(
@@ -302,7 +302,7 @@ def _list_channels(token: str, guild_id: str, **_kwargs: Any) -> str:
             "position": ch.get("position", 0), "topic": ch.get("topic"), "nsfw": ch.get("nsfw", False)})
     for group in groups.values():
         group.sort(key=lambda c: c["position"])
-    result = [{"category": None, "channels": groups[None]}] if groups[None] else []
+    result: list[dict[str, Any]] = [{"category": None, "channels": groups[None]}] if groups[None] else []
     result += [{"category": {"id": c["id"], "name": c["name"]}, "channels": groups[c["id"]]} for c in cats]
     return json.dumps({"channel_groups": result, "total_channels": sum(len(g["channels"]) for g in result)})
 
@@ -653,10 +653,12 @@ discord_admin_handler = functools.partial(
 for _name, _actions, _handler in (
     ("discord", _CORE_ACTIONS, discord_core), ("discord_admin", _ADMIN_ACTIONS, discord_admin_handler),
 ):
+    _static_schema = _build_schema(list(_actions), caps={"detected": False}, tool_name=_name)
+    assert _static_schema is not None
     registry.register(
         name=_name,
         toolset=_name,
-        schema=_build_schema(list(_actions), caps={"detected": False}, tool_name=_name),
+        schema=_static_schema,
         handler=lambda args, _h=_handler, **kw: _h(**{"action": "", **args}),
         check_fn=check_discord_tool_requirements,
         requires_env=["DISCORD_BOT_TOKEN"])

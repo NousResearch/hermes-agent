@@ -17,7 +17,9 @@
  * throw on every launch, which surfaced as "signed out after restart" (#73271).
  */
 
+import { NativeAuthChangedError } from './native-access-token'
 import { type NativeTokenSet, parseStoredTokenSet } from './native-oauth'
+import { CLOUD_AGENT_TOKEN_PROVIDER } from './portal-oauth'
 
 /** One encrypted blob as written per gateway base URL. */
 export interface StoredTokenSecret {
@@ -121,6 +123,10 @@ export function persistNativeTokenSet(baseUrl: string, tokens: NativeTokenSet | 
   try {
     io.writeStoreText(JSON.stringify(store))
   } catch (error) {
+    if (error instanceof NativeAuthChangedError) {
+      throw error
+    }
+
     const detail = error instanceof Error ? error.message : String(error)
 
     io.rememberLog?.(`[native-oauth] failed to persist tokens: ${detail}`)
@@ -161,5 +167,82 @@ export function loadNativeTokenSet(baseUrl: string, io: NativeTokenStoreIo): Nat
     io.rememberLog?.(`[native-oauth] failed to load stored tokens for ${redactGatewayUrl(baseUrl)}: ${detail}`)
 
     return null
+  }
+}
+
+/**
+ * Every base URL with a stored entry (keys only — nothing is decrypted).
+ */
+export function listNativeTokenStoreUrls(io: NativeTokenStoreIo): string[] {
+  return Object.keys(readStore(io))
+}
+
+/**
+ * The decrypted in-memory cache main.ts keeps in front of the encrypted
+ * store, keyed by normalized base URL.
+ *
+ * store() updates memory FIRST, then persists. A server-rotated refresh token
+ * is single-use: if encrypting it for disk fails (keychain gone mid-session),
+ * throwing before the cache was updated would lose the only live copy and
+ * sign the user out on the next refresh. Instead the failure is logged and
+ * the in-memory set keeps this run working; the previous disk entry is left
+ * untouched (persistNativeTokenSet fails before writing).
+ */
+export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl: (url: string) => string) {
+  const memory = new Map<string, NativeTokenSet>()
+
+  return {
+    load(rawUrl: string): NativeTokenSet | null {
+      const baseUrl = normalizeBaseUrl(rawUrl)
+      const cached = memory.get(baseUrl)
+
+      if (cached) {
+        return cached
+      }
+
+      const tokens = loadNativeTokenSet(baseUrl, io)
+
+      // Machine passes have no rotating refresh token. Recheck the shared registry on every use.
+      if (tokens && tokens.provider !== CLOUD_AGENT_TOKEN_PROVIDER) {
+        memory.set(baseUrl, tokens)
+      }
+
+      return tokens
+    },
+    store(rawUrl: string, tokens: NativeTokenSet): void {
+      const baseUrl = normalizeBaseUrl(rawUrl)
+
+      if (tokens.provider === CLOUD_AGENT_TOKEN_PROVIDER) {
+        persistNativeTokenSet(baseUrl, tokens, io)
+        memory.delete(baseUrl)
+
+        return
+      }
+
+      memory.set(baseUrl, tokens)
+
+      try {
+        persistNativeTokenSet(baseUrl, tokens, io)
+      } catch (error) {
+        const detail = error instanceof Error ? error.message : String(error)
+
+        io.rememberLog?.(
+          `[native-oauth] failed to persist tokens for ${redactGatewayUrl(baseUrl)}; keeping them in memory for this session: ${detail}`
+        )
+      }
+    },
+    clear(rawUrl: string): void {
+      const baseUrl = normalizeBaseUrl(rawUrl)
+
+      memory.delete(baseUrl)
+      persistNativeTokenSet(baseUrl, null, io)
+    },
+    urls(): string[] {
+      return [...new Set([...memory.keys(), ...listNativeTokenStoreUrls(io)])]
+    },
+    /** Drop decrypted copies so the next load re-reads disk (another writer changed it). */
+    forgetMemory(): void {
+      memory.clear()
+    }
   }
 }

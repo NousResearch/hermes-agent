@@ -39,11 +39,11 @@ def _bad_receipt(store, sid: str) -> None:
                                            "route": route, "entry": entry, "policy": {"source": "cli", "model": "model-a", "cwd": "/workspace"}})
 
 
-def _delete(store, epoch: int, sid: str, request_id: str, owner=None, **kwargs) -> rt.MutationOutcome:
+def _delete(store, epoch: int, sid: str, request_id: str, owner=None, command=rt.Delete(), **kwargs) -> rt.MutationOutcome:
     row = store.sessions.get(SessionId(sid))
     revision, generation = (row.runtime_revision, row.runtime_generation) if row is not None else (0, 0)
     return store.runtime.mutate(epoch, principal_id="p", session_id=sid, request_id=request_id, expected_revision=revision,
-                                expected_generation=generation, command=rt.Delete(), owner=owner, **kwargs)
+                                expected_generation=generation, command=command, owner=owner, **kwargs)
 
 
 def _footprint(result: rt.DeleteFootprint) -> tuple[tuple[str, ...], set[str]]:
@@ -162,3 +162,25 @@ def test_delete_walks_its_targets_before_the_live_guard(backend, scope_a):
         _delete(store, epoch, "f-lone", "del-lone", live_guard=guard)
     assert (refused.value.reason, refused.value.field) == ("runtime_coordination_required", "live")
     assert store.sessions.get(SessionId("f-bad")) is not None and store.sessions.get(SessionId("f-lone")) is not None
+
+
+def test_keep_pinned_delete_refuses_when_any_walked_row_is_pinned(backend, scope_a):
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    _chain(store, "k-root", "k-tip")
+    store.sessions.create(NewSession(session_id=SessionId("k-lead"), source="cli"))
+    store.sessions.create(NewSession(session_id=SessionId("k-kid"), source="cli", parent_session_id=SessionId("k-lead"), model_config={"_delegate_from": "k-lead"}))
+    store.sessions.create(NewSession(session_id=SessionId("k-plain"), source="cli"))
+    for sid in ("k-root", "k-kid"):
+        store.sessions.set_pinned(SessionId(sid), True)
+    keep = rt.Delete(keep_pinned=True)
+    # CONTRACT: a keep_pinned delete refuses ``session_pinned`` when any row of its own walk is pinned, though the
+    # named row is not (an earlier compression segment, a delegate child), and deletes nothing.
+    assert not store.sessions.get(SessionId("k-lead")).pinned
+    for sid in ("k-tip", "k-lead"):
+        with pytest.raises(AuthorityRefusal, match="^session_pinned$"):
+            _delete(store, epoch, sid, f"keep-{sid}", command=keep)
+    assert all(store.sessions.get(SessionId(sid)) is not None for sid in ("k-root", "k-tip", "k-lead", "k-kid"))
+    # CONTRACT: with nothing pinned in its walk it deletes as a plain delete; a plain delete ignores pins.
+    assert _delete(store, epoch, "k-plain", "keep-plain", command=keep).result["deleted_ids"] == ["k-plain"]
+    assert _delete(store, epoch, "k-lead", "plain-lead").result["deleted_ids"] == ["k-lead", "k-kid"]

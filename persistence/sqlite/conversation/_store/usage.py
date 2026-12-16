@@ -314,4 +314,6 @@ def usage_totals(holder: StoreHolder, *, min_message_count: int = 1, include_arc
               FROM sessions
              WHERE {' AND '.join(where)}
             """, params)
+    if row is None:
+        return {"tokens": 0, "cost_usd": 0.0}
     return {"tokens": int(row[0] or 0), "cost_usd": float(row[1] or 0.0)}

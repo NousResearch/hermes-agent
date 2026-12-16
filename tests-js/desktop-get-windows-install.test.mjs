@@ -74,3 +74,18 @@ test.each([
   // The workspace's own link, not require.resolve: `pnpm exec` sets NODE_PATH to the outer install.
   expect(existsSync(join(source, 'apps/desktop/node_modules/get-windows/main'))).toBe(true)
 }, 30000)
+
+// A get-windows that keeps its manifest but lost its macOS helper passes the reuse receipt (it checks
+// receipt (it checks manifests), so the repair the staging error names, `hermes desktop --force-build`,
+// passes --reinstall to install over it.
+test('a reinstall restores a get-windows helper that the reuse receipt cannot see', () => {
+  const { source, env } = fixture('darwin')
+  const helper = join(source, 'apps/desktop/node_modules/get-windows/main')
+  const prepare = reinstall => prepareNodeDependencies({ source, workspaces: ['apps/desktop'], env, reuse: true, reinstall })
+  prepare(false)
+  rmSync(helper)
+  prepare(false)
+  expect(existsSync(helper)).toBe(false)
+  prepare(true)
+  expect(existsSync(helper)).toBe(true)
+}, 60000)

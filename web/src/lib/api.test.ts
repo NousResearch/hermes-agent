@@ -94,6 +94,30 @@ describe("fetchJSON", () => {
 
     expect(reloadMocks.clearDashboardTokenReloadAttempt).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps the reload latch when the page carries no session token", async () => {
+    // The gateway's own listener withholds the session token from the page: no
+    // token exists, protected /api calls 401, and a reload cannot mint one. A
+    // 2xx (e.g. /api/status) must not re-arm the one-shot reload there, or the
+    // two interleave into an endless reload loop.
+    Object.defineProperty(window, "__HERMES_SESSION_TOKEN__", {
+      configurable: true,
+      value: "",
+      writable: true,
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => ({
+        json: async () => ({ ok: true }),
+        ok: true,
+        status: 200,
+      })),
+    );
+
+    await expect(fetchJSON("/api/status")).resolves.toEqual({ ok: true });
+
+    expect(reloadMocks.clearDashboardTokenReloadAttempt).not.toHaveBeenCalled();
+  });
 });
 
 describe("api.getModelOptions", () => {
@@ -393,7 +417,7 @@ describe("session token stays on the dashboard origin", () => {
       "/api/plugins/demo/data",
     ]);
     for (const [, init] of fetchMock.mock.calls) {
-      expect((init?.headers as Headers).get(SESSION_HEADER)).toBe("live-token");
+      expect((init?.headers as Headers | undefined)?.get(SESSION_HEADER)).toBe("live-token");
       expect(init?.credentials).toBe("include");
       // Pinned after the caller's init: the browser then refuses cross-origin
       // redirects and off-origin <base href> resolution the URL check can't see.

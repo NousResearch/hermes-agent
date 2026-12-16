@@ -47,7 +47,7 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
   setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
 
   const view = render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="parent" />
     </MemoryRouter>
   )
@@ -64,7 +64,7 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
     subagent_id: 'worker'
   })
   view.rerender(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="other" />
     </MemoryRouter>
   )
@@ -85,7 +85,7 @@ it('does not resurrect a child completed while the roster snapshot was in flight
   setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
   upsertSubagent('parent', { subagent_id: 'worker', goal: 'Finishing work' })
   render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={['/settings']}>
       <ComposerStatusStack queue={null} sessionId="parent" />
     </MemoryRouter>
   )

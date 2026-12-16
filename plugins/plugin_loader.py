@@ -6,6 +6,7 @@ or an ABC-subclass fallback."""
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import logging
@@ -14,6 +15,7 @@ import sys
 import threading
 import time
 from contextvars import ContextVar
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 
@@ -70,12 +72,31 @@ def _module_load_lock(module_name: str) -> threading.RLock:
 
 
 def register_synthetic_package(name: str, search_locations: list[str]) -> None:
-    """Register an empty package shell so ``<name>.<child>`` relative imports resolve."""
+    """Register an empty package shell so ``<name>.<child>`` relative imports resolve. A dotted
+    *name* registers each missing ancestor first (as an empty shell)."""
     if name in sys.modules:
         return
+    parent = name.rpartition(".")[0]
+    if parent:
+        register_synthetic_package(parent, [])
     spec = importlib.machinery.ModuleSpec(name, None, is_package=True)
     spec.submodule_search_locations = search_locations
     sys.modules[name] = importlib.util.module_from_spec(spec)
+
+
+def user_namespace(namespace: str, plugin_dir: Path) -> str:
+    """The synthetic package a user plugin at *plugin_dir* loads under: one per canonical (resolved)
+    directory. One process serves many profiles, so two profiles' same-named user plugins must be
+    different modules; an alias of the same directory resolves to the same one."""
+    digest = hashlib.sha256(str(Path(plugin_dir).resolve()).encode("utf-8", "surrogatepass")).hexdigest()[:16]
+    return f"{namespace}.p{digest}"
+
+
+def _same_file(mod: Any, init_file: Path) -> bool:
+    try:
+        return Path(mod.__file__).resolve() == init_file.resolve()
+    except (OSError, TypeError, ValueError):
+        return False
 
 
 def user_plugins_dir() -> Optional[Path]:
@@ -134,6 +155,88 @@ def read_plugin_description(plugin_dir: Path) -> str:
         return ""
 
 
+@dataclass(frozen=True)
+class PluginChoice:
+    """What config.yaml says about one category's user plugins, read once per listing: the provider
+    the category key selects and the ``plugins.enabled`` / ``plugins.disabled`` lists."""
+
+    selected: str = ""
+    enabled: frozenset = frozenset()
+    disabled: frozenset = frozenset()
+
+    def is_disabled(self, plugin_dir: Path, name: str) -> bool:
+        """Whether ``plugins.disabled`` lists the plugin under any spelling the plugin commands write:
+        the provider name, its directory name or its manifest ``name:`` (read without importing)."""
+        from pm.plugins_state import plugin_spellings
+
+        return bool(self.disabled and plugin_spellings(plugin_dir, name) & self.disabled)
+
+    def allows_import(self, plugin_dir: Path, name: str) -> bool:
+        """A user plugin's code may run for a listing only when it is turned on: selected for this
+        category or in ``plugins.enabled``, and not in ``plugins.disabled``."""
+        from pm.plugins_state import plugin_spellings
+
+        spellings = plugin_spellings(plugin_dir, name)
+        if spellings & self.disabled:
+            return False
+        return name == self.selected or bool(spellings & self.enabled)
+
+
+def read_plugin_choice(*selection_key: str, builtin: frozenset = frozenset()) -> PluginChoice:
+    """One config read for a listing, through the uncopied cached view (the result is never changed);
+    *selection_key* is the category's config path (``"memory", "provider"``), none when only the
+    plugin lists matter. A selection in *builtin* picks the category's built-in, which loads no
+    plugin, so it selects nothing here. A config.yaml that does not parse reads as its last good copy
+    when one was kept, else as the defaults; only a read that raises means nothing is selected,
+    enabled or disabled."""
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly
+
+        config = load_config_readonly()
+        selected = cfg_get(config, *selection_key) if selection_key else ""
+        lists = [cfg_get(config, "plugins", key) for key in ("enabled", "disabled")]
+    except Exception:  # health: allow BLE001 -- same boundary as the memory check it replaces: a config read that raises turns nothing on or off
+        return PluginChoice()
+    enabled, disabled = (frozenset(v for v in value if isinstance(v, str)) if isinstance(value, list)
+                         else frozenset() for value in lists)
+    selected = selected.strip() if isinstance(selected, str) else ""
+    return PluginChoice("" if selected in builtin else selected, enabled, disabled)
+
+
+def list_category(dirs, choice: PluginChoice, is_bundled: Callable, load: Callable) -> list[tuple[str, str, bool]]:
+    """Listing rows: a bundled or turned-on plugin is loaded and probed, any other described from its manifest."""
+    return [(name, read_plugin_description(child), probe_availability(lambda c=child: load(c)))
+            if is_bundled(child) or choice.allows_import(child, name) else describe_without_import(name, child)
+            for name, child in dirs]
+
+
+def describe_without_import(name: str, plugin_dir: Path) -> tuple[str, str, bool]:
+    """A listing row for a user plugin that is not turned on: manifest description, not available."""
+    return name, read_plugin_description(plugin_dir), False
+
+
+def enable_command(name: str) -> str:
+    """``plugins enable`` for the active home from any shell, so HERMES_HOME names that home. A
+    profile-shaped HERMES_HOME already beats the sticky profile; any other home needs ``-p default``,
+    which resolves to HERMES_HOME itself (:func:`hermes_cli.profiles.profile_root_for_env_home`)."""
+    from hermes_cli.profiles import profile_root_for_env_home
+    from hermes_constants import get_hermes_home
+    home = get_hermes_home()
+    selector = "" if profile_root_for_env_home(str(home), home) != home else "-p default "
+    return f"`hermes {selector}plugins enable {name}` with HERMES_HOME set to {home}"
+
+
+def refused_as_disabled(name: str, plugin_dir: Path, *, bundled: bool, kind: str,
+                        logger: logging.Logger) -> bool:
+    """True (after a warning naming the way back) when a selected NON-bundled provider is parked in
+    ``plugins.disabled``: a turned-off plugin stays off even when a category key still names it."""
+    if bundled or not read_plugin_choice().is_disabled(plugin_dir, name):
+        return False
+    logger.warning("⚠ %s '%s' is turned off: plugins.disabled lists it. Turn it back on with %s.",
+                   kind, name, enable_command(name))
+    return True
+
+
 def _new_module(name: str, file: Path, search_locations: Optional[list[str]] = None) -> Optional[Any]:
     """spec -> module -> sys.modules[name] (NOT executed); None if no spec."""
     spec = importlib.util.spec_from_file_location(
@@ -184,6 +287,8 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
         if refusal:
             logger.warning("%s", refusal)
             return None
+        from hermes_cli.plugins_loader import adopt_published_for
+        adopt_published_for(plugin_dir)
     # _new_module publishes a package shell before executing it so sibling relative
     # imports work. Serialize the complete load so another thread cannot observe
     # that half-built shell as a loaded plugin.
@@ -220,10 +325,16 @@ def load_plugin_module(module_name: str, plugin_dir: Path, *, parents: tuple[str
 def _load_plugin_module_locked(module_name: str, plugin_dir: Path, init_file: Path,
                                parents: tuple[str, ...], logger: logging.Logger,
                                synthetic_namespace: Optional[str]) -> Optional[Any]:
-    # A synthetic package shell has no __file__; only reuse modules loaded from disk.
+    # A synthetic package shell has no __file__; only reuse modules loaded from disk, and only when
+    # they came from this plugin's file (a cached module of the same name from another directory
+    # is another plugin's code and import-time state).
     cached = sys.modules.get(module_name)
     if cached is not None and getattr(cached, "__file__", None):
-        return cached
+        if _same_file(cached, init_file):
+            return cached
+        logger.warning("Module %s is already loaded from %s; not reusing it for %s",
+                       module_name, cached.__file__, init_file)
+        return None
     for parent in parents:
         _exec_parent_shell(parent)
     if synthetic_namespace:

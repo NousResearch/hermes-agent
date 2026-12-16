@@ -28,6 +28,11 @@ export const deModelMenu = {
   modelResets: (time: string) => `wieder ab ${time}`,
   modelLimitedTip: (time: string) =>
     `Dieses Modell hat sein eigenes Limit erreicht und ist ab ${time} wieder verfügbar. Andere Modelle hier funktionieren weiterhin.`,
+  allowanceUsed: (percent: string) => `${percent} % verbraucht`,
+  allowanceRemaining: (percent: string) => `${percent} % übrig`,
+  modelShares: 'Nutzungsanteil je Modell',
+  usageUnavailable: 'Nutzung vorübergehend nicht verfügbar',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% übrig, Stand ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `${percent} % übrig · zurückgesetzt ${time}` : `${percent} % übrig`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'Konto' : 'Konten'}`,

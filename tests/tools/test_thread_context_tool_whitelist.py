@@ -11,7 +11,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 from hermes_cli.plugins import clear_thread_tool_whitelist, get_pre_tool_call_directive, set_thread_tool_whitelist
-from tools.thread_context import propagate_context_to_thread
+from tools.context import propagate_context_to_thread
 
 
 def _directive_on_worker(pool: ThreadPoolExecutor, tool_name: str):

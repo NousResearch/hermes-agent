@@ -5,9 +5,9 @@ Tolerate added gateway fields; callers receive plain dictionaries. Correlate res
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -16,8 +16,10 @@ CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
 CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
-# The gateway's cap on a staged file's declared size.
-CONNECTOR_FILE_MAX_BYTES = 20 * 1024 * 1024
+CONNECTOR_FILE_STAGE_PATH = f"{CONNECTORS_PATH}/files/stage"
+CONNECTOR_FILE_MAX_BYTES = 100 * 1024 * 1024
+TREE_MAX_BYTES = 1024 ** 3
+TREE_MAX_FILES = 5000
 
 # The gateway's six-state account status (contract `CONNECTOR_CONNECTION_STATUSES`; the vendor's
 # INITIALIZING and INITIATED both arrive as `pending`). Present only once the session binds an
@@ -58,6 +60,15 @@ FILE_ERROR_FAMILIES: dict[str, ErrorFamily] = {
     "FILE_NOT_FOUND": "product",
     "FILE_TOO_LARGE": "product",
     "FILE_UPLOAD_FAILED": "backend",
+    "FILE_EMPTY": "product",
+    "FILE_CHANGED": "product",
+    "FILE_TYPE_NOT_ALLOWED": "product",
+    "TREE_TOO_LARGE": "product",
+    "FILE_SECRET_DETECTED": "product",
+    "FILE_CHECKSUM_MISMATCH": "backend",
+    "PULL_TARGET_NOT_EMPTY": "product",
+    "PULL_TARGET_NOT_ALLOWED": "product",
+    "DOWNLOAD_FAILED": "backend",
 }
 
 
@@ -88,6 +99,7 @@ class ConnectorToolSchema(_Wire):
     tool: str
     description: str = ""
     input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
+    file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
 
 
 class ConnectorSearchResult(_Wire):
@@ -149,6 +161,62 @@ class ConnectorFileUploadResponse(_Wire):
     expires_at: str = Field(alias="expiresAt")
 
 
+class _FileWire(_Wire):
+    model_config = ConfigDict(frozen=True, populate_by_name=True)
+
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+FileMode = Literal["file", "directory"]
+
+
+class StageEntry(_FileWire):
+    path: str
+    size: int = Field(ge=0, le=CONNECTOR_FILE_MAX_BYTES, strict=True)
+    sha256: Sha256
+    mimetype: str = Field(min_length=1, max_length=255)
+
+
+class ConnectorFileStageRequest(_FileWire):
+    toolkit: str
+    tool: str
+    input: str = Field(pattern="^/")
+    mode: FileMode
+    files: list[StageEntry] = Field(min_length=1, max_length=TREE_MAX_FILES)
+    total_bytes: int = Field(alias="totalBytes", ge=0, le=TREE_MAX_BYTES)
+
+
+class StageUpload(_FileWire):
+    path: str
+    sha256: Sha256
+    upload_url: str = Field(alias="uploadUrl", repr=False)
+    headers: dict[str, str] = Field(repr=False)
+
+
+class StagedTree(_FileWire):
+    kind: Literal["staged_tree"]
+    stage_id: str = Field(alias="stageId")
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class ConnectorFileStageResponse(_FileWire):
+    stage_id: str = Field(alias="stageId")
+    expires_at: str = Field(alias="expiresAt")
+    uploads: list[StageUpload] = Field(max_length=TREE_MAX_FILES)
+    present: list[Sha256] = Field(max_length=TREE_MAX_FILES)
+    descriptor: ConnectorFileDescriptor | list[ConnectorFileDescriptor] | StagedTree
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class DeliveredFile(_FileWire):
+    name: str = Field(min_length=1)
+    path: str | None = None
+    mimetype: str
+    size: int | None = Field(default=None, ge=0, strict=True)
+    sha256: Sha256 | None = None
+    url: str = Field(repr=False)
+    expires_at: str | None = Field(default=None, alias="expiresAt")
+
+
 class ConnectorToolError(_Wire):
     code: ConnectorErrorCode
     message: str
@@ -160,10 +228,40 @@ class ConnectorToolError(_Wire):
     family: Optional[str] = None
 
 
+class AccountChoiceDetails(_Wire):
+    kind: Literal["account_choice"]
+    accounts: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+
+ConnectorFailureDetails = AccountChoiceDetails
+
+_FAILURE_DETAILS_ALLOWED_CODES: dict[str, frozenset[str]] = {
+    "account_choice": frozenset({"ALIAS_REQUIRED", "ALIAS_UNKNOWN"}),
+}
+
+
 class ConnectorExecuteFailure(ConnectorToolError):
     """The body of a non-2xx single-call execute answer."""
 
+    details: Optional[ConnectorFailureDetails] = None
     request_id: Optional[str] = Field(default=None, alias="requestId")
+
+    @field_validator("details", mode="before")
+    @classmethod
+    def _ignore_unknown_details_kind(cls, value: Any) -> Any:
+        if isinstance(value, Mapping):
+            kind = value.get("kind")
+            if isinstance(kind, str) and kind and kind not in _FAILURE_DETAILS_ALLOWED_CODES:
+                return None
+        return value
+
+    @model_validator(mode="after")
+    def _check_details_code_pairing(self) -> ConnectorExecuteFailure:
+        if self.details is not None:
+            allowed = _FAILURE_DETAILS_ALLOWED_CODES.get(self.details.kind, frozenset())
+            if self.code not in allowed:
+                raise ValueError(f"details kind {self.details.kind!r} is not allowed for code {self.code!r}")
+        return self
 
 
 class ConnectorExecuteCall(_Wire):
@@ -202,6 +300,7 @@ class ConnectorExecuteSingleResult(_Wire):
     data: Any = None
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 
 class ConnectorExecuteSingleResponse(_Wire):
@@ -218,6 +317,7 @@ class ConnectorExecuteResult(_Wire):
     # The alias of the account the call ran under; null when that account has no alias.
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 
 class ConnectorExecuteResponse(_Wire):

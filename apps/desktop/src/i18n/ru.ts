@@ -1805,6 +1805,7 @@ export const ruOverrides = {
     exactUnsupported: 'Этот бэкенд Hermes не может показать отдельный чат только для чтения. Обновите Hermes, чтобы увидеть его.',
     unavailableDeleted: 'Недоступно: чат удалён',
     unavailableMissing: 'Недоступно: файла больше нет',
+    unavailableRemote: 'Удалённый файл: доступность не проверялась',
     unavailableNoAccess: 'Недоступно: нет прав на чтение файла',
     unavailableUnreadable: 'Недоступно: не удалось прочитать историю чатов',
     noSources: 'С этой версией не связан ни чат, ни файл.',

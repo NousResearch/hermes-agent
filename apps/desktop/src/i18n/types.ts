@@ -2204,6 +2204,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     exactUnsupported: string
     unavailableDeleted: string
     unavailableMissing: string
+    unavailableRemote: string
     unavailableNoAccess: string
     unavailableUnreadable: string
     noSources: string

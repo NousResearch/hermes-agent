@@ -2425,6 +2425,7 @@ export const en: Translations = {
     exactUnsupported: 'This Hermes backend cannot show a single chat read-only. Update Hermes to view it.',
     unavailableDeleted: 'Unavailable: the chat was deleted',
     unavailableMissing: 'Unavailable: the file is gone',
+    unavailableRemote: 'Remote file: availability not checked',
     unavailableNoAccess: 'Unavailable: no permission to read the file',
     unavailableUnreadable: 'Unavailable: chat history could not be read',
     noSources: 'No chat or file is linked to this version.',

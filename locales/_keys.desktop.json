@@ -2238,6 +2238,7 @@
     "memorySource.unavailableDeleted",
     "memorySource.unavailableMissing",
     "memorySource.unavailableNoAccess",
+    "memorySource.unavailableRemote",
     "memorySource.unavailableUnreadable",
     "memorySource.unrecorded",
     "memorySource.unsupported",

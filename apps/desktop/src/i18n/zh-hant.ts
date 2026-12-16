@@ -39,6 +39,7 @@ export const zhHantOverrides = {
     exactUnsupported: '此 Hermes 後端無法以唯讀方式顯示單則聊天。請更新 Hermes 後檢視。',
     unavailableDeleted: '無法使用：聊天已刪除',
     unavailableMissing: '無法使用：檔案已不存在',
+    unavailableRemote: '遠端檔案：未檢查是否可用',
     unavailableNoAccess: '無法使用：沒有讀取該檔案的權限',
     unavailableUnreadable: '無法使用：無法讀取聊天記錄',
     noSources: '此版本未連結任何聊天或檔案。',

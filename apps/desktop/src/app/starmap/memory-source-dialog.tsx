@@ -48,6 +48,7 @@ const UNAVAILABLE_COPY: Record<NonNullable<MemorySourceRef['reason']>, (copy: So
   deleted: copy => copy.unavailableDeleted,
   missing: copy => copy.unavailableMissing,
   no_access: copy => copy.unavailableNoAccess,
+  remote: copy => copy.unavailableRemote,
   unreadable: copy => copy.unavailableUnreadable
 }
 

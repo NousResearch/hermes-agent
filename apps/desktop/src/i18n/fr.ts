@@ -2877,6 +2877,7 @@ export const frOverrides = {
     exactUnsupported: 'Ce backend Hermes ne peut pas afficher une seule discussion en lecture seule. Mettez Hermes à jour pour la voir.',
     unavailableDeleted: 'Indisponible : la discussion a été supprimée',
     unavailableMissing: 'Indisponible : le fichier n’existe plus',
+    unavailableRemote: 'Fichier distant : disponibilité non vérifiée',
     unavailableNoAccess: 'Indisponible : pas l’autorisation de lire le fichier',
     unavailableUnreadable: 'Indisponible : l’historique des discussions est illisible',
     noSources: 'Aucune discussion ni aucun fichier n’est lié à cette version.',

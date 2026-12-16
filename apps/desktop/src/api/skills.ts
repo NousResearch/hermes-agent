@@ -71,7 +71,7 @@ export interface MemorySourceRef {
   available: boolean
   kind: 'chat' | 'file'
   path?: string
-  reason?: 'deleted' | 'missing' | 'no_access' | 'unreadable'
+  reason?: 'deleted' | 'missing' | 'no_access' | 'remote' | 'unreadable'
   session_id?: string
   title?: string
 }

@@ -38,6 +38,7 @@ export const arOverrides = {
     exactUnsupported: 'لا يمكن لخادم Hermes هذا عرض محادثة واحدة للقراءة فقط. حدّث Hermes لعرضها.',
     unavailableDeleted: 'غير متاح: حُذفت المحادثة',
     unavailableMissing: 'غير متاح: الملف لم يعد موجودًا',
+    unavailableRemote: 'ملف بعيد: لم يتم التحقق من توفره',
     unavailableNoAccess: 'غير متاح: لا إذن لقراءة الملف',
     unavailableUnreadable: 'غير متاح: تعذّرت قراءة سجل المحادثات',
     noSources: 'لا ترتبط أي محادثة أو ملف بهذه النسخة.',

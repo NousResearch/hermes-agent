@@ -2869,6 +2869,7 @@ export const deOverrides = {
     exactUnsupported: 'Dieses Hermes-Backend kann einen einzelnen Chat nicht schreibgeschützt anzeigen. Aktualisiere Hermes, um ihn zu sehen.',
     unavailableDeleted: 'Nicht verfügbar: Der Chat wurde gelöscht',
     unavailableMissing: 'Nicht verfügbar: Die Datei ist nicht mehr da',
+    unavailableRemote: 'Remote-Datei: Verfügbarkeit nicht geprüft',
     unavailableNoAccess: 'Nicht verfügbar: Keine Berechtigung, die Datei zu lesen',
     unavailableUnreadable: 'Nicht verfügbar: Der Chatverlauf konnte nicht gelesen werden',
     noSources: 'Mit dieser Version ist kein Chat und keine Datei verknüpft.',

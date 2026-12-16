@@ -1704,6 +1704,7 @@ export const jaOverrides = {
     exactUnsupported: 'この Hermes バックエンドは単一のチャットを読み取り専用で表示できません。表示するには Hermes を更新してください。',
     unavailableDeleted: '利用できません: チャットは削除されました',
     unavailableMissing: '利用できません: ファイルがありません',
+    unavailableRemote: 'リモートファイル：利用可否は未確認です',
     unavailableNoAccess: '利用できません: ファイルを読む権限がありません',
     unavailableUnreadable: '利用できません: チャット履歴を読み込めませんでした',
     noSources: 'このバージョンに紐づくチャットやファイルはありません。',

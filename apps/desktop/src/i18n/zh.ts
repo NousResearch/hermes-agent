@@ -2428,6 +2428,7 @@ export const zhOverrides = {
     exactUnsupported: '此 Hermes 后端无法以只读方式显示单条聊天。请更新 Hermes 后查看。',
     unavailableDeleted: '不可用：聊天已删除',
     unavailableMissing: '不可用：文件已不存在',
+    unavailableRemote: '远程文件：未检查是否可用',
     unavailableNoAccess: '不可用：没有读取该文件的权限',
     unavailableUnreadable: '不可用：无法读取聊天记录',
     noSources: '此版本未关联任何聊天或文件。',

@@ -48,7 +48,8 @@ const recorded = detail({
   origin: 'assistant_tool',
   sources: [
     { available: true, kind: 'chat', session_id: 'chat-a', title: 'Office move' },
-    { available: false, kind: 'file', path: '/work/lease.txt', reason: 'missing' }
+    { available: false, kind: 'file', path: '/work/lease.txt', reason: 'missing' },
+    { available: false, kind: 'file', path: '/workspace/plan.txt', reason: 'remote' }
   ]
 })
 
@@ -85,6 +86,7 @@ describe('Where this came from', () => {
     expect(screen.getByText('lease.txt').title).toBe('/work/lease.txt')
     expect(screen.queryByRole('button', { name: 'Show in folder' })).toBeNull()
     expect(screen.getByText('Unavailable: the file is gone')).toBeTruthy()
+    expect(screen.getByText('Remote file: availability not checked')).toBeTruthy()
     expect(screen.getByText('Unavailable: the chat was deleted')).toBeTruthy()
   })
 

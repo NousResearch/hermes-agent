@@ -2862,6 +2862,7 @@ export const esOverrides = {
     exactUnsupported: 'Este backend de Hermes no puede mostrar un solo chat en modo de solo lectura. Actualiza Hermes para verlo.',
     unavailableDeleted: 'No disponible: el chat se eliminó',
     unavailableMissing: 'No disponible: el archivo ya no existe',
+    unavailableRemote: 'Archivo remoto: disponibilidad sin comprobar',
     unavailableNoAccess: 'No disponible: sin permiso para leer el archivo',
     unavailableUnreadable: 'No disponible: no se pudo leer el historial de chats',
     noSources: 'Esta versión no está vinculada a ningún chat ni archivo.',

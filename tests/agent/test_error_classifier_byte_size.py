@@ -59,6 +59,10 @@ def test_request_body_byte_cap_compresses(message, status, body):
     # Bare (TPM) marker without "tokens per minute" and shorthand "8k tokens" still compact.
     ("Request too large (TPM): Limit 6000, Requested 7934", FailoverReason.context_overflow),
     ("Request body too large. Max size: 8k tokens.", FailoverReason.context_overflow),
+    # A 413 that names bytes stays a byte cap (so images shrink) even with token or throttle words in it.
+    ("Request too large. Max body size is 20MB (about 1,000,000 tokens).", FailoverReason.payload_too_large),
+    ("413 Request Entity Too Large. Tip: large images use ~1600 tokens; reduce image size.", FailoverReason.payload_too_large),
+    ("413 Request Entity Too Large. Please reduce the size and try again in a few minutes.", FailoverReason.payload_too_large),
 ])
 def test_413_is_three_way(message, reason):
     """A 413 names a size, not which one: a throttle backs off, a token cap compacts, bytes fit images."""
@@ -82,6 +86,7 @@ def test_whole_payload_byte_cap_is_payload_too_large(status):
     "response message size (30037042 bytes) exceeds 30.000MB limit.",
     "message size exceeds 1000 characters",
     "tool message size exceeds 1 kb limit",
+    "system message size exceeds 32 kb",
     "image message size exceeds 5 mb",
     "Request exceeds the maximum size of 100 tools",
     "request size parameter page_size exceeds the maximum of 100",
@@ -120,6 +125,12 @@ def test_groq_413_tpm_limit_is_not_parsed_as_context_window():
     assert classify_api_error(_APIError(msg, status_code=413)).reason == FailoverReason.context_overflow
     assert parse_context_limit_from_error(msg) is None
     assert get_context_length_from_provider_error(msg, 128_000) is None
+
+
+def test_rate_limit_words_beside_a_real_context_limit_keep_the_parse():
+    from agent.model_metadata import parse_context_limit_from_error
+
+    assert parse_context_limit_from_error("prompt is too long: 250000 tokens > 200000 maximum. Rate limit tier: 4") == 200_000
 
 
 def test_max_tokens_maximum_size_400_stays_context_overflow():

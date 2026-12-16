@@ -100,3 +100,19 @@ def test_look_is_seeded_with_wallpaper_and_theme(tmp_path):
     assert str(LAUNCHER.with_name("wallpaper.png")) in desktop
     assert "PLACEHOLDER" not in desktop + xsettings
     assert os.path.isfile(LAUNCHER.with_name("wallpaper.png"))
+
+
+def test_screen_gets_a_private_runtime_dir(tmp_path):
+    """The screen's private bus must never activate a document portal on the login's runtime dir.
+
+    `dbus-run-session` gives the screen its own bus, and the first portal caller on that bus
+    D-Bus-activates an xdg-document-portal which mounts `$XDG_RUNTIME_DIR/doc`. When the screen is
+    killed with the gateway's cgroup (KillMode=mixed SIGKILLs the cgroup) that mount is never
+    unmounted; if it sat on the login's /run/user/<uid>/doc every later flatpak fails in bwrap with
+    "Transport endpoint is not connected". The launcher therefore gives the screen its own 0700
+    runtime dir instead of inheriting the caller's.
+    """
+    cfg = _seed(tmp_path, ["xfce4-terminal"])
+    screen_runtime = cfg / "run"
+    assert screen_runtime.is_dir()
+    assert (screen_runtime.stat().st_mode & 0o777) == 0o700

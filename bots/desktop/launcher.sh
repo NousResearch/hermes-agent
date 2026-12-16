@@ -27,6 +27,13 @@ DEPTH=24
 export XDG_CONFIG_HOME="$HERMES_BD_CONFIG_HOME"
 export XDG_CACHE_HOME="${HERMES_BD_CACHE_HOME:-$HERMES_BD_CONFIG_HOME/.cache}"
 export XDG_DATA_HOME="${HERMES_BD_DATA_HOME:-$HERMES_BD_CONFIG_HOME/.local-share}"
+# A nested desktop on a private bus must not share the login's runtime dir. D-Bus activation
+# inside this session starts its OWN xdg-document-portal, which mounts a FUSE filesystem at
+# $XDG_RUNTIME_DIR/doc; when this screen dies with the gateway's cgroup (KillMode=mixed sends
+# SIGKILL) the mount is never unmounted, and a dead mount at the login's /run/user/<uid>/doc
+# makes every flatpak launched afterwards fail in bwrap with "Transport endpoint is not
+# connected". The screen needs no socket from the login's dir, so give it its own.
+export XDG_RUNTIME_DIR="${HERMES_BD_RUNTIME_DIR:-$HERMES_BD_CONFIG_HOME/run}"
 export XDG_SESSION_TYPE=x11 XDG_CURRENT_DESKTOP=XFCE
 export GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb NO_AT_BRIDGE=1 GTK_A11Y=none
 export LANG="${LANG:-C.UTF-8}"
@@ -35,7 +42,8 @@ export LANG="${LANG:-C.UTF-8}"
 unset SESSION_MANAGER DBUS_SESSION_BUS_ADDRESS DISPLAY XAUTHORITY WAYLAND_DISPLAY
 
 mkdir -p "$XDG_CONFIG_HOME/xfce4/xfconf/xfce-perchannel-xml" "$XDG_CONFIG_HOME/autostart" \
-         "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$(dirname "$HERMES_BD_SOCKET")"
+         "$XDG_CACHE_HOME" "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR" "$(dirname "$HERMES_BD_SOCKET")"
+chmod 700 "$XDG_RUNTIME_DIR"
 
 export DISPLAY=":$HERMES_BD_DISPLAY_NUM"
 export XAUTHORITY="$HERMES_BD_XAUTH"

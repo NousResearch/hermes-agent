@@ -10,6 +10,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, NamedTuple, Optional, Tuple
 
+from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner
+from agent.primary_runtime_snapshot import _agent_owner_provider
 from utils import base_url_host_matches
 
 logger = logging.getLogger(__name__)
@@ -111,6 +113,9 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     choice = agent._route_pool_choice = route.pool_choice
     try:
         _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
+        agent._fallback_custom_owner = runtime_entry_owner(
+            provider, provider, base_url, api_mode=api_mode, pool_provider=_agent_owner_provider(agent),
+        )
         if provider == "moa":
             from agent.moa_loop import bind_moa_runtime
             bind_moa_runtime(agent, model)
@@ -141,7 +146,7 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
 
 # Set by ``bind_route_entry`` before the client install and not covered by the route snapshot.
 _INSTALL_ROLLBACK_FIELDS = (
-    "_explicit_route_api_key", "_explicit_route_entry", "_config_context_length", "_reasoning_echo_flag",
+    "_explicit_route_api_key", "_explicit_route_entry", "_fallback_custom_owner", "_config_context_length", "_reasoning_echo_flag",
     "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
 )
 
@@ -183,6 +188,9 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         _apply_primary_runtime_fields, _rebuild_primary_client, _restore_runtime_capabilities,
     )
     _apply_primary_runtime_fields(agent, rt)
+    # Keep active_route_owner(agent) pointing at the restored snapshot's owner during rebind
+    # before reinstall_primary_runtime clears _fallback_activated.
+    agent._fallback_custom_owner = rt.get(SNAPSHOT_OWNER_KEY) if isinstance(rt, dict) else None
     from agent.route_verdicts import reset_route_verdicts
     reset_route_verdicts(agent)
     _restore_runtime_capabilities(agent, rt)
@@ -225,12 +233,18 @@ def reinstall_primary_runtime(
     """Put ``agent`` back on its ``_primary_runtime`` snapshot ``rt`` and clear the fallback state."""
     from agent.agent_runtime_helpers import _rebind_primary_credential_pool
     reinstall_runtime_snapshot(agent, rt)
-    _rebind_primary_credential_pool(
-        agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched
-    )
+    if isinstance(rt, dict) and "explicit_route_api_key" in rt:
+        agent._pinned_route_api_key = bool(rt["explicit_route_api_key"])
+    if getattr(agent, "_pinned_route_api_key", False):
+        agent._credential_pool = agent._credential_pool_entry_id = None
+    else:
+        _rebind_primary_credential_pool(
+            agent, primary_provider, primary_model, matches_primary, load_primary_pool, prefetched_pool, prefetched
+        )
     from agent.route_verdicts import restore_primary_route_verdicts
     restore_primary_route_verdicts(agent, rt)
     agent._explicit_route_api_key = agent._explicit_route_entry = None
     agent._fallback_activated = False
+    agent._fallback_custom_owner = None
     agent._fallback_index = 0
     agent._rate_limit_backoff_count = 0

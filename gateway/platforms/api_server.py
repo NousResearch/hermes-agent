@@ -242,19 +242,16 @@ _REQUEST_OPTION_MISSING = object()
 # vocabulary clamping happens downstream in agent.reasoning_effort.
 _REASONING_EFFORTS = frozenset({"none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"})
 _RUNTIME_AGENT_OVERRIDE_KEYS = (
-    "api_key", "base_url", "provider", "api_mode", "command", "args", "credential_pool",
-    "capabilities", "request_overrides")
+    "api_key", "base_url", "provider", "requested_provider", "api_mode", "command", "args",
+    "credential_pool", "capabilities", "request_overrides")
 
 
 def _clean_request_string(value: Any) -> Optional[str]:
-    """Return a stripped request string, or None for absent/non-string values."""
     return (value.strip() or None) if isinstance(value, str) else None
 
 
-# model_options decoding lives in the topical sibling (line-cap offset);
-# re-exported here so importers are unaffected.
-from gateway.platforms.api_server_request_options import (
-    _request_agent_overrides, _request_reasoning_config, _request_service_tier)
+from gateway.platforms.api_server_request_options import _request_agent_overrides, _request_reasoning_config, _request_service_tier
+from hermes_cli.route_transport_override import apply_route_transport_overrides, preflight_route_transport_override, route_metadata_scope
 
 
 def _apply_runtime_agent_overrides(
@@ -262,30 +259,27 @@ def _apply_runtime_agent_overrides(
     """Merge resolved provider/runtime fields into ``runtime_kwargs`` in place."""
     if not isinstance(overrides, dict):
         return runtime_kwargs
+    from gateway.run_agent_cache import _sync_override_codex_identity
+    prev = (runtime_kwargs.get("provider"), runtime_kwargs.get("requested_provider"), runtime_kwargs.get("codex_model_provider"))
     for key in _RUNTIME_AGENT_OVERRIDE_KEYS:
-        value = overrides.get(key)
-        if value is None:
-            continue
-        runtime_kwargs[key] = list(value) if key == "args" and isinstance(value, (list, tuple)) else value
+        if (value := overrides.get(key)) is not None:
+            runtime_kwargs[key] = list(value) if key == "args" and isinstance(value, (list, tuple)) else value
+    _sync_override_codex_identity(runtime_kwargs, overrides, *prev)
     return runtime_kwargs
 
 
 def _resolve_request_runtime_agent_kwargs(provider: str, target_model: Optional[str] = None) -> dict[str, Any]:
-    """gateway.run._resolve_runtime_agent_kwargs() for an explicit provider/model, so an API
-    caller uses the same authenticated provider catalog without mutating config.yaml."""
-    from hermes_cli.runtime_provider import resolve_runtime_provider, format_runtime_provider_error, _get_model_config
+    from hermes_cli.runtime_provider import resolve_runtime_provider, format_runtime_provider_error
     try:
         runtime = resolve_runtime_provider(requested=provider, target_model=target_model)
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
-
+    extra = {k: runtime[k] for k in ("codex_model_provider", "codex_native_route") if runtime.get(k)}
     return {
-        **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "api_mode", "command")},
-        "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
-        # The selected provider's own: a selected turn no longer inherits the default's.
+        **{k: runtime.get(k) for k in ("api_key", "base_url", "provider", "requested_provider", "api_mode", "command")},
+        "args": list(runtime.get("args") or []), "credential_pool": runtime.get("credential_pool"),
         "capabilities": dict(runtime.get("capabilities") or {}),
-        "request_overrides": dict(runtime.get("request_overrides") or {})}
+        "request_overrides": dict(runtime.get("request_overrides") or {}), **extra}
 
 
 def _request_relay_metadata(body: Any) -> dict[str, Any]:
@@ -1960,7 +1954,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return None
         try:
             from gateway.run import _gateway_runner_ref
-            runner = _gateway_runner_ref()
+            runner = r if hasattr((r := getattr(self, "gateway_runner", None)), "_session_model_overrides") else _gateway_runner_ref()
             if runner is None:
                 return None
             try:
@@ -2077,23 +2071,27 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         route_provider = _clean_request_string(route_cfg.get("provider"))
         session_key = gateway_session_key or session_id
         session_row_model = _clean_request_string(session_model)
-        current_provider = _clean_request_string(runtime_kwargs.get("provider"))
+        raw_provider = _clean_request_string(runtime_kwargs.get("provider"))
+        raw_requested = _clean_request_string(runtime_kwargs.get("requested_provider"))
+        current_provider = (
+            raw_requested if (raw_provider or "").lower() == "custom" and (raw_requested or "").lower() not in ("", "auto")
+            else raw_provider
+        )
         session_override = None if confirmed_runtime_lock else self._session_model_override_for(session_key)
         # Model-string precedence (override > session-persisted > global) is owned by
         # hermes_cli.model_switch.resolve_effective_model.
         from hermes_cli.model_switch import resolve_effective_model
         if session_override:
-            model = resolve_effective_model(session_override, None, model)
-            self._apply_provider_runtime(
-                runtime_kwargs,
-                _clean_request_string(session_override.get("provider")) or current_provider,
-                target_model=model, required=require_selected_provider and not (
-                    session_override.get("api_key") and session_override.get("base_url")))
-            _apply_runtime_agent_overrides(runtime_kwargs, session_override)
+            from gateway.run_turn_prepare import _session_override_ready_for_api
+            ov_provider, ov_model = _clean_request_string(session_override.get("provider")), resolve_effective_model(session_override, None, model)
+            ov_has_creds = bool(session_override.get("api_key") and session_override.get("base_url"))
+            if (_session_override_ready_for_api(session_override, runtime_kwargs)
+                or self._apply_provider_runtime(runtime_kwargs, ov_provider or current_provider, target_model=ov_model, required=require_selected_provider and not ov_has_creds)
+                or not ov_provider or ov_has_creds):
+                model = ov_model
+                _apply_runtime_agent_overrides(runtime_kwargs, session_override)
             if route or request_model or request_provider:
-                logger.debug(
-                    "api_server request selection skipped: session /model override wins for %s",
-                    session_key or "")
+                logger.debug("api_server request selection skipped: session /model override wins for %s", session_key or "")
         elif session_row_model and not confirmed_runtime_lock:
             # A session-persisted raw model (no route alias) is a standing selection that pins
             # this session's turns ahead of per-request body values.
@@ -2109,8 +2107,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # model name; a route with no ``model`` key keeps the global default.
             effective_model = (route_model or model) if route is not None else (request_model or model)
             effective_provider = request_provider or route_provider or current_provider
+            explicit_prov = bool(request_provider or route_provider)
+            preflight_route_transport_override(effective_provider, runtime_kwargs, route_cfg, explicit_provider=explicit_prov, model_changed=effective_model != model)
             applied = False
-            if effective_provider and (bool(request_provider or route_provider) or effective_model != model):
+            if effective_provider and (explicit_prov or effective_model != model):
                 # A confirmed Browser lock fails closed: never fall through to the previous
                 # global provider's credentials.
                 applied = self._apply_provider_runtime(
@@ -2120,14 +2120,12 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 runtime_kwargs["provider"] = effective_provider
             model = effective_model
             # Per-route explicit transport secrets/base URLs win after provider resolution.
-            for key in ("api_key", "base_url"):
-                value = _clean_request_string(route_cfg.get(key))
-                if value:
-                    runtime_kwargs[key] = value
+            apply_route_transport_overrides(runtime_kwargs, route_cfg, model=effective_model, explicit_provider=explicit_prov)
             if route:
                 logger.debug(
                     "api_server request selection applied: model=%s provider=%s route_provider=%s request_provider=%s",
                     model, runtime_kwargs.get("provider"), route_provider or "", request_provider or "")
+        runtime_kwargs.pop("codex_native_route", None)
         model = self._recover_or_record_model(model, runtime_kwargs, gateway_session_key)
         return model, session_override, request_model, request_provider
 

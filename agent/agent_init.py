@@ -42,10 +42,9 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
+from agent.codex_runtime import pin_codex_model_provider
 from agent.think_scrubber import StreamingThinkScrubber
-from agent.tool_guardrails import (
-    ToolCallGuardrailConfig, ToolCallGuardrailController
-)
+from agent.tool_guardrails import ToolCallGuardrailConfig, ToolCallGuardrailController
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
 from hermes_cli.route_identity import normalize_route_base_url, provider_bound_base_url
 from hermes_cli.timeouts import get_provider_request_timeout
@@ -338,7 +337,8 @@ def _finalize_routing(agent, api_mode, credential_pool):
         try:
             from agent.custom_entry_pool import pool_matches_runtime
             if not pool_matches_runtime(
-                credential_pool, agent.provider, agent.requested_provider, base_url=agent.base_url,
+                credential_pool, agent.provider, agent.requested_provider,
+                base_url=agent.base_url, api_mode=getattr(agent, "api_mode", None),
             ):
                 agent._credential_pool = None
         except Exception:
@@ -2030,7 +2030,7 @@ def init_agent(
     checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
-    tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
+    tool_result_metadata_callback: Optional[Callable[..., dict]] = None, *, codex_model_provider: str | None = None,
 ):
     from agent.safe_worker_policy import safe_worker_enabled
 
@@ -2066,10 +2066,10 @@ def init_agent(
     provider_name = provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
     agent.provider = provider_name or ""
     agent.requested_provider = (
-        requested_provider.strip().lower()
-        if isinstance(requested_provider, str) and requested_provider.strip()
+        requested_provider.strip().lower() if isinstance(requested_provider, str) and requested_provider.strip()
         else agent.provider
     )
+    pin_codex_model_provider(agent, codex_model_provider)
     agent.capabilities = {
         key: value for key, value in (capabilities or {}).items()
         if isinstance(key, str) and isinstance(value, bool)

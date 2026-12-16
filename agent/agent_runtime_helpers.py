@@ -28,10 +28,8 @@ from agent.tool_dispatch_helpers import _trajectory_normalize_msg, make_tool_res
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS, reset_route_verdicts, reset_route_verdicts_if_moved
 from agent.think_scrubber import THINK_TAG_NAMES
 from agent.trajectory import convert_scratchpad_to_think
-from agent.credential_pool import (
-    STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint,
-)
-from agent.custom_entry_pool import pool_matches_runtime, snapshot_pool_matches
+from agent.credential_pool import STATUS_EXHAUSTED, _parse_absolute_timestamp, credential_pool_entry_serves_endpoint
+from agent.custom_entry_pool import active_route_owner, pool_matches_runtime, select_pool_for_agent, should_reload_primary_pool, snapshot_pool_matches
 from agent.error_classifier import FailoverReason
 from agent.credential_pool_model_cooldowns import first_429_rotates, record_plan_window
 from agent.provider_error_resets import (
@@ -39,7 +37,7 @@ from agent.provider_error_resets import (
 )
 from agent.retry_utils import reset_delay_from_message
 from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
-from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry
+from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot, live_pool_entry, primary_explicit_route_api_key
 from utils import base_url_host_matches, base_url_hostname, env_var_enabled, atomic_json_write
 from session_rules.turns import _msg_has_payload, repair_message_sequence
 logger = logging.getLogger(__name__)
@@ -573,10 +571,10 @@ def recover_with_credential_pool(
     # the primary's credential state (see #33088) and, via _swap_credential, overwrite the agent's base_url
     # back to the primary's endpoint — every subsequent request then goes to the wrong host and 404s (see
     # #33163). The pool should only act when the agent is still on the same provider that seeded the pool.
-    current_provider = (getattr(agent, "provider", "") or "").strip().lower()
-    pool_provider = (getattr(pool, "provider", "") or "").strip().lower()
+    current_provider, pool_provider, owner = (getattr(agent, "provider", "") or "").strip().lower(), (getattr(pool, "provider", "") or "").strip().lower(), active_route_owner(agent)
     if pool_provider and not pool_matches_runtime(
-        pool, current_provider, getattr(agent, "requested_provider", None), getattr(agent, "base_url", None)
+        pool, current_provider, getattr(agent, "requested_provider", None), getattr(agent, "base_url", None),
+        api_mode=getattr(agent, "api_mode", None), owner_entry=owner,
     ):
         # Same fail-closed boundary predicate as runtime binding.
         _ra().logger.warning(
@@ -611,7 +609,7 @@ def recover_with_credential_pool(
         next_entry = pool.mark_exhausted_and_rotate(**kwargs)
         if next_entry is None:
             return False
-        if not credential_pool_entry_serves_endpoint(next_entry, getattr(agent, "base_url", None)):
+        if not credential_pool_entry_serves_endpoint(next_entry, getattr(agent, "base_url", None), api_mode=getattr(agent, "api_mode", None), provider_name=getattr(agent, "requested_provider", None), owner_entry=owner):
             # Mixed same-provider pool (#68237): the entry serves another endpoint and _swap_credential
             # would rebind this session to it. Treat as no recovery, like a rotation that yields nothing.
             _ra().logger.info(
@@ -682,9 +680,10 @@ def recover_with_credential_pool(
 def _apply_primary_runtime_fields(agent, rt: dict[str, Any]) -> None:
     """Copy the identity/transport fields of a ``_primary_runtime`` snapshot onto ``agent``
     (shared by transport recovery and turn-start restore; the caller rebuilds the client)."""
-    agent.model = rt["model"]
-    agent.provider = rt["provider"]
+    agent.model, agent.provider = rt["model"], rt["provider"]
     agent.requested_provider = rt.get("requested_provider", agent.provider)
+    if "codex_model_provider_pin" in rt:
+        agent._codex_model_provider_pin = rt["codex_model_provider_pin"]
     agent.base_url = rt["base_url"]           # setter updates _base_url_lower
     from hermes_cli.providers import is_actual_route
     agent.api_mode = "chat_completions" if is_actual_route(agent.provider, agent.base_url) else rt["api_mode"]
@@ -838,7 +837,7 @@ def _primary_reset_gate_blocks(agent, rt, primary_provider, primary_runtime_base
     ``(blocked, prefetched_pool, prefetched)`` so the rebind step reuses the loaded pool (one auth.json read at most)."""
     prefetched_pool, prefetched = None, False
     try:
-        pool = getattr(agent, "_credential_pool", None)
+        pool = None if primary_explicit_route_api_key(agent, rt) else getattr(agent, "_credential_pool", None)
         if not matches_primary(pool):
             prefetched_pool = pool = load_primary_pool()
             prefetched = True
@@ -874,20 +873,20 @@ def _rebind_primary_credential_pool(agent, primary_provider, primary_model, matc
     401/429: reload the primary pool, else clear it. The snapshot api_key may be stale after rotation;
     re-select the best entry serving the snapshot's base_url, else keep the snapshot key (as rotation does)."""
     pool = getattr(agent, "_credential_pool", None)
-    pool_provider = str(getattr(pool, "provider", "") or "").strip().lower()
-    if pool is not None and pool_provider and not matches_primary(pool):
+    if should_reload_primary_pool(agent, pool, matches_primary):
         agent._credential_pool = None
         agent._credential_pool_entry_id = None
         try:
             # Reuse the pool the reset-aware gate already loaded (avoids a second auth.json read).
-            agent._credential_pool = prefetched_pool if prefetched else load_primary_pool()
+            loaded = prefetched_pool if prefetched else load_primary_pool()
+            agent._credential_pool = loaded if loaded is not None and getattr(loaded, "has_credentials", lambda: True)() else None
         except Exception as exc:
             logger.warning(
                 "Restore could not reload primary credential pool for %s: %s", primary_provider, exc
             )
     agent._credential_pool_entry_id = None
     pool = getattr(agent, "_credential_pool", None)
-    entry = pool.select(model=primary_model or None, endpoint_url=getattr(agent, "base_url", None) or None) if pool is not None and pool.has_available(model=primary_model or None) else None
+    entry = select_pool_for_agent(pool, agent, model=primary_model or None)
     if entry is None or not (getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")):
         return
     if matches_primary(entry):
@@ -921,7 +920,7 @@ def _primary_quota_reopened_early(agent, primary_provider, primary_model, matche
     fail, and fall back again on every turn of the cached window. Checks in between could only
     replay that cached verdict, so they return before loading the pool.
     """
-    if primary_provider != "openai-codex":
+    if primary_provider != "openai-codex" or primary_explicit_route_api_key(agent, getattr(agent, "_primary_runtime", None)):
         return False
     from hermes_cli.auth_codex import CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS
     now = time.monotonic()
@@ -972,7 +971,8 @@ def restore_primary_runtime(agent) -> bool:
         return snapshot_pool_matches(candidate, rt)
 
     def _load_primary_pool():
-        """The primary's pool (entry-scoped for a custom entry); None when absent or provider-mismatched."""
+        if primary_explicit_route_api_key(agent, rt):
+            return None
         from agent.custom_entry_pool import load_runtime_pool
         loaded = load_runtime_pool(primary_provider, primary_runtime_base_url, (rt or {}).get("requested_provider"), rt or {})
         return loaded if loaded is not None and _matches_primary(loaded) else None
@@ -1609,8 +1609,8 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 
 # Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
 _SWITCH_SNAPSHOT_FIELDS = (
-    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
-    "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
+    "model", "provider", "requested_provider", "_codex_model_provider_pin", "base_url", "api_mode", "api_key",
+    "client", "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,
 )
@@ -1748,13 +1748,17 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
     agent.client = agent._create_openai_client(dict(agent._client_kwargs), reason="switch_model", shared=True)
 
 
-def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
+def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider,
+                         old_norm, new_norm, *, requested_provider=None, codex_model_provider=None, explicit_route_api_key=False) -> None:
     """Swap identity/transport fields, reload the pool, rebuild the client (rolled back by the caller on error)."""
-    # Clear the per-config override so the new model's context window is re-resolved.
+    from agent.codex_runtime import pin_codex_model_provider
+    raw_old_req, old_base_url = getattr(agent, "requested_provider", None), getattr(agent, "base_url", "") or ""
+    old_mode, old_pin = getattr(agent, "api_mode", None), getattr(agent, "_codex_model_provider_pin", None)
+    old_req = raw_old_req.strip().lower() if isinstance(raw_old_req, str) and raw_old_req.strip() else ""
     agent._config_context_length = None
-    agent.model = new_model
-    agent.provider = agent.requested_provider = new_provider
-    # Re-read reasoning_echo so the flag reflects the new primary model (see _reasoning_echo_opt_in).
+    agent.model, agent.provider = new_model, new_provider
+    agent.requested_provider = requested_provider.strip().lower() if isinstance(requested_provider, str) and requested_provider.strip() else new_provider
+    pin_codex_model_provider(agent, codex_model_provider)
     agent._reasoning_echo_flag = agent._read_reasoning_echo_from_config()
     # Empty base_url while the provider changes means upstream resolution failed; falling back to
     # the old provider's URL pairs the wrong host and persists via _primary_runtime. Fail loud.
@@ -1763,30 +1767,19 @@ def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_
     if base_url:
         agent.base_url = base_url
     elif old_norm != new_norm:
-        raise ValueError(
-            f"switch_model: no base_url resolved for provider "
-            f"'{new_provider}' (switching from '{old_provider}'); "
-            "refusing to keep the previous provider's endpoint"
-        )
+        raise ValueError(f"switch_model: no base_url resolved for provider '{new_provider}' (switching from '{old_provider}'); refusing to keep the previous provider's endpoint")
     agent.api_mode = api_mode
-    # New api_mode may need a different transport.
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    # Reload the credential pool on provider change: a pool with a mismatched provider makes
-    # recover_with_credential_pool short-circuit. Reload failure is non-fatal.
-    if old_norm != new_norm or getattr(agent, "_credential_pool", None) is None:
-        # A pool bound to the old provider is worse than none: the recovery guard rejects it.
-        agent._credential_pool = None
-        agent._credential_pool_entry_id = None
-        try:
-            from agent.custom_entry_pool import load_route_pool
-            agent._credential_pool = load_route_pool(new_provider, agent.base_url)
-        except Exception as _pool_exc:
-            logger.warning(
-                "switch_model: credential pool reload failed for %s (%s); "
-                "continuing without pool rotation this turn", new_provider, _pool_exc,
-            )
+    from agent.custom_entry_pool import load_route_pool, should_reload_switch_pool
+    if explicit_route_api_key or should_reload_switch_pool(agent, old_norm, new_norm, old_provider, new_provider, old_req, old_base_url, base_url, old_mode, api_mode, old_pin):
+        agent._credential_pool = agent._credential_pool_entry_id = None
+        if not explicit_route_api_key:
+            try:
+                agent._credential_pool = load_route_pool(new_provider, agent.base_url, agent.requested_provider, api_mode=api_mode, owner_provider=codex_model_provider)
+            except Exception as _pool_exc:
+                logger.warning("switch_model: credential pool reload failed for %s (%s); continuing without pool rotation this turn", new_provider, _pool_exc)
     _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new_norm)
     sync_credential_pool_entry_id(agent)
 
@@ -1861,13 +1854,13 @@ def _update_switch_compressor(agent, custom_providers, effective_context_length,
     revalidate_compression_feasibility(agent)
 
 
-def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
+def _finish_switch(agent, new_provider, old_norm, new_norm, *, explicit_route_api_key: bool = False) -> None:
     """Post-switch bookkeeping: fallback reset/prune, request_overrides, billing route."""
-    agent._fallback_activated = False
+    agent._fallback_activated, agent._fallback_custom_owner = False, None
     agent._provider_fallback_active = False
     agent._provider_fallback_route = agent._explicit_route_api_key = None
     agent._fallback_index = 0
-    agent._credential_pool_revert_id = None
+    agent._credential_pool_revert_id, agent._pinned_route_api_key = None, bool(explicit_route_api_key)
     # On a deliberate provider swap, prune fallback entries targeting the OLD or NEW primary;
     # otherwise a failed turn silently re-activates the provider the user just rejected.
     fallback_chain = list(getattr(agent, "_fallback_chain", []) or [])
@@ -1880,7 +1873,7 @@ def _finish_switch(agent, new_provider, old_norm, new_norm) -> None:
     agent._fallback_model = fallback_chain[0] if fallback_chain else None
     # Apply the switched-to provider's request_overrides (custom_providers extra_body).
     try:
-        _apply_switched_provider_request_overrides(agent, new_provider)
+        _apply_switched_provider_request_overrides(agent, getattr(agent, "requested_provider", None) or new_provider)
     except Exception:
         logger.debug("switch_model: request_overrides re-derivation failed", exc_info=True)
 
@@ -1900,30 +1893,35 @@ def _persist_switch_billing_route(agent) -> None:
         logger.warning("Failed to persist billing route after model switch", exc_info=True)
 
 
+def _effective_switch_identity(provider: Any, requested: Any) -> str:
+    prov = (provider or "").strip().lower() if isinstance(provider, str) else ""
+    req = requested.strip().lower() if isinstance(requested, str) and requested.strip() else ""
+    return req if prov == "custom" and req not in ("", "auto") else prov
+
+
 def switch_model(
-    agent, new_model, new_provider, api_key='', base_url='', api_mode='', capabilities=None
+    agent, new_model, new_provider, api_key='', base_url='', api_mode='', capabilities=None,
+    *, requested_provider=None, codex_model_provider=None, explicit_route_api_key: bool = False,
 ):
     """Switch the model/provider in-place for a live agent (rebuild clients, caching flags,
-    compressor). Mirrors ``_try_activate_fallback()`` but also updates ``_primary_runtime`` so
-    the change persists across turns. A failed swap/rebuild rolls back to the pre-switch
-    snapshot and re-raises (callers catch)."""
-    old_model = agent.model
-    old_provider = agent.provider
-    # ── Reload credential pool for the new provider (issue #52727) ── Without this,
-    # ``recover_with_credential_pool`` sees a ``pool.provider != agent.provider`` mismatch and
-    # short-circuits, leaving the new provider with no rotation/recovery on 401/429 and burning the original
-    # pool's entries. Only reload when the provider actually changed (or the pool was missing) —
-    # re-selecting the same provider must not churn the pool reference. A reload failure is logged +
-    # swallowed: the switch itself must still complete.
-    old_norm = (old_provider or "").strip().lower()
-    new_norm = (new_provider or "").strip().lower()
+    compressor) and update ``_primary_runtime``; rolls back to the pre-switch snapshot on error."""
+    old_model, old_provider = agent.model, agent.provider
+    old_norm = _effective_switch_identity(old_provider, getattr(agent, "requested_provider", None))
+    if requested_provider is None and (old_provider or "").strip().lower() == (new_provider or "").strip().lower() == "custom" and old_norm != "custom":
+        from hermes_cli.route_identity import normalize_route_base_url
+        if not base_url or normalize_route_base_url(base_url) == normalize_route_base_url(getattr(agent, "base_url", "") or ""):
+            requested_provider = old_norm
+            if codex_model_provider is None and api_mode == "codex_app_server" and isinstance(pin := getattr(agent, "_codex_model_provider_pin", None), tuple) and len(pin) == 2 and pin[0] == old_norm:
+                codex_model_provider = pin[1]
+    new_norm = _effective_switch_identity(new_provider, requested_provider)
     api_mode, base_url, destination_capabilities = _resolve_switch_destination(
         agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm
     )
     snapshot = _snapshot_switch_state(agent)
     try:
         _swap_switch_runtime(
-            agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm
+            agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm,
+            requested_provider=requested_provider, codex_model_provider=codex_model_provider, explicit_route_api_key=explicit_route_api_key,
         )
     except Exception:
         _restore_switch_snapshot(agent, snapshot)
@@ -1958,8 +1956,8 @@ def switch_model(
     # short-circuiting the freshly selected healthy provider.
     from agent.chat_completion_helpers import _reset_stale_streak
     _reset_stale_streak(agent)
-    agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode)
-    _finish_switch(agent, new_provider, old_norm, new_norm)
+    agent._primary_runtime = _build_primary_runtime_snapshot(agent, api_mode, explicit_route_api_key=explicit_route_api_key)
+    _finish_switch(agent, new_provider, old_norm, new_norm, explicit_route_api_key=explicit_route_api_key)
     agent._reconcile_credits_after_switch()  # Nous credits lines leave with the Nous route
     logger.info("Model switched in-place: %s (%s) -> %s (%s)", old_model, old_provider, new_model, new_provider)
     _persist_switch_billing_route(agent)

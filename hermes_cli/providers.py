@@ -376,12 +376,12 @@ def get_label(provider_id: str) -> str:
     return pdef.name if pdef else canonical
 
 
-def is_aggregator(provider: str) -> bool:
+def is_aggregator(provider: str, *, allow_network: bool = True) -> bool:
     """Return True when the provider is a multi-model aggregator."""
     provider_norm = normalize_provider(provider or "")
     if provider_norm.startswith("custom:"):
         return True
-    pdef = get_provider(provider_norm)
+    pdef = get_provider(provider_norm, allow_network=allow_network)
     return pdef.is_aggregator if pdef else False
 
 
@@ -394,14 +394,14 @@ def is_aggregator(provider: str) -> bool:
 _FLAT_NAMESPACE_RESELLERS: frozenset[str] = frozenset({"opencode-go", "opencode"})
 
 
-def is_routing_aggregator(provider: str) -> bool:
+def is_routing_aggregator(provider: str, *, allow_network: bool = True) -> bool:
     """True only for TRUE routing aggregators (OpenRouter, named ``custom:*`` proxies) — excludes
     flat-namespace resellers whose catalog is first-party. Use for "would selecting this model
     silently re-route away from the intended provider?" (picker dedup)."""
     provider_norm = normalize_provider(provider or "")
     if provider_norm in _FLAT_NAMESPACE_RESELLERS:
         return False
-    return is_aggregator(provider_norm)
+    return is_aggregator(provider_norm, allow_network=allow_network)
 
 
 def is_official_openai_host(base_url: str) -> bool:
@@ -522,9 +522,9 @@ def _user_pdef(pid: str, name: str, base_url: str, key_env: str, transport: str 
 def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[ProviderDef]:
     """Resolve a provider from the user's config.yaml ``providers:`` section.
 
-    A ``providers.<name>`` block that carries no endpoint (``api``/``url``/``base_url``) is not a
-    custom-endpoint definition — it is tuning for a BUILT-IN provider of the same name (e.g.
-    ``providers.bedrock: {stale_timeout_seconds: 600}``, the documented path in
+    A ``providers.<name>`` block that carries no endpoint (``api``/``url``/``base_url``/``baseUrl``)
+    is not a custom-endpoint definition — it is tuning for a BUILT-IN provider of the same name
+    (e.g. ``providers.bedrock: {stale_timeout_seconds: 600}``, the documented path in
     ``agent/turn_recovery.py`` / ``thinking_timeout_guidance.py``). Resolving it here would shadow
     the built-in's real transport/base_url/auth_type with an empty ``openai_chat``/``api_key``
     stub, routing e.g. AWS Bedrock through the generic custom-endpoint ``/models`` probe (#110402).
@@ -539,12 +539,19 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
     entry = user_config.get(name)
     if not isinstance(entry, dict):
         return None
-    base_url = entry.get("api", "") or entry.get("url", "") or entry.get("base_url", "") or ""
-    if not base_url:
+    from hermes_cli.config_providers import _normalize_custom_provider_entry, is_provider_enabled
+    if not is_provider_enabled(entry):
         return None
-    return _user_pdef(name, entry.get("name", "") or name, base_url,
-                      entry.get("key_env") or entry.get("api_key_env") or "",
-                      entry.get("transport", "openai_chat") or "openai_chat")
+    normalized = _normalize_custom_provider_entry(entry, provider_key=str(name))
+    if normalized is None:
+        return None
+    return _user_pdef(
+        name,
+        normalized["name"],
+        normalized["base_url"],
+        str(normalized.get("key_env") or ""),
+        str(normalized.get("api_mode") or "openai_chat"),
+    )
 
 
 def custom_provider_slug(display_name: str, provider_key: str = "") -> str:
@@ -580,6 +587,7 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
     if not requested or not custom_providers or not isinstance(custom_providers, list):
         return None
     first_valid: Optional[ProviderDef] = None
+    valid: list[tuple[ProviderDef, str, str]] = []
     # If the stored provider is the bare string "custom" (corrupt state from a prior model-switch bug), fall
     # back to the first custom provider entry so existing configs self-heal. (GH #17478)
     for entry in custom_providers:
@@ -590,12 +598,22 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
         if not display_name or not api_url:
             continue
         provider_key = (entry.get("provider_key") or "").strip()
-        pdef = _user_pdef(custom_provider_slug(display_name, provider_key), display_name, api_url,
-                          (entry.get("key_env") or "").strip())
+        pdef = _user_pdef(
+            custom_provider_slug(display_name, provider_key), display_name, api_url,
+            (entry.get("key_env") or "").strip(),
+            str(entry.get("api_mode") or entry.get("transport") or "openai_chat"),
+        )
         if first_valid is None:
             first_valid = pdef
-        if requested in custom_provider_aliases(display_name, provider_key):
-            return pdef
+        valid.append((pdef, display_name, provider_key))
+    for key_only in (True, False):
+        for pdef, display_name, provider_key in valid:
+            aliases = (
+                custom_provider_aliases("", provider_key) if key_only
+                else custom_provider_aliases(display_name, provider_key)
+            )
+            if requested in aliases:
+                return pdef
     if requested == "custom" and first_valid:
         return first_valid
     return None
@@ -662,6 +680,33 @@ def _llamacpp_pdef() -> Optional[ProviderDef]:
                        base_url=(endpoint or {}).get("base_url", ""), source="local-runtime")
 
 
+def _resolve_custom_prefixed_user_provider(slug_key: str, user_config: dict[str, Any]) -> Optional[ProviderDef]:
+    """Match ``custom:<key>`` directly against raw ``providers:`` keys (using canonical
+    ``_normalize_custom_provider_entry``) before deduplicated ``custom_providers`` fallback, so
+    two keyed entries sharing ``(name, base_url, model)`` stay distinct regardless of YAML order."""
+    if not isinstance(user_config, dict) or not user_config:
+        return None
+    from hermes_cli.config_providers import _normalize_custom_provider_entry, coerce_provider_id, is_provider_enabled
+    wanted = slug_key.strip().lower().replace(" ", "-")
+    for stored_key, entry in user_config.items():
+        if not isinstance(entry, dict) or not is_provider_enabled(entry):
+            continue
+        key_str = coerce_provider_id(stored_key)
+        if not key_str or wanted not in custom_provider_aliases("", key_str):
+            continue
+        normalized = _normalize_custom_provider_entry(entry, provider_key=key_str)
+        if normalized is None:
+            continue
+        return _user_pdef(
+            custom_provider_slug(normalized["name"], key_str),
+            normalized["name"],
+            normalized["base_url"],
+            str(normalized.get("key_env") or ""),
+            str(normalized.get("api_mode") or "openai_chat"),
+        )
+    return None
+
+
 def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = None,
                           custom_providers: Optional[list[dict[str, Any]]] = None) -> Optional[ProviderDef]:
     """Full resolution chain: user ``providers.<raw name>`` -> lossy-alias registry id -> built-in
@@ -675,6 +720,12 @@ def resolve_provider_full(name: str, user_providers: Optional[dict[str, Any]] = 
         user_pdef = resolve_user_provider(raw, user_providers)
         if user_pdef is not None:
             return user_pdef
+        if raw.startswith("custom:"):
+            slug_key = raw[len("custom:"):].strip()
+            if slug_key:
+                keyed_pdef = _resolve_custom_prefixed_user_provider(slug_key, user_providers)
+                if keyed_pdef is not None:
+                    return keyed_pdef
     if canonical != raw:
         pdef = _lossy_alias_registry_pdef(raw, canonical)
         if pdef is not None:

@@ -21,8 +21,8 @@ from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
-_RUNTIME_KEYS = ('api_key', 'base_url', 'provider', 'requested_provider', 'api_mode', 'command', 'args',
-                 'credential_pool', 'max_tokens', 'capabilities')
+_RUNTIME_KEYS = ('api_key', 'base_url', 'provider', 'requested_provider', 'codex_model_provider',
+                 'api_mode', 'command', 'args', 'credential_pool', 'max_tokens', 'capabilities')
 
 
 def handlers(connection):

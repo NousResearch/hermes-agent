@@ -26,6 +26,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
+from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, active_route_owner
 from agent.route_verdicts import ROUTE_VERDICT_FIELDS
 from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY
 
@@ -37,8 +38,9 @@ TASK = "voice_chat"
 # rejection verdicts are facts about one route: binding the voice route clears them (route_verdicts)
 # and the main model gets its own back afterwards (a learned floor is remembered per route instead).
 _EXTRA_FIELDS = (
-    "_fallback_activated", "_fallback_index", "_provider_fallback_active", "_provider_fallback_route",
-    "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id", "_config_context_length",
+    "_fallback_activated", "_fallback_custom_owner", "_fallback_index", "_provider_fallback_active",
+    "_provider_fallback_route", "_rate_limit_backoff_count", "_credential_pool", "_credential_pool_entry_id",
+    "_config_context_length",
     *ROUTE_VERDICT_FIELDS,
 )
 
@@ -303,8 +305,12 @@ def _voice_reasoning(agent: Any, effort: Optional[dict[str, Any]]) -> Optional[d
 
 def _capture(agent: Any) -> dict[str, Any]:
     from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+    prior_owner = active_route_owner(agent)
+    snapshot = _build_primary_runtime_snapshot(agent, agent.api_mode)
+    if prior_owner is not None:
+        snapshot[SNAPSHOT_OWNER_KEY] = prior_owner
     return {
-        "snapshot": _build_primary_runtime_snapshot(agent, agent.api_mode),
+        "snapshot": snapshot,
         **{name: getattr(agent, name, None) for name in _EXTRA_FIELDS},
     }
 

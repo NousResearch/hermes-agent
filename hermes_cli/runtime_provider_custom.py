@@ -122,20 +122,138 @@ def main_endpoint_probe_selection(model_cfg: Any, base_url: str) -> Optional[str
         return None
 
 
+def _local_probe_custom_ids(user_providers: dict[str, Any], custom_providers: list[Any]) -> set[str]:
+    ids = {custom_provider_slug(str(e.get("name") or k), str(k))
+           for k, e in user_providers.items() if isinstance(e, dict)}
+    ids.update(custom_provider_slug(str(e.get("name") or ""))
+               for e in custom_providers if isinstance(e, dict) and _clean(e.get("name")))
+    return ids
+
+
+def _matches_local_openrouter_slug(raw_model: str) -> bool:
+    """True when *raw_model* matches an OpenRouter slug in local memory/disk cache or the
+    in-repo curated snapshot (``cache_only=True``, never opens a socket)."""
+    from hermes_cli.models import fetch_openrouter_models
+    name_lower = raw_model.strip().lower()
+    if not name_lower:
+        return False
+    return any(
+        name_lower == mid.lower() or ("/" in mid and name_lower == mid.split("/", 1)[1].lower())
+        for mid, _ in fetch_openrouter_models(cache_only=True)
+    )
+
+
+def _expand_local_probe_model(
+    raw_model: str, model_cfg: dict[str, Any], cfg: dict[str, Any], current_provider: str = "",
+) -> tuple[str, str, str]:
+    """Pure local (zero network) equivalent of ``resolve_startup_model_route`` for OpenCode
+    probe wire-mode selection: direct aliases, ``provider:model`` qualifiers, and configured
+    ``<provider_key>/<model>`` prefixes (matching ``model_switch.py:379-443`` with cache-only
+    OpenRouter slug protection)."""
+    from hermes_cli.model_switch import _load_direct_aliases
+    direct = _load_direct_aliases({**cfg, "model": model_cfg}).get(raw_model.lower())
+    if direct is not None:
+        route_base = _clean(direct.base_url).rstrip("/")
+        route_prov = ("custom" if route_base else _clean(direct.provider or "custom")).lower()
+        return _clean(direct.model), route_prov, route_base
+    raw_providers = cfg.get("providers")
+    user_providers: dict[str, Any] = raw_providers if isinstance(raw_providers, dict) else {}
+    raw_custom = cfg.get("custom_providers")
+    custom_providers: list[Any] = raw_custom if isinstance(raw_custom, list) else []
+    if ":" in raw_model:
+        from hermes_cli.models import parse_model_input
+        q_prov, q_model = parse_model_input(
+            raw_model, "", custom_ids=_local_probe_custom_ids(user_providers, custom_providers),
+        )
+        if q_prov:
+            return _clean(q_model), _clean(q_prov).lower(), ""
+    if "/" not in raw_model:
+        return "", "", ""
+    prefix, tail = (part.strip() for part in raw_model.split("/", 1))
+    if not prefix or not tail:
+        return "", "", ""
+    from hermes_cli.models import normalize_provider as _models_normalize_provider
+    from hermes_cli.providers import (
+        is_aggregator, is_routing_aggregator, normalize_provider as _providers_normalize_provider,
+    )
+    if current_provider and is_routing_aggregator(_providers_normalize_provider(current_provider), allow_network=False):
+        if _matches_local_openrouter_slug(raw_model):
+            return "", "", ""
+    configured = {str(name).strip().lower() for name in user_providers if str(name).strip()}
+    configured.update(
+        f"custom:{_clean(e.get('name')).lower()}"
+        for e in custom_providers if isinstance(e, dict) and _clean(e.get("name"))
+    )
+    canonical = _models_normalize_provider(prefix).lower()
+    matched = prefix.lower() if prefix.lower() in configured else (canonical if canonical in configured else "")
+    return (tail, matched, "") if matched and not is_aggregator(canonical, allow_network=False) else ("", "", "")
+
+
+def _probe_wire_model(
+    rp, model_cfg: dict[str, Any], provider: str, base_url: str, entry: dict[str, Any],
+) -> str:
+    """Effective model id for deriving an OpenCode custom entry's probe wire mode (local-only,
+    never triggers remote catalog fetches) while preserving endpoint/URL binding."""
+    raw_default = model_cfg.get("default") or model_cfg.get("model")
+    nested_provider = _clean(raw_default.get("provider")).lower() if isinstance(raw_default, dict) else ""
+    raw_model = (
+        _clean(raw_default.get("model") or raw_default.get("default"))
+        if isinstance(raw_default, dict)
+        else _clean(raw_default)
+    )
+    if not raw_model:
+        return ""
+    cfg = rp.load_config()
+    route_model, route_prov, route_base = _expand_local_probe_model(
+        raw_model, model_cfg, cfg if isinstance(cfg, dict) else {}, nested_provider or provider,
+    )
+    if not route_model:
+        return raw_model
+    entry_base = _clean(entry.get("base_url")).rstrip("/")
+    if route_base and route_base not in {entry_base, _clean(base_url).rstrip("/")}:
+        return raw_model
+    if route_prov == "custom":
+        return route_model if route_base else raw_model
+    if route_prov and route_prov != provider:
+        route_entry = rp._get_named_custom_provider(route_prov)
+        if not route_entry or (
+            _clean(route_entry.get("provider_key")),
+            _clean(route_entry.get("name")),
+            _clean(route_entry.get("base_url")).rstrip("/"),
+        ) != (_clean(entry.get("provider_key")), _clean(entry.get("name")), entry_base):
+            return raw_model
+    return route_model
+
+
 def _main_endpoint_probe_key(rp, model_cfg: dict[str, Any], base_url: str) -> Optional[str]:
     provider = _clean(model_cfg.get("provider")).lower()
     implicit = provider in ("", "auto")
     entry = None if implicit else rp._get_named_custom_provider(provider)
-    if entry and _clean(entry.get("base_url")).rstrip("/") == _clean(base_url).rstrip("/"):
-        return _named_entry_probe_key(rp, entry, base_url)
+    entry_base = _clean(entry.get("base_url")).rstrip("/") if entry else ""
+    if entry and entry_base:
+        needs_wire_model = (
+            not entry.get("api_mode")
+            and _custom_entry_opencode_family(entry, entry_base, provider) is not None
+        )
+        model_name = _probe_wire_model(rp, model_cfg, provider, base_url, entry) if needs_wire_model else ""
+        probe_mode, wire_url = _resolve_custom_entry_http_wire(
+            entry, entry_base, model=model_name, requested_provider=provider,
+        )
+        if _clean(base_url).rstrip("/") in {entry_base, wire_url.rstrip("/")}:
+            return _named_entry_probe_key(rp, entry, wire_url, probe_mode=probe_mode)
     custom = not implicit and (provider == "custom" or rp._resolves_to_custom(provider))
     return _model_block_probe_key(rp, model_cfg, base_url, custom=custom, env_keys=custom or implicit)
 
 
-def _named_entry_probe_key(rp, entry: dict[str, Any], base_url: str) -> Optional[str]:
+def _named_entry_probe_key(
+    rp, entry: dict[str, Any], base_url: str, *, probe_mode: Optional[str] = None,
+) -> Optional[str]:
     """:func:`_resolve_named_custom_runtime`'s credential for *entry*, as a probe sends it; a pool's
     pick as :func:`_pool_probe_key` returns it, else the entry's own string key or None."""
-    pooled = _pool_probe_key(rp, base_url, entry.get("provider_key") or entry.get("name"))
+    pooled = _pool_probe_key(
+        rp, base_url, entry.get("provider_key") or entry.get("name"),
+        owner_entry=entry, api_mode=probe_mode,
+    )
     if pooled is not None:
         return pooled
     key = _named_entry_key(rp, entry, base_url, str(entry.get("name") or "custom"))
@@ -146,7 +264,8 @@ def _model_block_probe_key(rp, model_cfg: dict[str, Any], base_url: str, *, cust
                            env_keys: bool) -> Optional[str]:
     """``_resolve_openrouter_runtime``'s credential for the bare route at ``model.base_url``; a pool's
     pick as :func:`_pool_probe_key` returns it, else the first usable string key or None."""
-    if custom and (pooled := _pool_probe_key(rp, base_url, None)) is not None:
+    probe_mode = rp._parse_api_mode(model_cfg.get("api_mode")) or rp._detect_api_mode_for_url(base_url) or "chat_completions"
+    if custom and (pooled := _pool_probe_key(rp, base_url, None, api_mode=probe_mode)) is not None:
         return pooled
     declared, entry_key = _owning_entry_credential(rp, base_url) if custom else (False, "")
     implicit = rp._host_gated_env_key_candidates(base_url, ollama=True) if env_keys and not declared else []
@@ -155,10 +274,13 @@ def _model_block_probe_key(rp, model_cfg: dict[str, Any], base_url: str, *, cust
     return key if isinstance(key, str) and key else None
 
 
-def _pool_probe_key(rp, base_url: str, provider_name: Any) -> Optional[str]:
+def _pool_probe_key(
+    rp, base_url: str, provider_name: Any, *,
+    owner_entry: Optional[dict[str, Any]] = None, api_mode: Optional[str] = None,
+) -> Optional[str]:
     """The key of the row the custom pool owning *base_url* would select, None when no pool serves it; a loopback
     endpoint's unusable legacy key is "" (the runtime sends its ``no-key-required`` placeholder)."""
-    picked = _custom_pool_pick(rp, base_url, provider_name, probe=True)
+    picked = _custom_pool_pick(rp, base_url, provider_name, probe=True, owner_entry=owner_entry, api_mode=api_mode)
     if picked is None:
         return None
     key = picked[2]
@@ -185,7 +307,16 @@ def _warn_model_key_withheld(model_cfg: dict[str, Any], base_url: str, api_key: 
 
 
 def _entry_url(entry: dict[str, Any]) -> str:
-    return entry.get("api") or entry.get("url") or entry.get("base_url") or ""
+    """Canonical endpoint URL matching ``config_providers._normalize_custom_provider_entry``:
+    ``base_url`` (or camelCase ``baseUrl`` when ``base_url`` is absent) > ``url`` > ``api``,
+    skipping invalid values without scheme/host or placeholder tokens."""
+    from hermes_cli.config_providers import _pick_provider_base_url
+    candidate = (
+        {**entry, "base_url": entry["baseUrl"]}
+        if "baseUrl" in entry and "base_url" not in entry
+        else entry
+    )
+    return _pick_provider_base_url(candidate, str(entry.get("provider_key") or entry.get("name") or ""))
 
 
 # ── field lifting shared by ``providers:`` and legacy ``custom_providers:`` entries ────────
@@ -280,57 +411,103 @@ def persisted_provider_id(provider: str, providers: Any) -> str:
     return provider if owner is None else custom_provider_slug(owner, owner)
 
 
+def _materialize_new_style_provider(
+    ep_name: str, entry: dict[str, Any], *, resolve_credentials: bool = True,
+) -> Optional[dict[str, Any]]:
+    from hermes_cli.config_providers import _normalize_custom_provider_entry
+    normalized = _normalize_custom_provider_entry(entry, provider_key=ep_name)
+    if normalized is None:
+        return None
+    rp = _rp()
+    # Resolve credentials only after identity and endpoint validation. Merely scanning an
+    # unrelated entry must not read its profile-scoped secret.
+    key_env = _clean(normalized.get("key_env"))
+    api_key = get_secret_str(key_env, "").strip() if key_env and resolve_credentials else ""
+    result: dict[str, Any] = {
+        "name": normalized["name"], "base_url": normalized["base_url"],
+        "api_key": api_key or _clean(normalized.get("api_key")),
+        "model": _clean(normalized.get("model")),
+    }
+    # Command that PRINTS a short-lived credential; wrapped in a per-request token provider.
+    key_cmd = _clean(normalized.get("key_cmd"))
+    if key_cmd:
+        result["key_cmd"] = key_cmd
+    lift_source = (
+        {**normalized, "extra_headers": entry["extra_headers"]}
+        if "extra_headers" in entry else normalized
+    )
+    _lift_common_custom_fields(
+        lift_source, result, provider_key=_clean(ep_name), key_env=key_env,
+        api_mode=rp._parse_api_mode(normalized.get("api_mode")),
+    )
+    return result
+
+
 def _match_new_style_provider(
     requested_norm: str, providers: dict[str, Any], *, resolve_credentials: bool = True,
 ) -> Optional[tuple[dict[str, Any], Any]]:
-    """Scan ``providers:`` (new-style, keyed) for ``requested_norm``; ``(entry, config key)``."""
+    """Scan ``providers:`` (new-style, keyed) for ``requested_norm``; ``(entry, config key)``.
+    Exact ``provider_key`` matches win over display-name aliases across all entries."""
     from hermes_cli.config import is_provider_enabled
-    rp = _rp()
-    for ep_name, entry in providers.items():
+    enabled = [
+        (ep_name, entry) for ep_name, entry in providers.items()
         # ``providers.<name>.enabled: false`` entries stay in config but are invisible here.
-        if not isinstance(entry, dict) or not is_provider_enabled(entry):
-            continue
-        if requested_norm not in custom_provider_aliases(str(entry.get("name", "") or ep_name), str(ep_name)):
-            continue
-        base_url = _entry_url(entry)
-        if not base_url:
-            continue
-        # Resolve credentials only after identity and endpoint validation. Merely scanning an
-        # unrelated entry must not read its profile-scoped secret.
-        key_env = _clean(entry.get("key_env") or entry.get("api_key_env"))
-        api_key = get_secret_str(key_env, "").strip() if key_env and resolve_credentials else ""
-        result: dict[str, Any] = {"name": entry.get("name", ep_name), "base_url": base_url.strip(),
-                                  "api_key": api_key or _clean(entry.get("api_key", "")), "model": entry.get("default_model", "")}
-        # Command that PRINTS a short-lived credential; wrapped in a per-request token provider.
-        key_cmd = _clean(entry.get("key_cmd", ""))
-        if key_cmd:
-            result["key_cmd"] = key_cmd
-        # v12 migration writes ``transport``; hand-edited configs may still use ``api_mode``.
-        # Accept both or migrated configs silently downgrade to chat_completions.
-        _lift_common_custom_fields(
-            entry, result, provider_key=_clean(ep_name), key_env=key_env,
-            api_mode=rp._parse_api_mode(entry.get("api_mode") or entry.get("transport")),
-        )
-        return result, ep_name
+        if isinstance(entry, dict) and is_provider_enabled(entry)
+    ]
+    for key_only in (True, False):
+        for ep_name, entry in enabled:
+            aliases = (
+                custom_provider_aliases("", str(ep_name)) if key_only
+                else custom_provider_aliases(str(entry.get("name", "") or ep_name), str(ep_name))
+            )
+            if requested_norm not in aliases:
+                continue
+            result = _materialize_new_style_provider(str(ep_name), entry, resolve_credentials=resolve_credentials)
+            if result is not None:
+                return result, ep_name
     return None
 
 
+def _materialize_legacy_custom_provider(entry: dict[str, Any]) -> Optional[dict[str, Any]]:
+    name, base_url = entry.get("name"), entry.get("base_url")
+    if not isinstance(name, str) or not isinstance(base_url, str):
+        return None
+    provider_key = _clean(entry.get("provider_key", ""))
+    result = {"name": name.strip(), "base_url": base_url.strip(), "api_key": _clean(entry.get("api_key", ""))}
+    key_cmd = _clean(entry.get("key_cmd", ""))
+    if key_cmd:
+        result["key_cmd"] = key_cmd
+    model_name = _clean(entry.get("model", ""))
+    if model_name:
+        result["model"] = model_name
+    _lift_common_custom_fields(
+        entry, result, provider_key=provider_key, key_env=_clean(entry.get("key_env", "")),
+        api_mode=_rp()._parse_api_mode(entry.get("api_mode")),
+    )
+    return result
+
+
 def _match_legacy_custom_provider(requested_norm: str, custom_providers) -> Optional[tuple[dict[str, Any], dict]]:
-    """Scan the legacy ``custom_providers:`` list for ``requested_norm``; ``(result, matched entry)``."""
-    for entry in custom_providers:
-        name, base_url = (entry.get("name"), entry.get("base_url")) if isinstance(entry, dict) else (None, None)
-        if not isinstance(name, str) or not isinstance(base_url, str):
-            continue
-        provider_key = _clean(entry.get("provider_key", ""))
-        if requested_norm not in custom_provider_aliases(name, provider_key):
-            continue
-        result = {"name": name.strip(), "base_url": base_url.strip(), "api_key": _clean(entry.get("api_key", ""))}
-        model_name = _clean(entry.get("model", ""))
-        if model_name:
-            result["model"] = model_name
-        _lift_common_custom_fields(entry, result, provider_key=provider_key, key_env=_clean(entry.get("key_env", "")),
-                                   api_mode=_rp()._parse_api_mode(entry.get("api_mode")))
-        return result, entry
+    """Scan the legacy ``custom_providers:`` list for ``requested_norm``; ``(result, matched entry)``.
+    Exact ``provider_key`` matches win over display-name aliases across all entries."""
+    valid = [
+        (entry, entry.get("name"), _clean(entry.get("provider_key", "")))
+        for entry in custom_providers
+        if isinstance(entry, dict)
+        and isinstance(entry.get("name"), str)
+        and isinstance(entry.get("base_url"), str)
+    ]
+    for key_only in (True, False):
+        for entry, name, provider_key in valid:
+            aliases = (
+                custom_provider_aliases("", provider_key) if key_only
+                else custom_provider_aliases(name, provider_key)
+            )
+            if requested_norm not in aliases:
+                continue
+            result = _materialize_legacy_custom_provider(entry)
+            if result is not None:
+                return result, entry
     return None
 
 
@@ -430,7 +607,13 @@ def has_named_custom_provider(requested_provider: str) -> bool:
         return False
 
 
-def codex_model_provider_id(requested_provider: str) -> Optional[str]:
+def _codex_provider_id_from_entry(requested_provider: str, entry: Optional[dict[str, Any]]) -> Optional[str]:
+    if not entry or _normalize_custom_provider_name(requested_provider or "") in {"", "custom"}:
+        return None
+    return custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or "")).split(":", 1)[1] or None
+
+
+def codex_model_provider_id(requested_provider: str, *, config: Optional[dict[str, Any]] = None) -> Optional[str]:
     """Codex ``[model_providers.<id>]`` key for a configured named custom provider — its ``custom:``
     identity without the prefix (the ``providers:`` config key; legacy ``custom_providers:`` entries
     use their normalized display name). None for bare ``custom``, aliases that resolve to custom
@@ -438,15 +621,65 @@ def codex_model_provider_id(requested_provider: str) -> Optional[str]:
     if _normalize_custom_provider_name(requested_provider or "") in {"", "custom"}:
         return None
     try:
-        entry = _rp()._get_named_custom_provider(requested_provider)
+        entry = (_rp()._get_named_custom_provider(requested_provider) if config is None
+                 else _get_named_custom_provider(requested_provider, config=config))
     except Exception:
         return None
-    if not entry:
-        return None
-    return custom_provider_slug(str(entry.get("name") or ""), str(entry.get("provider_key") or "")).split(":", 1)[1] or None
+    return _codex_provider_id_from_entry(requested_provider, entry)
 
 
 # ── identity recovery (bare "custom" -> durable ``custom:<name>``) ─────────────────────────
+
+
+def _find_custom_entry(
+    matches: Callable[[dict[str, Any], str], bool],
+    *,
+    config: Optional[dict[str, Any]] = None,
+    resolve_credentials: bool = False,
+) -> Optional[dict[str, Any]]:
+    """First enabled entry in ``providers:`` then legacy ``custom_providers:`` where
+    ``matches(raw_entry, name_hint)`` holds, materialized directly from the matched entry
+    without re-resolving by display-name alias."""
+    from hermes_cli.config import is_provider_enabled
+    from hermes_cli.config_providers import _normalize_custom_provider_entry
+    rp = _rp()
+    try:
+        config = rp.load_config() if config is None else config
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    owned = set()
+    providers = config.get("providers")
+    if isinstance(providers, dict):
+        for ep_name, entry in providers.items():
+            if not (isinstance(entry, dict) and is_provider_enabled(entry)):
+                continue
+            normalized = _normalize_custom_provider_entry(entry, provider_key=str(ep_name))
+            if normalized is None:
+                continue
+            slug = custom_provider_slug(str(ep_name), str(ep_name))
+            owned.add(slug)
+            if matches(normalized, str(ep_name)):
+                materialized = _materialize_new_style_provider(
+                    str(ep_name), normalized, resolve_credentials=resolve_credentials,
+                )
+                if materialized is not None:
+                    return materialized
+    try:
+        custom_providers = rp.get_compatible_custom_providers(config)
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        custom_providers = None
+    for entry in custom_providers or []:
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if not (isinstance(name, str) and name.strip()):
+            continue
+        slug = custom_provider_slug(name, str(entry.get("provider_key", "") or ""))
+        if slug in owned and not entry.get("provider_key"):
+            continue
+        if matches(entry, str(entry.get("provider_key") or name)):
+            materialized = _materialize_legacy_custom_provider(entry)
+            if materialized is not None:
+                return materialized
+    return None
 
 
 def _matching_custom_identities(matches: Callable[[dict[str, Any]], bool],
@@ -796,27 +1029,53 @@ def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:
     return next((c for c in candidates if rp.has_usable_secret(c)), "")
 
 
-def _custom_pool_pick(rp, base_url: str, provider_name: Any, *, probe: bool = False) -> Optional[tuple[str, Any, str]]:
+def _custom_pool_pick(
+    rp, base_url: str, provider_name: Any, *, probe: bool = False,
+    owner_entry: Optional[dict[str, Any]] = None, api_mode: Optional[str] = None,
+) -> Optional[tuple[str, Any, str]]:
     """``(pool_key, pool, key)`` from the first credential pool that owns this custom endpoint, else
     None. A pool the owning entry shares with a same-named built-in yields only the entry's rows,
     and only those bound to this endpoint's origin (entry_scoped_pool). ``probe`` takes the row the
     pool's strategy would select (``choose``) without counting it or rotating the pool."""
     try:
-        # A frozen route's entry owns the pool, never the live one (a live URL edit would drop it).
-        frozen = rp._FROZEN_RUNTIME_CONFIG.get()
-        scope = {} if frozen is None else {"config": frozen}
-        raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
-        owner = _owning_entry(rp, base_url, provider_name)
+        if owner_entry is not None:
+            from agent.credential_pool import _norm_url, _normalize_custom_pool_name, _pool_keys_for_custom_entry
+            from agent.custom_entry_pool import same_custom_pool_endpoint
+            entry_url = _norm_url(owner_entry.get("base_url"))
+            hint = (
+                _custom_entry_opencode_family(owner_entry, entry_url)
+                or str(owner_entry.get("provider_key") or owner_entry.get("name") or "")
+            )
+            allow_oc = not (owner_entry.get("api_mode") or owner_entry.get("transport"))
+            if entry_url and not same_custom_pool_endpoint(
+                _norm_url(base_url), entry_url, provider_name=hint, allow_opencode=allow_oc,
+            ):
+                return None
+            norm_name = _normalize_custom_pool_name(str(owner_entry.get("name") or owner_entry.get("provider_key") or ""))
+            raw_keys, owner = _pool_keys_for_custom_entry(norm_name, owner_entry), owner_entry
+        else:
+            # A frozen route's entry owns the pool, never the live one (a live URL edit would drop it).
+            frozen = rp._FROZEN_RUNTIME_CONFIG.get()
+            scope = {} if frozen is None else {"config": frozen}
+            raw_keys = list(rp.custom_provider_pool_key_candidates(base_url, provider_name, **scope))
+            owner = _owning_entry(rp, base_url, provider_name)
     except Exception:  # an unreadable config or auth store leaves the route to its config credential
         logger.debug("Custom pool lookup for %s failed", base_url, exc_info=True)
         raw_keys, owner = [], None
     # Order-preserving dedupe of normalized keys.
     candidates = list(dict.fromkeys(k for k in (str(key or "").strip().lower() for key in raw_keys) if k))
+    from agent.credential_pool import CredentialPool
     for pool_key in candidates:
         try:
-            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url)) is None:
+            if (pool := entry_scoped_pool(rp.load_pool(pool_key), pool_key, owner, base_url, api_mode=api_mode)) is None:
                 continue
-            entry = (pool.choose() if probe else pool.select()) if pool.has_credentials() else None
+            if not pool.has_credentials():
+                entry = None
+            elif isinstance(pool, CredentialPool):
+                pick_kw = {"endpoint_url": base_url, "api_mode": api_mode, "owner_entry": owner}
+                entry = pool.choose(**pick_kw) if probe else pool.select(**pick_kw)
+            else:
+                entry = pool.choose() if probe else pool.select()
             pool_api_key = rp._pool_entry_api_key(entry) if entry is not None else ""
             if pool_api_key:
                 return pool_key, pool, pool_api_key
@@ -835,12 +1094,14 @@ def _named_entry_key(rp, entry: dict[str, Any], base_url: str, name: str) -> Any
 
 
 def _try_resolve_from_custom_pool(
-    base_url: str, provider_label: str, api_mode_override: Optional[str] = None, provider_name: Optional[str] = None,
+    base_url: str, provider_label: str, api_mode_override: Optional[str] = None,
+    provider_name: Optional[str] = None, *, owner_entry: Optional[dict[str, Any]] = None,
 ) -> Optional[dict[str, Any]]:
     """Runtime dict from the first credential pool that owns this custom endpoint (see
     :func:`_custom_pool_pick`), else None."""
     rp = _rp()
-    picked = _custom_pool_pick(rp, base_url, provider_name)
+    resolved_mode = api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions"
+    picked = _custom_pool_pick(rp, base_url, provider_name, owner_entry=owner_entry, api_mode=resolved_mode)
     if picked is None:
         return None
     pool_key, pool, pool_api_key = picked
@@ -850,8 +1111,25 @@ def _try_resolve_from_custom_pool(
         # "no-key-required" for a loopback endpoint with no usable secret; this pool path was the
         # one gap (issue #86864).
         pool_api_key = "no-key-required"
-    return rp._runtime(provider_label, api_mode_override or rp._detect_api_mode_for_url(base_url) or "chat_completions",
+    return rp._runtime(provider_label, resolved_mode,
                        base_url, pool_api_key, source=f"pool:{pool_key}", credential_pool=pool)
+
+
+def _resolve_custom_entry_credentials(
+    entry: dict[str, Any], base_url: str, *, api_mode: Optional[str] = None,
+) -> tuple[Any, Any]:
+    """Resolve ``(api_key, credential_pool)`` for an already-selected custom entry without
+    re-searching by bare URL (which could pick a legacy ``custom_providers`` entry sharing the URL)."""
+    rp = _rp()
+    url = base_url.strip().rstrip("/")
+    provider_name = entry.get("provider_key") or entry.get("name")
+    pool_result = rp._try_resolve_from_custom_pool(
+        url, "custom", api_mode or entry.get("api_mode"), provider_name=provider_name, owner_entry=entry,
+    )
+    if pool_result is not None:
+        return pool_result.get("api_key") or "no-key-required", pool_result.get("credential_pool")
+    name = str(entry.get("name") or entry.get("provider_key") or "custom")
+    return _named_entry_key(rp, entry, url, name) or "no-key-required", None
 
 
 def _custom_provider_request_overrides(custom_provider: dict[str, Any]) -> dict[str, Any]:
@@ -960,9 +1238,11 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
     # custom_providers entry gets its api_key from the pool instead of env fallbacks. An explicit
     # launch key still wins over the pool (R2-M1).
     explicit_key = (explicit_api_key or "").strip()
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(base_url, "custom", None)
+    has_explicit_key = rp.has_usable_secret(explicit_key)
+    pool_result = None if has_explicit_key else rp._try_resolve_from_custom_pool(base_url, "custom", None)
     if pool_result:
         pool_result["source"] = "direct-alias"
+        pool_result["requested_provider"] = requested_provider
         return pool_result
     # OLLAMA_API_KEY gets its own gate here: without it a `model_aliases:` entry pointing at
     # Ollama Cloud resolved no key at all.
@@ -978,7 +1258,10 @@ def _resolve_direct_alias_runtime(requested_provider: str, explicit_api_key: Opt
                   _model_cfg_key_env_for(model_cfg, base_url),
                   *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((c for c in candidates if rp.has_usable_secret(c)), "") or entry_key
-    return _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
+    result = _custom_runtime(rp, base_url, api_key, None, source="direct-alias", requested_provider=requested_provider)
+    if has_explicit_key:
+        result["explicit_route_api_key"] = True
+    return result
 
 
 def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optional[str]:
@@ -997,6 +1280,44 @@ def _opencode_family_for_custom(requested_provider: str, base_url: str) -> Optio
     except Exception:
         pass
     return None
+
+
+def _custom_entry_opencode_family(
+    entry: Optional[dict[str, Any]], base_url: str, *extra_hints: Any,
+) -> Optional[str]:
+    """OpenCode family for a custom entry from any of its names (``extra_hints``, ``provider_key``,
+    ``name``) or its ``opencode.ai`` host. Shared by initial selection, HTTP alias rebinding,
+    and pool row admissibility."""
+    hints: list[Any] = list(extra_hints)
+    if isinstance(entry, dict):
+        hints.extend((entry.get("provider_key"), entry.get("name")))
+    for hint in hints:
+        text = str(hint or "").strip()
+        if text.lower().startswith("custom:"):
+            text = text[len("custom:"):].strip()
+        if text and (family := _opencode_family_for_custom(text, base_url)) is not None:
+            return family
+    return _opencode_family_for_custom("", base_url)
+
+
+def _resolve_custom_entry_http_wire(
+    entry: dict[str, Any], base_url: str, *, model: str = "", requested_provider: str = "",
+) -> tuple[str, str]:
+    """Effective HTTP ``(api_mode, wire_base_url)`` for a custom entry without I/O.
+    Shared by ``_resolve_named_custom_runtime`` and ``route_transport_override``."""
+    rp = _rp()
+    if entry.get("api_mode"):
+        return str(entry["api_mode"]), base_url
+    mode = rp._detect_api_mode_for_url(base_url) or "chat_completions"
+    wire_url = base_url
+    family = _custom_entry_opencode_family(entry, base_url, requested_provider)
+    if family is not None:
+        from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
+        effective_model = str(model or entry.get("model") or rp._get_model_config().get("default") or "").strip()
+        if effective_model:
+            mode = opencode_model_api_mode(family, effective_model)
+        wire_url = normalize_opencode_base_url(family, mode, base_url)
+    return mode, wire_url
 
 
 def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: Optional[str] = None,
@@ -1031,39 +1352,54 @@ def _resolve_named_custom_runtime(*, requested_provider: str, explicit_api_key: 
     if not base_url:
         return None
     explicit_key = (explicit_api_key or "").strip()
+    # Derive effective HTTP api_mode and wire URL (including OpenCode shaping) before pool
+    # selection so shared-pool admissibility matches rotation's active-mode check on select().
+    family = _custom_entry_opencode_family(custom_provider, base_url, requested_provider)
+    effective_api_mode = custom_provider.get("api_mode")
+    pool_base_url = base_url
+    if family is not None and not effective_api_mode:
+        effective_api_mode, pool_base_url = _resolve_custom_entry_http_wire(
+            custom_provider, base_url, model=target_model or "", requested_provider=requested_provider,
+        )
     # The credential pool is the profile's auth store (``hermes auth add``), not config: a frozen
     # config snapshot still owes a pooled ``providers:`` entry its keys, or the turn ships the
     # ``no-key-required`` placeholder to a host that wants one (C11 pool rows). An explicit launch
     # key is the operator's credential for this route and wins over the pool (R2-M1). An entry
     # that names its own credential never borrows a same-named built-in's env-seeded pool rows.
-    pool_result = None if rp.has_usable_secret(explicit_key) else rp._try_resolve_from_custom_pool(
-        base_url, "custom", custom_provider.get("api_mode"),
-        provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
-    )
+    has_explicit_key = rp.has_usable_secret(explicit_key)
+    if has_explicit_key:
+        pool_result = None
+    elif rp._try_resolve_from_custom_pool is _try_resolve_from_custom_pool:
+        pool_result = _try_resolve_from_custom_pool(
+            pool_base_url, "custom", effective_api_mode,
+            provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
+            owner_entry=custom_provider,
+        )
+    else:
+        pool_result = rp._try_resolve_from_custom_pool(
+            pool_base_url, "custom", effective_api_mode,
+            provider_name=custom_provider.get("provider_key") or custom_provider.get("name"),
+        )
     if pool_result:
-        # The pool doesn't know the custom_providers fields — propagate them here too, and the route's
-        # name as the non-pool result carries it: the client binds this entry's headers by it.
-        _apply_custom_provider_extras(custom_provider, target_model, pool_result)
-        pool_result.setdefault("requested_provider", requested_provider)
-        return pool_result
-    # An explicit --api-key wins as the one-off recovery escape hatch. ``key_cmd`` credentials are
-    # minted per request (short-lived bearers would go stale mid-session); both wire clients accept a
-    # callable api_key (the Entra ID contract). A declared credential that resolves to nothing gets no
-    # implicit host-gated env key: on the entry's built-in's host that is another account's key.
-    api_key: Any = explicit_key if rp.has_usable_secret(explicit_key) else _named_entry_key(
-        rp, custom_provider, base_url, str(custom_provider.get("name", requested_provider) or "custom"))
-    result = _custom_runtime(rp, base_url, api_key, custom_provider.get("api_mode"),
-                             source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
-                             requested_provider=requested_provider)
+        result = pool_result
+        result["requested_provider"] = requested_provider
+    else:
+        # An explicit --api-key wins as the one-off recovery escape hatch. ``key_cmd`` credentials are
+        # minted per request (short-lived bearers would go stale mid-session); both wire clients accept a
+        # callable api_key (the Entra ID contract). A declared credential that resolves to nothing gets no
+        # implicit host-gated env key: on the entry's built-in's host that is another account's key.
+        api_key: Any = explicit_key if has_explicit_key else _named_entry_key(
+            rp, custom_provider, base_url, str(custom_provider.get("name", requested_provider) or "custom"))
+        result = _custom_runtime(rp, pool_base_url, api_key, effective_api_mode,
+                                 source=f"custom_provider:{custom_provider.get('name', requested_provider)}",
+                                 requested_provider=requested_provider)
+        if has_explicit_key:
+            result["explicit_route_api_key"] = True
     _apply_custom_provider_extras(custom_provider, target_model, result)
-    # OpenCode-family custom providers (opencode-go/zen names, or opencode.ai hosts) serve models
-    # on different API surfaces — a static api_mode 503s for /v1/responses-only models. Re-derive
-    # api_mode from the model and normalize /v1 like the built-in paths.
-    family = _opencode_family_for_custom(requested_provider, base_url)
+    # Re-apply OpenCode shaping on the final result too (covers monkeypatched pool returns).
     if family is not None and not custom_provider.get("api_mode"):
-        from hermes_cli.models import normalize_opencode_base_url, opencode_model_api_mode
-        effective_model = str(target_model or custom_provider.get("model") or rp._get_model_config().get("default") or "").strip()
-        if effective_model:
-            result["api_mode"] = opencode_model_api_mode(family, effective_model)
+        from hermes_cli.models import normalize_opencode_base_url
+        if effective_api_mode:
+            result["api_mode"] = effective_api_mode
         result["base_url"] = normalize_opencode_base_url(family, result["api_mode"], result["base_url"])
     return result

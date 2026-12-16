@@ -57,30 +57,64 @@ def _get_custom_provider_entries() -> list[dict]:
     return result
 
 
+def _raw_provider_entries() -> list[dict]:
+    """Enabled ``providers:`` entries pre-deduplication, with durable and legacy pool IDs."""
+    try:
+        from hermes_cli.config import load_config
+        from hermes_cli.config_providers import providers_dict_to_custom_providers
+        config = load_config()
+    except (ImportError, OSError, RuntimeError, TypeError, ValueError):
+        return []
+    result: list[dict] = []
+    providers_map = config.get("providers") if isinstance(config, dict) else None
+    for entry in providers_dict_to_custom_providers(providers_map):
+        name = entry.get("name") if isinstance(entry, dict) else None
+        if isinstance(name, str) and name.strip():
+            result.append({
+                **entry, "name": name.strip(),
+                "pool_key": f"{CUSTOM_POOL_PREFIX}{_normalize_custom_pool_name(name)}",
+                "provider_key": str(entry.get("provider_key", "") or "").strip()})
+    return result
+
+
 def _configured_provider_entry(provider: str) -> dict | None:
-    """Resolve a canonical ``providers.<key>`` entry."""
+    """Resolve a canonical ``providers.<key>`` entry (raw ``providers:`` first, pre-dedup)."""
     normalized = (provider or "").strip().lower()
     if not normalized or normalized.startswith(CUSTOM_POOL_PREFIX):
         return None
-    return next((e for e in _get_custom_provider_entries() if e["provider_key"].lower() == normalized), None)
+    for entries in (_raw_provider_entries(), _get_custom_provider_entries()):
+        hit = next((e for e in entries if e["provider_key"].lower() == normalized), None)
+        if hit is not None:
+            return hit
+    return None
 
 
 def _resolve_custom_provider_input(raw: str) -> str | None:
-    """Resolve legacy names and keyed providers to their credential-pool ID."""
+    """Resolve legacy names and keyed providers to their credential-pool ID.
+    Checks exact ``provider_key`` across raw ``providers:`` (pre-dedup) and compatible entries
+    before falling back to display ``name``, keeping ambiguous/shared display names on
+    ``custom:<name>``."""
     normalized = (raw or "").strip().lower().replace(" ", "-")
     if not normalized:
         return None
     if normalized.startswith(CUSTOM_POOL_PREFIX):
         return normalized
-    for entry in _get_custom_provider_entries():
-        # ``providers:`` entries already have a durable runtime slug; keep credentials under it
-        # instead of leaking the legacy ``custom:`` identity into auth.json and discovery.
-        provider_key = entry["provider_key"].lower()
-        if provider_key and provider_key == normalized:
-            return provider_key
-        if _normalize_custom_pool_name(entry["name"]) == normalized:
-            return provider_key or entry["pool_key"]
-    return None
+    compat_entries = _get_custom_provider_entries()
+    for entries in (_raw_provider_entries(), compat_entries):
+        for entry in entries:
+            # ``providers:`` entries already have a durable runtime slug; keep credentials under it
+            # instead of leaking the legacy ``custom:`` identity into auth.json and discovery.
+            provider_key = entry["provider_key"].lower()
+            if provider_key and provider_key == normalized:
+                return provider_key
+    name_matches = [entry for entry in compat_entries if _normalize_custom_pool_name(entry["name"]) == normalized]
+    if not name_matches:
+        return None
+    pool_key = name_matches[0]["pool_key"]
+    from agent.custom_entry_pool import custom_pool_is_shared
+    if len(name_matches) > 1 or custom_pool_is_shared(pool_key):
+        return pool_key
+    return name_matches[0]["provider_key"].lower() or pool_key
 
 
 _PROVIDER_ALIASES = {
@@ -142,7 +176,10 @@ def _resolve_listed_pool(provider: str) -> str:
 
 
 def _migrate_legacy_custom_pool_key(provider: str, legacy_key: str) -> None:
-    """Move a keyed provider's old ``custom:`` pool into its runtime slug."""
+    """Move a keyed provider's old ``custom:`` pool into its runtime slug (never a shared pool)."""
+    from agent.custom_entry_pool import custom_pool_is_shared
+    if custom_pool_is_shared(legacy_key):
+        return
     with auth_mod._auth_store_lock():
         auth_store = auth_mod._load_auth_store()
         credential_pool = auth_store.get("credential_pool")
@@ -494,6 +531,25 @@ def auth_add_command(args) -> None:
         _migrate_legacy_custom_pool_key(provider, configured_provider["pool_key"])
 
     is_custom = provider.startswith(CUSTOM_POOL_PREFIX)
+    if is_custom:
+        from agent.custom_entry_pool import custom_pool_is_shared, raw_custom_pool_owners
+        if custom_pool_is_shared(provider):
+            alternatives: set[str] = set()
+            for owner in raw_custom_pool_owners(provider):
+                slug = str(owner.get("provider_key") or "").strip()
+                if slug and slug.lower() != provider and not custom_pool_is_shared(slug):
+                    alternatives.add(slug)
+                    continue
+                name = _normalize_custom_pool_name(str(owner.get("name") or ""))
+                fallback_key = f"{CUSTOM_POOL_PREFIX}{name}" if name else ""
+                if fallback_key and fallback_key != provider and not custom_pool_is_shared(fallback_key):
+                    alternatives.add(fallback_key)
+            slugs = sorted(alternatives)
+            hint = f" Use a specific provider id instead: {', '.join(slugs)}." if slugs else ""
+            raise SystemExit(
+                f"Provider '{provider}' matches multiple configured custom endpoints and cannot "
+                f"record a single endpoint URL.{hint}"
+            )
     requested_type = str(getattr(args, "auth_type", "") or "").strip().lower()
     if requested_type == "api-key":
         requested_type = AUTH_TYPE_API_KEY
@@ -622,6 +678,7 @@ def auth_list_command(args) -> None:
         credential_pool = auth_mod._load_auth_store().get("credential_pool")
         providers = sorted({
             *(pid for pid, _ in canonical_registry_rows()), "openrouter", *list_custom_pool_providers(),
+            *(e["provider_key"] for e in _raw_provider_entries() if e["provider_key"]),
             *(e["provider_key"] for e in _get_custom_provider_entries() if e["provider_key"]),
             *(credential_pool.keys() if isinstance(credential_pool, dict) else ())})
     for provider in providers:

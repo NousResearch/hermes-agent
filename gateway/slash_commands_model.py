@@ -87,6 +87,7 @@ class _ModelSwitchContext:
     route_provider: Optional[str] = None
     current_base_url: str = ""
     current_api_key: str = ""
+    current_explicit_route_api_key: bool = False
     user_provs: Any = None
     custom_provs: Any = None
     excluded_provs: list = dataclasses.field(default_factory=list)
@@ -124,6 +125,7 @@ class _ModelSwitchContext:
             self.route_provider = override.get("provider", self.route_provider)
             self.current_base_url = override.get("base_url", self.current_base_url)
             self.current_api_key = override.get("api_key", self.current_api_key)
+            self.current_explicit_route_api_key = bool(override.get("explicit_route_api_key"))
 
 
 
@@ -170,6 +172,7 @@ class GatewayModelCommandsMixin:
             current_api_key=ctx.current_api_key, is_global=ctx.persist_global,
             explicit_provider=explicit_provider, user_providers=ctx.user_provs,
             custom_providers=ctx.custom_provs,
+            **({"current_explicit_route_api_key": True} if ctx.current_explicit_route_api_key else {}),
         )
         if not result.success:
             return None, t("gateway.model.error_prefix", error=result.error_message)
@@ -195,10 +198,15 @@ class GatewayModelCommandsMixin:
         if cached_agent is None:
             return None
         try:
+            is_codex = result.api_mode == "codex_app_server"
             cached_agent.switch_model(
-                new_model=result.new_model, new_provider=result.target_provider,
+                new_model=result.new_model,
+                new_provider=(getattr(result, "runtime_provider", "") if is_codex else "") or result.target_provider,
                 api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode,
                 capabilities=getattr(result, "runtime_capabilities", None),
+                requested_provider=result.target_provider,
+                codex_model_provider=(getattr(result, "codex_model_provider", "") if is_codex else "") or None,
+                **({"explicit_route_api_key": True} if getattr(result, "explicit_route_api_key", False) else {}),
             )
         except Exception as exc:
             logger.warning(
@@ -247,14 +255,23 @@ class GatewayModelCommandsMixin:
             f"{'This override applies to the next turn only. ' if one_turn else ''}"
             f"Adjust your self-identification accordingly.]"
         )
-        self._session_model_overrides[ctx.session_key] = {
-            "model": result.new_model, "provider": result.target_provider, "api_key": result.api_key,
+        override = {
+            "model": result.new_model, "provider": result.target_provider,
+            "requested_provider": result.target_provider, "api_key": result.api_key,
             "base_url": result.base_url, "api_mode": result.api_mode,
             # Catalog alias names carry no credential authority; only a direct alias endpoint does.
             "owns_credentials": result.alias_endpoint_applied,
             "request_overrides": dict(result.request_overrides or {}),
             "capabilities": dict(result.runtime_capabilities or {}),
         }
+        if getattr(result, "explicit_route_api_key", False):
+            override["explicit_route_api_key"] = True
+        if result.api_mode == "codex_app_server":
+            if getattr(result, "runtime_provider", ""):
+                override["runtime_provider"] = result.runtime_provider
+            if getattr(result, "codex_model_provider", ""):
+                override["codex_model_provider"] = result.codex_model_provider
+        self._session_model_overrides[ctx.session_key] = override  # ty: ignore[missing-attribute]
         if one_turn:
             # A repeated --once before the turn runs must keep the EARLIEST snapshot: the later
             # command's snapshot is the first temporary model, not the user's standing override.

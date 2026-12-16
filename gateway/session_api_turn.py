@@ -527,6 +527,7 @@ def observe_api_controls(admitted, sink):
 
 def prepare_api_execution(authority, ref, payload):
     adapter = check_api_turn(authority, ref, payload)
+    live = authority.sessions[ref.session_id]
     data = payload.get('api_turn_v1')
     settings = data['settings'] if data else api_settings(authority, ref)
     content = payload['text']
@@ -538,7 +539,7 @@ def prepare_api_execution(authority, ref, payload):
             'relay_metadata': data.get('relay_metadata') if data else None,
             'resume_unanswered': bool(data and data.get('resume_unanswered')),
             'durable_approvals': bool(data and data.get('durable_approvals')),
-            'live': authority.sessions[ref.session_id]}
+            'live': live, 'gateway_session_key': live.route, 'session_id': ref.session_id}
 
 
 def _api_observers(authority, session_id):
@@ -642,9 +643,10 @@ def api_runtime_locked():
     return current if current and current['settings'].get('confirmed_runtime_lock') else None
 
 
-def prepare_api_runtime(model, runtime_kwargs):
+def prepare_api_runtime(model, runtime_kwargs, *, gateway_session_key=None, session_id=None):
     current = api_execution.get()
     if current is None:
+        runtime_kwargs.pop('codex_native_route', None)
         return model, runtime_kwargs
     options = current['settings']
     route = options.get('route')
@@ -655,7 +657,8 @@ def prepare_api_runtime(model, runtime_kwargs):
         requested_model=options.get('requested_model'), requested_provider=options.get('requested_provider'),
         route=route, session_model=options.get('session_model'),
         confirmed_runtime_lock=bool(options.get('confirmed_runtime_lock')),
-        gateway_session_key=None, session_id=None)
+        gateway_session_key=gateway_session_key or current.get('gateway_session_key'),
+        session_id=session_id or current.get('session_id'))
     if options.get('confirmed_runtime_lock'):
         # The lock's provider as the catalog resolved it (a named ``providers:`` entry -> ``custom``):
         # the settled turn is checked against this, not the request's alias (#148601).

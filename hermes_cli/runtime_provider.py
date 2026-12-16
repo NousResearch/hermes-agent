@@ -340,19 +340,132 @@ def _api_key_provider_api_mode(provider: str, model_cfg: dict[str, Any], api_key
     return _configured_or_fallback_api_mode(provider, model_cfg, base_url, effective_model, opencode_by_model=opencode_by_model)
 
 
+_ENTRY_UNSET: Any = object()
+
+
+def _named_custom_codex_id(
+    requested_provider: str, *, base_url: str = "", explicit_base_url: str = "",
+    api_mode: str = "", source: str = "", entry: Any = _ENTRY_UNSET,
+) -> Optional[str]:
+    """Codex ``[model_providers.<id>]`` when the resolved custom runtime targets that entry's
+    configured endpoint (not an explicit launch/alias override pointing elsewhere or a managed
+    local server)."""
+    if source == "local-runtime":
+        return None
+    resolved_entry = (_get_named_custom_provider(requested_provider) if requested_provider else None) if entry is _ENTRY_UNSET else entry
+    if not resolved_entry:
+        return None
+    entry_url = str(resolved_entry.get("base_url") or "").strip()
+    if entry_url:
+        from hermes_cli.route_identity import normalize_route_base_url
+        entry_norm = normalize_route_base_url(entry_url)
+        if explicit_base_url:
+            if normalize_route_base_url(explicit_base_url) != entry_norm:
+                return None
+        elif base_url:
+            rt_norm = normalize_route_base_url(base_url)
+            if rt_norm != entry_norm:
+                from hermes_cli.models import normalize_opencode_base_url
+                from hermes_cli.runtime_provider_custom import _custom_entry_opencode_family
+                family = (
+                    _custom_entry_opencode_family(resolved_entry, entry_url, requested_provider)
+                    if not (resolved_entry.get("api_mode") or resolved_entry.get("transport")) else None
+                )
+                modes = (api_mode,) if api_mode else ("chat_completions", "anthropic_messages")
+                expected = {
+                    normalize_route_base_url(normalize_opencode_base_url(family, m, entry_url))
+                    for m in modes
+                } if family is not None else set()
+                if rt_norm not in expected:
+                    return None
+    return _codex_provider_id_from_entry(requested_provider, resolved_entry)
+
+
 def _maybe_apply_codex_app_server_runtime(*, provider: str, api_mode: str, model_cfg: Optional[dict[str, Any]],
-                                          requested_provider: str = "") -> str:
+                                          requested_provider: str = "", base_url: str = "",
+                                          explicit_base_url: str = "", source: str = "",
+                                          entry: Any = _ENTRY_UNSET) -> str:
     """Opt-in rewrite to "codex_app_server" via ``model.openai_runtime``. Eligible: ``openai`` /
-    ``openai-codex``, and a configured named custom provider (``providers.<name>``) whose id codex
-    looks up in its own ``[model_providers.<name>]`` table (#75186). Anonymous ``custom`` has no
-    stable id and stays ineligible. No-op when unset, "auto", or empty. Applied once, on the
-    runtime ``resolve_runtime_provider`` picked — never inside an individual ladder rung."""
+    ``openai-codex``, and a configured named custom provider (``providers.<name>``) whose resolved
+    URL still matches the entry's URL so codex's ``[model_providers.<name>]`` table (#75186) points
+    at the right host. Anonymous ``custom`` and explicit URL overrides off a named entry (including
+    user-defined ``providers.openai`` / ``providers.openai-codex``) stay HTTP. No-op when unset,
+    "auto", or empty. Applied once, on the runtime ``resolve_runtime_provider`` picked."""
     if not model_cfg or str(model_cfg.get("openai_runtime") or "").strip().lower() != "codex_app_server":
         return api_mode
-    if provider in {"openai", "openai-codex"} or requested_provider in {"openai", "openai-codex"} \
-            or (provider == "custom" and codex_model_provider_id(requested_provider)):
+    if provider == "custom":
+        resolved_entry = (_get_named_custom_provider(requested_provider) if requested_provider else None) if entry is _ENTRY_UNSET else entry
+        if source.startswith("custom_provider:") or resolved_entry is not None:
+            if _named_custom_codex_id(requested_provider, base_url=base_url,
+                                      explicit_base_url=explicit_base_url, api_mode=api_mode,
+                                      source=source, entry=resolved_entry):
+                return "codex_app_server"
+            return api_mode
+    if provider in {"openai", "openai-codex"} or requested_provider in {"openai", "openai-codex"}:
         return "codex_app_server"
     return api_mode
+
+
+def _apply_codex_app_server_overlay(
+    runtime: dict[str, Any],
+    *,
+    model_cfg: Optional[dict[str, Any]],
+    requested_provider: str = "",
+    explicit_base_url: Optional[str] = None,
+    entry: Any = _ENTRY_UNSET,
+) -> dict[str, Any]:
+    """Apply ``model.openai_runtime: codex_app_server`` once to a resolved runtime and pin its
+    codex ``modelProvider`` id against the active/frozen config."""
+    current_mode = runtime.get("api_mode") or ""
+    source = str(runtime.get("source") or "")
+    base_url = str(runtime.get("base_url") or "")
+    explicit_url = str(explicit_base_url or "").strip()
+    req = requested_provider or str(runtime.get("requested_provider") or "")
+    resolved_entry = (
+        (_get_named_custom_provider(req) if runtime.get("provider") == "custom" and req else None)
+        if entry is _ENTRY_UNSET
+        else entry
+    )
+    maybe_entry = resolved_entry if requested_provider == req else (None if not requested_provider else _ENTRY_UNSET)
+    api_mode = _maybe_apply_codex_app_server_runtime(
+        provider=runtime.get("provider", ""),
+        api_mode=current_mode,
+        model_cfg=model_cfg,
+        requested_provider=requested_provider,
+        base_url=base_url,
+        explicit_base_url=explicit_url,
+        source=source,
+        entry=maybe_entry,
+    )
+    provider_id = (
+        _named_custom_codex_id(req, base_url=base_url, explicit_base_url=explicit_url,
+                               api_mode=current_mode, source=source, entry=resolved_entry)
+        if api_mode == "codex_app_server" and runtime.get("provider") == "custom"
+        else None
+    )
+    if api_mode != current_mode:
+        if provider_id:
+            logger.info(
+                "model.openai_runtime=codex_app_server overrides the %s runtime (source=%s); codex resolves "
+                "[model_providers.%s] (base_url/env_key) from its own config",
+                runtime.get("provider"),
+                runtime.get("source"),
+                provider_id,
+            )
+        else:
+            logger.info(
+                "model.openai_runtime=codex_app_server overrides the %s runtime (source=%s); its credential/endpoint "
+                "is not used — the app-server authenticates with its own login",
+                runtime.get("provider"),
+                runtime.get("source"),
+            )
+        runtime["api_mode"] = api_mode
+    if api_mode == "codex_app_server" or resolved_entry is not None:
+        declared_url = (explicit_url or str((resolved_entry or {}).get("base_url") or "") or base_url).strip()
+        runtime["codex_native_route"] = (current_mode, base_url, declared_url)
+    if provider_id:
+        runtime["codex_model_provider"] = provider_id
+    return runtime
 
 
 # ── base_url / credential helpers ──────────────────────────────────────────────────────────
@@ -684,7 +797,7 @@ def resolve_requested_provider(requested: Optional[str] = None) -> str:
 # ── extracted collaborators (re-exported; see module docstring) ────────────────────────────
 
 from hermes_cli.runtime_provider_custom import (
-    _LLAMACPP_ALIASES, _apply_custom_provider_extras, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
+    _LLAMACPP_ALIASES, _apply_custom_provider_extras, _codex_provider_id_from_entry, _custom_provider_request_overrides, _filter_capabilities, _find_custom_identity,
     _get_named_custom_provider, _lift_common_custom_fields, _lift_extra_headers,
     _lift_model_capabilities, _normalize_base_url_for_match, _normalize_custom_provider_name, _resolve_named_custom_runtime,
     _try_resolve_from_custom_pool, canonical_custom_identity, codex_model_provider_id, expand_direct_api_alias,
@@ -836,13 +949,15 @@ def choose_pool_key(pool: Optional[CredentialPool], provider: str, *, model: Opt
     if pool is None or not pool.has_credentials():
         return None
     model = model or None
-    where = {"endpoint_url": endpoint_url} if endpoint_url else {}  # a direct pick calls the pool exactly as before
     if mode == "select":
-        entry = pool.select(model=model, **where)
+        entry = pool.select(model=model, endpoint_url=endpoint_url) if endpoint_url else pool.select(model=model)
     elif mode == "choose":
-        entry = pool.choose(model=model, as_called=as_called, **where)
+        entry = (
+            pool.choose(model=model, as_called=as_called, endpoint_url=endpoint_url)
+            if endpoint_url else pool.choose(model=model, as_called=as_called)
+        )
     else:
-        entry = pool.peek(model=model, **where)
+        entry = pool.peek(model=model, endpoint_url=endpoint_url) if endpoint_url else pool.peek(model=model)
     if entry is None:
         return None
     api_key = _pool_entry_api_key(entry)
@@ -1339,15 +1454,10 @@ def _tag(runtime: Optional[dict[str, Any]], requested_provider: str) -> Optional
 
 
 def _named_custom_rung(requested_provider, explicit_api_key, explicit_base_url, target_model) -> Optional[dict[str, Any]]:
-    """Rung 3: a configured named custom provider. Honours the ``model.openai_runtime`` opt-in like the
-    pool path does for openai/openai-codex (codex resolves the provider from its own config by id)."""
-    runtime = _tag(_resolve_named_custom_runtime(requested_provider=requested_provider, explicit_api_key=explicit_api_key,
-                                                explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
-    if runtime and runtime.get("provider") == "custom":
-        runtime["api_mode"] = _maybe_apply_codex_app_server_runtime(
-            provider="custom", api_mode=runtime.get("api_mode") or "chat_completions", model_cfg=_get_model_config(),
-            requested_provider=requested_provider)
-    return runtime
+    """Rung 3: a configured named custom provider, llamacpp alias, or bare-custom direct alias."""
+    return _tag(_resolve_named_custom_runtime(
+        requested_provider=requested_provider, explicit_api_key=explicit_api_key,
+        explicit_base_url=explicit_base_url, target_model=target_model), requested_provider)
 
 
 def _openrouter_fallback(requested_provider, explicit_api_key, explicit_base_url) -> dict[str, Any]:
@@ -1382,20 +1492,21 @@ def resolve_runtime_provider(*, requested: Optional[str] = None, explicit_api_ke
     # The pre-expansion name is what the codex_app_server overlay judges: ``openai`` is eligible,
     # the anonymous ``custom`` it expands to is not.
     requested_alias = requested_provider
+    raw_explicit_base_url = explicit_base_url
     requested_provider, explicit_base_url = expand_direct_api_alias(requested_provider, explicit_base_url)
     _raise_if_local_alias_missing_endpoint(requested_provider, explicit_base_url)
     runtime = next(r for r in _ladder_rungs(requested_provider, explicit_api_key, explicit_base_url, target_model) if r)
+    explicit_key_clean = explicit_api_key.strip() if isinstance(explicit_api_key, str) else ""
+    if explicit_key_clean and has_usable_secret(explicit_key_clean) and runtime.get("api_key") == explicit_key_clean:
+        runtime["explicit_route_api_key"] = True
     _raise_for_credentialless_bare_custom(requested_provider, runtime)
     # model.openai_runtime is applied ONCE, after the ladder: every rung (pool, OAuth store,
-    # explicit --api-key/--base-url, env key) hardcodes the wire api_mode for openai/openai-codex,
-    # so applying the opt-in inside one rung left the others on codex_responses (#115169).
-    api_mode = _maybe_apply_codex_app_server_runtime(
-        provider=runtime.get("provider", ""), api_mode=runtime.get("api_mode", ""), model_cfg=_get_model_config(),
-        requested_provider=requested_alias)
-    if api_mode != runtime.get("api_mode"):
-        logger.info("model.openai_runtime=codex_app_server overrides the %s runtime (source=%s); its credential/endpoint "
-                    "is not used — the app-server authenticates with its own login", runtime.get("provider"), runtime.get("source"))
-    runtime["api_mode"] = api_mode
+    # explicit --api-key/--base-url, env key, named custom) hardcodes its wire api_mode, so
+    # applying the opt-in inside one rung left the others on their wire mode (#115169, #161820).
+    _apply_codex_app_server_overlay(
+        runtime, model_cfg=_get_model_config(), requested_provider=requested_alias,
+        explicit_base_url=raw_explicit_base_url,
+    )
     from hermes_cli.runtime_provider_missing_key import raise_if_declared_key_missing
     raise_if_declared_key_missing(requested_provider, runtime, _get_model_config(), _FROZEN_RUNTIME_CONFIG.get(),
                                   explicit_api_key=explicit_api_key)

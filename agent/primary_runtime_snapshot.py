@@ -8,23 +8,52 @@ removed mid-session can't hand the session another account's key.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Optional
 
 from agent.custom_entry_pool import SNAPSHOT_OWNER_KEY, runtime_entry_owner
+
+
+def _agent_owner_provider(agent) -> Optional[str]:
+    """Durable owning ``providers.<key>`` for *agent*: active non-``custom:*`` pool slug,
+    else the matching pinned ``codex_model_provider`` id."""
+    from agent.credential_pool import CUSTOM_POOL_PREFIX
+    pool_prov = str(getattr(getattr(agent, "_credential_pool", None), "provider", None) or "").strip()
+    if pool_prov and not pool_prov.lower().startswith(CUSTOM_POOL_PREFIX):
+        return pool_prov
+    pin = getattr(agent, "_codex_model_provider_pin", None)
+    req = str(getattr(agent, "requested_provider", None) or getattr(agent, "provider", None) or "").strip().lower()
+    if isinstance(pin, tuple) and len(pin) == 2 and pin[0] == req and isinstance(pin[1], str) and pin[1].strip():
+        return pin[1].strip()
+    return None
+
+
+def primary_explicit_route_api_key(agent, rt: dict[str, Any] | None = None) -> bool:
+    """Whether the primary route snapshot *rt* owns an explicit launch/alias api_key."""
+    if isinstance(rt, dict) and "explicit_route_api_key" in rt:
+        return bool(rt["explicit_route_api_key"])
+    return bool(getattr(agent, "_pinned_route_api_key", False))
 
 
 def _snapshot_primary_runtime(agent):
     # Per-turn restoration snapshot: after a fallback, the next turn restores these so the
     # preferred model gets a fresh attempt.
     _cc = agent.context_compressor
+    agent._fallback_custom_owner = None
     agent._primary_runtime = {
         "model": agent.model,
         "provider": agent.provider,
         "requested_provider": agent.requested_provider,
-        SNAPSHOT_OWNER_KEY: runtime_entry_owner(agent.provider, agent.requested_provider, agent.base_url),
+        "codex_model_provider_pin": getattr(agent, "_codex_model_provider_pin", None),
+        SNAPSHOT_OWNER_KEY: runtime_entry_owner(
+            agent.provider, agent.requested_provider, agent.base_url,
+            api_mode=agent.api_mode,
+            pool_provider=_agent_owner_provider(agent),
+        ),
         "base_url": agent.base_url,
         "api_mode": agent.api_mode,
         "api_key": getattr(agent, "api_key", ""),
+        "has_credential_pool": getattr(agent, "_credential_pool", None) is not None,
+        "explicit_route_api_key": bool(getattr(agent, "_pinned_route_api_key", False)),
         "request_overrides": dict(getattr(agent, "request_overrides", {}) or {}),
         "client_kwargs": dict(agent._client_kwargs),
         "use_prompt_caching": agent._use_prompt_caching,
@@ -63,17 +92,26 @@ def live_pool_entry(agent, rt: dict[str, Any]) -> Any:
     return next((e for e in pool.entries() if getattr(e, "id", None) == entry_id), None)
 
 
-def _build_primary_runtime_snapshot(agent, api_mode) -> dict[str, Any]:
+def _build_primary_runtime_snapshot(agent, api_mode, *, explicit_route_api_key: bool | None = None) -> dict[str, Any]:
     """The ``_primary_runtime`` record that persists a switch across turns."""
     cc = getattr(agent, "context_compressor", None) or None
     rt = {
         "model": agent.model,
         "provider": agent.provider,
         "requested_provider": agent.requested_provider,
-        SNAPSHOT_OWNER_KEY: runtime_entry_owner(agent.provider, agent.requested_provider, agent.base_url),
+        "codex_model_provider_pin": getattr(agent, "_codex_model_provider_pin", None),
+        SNAPSHOT_OWNER_KEY: runtime_entry_owner(
+            agent.provider, agent.requested_provider, agent.base_url,
+            api_mode=agent.api_mode,
+            pool_provider=_agent_owner_provider(agent),
+        ),
         "base_url": agent.base_url,
         "api_mode": agent.api_mode,
         "api_key": getattr(agent, "api_key", ""),
+        "has_credential_pool": getattr(agent, "_credential_pool", None) is not None,
+        "explicit_route_api_key": bool(
+            getattr(agent, "_pinned_route_api_key", False) if explicit_route_api_key is None else explicit_route_api_key
+        ),
         "client_kwargs": dict(agent._client_kwargs),
         "use_prompt_caching": agent._use_prompt_caching,
         "use_native_cache_layout": agent._use_native_cache_layout,

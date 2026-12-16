@@ -587,7 +587,8 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
                 matched_keys = {
                     str(key).strip().lower() for key in custom_provider_pool_key_candidates(model_base_url)
                 }
-                if pool_key in matched_keys:
+                from agent.custom_entry_pool import custom_pool_is_shared
+                if pool_key in matched_keys and not custom_pool_is_shared(pool_key):
                     seed.upsert("model_config", {
                         "auth_type": AUTH_TYPE_API_KEY,
                         "access_token": model_api_key,

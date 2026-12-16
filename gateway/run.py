@@ -2077,7 +2077,7 @@ _CONVERSATION_SCOPED_STATE: tuple = (
     "_transcript_lag_streaks")
 
 
-def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
+def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None, *, include_route_metadata: bool = False) -> dict:
     """Resolve provider credentials for gateway-created AIAgent instances.
     ``resolve_runtime_provider()`` may fall back to env vars; behavioral config is config.yaml only.
     An ``AuthError`` from the primary walks the configured fallback chain through the shared
@@ -2099,7 +2099,7 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
     if fallback_entry is not None:
         # The entry's model is what this agent sends (#112600); the caller pops the notice (#74349).
         from agent.primary_auth_fallback import RUNTIME_KEY  # and the primary's failed login (#147212)
-        return {**_runtime_agent_kwargs(runtime), "model": fallback_entry["model"],
+        return {**_runtime_agent_kwargs(runtime, include_route_metadata=include_route_metadata), "model": fallback_entry["model"],
                 RUNTIME_KEY: runtime.get(RUNTIME_KEY),
                 "_fallback_notice": pre_agent_fallback_notice(
                     _primary_provider, _primary_model,
@@ -2111,22 +2111,22 @@ def _resolve_runtime_agent_kwargs(target_model: Optional[str] = None) -> dict:
         {k: v for k, v in capabilities.items() if isinstance(k, str) and isinstance(v, bool)}
         if isinstance(capabilities, dict) else {})
 
-    return {**_runtime_agent_kwargs(runtime), "capabilities": capabilities}
+    return {**_runtime_agent_kwargs(runtime, include_route_metadata=include_route_metadata), "capabilities": capabilities}
 
 
-def _runtime_agent_kwargs(runtime: dict) -> dict:
+def _runtime_agent_kwargs(runtime: dict, *, include_route_metadata: bool = False) -> dict:
     """AIAgent constructor kwargs shared by every runtime-provider resolution.
-    ``request_overrides`` passes through as resolved so the provider's request body reaches each turn."""
+    ``include_route_metadata=True`` (or ``route_metadata_scope``) attaches ``codex_native_route``."""
+    from hermes_cli.route_transport_override import include_route_metadata_enabled
+    keep_meta = include_route_metadata or include_route_metadata_enabled()
+    extra_keys = ("codex_model_provider", "explicit_route_api_key", "codex_native_route") if keep_meta else ("codex_model_provider", "explicit_route_api_key")
+    extra = {k: runtime[k] for k in extra_keys if runtime.get(k)}
     return {
-        "api_key": runtime.get("api_key"),
-        "base_url": runtime.get("base_url"),
-        "provider": runtime.get("provider"),
-        "requested_provider": runtime.get("requested_provider"),
-        "api_mode": runtime.get("api_mode"),
-        "command": runtime.get("command"),
-        "args": list(runtime.get("args") or []),
-        "credential_pool": runtime.get("credential_pool"),
-        "request_overrides": runtime.get("request_overrides")}
+        "api_key": runtime.get("api_key"), "base_url": runtime.get("base_url"),
+        "provider": runtime.get("provider"), "requested_provider": runtime.get("requested_provider"),
+        "api_mode": runtime.get("api_mode"), "command": runtime.get("command"),
+        "args": list(runtime.get("args") or []), "credential_pool": runtime.get("credential_pool"),
+        "request_overrides": runtime.get("request_overrides"), **extra}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -2224,7 +2224,7 @@ def _resolve_gateway_model_context(
         context_length=context_length, context_source=context_source)
 
 
-def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None, base_url: Optional[str] = None) -> dict:
+def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Optional[str] = None, base_url: Optional[str] = None, *, include_route_metadata: bool = False) -> dict:
     """Resolve runtime credentials for a specific provider (e.g. from channel override).
 
     ``target_model`` is the model the override will actually send: the ladder's model-keyed rungs
@@ -2236,7 +2236,7 @@ def _resolve_runtime_agent_kwargs_for_provider(provider: str, target_model: Opti
     except Exception as exc:
         raise RuntimeError(format_runtime_provider_error(exc)) from exc
     return {
-        **_runtime_agent_kwargs(runtime),
+        **_runtime_agent_kwargs(runtime, include_route_metadata=include_route_metadata),
         "request_overrides": dict(runtime.get("request_overrides") or {}),
         "capabilities": dict(runtime.get("capabilities") or {})}
 

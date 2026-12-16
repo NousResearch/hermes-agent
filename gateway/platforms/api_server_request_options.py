@@ -100,7 +100,9 @@ def resolve_agent_runtime(
             from hermes_cli.runtime_provider import _get_model_config
             runtime_kwargs = {"provider": _get_model_config().get("provider")}
         else:
-            runtime_kwargs = _resolve_runtime_agent_kwargs()
+            from hermes_cli.route_transport_override import route_metadata_scope
+            with route_metadata_scope():
+                runtime_kwargs = _resolve_runtime_agent_kwargs()
     except RuntimeError as exc:
         raise _ProviderAuthResolutionError(str(exc)) from exc
     # A fallback runtime's own ``model`` overrides config and must not collide with the spread.

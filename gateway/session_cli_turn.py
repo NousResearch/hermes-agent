@@ -110,25 +110,56 @@ def rebind_model_override(message_id, override):
     return True
 
 
+def _codex_provider_id(provider: str, config: dict | None) -> str | None:
+    if not provider:
+        return None
+    from hermes_cli.runtime_provider_custom import codex_model_provider_id
+    if isinstance(config, dict) and config:
+        return codex_model_provider_id(provider, config=config)
+    return codex_model_provider_id(provider)
+
+
 def one_turn_runtime(override, model, runtime_kwargs, config):
     """``(model, runtime_kwargs)`` of a committed ``model_override`` for this one turn, resolved by the
     same ``switch_model`` pipeline ``/model`` uses against the session's current route. Nothing is
     written: the session's route, policy and cached agent are untouched, so the next turn runs its own
     route again (main's ``/model --once`` restore). Raises ``RuntimeError`` with the switch's own
     sentence when the target cannot be resolved; the caller fails the turn with it."""
+    from contextlib import nullcontext
     from hermes_cli.config import get_compatible_custom_providers
     from hermes_cli.model_switch import switch_model
-    result = switch_model(
-        raw_input=override['model'], current_provider=runtime_kwargs.get('provider') or '',
-        current_model=model or '', current_base_url=runtime_kwargs.get('base_url') or '',
-        current_api_key=runtime_kwargs.get('api_key') or '', is_global=False,
-        explicit_provider=override.get('provider', ''), user_providers=(config or {}).get('providers'),
-        custom_providers=get_compatible_custom_providers(config or {}))
+    from hermes_cli.runtime_provider import frozen_runtime_config
+    current_provider = (runtime_kwargs.get('provider') or '').strip()
+    current_requested = (runtime_kwargs.get('requested_provider') or '').strip()
+    current_norm, current_req_norm = current_provider.lower(), current_requested.lower()
+    current_codex_id = runtime_kwargs.get('codex_model_provider') or (
+        _codex_provider_id(current_requested, config) if current_norm == 'custom' and current_req_norm else None
+    )
+    is_named_custom = current_norm == 'custom' and (
+        current_codex_id is not None or current_req_norm.startswith('custom:')
+    )
+    logical_current = current_requested if is_named_custom else current_provider
+    scope = frozen_runtime_config(config) if isinstance(config, dict) and config else nullcontext()
+    with scope:
+        result = switch_model(
+            raw_input=override['model'], current_provider=logical_current,
+            current_model=model or '', current_base_url=runtime_kwargs.get('base_url') or '',
+            current_api_key=runtime_kwargs.get('api_key') or '', is_global=False,
+            explicit_provider=override.get('provider', ''), user_providers=(config or {}).get('providers'),
+            custom_providers=get_compatible_custom_providers(config or {}),
+            **({'current_explicit_route_api_key': True} if runtime_kwargs.get('explicit_route_api_key') else {}))
     if not result.success:
         raise RuntimeError(result.error_message or f"model {override['model']!r} could not be resolved")
     runtime = dict(runtime_kwargs)
-    current_provider = runtime_kwargs.get('provider') or ''
-    same_provider = (result.target_provider or '').strip().lower() == current_provider.strip().lower()
+    target_norm = (result.target_provider or '').strip().lower()
+    target_codex_id = _codex_provider_id(result.target_provider, config)
+    same_provider = (
+        (target_norm == current_norm and not is_named_custom)
+        or (is_named_custom and (
+            target_norm == current_req_norm
+            or (current_codex_id is not None and target_codex_id == current_codex_id)
+        ))
+    )
     # Only a ``model_aliases`` entry with its own ``base_url`` routes away from the session, as switch_model
     # applied it to this result (``_apply_direct_alias_endpoint``); a built-in shortcut, an endpointless entry
     # or a process provider's declared id names a model like a plain pick.
@@ -140,20 +171,36 @@ def one_turn_runtime(override, model, runtime_kwargs, config):
         # default host, not this session's endpoint, and the session's wire stays.
         from hermes_cli.model_switch import model_derived_api_mode
         from hermes_cli.models import normalize_opencode_base_url, opencode_provider_family
-        if model_derived_api_mode(result.target_provider, result.new_model) is not None and result.api_mode:
+        if (runtime.get('api_mode') != 'codex_app_server'
+                and model_derived_api_mode(result.target_provider, result.new_model) is not None and result.api_mode):
             runtime['api_mode'] = result.api_mode
         api_mode = runtime.get('api_mode') or None
         runtime['api_mode'] = api_mode
-        if runtime.get('base_url') and opencode_provider_family(result.target_provider):
+        if api_mode != 'codex_app_server' and runtime.get('base_url') and opencode_provider_family(result.target_provider):
             runtime['base_url'] = normalize_opencode_base_url(result.target_provider, api_mode, runtime['base_url'])
+        if is_named_custom and api_mode == 'codex_app_server':
+            runtime.update(provider='custom', requested_provider=current_requested)
+        else:
+            runtime.pop('codex_model_provider', None)
+            runtime.update(provider=result.target_provider, requested_provider=result.target_provider)
     else:
         # A different provider, or an alias that names its own endpoint and key (``model_aliases``), does
-        # not keep this session's pool, endpoint, or key: the route ``switch_model`` resolved runs whole.
+        # not keep this session's pool, endpoint, key, or pinned codex modelProvider: the route
+        # ``switch_model`` resolved runs whole.
+        runtime.pop('codex_model_provider', None)
+        if getattr(result, 'explicit_route_api_key', False):
+            runtime['explicit_route_api_key'] = True
+        else:
+            runtime.pop('explicit_route_api_key', None)
         runtime.update(credential_pool=None, command=None, args=[],
                        api_key=result.api_key, base_url=result.base_url, api_mode=result.api_mode or None,
                        request_overrides=dict(result.request_overrides or {}),
                        capabilities=dict(result.runtime_capabilities or {}))
-    runtime.update(provider=result.target_provider, requested_provider=result.target_provider)
+        if target_codex_id is not None and runtime.get('api_mode') == 'codex_app_server':
+            runtime.update(provider='custom', requested_provider=result.target_provider,
+                           codex_model_provider=target_codex_id)
+        else:
+            runtime.update(provider=result.target_provider, requested_provider=result.target_provider)
     return result.new_model, runtime
 
 

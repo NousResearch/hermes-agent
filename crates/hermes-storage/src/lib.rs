@@ -16,7 +16,7 @@ pub use models::{
     SearchHit, SessionStop,
 };
 pub use schema::SCHEMA_VERSION;
-pub use store::StateStore;
+pub use store::{StateStore, WebhookEventClaim, WebhookEventStatus};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -1487,5 +1487,205 @@ mod tests {
                 .message_count,
             THREADS * PER_THREAD
         );
+    }
+
+    #[test]
+    fn webhook_event_claims_are_durable_terminal_and_explicitly_releasable() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("webhooks.db");
+        let store = StateStore::open(&database).unwrap();
+
+        assert_eq!(
+            store
+                .claim_webhook_event("whatsapp", "wamid.1", 100, 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event("whatsapp", "wamid.1", 101, 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        assert!(
+            store
+                .finish_webhook_event("whatsapp", "wamid.1", WebhookEventStatus::Completed, 102)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event("generic", "shared-id", 100, 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event("generic", "shared-id", 101, 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+
+        assert_eq!(
+            store
+                .claim_webhook_event("generic", "retryable", 100, 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert!(store.release_webhook_event("generic", "retryable").unwrap());
+        assert!(!store.release_webhook_event("generic", "retryable").unwrap());
+        assert_eq!(
+            store
+                .claim_webhook_event("generic", "retryable", 103, 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert!(
+            store
+                .finish_webhook_event("generic", "retryable", WebhookEventStatus::Failed, 104)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event("generic", "retryable", 105, 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        drop(store);
+
+        let reopened = StateStore::open(&database).unwrap();
+        assert_eq!(
+            reopened
+                .claim_webhook_event("whatsapp", "wamid.1", 200, 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        assert_eq!(
+            reopened
+                .claim_webhook_event("generic", "retryable", 200, 600)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        assert_eq!(
+            reopened
+                .claim_webhook_event("whatsapp", "wamid.1", 701, 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed,
+            "expired rows are pruned before a bounded retry window"
+        );
+    }
+
+    #[test]
+    fn webhook_event_ids_are_bounded_and_exclude_controls() {
+        let store = StateStore::open_in_memory().unwrap();
+        for event_id in [
+            "",
+            "   ",
+            "\t",
+            "line\nbreak",
+            "nul\0byte",
+            &"a".repeat(257),
+        ] {
+            assert!(
+                store
+                    .claim_webhook_event("webhook", event_id, 100, 600)
+                    .is_err(),
+                "accepted invalid event id"
+            );
+        }
+        for platform in ["", "   ", "bad\nplat", &"p".repeat(65)] {
+            assert!(
+                store
+                    .claim_webhook_event(platform, "valid-id", 100, 600)
+                    .is_err(),
+                "accepted invalid platform"
+            );
+        }
+        assert_eq!(
+            store
+                .claim_webhook_event(&"p".repeat(64), &"é".repeat(128), 100, 600)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+    }
+
+    #[test]
+    fn webhook_event_row_cap_preserves_processing_and_fails_closed_when_full() {
+        let store = StateStore::open_in_memory().unwrap();
+        // Fill cap = 3 with one active `processing` row and two terminal rows.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "proc-1", 10, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "done-1", 20, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert!(
+            store
+                .finish_webhook_event("webhook", "done-1", WebhookEventStatus::Completed, 21)
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "done-2", 30, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert!(
+            store
+                .finish_webhook_event("webhook", "done-2", WebhookEventStatus::Failed, 31)
+                .unwrap()
+        );
+
+        // Even with a backdated created_at = 1, the new claim evicts oldest terminal
+        // row `done-1` — NOT `proc-1` and NOT itself!
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "proc-2", 1, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "proc-1", 40, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "proc-2", 40, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Duplicate
+        );
+        // `done-1` was evicted, so claiming it again succeeds by evicting `done-2`.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "proc-3", 50, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::Claimed
+        );
+
+        // Now all 3 rows are active `processing` (`proc-1`, `proc-2`, `proc-3`).
+        // A new claim must fail closed with CapacityExceeded without evicting any row,
+        // even far past TTL.
+        assert_eq!(
+            store
+                .claim_webhook_event_with_cap("webhook", "overflow", 10_000, 600, 3)
+                .unwrap(),
+            WebhookEventClaim::CapacityExceeded
+        );
+        for active in ["proc-1", "proc-2", "proc-3"] {
+            assert_eq!(
+                store
+                    .claim_webhook_event_with_cap("webhook", active, 10_000, 600, 3)
+                    .unwrap(),
+                WebhookEventClaim::Duplicate,
+                "active processing row {active} must remain intact"
+            );
+        }
     }
 }

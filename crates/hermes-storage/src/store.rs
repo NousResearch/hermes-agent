@@ -39,6 +39,40 @@ const CRON_RUN_COLUMNS: &str = "id, job_id, started_at, finished_at, status, sum
 const COMPRESSION_COLUMNS: &str =
     "id, session_id, before_count, after_count, summary_note, created_at";
 
+const WEBHOOK_EVENT_PRUNE_LIMIT: usize = 1_000;
+const WEBHOOK_EVENT_MAX_ROWS: i64 = 100_000;
+const MAX_WEBHOOK_PLATFORM_BYTES: usize = 64;
+const MAX_WEBHOOK_EVENT_ID_BYTES: usize = 256;
+
+/// Terminal state for a claimed webhook event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebhookEventStatus {
+    /// The agent turn completed successfully.
+    Completed,
+    /// Processing started but did not complete; retries remain suppressed.
+    Failed,
+}
+
+impl WebhookEventStatus {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+/// Result of atomically claiming a provider webhook event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebhookEventClaim {
+    /// This caller owns the new `processing` row.
+    Claimed,
+    /// A processing, completed, or failed row already exists.
+    Duplicate,
+    /// The ledger remains at its row cap after bounded eviction of non-processing rows.
+    CapacityExceeded,
+}
+
 /// Internal conversion error attached to `rusqlite` column failures.
 #[derive(Debug, thiserror::Error)]
 enum StorageErr {
@@ -160,6 +194,159 @@ impl StateStore {
             .query_row("SELECT 1", [], |row| row.get::<_, i64>(0))
             .storage()?;
         Ok(())
+    }
+
+    /// Atomically claim a webhook event, pruning a bounded number of expired
+    /// terminal (`completed` or `failed`) rows.
+    ///
+    /// Existing `processing`, `completed`, and `failed` rows are all treated as
+    /// duplicates while retained. Expired `completed` and `failed` rows older
+    /// than `ttl_secs` are pruned in bounded batches (up to
+    /// `WEBHOOK_EVENT_PRUNE_LIMIT` per call). Active `processing` rows are never
+    /// pruned or evicted; if the table stays at capacity after bounded eviction
+    /// of non-processing rows, returns [`WebhookEventClaim::CapacityExceeded`]
+    /// without inserting a new row or dropping any active claim.
+    pub fn claim_webhook_event(
+        &self,
+        platform: &str,
+        event_id: &str,
+        now_secs: i64,
+        ttl_secs: i64,
+    ) -> HermesResult<WebhookEventClaim> {
+        self.claim_webhook_event_with_cap(
+            platform,
+            event_id,
+            now_secs,
+            ttl_secs,
+            WEBHOOK_EVENT_MAX_ROWS,
+        )
+    }
+
+    #[cfg_attr(not(test), allow(clippy::too_many_arguments))]
+    pub(crate) fn claim_webhook_event_with_cap(
+        &self,
+        platform: &str,
+        event_id: &str,
+        now_secs: i64,
+        ttl_secs: i64,
+        max_rows: i64,
+    ) -> HermesResult<WebhookEventClaim> {
+        validate_webhook_platform(platform)?;
+        validate_webhook_event_id(event_id)?;
+        let prune_limit = usize_to_i64(WEBHOOK_EVENT_PRUNE_LIMIT)?;
+        let cutoff = now_secs.saturating_sub(ttl_secs.max(0));
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        transaction
+            .execute(
+                "DELETE FROM webhook_events WHERE rowid IN (
+                     SELECT rowid FROM webhook_events
+                     WHERE status != 'processing' AND created_at < ?1
+                     ORDER BY created_at ASC, rowid ASC
+                     LIMIT ?2
+                 )",
+                params![cutoff, prune_limit],
+            )
+            .storage()?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(
+                     SELECT 1 FROM webhook_events WHERE platform = ?1 AND event_id = ?2
+                 )",
+                params![platform, event_id],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if exists {
+            transaction.commit().storage()?;
+            return Ok(WebhookEventClaim::Duplicate);
+        }
+        let count: i64 = transaction
+            .query_row("SELECT COUNT(*) FROM webhook_events", [], |row| row.get(0))
+            .storage()?;
+        if count >= max_rows {
+            let needed = count
+                .saturating_sub(max_rows)
+                .saturating_add(1)
+                .min(prune_limit);
+            if needed > 0 {
+                transaction
+                    .execute(
+                        "DELETE FROM webhook_events WHERE rowid IN (
+                             SELECT rowid FROM webhook_events
+                             WHERE status != 'processing'
+                               AND NOT (platform = ?1 AND event_id = ?2)
+                             ORDER BY created_at ASC, rowid ASC
+                             LIMIT ?3
+                         )",
+                        params![platform, event_id, needed],
+                    )
+                    .storage()?;
+            }
+            let remaining: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM webhook_events", [], |row| row.get(0))
+                .storage()?;
+            if remaining >= max_rows {
+                transaction.commit().storage()?;
+                return Ok(WebhookEventClaim::CapacityExceeded);
+            }
+        }
+        let inserted = transaction
+            .execute(
+                "INSERT OR IGNORE INTO webhook_events (
+                     platform, event_id, status, created_at, updated_at
+                 ) VALUES (?1, ?2, 'processing', ?3, ?3)",
+                params![platform, event_id, now_secs],
+            )
+            .storage()?;
+        transaction.commit().storage()?;
+        if inserted == 0 {
+            Ok(WebhookEventClaim::Duplicate)
+        } else {
+            Ok(WebhookEventClaim::Claimed)
+        }
+    }
+
+    /// Record the terminal state of a currently processing webhook event.
+    ///
+    /// Returns `false` when the claim no longer exists or is no longer processing.
+    pub fn finish_webhook_event(
+        &self,
+        platform: &str,
+        event_id: &str,
+        status: WebhookEventStatus,
+        now_secs: i64,
+    ) -> HermesResult<bool> {
+        validate_webhook_platform(platform)?;
+        validate_webhook_event_id(event_id)?;
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE webhook_events SET status = ?3, updated_at = ?4
+                 WHERE platform = ?1 AND event_id = ?2 AND status = 'processing'",
+                params![platform, event_id, status.as_str(), now_secs],
+            )
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Release an unstarted processing claim so an admission retry can proceed.
+    ///
+    /// Completed and failed events are deliberately left untouched.
+    pub fn release_webhook_event(&self, platform: &str, event_id: &str) -> HermesResult<bool> {
+        validate_webhook_platform(platform)?;
+        validate_webhook_event_id(event_id)?;
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "DELETE FROM webhook_events
+                 WHERE platform = ?1 AND event_id = ?2 AND status = 'processing'",
+                params![platform, event_id],
+            )
+            .storage()?;
+        Ok(changed > 0)
     }
 
     /// Return the connection's active `PRAGMA synchronous` integer mode (`2` = `FULL`).
@@ -1468,6 +1655,32 @@ fn role_from_str(raw: &str) -> Option<Role> {
 
 fn encode_time(value: DateTime<Utc>) -> String {
     value.to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
+fn validate_webhook_platform(platform: &str) -> HermesResult<()> {
+    if platform.trim().is_empty()
+        || platform.len() > MAX_WEBHOOK_PLATFORM_BYTES
+        || platform.chars().any(char::is_control)
+    {
+        return Err(HermesError::Validation(
+            "webhook platform must be 1-64 non-whitespace bytes without control characters"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_webhook_event_id(event_id: &str) -> HermesResult<()> {
+    if event_id.trim().is_empty()
+        || event_id.len() > MAX_WEBHOOK_EVENT_ID_BYTES
+        || event_id.chars().any(char::is_control)
+    {
+        return Err(HermesError::Validation(
+            "webhook event id must be 1-256 non-whitespace bytes without control characters"
+                .to_owned(),
+        ));
+    }
+    Ok(())
 }
 
 fn u64_to_i64(value: u64) -> HermesResult<i64> {

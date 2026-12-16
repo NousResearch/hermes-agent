@@ -31,7 +31,7 @@ use hermes_core::{
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
-use hermes_storage::StateStore;
+use hermes_storage::{StateStore, WebhookEventClaim, WebhookEventStatus};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -2759,15 +2759,23 @@ async fn whatsapp_webhook_post(
             "Webhook authentication is not configured",
         );
     };
-    let verified = if let Some(hub_sig) = headers
-        .get("x-hub-signature-256")
-        .and_then(|value| value.to_str().ok())
-    {
+    let hub_sig = match optional_single_header(&headers, "x-hub-signature-256") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let hermes_sig = match optional_single_header(&headers, "x-hermes-signature") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if let Err(response) = optional_single_header(&headers, "x-event-id") {
+        return response;
+    }
+    if let Err(response) = optional_single_header(&headers, "x-webhook-timestamp") {
+        return response;
+    }
+    let verified = if let Some(hub_sig) = hub_sig {
         verify_whatsapp_hub_signature(secret.as_bytes(), &body, hub_sig)
-    } else if let Some(hermes_sig) = headers
-        .get("x-hermes-signature")
-        .and_then(|value| value.to_str().ok())
-    {
+    } else if let Some(hermes_sig) = hermes_sig {
         verify_webhook_signature(secret.as_bytes(), &body, hermes_sig)
     } else {
         false
@@ -2789,11 +2797,16 @@ async fn whatsapp_webhook_post(
         }
         return process_webhook_messages(&state, "whatsapp", messages).await;
     }
-    let Some(sender_id) = webhook_sender("whatsapp", &payload) else {
-        return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
-    };
-    let text = webhook_text(&payload).unwrap_or_default();
-    process_webhook_message(&state, "whatsapp", sender_id, text).await
+    process_webhook_message(
+        &state,
+        "whatsapp",
+        WebhookMessage {
+            sender_id: webhook_sender("whatsapp", &payload),
+            event_id: webhook_payload_event_id("whatsapp", &payload),
+            text: webhook_text(&payload).unwrap_or_default(),
+        },
+    )
+    .await
 }
 
 async fn msgraph_webhook(
@@ -2814,9 +2827,16 @@ async fn msgraph_webhook(
             "Webhook authentication is not configured",
         );
     };
-    let hermes_sig = headers
-        .get("x-hermes-signature")
-        .and_then(|value| value.to_str().ok());
+    let hermes_sig = match optional_single_header(&headers, "x-hermes-signature") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if let Err(response) = optional_single_header(&headers, "x-event-id") {
+        return response;
+    }
+    if let Err(response) = optional_single_header(&headers, "x-webhook-timestamp") {
+        return response;
+    }
     let valid_hermes_sig = hermes_sig.is_some_and(|sig| {
         verify_webhook_signature(client_state_secret.as_bytes(), &body, sig)
             || state
@@ -2875,11 +2895,16 @@ async fn msgraph_webhook(
             "Missing Microsoft Graph clientState",
         );
     }
-    let Some(sender_id) = webhook_sender("msgraph", &payload) else {
-        return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
-    };
-    let text = webhook_text(&payload).unwrap_or_default();
-    process_webhook_message(&state, "msgraph", sender_id, text).await
+    process_webhook_message(
+        &state,
+        "msgraph",
+        WebhookMessage {
+            sender_id: webhook_sender("msgraph", &payload),
+            event_id: webhook_payload_event_id("msgraph", &payload),
+            text: webhook_text(&payload).unwrap_or_default(),
+        },
+    )
+    .await
 }
 
 async fn webhook(
@@ -2909,43 +2934,182 @@ async fn webhook_inner(
             "Webhook authentication is not configured",
         );
     };
-    let signature = headers
-        .get("x-hermes-signature")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    if !verify_webhook_signature(secret.as_bytes(), &body, signature) {
+    let signature = match optional_single_header(&headers, "x-hermes-signature") {
+        Ok(value) => value.unwrap_or(""),
+        Err(response) => return response,
+    };
+    let timestamp = match optional_single_header(&headers, "x-webhook-timestamp") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let header_event_id = match optional_single_header(&headers, "x-event-id") {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    if let Some(event_id) = header_event_id
+        && !is_valid_webhook_event_id(event_id)
+    {
+        return error_response(StatusCode::BAD_REQUEST, "Invalid webhook event id");
+    }
+    if let Some(ts) = timestamp {
+        if ts.is_empty() || !ts.bytes().all(|byte| byte.is_ascii_digit()) {
+            return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook timestamp");
+        }
+        let Ok(timestamp_secs) = ts.parse::<i64>() else {
+            return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook timestamp");
+        };
+        if Utc::now().timestamp().abs_diff(timestamp_secs) > 300 {
+            return error_response(StatusCode::UNAUTHORIZED, "Expired webhook timestamp");
+        }
+    }
+    let verified = match (timestamp, header_event_id) {
+        (None, None) => verify_webhook_signature(secret.as_bytes(), &body, signature),
+        (Some(ts), None) => {
+            let mut signed = Vec::with_capacity(ts.len() + 1 + body.len());
+            signed.extend_from_slice(ts.as_bytes());
+            signed.push(b'.');
+            signed.extend_from_slice(&body);
+            verify_webhook_signature(secret.as_bytes(), &signed, signature)
+        }
+        (None, Some(event_id)) => {
+            let mut signed = Vec::with_capacity(event_id.len() + 1 + body.len());
+            signed.extend_from_slice(event_id.as_bytes());
+            signed.push(b'\n');
+            signed.extend_from_slice(&body);
+            verify_webhook_signature(secret.as_bytes(), &signed, signature)
+        }
+        (Some(ts), Some(event_id)) => {
+            let mut signed = Vec::with_capacity(ts.len() + 1 + event_id.len() + 1 + body.len());
+            signed.extend_from_slice(ts.as_bytes());
+            signed.push(b'\n');
+            signed.extend_from_slice(event_id.as_bytes());
+            signed.push(b'\n');
+            signed.extend_from_slice(&body);
+            verify_webhook_signature(secret.as_bytes(), &signed, signature)
+        }
+    };
+    if !verified {
         return error_response(StatusCode::UNAUTHORIZED, "Invalid webhook signature");
     }
     let payload = match serde_json::from_slice::<Value>(&body) {
         Ok(payload) => payload,
         Err(error) => return error_response(StatusCode::BAD_REQUEST, error.to_string()),
     };
-    let Some(sender_id) = webhook_sender(platform, &payload) else {
-        return error_response(StatusCode::BAD_REQUEST, "Webhook sender id is required");
+    let payload_event_id = webhook_payload_event_id(platform, &payload);
+    let event_id = match (header_event_id, payload_event_id) {
+        (Some(header_id), Some(payload_id)) if header_id != payload_id => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "Conflicting webhook event id between header and payload",
+            );
+        }
+        (Some(header_id), _) => Some(header_id.to_owned()),
+        (None, payload_id) => payload_id,
     };
-    let text = webhook_text(&payload).unwrap_or_default();
-    process_webhook_message(&state, platform, sender_id, text).await
+    process_webhook_message(
+        &state,
+        platform,
+        WebhookMessage {
+            sender_id: webhook_sender(platform, &payload),
+            event_id,
+            text: webhook_text(&payload).unwrap_or_default(),
+        },
+    )
+    .await
+}
+
+struct WebhookMessage {
+    sender_id: Option<String>,
+    event_id: Option<String>,
+    text: String,
 }
 
 async fn process_webhook_messages(
     state: &Arc<RuntimeState>,
     platform: &str,
-    mut messages: Vec<(String, String)>,
+    mut messages: Vec<WebhookMessage>,
 ) -> Response {
     if messages.len() == 1 {
-        let (sender_id, text) = messages.remove(0);
-        return process_webhook_message(state, platform, sender_id, text).await;
+        return process_webhook_message(state, platform, messages.remove(0)).await;
     }
-    let mut results = Vec::with_capacity(messages.len());
-    for (sender_id, text) in messages {
-        match dispatch_webhook_message(state, platform, &sender_id, text).await {
-            Ok((_status, value)) => results.push(value),
-            Err(response) => return response,
-        }
+    let processed = messages.len();
+    let mut accepted = 0_usize;
+    let mut duplicate = 0_usize;
+    let mut rejected = 0_usize;
+    let mut error = 0_usize;
+    let mut results = Vec::with_capacity(processed);
+    for message in messages {
+        let event_id = message.event_id.clone();
+        let (status, value) = match dispatch_webhook_message(state, platform, &message).await {
+            Ok((_status, value)) => {
+                let outcome = if value.get("duplicate").and_then(Value::as_bool) == Some(true) {
+                    duplicate += 1;
+                    "duplicate"
+                } else {
+                    accepted += 1;
+                    "accepted"
+                };
+                (
+                    StatusCode::OK,
+                    with_webhook_outcome(event_id.as_deref(), outcome, value),
+                )
+            }
+            Err(response) => {
+                let status = response.status();
+                let outcome = if status.is_server_error() {
+                    error += 1;
+                    "error"
+                } else {
+                    rejected += 1;
+                    "rejected"
+                };
+                (
+                    status,
+                    json!({
+                        "event_id": event_id,
+                        "outcome": outcome,
+                        "status": status.as_u16(),
+                    }),
+                )
+            }
+        };
+        results.push((status, value));
     }
+    let has_503 = results
+        .iter()
+        .any(|(status, _)| *status == StatusCode::SERVICE_UNAVAILABLE);
+    let has_429 = results
+        .iter()
+        .any(|(status, _)| *status == StatusCode::TOO_MANY_REQUESTS);
+    let status = if has_503 {
+        StatusCode::SERVICE_UNAVAILABLE
+    } else if has_429 {
+        StatusCode::TOO_MANY_REQUESTS
+    } else if accepted + duplicate == 0 && error > 0 {
+        StatusCode::INTERNAL_SERVER_ERROR
+    } else if accepted + duplicate > 0 {
+        StatusCode::OK
+    } else {
+        results
+            .first()
+            .map_or(StatusCode::OK, |(status, _)| *status)
+    };
+    let responses = results
+        .into_iter()
+        .map(|(_, value)| value)
+        .collect::<Vec<_>>();
     (
-        StatusCode::OK,
-        axum::Json(json!({ "processed": results.len(), "responses": results })),
+        status,
+        axum::Json(json!({
+            "processed": processed,
+            "summary": {
+                "accepted": accepted,
+                "duplicate": duplicate,
+                "rejected": rejected,
+                "error": error,
+            },
+            "responses": responses,
+        })),
     )
         .into_response()
 }
@@ -2953,31 +3117,92 @@ async fn process_webhook_messages(
 async fn process_webhook_message(
     state: &Arc<RuntimeState>,
     platform: &str,
-    sender_id: String,
-    text: String,
+    message: WebhookMessage,
 ) -> Response {
-    match dispatch_webhook_message(state, platform, &sender_id, text).await {
-        Ok((status, value)) => (status, axum::Json(value)).into_response(),
+    let event_id = message.event_id.clone();
+    match dispatch_webhook_message(state, platform, &message).await {
+        Ok((status, value)) => {
+            let outcome = if value.get("duplicate").and_then(Value::as_bool) == Some(true) {
+                "duplicate"
+            } else {
+                "accepted"
+            };
+            (
+                status,
+                axum::Json(with_webhook_outcome(event_id.as_deref(), outcome, value)),
+            )
+                .into_response()
+        }
         Err(response) => response,
     }
 }
 
+fn with_webhook_outcome(event_id: Option<&str>, outcome: &str, mut value: Value) -> Value {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("event_id".to_owned(), json!(event_id));
+        object.insert("outcome".to_owned(), json!(outcome));
+    }
+    value
+}
+
+#[allow(clippy::too_many_lines)]
 async fn dispatch_webhook_message(
     state: &Arc<RuntimeState>,
     platform: &str,
-    sender_id: &str,
-    text: String,
+    message: &WebhookMessage,
 ) -> Result<(StatusCode, Value), Response> {
-    if let ControlAction::Pair(code) = control_action(&text) {
-        return match state.pairing.lock() {
-            Ok(mut gate) => match gate.pair(platform, sender_id, &code) {
-                Ok(()) => Ok((StatusCode::OK, json!({ "paired": true }))),
-                Err(error) => Err(error_response(StatusCode::FORBIDDEN, error.to_string())),
-            },
-            Err(_) => Err(error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Pairing registry is unavailable",
-            )),
+    let Some(sender_id) = message.sender_id.as_deref() else {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "Webhook sender id is required",
+        ));
+    };
+    let Some(event_id) = message
+        .event_id
+        .as_deref()
+        .filter(|id| is_valid_webhook_event_id(id))
+    else {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            "Webhook event id must be 1-256 non-whitespace bytes without control characters",
+        ));
+    };
+    if shutdown_requested(state.shutdown.as_ref()) {
+        return Err(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Gateway is shutting down",
+        ));
+    }
+    let text = message.text.as_str();
+    if let ControlAction::Pair(code) = control_action(text) {
+        if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
+            return Ok((StatusCode::OK, json!({ "duplicate": true })));
+        }
+        let pair_outcome = match state.pairing.lock() {
+            Ok(mut gate) => gate.pair(platform, sender_id, &code),
+            Err(_) => {
+                return Err(release_webhook_claim(
+                    &state.store,
+                    platform,
+                    event_id,
+                    error_response(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "Pairing registry is unavailable",
+                    ),
+                ));
+            }
+        };
+        if let Err(error) = finish_webhook_attempt(
+            &state.store,
+            platform,
+            event_id,
+            WebhookEventStatus::Completed,
+        ) {
+            return Err(hermes_error(&error));
+        }
+        return match pair_outcome {
+            Ok(()) => Ok((StatusCode::OK, json!({ "paired": true }))),
+            Err(error) => Err(error_response(StatusCode::FORBIDDEN, error.to_string())),
         };
     }
     let configured_sender = state
@@ -3000,10 +3225,22 @@ async fn dispatch_webhook_message(
             "Sender is not paired",
         ));
     }
+    if !claim_webhook_or_duplicate(&state.store, platform, event_id)? {
+        return Ok((StatusCode::OK, json!({ "duplicate": true })));
+    }
     let session_id = webhook_session(platform, sender_id);
-    match control_action(&text) {
+    match control_action(text) {
         ControlAction::Stop => {
-            return match cancel_session(&state.agent, &state.controls, &session_id) {
+            let outcome = cancel_session(&state.agent, &state.controls, &session_id);
+            if let Err(error) = finish_webhook_attempt(
+                &state.store,
+                platform,
+                event_id,
+                WebhookEventStatus::Completed,
+            ) {
+                return Err(hermes_error(&error));
+            }
+            return match outcome {
                 Ok(cancelled) => Ok((
                     StatusCode::OK,
                     json!({ "session_id": session_id, "cancelled": cancelled }),
@@ -3017,6 +3254,14 @@ async fn dispatch_webhook_message(
                 .as_ref()
                 .is_some_and(|broker| broker.respond(session_id.as_str(), choice))
                 || state.agent.respond_approval(session_id.as_str(), choice);
+            if let Err(error) = finish_webhook_attempt(
+                &state.store,
+                platform,
+                event_id,
+                WebhookEventStatus::Completed,
+            ) {
+                return Err(hermes_error(&error));
+            }
             return Ok((
                 StatusCode::OK,
                 json!({ "accepted": true, "resolved": resolved }),
@@ -3025,34 +3270,158 @@ async fn dispatch_webhook_message(
         ControlAction::Pair(_) | ControlAction::None => {}
     }
     if text.trim().is_empty() {
+        if let Err(error) = finish_webhook_attempt(
+            &state.store,
+            platform,
+            event_id,
+            WebhookEventStatus::Completed,
+        ) {
+            return Err(hermes_error(&error));
+        }
         return Ok((StatusCode::ACCEPTED, json!({ "accepted": true })));
     }
     let Ok(_turn_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
-        return Err(error_response(
-            StatusCode::TOO_MANY_REQUESTS,
-            "Too many concurrent turns",
+        return Err(release_webhook_claim(
+            &state.store,
+            platform,
+            event_id,
+            error_response(StatusCode::TOO_MANY_REQUESTS, "Too many concurrent turns"),
         ));
     };
     if let Err(error) =
         ensure_session_for_agent(&state.agent, &state.store, &session_id, platform, "hermes").await
     {
-        return Err(hermes_error(&error));
+        return Err(release_webhook_claim(
+            &state.store,
+            platform,
+            event_id,
+            hermes_error(&error),
+        ));
     }
-    match run_controlled_turn_with_broker(
+    let prebooked = match state.controls.begin(session_id.clone()) {
+        Ok(pair) => pair,
+        Err(error) => {
+            let response = if matches!(error, HermesError::Cancelled(_))
+                && shutdown_requested(state.shutdown.as_ref())
+            {
+                error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down")
+            } else {
+                hermes_error(&error)
+            };
+            return Err(release_webhook_claim(
+                &state.store,
+                platform,
+                event_id,
+                response,
+            ));
+        }
+    };
+    if shutdown_requested(state.shutdown.as_ref()) || *prebooked.0.borrow() {
+        drop(prebooked);
+        return Err(release_webhook_claim(
+            &state.store,
+            platform,
+            event_id,
+            error_response(StatusCode::SERVICE_UNAVAILABLE, "Gateway is shutting down"),
+        ));
+    }
+    let result = run_controlled_turn_prebooked_with_broker(
         state.agent.clone(),
         state.controls.clone(),
         state.approval_broker.clone(),
         session_id,
-        text,
+        text.to_owned(),
         None,
+        prebooked,
     )
-    .await
-    {
+    .await;
+    let event_status = if result.is_ok() {
+        WebhookEventStatus::Completed
+    } else {
+        WebhookEventStatus::Failed
+    };
+    if let Err(error) = finish_webhook_attempt(&state.store, platform, event_id, event_status) {
+        return Err(hermes_error(&error));
+    }
+    match result {
         Ok(output) => Ok((
             StatusCode::OK,
             json!({ "response": output.content, "usage": output.usage }),
         )),
         Err(error) => Err(hermes_error(&error)),
+    }
+}
+
+fn optional_single_header<'a>(
+    headers: &'a HeaderMap,
+    name: &'static str,
+) -> Result<Option<&'a str>, Response> {
+    let mut values = headers.get_all(name).iter();
+    let Some(first) = values.next() else {
+        return Ok(None);
+    };
+    if values.next().is_some() {
+        return Err(error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Duplicate {name} header"),
+        ));
+    }
+    first.to_str().map(Some).map_err(|_| {
+        error_response(
+            StatusCode::BAD_REQUEST,
+            format!("Invalid non-UTF-8 {name} header"),
+        )
+    })
+}
+
+fn is_valid_webhook_event_id(event_id: &str) -> bool {
+    !event_id.trim().is_empty() && event_id.len() <= 256 && !event_id.chars().any(char::is_control)
+}
+
+fn claim_webhook_or_duplicate(
+    store: &StateStore,
+    platform: &str,
+    event_id: &str,
+) -> Result<bool, Response> {
+    match store.claim_webhook_event(platform, event_id, Utc::now().timestamp(), 7 * 24 * 60 * 60) {
+        Ok(WebhookEventClaim::Claimed) => Ok(true),
+        Ok(WebhookEventClaim::Duplicate) => Ok(false),
+        Ok(WebhookEventClaim::CapacityExceeded) => Err(error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Webhook replay ledger is at capacity",
+        )),
+        Err(error) => Err(hermes_error(&error)),
+    }
+}
+
+fn release_webhook_claim(
+    store: &StateStore,
+    platform: &str,
+    event_id: &str,
+    original_error: Response,
+) -> Response {
+    match store.release_webhook_event(platform, event_id) {
+        Ok(true) => original_error,
+        Ok(false) => error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Webhook event claim could not be released",
+        ),
+        Err(error) => hermes_error(&error),
+    }
+}
+
+fn finish_webhook_attempt(
+    store: &StateStore,
+    platform: &str,
+    event_id: &str,
+    status: WebhookEventStatus,
+) -> HermesResult<()> {
+    if store.finish_webhook_event(platform, event_id, status, Utc::now().timestamp())? {
+        Ok(())
+    } else {
+        Err(HermesError::Storage(
+            "webhook event claim is no longer processing".to_owned(),
+        ))
     }
 }
 
@@ -3072,7 +3441,7 @@ fn verify_whatsapp_hub_signature(secret: &[u8], body: &[u8], header: &str) -> bo
     Redactor::constant_time_eq(&expected, &provided)
 }
 
-fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<(String, String)>> {
+fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<WebhookMessage>> {
     let entries = payload.get("entry")?.as_array()?;
     let mut messages = Vec::new();
     for entry in entries {
@@ -3088,40 +3457,88 @@ fn extract_whatsapp_cloud_messages(payload: &Value) -> Option<Vec<(String, Strin
                 continue;
             };
             for item in items {
-                let Some(sender) = valid_webhook_sender_value(item.get("from")) else {
-                    continue;
-                };
                 let Some(text) = item.pointer("/text/body").and_then(Value::as_str) else {
                     continue;
                 };
-                messages.push((sender, text.to_owned()));
+                messages.push(WebhookMessage {
+                    sender_id: valid_webhook_sender_value(item.get("from")),
+                    event_id: webhook_event_id_value(
+                        item.get("id").or_else(|| item.get("event_id")),
+                    ),
+                    text: text.to_owned(),
+                });
             }
         }
     }
     Some(messages)
 }
 
-fn extract_msgraph_messages(items: &[Value]) -> Vec<(String, String)> {
+fn extract_msgraph_messages(items: &[Value]) -> Vec<WebhookMessage> {
     let mut messages = Vec::new();
     for item in items {
         let resource = item.get("resourceData").unwrap_or(item);
-        let sender = valid_webhook_sender_value(
-            resource
-                .pointer("/from/user/id")
-                .or_else(|| resource.pointer("/from/id"))
-                .or_else(|| resource.get("senderId"))
-                .or_else(|| item.get("sender_id")),
-        );
-        let text = resource
+        let Some(text) = resource
             .pointer("/body/content")
             .or_else(|| resource.get("content"))
             .or_else(|| item.get("text"))
-            .and_then(Value::as_str);
-        if let (Some(sender), Some(text)) = (sender, text) {
-            messages.push((sender, text.to_owned()));
-        }
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        messages.push(WebhookMessage {
+            sender_id: valid_webhook_sender_value(
+                resource
+                    .pointer("/from/user/id")
+                    .or_else(|| resource.pointer("/from/id"))
+                    .or_else(|| resource.get("senderId"))
+                    .or_else(|| item.get("sender_id")),
+            ),
+            event_id: webhook_event_id_value(
+                resource
+                    .get("id")
+                    .or_else(|| item.get("id"))
+                    .or_else(|| item.get("eventId"))
+                    .or_else(|| item.get("event_id")),
+            ),
+            text: text.to_owned(),
+        });
     }
     messages
+}
+
+fn webhook_payload_event_id(platform: &str, payload: &Value) -> Option<String> {
+    let value = match platform {
+        "telegram" => payload
+            .get("update_id")
+            .or_else(|| payload.pointer("/message/message_id")),
+        "discord" => payload.get("id").or_else(|| payload.get("event_id")),
+        "slack" => payload
+            .get("event_id")
+            .or_else(|| payload.pointer("/event/client_msg_id"))
+            .or_else(|| payload.pointer("/event/ts")),
+        "whatsapp" => payload
+            .pointer("/entry/0/changes/0/value/messages/0/id")
+            .or_else(|| payload.get("event_id"))
+            .or_else(|| payload.get("id")),
+        "msgraph" => payload
+            .pointer("/value/0/resourceData/id")
+            .or_else(|| payload.pointer("/value/0/id"))
+            .or_else(|| payload.get("event_id"))
+            .or_else(|| payload.get("id")),
+        _ => payload
+            .get("event_id")
+            .or_else(|| payload.get("eventId"))
+            .or_else(|| payload.get("id")),
+    };
+    webhook_event_id_value(value)
+}
+
+fn webhook_event_id_value(value: Option<&Value>) -> Option<String> {
+    match value? {
+        Value::String(id) => Some(id.clone()),
+        Value::Number(id) => Some(id.to_string()),
+        _ => None,
+    }
 }
 
 fn valid_webhook_sender_value(value: Option<&Value>) -> Option<String> {
@@ -3347,6 +3764,7 @@ pub(crate) struct TestRouterOptions {
     pub(crate) approval_broker: Option<Arc<GatewayApprovalBroker>>,
     pub(crate) telegram_health: Option<Arc<TelegramPollerHealth>>,
     pub(crate) web_dist_dir: Option<PathBuf>,
+    pub(crate) store: Option<Arc<StateStore>>,
     pub(crate) config: GatewayConfig,
     pub(crate) ws_auth_timeout: Duration,
     pub(crate) max_concurrent_turns_global: usize,
@@ -3370,6 +3788,7 @@ impl Default for TestRouterOptions {
             approval_broker: None,
             telegram_health: None,
             web_dist_dir: None,
+            store: None,
             config: GatewayConfig::default(),
             ws_auth_timeout: WS_AUTH_TIMEOUT,
             max_concurrent_turns_global: MAX_CONCURRENT_TURNS_GLOBAL,
@@ -3422,7 +3841,10 @@ pub(crate) fn build_router_for_test_with_options(
     pairing: Arc<Mutex<PairingGate>>,
     options: TestRouterOptions,
 ) -> HermesResult<(Router, Arc<StateStore>, Arc<TurnControls>)> {
-    let store = Arc::new(StateStore::open_in_memory()?);
+    let store = match options.store {
+        Some(store) => store,
+        None => Arc::new(StateStore::open_in_memory()?),
+    };
     let cron = Arc::new(CronScheduler::new(
         store.clone(),
         2,

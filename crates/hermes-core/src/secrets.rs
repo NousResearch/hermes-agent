@@ -136,6 +136,9 @@ impl SecretScope {
         reject_symlink_path_or_parent(path)?;
         let normalized_path = canonical_lock_key(path);
         reject_symlink_path_or_parent(&normalized_path)?;
+        #[cfg(unix)]
+        let allow_insecure_env_perms =
+            file_env("HERMES_ALLOW_INSECURE_ENV_PERMS").is_some_and(|value| value == "1");
         let mut entries = BTreeMap::new();
         let mut revisions = BTreeMap::new();
         match std::fs::symlink_metadata(&normalized_path) {
@@ -145,6 +148,18 @@ impl SecretScope {
                         "refusing symlink .env file: {}",
                         normalized_path.display()
                     )));
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+
+                    let mode = meta.permissions().mode() & 0o777;
+                    if mode & 0o077 != 0 && !allow_insecure_env_perms {
+                        return Err(HermesError::Security(format!(
+                            ".env permissions are too open (mode {mode:o}); use 0600 or set HERMES_ALLOW_INSECURE_ENV_PERMS=1: {}",
+                            normalized_path.display()
+                        )));
+                    }
                 }
                 let raw = Zeroizing::new(std::fs::read_to_string(&normalized_path)?);
                 for (line_no, line) in raw.lines().enumerate() {
@@ -993,6 +1008,46 @@ fn quote_env_value(raw: &str) -> String {
 mod tests {
     use super::{KNOWN_ENV_SECRET_KEYS, read_secret_file};
 
+    fn write_test_env(path: &std::path::Path, contents: impl AsRef<[u8]>) {
+        std::fs::write(path, contents).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn env_loader_enforces_owner_only_permissions_with_explicit_override() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use super::{HermesError, SecretScope};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".env");
+        let marker = "synthetic-secret-never-print";
+        write_test_env(&path, format!("OPENAI_API_KEY={marker}\n"));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let error = SecretScope::load_with_file_env(&path, false, |_| None).unwrap_err();
+        assert!(matches!(error, HermesError::Security(_)), "{error:?}");
+        assert!(error.to_string().contains("mode 644"));
+        assert!(!error.to_string().contains(marker));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let private = SecretScope::load_with_file_env(&path, false, |_| None).unwrap();
+        assert_eq!(private.get("OPENAI_API_KEY").unwrap().as_str(), marker);
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let overridden = SecretScope::load_with_file_env(&path, false, |key| {
+            (key == "HERMES_ALLOW_INSECURE_ENV_PERMS").then(|| std::ffi::OsString::from("1"))
+        })
+        .unwrap();
+        assert_eq!(overridden.get("OPENAI_API_KEY").unwrap().as_str(), marker);
+    }
+
     #[test]
     fn file_backed_secrets_trim_newlines_and_require_owner_readability() {
         let directory = tempfile::tempdir().unwrap();
@@ -1071,7 +1126,7 @@ mod tests {
 
         let env_path = directory.path().join(".env");
         for value in ["   ", ",", ", ,"] {
-            std::fs::write(&env_path, format!("TELEGRAM_ALLOWED_CHATS={value}\n")).unwrap();
+            write_test_env(&env_path, format!("TELEGRAM_ALLOWED_CHATS={value}\n"));
             assert!(super::SecretScope::load(&env_path, false).is_err());
         }
         let missing = directory.path().join("missing");

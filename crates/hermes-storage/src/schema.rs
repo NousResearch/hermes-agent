@@ -8,7 +8,7 @@ use hermes_core::{HermesError, HermesResult};
 use rusqlite::{Connection, TransactionBehavior, params};
 
 /// Current on-disk SQLite schema version.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 const PRAGMAS: &str = "
 PRAGMA busy_timeout = 5000;
@@ -156,6 +156,20 @@ CREATE TABLE IF NOT EXISTS session_stops (
 );
 ";
 
+const MIGRATION_V5: &str = "
+CREATE TABLE IF NOT EXISTS webhook_events (
+    platform TEXT NOT NULL,
+    event_id TEXT NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('processing', 'completed', 'failed')),
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (platform, event_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_webhook_events_created_at
+    ON webhook_events(created_at);
+";
+
 /// Configure connection-local pragmas and apply pending schema migrations.
 ///
 /// The schema-version check is repeated inside an immediate transaction so two
@@ -219,6 +233,16 @@ pub(crate) fn initialize(conn: &mut Connection) -> HermesResult<()> {
         tx.execute(
             "INSERT INTO schema_version(version) VALUES (?1)",
             params![4],
+        )
+        .map_err(|error| HermesError::Storage(error.to_string()))?;
+    }
+
+    if current < 5 {
+        tx.execute_batch(MIGRATION_V5)
+            .map_err(|error| HermesError::Storage(error.to_string()))?;
+        tx.execute(
+            "INSERT INTO schema_version(version) VALUES (?1)",
+            params![5],
         )
         .map_err(|error| HermesError::Storage(error.to_string()))?;
     }

@@ -675,7 +675,8 @@ mod tests {
     #[tokio::test]
     async fn valid_signed_webhook_runs_an_agent_turn() {
         let fixture = paired_fixture();
-        let body = json!({ "sender_id": "alice", "text": "hello" }).to_string();
+        let body =
+            json!({ "sender_id": "alice", "event_id": "event-hello", "text": "hello" }).to_string();
         let signature = signature("webhook-test-secret", &body);
         let response = request(
             fixture.router,
@@ -693,7 +694,8 @@ mod tests {
     #[tokio::test]
     async fn tampered_webhook_is_rejected_before_agent_execution() {
         let fixture = paired_fixture();
-        let body = json!({ "sender_id": "alice", "text": "hello" }).to_string();
+        let body =
+            json!({ "sender_id": "alice", "event_id": "event-hello", "text": "hello" }).to_string();
         let response = request(
             fixture.router,
             "POST",
@@ -709,7 +711,8 @@ mod tests {
     #[tokio::test]
     async fn unpaired_webhook_sender_is_rejected() {
         let fixture = fixture(None, Some("webhook-test-secret"));
-        let body = json!({ "sender_id": "mallory", "text": "hello" }).to_string();
+        let body = json!({ "sender_id": "mallory", "event_id": "event-unpaired", "text": "hello" })
+            .to_string();
         let signature = signature("webhook-test-secret", &body);
         let response = request(
             fixture.router,
@@ -727,7 +730,7 @@ mod tests {
     async fn signed_pairing_command_authorizes_subsequent_turns() {
         let fixture = fixture(None, Some("webhook-test-secret"));
         let code = fixture.pairing.lock().unwrap().issue_code().unwrap();
-        let pair = json!({ "sender_id": "bob", "text": format!("/pair {code}") }).to_string();
+        let pair = json!({ "sender_id": "bob", "event_id": "event-pair", "text": format!("/pair {code}") }).to_string();
         let pair_signature = signature("webhook-test-secret", &pair);
         let response = request(
             fixture.router.clone(),
@@ -803,7 +806,8 @@ mod tests {
     #[tokio::test]
     async fn layer_one_stop_bypasses_the_agent() {
         let fixture = paired_fixture();
-        let body = json!({ "sender_id": "alice", "text": "/stop" }).to_string();
+        let body = json!({ "sender_id": "alice", "event_id": "control-event", "text": "/stop" })
+            .to_string();
         let signature = signature("webhook-test-secret", &body);
         let response = request(
             fixture.router,
@@ -820,7 +824,7 @@ mod tests {
     #[tokio::test]
     async fn layer_one_approve_bypasses_the_agent() {
         let fixture = paired_fixture();
-        let body = json!({ "sender_id": "alice", "text": "/approve session" }).to_string();
+        let body = json!({ "sender_id": "alice", "event_id": "control-event", "text": "/approve session" }).to_string();
         let signature = signature("webhook-test-secret", &body);
         let response = request(
             fixture.router,
@@ -2448,7 +2452,7 @@ mod tests {
                         "value": {
                             "messages": [
                                 { "from": "15551234567", "type": "image", "image": { "id": "img-1" } },
-                                { "from": "15551234567", "type": "text", "text": { "body": "hello from meta" } }
+                                { "from": "15551234567", "id": "wamid.test.1", "type": "text", "text": { "body": "hello from meta" } }
                             ]
                         }
                     }
@@ -2548,6 +2552,7 @@ mod tests {
                 "clientState": "graph-client-state-secret",
                 "resourceData": {
                     "chatId": "19:chat@thread.tacv2",
+                    "id": "graph-message-valid",
                     "from": { "user": { "id": "teams-user-1" } },
                     "body": { "content": "hello teams" }
                 }
@@ -2621,6 +2626,7 @@ mod tests {
         let missing_state = json!({
             "value": [{
                 "resourceData": {
+                    "id": "graph-message-fallback",
                     "from": { "user": { "id": "teams-user-1" } },
                     "body": { "content": "unsigned" }
                 }
@@ -2650,6 +2656,574 @@ mod tests {
         .await;
         assert_eq!(fallback_ok.status, 200, "{}", fallback_ok.body);
         assert_eq!(agent.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn generic_and_whatsapp_replays_are_deduplicated_across_store_reopens() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("webhook-replay.db");
+        let agent = MockAgent::new("replay-safe reply");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"replay-pairing").unwrap()));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let generic_code = gate.issue_code().unwrap();
+            gate.pair("webhook", "alice", &generic_code).unwrap();
+            let whatsapp_code = gate.issue_code().unwrap();
+            gate.pair("whatsapp", "15551234567", &whatsapp_code)
+                .unwrap();
+        }
+        let generic_body = json!({
+            "sender_id": "alice",
+            "event_id": "generic-replay-1",
+            "text": "run once"
+        })
+        .to_string();
+        let generic_signature = signature("webhook-test-secret", &generic_body);
+        let whatsapp_body = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [{
+                            "from": "15551234567",
+                            "id": "wamid.replay.1",
+                            "type": "text",
+                            "text": { "body": "run once" }
+                        }]
+                    }
+                }]
+            }]
+        })
+        .to_string();
+        let whatsapp_signature = format!("sha256={}", signature("meta-app-secret", &whatsapp_body));
+
+        for expected_outcome in ["accepted", "duplicate"] {
+            let store = Arc::new(StateStore::open(&database).unwrap());
+            let (router, store_handle, controls) = build_router_for_test_with_options(
+                Arc::new(agent.clone()),
+                pairing.clone(),
+                TestRouterOptions {
+                    webhook_secret: Some(Zeroizing::new("webhook-test-secret".to_owned())),
+                    whatsapp_app_secret: Some(Zeroizing::new("meta-app-secret".to_owned())),
+                    store: Some(store),
+                    ..TestRouterOptions::default()
+                },
+            )
+            .unwrap();
+            let generic = request(
+                router.clone(),
+                "POST",
+                "/webhooks/webhook",
+                &generic_body,
+                &[("x-hermes-signature", generic_signature.clone())],
+            )
+            .await;
+            assert_eq!(generic.status, 200, "{}", generic.body);
+            assert_eq!(generic.json()["outcome"], expected_outcome);
+
+            let whatsapp = request(
+                router.clone(),
+                "POST",
+                "/webhooks/whatsapp",
+                &whatsapp_body,
+                &[("x-hub-signature-256", whatsapp_signature.clone())],
+            )
+            .await;
+            assert_eq!(whatsapp.status, 200, "{}", whatsapp.body);
+            assert_eq!(whatsapp.json()["outcome"], expected_outcome);
+            drop(controls);
+            drop(store_handle);
+            drop(router);
+        }
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn saturated_webhook_claim_is_released_for_a_successful_retry() {
+        let agent = MockAgent::new("retry succeeded");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"retry-pairing").unwrap()));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let code = gate.issue_code().unwrap();
+            gate.pair("webhook", "alice", &code).unwrap();
+        }
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let (router, first_store, first_controls) = build_router_for_test_with_options(
+            Arc::new(agent.clone()),
+            pairing.clone(),
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("webhook-test-secret".to_owned())),
+                store: Some(store.clone()),
+                max_concurrent_turns_global: 0,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let body = json!({
+            "sender_id": "alice",
+            "event_id": "retry-after-saturation",
+            "text": "retry me"
+        })
+        .to_string();
+        let signature = signature("webhook-test-secret", &body);
+        let rejected = request(
+            router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &body,
+            &[("x-hermes-signature", signature.clone())],
+        )
+        .await;
+        assert_eq!(rejected.status, 429, "{}", rejected.body);
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 0);
+        drop(first_controls);
+        drop(first_store);
+        drop(router);
+
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent.clone()),
+            pairing,
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("webhook-test-secret".to_owned())),
+                store: Some(store),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let retried = request(
+            router,
+            "POST",
+            "/webhooks/webhook",
+            &body,
+            &[("x-hermes-signature", signature)],
+        )
+        .await;
+        assert_eq!(retried.status, 200, "{}", retried.body);
+        assert_eq!(retried.json()["outcome"], "accepted");
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn optional_webhook_timestamp_is_fresh_and_hmac_bound() {
+        let fixture = paired_fixture();
+        let body = json!({ "sender_id": "alice", "text": "timestamped" }).to_string();
+        let timestamp = chrono::Utc::now().timestamp().to_string();
+        let signed = signature(
+            "webhook-test-secret",
+            &format!("{timestamp}\ntimestamp-event-1\n{body}"),
+        );
+        let accepted = request(
+            fixture.router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &body,
+            &[
+                ("x-hermes-signature", signed),
+                ("x-webhook-timestamp", timestamp.clone()),
+                ("x-event-id", "timestamp-event-1".to_owned()),
+            ],
+        )
+        .await;
+        assert_eq!(accepted.status, 200, "{}", accepted.body);
+        assert_eq!(accepted.json()["event_id"], "timestamp-event-1");
+        assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 1);
+
+        // Tampering or injecting an unsigned X-Event-Id header cannot bypass replay protection.
+        let legacy_body = json!({
+            "sender_id": "alice",
+            "event_id": "payload-id-1",
+            "text": "hello"
+        })
+        .to_string();
+        let legacy_sig = signature("webhook-test-secret", &legacy_body);
+        let injected = request(
+            fixture.router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &legacy_body,
+            &[
+                ("x-hermes-signature", legacy_sig),
+                ("x-event-id", "forged-replay-id".to_owned()),
+            ],
+        )
+        .await;
+        assert_eq!(injected.status, 401);
+
+        // Changing X-Event-Id on a timestamp+event-id signed webhook returns 401.
+        let tampered_ts_sig = signature(
+            "webhook-test-secret",
+            &format!("{timestamp}\ntimestamp-event-1\n{body}"),
+        );
+        let tampered = request(
+            fixture.router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &body,
+            &[
+                ("x-hermes-signature", tampered_ts_sig),
+                ("x-webhook-timestamp", timestamp.clone()),
+                ("x-event-id", "timestamp-event-tampered".to_owned()),
+            ],
+        )
+        .await;
+        assert_eq!(tampered.status, 401);
+
+        // Signed X-Event-Id conflicting with payload event_id returns 400.
+        let conflict_sig = signature(
+            "webhook-test-secret",
+            &format!("header-only-id\n{legacy_body}"),
+        );
+        let conflict = request(
+            fixture.router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &legacy_body,
+            &[
+                ("x-hermes-signature", conflict_sig),
+                ("x-event-id", "header-only-id".to_owned()),
+            ],
+        )
+        .await;
+        assert_eq!(conflict.status, 400);
+
+        // Duplicate X-Event-Id headers return 400.
+        let dup_header = request(
+            fixture.router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &body,
+            &[
+                (
+                    "x-hermes-signature",
+                    signature("webhook-test-secret", &body),
+                ),
+                ("x-event-id", "dup-a".to_owned()),
+                ("x-event-id", "dup-b".to_owned()),
+            ],
+        )
+        .await;
+        assert_eq!(dup_header.status, 400);
+
+        let unbound = json!({
+            "sender_id": "alice",
+            "event_id": "timestamp-event-2",
+            "text": "wrong signature payload"
+        })
+        .to_string();
+        let unbound_signature = signature("webhook-test-secret", &unbound);
+        let rejected = request(
+            fixture.router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &unbound,
+            &[
+                ("x-hermes-signature", unbound_signature),
+                ("x-webhook-timestamp", timestamp),
+            ],
+        )
+        .await;
+        assert_eq!(rejected.status, 401);
+
+        let stale_body = json!({
+            "sender_id": "alice",
+            "event_id": "timestamp-event-3",
+            "text": "stale"
+        })
+        .to_string();
+        let stale_timestamp = (chrono::Utc::now().timestamp() - 301).to_string();
+        let stale_signature = signature(
+            "webhook-test-secret",
+            &format!("{stale_timestamp}.{stale_body}"),
+        );
+        let stale = request(
+            fixture.router,
+            "POST",
+            "/webhooks/webhook",
+            &stale_body,
+            &[
+                ("x-hermes-signature", stale_signature),
+                ("x-webhook-timestamp", stale_timestamp),
+            ],
+        )
+        .await;
+        assert_eq!(stale.status, 401);
+        assert_eq!(fixture.agent.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn mixed_whatsapp_batch_completes_each_item_and_retry_does_not_rerun_successes() {
+        let agent = MockAgent::new("batch reply");
+        let pairing = Arc::new(Mutex::new(PairingGate::new(b"batch-pairing").unwrap()));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let code = gate.issue_code().unwrap();
+            gate.pair("whatsapp", "15551234567", &code).unwrap();
+        }
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(agent.clone()),
+            pairing,
+            TestRouterOptions {
+                whatsapp_app_secret: Some(Zeroizing::new("meta-app-secret".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let body = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [
+                            {
+                                "from": "15551234567",
+                                "id": "wamid.batch.accepted",
+                                "type": "text",
+                                "text": { "body": "first item" }
+                            },
+                            {
+                                "from": "15550000000",
+                                "id": "wamid.batch.rejected",
+                                "type": "text",
+                                "text": { "body": "second item" }
+                            }
+                        ]
+                    }
+                }]
+            }]
+        })
+        .to_string();
+        let signature = format!("sha256={}", signature("meta-app-secret", &body));
+
+        let first = request(
+            router.clone(),
+            "POST",
+            "/webhooks/whatsapp",
+            &body,
+            &[("x-hub-signature-256", signature.clone())],
+        )
+        .await;
+        assert_eq!(first.status, 200, "{}", first.body);
+        let first_json = first.json();
+        assert_eq!(first_json["summary"]["accepted"], 1);
+        assert_eq!(first_json["summary"]["rejected"], 1);
+        assert_eq!(first_json["responses"][0]["outcome"], "accepted");
+        assert_eq!(first_json["responses"][1]["outcome"], "rejected");
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+
+        let retry = request(
+            router,
+            "POST",
+            "/webhooks/whatsapp",
+            &body,
+            &[("x-hub-signature-256", signature)],
+        )
+        .await;
+        assert_eq!(retry.status, 200, "{}", retry.body);
+        let retry_json = retry.json();
+        assert_eq!(retry_json["summary"]["duplicate"], 1);
+        assert_eq!(retry_json["summary"]["rejected"], 1);
+        assert_eq!(retry_json["responses"][0]["outcome"], "duplicate");
+        assert_eq!(retry_json["responses"][1]["outcome"], "rejected");
+        assert_eq!(agent.calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn replayed_webhook_approve_and_pair_are_deduplicated_without_side_effects() {
+        let broker = Arc::new(GatewayApprovalBroker::with_timeout(Duration::from_secs(5)));
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"control-replay-pairing").unwrap(),
+        ));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let code = gate.issue_code().unwrap();
+            gate.pair("webhook", "alice", &code).unwrap();
+        }
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(MockAgent::new("unused")),
+            Arc::clone(&pairing),
+            TestRouterOptions {
+                webhook_secret: Some(Zeroizing::new("webhook-test-secret".to_owned())),
+                approval_broker: Some(Arc::clone(&broker)),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+
+        let session_digest = {
+            use sha2::Digest;
+            let mut hasher = Sha256::new();
+            hasher.update(b"webhook:alice");
+            format!("webhook-{}", &hex::encode(hasher.finalize())[..32])
+        };
+        let first_prompt = broker.register(&session_digest);
+        let approve_body = json!({
+            "sender_id": "alice",
+            "event_id": "approve-evt-1",
+            "text": "/approve"
+        })
+        .to_string();
+        let approve_sig = signature("webhook-test-secret", &approve_body);
+        let first = request(
+            router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &approve_body,
+            &[("x-hermes-signature", approve_sig.clone())],
+        )
+        .await;
+        assert_eq!(first.status, 200, "{}", first.body);
+        assert_eq!(first.json()["outcome"], "accepted");
+        assert_eq!(first_prompt.await.unwrap(), ApprovalChoice::ApproveOnce);
+
+        // Replaying the exact signed /approve must NOT approve a later pending prompt.
+        let mut second_prompt = broker.register(&session_digest);
+        let replay = request(
+            router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &approve_body,
+            &[("x-hermes-signature", approve_sig)],
+        )
+        .await;
+        assert_eq!(replay.status, 200, "{}", replay.body);
+        assert_eq!(replay.json()["outcome"], "duplicate");
+        assert_eq!(replay.json()["duplicate"], true);
+        assert!(second_prompt.try_recv().is_err());
+
+        // Replaying a failing /pair event with the same event_id does not trigger lockout.
+        let bad_pair_body = json!({
+            "sender_id": "mallory",
+            "event_id": "pair-evt-1",
+            "text": "/pair WRONG123"
+        })
+        .to_string();
+        let bad_pair_sig = signature("webhook-test-secret", &bad_pair_body);
+        let first_pair = request(
+            router.clone(),
+            "POST",
+            "/webhooks/webhook",
+            &bad_pair_body,
+            &[("x-hermes-signature", bad_pair_sig.clone())],
+        )
+        .await;
+        assert_eq!(first_pair.status, 403);
+        for _ in 0..6 {
+            let dup = request(
+                router.clone(),
+                "POST",
+                "/webhooks/webhook",
+                &bad_pair_body,
+                &[("x-hermes-signature", bad_pair_sig.clone())],
+            )
+            .await;
+            assert_eq!(dup.status, 200, "{}", dup.body);
+            assert_eq!(dup.json()["outcome"], "duplicate");
+        }
+        assert!(
+            !pairing
+                .lock()
+                .unwrap()
+                .is_sender_locked("webhook", "mallory")
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_batch_returns_429_on_mixed_saturation_and_500_on_all_server_errors() {
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"batch-status-pairing").unwrap(),
+        ));
+        {
+            let mut gate = pairing.lock().unwrap();
+            let code = gate.issue_code().unwrap();
+            gate.pair("whatsapp", "15551234567", &code).unwrap();
+        }
+        // Mixed accepted (/approve bypasses turn permits) + 429 (turn text under cap=0) -> 429.
+        let (router, _store, _controls) = build_router_for_test_with_options(
+            Arc::new(MockAgent::new("unused")),
+            Arc::clone(&pairing),
+            TestRouterOptions {
+                whatsapp_app_secret: Some(Zeroizing::new("meta-app-secret".to_owned())),
+                max_concurrent_turns_global: 0,
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let mixed_body = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [
+                            {
+                                "from": "15551234567",
+                                "id": "wamid.mix.approve",
+                                "type": "text",
+                                "text": { "body": "/approve" }
+                            },
+                            {
+                                "from": "15551234567",
+                                "id": "wamid.mix.saturated",
+                                "type": "text",
+                                "text": { "body": "needs permit" }
+                            }
+                        ]
+                    }
+                }]
+            }]
+        })
+        .to_string();
+        let mixed_sig = format!("sha256={}", signature("meta-app-secret", &mixed_body));
+        let mixed = request(
+            router,
+            "POST",
+            "/webhooks/whatsapp",
+            &mixed_body,
+            &[("x-hub-signature-256", mixed_sig)],
+        )
+        .await;
+        assert_eq!(mixed.status, 429, "{}", mixed.body);
+        assert_eq!(mixed.json()["summary"]["accepted"], 1);
+        assert_eq!(mixed.json()["summary"]["rejected"], 1);
+
+        // All-5xx batch (poisoned store) must return 500, not 200.
+        let (err_router, err_store, _err_controls) = build_router_for_test_with_options(
+            Arc::new(MockAgent::new("unused")),
+            pairing,
+            TestRouterOptions {
+                whatsapp_app_secret: Some(Zeroizing::new("meta-app-secret".to_owned())),
+                ..TestRouterOptions::default()
+            },
+        )
+        .unwrap();
+        let poison_store = Arc::clone(&err_store);
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            poison_store.poison_lock_for_test();
+        }));
+        let err_body = json!({
+            "object": "whatsapp_business_account",
+            "entry": [{
+                "changes": [{
+                    "value": {
+                        "messages": [
+                            { "from": "15551234567", "id": "wamid.err.1", "type": "text", "text": { "body": "a" } },
+                            { "from": "15551234567", "id": "wamid.err.2", "type": "text", "text": { "body": "b" } }
+                        ]
+                    }
+                }]
+            }]
+        })
+        .to_string();
+        let err_sig = format!("sha256={}", signature("meta-app-secret", &err_body));
+        let err_resp = request(
+            err_router,
+            "POST",
+            "/webhooks/whatsapp",
+            &err_body,
+            &[("x-hub-signature-256", err_sig)],
+        )
+        .await;
+        assert_eq!(err_resp.status, 500, "{}", err_resp.body);
+        assert_eq!(err_resp.json()["summary"]["error"], 2);
     }
 
     #[tokio::test]

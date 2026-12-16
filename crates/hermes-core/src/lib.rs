@@ -402,9 +402,9 @@ mod tests {
     fn secret_scope_remove_and_comments_parsing() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(".env");
-        std::fs::write(
+        crate::paths::write_private_new(
             &path,
-            "# comment line\nexport FOO=\"bar\\nbaz\"\nSINGLE='x y'\nPLAIN=hello\n",
+            b"# comment line\nexport FOO=\"bar\\nbaz\"\nSINGLE='x y'\nPLAIN=hello\n",
         )
         .unwrap();
         let mut scope = SecretScope::load(&path, false).unwrap();
@@ -440,9 +440,9 @@ mod tests {
     fn secret_scope_unescape_runs_left_to_right() {
         let dir = tempdir().unwrap();
         let path = dir.path().join(".env");
-        std::fs::write(
+        crate::paths::write_private_new(
             &path,
-            "DOUBLE=\"a\\\\nb\"\nTAB=\"x\\ty\"\nCR=\"r\\rc\"\nQUOTE=\"q\\\"z\"\n",
+            b"DOUBLE=\"a\\\\nb\"\nTAB=\"x\\ty\"\nCR=\"r\\rc\"\nQUOTE=\"q\\\"z\"\n",
         )
         .unwrap();
         let scope = SecretScope::load(&path, false).unwrap();

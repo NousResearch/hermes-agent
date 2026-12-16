@@ -19,13 +19,24 @@ def test_local_models_row_follows_the_engine_pin_and_exclusions():
 
 
 @pytest.mark.parametrize("active", ["my-quant", "sideloaded"])
-@pytest.mark.parametrize("enabled, stopped", [(True, False), (True, True), (False, False)])
-def test_local_model_recovery_installs_only_the_engine_for_the_downloaded_variant(monkeypatch, active, enabled, stopped):
+@pytest.mark.parametrize("enabled, stopped", [
+    (True, None), (True, "current"), (False, None), (True, "other"), (False, "other"),
+])
+def test_local_model_recovery_installs_only_the_engine_for_the_downloaded_variant(
+    monkeypatch, tmp_path, capsys, active, enabled, stopped,
+):
     from hermes_cli import main_provider_setup, setup
     from hermes_cli.model_setup_flows_local import _model_flow_local
     from hermes_cli.web_routers import local_models as lm
 
+    home = tmp_path / "profiles" / "installer"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(lm.bootstrap, "_SUPERVISOR", None)
     lm._set_runtime_enabled(enabled)
+    # A stop before this explicit request must not veto it, but another stop during it must.
+    with lm._config_profile_scope("default"):
+        lm._stop_server()
     monkeypatch.setattr(lm, "local_models_hardware", dict)
     monkeypatch.setattr(lm, "local_models_status", lambda: {
         "runtime_installed": False, "configured_tag": "b1", "active_model_id": active, "enabled": enabled,
@@ -38,21 +49,26 @@ def test_local_model_recovery_installs_only_the_engine_for_the_downloaded_varian
     monkeypatch.setattr(lm, "local_models_quickstart", lambda body: pytest.fail("would reselect the quant"))
     actions = []
 
-    def install(body):
+    def install(job, backend):
         actions.append("install")
-        if stopped:
+        if stopped == "current":
             lm._set_runtime_enabled(False)
-        job = lm._job("install", "Model")
-        job["status"] = "done"
-        return job
+        elif stopped == "other":
+            with lm._config_profile_scope("default"):
+                lm._stop_server()
+        return lm.binaries.Engine(backend, "b1", tmp_path / "llama-server")
 
-    monkeypatch.setattr(lm, "local_models_runtime_install", install)
+    monkeypatch.setattr(lm, "_runtime_target", lambda requested: ("b1", "cpu"))
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: None)
+    monkeypatch.setattr(lm, "_install_engine_job", install)
     monkeypatch.setattr(lm.bootstrap, "staged_model_ids", lambda: [active])
     monkeypatch.setattr(lm, "_ensure_server", lambda *a, **kw: actions.append("start"))
     monkeypatch.setattr(lm, "_assign_default", lambda job, model_id: actions.append(model_id))
     _model_flow_local({})
     assert actions == (["install"] if stopped else ["install", "start", active])
-    assert lm._runtime_section()["enabled"] is not stopped
+    if stopped:
+        assert "turned off during installation" in capsys.readouterr().out
+    assert lm._runtime_section()["enabled"] is (enabled if stopped == "other" else not stopped)
 
 
 @pytest.mark.parametrize("outcome", ["done", "error"])

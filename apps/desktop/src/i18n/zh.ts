@@ -1055,6 +1055,7 @@ export const zhOverrides = {
       voice: {
         instructions: '语音指令',
         conciseResponses: '简短口语回复',
+        spokenReplyMaxWords: '回复朗读词数上限',
         maxRecordingSeconds: '最长录音时长',
         autoTts: '朗读回复',
         voiceChatMode: '语音聊天模式',
@@ -1257,6 +1258,7 @@ export const zhOverrides = {
       voice: {
         instructions: '用你自己的话说明 Hermes 在每次语音对话中应如何与你交谈（语言、详略、读音）。随每个语音轮次发送，并追加到 GPT-Live 人设中；键入的消息不会带上。',
         conciseResponses: '回复会被朗读时，要求用几句简短、适合口语的话作答（不用表格或代码块）。关闭后口述按键入处理。',
+        spokenReplyMaxWords: '每条回复大约朗读的词数（默认为 60）。设为 0 即可听取完整回复。',
         autoTts: '自动朗读助手回复。',
         voiceChatMode:
           'chained：语音转文字 → Hermes → 文字转语音，使用下方的提供商。gpt-live：一个全双工的 OpenAI 语音模型（gpt-live-1.1）负责听和说，并把每个实际请求交给 Hermes——由你选择的任意模型带着完整工具集作答。可使用 ChatGPT 登录或 OpenAI API 密钥（使用密钥时语音层按每分钟 $0.05 计费）；由下方的账户设置决定使用哪一个。 Auto 下 gpt-live 先使用登录，再使用密钥，最后使用 Nous 额度（有付费权限的 Nous 账户，按秒计费），其他方式无法接通时也会改用它。',

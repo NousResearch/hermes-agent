@@ -9,9 +9,9 @@
  * pointer to the chat, and when it asks for a pick, each dropped option is named first.
  */
 
-/** Words of an ordinary reply spoken before the cut. */
+/** Default word budget for an ordinary reply. */
 export const LONG_REPLY_WORDS = 60
-// Prose is cut only once it runs well past the cap (90 words), never at 61.
+// Finished prose is cut only once it runs well past the cap (90 words by default).
 const WORD_CUT_SLACK = 1.5
 
 const LIST_ITEM_RE = /^[ \t]*(?:[-*•]|\d+[.)])[ \t]+\S.*$/gm
@@ -128,19 +128,19 @@ function blockCut(raw: string): CappedReply | null {
   return cutAt(raw, block.index, Math.max(0, rows - 2))
 }
 
-/** An ordinary long reply: whole sentences up to the one that reaches LONG_REPLY_WORDS. */
-function wordCut(raw: string, streaming: boolean): CappedReply | null {
+/** An ordinary long reply: whole sentences up to the one that reaches the word budget. */
+function wordCut(raw: string, streaming: boolean, maxWords: number): CappedReply | null {
   // Cutting a finished reply only a little past the cap saves seconds and costs the sentences that
   // matter. A streaming one holds at the cap instead: speaking past it and cutting back once the
   // slack is crossed would leave the spoken text ahead of the cut, and the speech paths only append.
-  if (wordCount(raw) < LONG_REPLY_WORDS * (streaming ? 1 : WORD_CUT_SLACK)) {
+  if (wordCount(raw) < maxWords * (streaming ? 1 : WORD_CUT_SLACK)) {
     return null
   }
 
   for (const match of raw.matchAll(BOUNDARY_RE)) {
     const end = match.index + match[0].length
 
-    if (wordCount(raw.slice(0, end)) >= LONG_REPLY_WORDS) {
+    if (wordCount(raw.slice(0, end)) >= maxWords) {
       return cutAt(raw, end, 0)
     }
   }
@@ -148,14 +148,24 @@ function wordCut(raw: string, streaming: boolean): CappedReply | null {
   return null
 }
 
+interface SpokenReplyOptions {
+  /** Raw voice.spoken_reply_max_words. Only zero and explicit null disable all cuts. */
+  maxWords?: unknown
+  streaming?: boolean
+}
+
 /** `streaming`: the reply is still being written; what it returns then is always a prefix of
  *  what any longer stream, or the finished reply, returns. */
-export function capSpokenReply(raw: string, { streaming = false }: { streaming?: boolean } = {}): CappedReply {
-  return (
-    listCut(raw) ??
-    blockCut(raw) ??
-    wordCut(raw, streaming) ?? { ask: '', cut: false, options: [], remainingItems: 0, text: raw }
-  )
+export function capSpokenReply(raw: string, { maxWords, streaming = false }: SpokenReplyOptions = {}): CappedReply {
+  const whole = { ask: '', cut: false, options: [], remainingItems: 0, text: raw }
+
+  if (maxWords === 0 || maxWords === null) {
+    return whole
+  }
+
+  const limit = typeof maxWords === 'number' && Number.isInteger(maxWords) && maxWords > 0 ? maxWords : LONG_REPLY_WORDS
+
+  return listCut(raw) ?? blockCut(raw) ?? wordCut(raw, streaming, limit) ?? whole
 }
 
 /** What follows the spoken start of a cut reply: the options to pick from, the pointer to the chat,

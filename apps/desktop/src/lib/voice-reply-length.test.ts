@@ -21,6 +21,37 @@ describe('capSpokenReply', () => {
     expect(capSpokenReply(text)).toEqual({ ask: '', cut: false, options: [], remainingItems: 0, text })
   })
 
+  it.each([0, null])('keeps every reply intact without a separate closing when maxWords is %s', maxWords => {
+    const long = Array.from({ length: 15 }, (_, i) => sentence(i)).join(' ')
+
+    for (const body of [long, '- Red\n- Blue', '| Color | Price |\n| --- | --- |\n| Red | 5 |', '```\nprint(1)\n```']) {
+      const text = `Here you go.\n${body}\nWhich do you prefer?\n`
+      const whole = { ask: '', cut: false, options: [], remainingItems: 0, text }
+
+      expect(capSpokenReply(text, { maxWords, streaming: true })).toEqual(whole)
+      expect(capSpokenReply(text, { maxWords })).toEqual(whole)
+    }
+  })
+
+  it('holds a stream at the configured sentence boundary and allows slack only when finished', () => {
+    const prefix = `${sentence(1)} ${sentence(2)}`
+    const brief = `${prefix} Any questions?`
+    const long = `${brief} ${sentence(3)}`
+
+    expect(capSpokenReply(brief, { maxWords: 12, streaming: true })).toMatchObject({ cut: true, text: prefix })
+    expect(capSpokenReply(brief, { maxWords: 12 })).toMatchObject({ cut: false, text: brief })
+    expect(capSpokenReply(long, { maxWords: 12 })).toMatchObject({ cut: true, text: prefix })
+    expect(capSpokenReply('- Red\n- Blue', { maxWords: 120 }).text).toBe('- Red')
+  })
+
+  it('uses the default word budget for malformed values', () => {
+    const long = Array.from({ length: 15 }, (_, i) => sentence(i)).join(' ')
+
+    for (const maxWords of [false, '0', -1, 1.5]) {
+      expect(capSpokenReply(long, { maxWords })).toEqual(capSpokenReply(long))
+    }
+  })
+
   it('cuts a long answer at the sentence that reaches the budget, and the cut never moves as text streams in', () => {
     const long = Array.from({ length: 20 }, (_, i) => sentence(i + 1)).join(' ')
     const capped = capSpokenReply(long)

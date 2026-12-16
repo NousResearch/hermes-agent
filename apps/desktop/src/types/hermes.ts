@@ -597,6 +597,7 @@ export interface HermesConfig {
   }
   voice?: {
     max_recording_seconds?: number
+    spoken_reply_max_words?: unknown
     auto_tts?: boolean
     stop_phrases?: unknown
     thinking_sound?: unknown

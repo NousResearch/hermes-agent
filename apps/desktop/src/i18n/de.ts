@@ -1330,6 +1330,7 @@ export const deOverrides = {
       voice: {
         instructions: 'Sprachanweisungen',
         conciseResponses: 'Kurze gesprochene Antworten',
+        spokenReplyMaxWords: 'Wortlimit für gesprochene Antworten',
         maxRecordingSeconds: 'Maximale Aufnahmelänge',
         autoTts: 'Antworten vorlesen',
         voiceChatMode: 'Anrufart',
@@ -1534,6 +1535,7 @@ export const deOverrides = {
       voice: {
         instructions: 'Wie Hermes in jedem Sprachgespräch mit Ihnen reden soll, in Ihren eigenen Worten (Sprache, Detailgrad, Aussprache). Wird mit jedem gesprochenen Zug gesendet und der GPT-Live-Persona hinzugefügt; getippte Nachrichten sehen sie nie.',
         conciseResponses: 'Bittet um wenige kurze, sprechbare Sätze (keine Tabellen oder Codeblöcke), wenn die Antwort vorgelesen wird. Ausschalten, um Diktat wie getippte Eingabe zu behandeln.',
+        spokenReplyMaxWords: 'Ungefähre Anzahl der Wörter, die pro Antwort vorgelesen werden (Standard: 60). Bei 0 wird die ganze Antwort vorgelesen.',
         autoTts: 'Assistentenantworten automatisch vorlesen.',
         voiceChatMode:
           'chained: Sprache zu Text → Hermes → Text zu Sprache mit den Anbietern unten. gpt-live: Ein Vollduplex-Sprachmodell von OpenAI (gpt-live-1.1) hört zu und spricht und übergibt jede echte Anfrage an Hermes – das von Ihnen gewählte Modell antwortet mit allen Tools. Läuft über deine ChatGPT-Anmeldung oder einen OpenAI-API-Schlüssel (die Sprachschicht kostet dann 0,05 $ pro Minute); die Konten unten legen fest, was genutzt wird. Unter Auto läuft gpt-live zuerst über die Anmeldung, dann über den Schlüssel und zuletzt über dein Nous-Guthaben (Nous-Konto mit bezahltem Zugang, sekundengenau abgerechnet), auch wenn die anderen den Anruf nicht übernehmen können.',

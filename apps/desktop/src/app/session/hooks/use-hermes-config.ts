@@ -26,6 +26,7 @@ import {
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
 import { refreshVoiceLiveStatus } from '@/store/voice-live'
 import {
+  $voiceSpokenReplyMaxWords,
   applyAutoSpeakFromConfig,
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
@@ -176,6 +177,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         applyThinkingSoundFromConfig(config)
         applyVoiceSilenceMsFromConfig(config, defaults)
         applyVoiceEndpointFromConfig(config)
+        $voiceSpokenReplyMaxWords.set(config.voice?.spoken_reply_max_words)
         noteLiveGrantConfig(JSON.stringify(config.voice ?? {}))
         // Resolved server-side (mode + whether a key resolves); non-critical.
         void refreshVoiceLiveStatus().catch(() => undefined)

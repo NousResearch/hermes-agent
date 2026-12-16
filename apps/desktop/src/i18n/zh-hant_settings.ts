@@ -563,6 +563,7 @@ export const zhHantSettings = {
       voice: {
         instructions: '語音指令',
         conciseResponses: '簡短口語回覆',
+        spokenReplyMaxWords: '回覆朗讀詞數上限',
         maxRecordingSeconds: '最長錄音時間',
         autoTts: '朗讀回覆',
         voiceChatMode: '語音聊天模式',
@@ -765,6 +766,7 @@ export const zhHantSettings = {
       voice: {
         instructions: '用你自己的話說明 Hermes 在每次語音對話中應如何與你交談（語言、詳略、讀音）。隨每個語音輪次傳送，並附加到 GPT-Live 人設中；輸入的訊息不會帶上。',
         conciseResponses: '回覆會被朗讀時，要求用幾句簡短、適合口語的話作答（不用表格或程式碼區塊）。關閉後口述視同輸入。',
+        spokenReplyMaxWords: '每則回覆大約朗讀的詞數（預設為 60）。設為 0 即可聽取完整回覆。',
         autoTts: '自動朗讀助手回覆。',
         voiceChatMode:
           'chained：語音轉文字 → Hermes → 文字轉語音，使用下方的提供方。gpt-live：由全雙工 OpenAI 語音模型（gpt-live-1.1）負責聆聽與說話，並將每個實際請求交給 Hermes——由你選擇的任意模型使用完整工具集作答。可使用 ChatGPT 登入或 OpenAI API 金鑰（使用金鑰時語音層每分鐘收費 $0.05）；由下方的帳戶設定決定使用哪一個。 Auto 下 gpt-live 先使用登入，再使用金鑰，最後使用 Nous 額度（有付費權限的 Nous 帳戶，按秒計費），其他方式無法接通時也會改用它。',

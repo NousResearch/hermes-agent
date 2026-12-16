@@ -1889,6 +1889,7 @@ stt:
 # tone, pace): sent with each spoken turn and added to the GPT-Live persona.
 # voice:
 #   concise_responses: true
+#   spoken_reply_max_words: 60  # Desktop/Webapp voice conversations: 0 or null to hear the full reply
 #   instructions: "I speak English, sometimes Indonesian. Always reply in English."
 
 # Image generation. Each provider plugin reads its own ``image_gen.<name>``

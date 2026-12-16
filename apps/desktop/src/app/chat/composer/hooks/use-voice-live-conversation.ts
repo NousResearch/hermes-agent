@@ -20,6 +20,7 @@ import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
 import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
+import { $voiceSpokenReplyMaxWords } from '@/store/voice-prefs'
 import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 
@@ -920,7 +921,7 @@ export function useVoiceLiveConversation({
       }
 
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
-      const capped = capSpokenReply(response.text, { streaming: !final })
+      const capped = capSpokenReply(response.text, { maxWords: $voiceSpokenReplyMaxWords.get(), streaming: !final })
       const unsaid = ledger.unsaid(
         replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
       )

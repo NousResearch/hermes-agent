@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useEffect, useState } from 'react'
 
 import type { SpeechStreamSession } from '@/lib/voice-playback'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
+import { $voiceSpokenReplyMaxWords } from '@/store/voice-prefs'
 
 export interface PendingVoiceResponse {
   id: string
@@ -139,7 +140,8 @@ export function useSpokenReply({ activeToolLabel, asideRows, busy, pendingReply,
 
   const pendingResponse = useCallback((): null | PendingVoiceResponse => {
     const reply = held() ? null : pendingReply()
-    const capped = reply && capSpokenReply(reply.text, { streaming: reply.pending })
+    const capped =
+      reply && capSpokenReply(reply.text, { maxWords: $voiceSpokenReplyMaxWords.get(), streaming: reply.pending })
 
     if (!reply || !capped?.cut) {
       return reply

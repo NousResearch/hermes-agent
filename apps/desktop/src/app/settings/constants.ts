@@ -504,6 +504,7 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     voiceChatMode: 'Call Type',
     instructions: 'Voice Instructions',
     conciseResponses: 'Short Spoken Replies',
+    spokenReplyMaxWords: 'Spoken Reply Limit',
     greeting: 'Greet on Connect',
     gptLive: {
       voice: 'GPT-Live Voice',
@@ -724,6 +725,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
       'How Hermes should talk with you in every voice conversation, in your own words (language, detail, pronunciation). Sent with each spoken turn and added to the persona of every live voice; typed messages never see them.',
     conciseResponses:
       'Ask for a few short, speakable sentences (no tables or code blocks) when the reply will be read aloud. Turn off to treat dictation like typed input.',
+    spokenReplyMaxWords:
+      'Approximate number of words to read aloud per reply (default 60). Set to 0 to hear the full reply.',
     gptLive: {
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
       instructions:
@@ -871,6 +874,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'voice.greeting',
       'voice.instructions',
       'voice.concise_responses',
+      'voice.spoken_reply_max_words',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
       'voice.grok_live.model',

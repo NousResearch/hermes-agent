@@ -55,6 +55,9 @@ class TurnRetryState:
     invalid_encrypted_content_retry_visit: int | None = None
     native_compaction_reject_retry_visit: int | None = None
     image_shrink_retry_attempted: bool = False
+    # A 413 fit returned SHRUNK and this attempt resent the fitted uploads: a further 413 is the
+    # provider's ruling on them (``fit_turn_uploads(resent=True)`` ends the turn).
+    upload_fit_resent: bool = False
     audio_too_large_retry_attempted: bool = False
     multimodal_tool_content_retry_attempted: bool = False
     reasoning_mandatory_retry_visit: int | None = None

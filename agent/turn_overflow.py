@@ -239,17 +239,18 @@ def _megabytes(n: int) -> str:
     return f"{n / 1_000_000:.1f} MB"
 
 
-def _fit_request_bytes(st: _Recovery, error_msg: str) -> Optional[OverflowVerdict]:
+def _fit_request_bytes(st: _Recovery, retry: TurnRetryState, error_msg: str) -> Optional[OverflowVerdict]:
     """A byte error gets a byte remedy first: fit this turn's uploads locally, before any
     summary. ``None`` when the fit does not settle it and text compaction runs next."""
     from agent.conversation_compression_image_shrink import fit_turn_uploads, strip_turn_uploads
     from agent.turn.decide.request_bytes import Fit
 
     agent = st.agent
-    fit = fit_turn_uploads(agent, st.api_messages, error_msg)
+    fit = fit_turn_uploads(agent, st.api_messages, error_msg, resent=retry.upload_fit_resent)
     if fit is None or fit.verdict is Fit.TEXT_BOUND:
         return None
     if fit.verdict is Fit.SHRUNK:
+        retry.upload_fit_resent = True
         limit = f"the {_megabytes(fit.limit)}" if fit.limit else "the provider's"
         agent._emit_status(
             f"🖼️ Shrank {fit.count} image(s) to fit {limit} request limit "
@@ -260,7 +261,7 @@ def _fit_request_bytes(st: _Recovery, error_msg: str) -> Optional[OverflowVerdic
     return st.fail_turn(
         site_copy("attachments_too_large", model=agent.model),
         notices=("❌ This message's images do not fit the provider's request size limit, even shrunk.",),
-        log=("%s413: this turn's uploads alone exceed the request byte limit (%s).", agent.log_prefix, fit.limit),
+        log=("%s413: this turn's uploads alone exceed the request byte limit (%s).", agent.log_prefix, fit.limit or "unquoted"),
         compression_exhausted=False, reason=FailoverReason.payload_too_large.value,
     )
 
@@ -272,7 +273,7 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
     from agent.model_metadata import estimate_messages_tokens_rough
 
     agent = st.agent
-    fitted = _fit_request_bytes(st, error_msg)
+    fitted = _fit_request_bytes(st, _retry, error_msg)
     if fitted is not None:
         return fitted
     exhausted = st.count_attempt(payload_too_large=True)

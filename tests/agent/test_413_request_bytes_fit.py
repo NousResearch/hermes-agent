@@ -204,6 +204,25 @@ def test_fitted_uploads_rejected_again_end_the_turn_without_compaction(shots):
     next_compress.assert_not_called()
 
 
+def test_a_reattached_fitted_image_does_not_strip_the_turn(shots):
+    """Gate on #167701: only our own resend of a SHRUNK fit is the provider's ruling. An image fitted
+    in an earlier turn and attached again (swapped to its rendition) alongside new uploads must
+    not end the turn: the new uploads are fitted and the request resent."""
+    from agent.conversation_compression_image_shrink import fit_turn_uploads, fitted_renditions
+    from agent.turn.decide.request_bytes import Fit
+
+    agent = _make_agent()
+    first = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": shots[0]}}]}]
+    assert fit_turn_uploads(agent, first, f"limit is {_LIMIT} bytes").verdict is Fit.SHRUNK
+    (rendition,) = fitted_renditions(agent).values()
+
+    urls = [rendition, *shots[1:]]
+    turn = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in urls]}]
+    fit = fit_turn_uploads(agent, turn, f"limit is {_LIMIT} bytes")
+    assert fit is not None and fit.verdict is Fit.SHRUNK and fit.count == len(shots) - 1
+    assert _image_urls(turn, "user")[0] == rendition
+
+
 def test_fewer_messages_with_no_fewer_bytes_is_not_413_progress():
     """Compaction that drops rows but not bytes must not restart the request (it would 413 again)."""
     agent, calls = _make_agent(), []

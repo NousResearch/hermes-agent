@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator, Optional
 
-from agent.turn.decide.request_bytes import Fit, parse_byte_limit, plan_fit, settle_fit
+from agent.turn.decide.request_bytes import Fit, parse_byte_limit, plan_fit, quoted_limit, settle_fit
 
 logger = logging.getLogger(__name__)
 
@@ -398,30 +398,31 @@ def _turn_uploads(api_messages: list) -> list[tuple[int, int, str]]:
     ]
 
 
-def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional[UploadFit]:
+def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str, *, resent: bool = False) -> Optional[UploadFit]:
     """Fit this turn's uploads into the byte limit a 413 named (or half the rejected size): each
     upload over its share is re-encoded as JPEG at full resolution, and downscaled only when that
     is not enough. Mutates ``api_messages`` and latches the renditions on non-terminal verdicts.
-    ``None`` when this turn attached no inline image (or vision resizer unavailable)."""
+    ``resent``: this 413 answers our own resend of a ``SHRUNK`` fit, so it is the provider's
+    ruling on the uploads (``TURN_TOO_LARGE``). ``None`` when this turn attached no inline image
+    the fit may touch (or vision resizer unavailable)."""
     from agent.message_sanitization import serialized_messages_bytes
 
     store: dict[str, _Rendition] = agent._fitted_image_renditions
-    latched_digests = {r.digest for r in store.values()}
     attached = _turn_uploads(api_messages)
     if not attached:
         return None
     # The provider's cap covers the whole request: tool definitions take their bytes off the top.
     fixed = serialized_messages_bytes(agent.tools or [])
     before = serialized_messages_bytes(api_messages) + fixed
-    uploads = [u for u in attached if _url_digest(u[2]) not in latched_digests]
-    if len(uploads) < len(attached):
-        # The rejected request already carried this turn's fitted renditions: that is the
-        # provider's ruling on the shrink (quoted limit or not), so the uploads cannot go.
+    if resent:
         logger.info("request-bytes fit: fitted uploads rejected again, %d bytes", before)
         return UploadFit(Fit.TURN_TOO_LARGE, 0, before, before, None)
-    limit = parse_byte_limit(error_msg)
+    latched_digests = {r.digest for r in store.values()}
+    uploads = [u for u in attached if _url_digest(u[2]) not in latched_digests]
+    if not uploads:
+        return None
+    limit = quoted_limit(before, parse_byte_limit(error_msg))
     plan = plan_fit(before, [len(url) for *_, url in uploads], limit)
-    limit = limit if plan.confirmed else None
     if not plan.caps:
         return UploadFit(Fit.TEXT_BOUND, 0, before, before, limit)
     try:

@@ -315,17 +315,23 @@ def _installed_unit_uid() -> int | None:
 
 
 def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
-    """``systemd_watchdog_seconds`` for the unit of the service home *home* run by *uid*. This account's
-    active home goes through *load_gateway_config*, as the runner does: it sends READY=1 only when its own
-    value is positive, so a unit made Type=notify by any other reading would never become ready. Any other
-    home is read without writing there (``read_systemd_watchdog_setting``; its config.yaml on disk when it
-    is another account's, ``reads_local_config_only``)."""
+    """``systemd_watchdog_seconds`` for the unit of the service home *home* run by *uid*. Any home is read
+    without plugin discovery first (``read_systemd_watchdog_setting``; its config.yaml on disk when it is
+    another account's, ``reads_local_config_only``), because rendering a unit used to import every enabled
+    plugin just to see a key most homes leave unset. When that reading is positive, this account's active
+    home goes through *load_gateway_config*, as the runner does: it sends READY=1 only when its own value
+    is positive, so a unit made Type=notify by any other reading would never become ready. Plugin YAML
+    hooks and the loader's env bridges write platform blocks, never this top-level key, so a zero/None
+    reading fails safe: a plugin-step failure can only fall the loader back to gateway.json's value,
+    leaving a Type=simple unit over a gateway that armed a watchdog, never a Type=notify one over a
+    gateway that did not."""
     from gateway.config_loader import read_systemd_watchdog_setting
     from hermes_constants import get_hermes_home
     local_only = reads_local_config_only(home, uid)
     if local_only or Path(home).resolve() != get_hermes_home().resolve():
         return read_systemd_watchdog_setting(Path(home), local_file=local_only)
-    return load_gateway_config().systemd_watchdog_seconds
+    setting = read_systemd_watchdog_setting(Path(home))
+    return setting if not setting else load_gateway_config().systemd_watchdog_seconds
 
 
 def timeout_config(read_raw_config) -> dict:

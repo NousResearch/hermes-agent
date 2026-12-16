@@ -167,8 +167,11 @@ def _run_children_parallel(batch: _Batch, results: list, *, honor_parent_interru
 
     def _entry_of(future, idx):
         if not future.done():
+            # A queued child cancels atomically and never starts; one that cannot be cancelled is running and may
+            # yet be billed for an in-flight request.
             return _fabricated_entry(
                 idx, "interrupted", "Parent agent interrupted — child did not finish in time", _child_by_index.get(idx),
+                worker_running=not future.cancel(),
             )
         try:
             return future.result()

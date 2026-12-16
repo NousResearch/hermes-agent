@@ -109,25 +109,33 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
             "service_tier": service_tier_word(_tier_in_effect(child)),
             **({"fallback_activated": True} if getattr(child, "_fallback_activated", False) is True else {})}
 
-def _child_spend(child: Any) -> dict[str, Any]:
+def _child_spend(child: Any, worker_running: bool = False) -> dict[str, Any]:
     """The child's CUMULATIVE spend for its result entry, whatever ended it. ``_child_cost_usd`` is folded into
     the parent's session cost (``results._rollup_children_cost``) and stripped; ``cost_usd`` stays model-visible.
     Status is ``unknown`` once ANY response went unpriced, the child's own (``session_cost_unmetered``: a later
-    priced response overwrites ``session_cost_status``) or a grandchild's (``subagent_spend_unmetered``)."""
+    priced response overwrites ``session_cost_status``) or a grandchild's (``subagent_spend_unmetered``).
+    ``spend_unresolved`` marks spend that can still grow after this entry: the child's worker was abandoned
+    while running (``worker_running``: an in-flight request may yet be billed, even before its first counted
+    call) or a descendant's was (``subagent_spend_unresolved``). Callers read ``worker_running`` BEFORE this
+    reads the counters, so a worker that settled in between was already final."""
+    unresolved = worker_running or getattr(child, "subagent_spend_unresolved", False) is True
     cost = getattr(child, "session_estimated_cost_usd", 0.0)
     cost = float(cost or 0.0) if isinstance(cost, (int, float)) and not isinstance(cost, bool) else 0.0
     status = getattr(child, "session_cost_status", None)
-    if getattr(child, "session_cost_unmetered", False) is True or getattr(child, "subagent_spend_unmetered", False) is True:
+    if unresolved or getattr(child, "session_cost_unmetered", False) is True or getattr(
+            child, "subagent_spend_unmetered", False) is True:
         status = "unknown"
     return {"_child_cost_usd": cost, "cost_usd": round(cost, 6),
-            "cost_status": status if isinstance(status, str) and status else "unknown"}
+            "cost_status": status if isinstance(status, str) and status else "unknown",
+            **({"spend_unresolved": True} if unresolved else {})}
 
-def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: float = 0) -> dict[str, Any]:
+def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: float = 0, *,
+                      worker_running: bool = False) -> dict[str, Any]:
     """Result entry for a child that raised, never finished, or was abandoned: what it already spent still counts."""
     entry = {
         "task_index": idx, "status": status, "summary": None, "error": error,
-        "api_calls": _num(getattr(child, "session_api_calls", 0)),
-        "duration_seconds": duration, "_child_role": getattr(child, "_delegate_role", None), **_child_spend(child),
+        "api_calls": _num(getattr(child, "session_api_calls", 0)), "duration_seconds": duration,
+        "_child_role": getattr(child, "_delegate_role", None), **_child_spend(child, worker_running),
     }
     route = _route_report(child)
     if route is not None:
@@ -1142,6 +1150,8 @@ class _ChildRun:
         _late_pending_steer = self.close_steering()
         _signal_child_stop(child)
         is_timeout = isinstance(exc, (FuturesTimeoutError, TimeoutError))
+        # Read before the counters below: a worker still running here may yet be billed for an in-flight request.
+        worker_running = not future.done()
         # What actually ended the wait: the stale threshold pre-empts a longer configured cap.
         timeout_cause = stale_after if stale_after is not None else child_timeout
         duration = self.elapsed()
@@ -1192,7 +1202,7 @@ class _ChildRun:
             # How long the child had been silent when the wait ended: distinguishes a slow provider from a runaway
             # without transcript forensics (#116001).
             "last_event_age": _child_last_event_age(child) if is_timeout else None,
-            "_child_role": getattr(child, "_delegate_role", None), **_child_spend(child),
+            "_child_role": getattr(child, "_delegate_role", None), **_child_spend(child, worker_running),
             "diagnostic_path": diagnostic_path,
         }
         _error_entry = self.finish_failed(_error_entry, _late_pending_steer, preview=f"Timed out after {duration}s" if is_timeout else str(exc))

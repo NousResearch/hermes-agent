@@ -536,3 +536,33 @@ class TestConfigAndSchema:
         describe_params = schemas["tool_describe"]["parameters"]
         assert describe_params["required"] == ["names"]
         assert describe_params["properties"]["names"]["type"] == "array"
+
+    @pytest.mark.parametrize(("tool", "argument", "items", "has_cap"), [
+        ("tool_search", "queries", [f"query {i}" for i in range(7)], True),
+        ("tool_describe", "names", [f"mcp__example__tool_{i}" for i in range(10)], True),
+        ("tool_call", "calls", [{"name": "mcp__example__tool", "arguments": {}}], False),
+    ])
+    def test_bridge_schema_constrains_array_lengths(self, tool, argument, items, has_cap):
+        from jsonschema import Draft202012Validator
+        from tools.deferral import bridge_tool_schemas
+
+        schemas = {s["function"]["name"]: s["function"]["parameters"] for s in bridge_tool_schemas(3)}
+        validator = Draft202012Validator(schemas[tool])
+        assert validator.is_valid({argument: items})
+        assert not validator.is_valid({argument: []})
+        if has_cap:
+            assert not validator.is_valid({argument: [*items, "one more"]})
+
+    def test_search_schema_constrains_the_limit(self):
+        from jsonschema import Draft202012Validator
+        from tools.deferral import ToolSearchConfig, bridge_tool_schemas
+
+        schema = next(s["function"]["parameters"] for s in bridge_tool_schemas(3)
+                      if s["function"]["name"] == "tool_search")
+        validator = Draft202012Validator(schema)
+        ceiling = ToolSearchConfig.from_raw({"max_search_limit": 1000}).max_search_limit
+        assert validator.is_valid({"queries": ["issues"]})
+        for limit in (1, ceiling):
+            assert validator.is_valid({"queries": ["issues"], "limit": limit})
+        for limit in (0, ceiling + 1):
+            assert not validator.is_valid({"queries": ["issues"], "limit": limit})

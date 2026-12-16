@@ -5,6 +5,8 @@
     "properties": {
       "limit": {
         "description": "Max matches per query (default 5).",
+        "maximum": 50,
+        "minimum": 1,
         "type": "integer"
       },
       "queries": {
@@ -12,6 +14,8 @@
         "items": {
           "type": "string"
         },
+        "maxItems": 7,
+        "minItems": 1,
         "type": "array"
       }
     },

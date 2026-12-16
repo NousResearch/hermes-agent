@@ -41,13 +41,110 @@ const MAX_EXCERPT_CHARS = 320
 
 export const CITATION_HREF_PREFIX = '#cite/'
 
-/** An inline citation marker (`fact[2]`, `fact[1, 3]`): it follows a word,
- *  closing punctuation, a percent or an ellipsis, and is not the label of a
- *  Markdown link. Closing emphasis (`**fact**[2]`, `_fact_[2]`) counts too, so
- *  the reply's Markdown and the rendered report (where the `*`/`_` are gone)
- *  read the same markers. The one rule every reader of reply or report prose
- *  uses; inline code never reaches it. */
-export const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’%…*_])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+/** An inline citation marker in RENDERED text (`fact[2]`, `fact[1, 3]`): it
+ *  follows a word, closing punctuation, a percent or an ellipsis, and is not
+ *  the label of a Markdown link. Rendered emphasis has no `*`/`_` left, so a
+ *  literal one (`b*[1]`, `values_[1]`) never qualifies. Markdown source goes
+ *  through `replaceProseCitationMarkers`, which reads the same markers. */
+export const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’%…])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+
+// The source-side twin: a `*`/`_` run may precede the marker, kept only when
+// it really closes emphasis (`**fact**[2]`, `_fact_[2]`).
+const MARKDOWN_CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’%…*_])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u
+
+/** True when the `*`/`_` run ending at `end` closes an emphasis opened
+ *  earlier on the same line; any other character before a marker passes. */
+function closesEmphasis(text: string, end: number): boolean {
+  const char = text[end - 1]
+
+  if (char !== '*' && char !== '_') {
+    return true
+  }
+
+  let start = end - 1
+
+  while (start > 0 && text[start - 1] === char) {
+    start -= 1
+  }
+
+  const before = text[start - 1]
+
+  // A closer hugs its content: `b *[1]` and `\*[1]` close nothing.
+  if (!before || /\s/u.test(before) || before === '\\') {
+    return false
+  }
+
+  const lineStart = text.lastIndexOf('\n', start - 1) + 1
+
+  for (let index = lineStart; index < start; index += 1) {
+    if (text[index] !== char || text[index - 1] === char) {
+      continue
+    }
+
+    let runEnd = index
+
+    while (runEnd < start && text[runEnd] === char) {
+      runEnd += 1
+    }
+
+    const prev = text[index - 1]
+    const next = text[runEnd]
+
+    // An opener hugs what follows it; `_` never opens inside a word (`snake_case`).
+    if (
+      runEnd < start &&
+      next &&
+      !/\s/u.test(next) &&
+      prev !== '\\' &&
+      (char === '*' || !prev || !WORD_CHAR_RE.test(prev))
+    ) {
+      return true
+    }
+
+    index = runEnd - 1
+  }
+
+  return false
+}
+
+/** Rewrite every citation marker in Markdown prose (inline code, math and
+ *  code lines already set aside), the rule the chat reply and the tool
+ *  summaries share with the rendered report. */
+export function replaceProseCitationMarkers(prose: string, replace: (marker: string) => string): string {
+  return prose.replace(MARKDOWN_CITATION_MARKER_RE, (marker: string, offset: number) =>
+    closesEmphasis(prose, offset) ? replace(marker) : marker
+  )
+}
+
+/** `text` split at its inline code spans, odd indexes being the spans: a
+ *  backtick run opens one and only a run of the same length on the same line
+ *  closes it (`` ``a` items[1]`` ``); an unmatched run is literal prose. */
+export function splitInlineCode(text: string): string[] {
+  const parts: string[] = []
+  const runs = /`+/g
+  let last = 0
+
+  for (let open = runs.exec(text); open; open = runs.exec(text)) {
+    const lineEnd = text.indexOf('\n', runs.lastIndex)
+    const closer = new RegExp(`(?<!\`)${open[0]}(?!\`)`, 'g')
+
+    closer.lastIndex = runs.lastIndex
+    const close = closer.exec(text)
+
+    if (!close || (lineEnd !== -1 && close.index > lineEnd)) {
+      continue
+    }
+
+    parts.push(text.slice(last, open.index), text.slice(open.index, closer.lastIndex))
+    last = closer.lastIndex
+    runs.lastIndex = last
+  }
+
+  parts.push(text.slice(last))
+
+  return parts
+}
 
 /** The ids one matched marker names, in order. */
 export function citationMarkerIds(marker: string): string[] {
@@ -79,18 +176,46 @@ export function safeCitationUrl(raw: string): null | URL {
   }
 }
 
-// Four columns of indent after a blank line open an indented code block.
-const INDENTED_CODE_RE = /^(?: {4}|\t)/
-const LIST_ITEM_RE = /^[ \t]{0,3}(?:[-+*]|\d+[.)])(?:[ \t]|$)/
+// A blockquote prefix (`> `, nested `> > `) and a list item's marker.
+const QUOTE_PREFIX_RE = /^(?: {0,3}>[ ]?)*/
+const LIST_MARKER_RE = /^([-+*]|\d{1,9}[.)])([ \t]*)/
+
+/** Width of a line's leading whitespace, tabs to the next multiple of four. */
+function indentColumns(text: string): number {
+  let width = 0
+
+  for (const char of text) {
+    if (char === ' ') {
+      width += 1
+    } else if (char === '\t') {
+      width += 4 - (width % 4)
+    } else {
+      break
+    }
+  }
+
+  return width
+}
+
+/** The column a list item's content starts at (`- x` → 2, `1.  x` → 4). */
+function listContentColumn(indent: number, marker: RegExpMatchArray, rest: string): number {
+  const gap = marker[2].length
+
+  return indent + marker[1].length + (gap === 0 || gap > 4 || !rest.trim() ? 1 : gap)
+}
 
 /** Which lines are code: fenced blocks (fence lines included) and indented
- *  blocks, which run from an indented line after a blank one (or the start)
- *  until the first non-blank line that is not indented. */
+ *  blocks. An indented block runs from a line four columns past its container
+ *  (the document, a blockquote, or a list item's content) after a blank line,
+ *  so `- Example:` + blank + six spaces is code inside the item while four
+ *  spaces under it only continue the item. */
 export function markdownCodeLines(lines: string[]): boolean[] {
   let fence: null | string = null
   let inIndented = false
-  let inList = false
   let previousBlank = true
+  let quoteDepth = 0
+  // Content columns of the list items the current line may sit inside.
+  let lists: number[] = []
 
   return lines.map(line => {
     if (fence) {
@@ -104,32 +229,64 @@ export function markdownCodeLines(lines: string[]): boolean[] {
       return true
     }
 
+    const quote = line.match(QUOTE_PREFIX_RE)?.[0] ?? ''
+    const depth = (quote.match(/>/g) ?? []).length
+    const body = line.slice(quote.length)
+
+    if (depth !== quoteDepth) {
+      // A deeper quote opens fresh blocks; a shallower line may be a lazy continuation.
+      previousBlank ||= depth > quoteDepth
+      quoteDepth = depth
+      lists = []
+      inIndented = false
+    }
+
+    if (!body.trim()) {
+      previousBlank = true
+
+      return false
+    }
+
+    const indent = indentColumns(body)
+
+    // After a blank line, a line short of an item's content column leaves that item.
+    while (previousBlank && lists.length > 0 && indent < lists[lists.length - 1]) {
+      lists.pop()
+    }
+
+    const container = lists.at(-1) ?? 0
+
+    if (indent >= container + 4 && (inIndented || previousBlank)) {
+      inIndented = true
+      previousBlank = false
+
+      return true
+    }
+
+    inIndented = false
+    previousBlank = false
+
     const open = line.match(FENCE_OPEN_RE)
 
     // A backtick run with a backtick in its info string is inline code.
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
       fence = open[1]
-      inIndented = false
 
       return true
     }
 
-    const blank = !line.trim()
+    const rest = body.trimStart()
+    const marker = rest.match(LIST_MARKER_RE)
 
-    if (!blank) {
-      const indented = INDENTED_CODE_RE.test(line)
-
-      // Indented lines under a list item continue that item; they are not code.
-      inIndented = indented && !inList && (inIndented || previousBlank)
-
-      if (!indented) {
-        inList = LIST_ITEM_RE.test(line)
+    if (marker && (marker[2] || rest.length === marker[0].length)) {
+      while (lists.length > 0 && indent < lists[lists.length - 1]) {
+        lists.pop()
       }
+
+      lists.push(listContentColumn(indent, marker, rest.slice(marker[0].length)))
     }
 
-    previousBlank = blank
-
-    return inIndented && !blank
+    return false
   })
 }
 

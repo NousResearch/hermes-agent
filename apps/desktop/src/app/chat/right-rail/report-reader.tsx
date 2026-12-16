@@ -49,15 +49,24 @@ interface ReportSection {
   title: string
 }
 
-/** A block's prose: its text minus every code and math span inside it. */
+// Stands in for a code or math span, so `foo`x`[1]` reads as no marker here
+// just as it does in the reply's Markdown.
+const NOT_PROSE_GAP = '\uFFFC'
+
+/** A block's own prose: its text minus every code and math span inside it
+ *  and minus nested blocks (a sub-list item is read on its own). */
 function proseText(el: HTMLElement): string {
   const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT)
   let text = ''
 
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    if (!node.parentElement?.closest(NOT_PROSE_SELECTOR)) {
-      text += node.nodeValue ?? ''
+    const parent = node.parentElement
+
+    if (parent?.closest(BLOCK_SELECTOR) !== el) {
+      continue
     }
+
+    text += parent.closest(NOT_PROSE_SELECTOR) ? NOT_PROSE_GAP : (node.nodeValue ?? '')
   }
 
   return text
@@ -106,7 +115,7 @@ function readSections(root: HTMLElement, sources: Map<string, CitationSource | n
         el,
         ids,
         position: section.blocks,
-        snippet: text.replace(CITATION_MARKER_RE, '').replace(/\s+/g, ' ').trim()
+        snippet: text.replace(CITATION_MARKER_RE, '').replaceAll(NOT_PROSE_GAP, '').replace(/\s+/g, ' ').trim()
       })
     }
   }

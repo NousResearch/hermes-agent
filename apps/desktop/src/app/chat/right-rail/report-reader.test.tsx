@@ -4,12 +4,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/store'
 import type { ChatMessage } from '@/lib/chat-messages/types'
+import { collectCitationSources } from '@/lib/citation-sources'
 import { $rotatedSessionIds } from '@/store/preview-ownership'
 import { $messages, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
 
 import { MarkdownPreview } from './preview-file'
 import { ReportReader } from './report-reader'
+import { retrievalsBySource } from './report-retrievals'
 
 const REPORT = [
   '# Ice report',
@@ -154,6 +156,60 @@ describe('ReportReader', () => {
 
     fireEvent.click(back)
     expect((scrolled.at(-1) as HTMLElement).tagName).toBe('TD')
+  })
+
+  it('credits each nested list item once and never a marker the reply leaves as code', async () => {
+    const text = [
+      '# Notes',
+      '',
+      '- Parent.[1]',
+      '  - Child.[2]',
+      '- Plain',
+      '  - Leaf.[2]',
+      '',
+      'See foo`x`[1] here.',
+      '',
+      '## Sources',
+      '',
+      '[1] https://example.com/ice — Why ice floats',
+      '[2] https://example.org/density — Water density tables'
+    ].join('\n')
+
+    const { container } = renderReader(text)
+
+    fireEvent.click(container.querySelector<HTMLElement>('[data-slot="report-outline-toggle"]')!)
+    const nav = await waitFor(() => container.querySelector<HTMLElement>('[data-slot="report-outline"]')!)
+
+    fireEvent.click(within(nav).getByRole('button', { name: 'Notes' }))
+
+    const evidence = container.querySelector<HTMLElement>('[data-slot="report-evidence"]')!
+    const jumps = within(evidence)
+      .getAllByRole('button', { name: /^Go to paragraph/ })
+      .map(button => button.getAttribute('aria-label') ?? button.textContent)
+
+    // Parent ¶1 cites [1]; Child ¶2 and Leaf ¶4 cite [2]; ¶5 has only code before its marker.
+    expect(jumps).toEqual(['Go to paragraph 1', 'Go to paragraph 2', 'Go to paragraph 4'])
+  })
+
+  it('never credits a quote with no words as found in a read', () => {
+    const url = 'https://example.org/density'
+    const sources = collectCitationSources(`Claim.[1]\n\n## Sources\n\n[1] ${url} — Tables\n    > "…"`)
+
+    const read = {
+      id: 'm',
+      parts: [
+        {
+          args: { urls: [url] },
+          result: JSON.stringify({ results: [{ content: 'unrelated text', error: null, url }] }),
+          toolCallId: 't',
+          toolName: 'web_extract',
+          type: 'tool-call'
+        }
+      ],
+      role: 'assistant'
+    } as unknown as ChatMessage
+
+    expect(retrievalsBySource([read], sources).get('1')).toEqual([{ at: undefined, status: 'ok' }])
   })
 
   it('leaves a plain note without a Sources list exactly as the preview renders it, reading no transcript', () => {

@@ -6,13 +6,14 @@ description: "Adopt an animated mascot that reacts to agent activity across the 
 
 # Pets
 
-Hermes can show an animated **pet** — a small mascot sprite that reacts to what
-the agent is doing (idle, running a tool, thinking, finishing, failing) across
-the **CLI**, **TUI**, and **desktop app**. Pets come from the public
-[petdex](https://github.com/crafter-station/petdex) gallery.
+Hermes can show an animated **pet** that reacts to what the agent is doing
+(idle, running a tool, thinking, finishing, failing). Sprite pets from the public
+[petdex](https://github.com/crafter-station/petdex) gallery work in the **CLI**,
+**TUI**, and **desktop app**. The desktop app can also display a locally supplied
+3D VRM pet.
 
 Pets are purely cosmetic. They have **no effect on prompt caching, tokens, or
-the agent's behavior** — the sprite is a display concern only. The feature is
+the agent's behavior** — rendering is a display concern only. The feature is
 **off by default** and stays dormant until you install and select a pet.
 
 ## How it works
@@ -22,7 +23,7 @@ the agent's behavior** — the sprite is a display concern only. The feature is
   own set.
 - Selecting a pet writes `display.pet.slug` and `display.pet.enabled` to
   `config.yaml` — nothing is stored as a secret or env var.
-- Each surface watches the activity it already tracks and maps it to one of six
+- Each surface watches the activity it already tracks and maps it to one of seven
   animation states. The mapping lives in one place so every surface behaves the
   same:
 
@@ -45,8 +46,27 @@ terminal supports a graphics protocol (**kitty**, **Ghostty**, **WezTerm**,
 Unicode **half-block** rendering. Inside a pipe or redirect (no TTY), terminal
 rendering is disabled by design.
 
-The desktop app draws the pet as a floating sprite on a canvas and toggles it
-from **Settings → Appearance**.
+The desktop app draws the pet as a floating sprite or 3D VRM model and toggles
+it from **Settings → Appearance**. VRM-only pets do not render in the CLI or
+TUI; a pet with a spritesheet can use that sheet in the terminal.
+
+To add a local VRM pet, place the `.vrm` file and a `pet.json` in a folder such
+as `<HERMES_HOME>/pets/my-avatar/` for the relevant profile:
+
+```json
+{
+  "displayName": "My avatar",
+  "renderer": "vrm",
+  "modelPath": "avatar.vrm"
+}
+```
+
+Then select it with `hermes pets select my-avatar`. `modelPath` must resolve to
+a `.vrm` file inside the pet folder; if omitted, Hermes looks for `model.vrm` or
+`avatar.vrm`. Supply a model whose license permits your intended use. VRM 0.x has
+been tested with a user-supplied model; visual compatibility with VRM 1.0 models
+has not yet been verified. Petdex gallery installation and `/pet hatch` remain
+sprite-based.
 
 ## Quick start (CLI)
 
@@ -78,6 +98,9 @@ hermes pets doctor
 | Disable the pet | `hermes pets off` |
 | Remove an installed pet | `hermes pets remove <slug>` |
 | Diagnose setup | `hermes pets doctor` |
+
+`hermes pets show` requires a spritesheet; it cannot preview a VRM-only pet in
+the terminal.
 
 `hermes pets show` flags:
 
@@ -214,13 +237,13 @@ display:
 Run `hermes pets doctor` — it reports:
 
 - the pets directory and which pets are installed,
-- `display.pet.enabled`, `display.pet.slug`, and the resolved active pet,
+- `display.pet.enabled`, `display.pet.slug`, the resolved active pet, and its renderer,
 - the configured `render_mode`, the detected terminal graphics protocol, and the
   effective mode for a TTY,
-- whether Pillow (used for sprite decoding) is importable.
+- whether Pillow is available when the active pet has a spritesheet.
 
-It prints `✓ ready` once a pet is installed, selected, enabled, and Pillow is
-available.
+It prints `✓ ready` when a pet is installed, selected and enabled, with Pillow
+available if needed for its spritesheet. A VRM-only pet is desktop-only.
 
 Common gotchas:
 

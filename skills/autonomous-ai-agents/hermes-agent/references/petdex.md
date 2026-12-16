@@ -1,10 +1,10 @@
 # Petdex — Animated Pet Mascots
 
-Browse, install, and select animated "pet" mascots from the public
-[petdex](https://github.com/crafter-station/petdex) gallery. An installed pet
-reacts to agent activity (idle, running a tool, reviewing, error, done) across
-the Hermes CLI, TUI, and desktop app. This skill drives the `hermes pets` CLI
-and the `display.pet` config — it does not generate sprites.
+Browse, install, and select animated sprite mascots from the public
+[petdex](https://github.com/crafter-station/petdex) gallery. Sprites react to
+agent activity across the Hermes CLI, TUI, and desktop app. Desktop also supports
+locally supplied VRM pets. This skill drives the `hermes pets` CLI and the
+`display.pet` config — it does not generate sprites.
 
 ## When to Use
 
@@ -47,7 +47,11 @@ Use the `terminal` tool to run `hermes pets <subcommand>`.
    render mode, detected terminal graphics protocol, and effective mode.
 
 Pets install into `<HERMES_HOME>/pets/<slug>/` (profile-aware). Selecting a pet
-writes `display.pet.slug` + `display.pet.enabled` to `config.yaml`.
+writes `display.pet.slug` + `display.pet.enabled` to `config.yaml`. To use a local
+VRM in desktop, put the model and a `pet.json` containing `"renderer": "vrm"`
+and `"modelPath": "avatar.vrm"` in that folder, then select the folder's slug.
+The model path must stay inside the pet folder; absent `modelPath`, Hermes probes
+`model.vrm` and `avatar.vrm`. Use a model whose license permits the intended use.
 
 ## Configuration
 
@@ -65,11 +69,12 @@ Under `display.pet` in `config.yaml`:
 ## Pitfalls
 
 - A pet only shows once one is installed AND selected (`enabled: true`).
+- VRM-only pets are desktop-only; `hermes pets show` needs a spritesheet.
 - Inside a pipe/redirect (no TTY) terminal rendering is disabled by design.
 - The petdex npm CLI installs to `~/.codex/pets`; Hermes uses its own
   profile-scoped `<HERMES_HOME>/pets/` instead — install through `hermes pets`.
 
 ## Verification
 
-- `hermes pets doctor` reports `✓ ready` when a pet is installed, selected,
-  enabled, and Pillow is importable.
+- `hermes pets doctor` reports `✓ ready` when a pet is installed, selected and
+  enabled, and Pillow is importable if its spritesheet needs decoding.

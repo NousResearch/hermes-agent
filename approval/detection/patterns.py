@@ -932,12 +932,12 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 # `"$HOME"/x` is one shell word, identical to `$HOME/x`: the quotes close around the variable and
 # the slash follows inside the same word. The path rules spell the variable adjacent to the slash,
 # so this spelling hid every protected home/Hermes path. Unquote only that exact shape.
-# A root-collapse tail (`.`, `..`, `*`) keeps its quotes: the hardline rm rules match those shapes
-# only through the quoted alternative (_RM_ROOT_COLLAPSE_TAIL), and `$HOME/..` is not a protected
-# child path anyway.
+# Only when a literal name follows the slash. Every other tail (`//`, `.`, `..`, `*`, a quoted
+# segment) may collapse to the home root, which the hardline rm rules match only through the quoted
+# alternative (_RM_ROOT_COLLAPSE_TAIL).
 _QUOTED_HOME_VAR_PREFIX_RE = re.compile(
     r'"(\$(?:HOME|HERMES_HOME|\{HOME\}|\{HERMES_HOME\}))"'
-    r'(?=/(?!\.{1,2}(?:["\']?/|["\']?(?=\s|$|[)`;|&]))|\*))',
+    r'(?=/(?!\\?\.{1,2}(?![\w.-]))\\?[\w.-])',
     re.IGNORECASE)
 
 

@@ -79,8 +79,9 @@ const servingMachine = () => ambientOwnerConnectionId() ?? ''
  * active when it resolved: a registry tag is pinned explicitly; the local pool stays untagged
  * (an explicit 'local' would bypass legacy per-profile overrides) and records `servedBy` so a
  * later machine switch refuses instead of silently landing on another gateway's same-name profile.
+ * The draft identity (`resolveImagePinDraftOwner`) reads this same guarded answer.
  */
-async function routeForSession(sessionId: null | string): Promise<ImagePinRoute | null> {
+export async function routeForSession(sessionId: null | string): Promise<ImagePinRoute | null> {
   // A profile-only answer belongs to the machine that began this lookup.
   const startedOn = servingMachine()
   const ambient = getApiRequestConnection()

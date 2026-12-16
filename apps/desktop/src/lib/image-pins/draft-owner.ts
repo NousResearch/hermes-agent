@@ -1,15 +1,11 @@
-import { ambientOwnerConnectionId, getApiRequestConnection } from '@/api/client'
-import { resolveSessionOwner } from '@/app/session/hooks/use-session-actions/utils'
-import { profileScopeForSessionOwner } from '@/store/session-request-router'
-
 import type { ImagePinDraftOwner, ImagePinEditAdapter, ImagePinSourceRef } from './adapter'
-import { imagePinSourcePath } from './api-adapter'
+import { imagePinSourcePath, routeForSession } from './api-adapter'
 
 /**
- * Draft identity for a lightbox source: the chat's AUTHORITATIVE owner (the same
- * `resolveSessionOwner` ladder the edit route uses), the stored session and the
- * gateway-side file. An untagged owner is named by the machine untagged requests
- * reach right now, so the same profile name on another gateway is another draft.
+ * Draft identity for a lightbox source: the chat's AUTHORITATIVE owner bound to one gateway
+ * by the same guarded lookup the edit route uses (`routeForSession`), the stored session and
+ * the gateway-side file. An untagged owner is named by the machine untagged requests reached
+ * when the lookup began; a machine switch during the lookup yields no draft.
  */
 export async function resolveImagePinDraftOwner(source: ImagePinSourceRef): Promise<ImagePinDraftOwner | null> {
   const sourcePath = imagePinSourcePath(source.path)
@@ -19,19 +15,20 @@ export async function resolveImagePinDraftOwner(source: ImagePinSourceRef): Prom
     return null
   }
 
-  const scope = profileScopeForSessionOwner(await resolveSessionOwner(sessionId))
-  const profile = (typeof scope === 'string' ? scope : scope?.profile)?.trim()
+  const route = await routeForSession(sessionId)
 
-  if (!profile) {
+  if (!route) {
     return null
   }
 
-  const tagged = (typeof scope === 'object' ? scope?.connectionId : null)?.trim() || getApiRequestConnection()
-  const connectionId = tagged || `untagged:${ambientOwnerConnectionId() ?? ''}`
+  const connectionId = route.connectionId ?? `untagged:${route.servedBy ?? ''}`
 
-  return { connectionId, profile, sessionId, sourcePath }
+  return { connectionId, profile: route.profile, sessionId, sourcePath }
 }
 
-export function imagePinDraftOwner(adapter: ImagePinEditAdapter, source: ImagePinSourceRef): Promise<ImagePinDraftOwner | null> {
+export function imagePinDraftOwner(
+  adapter: ImagePinEditAdapter,
+  source: ImagePinSourceRef
+): Promise<ImagePinDraftOwner | null> {
   return (adapter.draftOwner ?? resolveImagePinDraftOwner)(source)
 }

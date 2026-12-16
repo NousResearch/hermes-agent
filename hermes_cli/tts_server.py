@@ -73,7 +73,9 @@ _RESPONSE_CONTENT_TYPE = {
     "flac": "audio/flac",
 }
 
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+# ThreadingHTTPServer is IPv4 (AF_INET): a ::1 entry would pass a naive
+# loopback check and then fail at bind(), so only list bindable hosts.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
 
 
 class TTSRequestError(Exception):
@@ -81,7 +83,7 @@ class TTSRequestError(Exception):
 
 
 def _normalize_response_format(raw: Any) -> str:
-    """OpenAI ``response_format`` -> one of mp3/opus/wav/flac/pcm (default mp3)."""
+    """OpenAI ``response_format`` -> one of mp3/opus/wav/flac (default mp3)."""
     value = str(raw or "mp3").strip().lower()
     return value if value in _RESPONSE_FORMAT_EXT else "mp3"
 
@@ -95,8 +97,9 @@ def _resolve_bind_address(host: str, port: int, *, allow_remote: bool) -> tuple[
     """
     if host not in _LOOPBACK_HOSTS and not allow_remote:
         raise ValueError(
-            f"refusing to bind {host!r}: this server has no authentication. "
-            f"Use a loopback address, or pass --allow-remote if you understand the risk."
+            f"refusing to bind {host!r}: this server has no authentication and "
+            f"listens on IPv4 only. Use 127.0.0.1/localhost, or pass "
+            f"--allow-remote if you understand the risk."
         )
     return host, port
 
@@ -184,11 +187,8 @@ def _ensure_opus(file_path: str) -> str:
     """
     from speech.synthesis.delivery import _convert_to_opus
 
-    try:
-        with open(file_path, "rb") as fh:
-            header = fh.read(64)
-    except OSError:
-        return file_path
+    with open(file_path, "rb") as fh:
+        header = fh.read(64)
     if b"OpusHead" in header:
         return file_path
     converted = _convert_to_opus(file_path)

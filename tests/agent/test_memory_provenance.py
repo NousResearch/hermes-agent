@@ -10,26 +10,58 @@ from types import SimpleNamespace
 from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
 from agent.learning_graph import _memory_cards, memory_node_id
 from agent.learning_mutations import delete_node, edit_node, node_detail
+from approval import write_approval as wa
 from hermes_constants import get_hermes_home
 from hermes_state import SessionDB
+from tools.memory_tool import apply_memory_pending
 from tools.memory_tool_store import MemoryStore
+from tools.skill_provenance import reset_current_write_origin, set_current_write_origin
+
+_READ_OK = json.dumps({"content": "1|Office: Lisbon", "total_lines": 1})
+
+
+def _write(session_id, messages, args, origin="assistant_tool"):
+    agent = SimpleNamespace(session_id=session_id, _memory_store=MemoryStore(), _memory_manager=None,
+                            _memory_write_origin=origin)
+    ctx = InlineToolContext(effective_task_id="task-1", tool_call_id="call-1", messages=messages)
+    result = json.loads(INLINE_TOOL_EXECUTORS["memory"](agent, {"target": "memory", **args}, ctx))
+    assert result["success"], result
+    return result
 
 
 def _save(session_id, messages, content):
-    agent = SimpleNamespace(session_id=session_id, _memory_store=MemoryStore(), _memory_manager=None)
-    ctx = InlineToolContext(effective_task_id="task-1", tool_call_id="call-1", messages=messages)
-    result = json.loads(INLINE_TOOL_EXECUTORS["memory"](agent, {"action": "add", "target": "memory", "content": content}, ctx))
-    assert result["success"], result
+    _write(session_id, messages, {"action": "add", "content": content})
 
 
-def _turn(user_text, *read_paths):
+def _batch(session_id, *operations):
+    return _write(session_id, _turn("tidy up"), {"operations": list(operations)})
+
+
+def _turn(user_text, *reads):
+    """*reads*: a path (read, succeeded) or ``(path, result content or None for still running)``."""
+    reads = [r if isinstance(r, tuple) else (r, _READ_OK) for r in reads]
     calls = [{"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": json.dumps({"path": p})}}
-             for i, p in enumerate(read_paths)]
+             for i, (p, _) in enumerate(reads)]
+    results = [{"role": "tool", "tool_call_id": f"c{i}", "content": out} for i, (_, out) in enumerate(reads)
+               if out is not None]
     return [{"role": "user", "content": "earlier turn"},
             {"role": "assistant", "tool_calls": [{"id": "old", "type": "function", "function": {
                 "name": "read_file", "arguments": json.dumps({"path": "/an/earlier/turn.txt"})}}]},
+            {"role": "tool", "tool_call_id": "old", "content": _READ_OK},
             {"role": "user", "content": user_text},
-            *([{"role": "assistant", "content": "", "tool_calls": calls}] if calls else [])]
+            *([{"role": "assistant", "content": "", "tool_calls": calls}, *results] if calls else [])]
+
+
+def _record(text):
+    sidecar = json.loads((get_hermes_home() / "memories" / "MEMORY.md.sources.json").read_text(encoding="utf-8-sig"))
+    from agent.learning_graph import memory_fingerprint
+    return sidecar["entries"].get(memory_fingerprint(text))
+
+
+def _lineage(text):
+    record = _record(text) or {}
+    return (record.get("origin"), record.get("session_id"),
+            [(h.get("origin"), h.get("session_id")) for h in record.get("history") or []])
 
 
 def _source_of(text):
@@ -50,19 +82,24 @@ def test_a_fact_opens_its_file_and_chat_until_they_are_revoked_and_legacy_stays_
     memories.mkdir(parents=True, exist_ok=True)
     (memories / "MEMORY.md").write_text("Imported before sources existed.", encoding="utf-8")
 
-    _save("chat-a", _turn("remember where the office is", str(lease)), "Office is in Lisbon.")
+    image = tmp_path / "scan.png"
+    image.write_bytes(b"\x89PNG")
+    binary = json.dumps({"error": f"Cannot read binary file '{image}' (.png)."})
+    _save("chat-a", _turn("remember where the office is", str(lease), (str(image), binary),
+                          (str(tmp_path / "gone.txt"), json.dumps({"error": "File not found: gone.txt"})),
+                          (str(tmp_path / "running.txt"), None)), "Office is in Lisbon.")
     _save("chat-b", _turn("I prefer tea"), "User prefers tea.")
 
     from_file = _source_of("Office is in Lisbon.")["source"]
     assert from_file["attributed"] and from_file["origin"] == "assistant_tool"
     assert from_file["sources"] == [
         {"kind": "chat", "session_id": "chat-a", "available": True, "title": "Office move"},
-        {"kind": "file", "path": str(lease), "available": True}]  # only this turn's reads
+        {"kind": "file", "path": str(lease), "available": True}]  # only this turn's successful, finished reads
     from_chat = _source_of("User prefers tea.")["source"]
     assert [s["session_id"] for s in from_chat["sources"]] == ["chat-b"]
     assert _source_of("Imported before sources existed.")["source"] == {"attributed": False}
     # References only: no source body is copied into the sidecar.
-    assert "Lisbon\n" not in (memories / "MEMORY.md.sources.json").read_text(encoding="utf-8")
+    assert "Lisbon\n" not in (memories / "MEMORY.md.sources.json").read_text(encoding="utf-8-sig")
 
     lease.unlink()
     db = SessionDB()
@@ -89,5 +126,43 @@ def test_an_edit_keeps_the_earlier_version_sources_and_a_delete_drops_the_record
 
     cards = _memory_cards()
     assert delete_node(memory_node_id(cards[0], 0))["ok"]
-    sidecar = json.loads((get_hermes_home() / "memories" / "MEMORY.md.sources.json").read_text(encoding="utf-8"))
+    sidecar = json.loads((get_hermes_home() / "memories" / "MEMORY.md.sources.json").read_text(encoding="utf-8-sig"))
     assert sidecar["entries"] == {}
+
+
+def test_a_batch_attributes_each_entry_by_its_own_operations():
+    _save("chat-a", _turn("facts"), "Cat Mimi")
+    _save("chat-a", _turn("facts"), "Office Lisbon")
+    _save("chat-a", _turn("facts"), "Color blue")
+
+    # A remove beside an unrelated add: the add is new, never the removed entry's next version.
+    _batch("chat-b", {"action": "remove", "old_text": "Cat Mimi"}, {"action": "add", "content": "Dog Rex"})
+    assert _lineage("Dog Rex") == ("assistant_tool", "chat-b", [])
+    # Removing and re-adding the same text is a fresh save from this chat.
+    _batch("chat-b", {"action": "remove", "old_text": "Office Lisbon"}, {"action": "add", "content": "Office Lisbon"})
+    assert _lineage("Office Lisbon") == ("assistant_tool", "chat-b", [])
+    # Successive patches of one entry chain back to the version it started the batch as.
+    _batch("chat-b", {"action": "patch", "old_text": "blue", "content": "green"},
+           {"action": "patch", "old_text": "green", "content": "red"})
+    assert _lineage("Color red") == ("assistant_tool", "chat-b", [("assistant_tool", "chat-a")])
+    assert _record("Cat Mimi") is None and _record("Color green") is None
+
+
+def test_an_approved_background_review_proposal_keeps_the_chat_it_was_proposed_from():
+    _save("chat-a", _turn("office"), "Office Lisbon")
+    token = set_current_write_origin("background_review")
+    try:
+        staged = _write("chat-r", _turn("review the conversation", "/notes/office.txt"), {"operations": [
+            {"action": "patch", "old_text": "Lisbon", "content": "Porto"}, {"action": "add", "content": "New fact"}]},
+            origin="background_review")
+    finally:
+        reset_current_write_origin(token)
+    assert staged.get("staged"), staged
+    assert _record("Office Porto") is None  # nothing applied until approved
+
+    # Approved later, outside any chat: the replay is attributed to where it was proposed.
+    payload = wa.get_pending(wa.MEMORY, staged["pending_id"])["payload"]
+    assert apply_memory_pending(payload, MemoryStore())["success"]
+    assert _lineage("Office Porto") == ("background_review", "chat-r", [("assistant_tool", "chat-a")])
+    assert _lineage("New fact") == ("background_review", "chat-r", [])
+    assert _record("New fact")["files"] == ["/notes/office.txt"]

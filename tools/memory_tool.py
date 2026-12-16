@@ -13,6 +13,7 @@ from hermes_constants import get_hermes_home
 from typing import Dict, Any, List, Optional, Tuple
 
 from utils import is_truthy_value
+from agent.memory_provenance import WriteSource, attributed_to, current_source
 from tools.registry import no_cache_check_fn
 
 # fcntl is Unix-only; Windows uses msvcrt. MemoryStore reads both lazily from
@@ -81,6 +82,13 @@ def _pin_matched_entries(store: MemoryStore, payload: dict[str, Any]) -> Optiona
     return None if result.get("success") else json.dumps(result, ensure_ascii=False)
 
 
+def _with_write_source(payload: dict[str, Any]) -> dict[str, Any]:
+    """*payload* carrying the chat/files the write was proposed from, so approving it later
+    attributes the replayed entries to that source rather than to nothing."""
+    source = current_source()
+    return {**payload, "write_source": source.to_dict()} if source is not None else payload
+
+
 def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[str, Any]) -> Optional[str]:
     """JSON tool-result string when the write must NOT proceed (blocked or staged
     for approval), None to proceed. Fails open if the gate module can't load."""
@@ -97,7 +105,7 @@ def _gate_or_stage(store: MemoryStore, summary: str, detail: str, payload: dict[
     if (unmatched := _pin_matched_entries(store, payload)) is not None:
         return unmatched
     FAILURE_CLASS.set("staged")
-    record = wa.stage_write(wa.MEMORY, payload, summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
+    record = wa.stage_write(wa.MEMORY, _with_write_source(payload), summary=f"{summary}: {detail[:120]}", origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"], "message": decision.message},
                       ensure_ascii=False)
 
@@ -201,7 +209,7 @@ def _background_delete_gate(store, action, operations, target="memory", content=
         from approval import write_approval as wa
         FAILURE_CLASS.set("staged")
         record = wa.stage_write(
-            wa.MEMORY, payload,
+            wa.MEMORY, _with_write_source(payload),
             summary=(f"background review consolidation ({'batch' if operations is not None else action} "
                      f"on {target}): {detail}")[:200],
             origin=wa.current_origin())
@@ -365,12 +373,14 @@ def apply_memory_pending(payload: dict[str, Any], store: MemoryStore) -> dict[st
     if any(not op.get("matched_entry") for op in destructive_ops(payload)):
         return {"success": False, "error": "This destructive pending write predates entry pinning and cannot be "
                                            "verified; nothing was applied. Reject it and recreate the change."}
-    if action == "batch":
-        return store.apply_batch(str(target or ""), payload.get("operations") or [])
-    if action not in _STORE_ACTIONS:
+    if action != "batch" and action not in _STORE_ACTIONS:
         return {"success": False, "error": f"Unknown staged action '{action}'."}
-    return _STORE_ACTIONS[action][0](store, target, payload.get("content") or "", payload.get("old_text") or "",
-                                     payload.get("matched_entry"))
+    # Attributed to where it was proposed (never to whoever approves it); none for a legacy record.
+    with attributed_to(WriteSource.from_dict(payload.get("write_source"))):
+        if action == "batch":
+            return store.apply_batch(str(target or ""), payload.get("operations") or [])
+        return _STORE_ACTIONS[action][0](store, target, payload.get("content") or "", payload.get("old_text") or "",
+                                         payload.get("matched_entry"))
 
 
 MEMORY_SCHEMA: dict[str, Any] = {

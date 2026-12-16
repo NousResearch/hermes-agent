@@ -16,7 +16,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Callable
 
-from agent.memory_provenance import WriteSource, attributed_to, describe_source
+from agent.memory_provenance import LINEAGE_KEY, WriteSource, attributed_to, describe_source
 
 _MEMORY_FILES = {"memory": "MEMORY.md", "profile": "USER.md"}
 _STORE_TARGETS = {"memory": "memory", "profile": "user"}  # journey source -> MemoryStore target
@@ -113,7 +113,7 @@ def _mutate_memory(node_id: str, replacement: str | None) -> dict[str, Any]:
         if replacement is not None and (total := len(ENTRY_DELIMITER.join(new_entries))) > limit:
             return _error(f"Replacement would put memory at {total:,}/{limit:,} chars. Shorten the new content.",
                           "over_budget")
-        return new_entries, message
+        return new_entries, message, ({} if replacement is None else {LINEAGE_KEY: {replacement: text}})
 
     # A Journey edit is the user's own change: the edited version is attributed to it, and the
     # version it replaced keeps its sources as history.

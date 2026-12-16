@@ -2,8 +2,10 @@
 
 A committed memory write records, per entry VERSION (the fingerprint of the entry text, the same
 digest the Journey cards carry), the smallest reference to what it was saved from: the chat
-(session id) and the files the agent read in that turn. Never a copy of the source text. An edit
-moves the record to the new version and keeps the earlier versions' references as history.
+(session id) and the files the agent successfully read in that turn. Never a copy of the source
+text. An edit moves the record to the new version and keeps the earlier versions' references as
+history. Which version an entry rewrote comes from the store's own operations (``LINEAGE_KEY``),
+never from guessing at the before/after diff: an add is new even beside a remove.
 
 Entries with no record (saved before this existed, hand edits, imports) stay unattributed: nothing
 is guessed after the fact. Access is checked when a source is opened, not when it was recorded,
@@ -44,6 +46,25 @@ class WriteSource:
     session_id: str = ""
     files: tuple[str, ...] = ()
 
+    def to_dict(self) -> dict[str, Any]:
+        """The source as JSON, carried on a staged write so its replay is attributed to it."""
+        return {"origin": self.origin, "session_id": self.session_id, "files": list(self.files)}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> Optional[WriteSource]:
+        """A source a staged write carried, or None when it carried none (or a malformed one)."""
+        if not isinstance(data, dict) or not isinstance(data.get("origin"), str) or not data["origin"]:
+            return None
+        files = data.get("files") if isinstance(data.get("files"), list) else []
+        session_id = data.get("session_id")
+        return cls(origin=data["origin"], session_id=session_id if isinstance(session_id, str) else "",
+                   files=tuple(f for f in files if isinstance(f, str))[:_FILES_CAP])
+
+
+# Private key a store closure adds to its extra fields: ``{entry after the write: the entry it was
+# rewritten from, or None when this write created it}``. ``MemoryStore._mutate`` pops it before
+# the tool result is built; entries it does not name are unchanged (or, if new, created).
+LINEAGE_KEY = "_provenance_lineage"
 
 _CURRENT: ContextVar[Optional[WriteSource]] = ContextVar("memory_write_source", default=None)
 
@@ -58,9 +79,31 @@ def attributed_to(source: Optional[WriteSource]) -> Iterator[None]:
         _CURRENT.reset(token)
 
 
+def current_source() -> Optional[WriteSource]:
+    """The source writes committed now are attributed to (None outside ``attributed_to``)."""
+    return _CURRENT.get()
+
+
+def _read_succeeded(content: Any) -> bool:
+    """True when a read tool's result reports content it served: a JSON object with no error,
+    no ``success: false`` and no binary refusal. A non-JSON result proves no read."""
+    if isinstance(content, list):  # content parts: the text ones carry the JSON
+        content = "".join(p.get("text") or "" for p in content if isinstance(p, dict))
+    if not isinstance(content, str):
+        return False
+    try:
+        data, _ = json.JSONDecoder().raw_decode(content.lstrip())
+    except ValueError:
+        return False
+    return (isinstance(data, dict) and not data.get("error") and data.get("success") is not False
+            and not data.get("is_binary"))
+
+
 def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
-    """Files read with a read tool since the turn's user message, oldest first, deduped."""
+    """Files read with a read tool since the turn's user message whose result came back and
+    succeeded, oldest first, deduped. A failed, refused or still-running read is no evidence."""
     calls: list[dict] = []
+    results: dict[str, Any] = {}
     for message in reversed(messages or []):
         if not isinstance(message, dict):
             continue
@@ -68,10 +111,12 @@ def _turn_read_paths(messages: Optional[list], resolve) -> tuple[str, ...]:
             break
         if message.get("role") == "assistant":
             calls[:0] = [c for c in message.get("tool_calls") or [] if isinstance(c, dict)]
+        elif message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str):
+            results[message["tool_call_id"]] = message.get("content")
     paths: list[str] = []
     for call in calls:
         fn = call.get("function") or {}
-        if fn.get("name") not in _READ_TOOLS:
+        if fn.get("name") not in _READ_TOOLS or not _read_succeeded(results.get(call.get("id"))):
             continue
         try:
             args = json.loads(fn.get("arguments") or "{}")
@@ -120,60 +165,52 @@ def _now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
-def _predecessors(before: list[str], after: list[str], extra: dict[str, Any]) -> dict[str, str]:
-    """New entry text -> the entry it rewrote, from what the store reported for this write."""
-    pairs: dict[str, str] = {}
-    if isinstance(extra.get("patched_entry_after"), str) and isinstance(extra.get("patched_entry_before"), str):
-        pairs[extra["patched_entry_after"]] = extra["patched_entry_before"]
-    after_map, before_map = extra.get("patched_entries_after") or {}, extra.get("patched_entries") or {}
-    for index, new in after_map.items() if isinstance(after_map, dict) else ():
-        old = before_map.get(index, before_map.get(str(index))) if isinstance(before_map, dict) else None
-        if isinstance(new, str) and isinstance(old, str):
-            pairs[new] = old
-    before_set, after_set = set(before), set(after)
-    added = [e for e in after if e not in before_set and e not in pairs]
-    removed = [e for e in before if e not in after_set and e not in pairs.values()]
-    if len(added) == 1 and len(removed) == 1:  # a lone replace (or a Journey edit)
-        pairs[added[0]] = removed[0]
-    return pairs
+def _record_for(source: WriteSource) -> dict[str, Any]:
+    record = {"origin": source.origin, "session_id": source.session_id, "files": list(source.files),
+              "saved_at": _now()}
+    return {k: v for k, v in record.items() if v not in ("", [])}
 
 
-def record_committed_write(memory_path: Path, before: list[str], after: list[str], extra: dict[str, Any]) -> None:
+def record_committed_write(memory_path: Path, before: list[str], after: list[str],
+                           lineage: Optional[dict[str, Optional[str]]] = None) -> None:
     """Update the sidecar after a committed write of *memory_path*; called under its lock.
 
-    New entries get the current ``WriteSource``; a rewritten entry keeps its predecessor's
-    record as history; removed entries drop their record. A write with no current source
-    still carries an attributed entry's record across its edit (a staged approval replay)."""
+    *lineage* (``LINEAGE_KEY``) names each entry this write produced and the pre-write entry it
+    was rewritten from (None: created by this write, e.g. an add, or a remove + re-add of the
+    same text). A created entry gets the current ``WriteSource``; a rewritten one also keeps its
+    predecessor's record as history; an entry no longer present drops its record. With no
+    current source, a rewrite carries its predecessor's record across and a created entry stays
+    unattributed. An entry outside *lineage* that was not there before counts as created."""
     source = _CURRENT.get()
     ledger = _load(memory_path)
     if not ledger and source is None:
         return  # nothing attributed yet and nothing to attribute: never create the file
-    before_set, after_set = set(before), set(after)
-    pairs = _predecessors(before, after, extra)
-    for entry in (e for e in after if e not in before_set):
-        previous = pairs.get(entry)
-        prev_record = ledger.pop(_fingerprint(previous), None) if previous is not None else None
+    lineage = lineage or {}
+    before_set = set(before)
+    updated: dict[str, Any] = {}
+    for entry in dict.fromkeys(after):
+        fingerprint = _fingerprint(entry)
+        if entry not in lineage and entry in before_set:  # untouched by this write
+            if fingerprint in ledger:
+                updated[fingerprint] = ledger[fingerprint]
+            continue
+        root = lineage.get(entry)
+        prev_record = ledger.get(_fingerprint(root)) if root is not None else None
         history: list[dict[str, Any]] = []
-        if previous is not None:
+        if root is not None:
             history = list((prev_record or {}).get("history") or [])
             earlier = {k: v for k, v in (prev_record or {}).items() if k != "history"}
-            history.append({**earlier, "fingerprint": _fingerprint(previous)} if earlier
-                           else {"fingerprint": _fingerprint(previous), "origin": "unrecorded"})
+            history.append({**earlier, "fingerprint": _fingerprint(root)} if earlier
+                           else {"fingerprint": _fingerprint(root), "origin": "unrecorded"})
         if source is not None:
-            record = {"origin": source.origin, "session_id": source.session_id,
-                      "files": list(source.files), "saved_at": _now()}
+            record = _record_for(source)
         elif prev_record is not None:
             record = {k: v for k, v in prev_record.items() if k != "history"}
         else:
             continue
-        ledger[_fingerprint(entry)] = {**{k: v for k, v in record.items() if v not in ("", [])},
-                                       **({"history": history[-_HISTORY_CAP:]} if history else {})}
-    for entry in (e for e in before if e not in after_set):
-        ledger.pop(_fingerprint(entry), None)
-    live = {_fingerprint(e) for e in after}
-    ledger = {fp: rec for fp, rec in ledger.items() if fp in live}
+        updated[fingerprint] = {**record, **({"history": history[-_HISTORY_CAP:]} if history else {})}
     from utils import atomic_write_text
-    atomic_write_text(_sidecar(memory_path), json.dumps({"version": 1, "entries": ledger}, indent=1))
+    atomic_write_text(_sidecar(memory_path), json.dumps({"version": 1, "entries": updated}, indent=1))
 
 
 # ── Open time ───────────────────────────────────────────────────────────────

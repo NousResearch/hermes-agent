@@ -12,7 +12,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.memory_provenance import record_committed_write
+from agent.memory_provenance import LINEAGE_KEY, record_committed_write
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
@@ -172,6 +172,22 @@ def _stale_entry_message(entry: str) -> str:
 # Optional third value of an _apply closure: a dict merged into the success payload —
 # e.g. the full text an entry-level replace overwrote, so a whole-entry write is never
 # silent about the loss (#117952). Same convention as _error(**extra).
+
+
+def _track_root(roots: dict[str, Optional[str]], working: list[str], act: str, content: str,
+                previous: Optional[str], produced: Optional[str]) -> None:
+    """Follow one applied batch op in *roots* (working entry -> the pre-batch entry it descends
+    from, None when the batch added it), so successive edits of one entry chain to its original
+    and an add is new even when the batch also removed an entry (or that very text)."""
+    if act == "add":  # roots keys == working entries, so a text this batch removed is new again
+        if content in working and content not in roots:
+            roots[content] = None
+        return
+    if previous is None:
+        return
+    root = roots.pop(previous, previous)
+    if act in ("patch", "replace"):
+        roots[produced if act == "patch" else content] = root
 
 
 class MemoryStore:
@@ -384,6 +400,7 @@ class MemoryStore:
                     return _drift_error(path, self._drift_backup(target, raw))
                 return result
             extra_fields = dict(result[2]) if len(result) > 2 else {}
+            lineage = extra_fields.pop(LINEAGE_KEY, None)  # provenance only, never in the tool result
             # An oversized entry is either free text appended without a delimiter or an entry written before the limit was lowered. Pruning is the way
             # back under a lowered limit, so a write that only deletes entries proceeds; one that
             # drops an oversized entry keeps the snapshot first, as it may hold appended text.
@@ -402,7 +419,7 @@ class MemoryStore:
             mkdir_under_hermes_home(path.parent)
             self._write_file(path, result[0])
             try:
-                record_committed_write(path, before, result[0], extra_fields)
+                record_committed_write(path, before, result[0], lineage)
             except (OSError, ValueError) as exc:  # the write landed; a lost source note must not undo it
                 logger.warning("Could not record the source of a %s write: %s", path.name, exc)
             return self._success_response(target, result[1], **extra_fields)
@@ -420,7 +437,7 @@ class MemoryStore:
                 return self._success_response(target, "Entry already exists (no duplicate added).")
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)
-            return entries + [content], "Entry added."
+            return entries + [content], "Entry added.", {LINEAGE_KEY: {content: None}}
         # Append-only: skip the drift guard (appending never clobbers foreign
         # content) but still refuse a failed read — add rewrites the WHOLE file.
         return self._mutate(target, _add, skip_drift=True)
@@ -471,7 +488,7 @@ class MemoryStore:
                     f"text, or 'remove' other stale or less important entries to make room "
                     f"(see current_entries below), then retry — all in this turn."))
             return patched, "Entry patched.", {
-                "patched_entry_before": before, "patched_entry_after": after}
+                "patched_entry_before": before, "patched_entry_after": after, LINEAGE_KEY: {after: before}}
         return self._mutate(target, _apply)
 
     def remove(self, target: str, old_text: str, matched_entry: Optional[str] = None) -> dict[str, Any]:
@@ -521,7 +538,8 @@ class MemoryStore:
                     f"Replacement {_over_limit(new_total, limit)}. Shorten the new content, or retry as ONE "
                     f"'operations' batch with this replace plus removes/shortenings of other stale entries "
                     f"(see current_entries below) — the limit is checked only on the batch result."))
-            return replaced, "Entry replaced.", {"replaced_entry": entries[idx]}
+            return replaced, "Entry replaced.", {"replaced_entry": entries[idx],
+                                                 LINEAGE_KEY: {new_content: entries[idx]}}
         return self._mutate(target, _apply)
 
     @staticmethod
@@ -603,6 +621,7 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
+            roots: dict[str, Optional[str]] = {e: e for e in entries}  # working entry -> pre-batch entry (None: added)
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
@@ -616,6 +635,7 @@ class MemoryStore:
                 matched.append(previous_content)
                 if after is not None:
                     produced[i + 1] = after
+                _track_root(roots, working, act, content, previous_content, after)
             if entries and not working and not (len(ops) == 1 and ops[0].get("action") == "remove"):
                 # #103419: a consolidation batch that removes the last entry would
                 # commit an empty file as a normal successful write. Refuse; a batch of
@@ -656,6 +676,7 @@ class MemoryStore:
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
+            replaced_fields[LINEAGE_KEY] = {e: r for e in working if (r := roots.get(e, e)) != e}
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
 

@@ -1,14 +1,15 @@
 import type { VRM } from '@pixiv/three-vrm'
 import { useEffect, useRef, useState } from 'react'
-import type { Mesh, Object3D, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
+import { type Mesh, type MeshBasicMaterial, type Object3D, type PerspectiveCamera, type Scene, Vector3, type WebGLRenderer } from 'three'
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
 import { $petState, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
 
 import { PetSprite } from './pet-sprite'
-import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, vrmPetPoseAt } from './pet-vrm-animation'
-import { VRM_PET_BONES, type VrmPetBone, type VrmPetRotation } from './pet-vrm-pose'
+import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, spineGazeRotation, vrmPetPoseAt } from './pet-vrm-animation'
+import { type ArmSigns, createPetLiveness } from './pet-vrm-liveness'
+import { insideBodyCapsule, VRM_PET_BONES, type VrmPetBone, type VrmPetRotation } from './pet-vrm-pose'
 
 const MAX_FRAME_RATE = 30
 
@@ -61,7 +62,7 @@ interface PetVrmProps {
   pauseWhenUnfocused?: boolean
 }
 
-export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: PetVrmProps) {
+export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: PetVrmProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -94,6 +95,8 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: P
     let sadValue = 0
     let leftArmX = -1
     let rightArmX = 1
+    let armSigns: ArmSigns = { left: -1, right: 1 }
+    const liveness = createPetLiveness()
     let lookAtPosition: Vector3 | null = null
     let lookAtDistance = 3.4
     let vrm: VRM | null = null
@@ -148,29 +151,35 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: P
         }
 
         const pose = vrmPetPoseAt(state, leftArmX, rightArmX, elapsed - stateStartedAt, elapsed)
+        const vitality = liveness.frame(elapsed, state, armSigns)
         const drag = dragMotion?.update(now, delta)
         const smoothing = dampingFactor(delta, 9)
-        gaze.x += (gazeTarget.x - gaze.x) * smoothing
-        gaze.y += (gazeTarget.y - gaze.y) * smoothing
+        const pointerGazeX = Math.max(-1, Math.min(1, gazeTarget.x + vitality.gazeBias.x))
+        const pointerGazeY = Math.max(-1, Math.min(1, gazeTarget.y + vitality.gazeBias.y))
+        gaze.x += (pointerGazeX - gaze.x) * smoothing
+        gaze.y += (pointerGazeY - gaze.y) * smoothing
         const headGaze = headGazeRotation(gaze)
+        const spineGaze = spineGazeRotation(gaze)
 
         for (const name of VRM_PET_BONES) {
           const node = bone(vrm, name)
           const base = baseRotations.get(name)
           const target = pose[name]
+          const vital = vitality.pose[name]
 
           if (!node || !base) {
             continue
           }
 
           const targetRotation = target ?? { x: 0, y: 0, z: 0 }
+          const vitalRotation = vital ?? { x: 0, y: 0, z: 0 }
           const gazeX = name === 'head' ? headGaze.x : 0
-          const gazeY = name === 'head' ? headGaze.y : 0
+          const gazeY = name === 'head' ? headGaze.y : name === 'spine' ? spineGaze.y : 0
           const dragX = name === 'hips' ? (drag?.y ?? 0) * 0.12 : 0
           const dragZ = name === 'hips' ? (drag?.x ?? 0) * 0.2 : name === 'spine' ? -(drag?.x ?? 0) * 0.08 : 0
-          node.rotation.x += (base.x + targetRotation.x + gazeX + dragX - node.rotation.x) * smoothing
-          node.rotation.y += (base.y + targetRotation.y + gazeY - node.rotation.y) * smoothing
-          node.rotation.z += (base.z + targetRotation.z + dragZ - node.rotation.z) * smoothing
+          node.rotation.x += (base.x + targetRotation.x + vitalRotation.x + gazeX + dragX - node.rotation.x) * smoothing
+          node.rotation.y += (base.y + targetRotation.y + vitalRotation.y + gazeY - node.rotation.y) * smoothing
+          node.rotation.z += (base.z + targetRotation.z + vitalRotation.z + dragZ - node.rotation.z) * smoothing
         }
 
         if (blinkStartedAt === null && elapsed >= nextBlinkAt) {
@@ -200,6 +209,52 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: P
         setExpression(vrm, 'happy', happyValue)
         setExpression(vrm, 'sad', sadValue)
         vrm.update(delta)
+
+        if (collisionDebug && debugMarkers && vrm) {
+          const vrmNow: VRM = vrm
+
+          vrmNow.scene.updateMatrixWorld(true)
+          const worldOf = (name: VrmPetBone): [number, number, number] => {
+            const node = bone(vrmNow, name)
+            const v = new Vector3()
+
+            node?.getWorldPosition(v)
+
+            return [v.x, v.y, v.z]
+          }
+
+          const hips = worldOf('hips')
+          const chest = worldOf('chest')
+          const left = worldOf('leftHand')
+          const right = worldOf('rightHand')
+          const leftInside = insideBodyCapsule(left, hips, chest, 0.13)
+          const rightInside = insideBodyCapsule(right, hips, chest, 0.13)
+
+          const leftMat = debugMarkers.left.material as MeshBasicMaterial
+          const rightMat = debugMarkers.right.material as MeshBasicMaterial
+
+          debugMarkers.left.position.set(left[0], left[1], left[2])
+          debugMarkers.right.position.set(right[0], right[1], right[2])
+          leftMat.color.set(leftInside ? 0xff3355 : 0x00ff88)
+          rightMat.color.set(rightInside ? 0xff3355 : 0x00ff88)
+          debugMarkers.capsule.position.set((hips[0] + chest[0]) / 2, (hips[1] + chest[1]) / 2, (hips[2] + chest[2]) / 2)
+
+          const ids = liveness.activeBehaviorIds().join('+')
+
+          if (ids !== lastDebugIds) {
+            lastDebugIds = ids
+            console.log('[vrm-collisions] active:', ids || '(none)')
+          }
+
+          // Name the culprit at the moment of penetration, not after the fact.
+          if ((leftInside && !prevLeftInside) || (rightInside && !prevRightInside)) {
+            console.warn('[vrm-collisions] PENETRATION during:', ids || '(none)')
+          }
+
+          prevLeftInside = leftInside
+          prevRightInside = rightInside
+        }
+
         renderer.render(scene, camera)
         lastRender = now
       }
@@ -214,6 +269,15 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: P
     const resetGaze = () => {
       gazeTarget = { x: 0, y: 0 }
     }
+
+    // Collision debug view (?vrmCollisions=1): sphere markers on the hands,
+    // red while a hand is inside the torso capsule; wireframe capsule shows the
+    // body volume. Zero cost when the flag is absent.
+    const collisionDebug = typeof window !== 'undefined' && window.location.search.includes('vrmCollisions=1')
+    let debugMarkers: { left: Mesh; right: Mesh; capsule: Mesh } | null = null
+    let lastDebugIds = ''
+    let prevLeftInside = false
+    let prevRightInside = false
 
     const initialize = async () => {
       try {
@@ -268,8 +332,23 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: P
             vrm.lookAt.autoUpdate = false
           }
           scene.add(vrm.scene)
+          if (collisionDebug) {
+            const sphere = () =>
+              new THREE.Mesh(new THREE.SphereGeometry(0.035, 12, 12), new THREE.MeshBasicMaterial({ color: 0x00ff88 }))
+
+            debugMarkers = {
+              left: sphere(),
+              right: sphere(),
+              capsule: new THREE.Mesh(
+                new THREE.CapsuleGeometry(0.13, 0.5, 4, 12),
+                new THREE.MeshBasicMaterial({ color: 0xff3355, wireframe: true, transparent: true, opacity: 0.3 })
+              )
+            }
+            scene.add(debugMarkers.left, debugMarkers.right, debugMarkers.capsule)
+          }
           leftArmX = vrm.humanoid.getNormalizedBoneNode('leftLowerArm')?.position.x ?? -1
           rightArmX = vrm.humanoid.getNormalizedBoneNode('rightLowerArm')?.position.x ?? 1
+          armSigns = { left: Math.sign(leftArmX) || -1, right: Math.sign(rightArmX) || 1 }
           const idlePose = vrmPetPoseAt('idle', leftArmX, rightArmX, 0, 0)
 
           for (const name of VRM_PET_BONES) {

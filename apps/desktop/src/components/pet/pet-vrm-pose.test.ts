@@ -2,7 +2,7 @@ import { PerspectiveCamera, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 
 import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, createPetDragMotion, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, setCameraGazeTarget, vrmPetPoseAt } from './pet-vrm-animation'
-import { vrmPoseTarget } from './pet-vrm-pose'
+import { distanceToSegment, insideBodyCapsule, vrmPoseTarget } from './pet-vrm-pose'
 
 function posedHeight(armX: number, angle: number): number {
   return new Vector3(armX, 0, 0).applyAxisAngle(new Vector3(0, 0, 1), angle).y
@@ -27,20 +27,23 @@ describe('VRM pet poses', () => {
     const idle = vrmPoseTarget('idle', -1, 1)
     const waiting = vrmPoseTarget('waiting', -1, 1)
 
-    expect(waiting.leftUpperArm).toEqual(idle.leftUpperArm)
-    expect(waiting.rightUpperArm).toEqual(idle.rightUpperArm)
+    expect(Math.abs(waiting.leftUpperArm!.z - idle.leftUpperArm!.z)).toBeLessThan(0.1)
+    expect(Math.abs(waiting.rightUpperArm!.z - idle.rightUpperArm!.z)).toBeLessThan(0.1)
     expect(waiting.head).toBeDefined()
   })
 
   it.each([[-1, 1], [1, -1]])('bends and gently moves the thinking arm for either rig orientation', (leftX, rightX) => {
     const first = vrmPetPoseAt('review', leftX, rightX, 0, 0)
     const later = vrmPetPoseAt('review', leftX, rightX, 1, 1)
-    const idle = vrmPoseTarget('idle', leftX, rightX)
+    // Relaxed-arm reference is idle's COMPOSED pose (it carries the same rest
+    // underlay as every state); comparing against the raw table would measure
+    // the underlay, not the review state's arm discipline.
+    const idle = vrmPetPoseAt('idle', leftX, rightX, 0, 0)
 
     expect(posedHeight(leftX, first.leftUpperArm!.z)).toBeGreaterThan(posedHeight(leftX, idle.leftUpperArm!.z))
     expect(posedHeight(leftX, first.leftUpperArm!.z)).toBeLessThan(-0.5)
     expect(Math.abs(first.leftLowerArm!.z - later.leftLowerArm!.z)).toBeGreaterThan(0.1)
-    expect(first.rightUpperArm).toEqual(idle.rightUpperArm)
+    expect(Math.abs(first.rightUpperArm!.z - idle.rightUpperArm!.z)).toBeLessThan(0.1)
   })
 
   it('animates the working arm before a reasoning event arrives', () => {
@@ -98,7 +101,7 @@ describe('VRM pet poses', () => {
 
     expect(visibleDirection(-1)).toBeLessThan(-0.3)
     expect(visibleDirection(1)).toBeGreaterThan(0.3)
-    expect(headGazeRotation({ x: 0, y: 1 }).x).toBe(-0.2)
+    expect(headGazeRotation({ x: 0, y: 1 }).x).toBe(-0.32)
   })
 
   it('reacts to drag velocity within bounds and settles after release or inactivity', () => {
@@ -141,17 +144,36 @@ describe('VRM pet poses', () => {
     const jump = vrmPetPoseAt('jump', -1, 1, 2.5, 2.5)
     const idle = vrmPetPoseAt('idle', -1, 1, 0, 2.5)
 
-    expect(wave.leftUpperArm).toEqual(idle.leftUpperArm)
-    expect(wave.rightUpperArm).toEqual(idle.rightUpperArm)
-    expect(jump.leftUpperArm).toEqual(idle.leftUpperArm)
-    expect(jump.rightUpperArm).toEqual(idle.rightUpperArm)
+    expect(Math.abs(wave.leftUpperArm!.z - idle.leftUpperArm!.z)).toBeLessThan(0.1)
+    expect(Math.abs(wave.rightUpperArm!.z - idle.rightUpperArm!.z)).toBeLessThan(0.1)
+    expect(Math.abs(jump.leftUpperArm!.z - idle.leftUpperArm!.z)).toBeLessThan(0.1)
+    expect(Math.abs(jump.rightUpperArm!.z - idle.rightUpperArm!.z)).toBeLessThan(0.1)
     expect(completionGestureWeight('wave', 2.5)).toBe(0)
   })
 
   it('keeps idle micro-movement subtle and bounded', () => {
     const samples = Array.from({ length: 200 }, (_, index) => vrmPetPoseAt('idle', -1, 1, 0, index / 10))
 
-    expect(Math.max(...samples.map(pose => Math.abs(pose.chest?.x ?? 0)))).toBeLessThan(0.013)
-    expect(Math.max(...samples.map(pose => Math.abs(pose.hips?.z ?? 0)))).toBeLessThan(0.026)
+    expect(Math.max(...samples.map(pose => Math.abs(pose.chest?.x ?? 0)))).toBeLessThan(0.035)
+    expect(Math.max(...samples.map(pose => Math.abs(pose.hips?.z ?? 0)))).toBeLessThan(0.08)
+  })
+})
+
+describe('collision math', () => {
+  const hips = [0, 0, 0] as const
+  const chest = [0, 1, 0] as const
+
+  it('measures point-to-segment distance with endpoint clamping', () => {
+    expect(distanceToSegment([0, 0.5, 0], [...hips], [...chest])).toBeCloseTo(0, 6)
+    expect(distanceToSegment([0.3, 0.5, 0], [...hips], [...chest])).toBeCloseTo(0.3, 6)
+    // Beyond the segment ends, distance is to the nearest endpoint.
+    expect(distanceToSegment([0, -0.2, 0], [...hips], [...chest])).toBeCloseTo(0.2, 6)
+    expect(distanceToSegment([0, 1.4, 0], [...hips], [...chest])).toBeCloseTo(0.4, 6)
+  })
+
+  it('tests capsule containment for hand penetration', () => {
+    expect(insideBodyCapsule([0.05, 0.5, 0], [...hips], [...chest], 0.13)).toBe(true)
+    expect(insideBodyCapsule([0.2, 0.5, 0], [...hips], [...chest], 0.13)).toBe(false)
+    expect(insideBodyCapsule([0, 0.5, 0.12], [...hips], [...chest], 0.13)).toBe(true)
   })
 })

@@ -571,6 +571,21 @@ const safeUrl = (url: unknown) => {
   }
 }
 
+function replaceUrlTokens(doc: TokensDoc, url: string, id: string | null, next: NativeTokenSet | null) {
+  delete doc.unbound[url]
+  delete doc.undecrypted[url]
+
+  if (id) {
+    delete doc.tokens[id]
+  }
+
+  if (next && id) {
+    doc.tokens[id] = { ...next, baseUrl: safeUrl(url)! }
+  } else if (next) {
+    doc.unbound[url] = next
+  }
+}
+
 function connectionIdForUrl(registry: ConnectionRegistry, baseUrl: string): null | string {
   const key = safeUrl(baseUrl)
 
@@ -1004,19 +1019,7 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
           throw new NativeAuthChangedError()
         }
 
-        delete doc.unbound[url]
-        delete doc.undecrypted[url]
-
-        if (id) {
-          delete doc.tokens[id]
-        }
-
-        if (next && id) {
-          doc.tokens[id] = { ...next, baseUrl: url }
-        } else if (next) {
-          doc.unbound[url] = next
-        }
-
+        replaceUrlTokens(doc, url, id, next)
         doc.revision += 1
         const ownsBoth = () => registryOurs() && tokensOurs()
 
@@ -1062,36 +1065,30 @@ export function createGatewayConnectionsStore(deps: GatewayConnectionsStoreDeps)
             }
 
             const id = connectionIdForUrl(registry, url)
-            delete doc.unbound[url]
-            delete doc.undecrypted[url]
 
-            if (id) {
-              delete doc.tokens[id]
+            if (!wanted[url]) {
+              replaceUrlTokens(doc, url, id, null)
+              continue
             }
 
-            if (wanted[url]) {
-              // The Settings encryption toggle re-encodes through this io too: open it, never store it.
-              const plain =
-                wanted[url].encoding === 'plain' ? String(wanted[url].value || '') : deps.decrypt(wanted[url])
+            // The Settings encryption toggle re-encodes through this io too: open it, never store it.
+            const plain =
+              wanted[url].encoding === 'plain' ? String(wanted[url].value || '') : deps.decrypt(wanted[url])
+            const set = plain ? (JSON.parse(plain) as NativeTokenSet) : null
 
-              const set = plain ? (JSON.parse(plain) as NativeTokenSet) : null
+            if (set?.machinePassSource && set.machinePassSource !== 'portal') {
+              // Recheck under the token lock: a detach may have landed since the mint returned.
+              const current = normalizeRegistry(readDoc<StoreDoc>(file).doc).connections.find(c => c.id === id)
 
-              if (set?.machinePassSource && set.machinePassSource !== 'portal') {
-                // Recheck under the token lock: a detach may have landed since the mint returned.
-                const current = normalizeRegistry(readDoc<StoreDoc>(file).doc).connections.find(c => c.id === id)
-
-                if (!current || safeUrl(current.url) !== safeUrl(url) || !matchesMachine(set, current)) {
-                  throw new NativeAuthChangedError()
-                }
+              if (!current || safeUrl(current.url) !== safeUrl(url) || !matchesMachine(set, current)) {
+                throw new NativeAuthChangedError()
               }
+            }
 
-              if (!set) {
-                doc.undecrypted[url] = wanted[url]
-              } else if (id) {
-                doc.tokens[id] = { ...set, baseUrl: safeUrl(url)! }
-              } else {
-                doc.unbound[url] = set
-              }
+            replaceUrlTokens(doc, url, id, set)
+
+            if (!set) {
+              doc.undecrypted[url] = wanted[url]
             }
           }
 

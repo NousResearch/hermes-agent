@@ -38,7 +38,7 @@ def split_manifest(schema: Any) -> tuple[Any, Optional[list[str]], Optional[str]
 def _load_skill(name: str) -> Optional[str]:
     from tools.skills_tool import skill_view
     try:
-        data = json.loads(skill_view(name, preprocess=False))
+        data = json.loads(skill_view(name, reference_only=True))
     except (OSError, ValueError, TypeError, RuntimeError):
         return None
     content = data.get("content") if data.get("success") else None

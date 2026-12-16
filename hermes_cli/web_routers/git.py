@@ -177,14 +177,13 @@ def _lane_setup(repo: str, lane: str, run: bool, plan_id: Optional[str] = None) 
     trees = _web_git.worktree_list(repo)
     repo = trees[0]["path"] if trees else repo
     if run:
-        target = Path(lane).resolve()
-        root = _web_git.repo_root(str(target))
-        if (not root or Path(root).resolve() != target
-                or target.parent != Path(repo).resolve() / ".worktrees"
-                or not (target / ".git").is_file()
-                or not any(Path(tree["path"]).resolve() == target for tree in trees[1:])):
+        # The CLI retry's exact-lane rule: never a parent, a deleted lane, or a borrowed `.git` pointer.
+        try:
+            lane = project_setup.registered_lane_root(lane, repo)
+        except ValueError as exc:
+            raise RuntimeError(f"Setup requires a registered worktree of this repository: {exc}") from None
+        if Path(lane).parent != Path(repo).resolve() / ".worktrees":
             raise RuntimeError("Setup requires a registered worktree of this repository.")
-        lane = str(target)
     else:
         lane = repo
     cfg = load_config()

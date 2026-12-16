@@ -233,6 +233,33 @@ def test_worktree_run_refuses_extra_lane_tasks_before_any_command(client, repo):
     assert not (lane / "prepared").exists()
 
 
+@pytest.mark.platforms("posix")
+def test_worktree_run_refuses_a_lane_that_is_not_its_own_registration(client, repo):
+    """A Desktop run uses the CLI's exact-lane rule: a lane whose `.git` names another lane's
+    registration (stale backlink), or a registered lane deleted from disk, is a 400 and runs nothing."""
+    import json
+    from agent import shell_hooks
+    from hermes_constants import get_hermes_home
+
+    task = {"phase": "worktree", "command": "touch prepared"}
+    (get_hermes_home() / "config.yaml").write_text(json.dumps({"hooks": {"project_setup": [task]}}), encoding="utf-8")
+    shell_hooks.reset_for_tests()
+    shell_hooks._prompt_and_record("project_setup", task["command"], accept_hooks=True)
+    endpoint = "/api/git/worktree/setup"
+    plan = client.post(endpoint, json={"path": str(repo), "lane": str(repo)}).json()["setup"]
+    lanes = repo / ".worktrees"
+    for name in ("own", "other", "gone"):
+        _git(repo, "worktree", "add", "--detach", str(lanes / name))
+    (lanes / "own" / ".git").write_text((lanes / "other" / ".git").read_text(encoding="utf-8"), encoding="utf-8")
+    subprocess.run(["rm", "-rf", str(lanes / "gone")], check=True)
+    for name in ("own", "gone"):
+        refused = client.post(endpoint, json={"path": str(repo), "lane": str(lanes / name), "run": True,
+                                              "plan_id": plan["plan_id"]})
+        assert refused.status_code == 400, (name, refused.status_code, refused.text)
+        assert "registered worktree" in refused.json()["detail"]
+    assert not any(p.name == "prepared" for p in repo.rglob("prepared"))
+
+
 def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder = tmp_path / "plain-project"
     folder.mkdir()

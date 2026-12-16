@@ -1,0 +1,24 @@
+name: Fork Action Pin CI
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-lint.yml'
+      - '.github/workflows/fork-action-pin-ci.yml'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/docker-lint.yml'
+      - '.github/workflows/fork-action-pin-ci.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-lint:
+    if: github.repository == 'kwonye/hermes-agent'
+    uses: ./.github/workflows/docker-lint.yml
+    with:
+      commit: ${{ github.event.pull_request.head.sha || github.sha }}

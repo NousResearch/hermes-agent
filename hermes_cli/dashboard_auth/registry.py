@@ -48,9 +48,11 @@ def _admit(provider: DashboardAuthProvider) -> str:
     and ``ValueError`` on a name that is not a non-empty string."""
     assert_protocol_compliance(type(provider))
     raw = provider.name
-    if not isinstance(raw, str) or not raw:
+    # A plain str, checked as one: a subclass cannot redefine equality, hashing or emptiness.
+    key = str.__str__(raw) if isinstance(raw, str) else ""
+    if not key:
         raise ValueError(f"dashboard-auth provider .name must be a non-empty string, got {type(raw).__name__}")
-    return str.__str__(raw)  # a plain str: a subclass cannot redefine equality or hashing
+    return key
 
 
 def _log_registered(kind: str, name: str, provider: DashboardAuthProvider) -> None:

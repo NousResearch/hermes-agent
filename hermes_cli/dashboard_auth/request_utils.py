@@ -138,7 +138,9 @@ def keyed_identity(identity: _Identity, name: str) -> _Identity:
     """*identity* (a :class:`Session` or :class:`TokenPrincipal`) naming its provider by the registry
     key *name*. The ``provider`` field is written by the provider, which may report a name other than
     the one it registered under; the session cookie's hint, the native bearer payload, the audit trail
-    and every later dispatch use Hermes's key instead."""
+    and every later dispatch use Hermes's key instead. The copy is ``dataclasses.replace``, which
+    calls the concrete class's constructor: the supported returns are ``Session``/``TokenPrincipal``
+    themselves, or subclasses whose constructor takes every field as a keyword."""
     if isinstance(identity, (Session, TokenPrincipal)) and identity.provider != name:
         return cast(_Identity, dataclasses.replace(identity, provider=name))
     return identity

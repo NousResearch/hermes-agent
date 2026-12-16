@@ -2,6 +2,7 @@ import { map } from 'nanostores'
 
 import type { ImagePinDraftOwner, ImagePinRoute } from '@/lib/image-pins/adapter'
 import { emptyImagePinSession, type ImagePinSession } from '@/lib/image-pins/pins'
+import type { MaskDocument, Stroke } from '@/lib/removal-mask/mask'
 
 /**
  * Pin drafts, kept outside the component for the same reason the open flag is
@@ -25,7 +26,19 @@ export type ImagePinSendState =
   | { kind: 'sending' }
   | { image: string; kind: 'sent'; route?: ImagePinRoute }
 
+/**
+ * Removal-brush strokes for the same draft, bound to the SHA-256 of the bytes they
+ * were painted on (identical dimensions are not identical pixels), plus the
+ * removal's own send state and result.
+ */
+export interface ImageRemovalDraft {
+  doc: MaskDocument | null
+  send: ImagePinSendState
+  sha256: null | string
+}
+
 export interface ImagePinDraft {
+  removal?: ImageRemovalDraft
   send: ImagePinSendState
   session: ImagePinSession
 }
@@ -62,7 +75,7 @@ function evictOldest(drafts: Record<string, ImagePinDraft>, keep: string): Recor
       break
     }
 
-    if (key !== keep && next[key].send.kind !== 'sending') {
+    if (key !== keep && next[key].send.kind !== 'sending' && next[key].removal?.send.kind !== 'sending') {
       delete next[key]
       excess -= 1
     }
@@ -96,6 +109,43 @@ export function updateImagePinSession(key: string, update: (session: ImagePinSes
 
 export function setImagePinSend(key: string, send: ImagePinSendState): void {
   updateImagePinDraft(key, draft => ({ ...draft, send }))
+}
+
+export const EMPTY_IMAGE_REMOVAL_DRAFT: ImageRemovalDraft = { doc: null, send: { kind: 'idle' }, sha256: null }
+
+export function updateImageRemovalDraft(key: string, update: (removal: ImageRemovalDraft) => ImageRemovalDraft): void {
+  updateImagePinDraft(key, draft => {
+    const current = draft.removal ?? EMPTY_IMAGE_REMOVAL_DRAFT
+    const removal = update(current)
+
+    return removal === current ? draft : { ...draft, removal }
+  })
+}
+
+/**
+ * Settle a successful removal: drop exactly the strokes that were submitted (by
+ * identity), keep everything painted, undone or redone since, and only when the
+ * strokes still belong to the bytes the mask was cut from.
+ */
+export function settleImageRemoval(
+  key: string,
+  submitted: { sha256: string; strokes: readonly Stroke[] },
+  send: ImagePinSendState
+): void {
+  const sent = new Set(submitted.strokes)
+
+  updateImageRemovalDraft(key, removal => {
+    const doc =
+      removal.doc && removal.sha256 === submitted.sha256
+        ? {
+            ...removal.doc,
+            redo: removal.doc.redo.filter(stroke => !sent.has(stroke)),
+            strokes: removal.doc.strokes.filter(stroke => !sent.has(stroke))
+          }
+        : removal.doc
+
+    return { ...removal, doc, send }
+  })
 }
 
 /**

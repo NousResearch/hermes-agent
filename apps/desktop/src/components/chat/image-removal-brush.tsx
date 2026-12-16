@@ -1,15 +1,28 @@
 'use client'
 
+import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useState } from 'react'
 
-import { defaultBrushRadius, RemovalBrushControls, RemovalBrushSurface } from '@/components/removal-brush/removal-brush-editor'
+import {
+  defaultBrushRadius,
+  RemovalBrushControls,
+  RemovalBrushSurface
+} from '@/components/removal-brush/removal-brush-editor'
 import { useI18n } from '@/i18n'
-import type { ImagePinEditAdapter, ImagePinEditCapability, ImagePinRoute } from '@/lib/image-pins/adapter'
+import type { ImagePinEditAdapter, ImagePinEditCapability } from '@/lib/image-pins/adapter'
 import { type ImageBytesReader, readImageBytes, sha256Hex } from '@/lib/image-pins/source-hash'
 import { exportRemovalMask } from '@/lib/removal-mask/capability'
 import { readExifOrientation } from '@/lib/removal-mask/exif'
-import { createMaskDocument, type MaskAction, type MaskDocument, maskReducer, type StrokeMode } from '@/lib/removal-mask/mask'
+import { createMaskDocument, type MaskAction, maskReducer, type StrokeMode } from '@/lib/removal-mask/mask'
 import { type ExifOrientation, type Size } from '@/lib/removal-mask/orientation'
+import {
+  $imagePinDrafts,
+  EMPTY_IMAGE_REMOVAL_DRAFT,
+  imagePinDraft,
+  type ImagePinSendState,
+  settleImageRemoval,
+  updateImageRemovalDraft
+} from '@/store/image-pins'
 
 import { ImagePinResult } from './image-pin-editor'
 
@@ -43,6 +56,7 @@ function storedSize(img: HTMLImageElement | null, orientation: ExifOrientation):
 export function useImageRemovalBrush({
   adapter,
   capability,
+  draftKey,
   editing,
   imgRef,
   readBytes = readImageBytes,
@@ -50,6 +64,8 @@ export function useImageRemovalBrush({
 }: {
   adapter: ImagePinEditAdapter | null
   capability: ImagePinEditCapability | null
+  /** The owner/session/source draft the strokes and the pending removal live on. */
+  draftKey: null | string
   editing: boolean
   imgRef: RefObject<HTMLImageElement | null>
   readBytes?: ImageBytesReader
@@ -57,14 +73,17 @@ export function useImageRemovalBrush({
 }) {
   const supported: null | Supported = capability?.kind === 'supported' ? capability : null
   const removalMask = supported?.removalMask ?? null
-  const available = Boolean(editing && removalMask && adapter?.submitRemoval)
+  const available = Boolean(editing && draftKey && removalMask && adapter?.submitRemoval)
+  const drafts = useStore($imagePinDrafts)
+  const removal = (draftKey && drafts[draftKey]?.removal) || EMPTY_IMAGE_REMOVAL_DRAFT
   const [tool, setTool] = useState<'brush' | 'pins'>('pins')
   const [source, setSource] = useState<BrushSource>({ kind: 'idle' })
-  const [doc, setDoc] = useState<MaskDocument | null>(null)
   const [mode, setMode] = useState<StrokeMode>('add')
   const [readTick, setReadTick] = useState(0)
   const active = available && tool === 'brush'
   const maxPixels = removalMask?.maxPixels ?? null
+  // Strokes are shown only for the exact bytes they were painted on.
+  const doc = active && source.kind === 'ready' && removal.sha256 === source.sha256 ? removal.doc : null
 
   useEffect(() => {
     if (!available) {
@@ -72,14 +91,12 @@ export function useImageRemovalBrush({
     }
   }, [available])
 
-  // New bytes behind the viewer, or leaving brush mode, drops the strokes.
   useEffect(() => {
-    setDoc(null)
     setSource({ kind: 'idle' })
-  }, [src])
+  }, [draftKey, src])
 
   useEffect(() => {
-    if (!active) {
+    if (!active || !draftKey) {
       return
     }
 
@@ -100,15 +117,13 @@ export function useImageRemovalBrush({
         } else if (maxPixels !== null && original.width * original.height > maxPixels) {
           setSource({ kind: 'too-large', maxPixels })
         } else {
-          setSource({ kind: 'ready', orientation, original, sha256 })
-          setDoc(current =>
-            current &&
-            current.orientation === orientation &&
-            current.original.width === original.width &&
-            current.original.height === original.height
+          // Kept strokes survive only for the same digest; equal dimensions are not equal pixels.
+          updateImageRemovalDraft(draftKey, current =>
+            current.doc && current.sha256 === sha256
               ? current
-              : createMaskDocument(original, orientation)
+              : { ...current, doc: createMaskDocument(original, orientation), sha256 }
           )
+          setSource({ kind: 'ready', orientation, original, sha256 })
         }
       },
       () => live && setSource({ kind: 'error' })
@@ -117,22 +132,27 @@ export function useImageRemovalBrush({
     return () => {
       live = false
     }
-  }, [active, imgRef, maxPixels, readBytes, readTick, src])
+  }, [active, draftKey, imgRef, maxPixels, readBytes, readTick, src])
 
-  const dispatch = useCallback((action: MaskAction) => setDoc(current => current && maskReducer(current, action)), [])
+  const dispatch = useCallback(
+    (action: MaskAction) =>
+      draftKey &&
+      updateImageRemovalDraft(draftKey, current =>
+        current.doc ? { ...current, doc: maskReducer(current.doc, action) } : current
+      ),
+    [draftKey]
+  )
 
   return {
     active,
     available,
     dispatch,
-    doc: active && source.kind === 'ready' ? doc : null,
-    /** Forget the strokes and read the bytes again (after `source_changed`). */
-    reload: () => {
-      setDoc(null)
-      setReadTick(tick => tick + 1)
-    },
-    clear: () => setDoc(current => current && createMaskDocument(current.original, current.orientation)),
+    doc,
+    draftKey,
+    /** Read the bytes again (after `source_changed`); strokes for another digest are dropped then. */
+    reload: () => setReadTick(tick => tick + 1),
     mode,
+    send: removal.send,
     setMode,
     setTool,
     source,
@@ -168,7 +188,11 @@ export function ImageEditToolSwitch({ brush }: { brush: ImageRemovalBrush }) {
   }
 
   return (
-    <div aria-label={copy.toolLabel} className="flex gap-1 self-start rounded-md border border-border/70 p-0.5" role="group">
+    <div
+      aria-label={copy.toolLabel}
+      className="flex gap-1 self-start rounded-md border border-border/70 p-0.5"
+      role="group"
+    >
       {(['pins', 'brush'] as const).map(tool => (
         <button
           aria-pressed={brush.tool === tool}
@@ -183,13 +207,6 @@ export function ImageEditToolSwitch({ brush }: { brush: ImageRemovalBrush }) {
     </div>
   )
 }
-
-type RemoveState =
-  | { kind: 'confirm' }
-  | { kind: 'failed'; message: string }
-  | { kind: 'idle' }
-  | { kind: 'sending' }
-  | { image: string; kind: 'sent'; route?: ImagePinRoute }
 
 function sourceMessage(copy: ReturnType<typeof useI18n>['t']['imagePins'], source: BrushSource): null | string {
   switch (source.kind) {
@@ -209,57 +226,66 @@ function sourceMessage(copy: ReturnType<typeof useI18n>['t']['imagePins'], sourc
 export function ImageRemovalPanel({
   adapter,
   brush,
-  onRecheck,
-  src
+  onRecheck
 }: {
   adapter: ImagePinEditAdapter | null
   brush: ImageRemovalBrush
   onRecheck: () => void
-  src: string
 }) {
   const copy = useI18n().t.imagePins
-  const [state, setState] = useState<RemoveState>({ kind: 'idle' })
-  const { doc, source, supported } = brush
+  const { doc, draftKey, send: state, source, supported } = brush
+  const setState = (next: ImagePinSendState) =>
+    draftKey && updateImageRemovalDraft(draftKey, r => ({ ...r, send: next }))
   const painted = Boolean(doc?.strokes.some(stroke => stroke.mode === 'add'))
   const status = sourceMessage(copy, source)
 
-  useEffect(() => {
-    setState({ kind: 'idle' })
-  }, [src])
-
   const confirm = async () => {
-    if (!doc || !supported?.removalMask || source.kind !== 'ready' || !adapter?.submitRemoval) {
+    // Send state and result live on the owner's draft, so a remounted panel (tool
+    // switch, close/reopen) still sees the request in flight and never sends it twice.
+    const key = draftKey
+
+    if (
+      !key ||
+      !doc ||
+      !supported?.removalMask ||
+      source.kind !== 'ready' ||
+      !adapter?.submitRemoval ||
+      imagePinDraft(key).removal?.send.kind === 'sending'
+    ) {
       return
     }
 
+    const settle = (next: ImagePinSendState) => updateImageRemovalDraft(key, r => ({ ...r, send: next }))
     const mask = exportRemovalMask(doc, supported.removalMask.format)
 
     if (mask.coveredPixels === 0) {
-      setState({ kind: 'failed', message: copy.brushEmpty })
+      settle({ kind: 'failed', message: copy.brushEmpty })
 
       return
     }
 
-    setState({ kind: 'sending' })
+    // The revision being submitted: success settles exactly these strokes.
+    const submitted = { sha256: source.sha256, strokes: doc.strokes }
+    settle({ kind: 'sending' })
 
     try {
       const result = await adapter.submitRemoval({ confirmed: supported, mask, sourceSha256: source.sha256 })
 
       if (result.ok) {
-        brush.clear()
-        setState({ image: result.image, kind: 'sent', route: result.route })
+        settleImageRemoval(key, submitted, { image: result.image, kind: 'sent', route: result.route })
       } else if (result.code === 'source_changed') {
         // The file on disk is not the image the mask was painted on: never re-apply it.
-        brush.reload()
-        setState({ kind: 'failed', message: copy.brushSourceChanged })
+        updateImageRemovalDraft(key, r => (r.sha256 === submitted.sha256 ? { ...r, doc: null, sha256: null } : r))
+        brush.draftKey === key && brush.reload()
+        settle({ kind: 'failed', message: copy.brushSourceChanged })
       } else if (result.code === 'stale_target') {
         onRecheck()
-        setState({ kind: 'failed', message: copy.staleTarget })
+        settle({ kind: 'failed', message: copy.staleTarget })
       } else {
-        setState({ kind: 'failed', message: result.error })
+        settle({ kind: 'failed', message: result.error })
       }
     } catch (error) {
-      setState({ kind: 'failed', message: error instanceof Error ? error.message : String(error) })
+      settle({ kind: 'failed', message: error instanceof Error ? error.message : String(error) })
     }
   }
 
@@ -268,7 +294,9 @@ export function ImageRemovalPanel({
       <p aria-live="polite" className="text-xs text-muted-foreground" role="status">
         {status ?? copy.brushHint}
       </p>
-      {doc && <RemovalBrushControls dispatch={brush.dispatch} doc={doc} mode={brush.mode} onModeChange={brush.setMode} />}
+      {doc && (
+        <RemovalBrushControls dispatch={brush.dispatch} doc={doc} mode={brush.mode} onModeChange={brush.setMode} />
+      )}
       <p className="text-xs text-muted-foreground">{copy.brushOriginalKept}</p>
       {state.kind === 'sent' && (
         <>
@@ -284,7 +312,11 @@ export function ImageRemovalPanel({
       {state.kind === 'confirm' && supported && doc ? (
         <div aria-live="polite" className="flex items-center gap-2" role="group">
           <span className="flex-1 font-medium">{copy.brushConfirm(supported.provider, supported.model)}</span>
-          <button className="rounded-md px-2 py-1 text-xs hover:bg-accent" onClick={() => setState({ kind: 'idle' })} type="button">
+          <button
+            className="rounded-md px-2 py-1 text-xs hover:bg-accent"
+            onClick={() => setState({ kind: 'idle' })}
+            type="button"
+          >
             {copy.cancel}
           </button>
           <button

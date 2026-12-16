@@ -20,6 +20,7 @@ const SRC = 'https://example.com/photo.jpg'
 const ALT = 'rotated photo'
 const SOURCE_PATH = '/home/u/.hermes/cache/images/photo.jpg'
 const TARGET = { model: 'edit-1', provider: 'Mask fixture', provider_id: 'maskfixture' }
+const OWNER = { connectionId: 'box-2', profile: 'art', sessionId: 'stored-1', sourcePath: SOURCE_PATH }
 
 /** JPEG header carrying EXIF Orientation 6 (stored 40x24, shown 24 wide x 40 tall). */
 function rotatedJpeg(): Uint8Array {
@@ -45,7 +46,7 @@ function supported(removalMask: { format: 'alpha-transparent'; maxPixels: null |
 }
 
 async function openLightbox(adapter: ImagePinEditAdapter) {
-  registerImagePinEditAdapter(adapter)
+  registerImagePinEditAdapter({ draftOwner: async () => OWNER, ...adapter })
   await act(async () => {
     render(
       <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
@@ -81,14 +82,27 @@ async function brushSurface(dialog: HTMLElement) {
   })
   const svg = await waitFor(() => within(dialog).getByTestId('removal-brush-surface'))
   // Shown at 2x: 48 x 80 client px for the 24 x 40 displayed photo.
-  svg.getBoundingClientRect = () => ({ bottom: 80, height: 80, left: 0, right: 48, top: 0, width: 48, x: 0, y: 0, toJSON: () => ({}) })
+  svg.getBoundingClientRect = () => ({
+    bottom: 80,
+    height: 80,
+    left: 0,
+    right: 48,
+    top: 0,
+    width: 48,
+    x: 0,
+    y: 0,
+    toJSON: () => ({})
+  })
 
   return svg
 }
 
 describe('lightbox removal brush', () => {
   beforeEach(() => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(BYTES.slice())))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(BYTES.slice()))
+    )
     // The browser lays the EXIF-6 photo out rotated: natural box is the DISPLAY size.
     vi.spyOn(HTMLImageElement.prototype, 'naturalWidth', 'get').mockReturnValue(24)
     vi.spyOn(HTMLImageElement.prototype, 'naturalHeight', 'get').mockReturnValue(40)
@@ -133,8 +147,14 @@ describe('lightbox removal brush', () => {
     })
     const svg = await brushSurface(dialog)
 
-    paint(svg, [[4, 4], [20, 4]])
-    paint(svg, [[4, 60], [20, 60]])
+    paint(svg, [
+      [4, 4],
+      [20, 4]
+    ])
+    paint(svg, [
+      [4, 60],
+      [20, 60]
+    ])
     expect(svg.querySelectorAll('mask path')).toHaveLength(2)
     fireEvent.click(within(dialog).getByRole('button', { name: 'Undo' }))
     fireEvent.click(within(dialog).getByRole('button', { name: 'Redo' }))
@@ -157,7 +177,12 @@ describe('lightbox removal brush', () => {
     const batch = submitRemoval.mock.calls[0][0]
     expect(batch.sourceSha256).toBe(await sha256Hex(BYTES.slice().buffer))
     expect(batch.confirmed).toMatchObject({ removalMask: { format: 'alpha-transparent' }, target: TARGET })
-    expect([batch.mask.width, batch.mask.height, batch.mask.space, batch.mask.format]).toEqual([40, 24, 'original', 'alpha-transparent'])
+    expect([batch.mask.width, batch.mask.height, batch.mask.space, batch.mask.format]).toEqual([
+      40,
+      24,
+      'original',
+      'alpha-transparent'
+    ])
     const decoded = decodeStoredPng(batch.mask.png)
     expect([decoded.width, decoded.height, decoded.channels]).toEqual([40, 24, 4])
     const alpha = (p: { x: number; y: number }) => decoded.data[(Math.floor(p.y) * 40 + Math.floor(p.x)) * 4 + 3]
@@ -170,6 +195,90 @@ describe('lightbox removal brush', () => {
     expect(dialog.querySelector('[data-image-pin-result]')?.getAttribute('data-image-pin-result')).toBe(
       '/home/u/.hermes/cache/images/photo-removed.png'
     )
+    expect(svg.querySelectorAll('mask path')).toHaveLength(0)
+  })
+
+  it('keeps one pending removal across tool switches and close/reopen, and success keeps later strokes', async () => {
+    let finish: (value: { image: string; ok: true }) => void = () => {}
+    const submitRemoval = vi.fn(
+      (_batch: ImagePinRemovalBatch) => new Promise<{ image: string; ok: true }>(resolve => (finish = resolve))
+    )
+    const adapter: ImagePinEditAdapter = {
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: null }),
+      draftOwner: async () => OWNER,
+      submit: vi.fn(),
+      submitRemoval
+    }
+    let dialog = await openLightbox(adapter)
+    let svg = await brushSurface(dialog)
+
+    paint(svg, [
+      [4, 4],
+      [20, 4]
+    ])
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Remove' }))
+    })
+    expect(submitRemoval).toHaveBeenCalledTimes(1)
+
+    // Pins → Remove area while the request is unresolved: still pending, no second send offered.
+    await act(async () => {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Pins' }))
+    })
+    svg = await brushSurface(dialog)
+    expect(within(dialog).getByRole('button', { name: 'Sending…' })).toHaveProperty('disabled', true)
+    expect(within(dialog).queryByRole('button', { name: 'Remove' })).toBeNull()
+    paint(svg, [
+      [4, 60],
+      [20, 60]
+    ])
+    expect(svg.querySelectorAll('mask path')).toHaveLength(2)
+
+    // Close and reopen: the strokes and the pending send belong to the owner's draft, not the component.
+    cleanup()
+    resetTranscriptLightbox()
+    dialog = await openLightbox(adapter)
+    svg = await brushSurface(dialog)
+    expect(svg.querySelectorAll('mask path')).toHaveLength(2)
+    expect(within(dialog).getByRole('button', { name: 'Sending…' })).toHaveProperty('disabled', true)
+
+    await act(async () => finish({ image: '/home/u/.hermes/cache/images/photo-removed.png', ok: true }))
+    expect(within(dialog).getByText('Edit ready. Check the result.')).toBeTruthy()
+    // Only the submitted stroke is settled; the one painted while pending stays.
+    expect(svg.querySelectorAll('mask path')).toHaveLength(1)
+    expect(submitRemoval).toHaveBeenCalledTimes(1)
+
+    // The result survives another close/reopen.
+    cleanup()
+    resetTranscriptLightbox()
+    dialog = await openLightbox(adapter)
+    await brushSurface(dialog)
+    expect(within(dialog).getByText('Edit ready. Check the result.')).toBeTruthy()
+  })
+
+  it('drops kept strokes when the file now holds different bytes of the same size', async () => {
+    const adapter: ImagePinEditAdapter = {
+      capability: async () => supported({ format: 'alpha-transparent', maxPixels: null }),
+      draftOwner: async () => OWNER,
+      submit: vi.fn(),
+      submitRemoval: vi.fn()
+    }
+    let dialog = await openLightbox(adapter)
+    paint(await brushSurface(dialog), [
+      [4, 4],
+      [20, 4]
+    ])
+
+    cleanup()
+    resetTranscriptLightbox()
+    // Same 24 x 40 photo, same EXIF orientation, different bytes (different SHA-256).
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(Uint8Array.from([...BYTES, 0])))
+    )
+    dialog = await openLightbox(adapter)
+    const svg = await brushSurface(dialog)
     expect(svg.querySelectorAll('mask path')).toHaveLength(0)
   })
 

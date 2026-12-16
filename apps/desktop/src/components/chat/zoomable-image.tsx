@@ -203,7 +203,14 @@ export function ImageLightbox({
   const editing = pinEditing && open && marking
   const pins = useImagePinEditor({ editing, pinSource, src })
   // Offered only when the image's backend declared `removal_mask`; never a fallback edit.
-  const brush = useImageRemovalBrush({ adapter: pins.adapter, capability: pins.capability, editing, imgRef, src })
+  const brush = useImageRemovalBrush({
+    adapter: pins.adapter,
+    capability: pins.capability,
+    draftKey: pins.draftKey,
+    editing,
+    imgRef,
+    src
+  })
   const hasGallery = Boolean(gallery && (gallery.previous || gallery.next))
 
   const step = (target: null | string | undefined) => {
@@ -400,7 +407,7 @@ export function ImageLightbox({
             editor={pins}
             override={
               brush.active ? (
-                <ImageRemovalPanel adapter={pins.adapter} brush={brush} onRecheck={pins.recheck} src={src} />
+                <ImageRemovalPanel adapter={pins.adapter} brush={brush} onRecheck={pins.recheck} />
               ) : undefined
             }
             src={src}

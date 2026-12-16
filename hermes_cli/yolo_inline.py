@@ -1,4 +1,4 @@
-"""``/yolo`` conveniences for the classic CLI, both opt-in through ``approvals`` config.
+"""``/yolo`` conveniences for the classic CLI, both enabled by default through ``approvals`` config.
 
 ``approvals.yolo_immediate`` -- a ``/yolo`` typed while the agent is running is applied at once
 instead of waiting in the input queue until the turn ends. The approval gate reads the session
@@ -69,6 +69,9 @@ def extract_inline_yolo(text: str) -> tuple[bool, str]:
         joiner = " " if left and right and not left.endswith("\n") and not right.startswith("\n") else ""
         remainder = left + joiner + right
     remainder = remainder.strip()
-    if not remainder:
+    if not remainder or remainder.startswith(("!", "/")):
         return False, text
     return True, remainder
+
+class ComposerPrompt(str):
+    """Only explicit composer submissions may opt into session-wide approval bypass."""

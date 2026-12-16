@@ -1620,8 +1620,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # After this many consecutive guardian DENYs in a session, the deny message escalates to a
         # hard-stop (report to user / ask for /approve). Approval resets; 0 off.
         "denial_breaker_threshold": 3,
-        "yolo_immediate": False,  # classic CLI: /yolo typed mid-turn applies now instead of queueing
-        "inline_yolo": False,  # classic CLI: "do X /yolo" turns YOLO on and sends "do X" (code spans ignored)
+        "yolo_immediate": True,  # classic CLI: /yolo typed mid-turn applies now instead of queueing
+        "inline_yolo": True,  # classic CLI: "do X /yolo" turns YOLO on and sends "do X" (code spans ignored)
         # Case-insensitive fnmatch globs against terminal commands; a match blocks even under --yolo / mode=off.
         # Quote in YAML when starting with * or containing {}/!/: e.g. "git push --force*".
         "deny": [],

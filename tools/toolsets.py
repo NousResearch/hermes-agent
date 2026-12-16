@@ -932,8 +932,8 @@ def _composite_toolsets(toolset_names: list[str], platform: str, explicitly_conf
     all_tool_names = {t for ts_name in toolset_names for t in _resolve_preset(ts_name)}
     enabled = _configurable_subset_of(all_tool_names, platform)
     default_off = _default_off_toolsets(platform, explicitly_configured)
-    if (not (explicitly_configured and not toolset_names)
-            and _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present()):
+    # A list naming no native toolsets (``[no_mcp]``, MCP servers only) has nothing for x_search to join.
+    if enabled and _toolset_allowed_for_platform("x_search", platform) and _xai_credentials_present():
         enabled.add("x_search")
         default_off.discard("x_search")
     return enabled - default_off

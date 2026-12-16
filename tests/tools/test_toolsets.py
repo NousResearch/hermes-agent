@@ -1,5 +1,7 @@
 """Tests for toolsets.py — toolset resolution, validation, and composition."""
 
+import pytest
+
 import tools.toolsets as toolsets_mod
 from tools.registry import ToolRegistry
 from tools.toolsets import (
@@ -265,3 +267,9 @@ class TestExplicitEmptyPlatformToolsets:
         monkeypatch.setattr(toolsets_mod, "_xai_credentials_present", lambda: True)
         cfg = {"known_builtin_toolsets": {"cli": []}}
         assert toolsets_mod._get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
+
+    @pytest.mark.parametrize("selection", [["no_mcp"], ["myserver"]])
+    def test_list_without_native_toolsets_gets_no_x_search(self, monkeypatch, selection):
+        monkeypatch.setattr(toolsets_mod, "_xai_credentials_present", lambda: True)
+        cfg = {"platform_toolsets": {"cli": selection}, "mcp_servers": {"myserver": {"command": "true"}}}
+        assert "x_search" not in toolsets_mod._get_platform_tools(cfg, "cli", include_default_mcp_servers=False)

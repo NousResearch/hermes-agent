@@ -945,8 +945,8 @@ _PROTOCOL_VIOLATION_ERROR = (
     # Avoid naming the standard tools: some profiles supply a custom finalizer.
     # Keep this short so the stored error leaves room for the worker's output.
     "worker exited cleanly (rc=0) while the task is still running — protocol violation. "
-    "If the prior run did the work, verify it and record the outcome using the "
-    "task's configured completion or review procedure."
+    "Verify any prior work and record the outcome with the task tools available to you. "
+    "Exiting without recording an outcome counts as a failed run."
 )
 
 

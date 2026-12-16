@@ -65,3 +65,10 @@ def test_distinct_tokens_and_shared_non_singleton_keys_are_not_findings(homes):
     assert gm.duplicate_credential_findings() == []
     assert not gm.build_migration_plan().blocked
     assert "both hold" not in _surfaces()
+
+
+def test_single_profile_diagnostics_do_not_load_gateway_plugins(homes, monkeypatch):
+    _, worker = homes
+    worker.rmdir()
+    monkeypatch.setattr(gm, "_profile_gateway_config", lambda home: pytest.fail("loaded gateway config"))
+    assert gm.duplicate_credential_findings() == []

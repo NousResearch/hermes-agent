@@ -214,7 +214,7 @@ def _chats_containing(text: str) -> dict[str, Any]:
             return {"status": "unknown", "count": 0, "sessions": []}
         with open_persistence_reader(get_hermes_home()) as store:
             hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True)
-    except Exception:
+    except Exception:  # health: allow BLE001 -- deletion committed; a search traceback may expose the deleted text
         return {"status": "unknown", "count": 0, "sessions": []}
     sessions = list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None)))
     return {"status": "found" if sessions else "none", "count": len(sessions),
@@ -228,9 +228,9 @@ def _external_memory_provider() -> str:
         from hermes_cli.config import load_config
 
         provider = str(((load_config() or {}).get("memory") or {}).get("provider") or "").strip()
-    except Exception:
+        return "" if is_core_memory_provider(provider) else provider
+    except Exception:  # health: allow BLE001 -- optional provider diagnostics must not turn a committed delete into a failure
         return ""
-    return "" if is_core_memory_provider(provider) else provider
 
 
 def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict[str, Any]:

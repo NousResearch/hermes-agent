@@ -357,6 +357,25 @@ it('a redial to the same endpoint keeps the draft and sends it there', async () 
   expect(carriesA(submits[0])).toBe(true)
 })
 
+it('drops remote words and files when a named profile starts riding the shared primary', async () => {
+  const door = await doorOnA()
+  const get = window.hermesDesktop.getConnection
+  window.hermesDesktop.getConnection = async profile => ({
+    ...(await get(profile)),
+    sharedPrimary: true,
+    mode: 'local',
+    baseUrl: 'http://local.invalid'
+  })
+  await door.redial('http://local.invalid')
+  expect(door.ui.text()).toBe('')
+  expect(mainComposerScope.$attachments.get()).toEqual([])
+  void act(() => door.ui.send())
+  await settle()
+  door.release()
+  await act(async () => door.reading)
+  expect(wire.filter(carriesA)).toEqual([])
+})
+
 it('a primary socket redialed in place for a named door moves that door like a secondary dial', async () => {
   const { freshDraftEndpointGeneration } = await import('./fresh-draft-owners')
   const door = '@profile-door::research'

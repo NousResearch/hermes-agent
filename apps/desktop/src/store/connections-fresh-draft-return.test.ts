@@ -454,6 +454,22 @@ it("drops a named This-device draft once that profile's own remote override move
   expect(shownDraft()).toBe('typed for this device')
 })
 
+it('does not resurrect a deleted profile’s draft when the name is reused', async () => {
+  const { dropTilesForProfile } = await import('./session-states')
+  useProfileDoor({})
+  await selectConnection('local')
+  selectProfile('research')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('research'))
+  typeDraft('Previous owner', [file('previous.png')])
+  selectProfile('default')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('default'))
+  dropTilesForProfile('research', { connectionId: 'local', profile: 'research' })
+  selectProfile('research')
+  await vi.waitFor(() => expect($activeGatewayProfile.get()).toBe('research'))
+  expect(shownDraft()).toBe('')
+  expect(shownFiles()).toEqual([])
+})
+
 it('keeps a named door draft through a failed override read or an empty rail, and still drops it on a real move', async () => {
   const overrides: Record<string, string> = { research: 'http://door-a.invalid:9119' }
   useProfileDoor(overrides)

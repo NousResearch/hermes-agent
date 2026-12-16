@@ -36,6 +36,12 @@ interface OutboxEntry {
 const ownedHere = new Map<string, () => void>()
 
 const entryKey = (scope: string, id: string) => `${PREFIX}${JSON.stringify([scope, id])}`
+/** The composer clears a submitted draft before it knows whether the send succeeded. */
+export function hasPendingDraftSend(scope: string): boolean {
+  const prefix = `${PREFIX}[${JSON.stringify(scope)},`
+  return [...ownedHere.keys()].some(key => key.startsWith(prefix))
+}
+
 const lockName = (key: string) => `${key}:owner`
 
 const locks = () => (typeof navigator === 'undefined' ? undefined : navigator.locks)

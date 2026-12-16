@@ -256,7 +256,7 @@ const settle = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 // A new chat's Enter is still creating its session when the user switches profile to a chat whose
 // fresh draft was preserved; the create is then refused. The words go back to the chat they left,
 // never into the one now shown, and Enter there sends only that chat's own draft.
-it('a refused pre-session send restores into its own fresh draft, not the one switched to', async () => {
+it.each([false, true])('a refused send restores only its own draft (returned before refusal: %s)', async returned => {
   const ui = mountComposer()
   $profiles.set([
     { name: 'default', is_default: true },
@@ -290,11 +290,19 @@ it('a refused pre-session send restores into its own fresh draft, not the one sw
   await act(async () => switchProfileToSlot(1))
   expect(freshDraftScope()).toBe(research)
   expect(ui.text()).toBe('B draft')
+  if (returned) {
+    await act(async () => switchToDefaultProfile())
+    expect(freshDraftScope()).toBe(defaultDraft)
+  }
 
   await act(async () => {
     release()
     await settle(50)
   })
+  if (returned) {
+    await waitFor(() => expect(ui.text()).toBe('A private'))
+    await act(async () => switchProfileToSlot(1))
+  }
   await waitFor(() => expect($activeGatewayProfile.get()).toBe('research'))
 
   // Nothing of Default's reached the wire; Research's composer and saved draft are untouched.

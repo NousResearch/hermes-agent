@@ -1,4 +1,5 @@
 import { activateFreshDraftKey, freshDraftScope, rotateFreshDraftKey, takeSessionDraft } from './composer'
+import { hasPendingDraftSend } from './composer-outbox'
 
 // New-chat drafts a machine or profile switch left behind, by the owner they were typed for
 // (`<connection>::<profile>`). Switching back to that owner resumes the same draft instead of a
@@ -121,6 +122,17 @@ export function noteFreshDraftOwnerEndpoint(owner: string, endpoint: string): vo
   forgetFreshDraftsForOwner(owner, readCurrentOwner())
 }
 
+/** Called only after a confirmed deletion, never because a profile list omitted a name. */
+export function retireDeletedProfileDrafts(connectionId: string, profile: string): void {
+  const sources = connectionId === 'local' ? [connectionId, PROFILE_DOOR_DRAFT_SOURCE] : [connectionId]
+  for (const source of sources) {
+    const owner = freshDraftOwnerKey(source, profile)
+    ownerEndpoints.delete(owner)
+    ownerEndpointGenerations.set(owner, freshDraftEndpointGeneration(owner) + 1)
+    forgetFreshDraftsForOwner(owner, readCurrentOwner())
+  }
+}
+
 /** A socket dialed `profile` through its own door (no registry connection id) and reached
  *  `endpoint`. The primary socket's record and a secondary's dial both report here, so a move
  *  bumps the owner's generation whichever socket carried it. */
@@ -141,7 +153,7 @@ function resumeParkedFreshDraft(owner: string, refuse?: (key: string) => boolean
     return false
   }
 
-  if (!freshDraftHasContent(key)) {
+  if (!freshDraftHasContent(key) && !hasPendingDraftSend(key)) {
     return false
   }
 

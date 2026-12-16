@@ -20,6 +20,26 @@ def _link(conn, session_id):
     return parent, kind == "_reset_from"
 
 
+def lineage_meeting_tagged(conn, session_id):
+    """Whether *session_id* or an ancestor up to a reset boundary holds a meeting tag row: the walk
+    ``agent.meeting_recall.is_meeting`` makes, answered by the owner on its own connection for a managed
+    worker, which holds no ``state_meta`` reader. A corrupt (cyclic or unbounded) lineage reads as tagged."""
+    current, seen = session_id, set()
+    while current and current not in seen:
+        if len(seen) >= _MAX_LINEAGE:
+            return True
+        seen.add(current)
+        prefix = meeting_tag_session_prefix(current)
+        if conn.execute("SELECT 1 FROM state_meta WHERE key >= ? AND key < ? LIMIT 1",
+                        (prefix, prefix[:-1] + ";")).fetchone():
+            return True
+        link = _link(conn, current)
+        if link is None or link[1]:
+            return False
+        current = link[0]
+    return False
+
+
 def carry_meeting_tags(conn, child_session_id):
     """Copy every meeting tag on *child_session_id*'s ancestors (up to a reset boundary) onto the child itself,
     on the caller's write transaction. The child carries their content from now on, so its tag must not depend

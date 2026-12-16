@@ -210,6 +210,9 @@ def is_meeting(store: Any, session_id: str) -> bool:
     Read-only; raises on store failure."""
     if not session_id:
         return False
+    owner_lookup = getattr(store, "meeting_lineage_tagged", None)
+    if callable(owner_lookup):  # a managed worker's store: its owner answers over the same lineage and tags
+        return bool(owner_lookup(session_id))
     return bool(_lineage_tags(store, session_id))
 
 

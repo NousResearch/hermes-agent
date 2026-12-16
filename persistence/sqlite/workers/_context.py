@@ -81,6 +81,14 @@ def worker_tail_role(holder, conn, session_id, payload):
     return {'value': row[0] if row else None}
 
 
+def worker_meeting_tagged(holder, conn, session_id, payload):
+    """``agent.meeting_recall.is_meeting`` for this worker's own session, over the owner's lineage and tags."""
+    if payload:
+        raise AuthorityRefusal('invalid_params')
+    from ..conversation._store.meeting_tags import lineage_meeting_tagged
+    return {'value': bool(lineage_meeting_tagged(conn, session_id))}
+
+
 def worker_row_role(holder, conn, session_id, payload):
     """The message store's ``get_message_role``: the role of an active row of THIS transcript, else None."""
     if set(payload) != {'row_id'} or type(payload['row_id']) is not int:

@@ -546,6 +546,12 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
         self._session(session_id)
         return self._apply('session.row_role', {'row_id': int(row_id)})['value']
 
+    def meeting_lineage_tagged(self, session_id):
+        """``agent.meeting_recall.is_meeting`` for this worker's session: the owner walks the lineage and its
+        tag rows (a worker reads no ``state_meta``). Raises like every owner read, so callers fail closed."""
+        self._session(session_id)
+        return bool(self._apply('session.meeting_tagged', {})['value'])
+
     def get_compression_failure_cooldown_row(self, session_id):
         row = self.get_session(session_id)
         return {'session_exists': True, 'cooldown_until': row.get('compression_failure_cooldown_until'),

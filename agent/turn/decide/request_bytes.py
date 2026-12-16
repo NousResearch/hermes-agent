@@ -29,7 +29,7 @@ _LIMIT_BYTES = re.compile(r"limit\s*\(bytes\)\s*:\s*(\d+)", re.IGNORECASE)
 class Fit(str, Enum):
     """What the caller does after a fit."""
 
-    SHRUNK = "shrunk"                  # the request now fits: resend it once
+    SHRUNK = "shrunk"                  # uploads re-encoded: resend once (fits if the limit was quoted)
     TEXT_BOUND = "text_bound"          # images do not explain the excess: compact text
     TURN_TOO_LARGE = "turn_too_large"  # this turn's uploads alone cannot fit: end the turn, keep the session
 
@@ -43,7 +43,7 @@ class FitPlan:
 
     budget: int
     caps: tuple[int, ...]
-    confirmed: bool = False
+    confirmed: bool
 
 
 def parse_byte_limit(error_msg: str) -> Optional[int]:
@@ -56,11 +56,15 @@ def parse_byte_limit(error_msg: str) -> Optional[int]:
     return min(sizes) if sizes else None
 
 
+def quoted_limit(rejected_bytes: int, limit: Optional[int]) -> Optional[int]:
+    """``limit`` when it is a real ceiling (below the rejected size), else ``None``."""
+    return limit if limit and limit < rejected_bytes else None
+
+
 def byte_budget(rejected_bytes: int, limit: Optional[int]) -> int:
     """Bytes the resend may carry. Without a quoted limit below the rejected size, the
     rejection proves only that the request was too big, so aim at half of it."""
-    ceiling = limit if limit and limit < rejected_bytes else rejected_bytes // 2
-    return int(ceiling * HEADROOM)
+    return int((quoted_limit(rejected_bytes, limit) or rejected_bytes // 2) * HEADROOM)
 
 
 def water_fill(sizes: Sequence[int], room: int) -> list[int]:
@@ -78,20 +82,21 @@ def water_fill(sizes: Sequence[int], room: int) -> list[int]:
 def plan_fit(rejected_bytes: int, upload_sizes: Sequence[int], limit: Optional[int]) -> FitPlan:
     """Caps for this turn's uploads so the whole request fits ``byte_budget``."""
     budget = byte_budget(rejected_bytes, limit)
-    confirmed = bool(limit and limit < rejected_bytes)
+    confirmed = quoted_limit(rejected_bytes, limit) is not None
     room = budget - (rejected_bytes - sum(upload_sizes))
     if not upload_sizes or room <= 0:
         return FitPlan(budget, (), confirmed)
     return FitPlan(budget, tuple(water_fill(upload_sizes, room)), confirmed)
 
 
-def settle_fit(plan: FitPlan, *, request_bytes: int, upload_bytes: int, changed: bool) -> Fit:
-    """Verdict once the caller re-encoded what ``plan`` asked for. ``request_bytes`` and
-    ``upload_bytes`` are measured after the re-encode. Only a quoted limit proves the uploads
-    cannot fit: against the half-size guess any shrink is resent and the provider decides."""
+def settle_fit(plan: FitPlan, *, request_bytes: int, floor_bytes: int, changed: bool) -> Fit:
+    """Verdict once the caller re-encoded what ``plan`` asked for. ``request_bytes`` is the
+    request after the re-encode; ``floor_bytes`` the part compaction cannot remove (this turn's
+    uploads plus tool definitions). Only a quoted limit proves the uploads cannot fit: against
+    the half-size guess any shrink is resent and the provider decides."""
     if not plan.confirmed:
         return Fit.SHRUNK if changed else Fit.TEXT_BOUND
-    if upload_bytes > plan.budget:
+    if floor_bytes > plan.budget:
         return Fit.TURN_TOO_LARGE
     if changed and request_bytes <= plan.budget:
         return Fit.SHRUNK

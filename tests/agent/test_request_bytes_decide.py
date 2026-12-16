@@ -61,7 +61,7 @@ def test_plan_is_empty_when_uploads_cannot_explain_the_excess():
 ])
 def test_settle(request_bytes, upload_bytes, changed, verdict):
     plan = FitPlan(budget=9_000_000, caps=(1,), confirmed=True)
-    assert settle_fit(plan, request_bytes=request_bytes, upload_bytes=upload_bytes, changed=changed) is verdict
+    assert settle_fit(plan, request_bytes=request_bytes, floor_bytes=upload_bytes, changed=changed) is verdict
 
 
 def test_only_a_quoted_limit_confirms_the_budget():
@@ -76,4 +76,4 @@ def test_a_guessed_budget_never_ends_the_turn(changed, verdict):
     # guess (5.4 MB) must not strip the uploads: resend the shrink and let the provider decide.
     plan = plan_fit(12_000_000, [11_000_000], None)
     assert plan.budget == 5_400_000 and not plan.confirmed
-    assert settle_fit(plan, request_bytes=6_000_000, upload_bytes=5_900_000, changed=changed) is verdict
+    assert settle_fit(plan, request_bytes=6_000_000, floor_bytes=5_900_000, changed=changed) is verdict

@@ -384,9 +384,9 @@ def strip_turn_uploads(messages: list, *, model: str = "", agent: Any = None) ->
     return dropped
 
 
-def _turn_uploads(api_messages: list, latched_digests: set[str]) -> list[tuple[int, int, str]]:
+def _turn_uploads(api_messages: list) -> list[tuple[int, int, str]]:
     """``(message index, part index, data URL)`` of each inline image the user attached this turn
-    (only before any assistant reply in the turn) that is not already a fitted rendition."""
+    (only before any assistant reply in the turn)."""
     msg_idx = _turn_upload_message_index(api_messages)
     if msg_idx is None:
         return []
@@ -394,7 +394,7 @@ def _turn_uploads(api_messages: list, latched_digests: set[str]) -> list[tuple[i
     parts = content if isinstance(content, list) else ()
     return [
         (msg_idx, i, url) for i, part in enumerate(parts)
-        if (url := _part_image_url(part)) and url.startswith("data:") and _url_digest(url) not in latched_digests
+        if (url := _part_image_url(part)) and url.startswith("data:")
     ]
 
 
@@ -402,19 +402,26 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     """Fit this turn's uploads into the byte limit a 413 named (or half the rejected size): each
     upload over its share is re-encoded as JPEG at full resolution, and downscaled only when that
     is not enough. Mutates ``api_messages`` and latches the renditions on non-terminal verdicts.
-    ``None`` when this turn attached no inline image the fit may touch (or vision resizer unavailable)."""
+    ``None`` when this turn attached no inline image (or vision resizer unavailable)."""
     from agent.message_sanitization import serialized_messages_bytes
 
     store: dict[str, _Rendition] = agent._fitted_image_renditions
     latched_digests = {r.digest for r in store.values()}
-    uploads = _turn_uploads(api_messages, latched_digests)
-    if not uploads:
+    attached = _turn_uploads(api_messages)
+    if not attached:
         return None
     # The provider's cap covers the whole request: tool definitions take their bytes off the top.
     fixed = serialized_messages_bytes(agent.tools or [])
     before = serialized_messages_bytes(api_messages) + fixed
+    uploads = [u for u in attached if _url_digest(u[2]) not in latched_digests]
+    if len(uploads) < len(attached):
+        # The rejected request already carried this turn's fitted renditions: that is the
+        # provider's ruling on the shrink (quoted limit or not), so the uploads cannot go.
+        logger.info("request-bytes fit: fitted uploads rejected again, %d bytes", before)
+        return UploadFit(Fit.TURN_TOO_LARGE, 0, before, before, None)
     limit = parse_byte_limit(error_msg)
     plan = plan_fit(before, [len(url) for *_, url in uploads], limit)
+    limit = limit if plan.confirmed else None
     if not plan.caps:
         return UploadFit(Fit.TEXT_BOUND, 0, before, before, limit)
     try:
@@ -459,7 +466,7 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
         _replace_parts(api_messages[msg_idx], replacements)
     count = len(latched_pairs)
     after = serialized_messages_bytes(api_messages) + fixed
-    verdict = settle_fit(plan, request_bytes=after, upload_bytes=upload_bytes, changed=count > 0)
+    verdict = settle_fit(plan, request_bytes=after, floor_bytes=upload_bytes + fixed, changed=count > 0)
     if verdict is not Fit.TURN_TOO_LARGE and latched_pairs:
         for url, new_url in latched_pairs:
             _latch_rendition(agent, url, new_url)

@@ -178,6 +178,32 @@ def test_uploads_that_cannot_shrink_end_the_turn_with_the_session_intact(shots):
     next_compress.assert_not_called()
 
 
+def test_fitted_uploads_rejected_again_end_the_turn_without_compaction(shots):
+    """2c on #167701: a bare 413 (no quoted limit) from a proxy whose real cap is far below the
+    half-size guess. The guessed shrink is resent and rejected again: that is the provider's
+    ruling, so the turn ends with the uploads stripped instead of summarising history in vain and
+    leaving the latched renditions to wedge every later turn."""
+    agent, calls = _make_agent(), []
+    upload = [{"type": "text", "text": "compare"}] + [{"type": "image_url", "image_url": {"url": u}} for u in shots]
+
+    def proxy(api_kwargs):
+        calls.append(copy.deepcopy(api_kwargs["messages"]))
+        if serialized_messages_bytes(api_kwargs["messages"]) > 500_000:
+            raise _err_413()
+        return _ok()
+
+    result, compress = _run(agent, upload, [], proxy, [])
+
+    assert len(calls) == 2  # the original and one guessed shrink
+    compress.assert_not_called()
+    assert result["failed"] is True and result["failure_reason"] == "payload_too_large"
+    assert _image_urls(result["messages"], "user") == []
+    calls.clear()
+    next_result, next_compress = _run(agent, "ok, text only", result["messages"], proxy, [])
+    assert next_result["completed"] is True and len(calls) == 1
+    next_compress.assert_not_called()
+
+
 def test_fewer_messages_with_no_fewer_bytes_is_not_413_progress():
     """Compaction that drops rows but not bytes must not restart the request (it would 413 again)."""
     agent, calls = _make_agent(), []

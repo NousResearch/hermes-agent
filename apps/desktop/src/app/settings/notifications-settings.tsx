@@ -39,7 +39,7 @@ import { notify } from '@/store/notifications'
 import { type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
 import { usePortalShell } from '@/store/shell-variant'
 
-import { type AlertRoute, alertRoute } from './alert-route'
+import { alertRoute } from './alert-route'
 import { CONTROL_TEXT } from './constants'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview } from './settings-card'
@@ -166,19 +166,30 @@ function PhonePresenceRow() {
 }
 
 /** After a test: where a real alert would land. The phone line never claims delivery. */
-function AlertRouteReport({ route }: { route: AlertRoute | null }) {
+function AlertRouteReport({ test }: { test: { sent: boolean } }) {
   const { t } = useI18n()
 
   const report = useRef<HTMLDivElement>(null)
+  const gateway = useStore($gateway)
+  const { enabled } = useStore($nativeNotifyPrefs)
+  const [evidence, setEvidence] = useState(() => windowPresenceReporter()?.evidence())
 
   useEffect(() => {
     // The test button is at the end of the page. Reveal the new result without moving focus.
     report.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [route])
+  }, [test])
 
-  if (!route) {
-    return null
-  }
+  useEffect(() => {
+    const refresh = () => setEvidence(windowPresenceReporter()?.evidence())
+    refresh()
+    const timer = setInterval(refresh, PRESENCE_READOUT_MS)
+
+    return () => clearInterval(timer)
+  }, [gateway, test])
+
+  // Settings is not an open chat. A session-only backend receives no claim here.
+  const eligible = gateway?.connectionState === 'open' && gateway.clientActivity && gateway.clientActivityConnection
+  const route = alertRoute({ alertsOn: enabled, presence: eligible ? evidence : undefined, shown: test.sent })
 
   const copy = t.settings.notifications.route
 
@@ -205,7 +216,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const completionSoundVolume = useStore($completionSoundVolume)
   // Value the volume slider had when a key went down, so key-up previews only when that key moved it.
   const keyDownVolume = useRef<number | null>(null)
-  const [route, setRoute] = useState<AlertRoute | null>(null)
+  const [test, setTest] = useState<{ sent: boolean } | null>(null)
   const copy = t.settings.notifications
   const pages = useSettingsPagesCopy()
   const showAlerts = subpage === undefined || subpage === 'alerts'
@@ -221,8 +232,8 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
     }
 
     const ok = await sendTestNativeNotification(copy.testTitle, copy.testBody)
-    notify({ kind: ok ? 'info' : 'error', message: ok ? copy.testSent : copy.testUnsupported })
-    setRoute(alertRoute({ alertsOn: $nativeNotifyPrefs.get().enabled, presence: readPresence(), shown: ok }))
+    notify(ok ? { kind: 'info', message: copy.testSent } : { kind: 'error', message: copy.testUnsupported })
+    setTest({ sent: ok })
   }
 
   const renderKind = (kind: (typeof NATIVE_NOTIFICATION_KINDS)[number]) => (
@@ -250,7 +261,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
         {copy.test}
       </Button>
       <Caption>{copy.focusedHint}</Caption>
-      <AlertRouteReport route={route} />
+      {test && <AlertRouteReport test={test} />}
     </div>
   )
 

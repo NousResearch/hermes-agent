@@ -3,19 +3,14 @@
 // proven here: a phone notification plugin decides, and Hermes holds no pairing or delivery
 // record. So the phone side only ever says what this computer reports, or that it is unknown.
 
-import { PRESENCE_ACTIVE_SECONDS } from '@/store/presence'
-
-export type PresenceSnapshot =
-  | { kind: 'disconnected' }
-  | { kind: 'unsupported' }
-  | { idleSeconds: null | number; kind: 'watching' }
+import type { PresenceEvidence } from '@/store/presence'
 
 export interface AlertRouteInputs {
   /** The master "Desktop alerts" switch. */
   alertsOn: boolean
   /** The OS accepted the test notification. */
   shown: boolean
-  presence: PresenceSnapshot
+  presence: Pick<PresenceEvidence, 'active' | 'idleSeconds'> | undefined
 }
 
 /** `shown`: the test appeared and real alerts are on. `shownButOff`: the test appeared, but
@@ -35,11 +30,9 @@ export interface AlertRoute {
 export function alertRoute({ alertsOn, presence, shown }: AlertRouteInputs): AlertRoute {
   const desktop: DesktopRoute = !shown ? 'notShown' : alertsOn ? 'shown' : 'shownButOff'
 
-  if (presence.kind !== 'watching' || presence.idleSeconds === null) {
+  if (presence?.idleSeconds == null) {
     return { desktop, phone: 'notReported' }
   }
 
-  const active = presence.idleSeconds < PRESENCE_ACTIVE_SECONDS
-
-  return { desktop, phone: active ? 'held' : 'mayAlert' }
+  return { desktop, phone: presence.active ? 'held' : 'mayAlert' }
 }

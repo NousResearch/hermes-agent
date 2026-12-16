@@ -15,7 +15,7 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
 
 let stop: (() => void) | null = null
 
-async function runTest({ connected = true, idleSeconds = 4, shown = true }) {
+async function runTest({ connected = true, connectionClaims = true, idleSeconds = 4, shown = true }) {
   const snapshot = { idleSeconds, locked: false, sampledAt: Date.now(), seq: 1, suspended: false, system: true }
 
   window.hermesDesktop = {
@@ -25,6 +25,7 @@ async function runTest({ connected = true, idleSeconds = 4, shown = true }) {
   window.location.hash = '#/settings/notifications'
   $gateway.set({
     clientActivity: true,
+    clientActivityConnection: connectionClaims,
     connectionState: connected ? 'open' : 'connecting',
     request: vi.fn(async () => ({}))
   } as never)
@@ -43,7 +44,7 @@ async function runTest({ connected = true, idleSeconds = 4, shown = true }) {
 }
 
 it('does not infer absence from a missing activity sample', () => {
-  expect(alertRoute({ alertsOn: true, presence: { idleSeconds: null, kind: 'watching' }, shown: true }).phone).toBe(
+  expect(alertRoute({ alertsOn: true, presence: { active: false, idleSeconds: null }, shown: true }).phone).toBe(
     'notReported'
   )
 })
@@ -62,6 +63,20 @@ afterEach(() => {
   $gateway.set(null)
   setNativeNotifyEnabled(true)
   vi.useRealTimers()
+})
+
+it('does not infer phone suppression on a session-only backend in Settings', async () => {
+  expect(await runTest({ connectionClaims: false })).toContain('Phone: unknown.')
+})
+
+it('updates the report when preferences or the connection change without sending another test', async () => {
+  await runTest({})
+  act(() => setNativeNotifyEnabled(false))
+  const report = screen.getByRole('status', { name: 'Where alerts land' })
+  expect(report.textContent).toContain('notifications are off')
+  act(() => $gateway.set(null))
+  expect(report.textContent).toContain('Phone: unknown.')
+  expect(window.hermesDesktop?.notify).toHaveBeenCalledTimes(1)
 })
 
 it('active here: says the phone alert is held and that Hermes cannot confirm the phone', async () => {

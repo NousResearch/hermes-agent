@@ -61,7 +61,8 @@ def test_status_uses_pm_pin_and_ignores_legacy_tag(runtime_env, monkeypatch):
 
 
 @pytest.mark.parametrize("enabled, staged, stop_during_install", [
-    (True, True, False), (False, True, False), (True, False, False), (True, True, True),
+    (True, True, None), (False, True, None), (True, False, None),
+    (True, True, "current"), (True, True, "other"),
 ])
 def test_install_after_bundle_upgrade_resumes_only_enabled_staged_models(
     runtime_env, client, tmp_path, monkeypatch, enabled, staged, stop_during_install,
@@ -87,8 +88,15 @@ def test_install_after_bundle_upgrade_resumes_only_enabled_staged_models(
 
     def install(name, **kwargs):
         installs.append((name, kwargs["explicit"]))
-        if stop_during_install:
+        if stop_during_install == "current":
             lm._set_runtime_enabled(False)
+        elif stop_during_install == "other":
+            other = store.parent / "profiles" / "other"
+            other.mkdir(parents=True)
+            (other / "config.yaml").write_text("local_runtime:\n  enabled: true\n", encoding="utf-8")
+            with lm._config_profile_scope("other"):
+                lm._stop_server()
+                assert not lm._runtime_section()["enabled"]
         record_engine(store, lock.version(name), "a" * 64)
 
     monkeypatch.setattr(pm, "ensure", install)
@@ -103,11 +111,11 @@ def test_install_after_bundle_upgrade_resumes_only_enabled_staged_models(
     result = test_local_download_jobs.poll(client, job["job_id"])
     assert result["status"] == "done", result
     assert installs == [("llamacpp-cpu", True)]
-    still_enabled = enabled and not stop_during_install
-    assert starts == ([pm.installed_package("llamacpp-cpu").binary] if still_enabled and staged else [])
+    should_start = enabled and staged and not stop_during_install
+    assert starts == ([pm.installed_package("llamacpp-cpu").binary] if should_start else [])
     status = lm.local_models_status()
     assert status["active_model_id"] == "mine"
-    assert status["enabled"] is still_enabled
+    assert status["enabled"] is (enabled and stop_during_install != "current")
     assert not list(shipped.iterdir())
 
 

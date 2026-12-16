@@ -81,6 +81,7 @@ import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
 import { useComposerImageRequests } from './hooks/use-composer-image-requests'
 import { useComposerMetrics } from './hooks/use-composer-metrics'
+import { useComposerPastedTextRequests } from './hooks/use-composer-pasted-text-requests'
 import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
 import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
@@ -595,6 +596,7 @@ export function ChatBar({
   })
 
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
+  useComposerPastedTextRequests(scope.target, onAttachPastedText, activeQueueSessionKey, inputDisabled)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -965,15 +967,16 @@ export function ChatBar({
     if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
       const editor = event.currentTarget
       const pastedSessionKey = activeQueueSessionKeyRef.current
+      const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
 
-      void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
-        if (attached) {
-          triggerHaptic('selection')
-
+      void Promise.resolve(onAttachPastedText(pastedText, isCurrent)).then(attached => {
+        if (!isCurrent()) {
           return
         }
 
-        if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
+        if (attached) {
+          triggerHaptic('selection')
+
           return
         }
 

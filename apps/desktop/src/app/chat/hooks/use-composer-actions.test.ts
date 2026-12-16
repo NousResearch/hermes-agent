@@ -696,6 +696,24 @@ describe('useComposerActions oversized paste rejection', () => {
     await expect(result.current.attachPastedText('x'.repeat(2_000))).resolves.toBe(false)
     expect(add).not.toHaveBeenCalled()
   })
+
+  it('drops a late pasted-text attach when isCurrent becomes false mid-flight', async () => {
+    let resolveSave!: (path: string) => void
+    const { add, result } = renderWithSave(
+      () =>
+        new Promise<string>(resolve => {
+          resolveSave = resolve
+        })
+    )
+    let current = true
+
+    const pending = result.current.attachPastedText('x'.repeat(4_000), () => current)
+    current = false
+    resolveSave('/test/composer-pastes/late.txt')
+
+    await expect(pending).resolves.toBe(false)
+    expect(add).not.toHaveBeenCalled()
+  })
 })
 
 describe('attachImagePath thumbnail separation', () => {

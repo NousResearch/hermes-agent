@@ -782,10 +782,10 @@ export function useComposerActions({
    * could never be sent, while the same text sends as a message.
    */
   const attachPastedText = useCallback(
-    async (text: string) => {
+    async (text: string, isCurrent: () => boolean = () => true) => {
       const save = window.hermesDesktop?.savePastedText
 
-      if (!text || !save) {
+      if (!text || !save || !isCurrent()) {
         return false
       }
 
@@ -807,7 +807,7 @@ export function useComposerActions({
       try {
         const savedPath = await save(text)
 
-        if (!savedPath) {
+        if (!savedPath || !isCurrent()) {
           return false
         }
 
@@ -823,6 +823,10 @@ export function useComposerActions({
 
         return true
       } catch (err) {
+        if (!isCurrent()) {
+          return false
+        }
+
         notifyError(err, copy.pasteAttachFailed)
 
         // IPC rejections lose `code`, so match the main-process cap's message. The browser bridge's

@@ -60,10 +60,31 @@ interface AttachImagesDetail {
   target: ComposerTarget
 }
 
+/** A plain-text paste past `large-paste.ts`'s threshold: the owning
+ *  composer turns it into a `.txt` attachment chip instead of inlining it. */
+export interface AttachPastedTextDetail {
+  /** Set synchronously by the owning subscriber for `target` when it starts
+   *  handling the async attach. Left unset when no mounted surface accepts
+   *  pasted-text attachments for `target` (edit composer, group room, surface
+   *  without `onAttachPastedText`), so the requester settles `false` right
+   *  after dispatch instead of waiting for the reply timeout. */
+  claimed?: boolean
+  target: ComposerTarget
+  text: string
+  token?: number
+}
+
+interface AttachPastedTextReplyDetail {
+  ok: boolean
+  token: number
+}
+
 const FOCUS_EVENT = 'hermes:composer-focus'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
+const ATTACH_PASTED_TEXT_EVENT = 'hermes:composer-attach-pasted-text'
+const ATTACH_PASTED_TEXT_REPLY_EVENT = 'hermes:composer-attach-pasted-text-reply'
 const INSERT_REFS_EVENT = 'hermes:composer-insert-refs'
 const SUBMIT_EVENT = 'hermes:composer-submit'
 const VOICE_TOGGLE_EVENT = 'hermes:composer-voice-toggle'
@@ -509,6 +530,107 @@ export const requestComposerAttachImages = (
 
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
+
+const ATTACH_PASTED_TEXT_REPLY_TIMEOUT_MS = 5_000
+
+let attachPastedTextToken = 0
+
+const attachPastedTextReplies = typeof window === 'undefined' ? null : new Map<number, (ok: boolean) => void>()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener(ATTACH_PASTED_TEXT_REPLY_EVENT, event => {
+    const reply = (event as CustomEvent<AttachPastedTextReplyDetail>).detail
+    const settle = reply && attachPastedTextReplies?.get(reply.token)
+
+    if (settle) {
+      settle(reply.ok === true)
+    }
+  })
+}
+
+/** Hand a large plain-text paste to a composer's own `onAttachPastedText`,
+ *  so paste-to-focus obeys the same `large-paste.ts` threshold as focused
+ *  `handlePaste`. Resolves `true` when the target composer handled the paste
+ *  (attached, dropped as >64 MiB after toast, or cancelled on a mid-flight
+ *  session switch), and `false` when no surface took it or attaching failed
+ *  so the caller falls back to an inline insert.
+ *
+ *  Targets `'active'` through the `'insert'` feature so a non-chat claim that
+ *  owns typing/inserts (e.g. a group room) keeps its own paste and falls back
+ *  inline immediately rather than leaking a `.txt` attachment to a background
+ *  fallback chat. */
+export const requestComposerAttachPastedText = (
+  text: string,
+  { target = 'active' }: { target?: ComposerTarget | 'active' } = {}
+): Promise<boolean> => {
+  const pending = attachPastedTextReplies
+
+  if (!text || !pending) {
+    return Promise.resolve(false)
+  }
+
+  const token = ++attachPastedTextToken
+  const resolvedTarget = resolve(target, 'insert')
+
+  return new Promise<boolean>(resolvePromise => {
+    let timeoutId: number | undefined
+
+    const settle = (ok: boolean) => {
+      if (pending.get(token) !== settle) {
+        return
+      }
+
+      pending.delete(token)
+
+      if (timeoutId !== undefined) {
+        window.clearTimeout(timeoutId)
+        timeoutId = undefined
+      }
+
+      resolvePromise(ok)
+    }
+
+    pending.set(token, settle)
+
+    window.setTimeout(() => {
+      const detail: AttachPastedTextDetail = { target: resolvedTarget, text, token }
+
+      window.dispatchEvent(new CustomEvent<AttachPastedTextDetail>(ATTACH_PASTED_TEXT_EVENT, { detail }))
+
+      // Already settled synchronously by the listener.
+      if (pending.get(token) !== settle) {
+        return
+      }
+
+      // No mounted surface accepts pasted-text attachments for this target
+      // (edit composer, group room, surface without `onAttachPastedText`):
+      // settle `false` immediately so inline fallback does not stall 5s.
+      if (!detail.claimed) {
+        settle(false)
+
+        return
+      }
+
+      // A claimant started async work that may never reply (hung IPC): bound
+      // the wait so the caller cannot stay stranded forever.
+      timeoutId = window.setTimeout(() => settle(false), ATTACH_PASTED_TEXT_REPLY_TIMEOUT_MS)
+    }, 0)
+  })
+}
+
+export const onComposerAttachPastedTextRequest = (handler: (detail: AttachPastedTextDetail) => void) =>
+  subscribe<AttachPastedTextDetail>(ATTACH_PASTED_TEXT_EVENT, handler)
+
+/** Subscriber-side ack for {@link requestComposerAttachPastedText}. */
+export const ackComposerAttachPastedText = (token: number | undefined, ok: boolean) => {
+  if (token === undefined || typeof window === 'undefined') {
+    return
+  }
+
+  window.dispatchEvent(
+    new CustomEvent<AttachPastedTextReplyDetail>(ATTACH_PASTED_TEXT_REPLY_EVENT, { detail: { ok, token } })
+  )
+}
 
 /** Insert typed ref chips (carrying a display label) into a composer — the
  * structured cousin of {@link requestComposerInsert}, used for session links. */

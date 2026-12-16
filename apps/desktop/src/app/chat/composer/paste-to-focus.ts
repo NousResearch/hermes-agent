@@ -16,10 +16,25 @@ import { DATA_IMAGE_URL_RE } from '@/lib/embedded-images'
 import { isEditableTarget } from '@/lib/keybinds/combo'
 import { composerFocusBlockedBySurface } from '@/lib/keybinds/composer-focus-keys'
 
-import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from './focus'
+import {
+  type ComposerTarget,
+  getActiveComposer,
+  requestComposerAttachImages,
+  requestComposerAttachPastedText,
+  requestComposerFocus,
+  requestComposerInsert
+} from './focus'
+import { shouldConvertPasteToAttachment } from './large-paste'
 import { pathifyRefs } from './path-refs'
 import { extractClipboardImageBlobs } from './text-utils'
 import { linkifyUrls } from './url-refs'
+
+/** Inline insertion for text that reached here (short pastes, and the fallback
+ *  when a large paste could not be attached). Links land as `@url:` chips and
+ *  bare `@path` tokens promote, exactly like a focused paste. */
+function insertInline(text: string, target: ComposerTarget) {
+  requestComposerInsert(pathifyRefs(linkifyUrls(text)), { mode: 'inline', target })
+}
 
 /** Route clipboard contents to the active composer. True when it carried
  *  something a composer can take (the caller should swallow the event). */
@@ -33,9 +48,22 @@ export function routeClipboardToComposer(clipboard: DataTransfer): boolean {
 
   // A bare `data:` URL IS the image attached above — not text to insert.
   if (text && !DATA_IMAGE_URL_RE.test(text)) {
-    // Same chipping the focused paste path applies: links land as `@url:`
-    // chips, bare `@path` tokens promote. The insert focuses the composer.
-    requestComposerInsert(pathifyRefs(linkifyUrls(text)), { mode: 'inline' })
+    const target = getActiveComposer('insert')
+
+    // One policy with ChatBar's focused `handlePaste`: past the large-paste
+    // threshold the payload becomes a `.txt` attachment chip instead of
+    // flooding the composer. Falls back to inline insertion when no surface
+    // attaches it (edit composer, group room, messaging chat, no bridge, write
+    // failure) so the paste is never lost.
+    if (shouldConvertPasteToAttachment(text)) {
+      void requestComposerAttachPastedText(text, { target }).then(handled => {
+        if (!handled) {
+          insertInline(text, target)
+        }
+      })
+    } else {
+      insertInline(text, target)
+    }
 
     return true
   }

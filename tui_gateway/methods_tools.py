@@ -1672,18 +1672,21 @@ def _plugin_rows_in_snapshot() -> list[dict]:
     for name, version, desc, source, _dir, key in sorted(entries):
         # Bundled backends/platforms/providers and the live memory provider run without an explicit
         # enable: _plugin_status reports the truthful default instead of "not enabled" (reads as OFF).
-        status = pc._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
-                                   keys=keys)
+        is_entrypoint = source == "entrypoint"
+        status = pc._plugin_status(
+            name, enabled, disabled, key=key, source=source,
+            dir_path=None if is_entrypoint else _dir, active=active, keys=keys)
         # key = canonical registry key (names collide across category dirs); portable = Agent Plugins v1.
         # ``has_desktop_half``: the package also ships a Desktop UI half (``desktop_source``: a root or
         # ``desktop/`` plugin.js). The app pairs its app-level copy of that half with this ONE row.
-        _dir_path = Path(str(_dir)) if _dir else None
-        portable = pc._is_portable_plugin_dir(_dir)
-        provenance = cat.catalog_row_fields(_dir, pins, versions)
+        # Entry-point rows hold ``module:attr``, never an on-disk directory (#170767).
+        _dir_path = None if is_entrypoint else (Path(str(_dir)) if _dir else None)
+        portable = False if is_entrypoint else pc._is_portable_plugin_dir(_dir)
+        provenance = {} if is_entrypoint else cat.catalog_row_fields(_dir, pins, versions)
         out.append({
             "name": name, "key": key, "version": str(version or ""), "description": desc or "",
             "source": source, "status": status, "portable": portable,
-            "install_dir": str(_dir_path) if _dir_path else "",
+            "install_dir": str(_dir) if is_entrypoint and _dir else (str(_dir_path) if _dir_path else ""),
             "has_desktop_half": bool(_dir_path and _tools_mod("hermes_cli.desktop_plugin_halves").desktop_source(_dir_path)),
             # Manifest ``config_schema`` + current values: the Plugins hub renders these as a form.
             "settings_schema": _tools_mod("hermes_cli.plugins_settings").plugin_settings_fields(key, _dir_path),
@@ -1870,9 +1873,10 @@ def _plugins_settings(rid, params):
     if found is None:
         return _err(rid, 4020, f"plugin '{key}' not found")
     _name, _version, _desc, _source, plugin_dir, canonical = found
+    settings_dir = None if _source == "entrypoint" or not plugin_dir else Path(str(plugin_dir))
     try:
         written = _tools_mod("hermes_cli.plugins_settings").save_plugin_settings(
-            canonical, Path(str(plugin_dir)) if plugin_dir else None, values)
+            canonical, settings_dir, values)
     except (ValueError, PermissionError) as e:
         return _err(rid, 4021, str(e))
     row = next((r for r in _plugin_rows() if r["key"] == canonical), None)
@@ -1882,8 +1886,8 @@ def _plugins_settings(rid, params):
         events.broadcast_plugin_event(canonical, "settings.changed", {"written": written})
     # A secret the form just stored may feed the plugin's MCP server env (``${MESHY_API_KEY}``): bounce
     # only servers whose resolved launch inputs changed, off the RPC thread (an npx start takes seconds).
-    if plugin_dir and pc._is_portable_plugin_dir(plugin_dir):
-        servers = _portable_server_names(Path(str(plugin_dir)), canonical)
+    if settings_dir and pc._is_portable_plugin_dir(plugin_dir):
+        servers = _portable_server_names(settings_dir, canonical)
         if servers:
             from agent.memory_provider import spawn_context_thread  # keeps this request's profile scope
             discovery = _tools_mod("tools.mcp.manager")

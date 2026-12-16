@@ -306,7 +306,8 @@ async def preview_webhook_filters(request: Request):
     sample the way the gateway does, and the response carries field paths and reason codes only,
     never sample values, so a pasted payload is not echoed back into logs or the UI.
     """
-    from gateway.platforms.webhook_filters import WebhookRouteProcessor, infer_event_type
+    from gateway.platforms.webhook_filter_preview import PreviewBusy, PreviewTimedOut, explain_preview
+    from gateway.platforms.webhook_filters import infer_event_type
 
     # Default 422 responses include the rejected input, sometimes the entire sample.
     try:
@@ -314,7 +315,16 @@ async def preview_webhook_filters(request: Request):
     except ValidationError:
         raise HTTPException(status_code=422, detail="Invalid webhook filters or sample") from None
     event_type = body.event_type.strip() or infer_event_type({}, body.sample)
-    return WebhookRouteProcessor().explain_route_filters(body.filters, body.sample, event_type, {})
+    # Off the event loop; a regex check runs in a worker killed at its deadline (the loop is shared
+    # with the gateway when it hosts this API, and a backtracking search cannot be interrupted).
+    try:
+        return await asyncio.to_thread(explain_preview, body.filters, body.sample, event_type)
+    except PreviewTimedOut:
+        raise HTTPException(
+            status_code=422, detail="Preview stopped: a regex check took too long on this sample. Simplify the pattern.",
+        ) from None
+    except PreviewBusy:
+        raise HTTPException(status_code=429, detail="Other previews are still running. Try again shortly.") from None
 
 
 def _webhook_key_in(subscriptions: dict[str, dict], name: str) -> str:

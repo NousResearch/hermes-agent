@@ -43,14 +43,25 @@ def _fills_cell(row: str, start: int, end: int) -> bool:
             and (right == len(row) or (row[right] == "|" and right > end)))
 
 
-# The letters an English contraction leaves after its apostrophe (don`t, it`s, we`ll, you`re).
-_CONTRACTION_TAIL_RE = re.compile(r"(?:[stdm]|ll|re|ve)(?![A-Za-z])", re.IGNORECASE)
+# A suffix alone also matches inline code (use`re.I | re.M`here, run`ll | grep`now).
+# Check the stem for multi-letter endings; possessives can follow any name.
+_CONTRACTION_TAIL_RE = re.compile(r"(?:[stdm]|ll|re|ve)(?![a-z])", re.IGNORECASE | re.ASCII)
+_CONTRACTION_STEM_RE = re.compile(
+    r"\b(?:i|you|he|she|it|we|they|who|what|where|when|why|how|that|there|these|those|this|"
+    r"could|would|should|might|must)\Z", re.IGNORECASE | re.ASCII,
+)
 
 
 def _is_apostrophe(row: str, start: int, end: int) -> bool:
-    """``row[start:end]`` is one backtick typed for an apostrophe inside an ASCII word (``don`t``)."""
-    return (end - start == 1 and start > 0 and row[start - 1].isascii() and row[start - 1].isalpha()
-            and _CONTRACTION_TAIL_RE.match(row, end) is not None)
+    """Check only a bounded neighborhood of this tick, even in long rows."""
+    if end - start != 1 or not start or not row[start - 1].isascii() or not row[start - 1].isalpha():
+        return False
+    tail = _CONTRACTION_TAIL_RE.match(row, end)
+    if not tail:
+        return False
+    if tail.end() == end + 1:
+        return True
+    return _CONTRACTION_STEM_RE.search(row, max(0, start - 6), start) is not None
 
 
 def _is_space(row: str, pos: int) -> bool:

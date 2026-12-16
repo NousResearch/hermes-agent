@@ -26,7 +26,8 @@ SETTLE_FAILPOINT = "admissions.between-retire-and-terminal"
 def _lost_turn_progress(row: Mapping[str, Any], payload: Mapping[str, Any], entries: list) -> tuple[bool, bool]:
     """``(stored, finished)`` by the turn's own ``platform_message_id`` (the SQLite ``lost_turn_progress``)."""
     event = (payload.get("native_text_v1") or {}).get("event") or {}
-    ids = {str(i) for i in (row["admission_id"], event.get("message_id")) if i}
+    automation = (payload.get("local_automation_v1") or {}).get("identity")
+    ids = {str(i) for i in (row["admission_id"], event.get("message_id"), automation) if i}
     own = [i for i, entry in enumerate(entries) if entry.message.role == "user" and entry.message.platform_message_id in ids]
     if not own:
         return False, False

@@ -436,9 +436,11 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
 
 def _turn_ids(row, payload):
     """The ids a turn's own user row is stored under (``platform_message_id``): the admission id an
-    authority turn persists, or the platform's inbound message id a native turn persists."""
+    authority turn persists, the platform's inbound message id a native turn persists, or the
+    producer identity a local automation turn (a delegation result, a process exit) persists."""
     event = (payload.get('native_text_v1') or {}).get('event') or {}
-    return [str(i) for i in (row['admission_id'], event.get('message_id')) if i]
+    automation = (payload.get('local_automation_v1') or {}).get('identity')
+    return [str(i) for i in (row['admission_id'], event.get('message_id'), automation) if i]
 
 
 def lost_turn_progress(conn, row, payload, targets):

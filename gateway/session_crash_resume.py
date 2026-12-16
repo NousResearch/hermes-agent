@@ -169,9 +169,11 @@ def closed_by_a_person(store) -> tuple[str, ...]:
 
 def turn_ids(admission_id, payload) -> frozenset[str]:
     """The ids the turn's own user row is stored under (its ``message_id``): the admission id an
-    authority turn persists, or the platform's inbound id a native turn persists."""
+    authority turn persists, the platform's inbound id a native turn persists, or the producer
+    identity a local automation turn persists (``restore_local_automation``'s ``message_id``)."""
     event = ((payload or {}).get('native_text_v1') or {}).get('event') or {}
-    return frozenset(str(i) for i in (admission_id, event.get('message_id')) if i)
+    automation = ((payload or {}).get('local_automation_v1') or {}).get('identity')
+    return frozenset(str(i) for i in (admission_id, event.get('message_id'), automation) if i)
 
 
 def own_turn_suffix(history, ids) -> list:

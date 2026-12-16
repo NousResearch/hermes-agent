@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { fetchProjectSessions } from '@/store/projects'
 
+import { useDropTombstonedRows } from './projects/use-drop-tombstoned-rows'
 import {
   mergePagedProjectHead,
   mergePagedProjectTreePage,
@@ -30,6 +31,8 @@ export function useEnteredProjectSessions(
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [retryToken, setRetryToken] = useState(0)
+
+  useDropTombstonedRows(setProject)
 
   // Refetch when the entered project's own overview node changes, not on every
   // tree refresh: each `projects.project_sessions` call hydrates the whole tree

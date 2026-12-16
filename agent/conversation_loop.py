@@ -19,7 +19,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
-from agent.spend_ceiling import stop_after_request, stop_before_call, unenforceable_refusal
+from agent.spend_ceiling import refuse_unenforceable_turn, stop_after_request, stop_before_call
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1651,14 +1651,7 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
     if agent.api_mode == "codex_app_server":
-        refusal = unenforceable_refusal(agent)
-        if refusal is None:
-            return _codex_app_server_turn(agent, s)
-        # Nothing was sent: a resumed history comes back as it was, never as an empty transcript, and
-        # the refused prompt is not persisted (same as a preflight refusal, ``_preflight_timeout_result``).
-        from agent.agent_runtime_helpers import note_turn_persisted
-        note_turn_persisted(agent)
-        return {**refusal, "messages": list(s.conversation_history or [])}
+        return refuse_unenforceable_turn(agent, s.conversation_history) or _codex_app_server_turn(agent, s)
     return None
 
 

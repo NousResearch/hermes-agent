@@ -160,6 +160,16 @@ def stop_after_request(agent: Any, api_call_count: int, result: Optional[dict[st
     return stop
 
 
+def refuse_unenforceable_turn(agent: Any, history: Any) -> Optional[dict[str, Any]]:
+    """For a local turn refused before send, keep prior history and skip persisting the new prompt."""
+    refusal = unenforceable_refusal(agent)
+    if refusal is None:
+        return None
+    from agent.agent_runtime_helpers import note_turn_persisted
+    note_turn_persisted(agent)
+    return {**refusal, "messages": list(history or [])}
+
+
 def unenforceable_refusal(agent: Any) -> Optional[dict[str, Any]]:
     """The turn's result when a bound ceiling cannot be enforced on *agent*'s runtime, else None.
     Refused before anything is sent (exit 5, like an unpriced route under ``--require-pricing``),

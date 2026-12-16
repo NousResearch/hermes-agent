@@ -67,7 +67,7 @@ def stubs(monkeypatch):
     origins, resolve = ppr._PROVIDERS["openai-codex"]
     # Test-only: the loopback stub joins the real allowlist; ``other`` stays outside it.
     monkeypatch.setitem(ppr._PROVIDERS, "openai-codex",
-                        (origins | {("http", "127.0.0.1", allowed.server.server_address[1])}, resolve))
+                        (lambda: origins() | {("http", "127.0.0.1", allowed.server.server_address[1])}, resolve))
     yield allowed, other
     allowed.close()
     other.close()
@@ -82,15 +82,15 @@ def _sign_in():
         "auth_mode": "chatgpt", "tokens": {"access_token": TOKEN, "refresh_token": "fake-rt"}}}}))
 
 
-def _plugin(declares: bool):
+def _plugin(declares: bool, provider: str = "openai-codex"):
     """A dashboard-style plugin module (``dashboard/plugin_api.py``) loaded the way the dashboard does."""
-    root = _home() / "plugins" / ("voice" if declares else "undeclared")
+    root = _home() / "plugins" / (f"voice-{provider}" if declares else f"undeclared-{provider}")
     (root / "dashboard").mkdir(parents=True)
-    (root / "plugin.yaml").write_text("name: voice\n" + ("requires_auth: [openai-codex]\n" if declares else ""))
+    (root / "plugin.yaml").write_text("name: voice\n" + (f"requires_auth: [{provider}]\n" if declares else ""))
     (root / "dashboard" / "plugin_api.py").write_text(
         "from hermes_cli.plugin_provider_requests import credentialed_provider_request\n"
         "def mint(url):\n"
-        "    return credentialed_provider_request('openai-codex', 'POST', url, json={'session': {}})\n")
+        f"    return credentialed_provider_request({provider!r}, 'POST', url, json={{'session': {{}}}})\n")
     spec = importlib.util.spec_from_file_location(f"hermes_dashboard_plugin_{root.name}", root / "dashboard" / "plugin_api.py")
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
@@ -120,7 +120,7 @@ def test_disallowed_origin_and_redirect_never_carry_the_token(stubs, monkeypatch
     redirecting = _Stub(status=302, location=other.url + "/steal")
     origins, resolve = ppr._PROVIDERS["openai-codex"]
     monkeypatch.setitem(ppr._PROVIDERS, "openai-codex",
-                        (origins | {("http", "127.0.0.1", redirecting.server.server_address[1])}, resolve))
+                        (lambda: origins() | {("http", "127.0.0.1", redirecting.server.server_address[1])}, resolve))
     try:
         result = plugin.mint(redirecting.url + "/v1/realtime/client_secrets")
     finally:
@@ -143,3 +143,60 @@ def test_not_signed_in_names_the_sign_in_command(stubs):
     with pytest.raises(ppr.ProviderNotSignedIn, match="hermes auth add openai-codex"):
         _plugin(declares=True).mint(allowed.url)
     assert allowed.seen == []
+
+
+# ── Nous Portal: the token goes only to the Portal that issued it ─────────────────────────────────
+
+def _nous_sign_in(portal_url: str = ""):
+    expires = time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime(time.time() + 3600))
+    state = {"access_token": TOKEN, "refresh_token": "fake-rt", "client_id": "hermes-cli", "expires_at": expires}
+    if portal_url:
+        state["portal_base_url"] = portal_url
+    (_home() / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": state}}))
+
+
+@pytest.fixture
+def portal(monkeypatch):
+    """A loopback Portal the operator override points this profile at, and a second host outside it."""
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    issuer, other = _Stub(), _Stub()
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", issuer.url)
+    yield issuer, other
+    issuer.close()
+    other.close()
+
+
+def test_nous_token_attached_only_for_the_signed_in_portal(portal):
+    issuer, other = portal
+    _nous_sign_in()
+    plugin = _plugin(declares=True, provider="nous")
+    result = plugin.mint(issuer.url + "/api/home-servers")
+
+    assert result.status == 200
+    assert issuer.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
+    assert issuer.seen[0]["path"] == "/api/home-servers"
+    assert TOKEN not in repr(result) and TOKEN not in json.dumps(result.headers)
+
+    with pytest.raises(PermissionError, match="Refusing"):
+        plugin.mint(other.url + "/api/home-servers")
+    assert other.seen == []
+
+
+def test_nous_token_never_sent_to_production_when_signed_in_elsewhere(portal, monkeypatch):
+    issuer, _ = portal
+    _nous_sign_in()
+    with pytest.raises(PermissionError, match="Refusing"):
+        _plugin(declares=True, provider="nous").mint("https://portal.nousresearch.com/api/home-servers")
+    assert issuer.seen == []
+
+
+def test_nous_requires_declaration_and_sign_in(portal):
+    issuer, _ = portal
+    with pytest.raises(ppr.ProviderNotSignedIn, match="hermes portal"):
+        _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+    _nous_sign_in()
+    with pytest.raises(PermissionError, match=r"requires_auth: \[nous\]"):
+        _plugin(declares=False, provider="nous").mint(issuer.url + "/api/home-servers")
+    assert issuer.seen == []

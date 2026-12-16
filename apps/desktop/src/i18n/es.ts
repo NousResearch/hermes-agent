@@ -505,13 +505,20 @@ export const esOverrides = {
       codeSkewRestartRequired:
         'Hermes se actualizó, pero sigue ejecutando la versión anterior. Reinícialo para terminar la actualización.',
       rpcOutOfSync: 'La app y el backend están en versiones distintas. Actualiza ambos.',
-      restartHermesFailed: 'No se pudo reiniciar Hermes'
+      restartHermesFailed: 'No se pudo reiniciar Hermes',
+      gatewayNoReply: 'Hermes está tardando demasiado en responder. Puede que esté ocupado; inténtalo de nuevo en un momento.',
+      gatewayDisconnected: 'Se perdió la conexión con Hermes. Se reconecta sola; inténtalo de nuevo en un momento.',
+      gatewayConnectionChanged: 'Hermes se reconectó mientras esto estaba en curso. Inténtalo de nuevo.',
+      gatewayNotConnected: 'Hermes aún no está conectado. Inténtalo de nuevo en un momento.',
+      gatewayUnreachable: 'No se puede contactar con Hermes. Comprueba que está en ejecución e inténtalo de nuevo.',
+      gatewayRestarting: 'Hermes se está reiniciando. Inténtalo de nuevo en un momento.'
     },
     actions: {
       restartHermes: 'Reiniciar Hermes',
       openKeys: 'Abrir Claves',
       openGateways: 'Abrir Gateways',
-      openMaintenance: 'Abrir Mantenimiento'
+      openMaintenance: 'Abrir Mantenimiento',
+      undoArchive: 'Deshacer'
     },
     voice: {
       configureSpeechToText: 'Configura voz a texto para usar el modo de voz.',
@@ -683,6 +690,7 @@ export const esOverrides = {
       'session.focusSearch': 'Buscar sesiones',
       'session.togglePin': 'Fijar / desfijar sesión actual',
       'session.archive': 'Archivar la sesión actual',
+      'session.undoArchive': 'Deshacer archivado',
       'workspace.newWorktree': 'Nuevo worktree',
       'workspace.openFolder': 'Abrir carpeta como proyecto',
       'composer.focus': 'Enfocar compositor',

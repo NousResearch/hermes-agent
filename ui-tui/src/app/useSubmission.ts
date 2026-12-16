@@ -556,6 +556,11 @@ export function useSubmission(opts: UseSubmissionOptions) {
       }
 
       if (!value.trim() && !composerState.inputBuf.length) {
+        // An image-only rewind has no text until its first chip lands.
+        if (composerRefs.deferRestoreSubmit?.current?.(value)) {
+          return
+        }
+
         cancelPendingRewind(sys)
         const live = getUiState()
         const now = Date.now()
@@ -593,7 +598,13 @@ export function useSubmission(opts: UseSubmissionOptions) {
         return composerActions.setInput('')
       }
 
-      dispatchSubmission([...composerState.inputBuf, value].join('\n'))
+      const full = [...composerState.inputBuf, value].join('\n')
+
+      if (!/^[/!]/.test(full.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+        return
+      }
+
+      dispatchSubmission(full)
     },
     [appendMessage, composerActions, composerRefs, composerState, dispatchSubmission, gw, sys]
   )

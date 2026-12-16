@@ -31,7 +31,7 @@ from tools.managed_gateway_auth import (
     managed_gateway_auth_headers,
 )
 from tools.managed_tool_gateway import peek_nous_access_token
-from tools.skills_tool_plugin import MAX_DESCRIPTION_LENGTH, _fail, _json, _truncate_description
+from tools.skills_tool_plugin import _fail, _json, _truncate_description
 from tools.skills_tool_setup import SkillReadinessStatus
 from utils import atomic_json_write
 
@@ -51,7 +51,6 @@ LAST_ANSWER_MAX_AGE_SECONDS = 300.0
 
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _VERSION_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
-_TOOLKIT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 _LOCK = threading.Lock()
 _CATALOGS: dict[str, GatewaySkillCatalog] = {}
@@ -85,10 +84,13 @@ class GatewayScope:
 @dataclass(frozen=True)
 class GatewaySkillEntry:
     name: str
-    slug: str
     description: str
     version: str
     toolkit: Optional[str] = None
+
+    @property
+    def slug(self) -> str:
+        return self.name.removeprefix(f"{GATEWAY_SKILL_NAMESPACE}:")
 
 
 @dataclass(frozen=True)
@@ -183,10 +185,10 @@ def _parse_entry(raw: object) -> Optional[GatewaySkillEntry]:
         return None
     if not isinstance(version, str) or not _VERSION_RE.fullmatch(version) or ".." in version:
         return None
-    if toolkit is not None and not (isinstance(toolkit, str) and _TOOLKIT_RE.fullmatch(toolkit)):
+    if toolkit is not None and not (isinstance(toolkit, str) and _SLUG_RE.fullmatch(toolkit)):
         return None
-    return GatewaySkillEntry(name=name, slug=name[len(prefix):], version=version, toolkit=toolkit,
-                             description=_truncate_description(_index_safe(description))[:MAX_DESCRIPTION_LENGTH])
+    return GatewaySkillEntry(name=name, version=version, toolkit=toolkit,
+                             description=_truncate_description(_index_safe(description)))
 
 
 def _parse_catalog(payload: Mapping[str, Any]) -> tuple[GatewaySkillEntry, ...]:
@@ -230,7 +232,7 @@ def _checked_body(payload: Mapping[str, Any], entry: GatewaySkillEntry, file_pat
     return content
 
 
-def _http_get(url: str, *, max_bytes: int, timeout: float, etag: Optional[str] = None) -> tuple[int, Optional[str], dict]:
+def _http_get(url: str, *, max_bytes: int, etag: Optional[str] = None) -> tuple[int, Optional[str], dict]:
     import requests  # health: allow PLC0415 -- 35 ms on every skills_tool import; only a gateway request needs it
 
     headers = {"Accept": "application/json", **managed_gateway_auth_headers(url)}
@@ -239,7 +241,7 @@ def _http_get(url: str, *, max_bytes: int, timeout: float, etag: Optional[str] =
     if etag:
         headers["If-None-Match"] = etag
     try:
-        response = requests.get(url, headers=headers, timeout=timeout, allow_redirects=False, stream=True)
+        response = requests.get(url, headers=headers, timeout=REQUEST_TIMEOUT_SECONDS, allow_redirects=False, stream=True)
     except (requests.RequestException, OSError) as exc:
         raise _Unreachable(f"gateway skills request failed: {exc}") from exc
     with response:
@@ -270,11 +272,6 @@ def _http_get(url: str, *, max_bytes: int, timeout: float, etag: Optional[str] =
     return 200, reply_etag, payload
 
 
-def _entry_to_json(entry: GatewaySkillEntry) -> dict[str, Any]:
-    row = {"name": entry.name, "description": entry.description, "version": entry.version}
-    return {**row, "toolkit": entry.toolkit} if entry.toolkit else row
-
-
 def _load_catalog(scope: GatewayScope) -> Optional[GatewaySkillCatalog]:
     with _LOCK:
         if (cached := _CATALOGS.get(scope.key)) is not None:
@@ -301,7 +298,8 @@ def _store_catalog(scope: GatewayScope, catalog: GatewaySkillCatalog) -> Gateway
         atomic_json_write(scope.catalog_path, {
             "format": CATALOG_FORMAT, "etag": catalog.etag, "fetched_at": catalog.fetched_at,
             "checked_at": catalog.checked_at, "retry_seconds": catalog.retry_seconds,
-            "skills": [_entry_to_json(entry) for entry in catalog.skills],
+            "skills": [{"name": e.name, "description": e.description, "version": e.version,
+                        **({"toolkit": e.toolkit} if e.toolkit else {})} for e in catalog.skills],
         }, mode=0o600)
     except OSError:
         logger.debug("Could not persist the gateway skills catalog", exc_info=True)
@@ -313,36 +311,26 @@ def _partition_lock(scope: GatewayScope) -> threading.Lock:
         return _PARTITION_LOCKS.setdefault(scope.key, threading.Lock())
 
 
-def _record_refusal(scope: GatewayScope) -> None:
-    """Under the partition lock, so a check already in flight cannot store its older answer over it."""
-    with _partition_lock(scope):
-        _store_catalog(scope, _answered((), None, time.time()))
-
-
-def _check_catalog(scope: GatewayScope, previous: Optional[GatewaySkillCatalog], timeout: float) -> GatewaySkillCatalog:
+def _check_catalog(scope: GatewayScope, previous: Optional[GatewaySkillCatalog]) -> GatewaySkillCatalog:
     """Ask the gateway once and record the answer. An empty catalog is asked without its ETag, so a grant
     shows even if the gateway's ETag ignores eligibility."""
     now = time.time()
     try:
-        status, etag, body = _http_get(f"{scope.origin}/v1/skills", max_bytes=MAX_CATALOG_BYTES, timeout=timeout,
+        status, etag, body = _http_get(f"{scope.origin}/v1/skills", max_bytes=MAX_CATALOG_BYTES,
                                        etag=previous.etag if previous and previous.skills else None)
+        skills = previous.skills if status == 304 and previous is not None else _parse_catalog(body)
+        answer = _answered(skills, etag, now)
     except _Refused:
-        return _store_catalog(scope, _answered((), None, now))
+        answer = _answered((), None, now)
     except _Absent:
-        return _store_catalog(scope, replace(_answered((), None, now), retry_seconds=LISTED_RETRY_SECONDS))
+        answer = replace(_answered((), None, now), retry_seconds=LISTED_RETRY_SECONDS)
     except _GatewayError as exc:
         logger.debug("Gateway skills check failed: %s", exc)
-        return _store_catalog(scope, _unanswered(previous, now))
-    if status == 304 and previous is not None:
-        return _store_catalog(scope, _answered(previous.skills, etag, now))
-    try:
-        return _store_catalog(scope, _answered(_parse_catalog(body), etag, now))
-    except _GatewayError as exc:
-        logger.debug("Gateway skills catalog rejected: %s", exc)
-        return _store_catalog(scope, _unanswered(previous, now))
+        answer = _unanswered(previous, now)
+    return _store_catalog(scope, answer)
 
 
-def _current_catalog(scope: GatewayScope, *, force: bool, timeout: float) -> GatewaySkillCatalog:
+def _current_catalog(scope: GatewayScope, *, force: bool) -> GatewaySkillCatalog:
     """The partition's catalog, asked again when due or ``force``. Callers that wait on one partition
     share one request: a waiter returns the answer that was stored while it waited."""
     previous = _load_catalog(scope)
@@ -356,12 +344,12 @@ def _current_catalog(scope: GatewayScope, *, force: bool, timeout: float) -> Gat
             answered_while_waiting = _STORES.get(scope.key, 0) != stores_seen
         if latest is not None and answered_while_waiting:
             return latest
-        return _check_catalog(scope, latest, timeout)
+        return _check_catalog(scope, latest)
 
 
 def _check_in_background(scope: GatewayScope) -> None:
     try:
-        _current_catalog(scope, force=False, timeout=REQUEST_TIMEOUT_SECONDS)
+        _current_catalog(scope, force=False)
     except Exception:
         logger.debug("Gateway skills turn-start check failed", exc_info=True)
 
@@ -402,19 +390,15 @@ def list_gateway_skills() -> list[dict[str, Any]]:
     scope = _resolve_scope()
     if scope is None:
         return []
-    catalog = _current_catalog(scope, force=False, timeout=REQUEST_TIMEOUT_SECONDS)
+    catalog = _current_catalog(scope, force=False)
     return [{"name": entry.name, "description": entry.description, "category": GATEWAY_SKILL_NAMESPACE}
             for entry in _visible(catalog.listed(time.time()), get_disabled_skill_names())]
 
 
-def _guide_url(scope: GatewayScope, entry: GatewaySkillEntry, file_path: Optional[str]) -> str:
-    query = {"version": entry.version, **({"file": file_path} if file_path is not None else {})}
-    return f"{scope.origin}/v1/skills/{quote(entry.slug, safe='')}?{urlencode(query)}"
-
-
 def _fetch_guide(scope: GatewayScope, entry: GatewaySkillEntry, file_path: Optional[str]) -> tuple[str, dict]:
-    _, _, body = _http_get(_guide_url(scope, entry, file_path), max_bytes=MAX_FILE_BYTES,
-                           timeout=REQUEST_TIMEOUT_SECONDS)
+    query = {"version": entry.version, **({"file": file_path} if file_path is not None else {})}
+    _, _, body = _http_get(f"{scope.origin}/v1/skills/{quote(entry.slug, safe='')}?{urlencode(query)}",
+                           max_bytes=MAX_FILE_BYTES)
     content = _checked_body(body, entry, file_path)
     return content, (_parse_linked_files(body.get("linked_files")) if file_path is None else {})
 
@@ -458,7 +442,7 @@ def _serve(scope: GatewayScope, entry: GatewaySkillEntry, file_path: Optional[st
     try:
         return _guide_reply(entry, file_path, *_fetch_guide(scope, entry, file_path))
     except _Absent:
-        catalog = _current_catalog(scope, force=True, timeout=REQUEST_TIMEOUT_SECONDS)
+        catalog = _current_catalog(scope, force=True)
         refreshed = catalog.by_slug(entry.slug)
         if retry and refreshed is not None and refreshed.version != entry.version:
             return _entry_refusal(refreshed, catalog) or _serve(scope, refreshed, file_path, retry=False)
@@ -473,7 +457,7 @@ def resolve_gateway_skill_view(name: str, file_path: Optional[str] = None) -> Op
     namespace, slug = parse_qualified_name(name)
     if namespace != GATEWAY_SKILL_NAMESPACE or not _SLUG_RE.fullmatch(slug) or (scope := _resolve_scope()) is None:
         return None
-    catalog = _current_catalog(scope, force=False, timeout=REQUEST_TIMEOUT_SECONDS)
+    catalog = _current_catalog(scope, force=False)
     if (entry := catalog.by_slug(slug)) is None:
         return None
     if refusal := _entry_refusal(entry, catalog):
@@ -484,7 +468,9 @@ def resolve_gateway_skill_view(name: str, file_path: Optional[str] = None) -> Op
     try:
         return _serve(scope, entry, file_path)
     except _Refused:
-        _record_refusal(scope)
+        # Under the partition lock, so a check already in flight cannot store its older answer over it.
+        with _partition_lock(scope):
+            _store_catalog(scope, _answered((), None, time.time()))
         return _fail(f"Access to gateway skill '{name}' was refused.")
     except _GatewayError as exc:
         return _fail(f"Gateway skill '{name}' could not be loaded right now: {exc}")

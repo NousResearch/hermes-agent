@@ -718,17 +718,6 @@ impl Tool for CronTool {
                         "'next_run_at' must not be in the past".to_owned(),
                     ));
                 }
-                let session_job_count = ctx
-                    .store
-                    .list_cron_jobs()?
-                    .into_iter()
-                    .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
-                    .count();
-                if session_job_count >= MAX_CRON_JOBS_PER_SESSION {
-                    return Err(HermesError::Validation(format!(
-                        "cron job limit of {MAX_CRON_JOBS_PER_SESSION} per session reached"
-                    )));
-                }
                 let id = format!("cron-{}", Uuid::new_v4());
                 let job = CronJobRecord {
                     id,
@@ -743,7 +732,11 @@ impl Tool for CronTool {
                     last_status: None,
                     created_at: now,
                 };
-                ctx.store.upsert_cron_job(&job)?;
+                ctx.store.upsert_cron_job_bounded(
+                    &job,
+                    hermes_storage::store::DEFAULT_MAX_CRON_JOBS,
+                    MAX_CRON_JOBS_PER_SESSION,
+                )?;
                 json_output(json!({"action": "create", "job": job}))
             }
             "delete" => {

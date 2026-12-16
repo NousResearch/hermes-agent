@@ -6,16 +6,19 @@
 
 use std::fs;
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use hermes_core::{
     HermesError, HermesResult, MemoryConfig, Message, Role, SessionId, SessionMetadata, TokenUsage,
+    ensure_private_dir,
 };
 use rusqlite::types::Type;
-use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OpenFlags, OptionalExtension, Row, Transaction, TransactionBehavior, params,
+};
 use serde::de::DeserializeOwned;
 use tracing::{debug, warn};
 use uuid::Uuid;
@@ -45,6 +48,18 @@ const WEBHOOK_EVENT_MAX_ROWS: i64 = 100_000;
 const WEBHOOK_EVENT_MAX_ROWS_PER_PLATFORM: i64 = 25_000;
 const MAX_WEBHOOK_PLATFORM_BYTES: usize = 64;
 const MAX_WEBHOOK_EVENT_ID_BYTES: usize = 256;
+const MAX_LIKE_SNIPPET_CHARS: usize = 240;
+
+/// Default lease duration (seconds) held while a claimed cron job is in flight.
+pub const DEFAULT_CRON_LEASE_SECS: u64 = 900;
+/// Default global maximum number of persisted cron jobs enforced by [`StateStore::upsert_cron_job_bounded`].
+pub const DEFAULT_MAX_CRON_JOBS: usize = 1_024;
+/// Default per-session (`target`) maximum number of persisted cron jobs.
+pub const DEFAULT_MAX_CRON_JOBS_PER_SESSION: usize = 64;
+/// Maximum number of `cron_runs` history rows retained per cron job.
+pub const MAX_CRON_RUNS_PER_JOB: usize = 200;
+/// Maximum UTF-8 byte length of the markdown rendered by [`StateStore::render_memory_block`].
+pub const MAX_MEMORY_BLOCK_BYTES: usize = 64 * 1024;
 
 /// Terminal state for a claimed webhook event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,36 +160,31 @@ impl std::fmt::Debug for StateStore {
 impl StateStore {
     /// Open or create a SQLite state store at `path`.
     ///
-    /// Missing parent directories are created. The database path itself must
-    /// not be a symbolic link. Newly created database files receive owner-only
-    /// (`0600`) permissions on Unix.
+    /// Missing parent directories are created with owner-only (`0700`) permissions
+    /// via [`ensure_private_dir`]. The database path (and any `-wal`/`-shm` sidecars)
+    /// must not be symbolic links. Newly created database files are pre-created with
+    /// `0600` permissions on Unix and existing regular files are tightened via their
+    /// opened file descriptor (`O_NOFOLLOW | O_NONBLOCK`).
     pub fn open(path: &Path) -> HermesResult<Self> {
-        let existed = match fs::symlink_metadata(path) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    return Err(HermesError::Security(format!(
-                        "refusing symlink state database: {}",
-                        path.display()
-                    )));
-                }
-                true
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => false,
-            Err(error) => return Err(error.into()),
-        };
-
         if let Some(parent) = path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
         {
-            fs::create_dir_all(parent)?;
+            ensure_private_dir(parent)?;
         }
 
-        let mut connection = Connection::open(path).storage()?;
-        if !existed {
-            set_private_file_mode(path)?;
-        }
+        prepare_private_database_file(path)?;
+        reject_symlink_sidecar(path, "-wal")?;
+        reject_symlink_sidecar(path, "-shm")?;
+
+        let mut connection = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .storage()?;
         schema::initialize(&mut connection)?;
+        tighten_sidecar_if_regular(path, "-wal");
+        tighten_sidecar_if_regular(path, "-shm");
         debug!(path = %path.display(), "opened Hermes state store");
         Ok(Self {
             connection: Mutex::new(connection),
@@ -497,46 +507,36 @@ impl StateStore {
 
     /// Persist a new session record.
     pub fn create_session(&self, meta: &SessionMetadata) -> HermesResult<()> {
-        let input_tokens = u64_to_i64(meta.usage.input_tokens)?;
-        let output_tokens = u64_to_i64(meta.usage.output_tokens)?;
-        let cache_read_tokens = u64_to_i64(meta.usage.cache_read_tokens)?;
-        let cache_write_tokens = u64_to_i64(meta.usage.cache_write_tokens)?;
-        let reasoning_tokens = u64_to_i64(meta.usage.reasoning_tokens)?;
-        let message_count = usize_to_i64(meta.message_count)?;
-        let parent_session_id = meta.parent_session_id.as_ref().map(SessionId::as_str);
-        let created_at = encode_time(meta.created_at);
-        let updated_at = encode_time(meta.updated_at);
-
         let connection = self.lock()?;
-        connection
-            .execute(
-                "INSERT INTO sessions (
-                    id, title, platform, provider, model, cwd, parent_session_id,
-                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                    reasoning_tokens, message_count, created_at, updated_at
-                ) VALUES (
-                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
-                )",
-                params![
-                    meta.id.as_str(),
-                    meta.title,
-                    meta.platform,
-                    meta.provider,
-                    meta.model,
-                    meta.cwd,
-                    parent_session_id,
-                    input_tokens,
-                    output_tokens,
-                    cache_read_tokens,
-                    cache_write_tokens,
-                    reasoning_tokens,
-                    message_count,
-                    created_at,
-                    updated_at,
-                ],
-            )
-            .storage()?;
+        insert_session_row(&connection, meta, false)?;
         Ok(())
+    }
+
+    /// Atomically fetch an existing session or insert `meta` inside an `IMMEDIATE` transaction.
+    ///
+    /// When `meta` is newly inserted and `initial_message` is `Some`, that message is appended
+    /// inside the same transaction so concurrent callers never race with `UNIQUE` constraint
+    /// errors or duplicate seed messages. Returns the stored session metadata and whether a new
+    /// row was created.
+    pub fn ensure_session_atomic(
+        &self,
+        meta: &SessionMetadata,
+        initial_message: Option<&Message>,
+    ) -> HermesResult<(SessionMetadata, bool)> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let created = insert_session_row(&transaction, meta, true)?;
+        if created && let Some(message) = initial_message {
+            insert_message_in_tx(&transaction, &meta.id, message)?;
+        }
+        let query = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
+        let stored = transaction
+            .query_row(&query, params![meta.id.as_str()], session_from_row)
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok((stored, created))
     }
 
     /// Look up a session by ID.
@@ -732,58 +732,7 @@ impl StateStore {
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .storage()?;
-        let exists: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
-                params![session_id.as_str()],
-                |row| row.get(0),
-            )
-            .storage()?;
-        if !exists {
-            return Err(HermesError::NotFound(format!("session {session_id}")));
-        }
-
-        let next_seq: i64 = transaction
-            .query_row(
-                "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1",
-                params![session_id.as_str()],
-                |row| row.get(0),
-            )
-            .storage()?;
-        let tool_calls_json = if msg.tool_calls.is_empty() {
-            None
-        } else {
-            Some(serde_json::to_string(&msg.tool_calls)?)
-        };
-        let created_at = encode_time(msg.created_at);
-        transaction
-            .execute(
-                "INSERT INTO messages (
-                    session_id, seq, role, content, reasoning, tool_calls_json,
-                    tool_call_id, tool_name, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![
-                    session_id.as_str(),
-                    next_seq,
-                    role_to_str(msg.role),
-                    msg.content,
-                    msg.reasoning,
-                    tool_calls_json,
-                    msg.tool_call_id,
-                    msg.name,
-                    created_at,
-                ],
-            )
-            .storage()?;
-        let row_id = transaction.last_insert_rowid();
-        let updated_at = encode_time(Utc::now());
-        transaction
-            .execute(
-                "UPDATE sessions SET message_count = message_count + 1, updated_at = ?2 \
-                 WHERE id = ?1",
-                params![session_id.as_str(), updated_at],
-            )
-            .storage()?;
+        let row_id = insert_message_in_tx(&transaction, session_id, msg)?;
         transaction.commit().storage()?;
         Ok(row_id)
     }
@@ -1105,10 +1054,11 @@ impl StateStore {
         );
         let escaped = escape_like(query);
         let pattern = format!("%{escaped}%");
+        let probe_len = usize_to_i64(MAX_LIKE_SNIPPET_CHARS.saturating_add(1))?;
         let connection = self.lock()?;
         let mut statement = connection
             .prepare(
-                "SELECT m.session_id, s.title, m.content, 0.0
+                "SELECT m.session_id, s.title, substr(m.content, 1, ?4), 0.0
                  FROM messages m
                  JOIN sessions s ON s.id = m.session_id
                  WHERE m.content LIKE ?1 ESCAPE '\\'
@@ -1118,9 +1068,16 @@ impl StateStore {
             )
             .storage()?;
         let rows = statement
-            .query_map(params![pattern, scoped_id, limit], search_hit_from_row)
+            .query_map(
+                params![pattern, scoped_id, limit, probe_len],
+                search_hit_from_row,
+            )
             .storage()?;
-        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+        let mut hits = rows.collect::<rusqlite::Result<Vec<_>>>().storage()?;
+        for hit in &mut hits {
+            truncate_snippet_in_place(&mut hit.snippet, MAX_LIKE_SNIPPET_CHARS);
+        }
+        Ok(hits)
     }
 
     /// Insert or update a memory entry, returning its canonical stored form.
@@ -1255,80 +1212,146 @@ impl StateStore {
         rows.collect::<rusqlite::Result<Vec<_>>>().storage()
     }
 
-    /// Render up to `max_entries` memory entries as a deterministic markdown block.
+    /// Render up to `max_entries` memory entries as a deterministic markdown block,
+    /// capped at [`MAX_MEMORY_BLOCK_BYTES`] on a valid UTF-8 boundary.
     pub fn render_memory_block(&self, max_entries: usize) -> HermesResult<String> {
-        if !self.memory_enabled() || max_entries == 0 {
+        self.render_memory_block_with_budget(max_entries, MAX_MEMORY_BLOCK_BYTES)
+    }
+
+    pub(crate) fn render_memory_block_with_budget(
+        &self,
+        max_entries: usize,
+        max_bytes: usize,
+    ) -> HermesResult<String> {
+        if !self.memory_enabled() || max_entries == 0 || max_bytes == 0 {
             return Ok(String::new());
         }
-        let entries = self.list_memory(None)?;
+        let limit = i64::try_from(max_entries).unwrap_or(i64::MAX);
+        let entries = {
+            let connection = self.lock()?;
+            let query = format!(
+                "SELECT {MEMORY_COLUMNS} FROM memories \
+                 ORDER BY scope ASC, updated_at DESC, key ASC LIMIT ?1"
+            );
+            let mut statement = connection.prepare(&query).storage()?;
+            let rows = statement
+                .query_map(params![limit], memory_from_row)
+                .storage()?;
+            rows.collect::<rusqlite::Result<Vec<_>>>().storage()?
+        };
         if entries.is_empty() {
             return Ok(String::new());
         }
 
-        let mut output = String::from("# Memory\n");
+        let mut output = String::from("# Memory");
+        if output.len() > max_bytes {
+            output.truncate(output.floor_char_boundary(max_bytes));
+            return Ok(output);
+        }
         let mut active_scope = None;
-        for entry in entries.iter().take(max_entries) {
+        for entry in &entries {
+            let mut prefix = String::new();
             if active_scope != Some(entry.scope) {
                 let heading = match entry.scope {
                     MemoryScope::Agent => "Agent",
                     MemoryScope::User => "User",
                 };
-                output.push_str("\n## ");
-                output.push_str(heading);
-                output.push('\n');
-                active_scope = Some(entry.scope);
+                prefix.push_str("\n\n## ");
+                prefix.push_str(heading);
             }
-            output.push_str("- **");
-            output.push_str(&entry.key);
-            output.push_str("**: ");
-            output.push_str(entry.content.trim());
-            output.push('\n');
-        }
-        if output.ends_with('\n') {
-            output.pop();
+            prefix.push_str("\n- **");
+            prefix.push_str(&entry.key);
+            prefix.push_str("**: ");
+            let body = entry.content.trim();
+            if output
+                .len()
+                .saturating_add(prefix.len())
+                .saturating_add(body.len())
+                <= max_bytes
+            {
+                output.push_str(&prefix);
+                output.push_str(body);
+                active_scope = Some(entry.scope);
+                continue;
+            }
+            let ellipsis = "...";
+            let min_needed = output
+                .len()
+                .saturating_add(prefix.len())
+                .saturating_add(ellipsis.len());
+            if min_needed <= max_bytes {
+                let remaining = max_bytes - min_needed;
+                let cut = body.floor_char_boundary(remaining);
+                output.push_str(&prefix);
+                output.push_str(&body[..cut]);
+                output.push_str(ellipsis);
+            }
+            break;
         }
         Ok(output)
     }
 
     /// Insert or update a cron job definition.
     pub fn upsert_cron_job(&self, job: &CronJobRecord) -> HermesResult<()> {
-        let next_run_at = job.next_run_at.map(encode_time);
-        let last_run_at = job.last_run_at.map(encode_time);
-        let created_at = encode_time(job.created_at);
-        let enabled = i64::from(job.enabled);
         let connection = self.lock()?;
-        connection
-            .execute(
-                "INSERT INTO cron_jobs (
-                    id, name, schedule, prompt, platform, target, enabled,
-                    next_run_at, last_run_at, last_status, created_at
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-                ON CONFLICT(id) DO UPDATE SET
-                    name = excluded.name,
-                    schedule = excluded.schedule,
-                    prompt = excluded.prompt,
-                    platform = excluded.platform,
-                    target = excluded.target,
-                    enabled = excluded.enabled,
-                    next_run_at = excluded.next_run_at,
-                    last_run_at = excluded.last_run_at,
-                    last_status = excluded.last_status,
-                    schedule_generation = cron_jobs.schedule_generation + 1",
-                params![
-                    job.id,
-                    job.name,
-                    job.schedule,
-                    job.prompt,
-                    job.platform,
-                    job.target,
-                    enabled,
-                    next_run_at,
-                    last_run_at,
-                    job.last_status,
-                    created_at,
-                ],
-            )
+        execute_upsert_cron_job(&connection, job)
+    }
+
+    /// Atomically insert or update a cron job inside an `IMMEDIATE` transaction while enforcing
+    /// global (`max_total`) and per-session (`max_per_target`, for `Some(target)`) caps.
+    ///
+    /// Updating an existing job ID in place remains permitted even when a cap is reached; moving
+    /// an existing job onto a different `target` still checks `max_per_target` on the destination.
+    pub fn upsert_cron_job_bounded(
+        &self,
+        job: &CronJobRecord,
+        max_total: usize,
+        max_per_target: usize,
+    ) -> HermesResult<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
             .storage()?;
+        let existing_target: Option<Option<String>> = transaction
+            .query_row(
+                "SELECT target FROM cron_jobs WHERE id = ?1",
+                params![job.id],
+                |row| row.get(0),
+            )
+            .optional()
+            .storage()?;
+        let is_new = existing_target.is_none();
+        if is_new {
+            let total: i64 = transaction
+                .query_row("SELECT COUNT(*) FROM cron_jobs", [], |row| row.get(0))
+                .storage()?;
+            let total_limit = i64::try_from(max_total).unwrap_or(i64::MAX);
+            if total >= total_limit {
+                return Err(HermesError::Validation(format!(
+                    "maximum number of cron jobs ({max_total}) reached"
+                )));
+            }
+        }
+        let target_changed = existing_target
+            .as_ref()
+            .is_none_or(|old| old.as_deref() != job.target.as_deref());
+        if target_changed && let Some(target) = job.target.as_deref() {
+            let per_target: i64 = transaction
+                .query_row(
+                    "SELECT COUNT(*) FROM cron_jobs WHERE target = ?1",
+                    params![target],
+                    |row| row.get(0),
+                )
+                .storage()?;
+            let target_limit = i64::try_from(max_per_target).unwrap_or(i64::MAX);
+            if per_target >= target_limit {
+                return Err(HermesError::Validation(format!(
+                    "cron job limit of {max_per_target} per session reached"
+                )));
+            }
+        }
+        execute_upsert_cron_job(&transaction, job)?;
+        transaction.commit().storage()?;
         Ok(())
     }
 
@@ -1361,18 +1384,54 @@ impl StateStore {
         Ok(changed > 0)
     }
 
-    /// Atomically claim one enabled occurrence by advancing its schedule and generation.
+    /// Atomically claim one enabled occurrence by advancing its schedule, generation, and
+    /// cross-instance lease (`DEFAULT_CRON_LEASE_SECS`).
     ///
     /// Returns the new `schedule_generation` token when this caller claimed the
-    /// occurrence, or `None` when the job was paused, deleted, or claimed elsewhere.
+    /// occurrence, or `None` when the job was paused, deleted, already leased in flight,
+    /// or claimed elsewhere.
     pub fn claim_scheduled_cron_job(
         &self,
         id: &str,
         scheduled_at: DateTime<Utc>,
         next_run_at: DateTime<Utc>,
     ) -> HermesResult<Option<i64>> {
+        self.claim_scheduled_cron_job_with_lease(
+            id,
+            scheduled_at,
+            next_run_at,
+            Utc::now(),
+            DEFAULT_CRON_LEASE_SECS,
+        )
+    }
+
+    /// Atomically claim one enabled occurrence using an explicit reference clock `now` and
+    /// lease duration `lease_secs` (passing `0` clears `in_flight_until`, e.g. when skipping
+    /// a stale occurrence without executing it).
+    pub fn claim_scheduled_cron_job_with_lease(
+        &self,
+        id: &str,
+        scheduled_at: DateTime<Utc>,
+        next_run_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+        lease_secs: u64,
+    ) -> HermesResult<Option<i64>> {
         let scheduled_at = encode_time(scheduled_at);
         let next_run_at = encode_time(next_run_at);
+        let now_encoded = encode_time(now);
+        let in_flight_until = if lease_secs == 0 {
+            None
+        } else {
+            let clamped_secs = i64::try_from(lease_secs).unwrap_or(i64::MAX);
+            let delta = TimeDelta::try_seconds(clamped_secs).unwrap_or(TimeDelta::MAX);
+            let until = now
+                .checked_add_signed(delta)
+                .unwrap_or(DateTime::<Utc>::MAX_UTC);
+            // Keep year <= 9999 so RFC 3339 timestamps compare lexicographically in SQLite.
+            let max_rfc3339 =
+                DateTime::<Utc>::from_timestamp(253_402_300_799, 999_999_999).unwrap_or(until);
+            Some(encode_time(until.min(max_rfc3339)))
+        };
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -1380,10 +1439,15 @@ impl StateStore {
         let generation = transaction
             .query_row(
                 "UPDATE cron_jobs
-                 SET next_run_at = ?3, schedule_generation = schedule_generation + 1
-                 WHERE id = ?1 AND enabled = 1 AND next_run_at IS ?2
+                 SET next_run_at = ?3,
+                     schedule_generation = schedule_generation + 1,
+                     in_flight_until = ?5
+                 WHERE id = ?1
+                   AND enabled = 1
+                   AND next_run_at IS ?2
+                   AND (in_flight_until IS NULL OR in_flight_until <= ?4)
                  RETURNING schedule_generation",
-                params![id, scheduled_at, next_run_at],
+                params![id, scheduled_at, next_run_at, now_encoded, in_flight_until],
                 |row| row.get(0),
             )
             .optional()
@@ -1437,6 +1501,7 @@ impl StateStore {
             )
             .storage()?;
         let id = transaction.last_insert_rowid();
+        prune_cron_runs_for_job(&transaction, job_id, MAX_CRON_RUNS_PER_JOB)?;
         let changed = transaction
             .execute(
                 "UPDATE cron_jobs SET last_run_at = ?2, last_status = ?3 WHERE id = ?1",
@@ -1450,10 +1515,11 @@ impl StateStore {
         Ok(id)
     }
 
-    /// Record a claimed occurrence without replacing any newer schedule or status.
+    /// Record a claimed occurrence, clear its `in_flight_until` lease, and retain the most recent
+    /// [`MAX_CRON_RUNS_PER_JOB`] history rows.
     ///
-    /// Returns `Ok(None)` cleanly if the job was deleted while in flight so a
-    /// concurrent deletion does not fail the scheduler loop.
+    /// Performs the conditional `schedule_generation` update before inserting into `cron_runs`
+    /// so deleted, paused, or superseded claims return `Ok(None)` without writing stale rows.
     pub fn complete_scheduled_cron_run(
         &self,
         run: &CronRunRecord,
@@ -1464,19 +1530,20 @@ impl StateStore {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .storage()?;
         let job_id = run.job_id.as_str();
-        let exists: bool = transaction
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM cron_jobs WHERE id = ?1)",
-                params![job_id],
-                |row| row.get(0),
+        let started_at = encode_time(run.started_at);
+        let finished_at = run.finished_at.map(encode_time);
+        let changed = transaction
+            .execute(
+                "UPDATE cron_jobs \
+                 SET last_run_at = ?2, last_status = ?3, in_flight_until = NULL \
+                 WHERE id = ?1 AND enabled = 1 AND schedule_generation = ?4",
+                params![job_id, started_at, run.status, claim_generation],
             )
             .storage()?;
-        if !exists {
+        if changed == 0 {
             transaction.commit().storage()?;
             return Ok(None);
         }
-        let started_at = encode_time(run.started_at);
-        let finished_at = run.finished_at.map(encode_time);
         transaction
             .execute(
                 "INSERT INTO cron_runs (
@@ -1486,13 +1553,7 @@ impl StateStore {
             )
             .storage()?;
         let id = transaction.last_insert_rowid();
-        transaction
-            .execute(
-                "UPDATE cron_jobs SET last_run_at = ?2, last_status = ?3 \
-                 WHERE id = ?1 AND enabled = 1 AND schedule_generation = ?4",
-                params![job_id, started_at, run.status, claim_generation],
-            )
-            .storage()?;
+        prune_cron_runs_for_job(&transaction, job_id, MAX_CRON_RUNS_PER_JOB)?;
         transaction.commit().storage()?;
         Ok(Some(id))
     }
@@ -1519,7 +1580,7 @@ impl StateStore {
             .execute(
                 "UPDATE cron_jobs \
                  SET last_run_at = ?2, last_status = ?3, next_run_at = NULL, \
-                     schedule_generation = schedule_generation + 1 \
+                     in_flight_until = NULL, schedule_generation = schedule_generation + 1 \
                  WHERE id = ?1 AND enabled = 1 AND next_run_at IS ?4",
                 params![job_id, started_at, run.status, expected_occurrence],
             )
@@ -1537,6 +1598,7 @@ impl StateStore {
             )
             .storage()?;
         let id = transaction.last_insert_rowid();
+        prune_cron_runs_for_job(&transaction, job_id, MAX_CRON_RUNS_PER_JOB)?;
         transaction.commit().storage()?;
         Ok(Some(id))
     }
@@ -1558,25 +1620,30 @@ impl StateStore {
 
     /// Write a consistent snapshot to `dest` using `VACUUM INTO` and atomic rename.
     ///
-    /// The temporary snapshot is created beside the destination to keep the
-    /// final rename on one filesystem. It is owner-read/write only on Unix.
+    /// Refuses symlink destinations and stages the snapshot inside a freshly created
+    /// `0700` sibling subdirectory under a fixed-length UUID filename (avoiding both
+    /// umask exposure and `ENAMETOOLONG` for long destination basenames). The staged
+    /// file is tightened to `0600` via its opened descriptor before renaming into `dest`.
     pub fn backup_to(&self, dest: &Path) -> HermesResult<()> {
-        let Some(file_name) = dest.file_name() else {
+        if dest.file_name().is_none() {
             return Err(HermesError::Validation(format!(
                 "backup destination has no file name: {}",
                 dest.display()
             )));
-        };
-        if let Some(parent) = dest
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent)?;
         }
-        let file_label = file_name.to_string_lossy();
-        let backup_id = Uuid::new_v4();
-        let temp_name = format!(".{file_label}.{backup_id}.tmp");
-        let temp_path = dest.with_file_name(temp_name);
+        reject_symlink_backup_dest(dest)?;
+        let explicit_parent = dest
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        if let Some(parent) = explicit_parent {
+            ensure_private_dir(parent)?;
+        }
+        let parent = explicit_parent.unwrap_or_else(|| Path::new("."));
+        let backup_id = Uuid::new_v4().simple();
+        let staging_dir = parent.join(format!(".hermes-bak-{backup_id}"));
+        create_private_staging_dir(&staging_dir)?;
+        let _staging_guard = StagingDirGuard(&staging_dir);
+        let temp_path = staging_dir.join(format!(".backup.{backup_id}"));
         let temp_sql = temp_path.to_str().ok_or_else(|| {
             HermesError::Validation(format!(
                 "backup temporary path is not valid UTF-8: {}",
@@ -1585,19 +1652,12 @@ impl StateStore {
         })?;
 
         let connection = self.lock()?;
-        let result = (|| -> HermesResult<()> {
-            connection
-                .execute("VACUUM INTO ?1", params![temp_sql])
-                .storage()?;
-            set_private_file_mode(&temp_path)?;
-            fs::rename(&temp_path, dest)?;
-            Ok(())
-        })();
-
-        if let Err(error) = result {
-            cleanup_temp_file(&temp_path);
-            return Err(error);
-        }
+        connection
+            .execute("VACUUM INTO ?1", params![temp_sql])
+            .storage()?;
+        tighten_existing_file_mode(&temp_path, true)?;
+        reject_symlink_backup_dest(dest)?;
+        fs::rename(&temp_path, dest)?;
         debug!(path = %dest.display(), "wrote Hermes state backup");
         Ok(())
     }
@@ -1930,31 +1990,507 @@ fn escape_like(raw: &str) -> String {
     escaped
 }
 
-fn cleanup_temp_file(path: &Path) {
-    match fs::remove_file(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
-        Err(error) => {
-            warn!(
-                path = %path.display(),
-                error = %error,
-                "failed to remove temporary backup file"
-            );
+fn insert_session_row(
+    connection: &Connection,
+    meta: &SessionMetadata,
+    ignore_conflict: bool,
+) -> HermesResult<bool> {
+    let input_tokens = u64_to_i64(meta.usage.input_tokens)?;
+    let output_tokens = u64_to_i64(meta.usage.output_tokens)?;
+    let cache_read_tokens = u64_to_i64(meta.usage.cache_read_tokens)?;
+    let cache_write_tokens = u64_to_i64(meta.usage.cache_write_tokens)?;
+    let reasoning_tokens = u64_to_i64(meta.usage.reasoning_tokens)?;
+    let message_count = usize_to_i64(meta.message_count)?;
+    let parent_session_id = meta.parent_session_id.as_ref().map(SessionId::as_str);
+    let created_at = encode_time(meta.created_at);
+    let updated_at = encode_time(meta.updated_at);
+    let verb = if ignore_conflict {
+        "INSERT OR IGNORE"
+    } else {
+        "INSERT"
+    };
+    let sql = format!(
+        "{verb} INTO sessions (
+            id, title, platform, provider, model, cwd, parent_session_id,
+            input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+            reasoning_tokens, message_count, created_at, updated_at
+        ) VALUES (
+            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+        )"
+    );
+    let changed = connection
+        .execute(
+            &sql,
+            params![
+                meta.id.as_str(),
+                meta.title,
+                meta.platform,
+                meta.provider,
+                meta.model,
+                meta.cwd,
+                parent_session_id,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                reasoning_tokens,
+                message_count,
+                created_at,
+                updated_at,
+            ],
+        )
+        .storage()?;
+    Ok(changed > 0)
+}
+
+fn insert_message_in_tx(
+    transaction: &Transaction<'_>,
+    session_id: &SessionId,
+    msg: &Message,
+) -> HermesResult<i64> {
+    let exists: bool = transaction
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+            params![session_id.as_str()],
+            |row| row.get(0),
+        )
+        .storage()?;
+    if !exists {
+        return Err(HermesError::NotFound(format!("session {session_id}")));
+    }
+    let next_seq: i64 = transaction
+        .query_row(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1",
+            params![session_id.as_str()],
+            |row| row.get(0),
+        )
+        .storage()?;
+    let tool_calls_json = if msg.tool_calls.is_empty() {
+        None
+    } else {
+        Some(serde_json::to_string(&msg.tool_calls)?)
+    };
+    let created_at = encode_time(msg.created_at);
+    transaction
+        .execute(
+            "INSERT INTO messages (
+                session_id, seq, role, content, reasoning, tool_calls_json,
+                tool_call_id, tool_name, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                session_id.as_str(),
+                next_seq,
+                role_to_str(msg.role),
+                msg.content,
+                msg.reasoning,
+                tool_calls_json,
+                msg.tool_call_id,
+                msg.name,
+                created_at,
+            ],
+        )
+        .storage()?;
+    let row_id = transaction.last_insert_rowid();
+    let updated_at = encode_time(Utc::now());
+    transaction
+        .execute(
+            "UPDATE sessions SET message_count = message_count + 1, updated_at = ?2 \
+             WHERE id = ?1",
+            params![session_id.as_str(), updated_at],
+        )
+        .storage()?;
+    Ok(row_id)
+}
+
+fn execute_upsert_cron_job(connection: &Connection, job: &CronJobRecord) -> HermesResult<()> {
+    let next_run_at = job.next_run_at.map(encode_time);
+    let last_run_at = job.last_run_at.map(encode_time);
+    let created_at = encode_time(job.created_at);
+    let enabled = i64::from(job.enabled);
+    connection
+        .execute(
+            "INSERT INTO cron_jobs (
+                id, name, schedule, prompt, platform, target, enabled,
+                next_run_at, last_run_at, last_status, created_at
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                schedule = excluded.schedule,
+                prompt = excluded.prompt,
+                platform = excluded.platform,
+                target = excluded.target,
+                enabled = excluded.enabled,
+                next_run_at = excluded.next_run_at,
+                last_run_at = excluded.last_run_at,
+                last_status = excluded.last_status,
+                schedule_generation = cron_jobs.schedule_generation + 1",
+            params![
+                job.id,
+                job.name,
+                job.schedule,
+                job.prompt,
+                job.platform,
+                job.target,
+                enabled,
+                next_run_at,
+                last_run_at,
+                job.last_status,
+                created_at,
+            ],
+        )
+        .storage()?;
+    Ok(())
+}
+
+fn prune_cron_runs_for_job(
+    transaction: &Transaction<'_>,
+    job_id: &str,
+    keep: usize,
+) -> HermesResult<()> {
+    let keep = usize_to_i64(keep)?;
+    transaction
+        .execute(
+            "DELETE FROM cron_runs
+             WHERE job_id = ?1
+               AND id NOT IN (
+                   SELECT id FROM cron_runs
+                   WHERE job_id = ?1
+                   ORDER BY started_at DESC, id DESC
+                   LIMIT ?2
+               )",
+            params![job_id, keep],
+        )
+        .storage()?;
+    Ok(())
+}
+
+fn truncate_snippet_in_place(snippet: &mut String, max_chars: usize) {
+    if let Some((byte_idx, _)) = snippet.char_indices().nth(max_chars) {
+        snippet.truncate(byte_idx);
+        snippet.push_str("...");
+    }
+}
+
+struct StagingDirGuard<'a>(&'a Path);
+
+impl Drop for StagingDirGuard<'_> {
+    fn drop(&mut self) {
+        match fs::remove_dir_all(self.0) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                warn!(
+                    path = %self.0.display(),
+                    error = %error,
+                    "failed to remove temporary backup staging directory"
+                );
+            }
         }
     }
 }
 
-#[cfg(unix)]
-fn set_private_file_mode(path: &Path) -> HermesResult<()> {
-    use std::os::unix::fs::PermissionsExt;
+fn reject_symlink_backup_dest(dest: &Path) -> HermesResult<()> {
+    match fs::symlink_metadata(dest) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HermesError::Security(format!(
+            "refusing symlink backup destination: {}",
+            dest.display()
+        ))),
+        Ok(metadata) if metadata.is_dir() => Err(HermesError::Validation(format!(
+            "backup destination is a directory: {}",
+            dest.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
 
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+fn sidecar_path(db_path: &Path, suffix: &str) -> PathBuf {
+    let mut os = db_path.as_os_str().to_os_string();
+    os.push(suffix);
+    PathBuf::from(os)
+}
+
+fn reject_symlink_sidecar(db_path: &Path, suffix: &str) -> HermesResult<()> {
+    let path = sidecar_path(db_path, suffix);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_symlink() => Err(HermesError::Security(format!(
+            "refusing symlink database sidecar: {}",
+            path.display()
+        ))),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn tighten_sidecar_if_regular(db_path: &Path, suffix: &str) {
+    let path = sidecar_path(db_path, suffix);
+    if let Err(error) = tighten_existing_file_mode(&path, false) {
+        warn!(
+            path = %path.display(),
+            error = %error,
+            "failed to tighten permissions on database sidecar"
+        );
+    }
+}
+
+#[cfg(unix)]
+const fn unix_nofollow_nonblock_flags() -> i32 {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+    ))]
+    const FLAGS: i32 = 0x0100 | 0x0004; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k",
+        )
+    ))]
+    const FLAGS: i32 = 0x8000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86",
+            target_arch = "x86_64",
+            target_arch = "riscv32",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64",
+        )
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0080; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x4000; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(all(
+        target_os = "android",
+        any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv64")
+    ))]
+    const FLAGS: i32 = 0x0002_0000 | 0x0800; // O_NOFOLLOW | O_NONBLOCK
+
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "freebsd",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64",
+            )
+        ),
+        all(
+            target_os = "android",
+            any(
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv64",
+            )
+        ),
+    )))]
+    compile_error!("unsupported Unix target for O_NOFOLLOW | O_NONBLOCK");
+
+    FLAGS
+}
+
+#[cfg(unix)]
+fn is_nofollow_errno(code: Option<i32>) -> bool {
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "watchos",
+        target_os = "dragonfly",
+        target_os = "openbsd",
+    ))]
+    const CODES: &[i32] = &[62]; // ELOOP
+
+    #[cfg(target_os = "freebsd")]
+    const CODES: &[i32] = &[62, 31]; // ELOOP, EMLINK
+
+    #[cfg(target_os = "netbsd")]
+    const CODES: &[i32] = &[62, 79]; // ELOOP, EFTYPE
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "mips", target_arch = "mips64")
+    ))]
+    const CODES: &[i32] = &[90]; // ELOOP
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    const CODES: &[i32] = &[62]; // ELOOP
+
+    #[cfg(all(
+        any(target_os = "linux", target_os = "android"),
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64",
+        ))
+    ))]
+    const CODES: &[i32] = &[40]; // ELOOP
+
+    code.is_some_and(|raw| CODES.contains(&raw))
+}
+
+#[cfg(unix)]
+fn map_nofollow_open_error(path: &Path, error: std::io::Error) -> HermesError {
+    if is_nofollow_errno(error.raw_os_error())
+        || fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return HermesError::Security(format!(
+            "refusing symlink state database: {}",
+            path.display()
+        ));
+    }
+    error.into()
+}
+
+#[cfg(unix)]
+fn create_private_staging_dir(path: &Path) -> HermesResult<()> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    fs::DirBuilder::new().mode(0o700).create(path)?;
     Ok(())
 }
 
 #[cfg(not(unix))]
-fn set_private_file_mode(path: &Path) -> HermesResult<()> {
-    let _ = path;
+fn create_private_staging_dir(path: &Path) -> HermesResult<()> {
+    fs::create_dir(path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+fn prepare_private_database_file(path: &Path) -> HermesResult<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let flags = unix_nofollow_nonblock_flags();
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(flags)
+        .open(path)
+    {
+        Ok(file) => {
+            file.set_permissions(fs::Permissions::from_mode(0o600))?;
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            tighten_existing_file_mode(path, true)
+        }
+        Err(error) => Err(map_nofollow_open_error(path, error)),
+    }
+}
+
+#[cfg(not(unix))]
+fn prepare_private_database_file(path: &Path) -> HermesResult<()> {
+    match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(path)
+    {
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            tighten_existing_file_mode(path, true)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(unix)]
+fn tighten_existing_file_mode(path: &Path, must_exist: bool) -> HermesResult<()> {
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(unix_nofollow_nonblock_flags())
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if !must_exist && error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(map_nofollow_open_error(path, error)),
+    };
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular state database: {}",
+            path.display()
+        )));
+    }
+    if metadata.permissions().mode() & 0o777 != 0o600 {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn tighten_existing_file_mode(path: &Path, must_exist: bool) -> HermesResult<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if !must_exist && error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.into()),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(HermesError::Security(format!(
+            "refusing symlink state database: {}",
+            path.display()
+        )));
+    }
+    if !metadata.is_file() {
+        return Err(HermesError::Security(format!(
+            "refusing non-regular state database: {}",
+            path.display()
+        )));
+    }
     Ok(())
 }
 
@@ -2029,5 +2565,380 @@ mod webhook_ledger_tests {
             plan.contains("idx_webhook_events_status_created_at"),
             "expected composite status/created_at index in plan:\n{plan}"
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod hs18_19_tests {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    use super::*;
+
+    fn sample_job(id: &str, target: Option<&str>, next_run_at: DateTime<Utc>) -> CronJobRecord {
+        CronJobRecord {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            schedule: "* * * * *".to_owned(),
+            prompt: "ping".to_owned(),
+            platform: "cli".to_owned(),
+            target: target.map(ToOwned::to_owned),
+            enabled: true,
+            next_run_at: Some(next_run_at),
+            last_run_at: None,
+            last_status: None,
+            created_at: next_run_at,
+        }
+    }
+
+    fn sample_run(job_id: &str, at: DateTime<Utc>, summary: &str) -> CronRunRecord {
+        CronRunRecord {
+            id: 0,
+            job_id: job_id.to_owned(),
+            started_at: at,
+            finished_at: Some(at),
+            status: "success".to_owned(),
+            summary: summary.to_owned(),
+        }
+    }
+
+    fn sample_session(id: &str, title: &str) -> SessionMetadata {
+        let now = Utc::now();
+        SessionMetadata {
+            id: SessionId(id.to_owned()),
+            title: title.to_owned(),
+            platform: "cli".to_owned(),
+            provider: "test".to_owned(),
+            model: "test-model".to_owned(),
+            cwd: "/".to_owned(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    #[test]
+    fn cron_lease_blocks_overlap_until_expiry_or_completion_and_rejects_stale_generation() {
+        let store = StateStore::open_in_memory().unwrap();
+        let t0 = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        let t1 = t0 + TimeDelta::minutes(1);
+        let t2 = t0 + TimeDelta::minutes(2);
+        let t3 = t0 + TimeDelta::minutes(3);
+        let t4 = t0 + TimeDelta::minutes(4);
+        store.upsert_cron_job(&sample_job("j1", None, t0)).unwrap();
+
+        let gen1 = store
+            .claim_scheduled_cron_job_with_lease("j1", t0, t1, t0, 300)
+            .unwrap()
+            .expect("initial claim succeeds");
+        // Another instance polling while lease is active cannot overlap.
+        assert_eq!(
+            store
+                .claim_scheduled_cron_job_with_lease(
+                    "j1",
+                    t1,
+                    t2,
+                    t0 + TimeDelta::seconds(299),
+                    300
+                )
+                .unwrap(),
+            None
+        );
+        // Once lease expires at t0 + 300, a new instance can claim.
+        let gen2 = store
+            .claim_scheduled_cron_job_with_lease("j1", t1, t2, t0 + TimeDelta::seconds(300), 300)
+            .unwrap()
+            .expect("claim succeeds after lease expiry");
+        assert!(gen2 > gen1);
+
+        // Stale claim_generation must NOT insert a cron_runs row or clear the newer lease.
+        assert_eq!(
+            store
+                .complete_scheduled_cron_run(&sample_run("j1", t0, "stale"), gen1)
+                .unwrap(),
+            None
+        );
+        assert_eq!(store.list_cron_runs("j1", 10).unwrap().len(), 0);
+        assert_eq!(
+            store
+                .claim_scheduled_cron_job_with_lease(
+                    "j1",
+                    t2,
+                    t3,
+                    t0 + TimeDelta::seconds(350),
+                    300
+                )
+                .unwrap(),
+            None
+        );
+
+        // Current generation completes, writes 1 row, and clears the lease immediately.
+        assert!(
+            store
+                .complete_scheduled_cron_run(&sample_run("j1", t1, "ok"), gen2)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(store.list_cron_runs("j1", 10).unwrap().len(), 1);
+        // Skip (lease_secs = 0) does not leave an active lease blocking the next claim.
+        assert!(
+            store
+                .claim_scheduled_cron_job_with_lease("j1", t2, t3, t0 + TimeDelta::seconds(351), 0)
+                .unwrap()
+                .is_some()
+        );
+        // Extreme lease saturates cleanly without overflow or invalid RFC 3339 ordering.
+        assert!(
+            store
+                .claim_scheduled_cron_job_with_lease(
+                    "j1",
+                    t3,
+                    t4,
+                    t0 + TimeDelta::seconds(352),
+                    u64::MAX
+                )
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn upsert_cron_job_bounded_enforces_global_and_per_target_caps_atomically() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let now = Utc::now();
+        store
+            .upsert_cron_job_bounded(&sample_job("a1", Some("s1"), now), 4, 2)
+            .unwrap();
+        store
+            .upsert_cron_job_bounded(&sample_job("a2", Some("s1"), now), 4, 2)
+            .unwrap();
+        // Per-target cap reached for s1.
+        assert!(matches!(
+            store.upsert_cron_job_bounded(&sample_job("a3", Some("s1"), now), 4, 2),
+            Err(HermesError::Validation(_))
+        ));
+        // Updating existing job in place remains allowed.
+        let mut updated = sample_job("a1", Some("s1"), now);
+        updated.prompt = "updated".to_owned();
+        store.upsert_cron_job_bounded(&updated, 4, 2).unwrap();
+
+        // Race 8 threads across s2/s3 against global cap 4 (2 already exist, so only 2 succeed).
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for idx in 0..8 {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                let target = if idx % 2 == 0 { "s2" } else { "s3" };
+                let job = sample_job(&format!("race-{idx}"), Some(target), now);
+                barrier.wait();
+                store.upsert_cron_job_bounded(&job, 4, 2).is_ok()
+            }));
+        }
+        let succeeded = handles
+            .into_iter()
+            .map(|handle| handle.join().unwrap())
+            .filter(|&ok| ok)
+            .count();
+        assert_eq!(succeeded, 2);
+        assert_eq!(store.list_cron_jobs().unwrap().len(), 4);
+
+        // Retargeting an existing job onto full s1 is rejected.
+        let moved_id = store
+            .list_cron_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|job| job.id.starts_with("race-"))
+            .unwrap()
+            .id;
+        assert!(matches!(
+            store.upsert_cron_job_bounded(&sample_job(&moved_id, Some("s1"), now), 4, 2),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn cron_runs_are_pruned_to_max_per_job() {
+        let store = StateStore::open_in_memory().unwrap();
+        let base = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+        store
+            .upsert_cron_job(&sample_job("j1", None, base))
+            .unwrap();
+        store
+            .upsert_cron_job(&sample_job("j2", None, base))
+            .unwrap();
+        store
+            .record_cron_run(&sample_run("j2", base, "other"))
+            .unwrap();
+        let total = MAX_CRON_RUNS_PER_JOB + 15;
+        for idx in 0..total {
+            let at = base + TimeDelta::seconds(i64::try_from(idx).unwrap());
+            store
+                .record_cron_run(&sample_run("j1", at, &format!("run-{idx}")))
+                .unwrap();
+        }
+        let runs = store.list_cron_runs("j1", total + 10).unwrap();
+        assert_eq!(runs.len(), MAX_CRON_RUNS_PER_JOB);
+        assert_eq!(runs[0].summary, format!("run-{}", total - 1));
+        assert_eq!(runs[MAX_CRON_RUNS_PER_JOB - 1].summary, "run-15");
+        assert_eq!(store.list_cron_runs("j2", 10).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_and_backup_enforce_private_modes_reject_symlinks_and_support_long_basenames() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempdir().unwrap();
+        let nested = dir.path().join("private/sub");
+        let db_path = nested.join("state.db");
+        let store = StateStore::open(&db_path).unwrap();
+        assert_eq!(
+            fs::metadata(&nested).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        for suffix in ["-wal", "-shm"] {
+            let sidecar = sidecar_path(&db_path, suffix);
+            if sidecar.exists() {
+                assert_eq!(
+                    fs::metadata(&sidecar).unwrap().permissions().mode() & 0o777,
+                    0o600
+                );
+            }
+        }
+        drop(store);
+
+        // Permissive existing DB file is tightened back to 0600 on reopen.
+        fs::set_permissions(&db_path, fs::Permissions::from_mode(0o644)).unwrap();
+        let store = StateStore::open(&db_path).unwrap();
+        assert_eq!(
+            fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // Long backup destination basename (240 bytes) succeeds without ENAMETOOLONG.
+        let backup_dir = dir.path().join("backups");
+        let long_name = format!("{}.db", "b".repeat(237));
+        let long_backup = backup_dir.join(long_name);
+        store.backup_to(&long_backup).unwrap();
+        assert_eq!(
+            fs::metadata(&backup_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&long_backup).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        let leftovers: Vec<_> = fs::read_dir(&backup_dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".hermes-bak-")
+            })
+            .collect();
+        assert_eq!(leftovers.len(), 0);
+
+        // Symlink backup destination is rejected without touching its target.
+        let victim = dir.path().join("victim.db");
+        fs::write(&victim, b"keep-me").unwrap();
+        let link_dest = backup_dir.join("link.db");
+        symlink(&victim, &link_dest).unwrap();
+        assert!(matches!(
+            store.backup_to(&link_dest),
+            Err(HermesError::Security(_))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"keep-me");
+
+        // Symlink `-wal` sidecar is rejected on open.
+        let wal_db = dir.path().join("wal-check.db");
+        let wal_target = dir.path().join("wal-target");
+        symlink(&wal_target, sidecar_path(&wal_db, "-wal")).unwrap();
+        assert!(matches!(
+            StateStore::open(&wal_db),
+            Err(HermesError::Security(_))
+        ));
+    }
+
+    #[test]
+    fn like_snippet_and_render_memory_block_are_bounded_utf8_safely() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = sample_session("s-like", "Like");
+        store.create_session(&session).unwrap();
+        let long_msg = format!("{} ???", "é".repeat(MAX_LIKE_SNIPPET_CHARS + 200));
+        store
+            .append_message(&session.id, &Message::user(long_msg))
+            .unwrap();
+        let hits = store.search_sessions("???", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.ends_with("..."));
+        assert_eq!(hits[0].snippet.chars().count(), MAX_LIKE_SNIPPET_CHARS + 3);
+
+        store
+            .upsert_memory(MemoryScope::Agent, "k1", &"🦀".repeat(50), &[])
+            .unwrap();
+        store
+            .upsert_memory(MemoryScope::User, "k2", &"beta".repeat(50), &[])
+            .unwrap();
+        for budget in [0, 4, 20, 45, 80, 120] {
+            let rendered = store.render_memory_block_with_budget(10, budget).unwrap();
+            assert!(
+                rendered.len() <= budget,
+                "budget={budget}, len={}",
+                rendered.len()
+            );
+            assert!(!rendered.ends_with("## Agent") && !rendered.ends_with("## User"));
+        }
+    }
+
+    #[test]
+    fn ensure_session_atomic_is_race_free_and_inserts_seed_once() {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let barrier = Arc::new(Barrier::new(8));
+        let mut handles = Vec::new();
+        for worker in 0..8 {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                let meta = sample_session("shared-session", &format!("worker-{worker}"));
+                let seed = Message::system("You are Hermes.");
+                barrier.wait();
+                store.ensure_session_atomic(&meta, Some(&seed)).unwrap()
+            }));
+        }
+        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let created_count = results.iter().filter(|(_, created)| *created).count();
+        assert_eq!(created_count, 1);
+        let winner_title = results
+            .iter()
+            .find(|(_, created)| *created)
+            .unwrap()
+            .0
+            .title
+            .clone();
+        for (meta, _) in &results {
+            assert_eq!(meta.title, winner_title);
+            assert_eq!(meta.message_count, 1);
+        }
+        assert_eq!(
+            store
+                .load_messages(&SessionId("shared-session".to_owned()))
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    fn tempdir() -> std::io::Result<tempfile::TempDir> {
+        tempfile::tempdir()
     }
 }

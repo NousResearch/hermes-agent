@@ -254,12 +254,11 @@ impl CronScheduler {
             created_at: now,
         };
         let _create_guard = lock_mutex(&self.create_lock);
-        if self.store.list_cron_jobs()?.len() >= MAX_CRON_JOBS {
-            return Err(HermesError::Validation(format!(
-                "maximum number of cron jobs ({MAX_CRON_JOBS}) reached"
-            )));
-        }
-        self.store.upsert_cron_job(&job)?;
+        self.store.upsert_cron_job_bounded(
+            &job,
+            MAX_CRON_JOBS,
+            hermes_storage::store::DEFAULT_MAX_CRON_JOBS_PER_SESSION,
+        )?;
         Ok(job)
     }
 
@@ -382,7 +381,7 @@ impl CronScheduler {
             };
 
             if missed && self.missed_run_policy == MissedRunPolicy::Skip {
-                self.skip_stale_occurrence(&job.id, scheduled_at, next_run_at)
+                self.skip_stale_occurrence(&job.id, scheduled_at, next_run_at, now)
                     .await?;
                 continue;
             }
@@ -399,15 +398,23 @@ impl CronScheduler {
         })
     }
 
+    fn claim_lease_secs(&self) -> u64 {
+        self.job_timeout
+            .as_secs()
+            .saturating_add(60)
+            .max(hermes_storage::store::DEFAULT_CRON_LEASE_SECS)
+    }
+
     async fn skip_stale_occurrence(
         &self,
         job_id: &str,
         scheduled_at: DateTime<Utc>,
         next_run_at: DateTime<Utc>,
+        now: DateTime<Utc>,
     ) -> HermesResult<()> {
         let id = job_id.to_owned();
         if run_blocking_store(&self.store, move |store| {
-            store.claim_scheduled_cron_job(&id, scheduled_at, next_run_at)
+            store.claim_scheduled_cron_job_with_lease(&id, scheduled_at, next_run_at, now, 0)
         })
         .await?
         .is_some()
@@ -440,14 +447,26 @@ impl CronScheduler {
                 }
             };
         if missed && self.missed_run_policy == MissedRunPolicy::Skip {
-            self.skip_stale_occurrence(&ready.job.id, ready.scheduled_at, next_run_at)
-                .await?;
+            self.skip_stale_occurrence(
+                &ready.job.id,
+                ready.scheduled_at,
+                next_run_at,
+                effective_now,
+            )
+            .await?;
             return Ok(ClaimOutcome::Done(None));
         }
         let job_id = ready.job.id.clone();
         let scheduled_at = ready.scheduled_at;
+        let lease_secs = self.claim_lease_secs();
         let Some(claim_generation) = run_blocking_store(&self.store, move |store| {
-            store.claim_scheduled_cron_job(&job_id, scheduled_at, next_run_at)
+            store.claim_scheduled_cron_job_with_lease(
+                &job_id,
+                scheduled_at,
+                next_run_at,
+                effective_now,
+                lease_secs,
+            )
         })
         .await?
         else {
@@ -868,7 +887,7 @@ impl CronScheduler {
             tracing::info!(
                 job_id = %run.job_id,
                 status = %run.status,
-                "cron job was deleted while in flight; skipping run persistence"
+                "cron job was deleted, paused, or superseded while in flight; skipping run persistence"
             );
             return Ok(None);
         };
@@ -1585,7 +1604,7 @@ mod tests {
         let current = store.get_cron_job(&job.id).unwrap().unwrap();
         assert_eq!(current.next_run_at, resumed.next_run_at);
         assert_eq!(current.last_status, None);
-        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 1);
+        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 0);
     }
 
     #[tokio::test]

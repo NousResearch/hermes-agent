@@ -193,7 +193,19 @@ impl GatewayApprovalBroker {
     /// live `ApprovalRequested` events, or `"current"` when exactly one prompt
     /// is pending. Returns `true` if a waiting approval was unblocked.
     pub fn respond(&self, approval_id: &str, choice: ApprovalChoice) -> bool {
-        let sender = {
+        let safe_approval = sanitize_audit_identifier(approval_id);
+        if approval_id.is_empty() || safe_approval == "[invalid]" {
+            let safe_session = "[invalid]";
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision rejected because its identifier is invalid"
+            );
+            return false;
+        }
+        let (sender, session_key) = {
             let mut inner = match self.inner.lock() {
                 Ok(guard) => guard,
                 Err(poisoned) => poisoned.into_inner(),
@@ -220,12 +232,33 @@ impl GatewayApprovalBroker {
                 });
             if let Some((resolved_key, tx)) = resolved {
                 inner.aliases.retain(|_, target| target != &resolved_key);
-                Some(tx)
+                (Some(tx), Some(resolved_key))
             } else {
-                None
+                (None, None)
             }
         };
-        sender.is_some_and(|tx| tx.send(choice).is_ok())
+        let safe_session = session_key
+            .as_deref()
+            .map_or("[unknown]", sanitize_audit_identifier);
+        let accepted = sender.is_some_and(|tx| tx.send(choice).is_ok());
+        if accepted {
+            tracing::info!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision accepted"
+            );
+        } else {
+            tracing::warn!(
+                target: "hermes::audit::approval",
+                session_key = safe_session,
+                approval_id = safe_approval,
+                decision = ?choice,
+                "Approval decision rejected because no matching prompt is pending"
+            );
+        }
+        accepted
     }
 
     /// Deliver `choice` only to the approval parked directly under `session_id`.
@@ -2738,6 +2771,32 @@ pub(crate) fn build_router_for_test_with_options(
         ws_read_hook: options.ws_read_hook,
     });
     Ok((router_from_runtime(runtime), store, controls))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod approval_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn respond_rejects_invalid_ids_but_accepts_valid_ids_and_current() {
+        let overlong = "a".repeat(129);
+        for invalid in ["", "call\r\nforged=true", overlong.as_str()] {
+            let broker = GatewayApprovalBroker::new();
+            let _pending = broker.register(invalid);
+            assert!(!broker.respond(invalid, ApprovalChoice::ApproveOnce));
+            assert_eq!(broker.pending_count(), 1, "invalid ID consumed a prompt");
+        }
+
+        let broker = GatewayApprovalBroker::new();
+        let valid = broker.register("valid-approval");
+        assert!(broker.respond("valid-approval", ApprovalChoice::ApproveOnce));
+        assert_eq!(valid.await.unwrap(), ApprovalChoice::ApproveOnce);
+
+        let current = broker.register("current-target");
+        assert!(broker.respond("current", ApprovalChoice::Deny));
+        assert_eq!(current.await.unwrap(), ApprovalChoice::Deny);
+    }
 }
 
 #[cfg(test)]

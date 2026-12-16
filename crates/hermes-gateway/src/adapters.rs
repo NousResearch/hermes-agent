@@ -288,6 +288,12 @@ pub struct TelegramIncomingMessage {
     /// Forward origin metadata used by current Bot API versions.
     #[serde(default)]
     pub forward_origin: Option<serde_json::Value>,
+    /// Legacy forwarding timestamp, when supplied by Telegram.
+    #[serde(default)]
+    pub forward_date: Option<i64>,
+    /// Whether Telegram marked the message as an automatic forward.
+    #[serde(default)]
+    pub is_automatic_forward: Option<bool>,
     /// Legacy forwarded-sender metadata.
     #[serde(default)]
     pub forward_from: Option<serde_json::Value>,
@@ -303,6 +309,8 @@ impl TelegramIncomingMessage {
     /// Whether Telegram marked this message as forwarded through current or legacy fields.
     pub fn is_forwarded(&self) -> bool {
         self.forward_origin.is_some()
+            || self.forward_date.is_some()
+            || self.is_automatic_forward == Some(true)
             || self.forward_from.is_some()
             || self.forward_from_chat.is_some()
             || self.forward_sender_name.is_some()

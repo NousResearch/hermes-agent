@@ -2,7 +2,7 @@
 
 //! Outbound-only Telegram Bot API long-polling with fail-closed authorization.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
@@ -24,6 +24,8 @@ use crate::server::{
 const INITIAL_BACKOFF: Duration = Duration::from_secs(1);
 const DEFAULT_BACKOFF_CAP: Duration = Duration::from_secs(30);
 const MAX_UPDATE_TASKS: usize = 32;
+const MAX_OOB_TASKS: usize = 32;
+const MAX_PENDING_CHATS: usize = 128;
 const MAX_CHAT_QUEUE_LEN: usize = 64;
 
 /// Validated Telegram polling and authorization configuration.
@@ -129,6 +131,7 @@ pub struct TelegramPoller {
     chat_locks: Arc<Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>>,
     chat_queues: Mutex<HashMap<i64, mpsc::Sender<TelegramUpdate>>>,
     task_limit: Arc<Semaphore>,
+    oob_task_limit: Arc<Semaphore>,
     config: TelegramPollerConfig,
 }
 
@@ -176,6 +179,7 @@ impl TelegramPoller {
             chat_locks: Arc::new(Mutex::new(HashMap::new())),
             chat_queues: Mutex::new(HashMap::new()),
             task_limit: Arc::new(Semaphore::new(MAX_UPDATE_TASKS)),
+            oob_task_limit: Arc::new(Semaphore::new(MAX_OOB_TASKS)),
             config,
         }
     }
@@ -190,7 +194,8 @@ impl TelegramPoller {
         let mut offset = None;
         let mut backoff = INITIAL_BACKOFF;
         let mut tasks = JoinSet::new();
-        'poll: loop {
+        let mut pending_chats = VecDeque::new();
+        loop {
             if *shutdown.borrow_and_update() {
                 break;
             }
@@ -200,11 +205,14 @@ impl TelegramPoller {
                     if let Some(Err(error)) = completed {
                         tracing::warn!(%error, "Telegram update task failed");
                     }
+                    self.drain_pending_chats(&mut pending_chats, &mut tasks);
                 }
                 result = self.adapter.get_updates(offset, self.config.poll_timeout_secs) => {
                     match result {
                         Ok(updates) => {
                             backoff = INITIAL_BACKOFF;
+                            let mut oob_updates = Vec::new();
+                            let mut chat_updates = Vec::new();
                             for update in updates {
                                 if let Some(next) = update.update_id.checked_add(1) {
                                     offset = Some(offset.map_or(next, |current: i64| current.max(next)));
@@ -212,32 +220,23 @@ impl TelegramPoller {
                                 if !self.should_admit_update(&update) {
                                     continue;
                                 }
-                                let out_of_band = is_out_of_band_update(&update);
-                                let queued = if out_of_band {
-                                    None
+                                if is_out_of_band_update(&update) {
+                                    oob_updates.push(update);
                                 } else {
-                                    self.enqueue_chat_update(update.clone())
-                                };
-                                if !out_of_band && queued.is_none() {
-                                    continue;
+                                    chat_updates.push(update);
                                 }
-                                let Some(permit) = self.acquire_task_permit(&mut shutdown).await else {
-                                    break 'poll;
-                                };
-                                if let Some((chat, receiver)) = queued {
-                                    let worker = Arc::clone(&self);
-                                    tasks.spawn(async move {
-                                        let _permit = permit;
-                                        worker.process_chat_queue(chat, receiver).await;
-                                    });
-                                } else {
-                                    let worker = Arc::clone(&self);
-                                    tasks.spawn(async move {
-                                        let _permit = permit;
-                                        if let Err(error) = worker.process_update(&update).await {
-                                            tracing::warn!(%error, "Telegram control update failed");
-                                        }
-                                    });
+                            }
+                            for update in oob_updates {
+                                self.spawn_oob_update(update, &mut tasks);
+                            }
+                            for update in chat_updates {
+                                if let Some((chat, receiver)) = self.enqueue_chat_update(update) {
+                                    self.dispatch_chat_queue(
+                                        chat,
+                                        receiver,
+                                        &mut pending_chats,
+                                        &mut tasks,
+                                    );
                                 }
                             }
                         }
@@ -260,17 +259,104 @@ impl TelegramPoller {
         }
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
+        pending_chats.clear();
+        self.clear_chat_queues();
         Ok(())
     }
 
-    async fn acquire_task_permit(
-        &self,
-        shutdown: &mut watch::Receiver<bool>,
-    ) -> Option<OwnedSemaphorePermit> {
-        tokio::select! {
-            () = wait_for_shutdown(shutdown) => None,
-            permit = Arc::clone(&self.task_limit).acquire_owned() => permit.ok(),
+    fn spawn_oob_update(self: &Arc<Self>, update: TelegramUpdate, tasks: &mut JoinSet<()>) {
+        let message = update.message.as_ref();
+        let chat_id = message.map(|message| message.chat.id);
+        let sender_id = message
+            .and_then(|message| message.from.as_ref())
+            .map(|sender| sender.id);
+        let Ok(permit) = Arc::clone(&self.oob_task_limit).try_acquire_owned() else {
+            tracing::warn!(
+                chat_id = ?chat_id,
+                sender_id = ?sender_id,
+                update_id = update.update_id,
+                task_limit = MAX_OOB_TASKS,
+                "Telegram control update dropped because the out-of-band task limit is full"
+            );
+            return;
+        };
+        let worker = Arc::clone(self);
+        tasks.spawn(async move {
+            let _permit = permit;
+            if let Err(error) = worker.process_update(&update).await {
+                tracing::warn!(%error, "Telegram control update failed");
+            }
+        });
+    }
+
+    fn dispatch_chat_queue(
+        self: &Arc<Self>,
+        chat: i64,
+        receiver: mpsc::Receiver<TelegramUpdate>,
+        pending_chats: &mut VecDeque<(i64, mpsc::Receiver<TelegramUpdate>)>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        match Arc::clone(&self.task_limit).try_acquire_owned() {
+            Ok(permit) => self.spawn_chat_queue(chat, receiver, permit, tasks),
+            Err(_) if pending_chats.len() < MAX_PENDING_CHATS => {
+                pending_chats.push_back((chat, receiver));
+            }
+            Err(_) => self.drop_pending_chat(chat, receiver),
         }
+    }
+
+    fn drain_pending_chats(
+        self: &Arc<Self>,
+        pending_chats: &mut VecDeque<(i64, mpsc::Receiver<TelegramUpdate>)>,
+        tasks: &mut JoinSet<()>,
+    ) {
+        while let Some((chat, receiver)) = pending_chats.pop_front() {
+            if let Ok(permit) = Arc::clone(&self.task_limit).try_acquire_owned() {
+                self.spawn_chat_queue(chat, receiver, permit, tasks);
+            } else {
+                pending_chats.push_front((chat, receiver));
+                break;
+            }
+        }
+    }
+
+    fn spawn_chat_queue(
+        self: &Arc<Self>,
+        chat: i64,
+        receiver: mpsc::Receiver<TelegramUpdate>,
+        permit: OwnedSemaphorePermit,
+        tasks: &mut JoinSet<()>,
+    ) {
+        let worker = Arc::clone(self);
+        tasks.spawn(async move {
+            let _permit = permit;
+            worker.process_chat_queue(chat, receiver).await;
+        });
+    }
+
+    fn drop_pending_chat(&self, chat: i64, receiver: mpsc::Receiver<TelegramUpdate>) {
+        drop(receiver);
+        let mut queues = match self.chat_queues.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if queues.get(&chat).is_some_and(mpsc::Sender::is_closed) {
+            queues.remove(&chat);
+        }
+        drop(queues);
+        tracing::warn!(
+            chat_id = chat,
+            max_pending_chats = MAX_PENDING_CHATS,
+            "Telegram chat queue dropped because the pending-chat limit is full"
+        );
+    }
+
+    fn clear_chat_queues(&self) {
+        let mut queues = match self.chat_queues.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        queues.clear();
     }
 
     fn enqueue_chat_update(
@@ -803,7 +889,6 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::collections::VecDeque;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use axum::body::Body;
@@ -1005,6 +1090,8 @@ mod tests {
                 text: Some(text.to_owned()),
                 sender_chat: None,
                 forward_origin: None,
+                forward_date: None,
+                is_automatic_forward: None,
                 forward_from: None,
                 forward_from_chat: None,
                 forward_sender_name: None,
@@ -1109,6 +1196,8 @@ mod tests {
         });
         let cases = [
             ("forward_origin", json!({"type": "user"}), true),
+            ("forward_date", json!(1_700_000_000), true),
+            ("is_automatic_forward", json!(true), true),
             ("forward_from", json!({"id": 77, "is_bot": false}), true),
             (
                 "forward_from_chat",
@@ -1134,6 +1223,11 @@ mod tests {
                 .await
                 .unwrap();
         }
+
+        let mut not_forwarded = base;
+        not_forwarded["is_automatic_forward"] = json!(false);
+        let message: TelegramIncomingMessage = serde_json::from_value(not_forwarded).unwrap();
+        assert!(!message.is_forwarded());
 
         assert_eq!(fixture.api.sent_texts().len(), 0);
         assert_eq!(fixture.store.list_sessions(10, 0).unwrap().len(), 0);
@@ -1639,6 +1733,111 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn oob_commands_run_with_saturated_chat_workers_and_a_pending_chat() {
+        let (release_first, _release_receiver) = watch::channel(false);
+        let agent = Arc::new(FifoAgent {
+            prompts: Arc::new(Mutex::new(Vec::new())),
+            release_first,
+        });
+        let prompts = Arc::clone(&agent.prompts);
+        let fixture = Fixture::with_agent("42", "", agent).await;
+        let initial_updates: Vec<TelegramUpdate> = (1..=MAX_UPDATE_TASKS)
+            .map(|index| {
+                let id = i64::try_from(index).unwrap();
+                update(id, 42, id, "first")
+            })
+            .collect();
+        fixture
+            .api
+            .updates
+            .lock()
+            .unwrap()
+            .push_back(json!(initial_updates));
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let poller = Arc::clone(&fixture.poller);
+        let run = tokio::spawn(async move { poller.run(shutdown_rx).await });
+
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while prompts.lock().unwrap().len() < MAX_UPDATE_TASKS {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(fixture.poller.task_limit.available_permits(), 0);
+
+        // The approval is ahead of chat 33 and /stop is behind it. Both must run
+        // even though chat 33 cannot acquire a chat worker permit.
+        let approved = fixture.broker.register("telegram-98");
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(100, 42, 98, "/approve telegram-98"),
+            update(101, 42, 33, "first"),
+            update(102, 42, 99, "/stop")
+        ]));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), approved)
+                .await
+                .unwrap()
+                .unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
+        wait_for_texts(&fixture.api, 2).await;
+        assert_eq!(prompts.lock().unwrap().len(), MAX_UPDATE_TASKS);
+        assert!(fixture.poller.chat_queues.lock().unwrap().contains_key(&33));
+        let texts = fixture.api.sent_texts();
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "Approval decision recorded.")
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|text| text == "No active turn is running.")
+        );
+
+        // A later batch must retain the same guarantee while chat 33 remains parked.
+        let later_approval = fixture.broker.register("telegram-97");
+        fixture.api.updates.lock().unwrap().push_back(json!([
+            update(103, 42, 99, "/stop"),
+            update(104, 42, 97, "/approve telegram-97")
+        ]));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), later_approval)
+                .await
+                .unwrap()
+                .unwrap(),
+            ApprovalChoice::ApproveOnce
+        );
+        wait_for_texts(&fixture.api, 4).await;
+        assert_eq!(prompts.lock().unwrap().len(), MAX_UPDATE_TASKS);
+        assert_eq!(fixture.poller.task_limit.available_permits(), 0);
+        let texts = fixture.api.sent_texts();
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "Approval decision recorded.")
+                .count(),
+            2
+        );
+        assert_eq!(
+            texts
+                .iter()
+                .filter(|text| text.as_str() == "No active turn is running.")
+                .count(),
+            2
+        );
+
+        shutdown_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), run)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert!(fixture.poller.chat_queues.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

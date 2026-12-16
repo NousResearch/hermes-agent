@@ -118,3 +118,26 @@ def test_chat_only_target_and_origin_collapse_to_one_delivery():
     targets = sd._resolve_delivery_targets(_job("telegram:167384518,origin", TELEGRAM_ORIGIN))
     assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
         ("telegram", "167384518", "631677")]
+
+
+def test_dead_origin_topic_is_forgotten_after_the_fallback():
+    """#170778: once the send fell back to the chat root, the next fire must not re-adopt the
+    dead Telegram topic from the origin."""
+    from unittest.mock import patch
+    job = _job("telegram:167384518", dict(TELEGRAM_ORIGIN))
+    assert _resolved(job)["thread_id"] == "631677"
+    with patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "631677")
+    update_job.assert_called_once_with("j1", {"origin": job["origin"]})
+    assert _resolved(job)["thread_id"] is None
+    assert job["origin"]["chat_id"] == "167384518"
+
+
+def test_dead_lane_that_is_not_the_origin_thread_leaves_the_origin_alone():
+    """A dead thread on an explicitly addressed lane is not the origin's to forget."""
+    from unittest.mock import patch
+    job = _job("telegram:167384518", dict(TELEGRAM_ORIGIN))
+    with patch("cron.jobs.update_job") as update_job:
+        sd._origin.forget_dead_origin_thread(job, "999")
+    update_job.assert_not_called()
+    assert job["origin"]["thread_id"] == "631677"

@@ -29,9 +29,15 @@ def test_glob_looking_row_names_only_touch_that_file(tmp_path: Path) -> None:
 
     web_git.review_stage(str(tmp_path), "weird[1].txt")
     assert _git(tmp_path, "diff", "--cached", "--name-only").split() == ["weird[1].txt"]
+    _git(tmp_path, "add", "--", "weird1.txt")
     web_git.review_unstage(str(tmp_path), "weird[1].txt")
-    assert _git(tmp_path, "diff", "--cached", "--name-only").split() == []
+    assert _git(tmp_path, "diff", "--cached", "--name-only").split() == ["weird1.txt"]
     web_git.review_revert(str(tmp_path), "weird[1].txt")
+    (tmp_path / "new[1].txt").write_text("x\n", encoding="utf-8")
+    (tmp_path / "new1.txt").write_text("y\n", encoding="utf-8")
+    web_git.review_revert(str(tmp_path), "new[1].txt")
 
     assert target.read_text(encoding="utf-8") == "base\n"
     assert decoy.read_text(encoding="utf-8") == "base\ndecoy edit\n"
+    assert not (tmp_path / "new[1].txt").exists()
+    assert (tmp_path / "new1.txt").exists()

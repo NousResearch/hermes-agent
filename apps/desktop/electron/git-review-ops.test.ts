@@ -1079,14 +1079,25 @@ test('a review row whose name looks like a glob acts on that file only', async (
   fs.appendFileSync(target, 'target edit\n')
   fs.appendFileSync(decoy, 'decoy edit\n')
 
-  assert.doesNotMatch(await reviewDiff(dir, 'weird[1].txt', 'uncommitted', null, false, 'git'), /decoy edit/)
+  const staged = () => execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean)
+  const diff = await reviewDiff(dir, 'weird[1].txt', 'uncommitted', null, false, 'git')
+
+  assert.match(diff, /target edit/)
+  assert.doesNotMatch(diff, /decoy edit/)
   await reviewStage(dir, 'weird[1].txt', 'git')
-  assert.deepEqual(execFileSync('git', ['diff', '--cached', '--name-only'], { cwd: dir, encoding: 'utf8' }).split('\n').filter(Boolean), ['weird[1].txt'])
+  assert.deepEqual(staged(), ['weird[1].txt'])
+  execFileSync('git', ['add', '--', 'weird1.txt'], { cwd: dir })
   await reviewUnstage(dir, 'weird[1].txt', 'git')
+  assert.deepEqual(staged(), ['weird1.txt'])
   await reviewRevert(dir, 'weird[1].txt', 'git')
+  fs.writeFileSync(path.join(dir, 'new[1].txt'), 'x\n')
+  fs.writeFileSync(path.join(dir, 'new1.txt'), 'y\n')
+  await reviewRevert(dir, 'new[1].txt', 'git')
 
   assert.equal(fs.readFileSync(target, 'utf8'), 'base\n')
   assert.equal(fs.readFileSync(decoy, 'utf8'), 'base\ndecoy edit\n')
+  assert.ok(!fs.existsSync(path.join(dir, 'new[1].txt')))
+  assert.ok(fs.existsSync(path.join(dir, 'new1.txt')))
 })
 
 test('repoStatus reports an untracked directory without recursively listing its contents', async () => {

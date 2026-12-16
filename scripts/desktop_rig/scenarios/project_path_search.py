@@ -4,8 +4,8 @@ Two projects each hold a ``Notes.md``. The scenario searches ``Project A/Notes``
 path is listed too), opens the file, browses into ``Project B`` from a bare ``Project`` search, switches
 the window to a second machine with the search text unchanged (its own ``Project A`` holds
 ``Notes-team.md``). Before that it takes Project B's folder off the project while the search stays open,
-then takes Project A's folder off with another machine's change notice published right behind it, and
-reloads the page.
+then takes Project A's folder off with another machine's change notice published right behind it,
+reloads the page, and puts Project A's folder back so the switch starts from a visible local row.
 Records the path rows each step shows:
 
     just desktop-rig up --leg base=origin/main --leg head=$PWD --machine "Team box=HEAD"
@@ -257,8 +257,18 @@ def run(leg):
     # Machine switch with the search text unchanged: the local answer goes at once, and only the other
     # machine's own file comes back (it opens from that machine). Needs `--machine "Team box=HEAD"`.
     if team:
+        # Put Project A's folder back first, so a clickable local Notes.md is on screen when the
+        # window switches machines: the switch must take that row away, not find an empty list.
+        with pdb.connect_closing(rig_home(leg) / "projects.db") as conn:
+            owner = next(p for p in pdb.list_projects(conn) if p.name == "Project A")
+            pdb.add_folder(conn, owner.id, str(data / "alpha"))
         search(leg, frames, "Project A/Notes")
-        path_rows(leg, frames, True)
+        deadline, rows = time.monotonic() + 10, []
+        while "Project A/Notes.md" not in rows and time.monotonic() < deadline:
+            frames.take(0.3)
+            rows = leg.eval(PATH_ROWS)
+        leg.record("before_switch", ",".join(rows))
+        leg.shot("before-switch")
         leg.eval(f"""(async () => {{ const c = await import('/src/store/connections.ts');
             const hit = c.$connectionsRegistry.get().connections.find(x => x.label === {json.dumps(TEAM)});
             void c.selectConnection(hit.id); return true }})()""")
@@ -267,6 +277,8 @@ def run(leg):
             frames.take()
             timeline.append(",".join(leg.eval(PATH_ROWS)) or "-")
         leg.record("switch_timeline", timeline)
+        # How many samples after the switch still showed this machine's file (0 = gone at once).
+        leg.record("switch_stale", sum("Project A/Notes.md" in s.split(",") for s in timeline))
         leg.record("switch_query", leg.eval(f"({SEARCH_INPUT} || {{}}).value || ''"))
         leg.record("after_switch", ",".join(path_rows(leg, frames, True)))
         leg.shot("switched-machine")

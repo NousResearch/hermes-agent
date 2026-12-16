@@ -255,9 +255,9 @@ def test_mutation_targets_the_clicked_card_when_the_list_shifted_before_submit(h
     result = mutate()
     assert result["ok"] is False and "stale" in result["message"]
 
-def _memory_call(call_id: str, content: str) -> tuple[dict, ...]:
+def _memory_call(call_id: str, content: str, target: str = "user") -> tuple[dict, ...]:
     import json
-    args = {"target": "user", "operations": [{"action": "add", "content": content}]}
+    args = {"target": target, "operations": [{"action": "add", "content": content}]}
     return ({"id": call_id, "type": "function", "function": {"name": "memory", "arguments": json.dumps(args)}},)
 
 
@@ -278,6 +278,12 @@ def test_forget_receipt_names_what_a_memory_delete_left_in_place(home, caplog, m
         add("chat-origin", Msg("user", "remember this: user profile note"))
         add("chat-origin", Msg("assistant", "", tool_calls=_memory_call("c1", "user profile note")))
         add("chat-origin", Msg("tool", '{"success": true}', tool_name="memory", tool_call_id="c1"))
+        # A queued proposal and a save to the other file are not the source of this entry.
+        for sid, target, result in [("chat-staged", "user", '{"success": true, "staged": true}'),
+                                    ("chat-other", "memory", '{"success": true}')]:
+            store.sessions.create(NewSession(sid, "cli"))
+            add(sid, Msg("assistant", "", tool_calls=_memory_call(sid, "user profile note", target)))
+            add(sid, Msg("tool", result, tool_name="memory", tool_call_id=sid))
         # Same words, but the save was refused: not an origin.
         add("chat-failed", Msg("assistant", "", tool_calls=_memory_call("c2", "user profile note")))
         add("chat-failed", Msg("tool", '{"success": false, "error": "full"}', tool_name="memory", tool_call_id="c2"))

@@ -14,6 +14,7 @@ deleting a memory rewrites its file under the memory tool's lock.
 from __future__ import annotations
 
 import json
+from functools import partial
 from pathlib import Path
 from typing import Any, Callable
 
@@ -208,13 +209,13 @@ def _chats_containing(store: Any, words: str, _text: str) -> dict[str, Any]:
     """Possible matches for the first words, not proof of origin or an exhaustive search."""
     if not store.search.search_available():
         return dict(_UNKNOWN)  # no index to read: an empty result would claim "none" without searching
-    # Do not copy a deleted fact into slow-search logs or materialize chat snippets.
+    # Keep the deleted fact out of slow-search logs and omit snippets from the result.
     hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True,
                                         sensitive=True, fields={"session_id", "source", "role"})
     return _found(list(dict.fromkeys(h.session_id for h in hits if getattr(h, "session_id", None))))
 
 
-def _saved_by_memory_call(calls: Any, text: str) -> list[str]:
+def _saved_by_memory_call(calls: Any, text: str, target: str) -> list[str]:
     """Ids of ``memory`` calls in one stored assistant row that wrote exactly ``text``."""
     ids = []
     for call in calls or ():
@@ -224,6 +225,8 @@ def _saved_by_memory_call(calls: Any, text: str) -> list[str]:
         try:
             args = json.loads(fn.get("arguments") or "{}")
         except (TypeError, ValueError):
+            continue
+        if not isinstance(args, dict) or args.get("target", "memory") != target:
             continue
         ops = args.get("operations") if isinstance(args.get("operations"), list) else [args]
         if any(isinstance(op, dict) and op.get("action") in ("add", "replace") and op.get("content") == text
@@ -236,13 +239,14 @@ def _call_succeeded(rows: Any, call_id: str) -> bool:
     for row in rows:
         if row.role == "tool" and row.tool_call_id == call_id and isinstance(row.content, str):
             try:
-                return json.loads(row.content).get("success") is True
+                result = json.loads(row.content)
+                return result.get("success") is True and not result.get("staged")
             except (TypeError, ValueError, AttributeError):
                 return False
     return False
 
 
-def _origin_chats(store: Any, words: str, text: str) -> dict[str, Any]:
+def _origin_chats(store: Any, words: str, text: str, target: str) -> dict[str, Any]:
     """Chats where a successful ``memory`` call saved exactly this text: a stored record, not a guess.
 
     Candidates come from the search index (assistant rows); each is confirmed against the stored call
@@ -258,7 +262,7 @@ def _origin_chats(store: Any, words: str, text: str) -> dict[str, Any]:
             continue
         rows = store.messages.read_around(hit.session_id, hit.message_id, window=8).window
         anchor = next((r for r in rows if r.id == hit.message_id), None)
-        if anchor and any(_call_succeeded(rows, cid) for cid in _saved_by_memory_call(anchor.tool_calls, text)):
+        if anchor and any(_call_succeeded(rows, cid) for cid in _saved_by_memory_call(anchor.tool_calls, text, target)):
             sessions.append(hit.session_id)
     return _found(sessions)
 
@@ -269,11 +273,11 @@ def _prompt_holders(store: Any, _words: str, text: str) -> dict[str, Any]:
     return _found(list(ids), count)
 
 
-def _session_records(text: str) -> dict[str, dict[str, Any]]:
+def _session_records(text: str, target: str) -> dict[str, dict[str, Any]]:
     """Each lookup reports ``found``/``none`` only when it ran; ``unknown`` when it could not."""
     from hermes_constants import get_hermes_home
 
-    lookups = {"chats": _chats_containing, "origin": _origin_chats, "prompts": _prompt_holders}
+    lookups = {"chats": _chats_containing, "origin": partial(_origin_chats, target=target), "prompts": _prompt_holders}
     out = {name: dict(_UNKNOWN) for name in lookups}
     words = " ".join(text.replace('"', " ").split()[:12])
     if not words or not (get_hermes_home() / "state.db").exists():
@@ -321,7 +325,7 @@ def _review_actions(records: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
 def forget_receipt(file_name: str, text: str, backup: str | None = None) -> dict[str, Any]:
     """What one memory delete removed, and what it left in place."""
     provider = _external_memory_provider()
-    records = _session_records(text)
+    records = _session_records(text, "user" if file_name == "USER.md" else "memory")
     return {
         "removed": {"file": file_name},
         **records,

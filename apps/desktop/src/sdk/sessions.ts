@@ -2,11 +2,11 @@ import {
   pinSession,
   setPinnedSessionOrder,
   setSidebarSessionOrderIds,
-  setSidebarSessionOrderManual,
-  unpinSession
+  setSidebarSessionOrderManual
 } from '@/store/layout'
 import { ownerLookupSessionRows, sessionMatchesStoredId, sessionPinId } from '@/store/session'
 import { setSessionColorOverride } from '@/store/session-color'
+import { unpinSessionSynced } from '@/store/session-pin-sync'
 
 /** Pins and colours are keyed by the DURABLE (lineage-root) id so they survive
  *  compression's session-id rotation; a row's live id resolves through
@@ -49,7 +49,7 @@ export const sessionsHost = {
     if (pinned) {
       pinSession(id, index)
     } else {
-      unpinSession(id)
+      unpinSessionSynced(id)
     }
   },
 

@@ -45,7 +45,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import { NEW_SESSION_TITLE, sessionTitle } from '@/lib/chat-runtime'
 import { createComposerAttachmentScope, draftTitleFor, takeSessionDraft } from '@/store/composer'
 import { $gatewaySwitching } from '@/store/gateway-switch'
-import { $pinnedSessionIds, pinSession, unpinSession } from '@/store/layout'
+import { $pinnedSessionIds, pinSession } from '@/store/layout'
 import { $activeGatewayProfile, $gatewaySwapTarget, $profiles } from '@/store/profile'
 import { $projectTree } from '@/store/projects'
 import { sessionAwaitingInput } from '@/store/prompts'
@@ -62,6 +62,7 @@ import {
   sessionPinId
 } from '@/store/session'
 import { sessionNeedsInput } from '@/store/session-card-wait'
+import { unpinSessionSynced } from '@/store/session-pin-sync'
 import { isSessionRemovalPending } from '@/store/session-removal'
 import { requestForSessionProfile } from '@/store/session-request-router'
 import {
@@ -243,7 +244,7 @@ export function toggleTilePin(storedSessionId: string): void {
   const pinId = stored ? sessionPinId(stored) : storedSessionId
 
   if ($pinnedSessionIds.get().includes(pinId)) {
-    unpinSession(pinId)
+    unpinSessionSynced(pinId, stored ?? undefined)
   } else {
     pinSession(pinId)
   }
@@ -950,7 +951,7 @@ function useSessionTabActions({ onClose, onHideTabBar, storedSessionId, tabPaneI
     onClose,
     onDelete: () => void sessionTileDelegate()?.deleteSession(storedSessionId),
     onHideTabBar,
-    onPin: () => (pinned ? unpinSession(pinId) : pinSession(pinId)),
+    onPin: () => (pinned ? unpinSessionSynced(pinId, tileStoredRow(storedSessionId) ?? undefined) : pinSession(pinId)),
     pinned,
     profile,
     renameable,

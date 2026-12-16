@@ -105,6 +105,19 @@ def test_a_compressed_chat_is_filed_against_its_continuations_own_revision(tmp_p
         [choice] = filing_choices(pdb, conn, store, {"tip": "release-notes"})
         assert choice["expected_revision"] == store.sessions.get("tip").runtime_revision == 0
 
+        # A continuation imported later can have no membership even after a user
+        # explicitly detached or filed the root. Neither choice is an invitation to file.
+        for membership in ("", pdb.get_project(conn, "release-notes").id):
+            with contextlib.closing(sqlite3.connect(home / "state.db")) as writer:
+                writer.execute("UPDATE sessions SET project_id = ? WHERE id = 'root'", (membership,))
+                writer.commit()
+            assert store.sessions.get("tip").project_id is None
+            with pytest.raises(ValueError, match="not an unfiled chat"):
+                filing_choices(pdb, conn, store, {"tip": "release-notes"})
+        with contextlib.closing(sqlite3.connect(home / "state.db")) as writer:
+            writer.execute("UPDATE sessions SET project_id = NULL WHERE id = 'root'")
+            writer.commit()
+
         # Interleave a real detach after the root SELECT but before the continuation SELECT.
         from persistence.sqlite.conversation._store import session_list
         project = session_list.project_compression_tips

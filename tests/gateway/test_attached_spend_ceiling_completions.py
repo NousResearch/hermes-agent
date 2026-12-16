@@ -96,7 +96,8 @@ async def test_no_budgeted_viewer_left_means_completions_and_resumes_run_unbound
         await authority._drain(ref)
         await authority.submit(actor, Submission('resume-1', ref, {'text': 'R'}, 'queue'))
         await authority._drain(ref)
-        assert [c for _t, c in seen] == [ceiling, None, None]
+        assert [c for _t, c in seen] == [ceiling, {'usd': 0.0, **UNATTRIBUTED}, None], \
+            'a budgeted run\'s session refuses unknown work after it leaves; a plain turn runs unbound'
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 
@@ -177,7 +178,8 @@ async def test_background_results_run_under_their_exact_producer(tmp_path, monke
         assert await complete('proc_unknown') == {'usd': 1.0, **UNATTRIBUTED}, 'unknown producer: refused'
         await authority.detach(actor, budgeted.subscription_id)
         assert await complete('proc_late') == {'usd': 1.0, **UNATTRIBUTED}, 'detaching never unbudgets it'
-        assert await complete('proc_unknown_2') is None, 'no budgeted run left: unknown work runs as before'
+        assert await complete('proc_unknown_2') == {'usd': 0.0, **UNATTRIBUTED}, \
+            'no budgeted run left, but this session had one: unknown work fails closed'
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)
 
@@ -209,3 +211,42 @@ def test_folded_and_watch_results_resolve_every_producer():
         record_producer('process', 'w-other')
     assert bound(row(('completion', 'w-budget', ''), ('completion', 'w-other', ''))) == {'usd': 2.0, **UNATTRIBUTED}, \
         'two runs folded together are never charged to either'
+
+
+@pytest.mark.asyncio
+async def test_restart_eviction_and_worker_spawns_keep_budgeted_work_bounded(tmp_path, monkeypatch):
+    """The gateway's memory is gone (restart, eviction, a worker's own process): a budgeted run's work is
+    still refused, a plain session's unknown work still runs unbound."""
+    import json
+    from agent import spend_ceiling
+    from gateway.session_managed_worker import worker_turn_scope
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        seen = _spawning(runner, {'BUDGET': [('process', 'proc_budget')]})
+        await authority.attach(actor, ref)
+        mine = {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.0, 'unmetered': False}
+        await authority.submit(actor, Submission('a-1', ref, {'text': 'BUDGET', 'finite': True,
+                                                               'spend_ceiling': mine}, 'queue'))
+        await authority._drain(ref)
+        frame = {'policy': {'request_json': json.dumps({'producer_v1': ['sub-w', 1.0]})}}
+        with monkeypatch.context() as m, worker_turn_scope(frame):  # a managed worker's own spawn
+            m.setattr('agent.runtime_session_store.is_worker_process', lambda: True)
+            spend_ceiling.record_producer('process', 'proc_worker')
+        spend_ceiling._PRODUCED.clear()  # restart / eviction: nothing in gateway memory
+        authority.sessions[ref.session_id].spend_limits.clear()  # and no subscription survives it
+
+        async def complete(name):
+            evt = _process_event(authority, ref, target, name)
+            assert await runner._deliver_completion_notification(f'[finished] RESULT_{name}', evt) is True
+            await authority._drain(ref)
+            return seen[-1][1]
+        refused = {'usd': 0.0, **UNATTRIBUTED}
+        assert (await complete('proc_budget'))['unattributed'] is True, 'durable budgeted producer: refused'
+        assert (await complete('proc_worker'))['unattributed'] is True, 'worker-recorded producer: refused'
+        assert await complete('proc_lost') == refused, 'unknown work in a once-budgeted session fails closed'
+        with pytest.raises(ValueError, match='invalid_managed_worker_bootstrap'):
+            with worker_turn_scope({'policy': {'request_json': json.dumps({'producer_v1': ['sub', None]})}}):
+                pass
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)

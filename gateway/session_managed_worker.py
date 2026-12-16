@@ -88,6 +88,11 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # The executing admission's bound ceiling: its own, or an attached budgeted viewer's for a gateway-admitted turn.
     request['spend_ceiling_v1'] = cli_turn(turn_message_id(row)).get(
         'spend_ceiling', row['payload'].get('cli_turn_v1', {}).get('spend_ceiling'))
+    # Whose budget the background work this turn starts runs under (gateway-bound, never a client field):
+    # the worker records it durably, since its memory ends with the turn.
+    from agent.spend_ceiling import current_producer
+    if (producer := current_producer()) is not None:
+        request['producer_v1'] = list(producer)
     # This owner consumes the worker's ACTIVITY_FRAME, often enough for its wedge timeout.
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
@@ -138,11 +143,33 @@ def worker_turn_scope(frame):
     """Child side of ``turn_v1``: bind what the in-process turn binds on the owner
     (execute_finite_admission, the route's YOLO, the committed surface), so ``chat -q``/``-z``
     never park a prompt, the session's current YOLO governs this child and a HUD / live-voice /
-    voice turn reaches the model as it does in process. Frames without it bind nothing."""
+    voice turn reaches the model as it does in process, and the producer the owner bound
+    (``producer_v1``) is the one this turn's background work records. Frames without them bind nothing."""
+    request = json.loads(frame['policy'].get('request_json') or '{}')
+    with _worker_producer_scope(request.get('producer_v1')), _turn_flags_scope(frame, request.get('turn_v1')):
+        yield
+
+
+@contextmanager
+def _worker_producer_scope(producer):
+    from agent.spend_ceiling import producer_scope
+    if producer is None:
+        yield
+        return
+    if (not isinstance(producer, list) or len(producer) != 2
+            or not (producer[0] is None or isinstance(producer[0], str))
+            or not (producer[1] is None or (type(producer[1]) in (int, float)))
+            or (producer[0] is None) != (producer[1] is None)):
+        raise ValueError('invalid_managed_worker_bootstrap')
+    with producer_scope(tuple(producer)):
+        yield
+
+
+@contextmanager
+def _turn_flags_scope(frame, turn):
     from gateway.session_finite import finite_turn_scope
     from gateway.session_display import display_turn_scope, restore_display
     from gateway.session_surface import restore_surface, surface_turn_scope
-    turn = json.loads(frame['policy'].get('request_json') or '{}').get('turn_v1')
     if turn is None:
         yield
         return

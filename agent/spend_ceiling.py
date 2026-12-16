@@ -221,8 +221,15 @@ def producer_scope(producer: Optional[tuple]):
         _PRODUCER.reset(token)
 
 
+def current_producer() -> Optional[tuple]:
+    return _PRODUCER.get()
+
+
 def record_producer(kind: str, key: str) -> None:
-    """Remember the executing turn's producer for background work *key* (``kind``: process/delegation)."""
+    """Remember the executing turn's producer for background work *key* (``kind``: process/delegation).
+    A budgeted producer, and any producer a managed worker binds (its memory ends with the turn), is
+    also written to the profile's durable record, so a restart, this table's eviction or the worker
+    route still resolves it."""
     producer = _PRODUCER.get()
     if producer is None or not key:
         return
@@ -231,9 +238,75 @@ def record_producer(kind: str, key: str) -> None:
         _PRODUCED.move_to_end((kind, key))
         while len(_PRODUCED) > _PRODUCED_LIMIT:
             _PRODUCED.popitem(last=False)
+    from agent.runtime_session_store import is_worker_process
+    if producer[0] is not None or is_worker_process():
+        _durable_update(lambda data: _bounded(data["work"], f"{kind}:{key}", list(producer)))
 
 
-def producer_of(kind: str, key: str) -> Optional[tuple]:
-    """The producer recorded for *key*, None when unknown."""
+def producer_of(kind: str, key: str, home=None) -> Optional[tuple]:
+    """The producer recorded for *key* (this process first, then the durable record), None when unknown."""
     with _PRODUCED_LOCK:
-        return _PRODUCED.get((kind, key))
+        found = _PRODUCED.get((kind, key))
+    if found is not None:
+        return found
+    stored = _durable_read(home)["work"].get(f"{kind}:{key}")
+    return tuple(stored) if isinstance(stored, list) and len(stored) == 2 else None
+
+
+# The durable side: ``<profile home>/spend_producers.json``, written only by the gateway and the managed
+# workers it launches (never from a client field). ``work`` maps background work to its producer;
+# ``sessions`` lists every session that admitted a budgeted run, so work whose producer is lost anyway
+# (an unbudgeted in-process record evicted or dropped by a restart, a capped-out entry) is refused
+# there rather than run unbounded. A session that never had a budgeted run is unaffected.
+_DURABLE_LIMIT = 4096
+_DURABLE_NAME = "spend_producers.json"
+
+
+def _bounded(table: dict, key: str, value) -> None:
+    table.pop(key, None)
+    table[key] = value
+    for stale in list(table)[:max(0, len(table) - _DURABLE_LIMIT)]:
+        del table[stale]
+
+
+def _durable_path(home=None):
+    from pathlib import Path
+    from hermes_constants import get_hermes_home
+    return Path(home) / _DURABLE_NAME if home else get_hermes_home() / _DURABLE_NAME
+
+
+def _durable_read(home=None) -> dict:
+    import json
+    try:
+        data = json.loads(_durable_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = None
+    data = data if isinstance(data, dict) else {}
+    return {"work": data.get("work") if isinstance(data.get("work"), dict) else {},
+            "sessions": data.get("sessions") if isinstance(data.get("sessions"), dict) else {}}
+
+
+def _durable_update(mutate, home=None) -> None:
+    from hermes_cli.active_sessions import _FileLock
+    from utils import atomic_json_write
+    path = _durable_path(home)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with _FileLock(path.with_name(path.name + ".lock")):
+            data = _durable_read(home)
+            mutate(data)
+            atomic_json_write(path, data)
+    except OSError:
+        import logging
+        logging.getLogger(__name__).warning("Could not persist spend producer record", exc_info=True)
+
+
+def note_budgeted_session(session_id: str, home=None) -> None:
+    """Durably mark *session_id* as having admitted a ``--max-budget-usd`` run."""
+    import time
+    if session_id:
+        _durable_update(lambda data: _bounded(data["sessions"], session_id, time.time()), home)
+
+
+def had_budgeted_run(session_id: str, home=None) -> bool:
+    return bool(session_id) and session_id in _durable_read(home)["sessions"]

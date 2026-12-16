@@ -276,15 +276,32 @@ def proxy_spend_refusal(message_id):
             'turn_exit_reason': UNENFORCEABLE_EXIT_REASON, 'spend_ceiling': report}
 
 
-def note_budgeted_admission(live, subscription, admission_id, ceiling):
-    """A ``--max-budget-usd`` submission admitted for *subscription* (gateway-assigned per attach, so a
-    reconnect never inherits it): its limit, and the higher of the client's reported total and the
-    balance this gateway already settled for that subscription."""
+def note_budgeted_admission(authority, ref, live, subscription, admission_id, ceiling):
+    """A ``--max-budget-usd`` submission admitted. The session is durably marked as having had a budgeted
+    run (``agent/spend_ceiling.note_budgeted_session``) whatever happens to the connection. Still attached
+    through *subscription* (gateway-assigned per attach, so a reconnect never inherits it): its limit,
+    and the higher of the client's reported total and the balance this gateway already settled for it."""
+    from agent.spend_ceiling import had_budgeted_run, note_budgeted_session
+    home = _profile_home(authority)
+    if not had_budgeted_run(ref.session_id, home):
+        note_budgeted_session(ref.session_id, home)
+    if subscription is None or subscription not in live.subscribers:
+        return
     held = live.spend_limits.setdefault(subscription, {'spent_usd': 0.0, 'unmetered': False})
     held.update(usd=ceiling['usd'], require_pricing=bool(ceiling.get('require_pricing')),
                 spent_usd=max(held['spent_usd'], float(ceiling.get('spent_usd') or 0.0)),
                 unmetered=held['unmetered'] or bool(ceiling.get('unmetered')))
     live.spend_owners[admission_id] = subscription
+
+
+def _profile_home(authority):
+    """The profile directory of *authority*'s store (one gateway serves every profile), None to use the
+    active home."""
+    try:
+        from gateway.session_persistence import authority_persistence
+        return authority_persistence(authority).scope.profile_dir
+    except Exception:
+        return None
 
 
 # Automation identity types (``session_automation._IDENTITY_ORIGINS``) whose producer id is background
@@ -294,7 +311,7 @@ _BACKGROUND_KINDS = {'completion': 'process', 'watch_match': 'process', 'watch_d
 _UNKNOWN = object()
 
 
-def _background_producers(automation):
+def _background_producers(automation, home=None):
     """The recorded producer of every piece of background work this automation row carries (a fold
     carries several), ``_UNKNOWN`` for one recorded nowhere. Empty for any other automation."""
     import json
@@ -310,7 +327,7 @@ def _background_producers(automation):
         kind = _BACKGROUND_KINDS.get(parts[0])
         if kind is None or (parts[0] == 'heartbeat' and 'tick' not in automation):
             continue  # a session heartbeat is not a process's
-        found.append(producer_of(kind, str(parts[1])) or _UNKNOWN)
+        found.append(producer_of(kind, str(parts[1]), home) or _UNKNOWN)
     return found
 
 
@@ -328,7 +345,8 @@ def attached_spend_row(authority, ref, row):
     still attached runs under that run's limit and balance and settles into it. Anything else is
     refused before its first model call, never charged to a guess or run unbounded: a budgeted run
     that has since detached (no bypass by exiting), two runs' work folded together, or a producer
-    recorded nowhere while a budgeted viewer is attached. Bound for this execution only."""
+    recorded nowhere while a budgeted viewer is attached or in a session that ever admitted a budgeted
+    run (a restart, an evicted record, a worker that recorded nothing). Bound for this execution only."""
     committed = row['payload'].get('cli_turn_v1') or {}
     live = authority.sessions.get(ref.session_id)
     limits = live.spend_limits if live is not None else {}
@@ -344,16 +362,20 @@ def attached_spend_row(authority, ref, row):
     automation = row['payload'].get('local_automation_v1')
     if automation is None:
         return committed, (None, None), None
-    producers = _background_producers(automation)
+    home = _profile_home(authority)
+    producers = _background_producers(automation, home)
     if not producers:
         return committed, None, None  # plugin injections, notices, a session heartbeat
     budgeted = {p for p in producers if p is not _UNKNOWN and p[0] is not None}
     if not budgeted and _UNKNOWN not in producers:
         return committed, (None, None), None
-    if not budgeted:  # unknown producer: refused only while a budgeted run could be its owner
-        if not limits:
-            return committed, None, None
-        return {**committed, 'spend_ceiling': _refused(min(h['usd'] for h in limits.values()))}, None, None
+    if not budgeted:  # unknown producer: refused only where a budgeted run could be its owner
+        if limits:
+            return {**committed, 'spend_ceiling': _refused(min(h['usd'] for h in limits.values()))}, None, None
+        from agent.spend_ceiling import had_budgeted_run
+        if had_budgeted_run(ref.session_id, home):
+            return {**committed, 'spend_ceiling': _refused(0.0)}, None, None
+        return committed, None, None
     subscription, _usd = next(iter(budgeted))
     held = limits.get(subscription)
     if len(budgeted) > 1 or _UNKNOWN in producers or held is None:

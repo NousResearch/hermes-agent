@@ -1068,9 +1068,9 @@ class SessionAuthority:
             row, created = result
             # The write can outlive a detach. Never attach a refused retry or a previous
             # connection's budget to a new subscription for the same actor.
-            if created and row and ceiling and subscription is not None and subscription in live.subscribers:
+            if created and row and ceiling:
                 from gateway.session_cli_turn import note_budgeted_admission
-                note_budgeted_admission(live, subscription, row['admission_id'], ceiling)
+                note_budgeted_admission(self, request.ref, live, subscription, row['admission_id'], ceiling)
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if resumes_hold and created:

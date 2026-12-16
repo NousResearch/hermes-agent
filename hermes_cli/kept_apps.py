@@ -355,7 +355,7 @@ def _routine(job_id: str) -> dict:
 def _routine_view(job: dict) -> dict:
     return {"id": job["id"], "name": str(job.get("name") or job["id"]),
             "schedule": str(job.get("schedule_display") or ""),
-            "destination": job.get("deliver"), "prompt": str(job.get("prompt") or "")[:500],
+            "destination": job.get("deliver"), "prompt": str(job.get("prompt") or ""),
             "script": bool(job.get("script")), "skills": list(job.get("skills") or []),
             "model": job.get("model")}
 
@@ -482,7 +482,8 @@ def run_routine(app_id: str, binding_id: str, *, request_id: str, agent: str) ->
         last = max((r.get("at", 0) for r in receipts.values() if r.get("binding") == binding_id), default=0)
         if job.get("manual_run_at") or now - last < ROUTINE_RUN_COOLDOWN_MS:
             raise RoutineRefused("run_pending", "this routine was just asked to run")
-        trigger_job(job["id"])
+        if trigger_job(job["id"]) is None:
+            raise RoutineRefused("routine_deleted", "this routine no longer exists")
         receipt = {"id": uuid.uuid4().hex[:12], "binding": binding_id, "routine": job["id"],
                    "routine_name": binding["routine_name"], "destination": binding["destination"],
                    "agent": agent, "at": now}

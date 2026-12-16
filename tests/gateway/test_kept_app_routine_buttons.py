@@ -75,7 +75,10 @@ async def test_owner_approves_runs_once_and_every_pin_refuses_drift(tmp_path, mo
     owner = _connect(gw)
     app_id, job_id = _setup_app_and_routine()
 
+    instructions = "Summarize open issues. " * 25 + "Include closed issues too."
+    update_job(job_id, {"prompt": instructions})
     preview, err = await _call(owner, "apps.routine.preview", {"id": app_id, "routine": job_id})
+    assert preview["routine"]["prompt"] == instructions
     assert err is None and preview["routine"]["destination"] == "local" and preview["agent"] == str(gw.home)
     bind = {"id": app_id, "routine": job_id, "label": "Digest now", "fingerprint": preview["fingerprint"],
             "app_revision": preview["app_revision"]}

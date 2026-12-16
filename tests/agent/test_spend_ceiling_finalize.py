@@ -172,6 +172,10 @@ def test_turn_limit_summary_and_its_retry_are_metered_and_gated(run_turn, monkey
     result, _ = run_turn(max_iterations=1, ceiling=0.00005)
     assert len(_ToolCallingProvider.requests) == 2
     assert result["spend_ceiling"]["estimated_usd"] == 0.00007
+    assert result["spend_ceiling"]["model_calls"] == 2
+    assert turn_exit_code(result, kanban_worker=False) == spend_ceiling.SPEND_CEILING_EXIT_CODE
+    assert result["spend_ceiling"]["stop"] == "ceiling"
+    assert result["turn_exit_reason"] == spend_ceiling.CEILING_EXIT_REASON
     assert run_turn.agent.session_api_calls == 2
 
 

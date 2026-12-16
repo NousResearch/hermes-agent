@@ -193,7 +193,14 @@ def _resolve_budget_fallback(
                 )
             _summary_start = time.time()
             try:
+                before = getattr(agent, "session_api_calls", 0)
                 final_response = agent._handle_max_iterations(messages, api_call_count)
+                # Summary replies are billed outside the iteration loop. Propagate a stop
+                # even if it prevented only the retry, or the last reply exhausted the cap.
+                if getattr(agent, "spend_ceiling_usd", None) is not None:
+                    calls = api_call_count + (getattr(agent, "session_api_calls", 0) - before)
+                    if (stop := stop_before_call(agent, calls)) is not None:
+                        _turn_exit_reason, final_response, spend_ceiling_report = stop
             except InterruptedError:
                 # The turn ends interrupted, so the pending interrupt message is returned
                 # for requeue instead of being cleared behind a fallback summary. A redirect

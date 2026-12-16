@@ -32,9 +32,9 @@ import { tileOwnerRoute } from '../session-tile-owner'
 
 import { useNewSessionCopy } from './simplified-new-session-copy'
 import {
-  newChatOpensNewTab,
   newSessionSplitTarget,
   rankNewSessionAgents,
+  sidebarNewChatOpensNewTab,
   startSimplifiedAgentSession
 } from './simplified-new-session-model'
 import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
@@ -181,10 +181,11 @@ export function SimplifiedNewSession({
   }
 
   /** Classic's workspace "+" rule for a click (HADESK-437, #166424): once main holds a chat the new
-   *  chat stacks as a tab instead of replacing it, and a ⌘/⌃-click always stacks. The keyboard
-   *  shortcut passes no click and keeps its own behaviour (⌘T is the new-tab chord). */
+   *  chat stacks as a tab instead of replacing it, and a ⌘/⌃-click always stacks. A Webapp tab's
+   *  plain click stays navigation (its URL names main). The keyboard shortcut passes no click and
+   *  keeps its own behaviour (⌘T is the new-tab chord). */
   function stackedAsTab(click: ClickModifiers | undefined, target: Parameters<NewSessionSplitHandler>[1]): boolean {
-    if (!click || !onSplit || !newChatOpensNewTab(click)) {
+    if (!click || !onSplit || !sidebarNewChatOpensNewTab(click)) {
       return false
     }
 

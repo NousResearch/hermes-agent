@@ -484,8 +484,14 @@ def _review_base_version(name: str, file: str) -> tuple[str, Optional[dict[str, 
     pinned to the version the review READ (skill_view/read_file), not to what is on disk at staging,
     so an edit another session made in between (Desktop, a foreground turn) is never approved away
     (LIFE-054). Unread existing files are refused like a direct write; new files and whole-tree
-    deletes keep the staging-time version."""
+    deletes keep the staging-time version, but a file the review read that is now gone (moved or
+    removed by another session) is refused rather than staged as a new file at the old path."""
     current = staged_target_version(name, file)
+    if current == "absent" and file:
+        target, _ = _staged_target(name, file)
+        if target is not None and (
+                refusal := _background_review_read_before_write_guard(name, target, "write", file)) is not None:
+            return current, refusal
     if not file or current in ("absent", "invalid"):
         return current, None
     if current == "unreadable":
@@ -556,14 +562,12 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
                    content: str) -> Optional[dict[str, Any]]:
-    """Read-before-write guard (existing targets only), the description budget for the root SKILL.md
-    (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
-    restores the original (or unlinks a new file). Error dict or None."""
-    original = None
-    if target.exists():
-        if read_guard := _background_review_read_before_write_guard(name, target, action, label):
-            return read_guard
-        original = target.read_text(encoding="utf-8-sig")
+    """Read-before-write guard (existing targets, and read targets since moved), the description
+    budget for the root SKILL.md (whichever action and file_path reach it), atomic write, then the
+    security scan; a blocked scan restores the original (or unlinks a new file). Error dict or None."""
+    if read_guard := _background_review_read_before_write_guard(name, target, action, label):
+        return read_guard  # also refuses recreating a file the review read that has since moved
+    original = target.read_text(encoding="utf-8-sig") if target.exists() else None
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
         return _err(err)
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)

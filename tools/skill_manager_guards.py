@@ -256,22 +256,32 @@ def _background_review_delete_guard(name: str, skill_dir: Path) -> Optional[dict
 
 REVIEW_SKILL_STALE = ("Another session changed {label} after this review read it, so the review's change "
                       "was not applied and nothing was staged; the newer text is kept. Leave it as it is.")
+REVIEW_SKILL_GONE = ("Another session moved or removed {label} after this review read it, so the review's "
+                     "change was not applied, nothing was staged and the old path was not recreated. "
+                     "Leave it as it is.")
 
 
 def _background_review_read_before_write_guard(
     name: str, target: Path, action: str, file_label: str) -> Optional[dict[str, Any]]:
     """Require review forks to load the exact target before mutating it, and refuse when the file
-    changed since that read: the write was composed from the older text (LIFE-054)."""
+    changed since that read: the write was composed from the older text (LIFE-054). An absent
+    target is a new file only if the review never read a version there; one it read that is now
+    gone was moved or removed by another session, and writing it would recreate the old path."""
     if not _is_background_review():
         return None
-    if (seen := background_review_read_version(target)) is None:
+    seen = background_review_read_version(target)
+    if (current := _disk_version(target)) == "absent":
+        if seen in (None, "absent"):
+            return None  # a genuine new file
+        return _refusal(REVIEW_SKILL_GONE.format(label=f"'{name}/{file_label}'"), _stale_since_read=True)
+    if seen is None:
         return _refusal(
             f"Refusing background curator {action} for skill '{name}': the current {file_label} "
             f"content has not been loaded in this review turn. Call skill_view(name) for SKILL.md, or "
             f"skill_view(name, file_path=...) for a supporting file, then retry the write using the "
             f"content just returned.",
             _read_before_write_required=True)
-    if _disk_version(target) != seen:
+    if current != seen:
         return _refusal(REVIEW_SKILL_STALE.format(label=f"'{name}/{file_label}'"), _stale_since_read=True)
     return None
 

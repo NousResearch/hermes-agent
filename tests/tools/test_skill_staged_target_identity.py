@@ -122,6 +122,48 @@ def test_review_write_never_replaces_an_edit_made_after_it_read_the_skill(skills
     assert "/srv/control" in control.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("gate", [True, False])
+def test_review_write_never_recreates_a_file_renamed_after_it_read_it(skills_root, gate):
+    """A review reads references/notes.md, another session renames it, then the review writes the
+    old path. Staged or direct, the rename is kept and the old path is not recreated; a new file the
+    review never read still lands, and a foreground write to the old path is unaffected."""
+    import hermes_cli.config as cfg
+    from approval import write_approval as wa
+    from tools.skill_manager_guards import _reset_background_review_read_marks
+    from tools.skill_manager_tool import apply_skill_pending, skill_manage
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+    from tools.skills_tool import skill_view
+    c = cfg.load_config()
+    c["skills"]["write_approval"] = gate
+    cfg.save_config(c)
+    old, renamed = skills_root / "references" / "notes.md", skills_root / "references" / "renamed.md"
+
+    token = set_current_write_origin(BACKGROUND_REVIEW)
+    _reset_background_review_read_marks()
+    try:
+        assert json.loads(skill_view("fixture-deploy", file_path="references/notes.md"))["success"]
+        old.rename(renamed)  # another session moves the file the review just read
+        stale = json.loads(skill_manage(action="write_file", name="fixture-deploy",
+                                        file_path="references/notes.md", file_content="stale review\n"))
+        fresh = json.loads(skill_manage(action="write_file", name="fixture-deploy",
+                                        file_path="references/new.md", file_content="new\n"))
+    finally:
+        _reset_background_review_read_marks()
+        reset_current_write_origin(token)
+
+    assert stale["success"] is False and "moved or removed" in stale["error"], stale
+    assert fresh["success"] is True, fresh
+    for rec in wa.list_pending(wa.SKILLS):
+        assert json.loads(apply_skill_pending(rec["payload"], origin=BACKGROUND_REVIEW))["success"]
+    assert not old.exists() and renamed.read_text(encoding="utf-8") == "notes\n"
+    assert (skills_root / "references" / "new.md").read_text(encoding="utf-8") == "new\n"
+    fg = json.loads(skill_manage(action="write_file", name="fixture-deploy",
+                                 file_path="references/notes.md", file_content="foreground\n"))
+    if fg.get("staged"):
+        fg = json.loads(apply_skill_pending(wa.get_pending(wa.SKILLS, fg["pending_id"])["payload"]))
+    assert fg["success"] is True and old.read_text(encoding="utf-8") == "foreground\n", fg
+
+
 def test_dashboard_edit_waits_for_the_replay_locks(skills_root):
     """The editor's full rewrite takes the same locks approval replay holds across its check."""
     from tools.skill_manager_tool import _edit_skill, _skill_mutation_locks

@@ -624,6 +624,7 @@ test('concurrent Electron remove preserves disconnectedCloudMachines alongside a
   const { stdout } = await promisify(execFile)(python, ['-c', script], { env })
   assert.deepEqual(JSON.parse(stdout.trim()), [{ accountId: 'u1:o1', machineId: 'm1' }])
 })
+
 for (const name of ['connections.json', 'native-oauth-tokens.json']) {
   test(`retries migration after a temporary read failure for ${name}`, () => {
     const { root, userData } = scratch()
@@ -666,4 +667,28 @@ test('Apply and its rollback preserve a Webapp addition observed during prefligh
   }), /activation failed/)
   assert.deepEqual(applied, ['local', 'web', 'hand'])
   assert.deepEqual(ids(), ['local', 'web'])
+})
+
+test('Apply rolls back both stores if token cleanup fails after registry replacement', async () => {
+  const { root, userData } = scratch()
+  const store = storeFor(root, userData)
+  writeJson(path.join(userData, 'connections.json'), { version: 2, connections: [hand] })
+  const previousRegistry = store.read()
+  fs.mkdirSync(store.tokensFile)
+  let config = 'old'
+  let activated = false
+
+  await assert.rejects(applyConnectionConfigAtomically({
+    previousRegistry,
+    nextRegistry: normalizeRegistry(null),
+    previousConfig: config,
+    nextConfig: 'new',
+    writeConfig: value => { config = value },
+    writeRegistry: store.write,
+    apply: async () => { activated = true }
+  }), /gateway connections store is unreadable/)
+
+  assert.equal(activated, false)
+  assert.equal(config, 'old')
+  assert.deepEqual(readJson(store.file).connections.map((row: { id: string }) => row.id), ['local', 'hand'])
 })

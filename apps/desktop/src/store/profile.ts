@@ -28,7 +28,13 @@ import {
   noteCommittedDraftOwner,
   requestPreservedDraftReconcile
 } from '@/store/draft-url-sync'
-import { forgetFreshDraftsForOwner, freshDraftOwnerKey, parkFreshDraft } from '@/store/fresh-draft-owners'
+import {
+  forgetFreshDraftsForOwner,
+  freshDraftOwnerKey,
+  parkFreshDraft,
+  PROFILE_DOOR_DRAFT_SOURCE,
+  setFreshDraftCurrentOwnerReader
+} from '@/store/fresh-draft-owners'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -499,10 +505,9 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   }
 }
 
-// Draft-owner source for a new chat on the profile-only door (a named This-device pick, a pinned
-// legacy default, a v1 primary): no registry identity, yet a stable owner. Kept apart from
+// Draft-owner source for a new chat on the profile-only door (PROFILE_DOOR_DRAFT_SOURCE: a named
+// This-device pick, a pinned legacy default, a v1 primary): no registry identity, yet a stable owner. Kept apart from
 // `local::<profile>` because this door may resolve to the profile's own remote override.
-const PROFILE_DOOR_DRAFT_SOURCE = '@profile-door'
 
 function draftOwnerKey(route: AgentProfileRoute | null, profile: string): string {
   return route
@@ -514,6 +519,8 @@ function draftOwnerKey(route: AgentProfileRoute | null, profile: string): string
 export function newChatOwnerKey(): null | string {
   return draftOwnerKey(resolveNewChatOwnerRoute(), $newChatProfile.get() || $activeGatewayProfile.get())
 }
+
+setFreshDraftCurrentOwnerReader(newChatOwnerKey)
 
 /** The draft owner a profile pick of `target` lands on (selectProfile's pins, before it sets them). */
 function profilePickDraftOwnerKey(target: string): string {

@@ -135,7 +135,7 @@ import type { SessionCreateResponse, SessionMessagesResponse, SessionResumeResul
 
 import { navigateToWorkspacePage, NEW_CHAT_ROUTE, routeSessionOwnerFromHash, sessionRoute, SETTINGS_ROUTE } from '../../../routes'
 import type { ClientSessionState, SidebarNavItem } from '../../../types'
-import { captureFreshDraftSendOwner, freshDraftSendOwnerMoved } from '../../fresh-draft-send-guard'
+import { captureFreshDraftSendOwner, freshDraftSendEndpointMoved, freshDraftSendOwnerMoved } from '../../fresh-draft-send-guard'
 import {
   pinStoredSessionForOwner,
   releaseStoredSessionPins,
@@ -614,13 +614,16 @@ export function useSessionActions({
         // genuine user switch retargets selection AND route synchronously
         // anyway. submitTargetStoredId is the just-created stored session, so
         // our own upcoming re-home onto it never reads as drift.
-        const drift = sessionContextDrift({
-          startRouteToken: startingRouteToken,
-          nowRouteToken: getRouteToken(),
-          startSelectedStoredId: startingStoredSessionId,
-          nowSelectedStoredId: selectedStoredSessionIdRef.current,
-          submitTargetStoredId: stored
-        })
+        // A dial that moved the draft's owner to another endpoint during the create orphans it
+        // too: the words were typed for the endpoint it left.
+        const drift =
+          sessionContextDrift({
+            startRouteToken: startingRouteToken,
+            nowRouteToken: getRouteToken(),
+            startSelectedStoredId: startingStoredSessionId,
+            nowSelectedStoredId: selectedStoredSessionIdRef.current,
+            submitTargetStoredId: stored
+          }) ?? (freshDraftSendEndpointMoved(startingOwner) ? 'fresh-draft-endpoint' : null)
 
         if (drift) {
           console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })

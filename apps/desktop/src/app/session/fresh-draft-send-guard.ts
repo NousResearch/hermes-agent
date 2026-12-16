@@ -1,8 +1,11 @@
+import { freshDraftScope } from '@/store/composer'
 import { $freshSessionServed } from '@/store/draft-url-sync'
+import { freshDraftEndpointGeneration } from '@/store/fresh-draft-owners'
 import {
   $activeGatewayProfile,
   $freshSessionRequest,
   $newChatProfile,
+  newChatOwnerKey,
   normalizeProfileKey,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
@@ -27,6 +30,11 @@ function freshDraftOwnerKey(): string {
 }
 
 export interface FreshDraftSendOwner {
+  /** The concrete draft key the words were typed under. */
+  readonly draftKey: string
+  /** The draft owner (`<connection>::<profile>`) and how often a dial has moved its endpoint. */
+  readonly draftOwner: null | string
+  readonly endpointGeneration: number
   readonly owner: string
   readonly request: number
   readonly unserved: boolean
@@ -34,11 +42,44 @@ export interface FreshDraftSendOwner {
 
 /** Snapshot the draft a new-chat send starts on. */
 export function captureFreshDraftSendOwner(): FreshDraftSendOwner {
+  const draftOwner = newChatOwnerKey()
+
   return {
+    draftKey: freshDraftScope(),
+    draftOwner,
+    endpointGeneration: freshDraftEndpointGeneration(draftOwner),
     owner: freshDraftOwnerKey(),
     request: $freshSessionRequest.get(),
     unserved: freshDraftRequestUnserved()
   }
+}
+
+/** A dial moved the send's owner to another endpoint since Enter: the words were typed for the
+ *  old one. Holds through dispatch, after the create's own key handoff. */
+export function freshDraftSendEndpointMoved(start: FreshDraftSendOwner): boolean {
+  return freshDraftEndpointGeneration(start.draftOwner) !== start.endpointGeneration
+}
+
+// Sends a dial's endpoint move stopped. The composer gives their words back with the same identity,
+// so Enter on them again would otherwise pass a guard captured after the move and carry the old
+// endpoint's words to the new one.
+const endpointMovedSubmissions = new Set<string>()
+
+/** Stop `start`'s send for good when a dial moved its owner's endpoint; true when it did. */
+export function refuseSendAfterEndpointMove(start: FreshDraftSendOwner, submissionId?: string): boolean {
+  if (submissionId && endpointMovedSubmissions.has(submissionId)) {
+    return true
+  }
+
+  if (!freshDraftSendEndpointMoved(start)) {
+    return false
+  }
+
+  if (submissionId) {
+    endpointMovedSubmissions.add(submissionId)
+  }
+
+  return true
 }
 
 /** The send's draft is no longer the one the owner pins describe: stop before any backend call. */
@@ -47,6 +88,8 @@ export function freshDraftSendOwnerMoved(start: FreshDraftSendOwner): boolean {
     start.unserved ||
     freshDraftRequestUnserved() ||
     $freshSessionRequest.get() !== start.request ||
-    freshDraftOwnerKey() !== start.owner
+    freshDraftOwnerKey() !== start.owner ||
+    freshDraftScope() !== start.draftKey ||
+    freshDraftSendEndpointMoved(start)
   )
 }

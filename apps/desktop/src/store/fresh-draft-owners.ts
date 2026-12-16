@@ -14,6 +14,25 @@ const retiredFreshDrafts = new Set<string>()
 
 export const freshDraftOwnerKey = (connectionId: string, profile: string): string => `${connectionId}::${profile}`
 
+// The source a draft typed on a named profile's own door (no registry connection) is owned by:
+// `@profile-door::<profile>`, because that door may resolve to the profile's own remote override.
+export const PROFILE_DOOR_DRAFT_SOURCE = '@profile-door'
+
+// The endpoint each owner's socket last dialed, and how many times a dial found it moved. The
+// generation is what a new-chat send captures at Enter: a dial that lands the owner on another
+// endpoint mid-send bumps it, so the send stops even after it passed every earlier check.
+const ownerEndpoints = new Map<string, string>()
+const ownerEndpointGenerations = new Map<string, number>()
+let readCurrentOwner: () => null | string = () => null
+
+/** Who owns the new chat on screen right now (profile.ts registers it; it imports this module). */
+export function setFreshDraftCurrentOwnerReader(read: () => null | string): void {
+  readCurrentOwner = read
+}
+
+export const freshDraftEndpointGeneration = (owner: null | string): number =>
+  owner ? (ownerEndpointGenerations.get(owner) ?? 0) : 0
+
 const freshDraftHasContent = (key: string): boolean => {
   const draft = takeSessionDraft(key)
 
@@ -86,6 +105,22 @@ export function forgetFreshDraftsForOwner(owner: string, currentOwner?: null | s
   forgetFreshDraftsOwnedBy(candidate => candidate === owner, currentOwner)
 }
 
+/** A dial just resolved `owner`'s route to `endpoint`. When the owner last dialed somewhere else,
+ *  its drafts were typed for that other endpoint: bump its generation and forget them right here,
+ *  synchronously, before the new socket can carry them (not when a later config read catches up).
+ *  A redial to the same endpoint (reconnect, wake) changes nothing. */
+export function noteFreshDraftOwnerEndpoint(owner: string, endpoint: string): void {
+  const previous = ownerEndpoints.get(owner)
+  ownerEndpoints.set(owner, endpoint)
+
+  if (previous === undefined || previous === endpoint) {
+    return
+  }
+
+  ownerEndpointGenerations.set(owner, freshDraftEndpointGeneration(owner) + 1)
+  forgetFreshDraftsForOwner(owner, readCurrentOwner())
+}
+
 /** Make `owner`'s parked new-chat draft the current one again. Only a draft that still holds text or
  *  files comes back: one sent or emptied since has nothing, and `refuse` vetoes one the user
  *  dismissed. The parked entry is used up either way. */
@@ -123,4 +158,6 @@ export function resetParkedFreshDrafts(): void {
   parkedFreshDrafts.clear()
   freshDraftOwners.clear()
   retiredFreshDrafts.clear()
+  ownerEndpoints.clear()
+  ownerEndpointGenerations.clear()
 }

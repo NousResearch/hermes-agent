@@ -53,7 +53,7 @@ import type { SessionInfo } from '@/types/hermes'
 
 import { cronRunWriteGateApplies, refreshCronRunWriteGate } from '../../../cron/open-cron-run'
 import type { ClientSessionState } from '../../../types'
-import { captureFreshDraftSendOwner, freshDraftSendOwnerMoved } from '../../fresh-draft-send-guard'
+import { captureFreshDraftSendOwner, freshDraftSendOwnerMoved, refuseSendAfterEndpointMove } from '../../fresh-draft-send-guard'
 import { routeTargetFromToken, sessionContextDrift } from '../session-context-drift'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
@@ -1202,7 +1202,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // A profile switch re-pinned the new-chat owner before its fresh draft
         // was served (or during this send's awaits): these words belong to the
         // previous draft. No create, no toast; the composer gets them back.
-        if (freshDraftSendOwnerMoved(startingDraftOwner)) {
+        if (
+          refuseSendAfterEndpointMove(startingDraftOwner, options?.submission_id) ||
+          freshDraftSendOwnerMoved(startingDraftOwner)
+        ) {
           console.warn('[submit-drift-abort]', 'fresh-draft-owner', { phase: 'pre-create' })
 
           return abortForSessionSwitch(null)
@@ -1234,7 +1237,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // sessions mid-create (it closes the orphaned session itself) —
           // abort silently. Anything else is a real failure worth a toast.
           const createNullDrift =
-            sessionDriftReason() ?? (freshDraftSendOwnerMoved(startingDraftOwner) ? 'fresh-draft-owner' : null)
+            sessionDriftReason() ??
+            (refuseSendAfterEndpointMove(startingDraftOwner, options?.submission_id) ||
+            freshDraftSendOwnerMoved(startingDraftOwner)
+              ? 'fresh-draft-owner'
+              : null)
 
           if (createNullDrift) {
             console.warn('[submit-drift-abort]', createNullDrift, { phase: 'post-create-null' })
@@ -1311,6 +1318,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         return createdId
       }
+
+      const createdForDraft = !sessionId
 
       if (!sessionId) {
         const createdRuntimeId = await createSessionForSubmit()
@@ -1415,7 +1424,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const journaled = journalPreparedSubmission(retainedKey, retryKeyForTarget, prepared)
         if (!sendSurvivesUnjournaled(prepared, rawText, options, Boolean(retained))) { await journaled }
 
-        if (sessionDriftReason()) {
+        // A new chat's owner dialed another endpoint since Enter: its words stay off that one.
+        if (
+          sessionDriftReason() ||
+          (createdForDraft && refuseSendAfterEndpointMove(startingDraftOwner, options?.submission_id))
+        ) {
           return abortForSessionSwitch(liveSessionId)
         }
 

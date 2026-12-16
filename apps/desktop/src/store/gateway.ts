@@ -24,6 +24,7 @@ import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
 import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
+import { freshDraftOwnerKey, noteFreshDraftOwnerEndpoint, PROFILE_DOOR_DRAFT_SOURCE } from '@/store/fresh-draft-owners'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import { publishActiveConnection, publishRider, republishPrimaryConnection } from '@/store/gateway-active-connection'
 import {
@@ -570,6 +571,12 @@ async function openSecondary(entry: Secondary, wake = false): Promise<void> {
           )
 
     entry.connection = conn
+
+    // A profile's own door resolved: if it now reaches another endpoint than it last dialed, the
+    // drafts typed for it go now, before this socket can carry them.
+    if (!entry.connectionId) {
+      noteFreshDraftOwnerEndpoint(freshDraftOwnerKey(PROFILE_DOOR_DRAFT_SOURCE, normKey(entry.profile)), conn?.baseUrl ?? '')
+    }
 
     const wsDeps =
       entry.connectionId && desktop.getGatewayWsUrlFor

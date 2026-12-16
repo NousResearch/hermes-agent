@@ -1537,6 +1537,21 @@ def sdk_httpx():
     return None
 
 
+def _server_sent_hint(result, snake: str, camel: str):
+    """Return a SEP-2549 cache hint only when the server actually sent it.
+
+    mcp 2.x result models declare ``ttl_ms=0`` / ``cache_scope="private"`` as Pydantic defaults,
+    so reading the attribute unconditionally records SDK defaults as if the server had sent
+    them (a recorded ``ttl_ms=0`` expires every schema cache entry immediately).
+    """
+    if isinstance(result, dict):
+        return result.get(snake, result.get(camel))
+    fields = getattr(result, "model_fields_set", None)
+    if isinstance(fields, (set, frozenset)) and snake not in fields and camel not in fields:
+        return None
+    return mcp_field(result, snake, camel)
+
+
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                               cache_meta_out: Optional[dict] = None):
     """Drain a paginated ``list_*`` call by following ``nextCursor``; ``cache_meta_out`` gets the
@@ -1571,7 +1586,7 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
                 result = await list_method(cursor=cursor)
         if cache_meta_out is not None and not items:
             for key, snake, camel in (("ttl_ms", "ttl_ms", "ttlMs"), ("cache_scope", "cache_scope", "cacheScope")):
-                hint = mcp_field(result, snake, camel)
+                hint = _server_sent_hint(result, snake, camel)
                 if hint is not None:
                     cache_meta_out[key] = hint
         items.extend(getattr(result, items_attr, None) or [])

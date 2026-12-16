@@ -92,7 +92,7 @@ def test_summary_failure_fallback_and_anti_growth_salvage_keep_the_restored_body
     """Summarizer down -> static fallback handoff still restores the body; the commit-site salvage that elides a long
     handoff to its head keeps the restored section (appended last) instead of cutting it off."""
     from agent.context_compressor import salvage_grown_transcript
-    body = "REQUIRED-RULE-7: field ids are integers " + "keep " * 600 + f"\n\n{RESTORED_HEADING}\nExample."
+    body = "REQUIRED-RULE-7: field ids are integers " + "keep " * 2000 + f"\n\n{RESTORED_HEADING}\nExample."
     _make_skill("required-skill", body)
     comp = _compressor(["required-skill"])
     with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summarizer exploded")):
@@ -108,6 +108,8 @@ def test_summary_failure_fallback_and_anti_growth_salvage_keep_the_restored_body
     salvaged = salvage_grown_transcript(original, compressed, budget=10**9)
     assert salvaged is not None and _texts(salvaged).count("REQUIRED-RULE-7: field ids are integers") == 1
     assert body in _texts(salvaged)
+    assert "Fix the schema." in _texts(salvaged)
+    assert salvage_grown_transcript(original, compressed, budget=1) is None
 
 
 def test_required_reads_obey_child_access_and_stop_before_advisors():

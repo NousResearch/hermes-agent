@@ -250,10 +250,11 @@ def elide_keeping_skill_safety_rule(content: str, limit: int, restored_chars: in
     from agent.context_compressor import _SUMMARY_END_MARKER
     from agent.subagents.required_context import split_restored
     content, restored = split_restored(content, _SUMMARY_END_MARKER, restored_chars)
+    # The cap is for progress, not the separately budgeted skill bodies. The caller
+    # rejects the entire candidate if the combined transcript would not shrink.
     if SKILL_SAFETY_RULE not in content:
-        return elide(content, limit - len(restored)) + restored
-    rule = _SKILL_SAFETY_SUFFIX + restored
-    return elide(without_skill_safety_rule(content), limit - len(rule)) + rule
+        return elide(content, limit) + restored
+    return elide(without_skill_safety_rule(content), limit - len(_SKILL_SAFETY_SUFFIX)) + _SKILL_SAFETY_SUFFIX + restored
 
 
 def with_pruned_row_skill_safety_rule(original: list[dict[str, Any]], pruned: list[dict[str, Any]]) -> list[dict[str, Any]]:

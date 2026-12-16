@@ -1196,6 +1196,7 @@ export function useMainApp(gw: GatewayClient) {
           attachClipboardImage: composerActions.attachClipboardImage,
           attachImagePath: composerActions.attachImagePath,
           appendPaste: composerActions.appendPaste,
+          submitAfterPaste: composerActions.submitAfterPaste,
           appendText: composerActions.appendText,
           attachImagePaths: composerActions.attachImagePaths,
           enqueue: composerActions.enqueue,

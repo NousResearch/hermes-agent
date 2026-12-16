@@ -686,7 +686,22 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
     []
   )
 
+  const promptOverlay =
+    overlay.approval ||
+    overlay.billing ||
+    overlay.clarify ||
+    overlay.confirm ||
+    overlay.connection ||
+    overlay.rewind ||
+    overlay.subscription
+
   useInput((ch, key, event) => {
+    // A local key can precede TextInput's batched onChange. Cancel a delayed
+    // Enter now, before a paste or restore can send through that window.
+    if (!key.return && cRefs.inputGeneration) {
+      cRefs.inputGeneration.current++
+    }
+
     const live = getUiState()
     const isVoiceKey = key.escape && isVoiceToggleKey(key, ch, voice.recordKey)
     const now = Date.now()
@@ -730,19 +745,10 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // answering felt like the prompt had locked the entire UI.  Explicitly
       // skip the prompt-overlay early-return for scroll keys so they fall
       // through to the wheel / PageUp / Shift+arrow handlers below.
-      const promptOverlay =
-        overlay.approval ||
-        overlay.billing ||
-        overlay.clarify ||
-        overlay.confirm ||
-        overlay.connection ||
-        overlay.rewind ||
-        overlay.subscription
-
       const fallThroughForScroll = promptOverlay && shouldFallThroughForScroll(key)
 
       // Default-mode backtrack browses the real transcript: ↑↓/jk scroll it a row.
-      const browseRow = overlay.rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0
+      const browseRow = $overlayState.get().rewind && !NATIVE_MODE ? browseScrollRow(ch, key) : 0
 
       if (browseRow) {
         return scrollTranscript(browseRow)

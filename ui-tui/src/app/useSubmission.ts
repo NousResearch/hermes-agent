@@ -538,6 +538,10 @@ export function useSubmission(opts: UseSubmissionOptions) {
 
   const submit = useCallback(
     (value: string) => {
+      if (!/^[/!]/.test(value.trimStart()) && composerRefs.deferRestoreSubmit?.current?.(value)) {
+        return
+      }
+
       if (composerState.completions.length) {
         const row = composerState.completions[composerState.compIdx]
 

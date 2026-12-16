@@ -67,8 +67,10 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
   let composer!: ReturnType<typeof useComposerState>
   let submission!: ReturnType<typeof useSubmission>
 
+  const submitRef = { current: vi.fn() }
+
   function Harness() {
-    composer = useComposerState({ gw, submitRef: { current: vi.fn() }, sys } as any)
+    composer = useComposerState({ gw, submitRef, sys } as any)
     submission = useSubmission({
       appendMessage: () => {},
       composerActions: composer.actions,
@@ -77,7 +79,7 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
       gw,
       setLastUserMsg: () => {},
       slashRef: { current: () => true },
-      submitRef: { current: () => {} },
+      submitRef,
       sys
     } as any)
 
@@ -97,6 +99,7 @@ function mount(request: (method: string, params: any) => Promise<unknown>) {
     session: { newSession: vi.fn(), resumeById: vi.fn() },
     composer: {
       appendPaste: (t: string) => composer.actions.appendPaste(t),
+      submitAfterPaste: composer.actions.submitAfterPaste,
       appendText: (t: string) => composer.actions.appendText(t),
       attachImagePath: (p: string) => composer.actions.attachImagePath(p),
       attachImagePaths: (p: string[], o?: any) => composer.actions.attachImagePaths(p, o),
@@ -181,6 +184,38 @@ describe('a browse paste still resolving belongs to the draft it was typed into'
     expect(sys).not.toHaveBeenCalled()
   })
 
+  it('browse Enter waits for the paste and suffix, but never sends edits made after Enter', async () => {
+    const releases = held()
+    const { composer, slash } = mount(rpc)
+
+    slash('/rewind')
+    await settle()
+    const browse = $overlayState.get().rewind!
+    const enter = vi.fn()
+
+    composer().refs.submitRef.current = enter
+
+    browse.onPaste('/shots/shot.png')
+    browse.onType('f')
+    browse.onComposerEnter()
+    await flush()
+    expect(enter).not.toHaveBeenCalled()
+    releases[0]!()
+    await settle()
+    expect(enter).toHaveBeenCalledWith(expect.stringMatching(/\[\[ Image 1 \]\].*f$/))
+    composer().refs.submitRef.current = enter
+
+    browse.onPaste('/shots/shot.png')
+    browse.onComposerEnter()
+    await flush()
+    composer().actions.setInput('not ready')
+    await settle()
+    composer().refs.submitRef.current = enter
+    releases[1]!()
+    await settle()
+    expect(enter).toHaveBeenCalledOnce()
+  })
+
   it('control: typing on in the same draft keeps the paste and the keys, in order', async () => {
     const releases = held()
     const { composer } = mount(rpc)
@@ -235,6 +270,44 @@ describe('an armed edit through the real submit path', () => {
 
     return harness
   }
+
+  it.each([false, true])('Enter waits for every image and respects cancellation (cancel: %s)', async cancel => {
+    const releases: Array<() => void> = []
+    const content = 'question\n\n[Image attached at: /shots/a.png]\n[Image attached at: /shots/b.png]'
+
+    vi.mocked(stageImagePath).mockImplementation(path => new Promise(done => releases.push(() => done(staged(path) as any))))
+    const { composer, gw, send, slash, submit } = mount(async method => method === 'session.resume'
+      ? { ...resume, messages: [{ role: 'user', content, row_id: 11 }] }
+      : { session_id: 'A', operation: 'rewind', revision: 8, execution_generation: 4, rewound_count: 2 })
+
+    slash('/rewind')
+    await settle()
+    const browse = $overlayState.get().rewind!
+
+    browse.onEdit(browse.targets[0]!)
+    await settle()
+    expect(composer().state.input).toBe('question')
+    await submit().submit(composer().state.input)
+    releases[0]!()
+    await settle()
+    expect(gw.request.mock.calls.map(([method]: string[]) => method)).not.toContain('session.mutate')
+    expect(send).not.toHaveBeenCalled()
+    if (cancel) {
+      $pendingRewind.set(null)
+    }
+
+    releases[1]!()
+    await settle()
+    expect(gw.request.mock.calls.filter(([method]: string[]) => method === 'session.mutate')).toHaveLength(cancel ? 0 : 1)
+    if (cancel) {
+      expect(send).not.toHaveBeenCalled()
+
+      return
+    }
+
+    expect(send).toHaveBeenCalledOnce()
+    expect(send.mock.calls[0]![4].attachments.map((a: { path: string }) => a.path)).toEqual(['/cache/a.png', '/cache/b.png'])
+  })
 
   it('a refused rewind puts the whole draft back: text with chips, both images and the paste body, still armed', async () => {
     const { composer, send, submit } = await armWithChips(1)

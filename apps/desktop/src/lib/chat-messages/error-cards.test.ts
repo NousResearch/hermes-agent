@@ -119,4 +119,6 @@ it('turns a card a later reply got past into a resolved history line, and keeps 
   expect(retireSupersededErrorCards(active, route)).toBe(active)
   const streaming = [user('u1', 1), failed('a1', busy), { ...reply('a2'), pending: true }]
   expect(retireSupersededErrorCards(streaming, route)).toBe(streaming)
+  const interim = [user('u1', 1), failed('a1', busy), { ...reply('a2'), pending: false, interim: true }]
+  expect(retireSupersededErrorCards(interim, route)).toBe(interim)
 })

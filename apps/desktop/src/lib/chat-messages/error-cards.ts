@@ -30,6 +30,7 @@ const isCompletedReply = (message: ChatMessage): boolean =>
   !message.hidden &&
   !message.error &&
   !message.pending &&
+  !message.interim &&
   message.parts.some(part => part.type === 'text' && part.text.trim().length > 0)
 
 const resolvedCopies = new WeakMap<ChatMessage, ChatMessage>()

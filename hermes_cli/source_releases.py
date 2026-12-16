@@ -23,7 +23,16 @@ _SHA = re.compile(r"[0-9a-f]{40}")
 
 
 def source_repository(git_cmd=None, cwd=None) -> str:
-    """GitHub forks own their releases; other origins must mirror official tags."""
+    """GitHub forks own their releases; other origins must mirror official tags.
+
+    A GitHub ``updates.repo_url`` wins over the checkout's origin: ``hermes update``
+    re-points origin at it before fetching, so releases must come from it too.
+    """
+    from hermes_cli.update_source import configured_repository
+
+    configured = configured_repository()
+    if configured:
+        return configured
     if git_cmd is not None:
         from hermes_cli.source_check import source_git_env
 

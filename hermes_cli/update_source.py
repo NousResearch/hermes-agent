@@ -1,0 +1,129 @@
+"""``updates.repo_url``: choose the Git repository ``hermes update`` pulls from.
+
+Empty (the default) keeps today's behaviour: the checkout's own ``origin`` decides,
+and a fork's ``main`` is synced with the official repository. A configured URL is
+authoritative: ``hermes update`` points ``origin`` at it before fetching, the
+release/channel resolver reads releases from it, and the fork-to-upstream sync is
+skipped, so the install follows that repository and nothing else.
+
+Accepted values: ``owner/repo`` (GitHub shorthand), ``https://...``, ``ssh://...``
+and scp-style ``git@host:owner/repo.git``. Anything else (including values that
+start with ``-`` and could be read as a git option) is rejected with a warning and
+the update falls back to the checkout's current ``origin``.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import subprocess
+from pathlib import Path
+from typing import Optional
+
+logger = logging.getLogger(__name__)
+
+CONFIG_KEY = "updates.repo_url"
+_WARNED: set[str] = set()
+
+_SHORTHAND = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$")
+_HTTPS = re.compile(r"^https://[A-Za-z0-9.-]+(?::\d+)?/[^\s]+$")
+_SSH = re.compile(r"^ssh://[^\s@/]+@[A-Za-z0-9.-]+(?::\d+)?/[^\s]+$")
+_SCP = re.compile(r"^[A-Za-z0-9_.-]+@[A-Za-z0-9.-]+:[^\s/][^\s]*$")
+
+
+def normalize_repo_url(value: object) -> Optional[str]:
+    """Return a fetchable URL for *value*, ``None`` for empty, ``ValueError`` for invalid."""
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{CONFIG_KEY} must be a string, got {type(value).__name__}")
+    text = value.strip()
+    if not text:
+        return None
+    if text.startswith("-") or any(ch.isspace() for ch in text):
+        raise ValueError(f"{CONFIG_KEY} is not a valid repository URL: {text!r}")
+    match = _SHORTHAND.fullmatch(text)
+    if match and match[1] not in {".", ".."} and match[2] not in {".", ".."}:
+        return f"https://github.com/{match[1]}/{match[2]}.git"
+    if _HTTPS.fullmatch(text) or _SSH.fullmatch(text) or _SCP.fullmatch(text):
+        return text
+    raise ValueError(
+        f"{CONFIG_KEY} must be owner/repo, an https:// URL, an ssh:// URL or git@host:path; got {text!r}")
+
+
+def github_repository(url: Optional[str]) -> Optional[str]:
+    """``owner/repo`` when *url* is a github.com repository URL, else ``None``."""
+    if not url:
+        return None
+    from hermes_cli.source_releases import _GITHUB_ORIGIN
+
+    match = _GITHUB_ORIGIN.fullmatch(url.strip())
+    return match[1] if match else None
+
+
+def _same_repo(a: Optional[str], b: Optional[str]) -> bool:
+    if not a or not b:
+        return False
+
+    def _norm(url: str) -> str:
+        return url.strip().rstrip("/").removesuffix(".git").lower()
+
+    ga, gb = github_repository(a), github_repository(b)
+    if ga and gb:  # https and ssh spellings of one GitHub repo are the same source
+        return ga.lower() == gb.lower()
+    return _norm(a) == _norm(b)
+
+
+def configured_repo_url(config: Optional[dict] = None) -> Optional[str]:
+    """The validated ``updates.repo_url``, or ``None`` when unset/invalid (never raises)."""
+    try:
+        if config is None:
+            from hermes_cli.config import load_config
+
+            config = load_config() or {}
+        updates = config.get("updates") if isinstance(config, dict) else None
+        raw = updates.get("repo_url") if isinstance(updates, dict) else None
+        return normalize_repo_url(raw)
+    except ValueError as exc:
+        if str(exc) not in _WARNED:
+            _WARNED.add(str(exc))
+            print(f"⚠ Ignoring {CONFIG_KEY}: {exc}")
+        return None
+    except Exception:  # config unreadable: behave as if unset, keep the traceback for debugging
+        logger.debug("Could not read %s", CONFIG_KEY, exc_info=True)
+        return None
+
+
+def configured_repository(config: Optional[dict] = None) -> Optional[str]:
+    """``owner/repo`` of a configured GitHub source (release lookups need a GitHub repo)."""
+    return github_repository(configured_repo_url(config))
+
+
+def apply_configured_origin(git_cmd: list[str], root: Path, run=None,
+                            config: Optional[dict] = None) -> Optional[str]:
+    """Point ``origin`` at ``updates.repo_url``; return the URL when one is configured.
+
+    ``run(git_cmd, args)`` defaults to a plain ``subprocess.run`` in *root*. A failure to
+    rewrite the remote is reported and the configured URL is NOT returned, so the
+    caller keeps treating the checkout by its real origin.
+    """
+    url = configured_repo_url(config)
+    if url is None:
+        return None
+    if run is None:
+        def run(gc, args):
+            return subprocess.run([*gc, *args], cwd=root, capture_output=True, timeout=30,
+                                  text=True, encoding="utf-8", errors="replace",
+                                  stdin=subprocess.DEVNULL, check=False)
+    current = run(git_cmd, ["remote", "get-url", "origin"])
+    current_url = (current.stdout or "").strip() if current.returncode == 0 else None
+    if _same_repo(current_url, url):
+        return url
+    verb = ["set-url", "origin", url] if current_url else ["add", "origin", url]
+    result = run(git_cmd, ["remote", *verb])
+    if result.returncode != 0:
+        print(f"⚠ Could not point origin at {CONFIG_KEY} ({url}): {(result.stderr or '').strip()}")
+        return None
+    print(f"→ Update source changed by {CONFIG_KEY}:")
+    print(f"    was: {current_url or '(no origin)'}")
+    print(f"    now: {url}")
+    return url

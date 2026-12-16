@@ -11,6 +11,7 @@ import errno
 import json
 import logging
 import os
+import random
 import re
 import subprocess
 import sys
@@ -538,7 +539,7 @@ from cron.scheduler_bookkeeping import (
     _BoundedCronSessionDB, _classify_delivery_outcome, end_and_release_cron_session)
 from cron.fire_claim_loss import adopt_worker_fire_claim, record_discarded_result
 from cron.cancellation import (CancelRequest, _CancelEventLike, _CombinedCancelEvent, cancel_reason,
-                               clear_cancel, finish_lost_execution,
+                               clear_cancel, finish_cancelled_run, finish_lost_execution,
                                run_job_unless_cancelled as _run_job_unless_cancelled)
 from cron.scheduler_turn_verdict import CRON_FAILURE_MARKER, _cron_failure_marker_error, refused_turn_error
 
@@ -2715,6 +2716,32 @@ def run_one_job(
 
 _OWNERSHIP_LOST_INTERRUPTED = "Interrupted by shutdown before terminal completion."
 
+# How often a jitter delay re-checks cancellation.
+_JITTER_POLL_SECONDS = 1.0
+
+
+def _wait_for_jitter(job: dict, cancel_event: Optional[_CancelEventLike]) -> bool:
+    """Delay a scheduled run by a random 0..``jitter_seconds`` before any work starts.
+
+    Spreads jobs that share a schedule so they don't all hit a provider in the same second. The
+    run has already claimed its slot, so waiting is just a run that starts late. Manual runs (no
+    scheduled instant) never wait. False if the run was cancelled during the delay.
+    """
+    max_delay = job.get("jitter_seconds")
+    if not max_delay or not job.get("_scheduled_instant"):
+        return True
+    try:
+        delay = random.uniform(0, int(max_delay))
+    except (TypeError, ValueError):
+        return True
+    logger.info("Job '%s': jitter, starting in %.0fs", job.get("name") or job["id"], delay)
+    deadline = time.monotonic() + delay
+    while (remaining := deadline - time.monotonic()) > 0:
+        if cancel_event is not None and cancel_event.is_set():
+            return False
+        time.sleep(min(_JITTER_POLL_SECONDS, remaining))
+    return not (cancel_event is not None and cancel_event.is_set())
+
 
 def _record_fire_ownership_lost(
     job: dict, fire_owner: Optional[str], execution_id: str,
@@ -3156,6 +3183,12 @@ def _run_one_job_body(
             "execution_id": execution_id}
         if fence.cancel_event is not None:
             _run_kwargs["cancel_event"] = fence.cancel_event
+        if not _wait_for_jitter(job, fence.cancel_event):
+            if fence.operator_cancelled():
+                finish_cancelled_run(job, execution_id, fire_owner)
+            else:
+                _record_fire_ownership_lost(job, fire_owner, execution_id)
+            return True
         outcome = _run_job_unless_cancelled(
             run_job, job, _run_kwargs, _teardown_deferred, fence, execution_id, fire_owner)
         if outcome is None:  # an operator cancel stopped it and is already booked

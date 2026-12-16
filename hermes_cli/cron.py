@@ -258,6 +258,7 @@ def _job_rows(job: dict[str, Any]) -> list[tuple[str, str]]:
          if job.get("no_agent") else ""),
         ("Timezone", job.get("timezone")),
         ("Grace", f"{job['grace_minutes']} min" if job.get("grace_minutes") is not None else ""),
+        ("Jitter", f"up to {job['jitter_seconds']}s" if job.get("jitter_seconds") else ""),
         ("Workdir", job.get("workdir")),
         ("Python", job.get("interpreter")),
         ("Last run", f"{job.get('last_run_at', '?')}  {_last_run_display(job)}"
@@ -812,8 +813,8 @@ _JOB_ARG_FIELDS = (("name", "name"), ("deliver", "deliver"), ("failure_deliver",
                    ("monitor_script", "monitor_script"), ("monitor_url", "monitor_url"),
                    ("continuity", "continuity"), ("reasoning_effort", "reasoning_effort"),
                    ("interpreter", "interpreter"), ("timezone", "timezone"),
-                   ("grace_minutes", "grace_minutes"), ("catch_up", "catch_up"),
-                   ("wrap_response", "wrap_response"))
+                   ("grace_minutes", "grace_minutes"), ("jitter_seconds", "jitter_seconds"),
+                   ("catch_up", "catch_up"), ("wrap_response", "wrap_response"))
 
 
 def _job_api_kwargs(args) -> dict[str, Any]:

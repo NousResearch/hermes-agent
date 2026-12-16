@@ -88,16 +88,19 @@ def _env_int(name: str, default: int, *, minimum: int = 0) -> int:
 
 
 def _git_out(cwd: Path, *args: str, timeout: int = 30) -> Optional[str]:
-    """Run ``git -C cwd args`` and return stripped stdout, or ``None`` on any failure / empty output."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(cwd), *args],
-            capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=timeout, check=False,
-        )
-    except Exception:
-        return None
-    if result.returncode != 0:
+    """Run ``git -C cwd args`` and return stripped stdout, or ``None`` on any failure / empty output.
+
+    Via :func:`bounded_probe_run` (not a bare ``subprocess.run``): that helper already defaults
+    ``stdin`` to DEVNULL and, on a timeout, tree-kills the whole process group/job instead of just
+    the direct child. A bare ``subprocess.run(timeout=)`` inherits this call's own stdin (the
+    synchronous frame pipe inside a managed kanban worker) and, on Windows, its post-timeout
+    cleanup kills only the ``git.exe`` launcher shim while the real ucrt64 ``git.exe`` keeps the
+    captured pipes open — the timeout then never actually fires (t_36e26036).
+    """
+    from hermes_cli._subprocess_compat import bounded_probe_run, noninteractive_git_env
+
+    result = bounded_probe_run(["git", "-C", str(cwd), *args], timeout=timeout, env=noninteractive_git_env())
+    if result is None or result.returncode != 0:
         return None
     return (result.stdout or "").strip() or None
 

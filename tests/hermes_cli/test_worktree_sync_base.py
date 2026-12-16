@@ -128,14 +128,14 @@ class TestResolveWorktreeBaseStartupCost:
         _run(["git", "fetch", "origin", "main"], clone)
 
         calls = []
-        real_run = subprocess.run
+        real_git = worktree_ops._git
 
-        def spy(args, **kw):
+        def spy(args, cwd, *a, **kw):
             if isinstance(args, (list, tuple)) and "fetch" in args:
                 calls.append(list(args))
-            return real_run(args, **kw)
+            return real_git(args, cwd, *a, **kw)
 
-        monkeypatch.setattr(subprocess, "run", spy)
+        monkeypatch.setattr(worktree_ops, "_git", spy)
         base_ref, label = worktree_ops._resolve_worktree_base(str(clone))
         assert base_ref == "origin/main"
         assert "fetched" in label and "ago" in label
@@ -160,16 +160,16 @@ class TestResolveWorktreeBaseStartupCost:
         not cascade into a second fetch or blow up."""
         clone, _remote_head, stale_local_head = remote_and_clone
 
-        real_run = subprocess.run
+        real_git = worktree_ops._git
         fetches = []
 
-        def stall_fetches(args, **kw):
+        def stall_fetches(args, cwd, *a, **kw):
             if isinstance(args, (list, tuple)) and "fetch" in args:
                 fetches.append(list(args))
                 raise subprocess.TimeoutExpired(cmd=args, timeout=kw.get("timeout", 5))
-            return real_run(args, **kw)
+            return real_git(args, cwd, *a, **kw)
 
-        monkeypatch.setattr(subprocess, "run", stall_fetches)
+        monkeypatch.setattr(worktree_ops, "_git", stall_fetches)
         start = time.monotonic()
         base_ref, label = worktree_ops._resolve_worktree_base(str(clone))
         elapsed = time.monotonic() - start

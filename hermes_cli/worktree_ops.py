@@ -19,7 +19,12 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional
 
-from hermes_cli._subprocess_compat import kill_process_tree, noninteractive_git_env
+from hermes_cli._subprocess_compat import (
+    kill_and_drain,
+    kill_process_tree,
+    noninteractive_git_env,
+    windows_hide_flags,
+)
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
@@ -32,9 +37,39 @@ def _cprint(text: str) -> None:
 
 
 def _git(args, cwd, timeout: float = 10, **kwargs):
-    """Run ``git *args`` in *cwd* capturing UTF-8 text; raises like ``subprocess.run``."""
-    return subprocess.run(["git", *args], capture_output=True, text=True, encoding="utf-8",  # noqa: PLW1510 -- forwarding wrapper: callers pass subprocess kwargs via **kwargs (check may arrive through it); an explicit check=False would raise TypeError
-                          errors="replace", timeout=timeout, cwd=cwd, **kwargs)
+    """Run ``git *args`` in *cwd* capturing UTF-8 text; raises like ``subprocess.run``.
+
+    ``stdin`` defaults to :data:`subprocess.DEVNULL` and ``env`` to
+    :func:`noninteractive_git_env` unless the caller overrides either. Undefaulted, this
+    inherits whatever stdin the calling process has; inside a managed kanban worker that is the
+    synchronous frame pipe (``gateway/session_managed_worker.py``), so a git child that waits on
+    stdin (it never does here, but nothing stopped it) would block on an end nobody writes to.
+    The timeout is also made REAL on Windows via a bounded ``communicate()`` + whole-process-tree
+    kill (:func:`hermes_cli._subprocess_compat.kill_and_drain`, the same helper
+    ``noninteractive_repo_git_env``'s probes use): plain ``subprocess.run(timeout=)`` only kills
+    the ``hermes\\git\\cmd\\git.exe`` launcher shim there, so the real ucrt64 ``git.exe`` keeps the
+    captured pipes open and ``run()``'s own post-timeout ``communicate()`` then waits with no
+    bound of its own, well past the nominal *timeout* (t_36e26036: a 10s gate check hung 420s and
+    left orphaned ``git.exe`` processes behind it).
+    """
+    check = kwargs.pop("check", False)
+    input_data = kwargs.pop("input", None)
+    kwargs.setdefault("stdin", subprocess.PIPE if input_data is not None else subprocess.DEVNULL)
+    kwargs.setdefault("env", noninteractive_git_env())
+    kwargs.setdefault("creationflags", windows_hide_flags())
+    cmd = ["git", *args]
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             encoding="utf-8", errors="replace", cwd=cwd, **kwargs)
+    try:
+        stdout, stderr = proc.communicate(input=input_data, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        drained = kill_and_drain(proc, 1)
+        out, err = drained if drained else ("", "")
+        raise subprocess.TimeoutExpired(cmd, timeout, output=out, stderr=err)
+    result = subprocess.CompletedProcess(cmd, proc.returncode, stdout, stderr)
+    if check and proc.returncode:
+        raise subprocess.CalledProcessError(proc.returncode, cmd, stdout, stderr)
+    return result
 
 
 def _git_out(args, cwd, timeout: float = 10, **kwargs) -> Optional[str]:

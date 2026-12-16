@@ -125,6 +125,7 @@ let offerTimer: number | null = null
 let offerTimerFor: FreeTierStatus | null = null
 let offerTimerRoute: () => boolean = () => false
 let offerClaiming = false
+let heldOffer: { isCurrent: () => boolean; kind: FreeTierOfferKind } | null = null
 
 function clearOfferTimer() {
   if (offerTimer !== null) {
@@ -148,6 +149,7 @@ export const noteFreeTierAppConnected = noteFreeTierTurnComplete
 
 /** Stop a pending offer timer (the dialog owner unmounted). */
 export function stopFreeTierOffer() {
+  heldOffer = null
   clearOfferTimer()
 }
 
@@ -180,6 +182,11 @@ export function syncFreeTierOffer(status: FreeTierStatus | null, requestGateway:
   }
 
   clearOfferTimer()
+  // The backend already consumed the due time. Resume a held claim before checking for another.
+  if (showClaimedOffer()) {
+    return
+  }
+
   const due = dueOffer(status)
 
   if (due === null) {
@@ -217,12 +224,30 @@ const offerBlocked = () =>
   $localModelOfferPending.get() ||
   $freeTierSignIn.get().status !== 'closed'
 
+// The dialog owner re-syncs when the last app window closes. Explicit sign-in takes precedence.
+function showClaimedOffer(): boolean {
+  if (!heldOffer?.isCurrent() || $freeTierSignIn.get().status !== 'closed') {
+    heldOffer = null
+
+    return false
+  }
+
+  if (!offerBlocked()) {
+    const { kind } = heldOffer
+    heldOffer = null
+    set({ kind, status: 'offer' })
+  }
+
+  return true
+}
+
 async function claimFreeTierOffer(requestGateway: FreeTierRequester, kind: FreeTierOfferKind) {
   if (offerBlocked()) {
     return
   }
 
   const isCurrent = sameGatewayRoute()
+  const generation = attempt
   offerClaiming = true
   let claimed: boolean
 
@@ -241,8 +266,9 @@ async function claimFreeTierOffer(requestGateway: FreeTierRequester, kind: FreeT
     return
   }
 
-  if (claimed && $freeTierSignIn.get().status === 'closed') {
-    set({ kind, status: 'offer' })
+  if (claimed) {
+    heldOffer = { isCurrent: () => isCurrent() && generation === attempt, kind }
+    showClaimedOffer()
   }
 
   // The claim settled the offer either way; re-read so the cached due time drops.

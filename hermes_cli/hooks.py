@@ -25,11 +25,14 @@ def hooks_command(args) -> None:
 # list
 # ---------------------------------------------------------------------------
 
-def _cmd_list(_args) -> None:
+def _cmd_list(args) -> None:
     from hermes_cli.config import load_config
     from agent import outbound_webhooks, shell_hooks
 
     cfg = load_config()
+    effective_consent = shell_hooks._resolve_effective_accept(
+        cfg, bool(getattr(args, "accept_hooks", False)),
+    )
     specs = shell_hooks.iter_configured_hooks(cfg)
     outbound = outbound_webhooks.iter_configured_targets(cfg)
 
@@ -52,7 +55,12 @@ def _cmd_list(_args) -> None:
             print(f"  [{event}]")
             for spec in by_event[event]:
                 is_approved = (spec.event, spec.command) in approved
-                status = "✓ allowed" if is_approved else "✗ not allowlisted"
+                if is_approved:
+                    status = "✓ allowed"
+                elif effective_consent:
+                    status = "✓ auto-approved (not allowlisted)"
+                else:
+                    status = "✗ not allowlisted"
                 print(f"    - {spec.command}{_matcher_part(spec)} (timeout={spec.timeout}s, {status})")
                 entry = shell_hooks.allowlist_entry_for(spec.event, spec.command) if is_approved else None
                 if entry and entry.get("approved_at"):
@@ -280,24 +288,28 @@ def _cmd_revoke(args) -> None:
     )
 
 
-def _cmd_doctor(_args) -> None:
+def _cmd_doctor(args) -> None:
     from hermes_cli.config import load_config
     from agent import shell_hooks
 
-    specs = shell_hooks.iter_configured_hooks(load_config())
+    cfg = load_config()
+    specs = shell_hooks.iter_configured_hooks(cfg)
     if not specs:
         print("No shell hooks configured — nothing to check.")
         return
+    effective_consent = shell_hooks._resolve_effective_accept(
+        cfg, bool(getattr(args, "accept_hooks", False)),
+    )
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
     problems = 0
     for spec in specs:
         print(f"  [{spec.event}] {spec.command}")
-        problems += _doctor_one(spec, shell_hooks)
+        problems += _doctor_one(spec, shell_hooks, effective_consent=effective_consent)
         print()
     print(f"{problems} issue(s) found.  Fix before relying on these hooks." if problems else "All shell hooks look healthy.")
 
 
-def _doctor_one(spec, shell_hooks) -> int:
+def _doctor_one(spec, shell_hooks, *, effective_consent: bool = False) -> int:
     problems = 0
     # 1. Script exists and is executable
     if shell_hooks.script_is_executable(spec.command):
@@ -310,6 +322,11 @@ def _doctor_one(spec, shell_hooks) -> int:
     entry = shell_hooks.allowlist_entry_for(spec.event, spec.command)
     if entry:
         print(f"      ✓ allowlisted (approved {entry.get('approved_at', '?')})")
+    elif effective_consent:
+        print(
+            "      ✓ auto-approved (not allowlisted) — an opt-in consent channel "
+            "allows this hook at runtime"
+        )
     else:
         problems += 1
         print("      ✗ not allowlisted — hook will NOT fire at runtime "
@@ -328,9 +345,15 @@ def _doctor_one(spec, shell_hooks) -> int:
     # would execute every script in a freshly-pulled config before the user reviewed it, which
     # contradicts the documented workflow ("spot newly-added hooks *before they register*").
     if not entry:
-        print("      ℹ skipped JSON smoke test — not allowlisted yet. "
-              "Approve the hook first (via TTY prompt or --accept-hooks), "
-              "then re-run `hermes hooks doctor`.")
+        if effective_consent:
+            print(
+                "      ℹ skipped JSON smoke test — not allowlisted; doctor only runs "
+                "hooks with an explicit allowlist entry."
+            )
+        else:
+            print("      ℹ skipped JSON smoke test — not allowlisted yet. "
+                  "Approve the hook first (via TTY prompt or --accept-hooks), "
+                  "then re-run `hermes hooks doctor`.")
     elif shell_hooks.script_is_executable(spec.command):
         result = shell_hooks.run_once(spec, _DEFAULT_PAYLOADS.get(spec.event, {"extra": {}}))
         if result.get("timed_out"):

@@ -341,7 +341,8 @@ impl CdpClient {
             )
             .await
             .map_err(|error| {
-                HermesError::Protocol(format!("CDP WebSocket handshake failed: {error}"))
+                let detail = sanitize_cdp_error_text(&error.to_string());
+                HermesError::Protocol(format!("CDP WebSocket handshake failed: {detail}"))
             })?;
             Ok::<CdpSocket, HermesError>(socket)
         };
@@ -577,9 +578,7 @@ impl CdpClient {
                 }
                 Message::Pong(_) | Message::Frame(_) => continue,
                 Message::Close(frame) => {
-                    return Err(HermesError::Cancelled(format!(
-                        "CDP WebSocket closed by peer: {frame:?}"
-                    )));
+                    return Err(websocket_close_error(frame.as_ref()));
                 }
             };
             match parse_inbound_message(&text_payload, id, &mut fetch_reply_ids)? {
@@ -1252,15 +1251,18 @@ impl BrowserContextRegistry {
 pub async fn discover_version(config: &CdpConfig) -> HermesResult<CdpVersion> {
     let value = discovery_get(config, "/json/version").await?;
     serde_json::from_value(value).map_err(|error| {
-        HermesError::Protocol(format!("invalid CDP /json/version response: {error}"))
+        let detail = sanitize_cdp_error_text(&error.to_string());
+        HermesError::Protocol(format!("invalid CDP /json/version response: {detail}"))
     })
 }
 
 /// Query browser targets with redirects disabled.
 pub async fn list_targets(config: &CdpConfig) -> HermesResult<Vec<CdpTarget>> {
     let value = discovery_get(config, "/json/list").await?;
-    serde_json::from_value(value)
-        .map_err(|error| HermesError::Protocol(format!("invalid CDP /json/list response: {error}")))
+    serde_json::from_value(value).map_err(|error| {
+        let detail = sanitize_cdp_error_text(&error.to_string());
+        HermesError::Protocol(format!("invalid CDP /json/list response: {detail}"))
+    })
 }
 
 async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
@@ -1312,7 +1314,8 @@ async fn discovery_get(config: &CdpConfig, path: &str) -> HermesResult<Value> {
             bytes.extend_from_slice(&chunk);
         }
         serde_json::from_slice(&bytes).map_err(|error| {
-            HermesError::Protocol(format!("CDP discovery returned invalid JSON: {error}"))
+            let detail = sanitize_cdp_error_text(&error.to_string());
+            HermesError::Protocol(format!("CDP discovery returned invalid JSON: {detail}"))
         })
     };
     timeout(config.timeout, request)
@@ -1494,7 +1497,15 @@ fn ensure_bounded(actual: usize, maximum: usize) -> HermesResult<()> {
 
 #[allow(clippy::needless_pass_by_value)]
 fn websocket_error(error: tokio_tungstenite::tungstenite::Error) -> HermesError {
-    HermesError::Protocol(format!("CDP WebSocket failure: {error}"))
+    let detail = sanitize_cdp_error_text(&error.to_string());
+    HermesError::Protocol(format!("CDP WebSocket failure: {detail}"))
+}
+
+fn websocket_close_error(
+    frame: Option<&tokio_tungstenite::tungstenite::protocol::CloseFrame>,
+) -> HermesError {
+    let detail = sanitize_cdp_error_text(&format!("{frame:?}"));
+    HermesError::Cancelled(format!("CDP WebSocket closed by peer: {detail}"))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1541,8 +1552,10 @@ fn parse_inbound_message(
     expected_id: u64,
     ignored_ids: &mut BTreeSet<u64>,
 ) -> HermesResult<InboundMessage> {
-    let message: RawCdpMessage = serde_json::from_str(text)
-        .map_err(|error| HermesError::Protocol(format!("invalid CDP JSON response: {error}")))?;
+    let message: RawCdpMessage = serde_json::from_str(text).map_err(|error| {
+        let detail = sanitize_cdp_error_text(&error.to_string());
+        HermesError::Protocol(format!("invalid CDP JSON response: {detail}"))
+    })?;
     let Some(id) = message.id else {
         if message.method.as_deref() == Some("Fetch.requestPaused")
             && let Some(params) = message.params.as_ref()
@@ -1747,6 +1760,30 @@ mod tests {
             assert_eq!(rendered.chars().count(), MAX_CDP_ERROR_CHARS);
         } else {
             panic!("unexpected error variant: {error}");
+        }
+    }
+
+    #[test]
+    fn websocket_and_close_errors_are_sanitized_and_bounded() {
+        let secret = "sk-abcdefghijklmnop";
+        let reason = format!("bad\r\n\u{1b}[31m {secret} {}", "é".repeat(3 * 1024));
+        let frame = tokio_tungstenite::tungstenite::protocol::CloseFrame {
+            code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::Normal,
+            reason: reason.clone().into(),
+        };
+        let close_error = websocket_close_error(Some(&frame));
+        let socket_error = websocket_error(tokio_tungstenite::tungstenite::Error::Io(
+            std::io::Error::other(reason),
+        ));
+
+        assert!(matches!(&close_error, HermesError::Cancelled(_)));
+        assert!(matches!(&socket_error, HermesError::Protocol(_)));
+        for error in [&close_error, &socket_error] {
+            let rendered = error.to_string();
+            assert!(rendered.contains("[REDACTED]"), "{rendered}");
+            assert!(!rendered.contains(secret), "{rendered}");
+            assert!(!rendered.chars().any(char::is_control), "{rendered:?}");
+            assert!(rendered.chars().count() <= MAX_CDP_ERROR_CHARS + 64);
         }
     }
 

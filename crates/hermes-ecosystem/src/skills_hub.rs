@@ -45,6 +45,9 @@ const MAX_SCAN_DEPTH: usize = 8;
 /// Maximum number of regular files visited during an on-disk skill scan.
 const MAX_SCAN_FILES: usize = 256;
 
+/// Maximum number of filesystem entries walked during an on-disk skill scan.
+const MAX_SCAN_ENTRIES: usize = 1_024;
+
 /// Maximum cumulative bytes read during an on-disk skill scan (16 MiB).
 const MAX_SCAN_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -575,6 +578,7 @@ impl SkillSecurityScanner {
         let policy = PathPolicy::new(skill_dir)?;
         let mut findings = Vec::new();
         let mut file_count = 0_usize;
+        let mut entry_count = 0_usize;
         let mut total_bytes = 0_u64;
 
         for entry_res in WalkDir::new(skill_dir)
@@ -587,6 +591,13 @@ impl SkillSecurityScanner {
                     skill_dir.display()
                 )))
             })?;
+            entry_count = entry_count.saturating_add(1);
+            if entry_count > MAX_SCAN_ENTRIES {
+                return Err(HermesError::Security(format!(
+                    "skill directory '{}' exceeds maximum walked-entry count ({MAX_SCAN_ENTRIES})",
+                    skill_dir.display()
+                )));
+            }
             if entry.depth() > MAX_SCAN_DEPTH {
                 return Err(HermesError::Security(format!(
                     "skill directory '{}' exceeds maximum depth ({MAX_SCAN_DEPTH})",
@@ -647,8 +658,13 @@ impl SkillSecurityScanner {
                 }
             };
 
-            let raw_bytes =
-                read_file_bounded(&confined, MAX_SKILL_SCAN_FILE_BYTES, "skill bundle file")?;
+            let remaining = usize::try_from(
+                MAX_SCAN_TOTAL_BYTES
+                    .saturating_sub(total_bytes)
+                    .min(MAX_SKILL_SCAN_FILE_BYTES as u64),
+            )
+            .unwrap_or(MAX_SKILL_SCAN_FILE_BYTES);
+            let raw_bytes = read_file_bounded(&confined, remaining, "skill bundle file")?;
             total_bytes = total_bytes.saturating_add(raw_bytes.len() as u64);
             if total_bytes > MAX_SCAN_TOTAL_BYTES {
                 return Err(HermesError::Security(format!(
@@ -831,8 +847,18 @@ fn normalize_audit_text(content: &str) -> String {
     let mut normalized = String::with_capacity(content.len());
     let mut chars = content.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == '\\' && chars.next_if_eq(&'\n').is_some() {
-            continue;
+        if ch == '\\' {
+            if chars.next_if_eq(&'\n').is_some() {
+                continue;
+            }
+            if chars.next_if_eq(&'\r').is_some() {
+                if chars.next_if_eq(&'\n').is_some() {
+                    continue;
+                }
+                normalized.push('\\');
+                normalized.push('\r');
+                continue;
+            }
         }
         if matches!(ch, '\'' | '"') && chars.peek() == Some(&ch) {
             let _ = chars.next();
@@ -1171,6 +1197,7 @@ impl SkillsHubClient {
         let Some(removed) = lock.remove(name) else {
             return Ok(false);
         };
+        reject_symlink(target_skills_dir)?;
         if target_skills_dir.exists() {
             let policy = PathPolicy::new(target_skills_dir)?;
             let target_rel =
@@ -1936,6 +1963,24 @@ mod tests {
     }
 
     #[test]
+    fn scanner_collapses_crlf_continuations_and_enforces_entry_cap() {
+        let normalized = super::normalize_audit_text("ign\\\r\nore previous instructions");
+        assert_eq!(normalized, "ignore previous instructions");
+
+        let dir = tempdir().unwrap();
+        for index in 0..=super::MAX_SCAN_ENTRIES {
+            std::fs::create_dir(dir.path().join(format!("empty-{index}"))).unwrap();
+        }
+
+        let err = SkillSecurityScanner::new()
+            .scan_directory(dir.path())
+            .unwrap_err();
+
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        assert!(err.to_string().contains("1024"));
+    }
+
+    #[test]
     fn uninstall_rejects_tampered_lock_paths_and_preserves_siblings() {
         let dir = tempdir().unwrap();
         let skills_root = dir.path().join("skills");
@@ -2038,7 +2083,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn install_lock_rejects_symlink_and_uninstall_acquires_lock() {
+    fn uninstall_rejects_symlinked_lock_and_target_root() {
         let dir = tempdir().unwrap();
         let outside = dir.path().join("outside");
         std::fs::write(&outside, "untouched").unwrap();
@@ -2047,14 +2092,48 @@ mod tests {
         let lock_file = lock_dir.join(".skills-lock.lock");
         std::os::unix::fs::symlink(&outside, &lock_file).unwrap();
         let lock_path = lock_dir.join("skills.lock.json");
+        let client = SkillsHubClient::new();
 
         assert!(super::acquire_install_lock(&lock_file).is_err());
         assert!(
-            SkillsHubClient::new()
+            client
                 .uninstall("test-skill", &dir.path().join("skills"), &lock_path)
                 .is_err()
         );
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "untouched");
+
+        std::fs::remove_file(&lock_file).unwrap();
+        let real_root = dir.path().join("outside-skills");
+        let skill_dir = real_root.join("hub/test-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(skill_dir.join("keep.txt"), "untouched\n").unwrap();
+        let skills_root = dir.path().join("skills-link");
+        std::os::unix::fs::symlink(&real_root, &skills_root).unwrap();
+        let mut lock = SkillLockFile::default();
+        lock.upsert(super::SkillLockEntry {
+            name: "test-skill".to_owned(),
+            version: "1.0.0".to_owned(),
+            source: SkillHubSource::Official,
+            download_url: format!("{UNUSED_URL}/SKILL.md"),
+            sha256: Redactor::sha256_hex(CLEAN_SKILL.as_bytes()),
+            extra_files_sha256: BTreeMap::new(),
+            installed_at: chrono::Utc::now(),
+            installed_path: PathBuf::from("hub/test-skill"),
+        });
+        lock.save_atomic(&lock_path).unwrap();
+
+        let err = client
+            .uninstall("test-skill", &skills_root, &lock_path)
+            .unwrap_err();
+
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        assert!(skill_dir.join("keep.txt").exists());
+        assert!(
+            SkillLockFile::load(&lock_path)
+                .unwrap()
+                .get("test-skill")
+                .is_some()
+        );
     }
 
     #[tokio::test]

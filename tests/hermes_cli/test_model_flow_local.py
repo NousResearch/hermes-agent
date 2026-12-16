@@ -75,6 +75,32 @@ def test_local_model_recovery_installs_only_the_engine_for_the_downloaded_varian
     assert lm._runtime_section()["enabled"] is (enabled if stopped == "other" else not stopped)
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_managed_pick_refuses_before_install_or_activation(monkeypatch, capsys, installed):
+    from hermes_cli import main_provider_setup, setup
+    from hermes_cli.model_setup_flows_local import _model_flow_local
+    from hermes_cli.web_routers import local_models as lm
+
+    monkeypatch.setenv("HERMES_MANAGED", "nixos")
+    monkeypatch.setattr(lm, "local_models_hardware", dict)
+    monkeypatch.setattr(lm, "local_models_status", lambda: {
+        "runtime_installed": installed, "configured_tag": "b1", "tag": "b1", "runtime_backend": "cpu",
+        "enabled": True, "models": [{"id": "mine"}], "active_model_id": "mine"})
+    monkeypatch.setattr(lm, "local_models_catalog", lambda: {"models": [{
+        "id": "family", "display_name": "Model", "size_label": "2 GB", "fits": True,
+        "downloaded": True, "downloaded_model_id": "mine", "model_id": "mine"}]})
+    monkeypatch.setattr(main_provider_setup, "_prompt_provider_choice", lambda labels, default, title: default)
+    monkeypatch.setattr(setup, "prompt_yes_no", lambda *args: True)
+    monkeypatch.setattr(lm.bootstrap, "staged_model_ids", lambda: ["mine"])
+    monkeypatch.setattr(lm, "_runtime_target", lambda requested: ("b1", "cpu"))
+    monkeypatch.setattr(lm.binaries, "installed_engine", lambda backend: None)
+    monkeypatch.setattr(lm, "_spawn_job", lambda job, name, *a, **kw: pytest.fail(f"queued {name}"))
+
+    _model_flow_local({})
+    out, err = capsys.readouterr()
+    assert "managed by" in out + err
+
+
 @pytest.mark.parametrize("outcome", ["done", "error"])
 def test_picked_model_runs_the_quickstart_job_and_reports_how_it_ended(monkeypatch, capsys, outcome):
     """The CLI starts the same quickstart job the desktop's button does and reports that job's

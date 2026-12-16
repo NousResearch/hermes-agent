@@ -8,6 +8,8 @@ prefix is itself a real file, a second, unrelated file was attached.
 
 import os
 
+import pytest
+
 from gateway.platforms.base import BasePlatformAdapter
 
 
@@ -65,9 +67,13 @@ def test_prose_ending_in_a_known_extension_never_hides_the_real_attachment(tmp_p
     assert str((tmp_path / "run.py").resolve()) in [p for p, _ in media]
 
 
-def test_underscore_continues_the_filename_after_a_known_extension(tmp_path, monkeypatch):
-    (tmp_path / "report.pdf").write_bytes(b"original")
-    backup = tmp_path / "report.pdf_backup"
+@pytest.mark.parametrize("folder", [".", "My Documents"])
+def test_underscore_continues_the_filename_after_a_known_extension(tmp_path, monkeypatch, folder):
+    root = tmp_path / folder
+    root.mkdir(exist_ok=True)
+    (tmp_path / "My").write_bytes(b"unrelated")
+    (root / "report.pdf").write_bytes(b"original")
+    backup = root / "report.pdf_backup"
     backup.write_bytes(b"backup")
     _allow(monkeypatch, tmp_path)
 

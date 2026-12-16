@@ -147,7 +147,7 @@ async def execute_finite_admission(authority, ref, row):
     from gateway.session_cli_turn import attached_spend_row, cli_turn_scope, settle_attached_spend, turn_message_id
     from agent.spend_ceiling import producer_scope
     row = await execution_surface_row(authority, ref, row)
-    committed, producer, subscription = attached_spend_row(authority, ref, row)
+    committed, producer, subscription = await attached_spend_row(authority, ref, row)
     captured = None
     try:
         with finite_turn_scope(row['payload'].get('finite', False), row['payload'].get('unattended') is True,

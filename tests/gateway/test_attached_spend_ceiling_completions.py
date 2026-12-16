@@ -5,6 +5,9 @@ so it used to run with no limit at all while a budgeted run was attached. Its ow
 refused before any model call (never charged to a guessed run), and no balance is kept on the session,
 so a detach, reconnect or later resume never inherits spend.
 """
+import asyncio
+import threading
+
 import pytest
 
 from gateway.session_contract import Submission
@@ -201,7 +204,7 @@ def test_folded_and_watch_results_resolve_every_producer():
     def row(*identities):
         ids = [json.dumps(list(i), separators=(',', ':')) for i in identities]
         return {'payload': {'text': 't', 'local_automation_v1': {'identity': ids[0], 'identities': ids}}}
-    bound = lambda r: attached_spend_row(authority, ref, r)[0].get('spend_ceiling')
+    bound = lambda r: asyncio.run(attached_spend_row(authority, ref, r))[0].get('spend_ceiling')
     assert bound(row(('watch_match', 'w-plain', '1'))) is None
     assert bound(row(('watch_match', 'w-budget', '1'), ('async_delegation', 'd-budget', ''))) == held
     assert bound(row(('completion', 'w-budget', ''), ('completion', 'w-plain', ''))) == held, \
@@ -361,5 +364,50 @@ async def test_lost_forged_or_misfiled_records_never_unbind_a_budgeted_session(t
         restart()
         assert await complete(ref, 'proc_budget') == refused, 'record deleted: still refused'
         assert await complete(plain_ref, 'proc_plain') is None, 'a plain session\'s unknown work runs unbound'
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('detached', [True, False])
+async def test_cold_budget_history_reads_off_loop_and_a_budgeted_run_admitted_meanwhile_wins(
+        tmp_path, monkeypatch, detached):
+    """A session's first unattributed completion reads its budget history in a worker. The owner loop keeps
+    admitting meanwhile, and a budgeted run admitted during that read (attached or already gone) refuses
+    the completion although the read, taken before that admission committed, found none."""
+    from gateway.session_contract import SessionActor
+    from gateway.session_persistence import authority_persistence
+    runner, authority, ref, actor = await _local(tmp_path, monkeypatch)
+    try:
+        seen = _bound_ceilings(runner)
+        admissions = authority_persistence(authority).admissions
+        read, entered, release, readers = admissions.has_budgeted_run, threading.Event(), threading.Event(), []
+
+        def held_read(*, session_id):
+            found = read(session_id=session_id)  # snapshot before the budgeted admission below commits
+            readers.append(threading.get_ident())
+            entered.set()
+            assert release.wait(5), 'the owner loop never came back to release the read'
+            return found
+        monkeypatch.setattr(admissions, 'has_budgeted_run', held_read)
+        budgeter = SessionActor(actor.subject, actor.profile_id, actor.capabilities, 'budgeted-client')
+        await authority.attach(actor, ref)  # a plain viewer stays attached throughout
+        budgeted = await authority.attach(budgeter, ref)
+        await _deliver(runner, authority, ref, _PROCESS)  # its producer is recorded nowhere
+        assert authority.sessions[ref.session_id].budgeted_run is None, 'cold: history not read yet'
+        drain = asyncio.create_task(authority._drain(ref))
+        assert await asyncio.to_thread(entered.wait, 5), 'the cold history read never started'
+        await authority.submit(budgeter, Submission('a-1', ref, {'text': 'BUDGET', 'finite': True, 'spend_ceiling':
+            {'usd': 1.0, 'require_pricing': False, 'spent_usd': 0.0, 'unmetered': False}}, 'queue'))
+        if detached:
+            await authority.detach(budgeter, budgeted.subscription_id)
+        assert not drain.done(), 'the completion waits for its history read, not the loop'
+        release.set()
+        await drain
+        assert readers and threading.get_ident() not in readers, 'history is read off the owner loop'
+        bound = [ceiling for text, ceiling in seen if 'RESULT_proc_lc7' in text]
+        assert bound == [{'usd': 0.0 if detached else 1.0, **UNATTRIBUTED}], \
+            'a budgeted run admitted during the read owns the session: the completion is refused'
+        assert authority.sessions[ref.session_id].budgeted_run is True
     finally:
         close_stores_under(authority.persistence.scope.profile_dir)

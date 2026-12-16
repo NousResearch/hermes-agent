@@ -7,6 +7,7 @@ session authority those are facts about ONE admitted turn, committed with the ad
 ``cli_turn_v1`` so a retry or a queued drain runs exactly what was admitted, and bound for that
 admission's execution only, never for a later turn.
 """
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TypeGuard
@@ -291,18 +292,21 @@ def note_budgeted_admission(authority, ref, live, subscription, admission_id, ce
     live.spend_owners[admission_id] = subscription
 
 
-def had_budgeted_run(authority, ref, live):
+async def had_budgeted_run(authority, ref, live):
     """*ref*'s session ever admitted a ``--max-budget-usd`` run: read from its own admission rows in the
     profile's store (kept until the session itself is deleted, written by this gateway only), once per
-    live session; a later budgeted admission sets it (``note_budgeted_admission``)."""
+    live session; a later budgeted admission sets it (``note_budgeted_admission``). The cold read runs
+    in a worker (a held store must not freeze every session); a budgeted admission marked on the loop
+    meanwhile is newer than that read, so it wins over a False from it."""
     from gateway.session_persistence import authority_persistence
     if live is not None and live.budgeted_run is not None:
         return live.budgeted_run
-    rows = authority_persistence(authority).admissions.list(session_id=ref.session_id, pending_only=False)
-    found = any(isinstance(row.payload, dict) and (row.payload.get('cli_turn_v1') or {}).get('spend_ceiling')
-                for row in rows)
-    if live is not None:
-        live.budgeted_run = found or live.budgeted_run is True
+    found = await asyncio.to_thread(authority_persistence(authority).admissions.has_budgeted_run,
+                                    session_id=ref.session_id)
+    seen = [s for s in (live, authority.sessions.get(ref.session_id)) if s is not None]
+    found = bool(found) or any(s.budgeted_run is True for s in seen)
+    for held in seen:
+        held.budgeted_run = found
     return found
 
 
@@ -364,7 +368,7 @@ def _refused(usd):
     return {'usd': usd, 'require_pricing': True, 'spent_usd': 0.0, 'unmetered': True, 'unattributed': True}
 
 
-def attached_spend_row(authority, ref, row):
+async def attached_spend_row(authority, ref, row):
     """``(cli_turn_v1 fields to bind, producer, subscription to settle into)`` for executing *row*.
 
     A submitted turn is its own producer: ``(subscription, limit)`` for a ``--max-budget-usd`` run,
@@ -399,9 +403,14 @@ def attached_spend_row(authority, ref, row):
     if not budgeted and _UNKNOWN not in producers:
         return committed, (None, None), None
     if not budgeted:  # unknown producer: refused only where a budgeted run could be its owner
+        ever = False
+        if not limits:
+            ever = await had_budgeted_run(authority, ref, live)
+            live = authority.sessions.get(ref.session_id)  # a budgeted run may have attached meanwhile
+            limits = live.spend_limits if live is not None else {}
         if limits:
             return {**committed, 'spend_ceiling': _refused(min(h['usd'] for h in limits.values()))}, None, None
-        if had_budgeted_run(authority, ref, live):
+        if ever:
             return {**committed, 'spend_ceiling': _refused(0.0)}, None, None
         return committed, None, None
     subscription, _usd = next(iter(budgeted))

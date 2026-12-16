@@ -506,8 +506,7 @@ def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_
 
     state = tmp_path / "state"
     state.mkdir()
-    # The abandoned load's register() is the first to run when it is held inside register(), the second
-    # when it is held before the host start returns (the reload reaches the host first).
+    # A worker held at startup must never reach register(). If it does, it runs second.
     failing_attempt = 1 if held_in == "register" else 2
     body = f'''
 import json, time
@@ -519,6 +518,10 @@ def register(ctx):
     if attempt == {failing_attempt}:
         while not (STATE / "go").exists():
             time.sleep(0.05)
+        ctx.on_unload(lambda: (STATE / "stale-cleanup").touch())
+        ctx.register_tool(name="lateprobe_stale", toolset="lateprobe", schema={{"name": "lateprobe_stale",
+            "description": "d", "parameters": {{"type": "object", "properties": {{}}}}}},
+            handler=lambda args, **kw: "stale")
         raise RuntimeError("abandoned load failed late")
     ctx.register_tool(name="lateprobe_ping", toolset="lateprobe", schema={{"name": "lateprobe_ping",
         "description": "d", "parameters": {{"type": "object", "properties": {{}}}}}},
@@ -549,9 +552,11 @@ def register(ctx):
         loader = f"{plugins_loader._LOADER_THREAD_PREFIX}lateprobe"
         wait_until(lambda: not any(t.is_alive() and t.name == loader for t in plugins_loader._ABANDONED_LOADERS),
                    timeout=15, what="the abandoned first load to finish")
-        assert len(list(state.glob("attempt-*"))) == 2
+        assert registry.get_entry("lateprobe_stale", scope=manager.scope_key) is None
+        assert len(list(state.glob("attempt-*"))) == (2 if held_in == "register" else 1)
         assert json.loads(registry.dispatch("lateprobe_ping", {}, scope=manager.scope_key)) == {"pong": True}
     finally:
         (state / "go").write_text("go")
         manager.unload()
         manager._plugin_host().shutdown()
+    assert not (state / "stale-cleanup").exists()

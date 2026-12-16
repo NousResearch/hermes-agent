@@ -95,6 +95,7 @@ class RemotePluginContext:
 
     def __init__(self, runtime: HostRuntime, plugin_key: str, info: dict[str, Any]):
         self._runtime, self._plugin_key = runtime, plugin_key
+        self._load = info.get("load")
         self._methods = set(info.get("ctx_methods") or ())
         self._facades: dict[str, RemoteFacade] = {}
         self.manifest = types.SimpleNamespace(**(info.get("manifest") or {}))
@@ -122,19 +123,21 @@ class RemotePluginContext:
             return self._facades.setdefault(name, RemoteFacade(self._runtime, self._plugin_key, name))
         if name not in self._methods:
             raise AttributeError(f"'PluginContext' object has no attribute {name!r}")
-        return functools.partial(self._runtime.ctx_call, self._plugin_key, name)
+        return functools.partial(self._runtime.ctx_call, self._plugin_key, self._load, name)
 
     def on_unload(self, callback: Callable[[], Any]) -> None:
         if not callable(callback):
             raise TypeError("on_unload() callback must be callable")
-        self._runtime.unload_callbacks.setdefault(self._plugin_key, []).append(callback)
+        # Unlike forwarded registrations, these never pass through the parent's load check.
+        if self._runtime.loads.get(self._plugin_key) == self._load:
+            self._runtime.unload_callbacks.setdefault(self._plugin_key, []).append(callback)
 
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
-        result = self._runtime.ctx_call(self._plugin_key, "cron_delivery_platforms", job_id)
+        result = self._runtime.ctx_call(self._plugin_key, self._load, "cron_delivery_platforms", job_id)
         return None if result is None else tuple(result)
 
     def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
-        result = self._runtime.ctx_call(self._plugin_key, "webhook_delivery_platforms")
+        result = self._runtime.ctx_call(self._plugin_key, self._load, "webhook_delivery_platforms")
         return None if result is None else tuple(result)
 
     def spawn_task(self, coro: Any, *, name: Optional[str] = None) -> Any:
@@ -239,9 +242,9 @@ class HostRuntime:
                    "kwargs": encode(dict(payload.pop("kwargs", {})), refs)}
         return decode(self.channel.call(method, payload), self.resolve_from_parent)
 
-    def ctx_call(self, plugin_key: str, method: str, *args: Any, **kwargs: Any) -> Any:
+    def ctx_call(self, plugin_key: str, load: Optional[int], method: str, /, *args: Any, **kwargs: Any) -> Any:
         from hermes_cli.plugin_isolation import HOST_OBJECT_BASES
-        return self._send_call("ctx", plugin_key, {"method": method, "args": args, "kwargs": kwargs},
+        return self._send_call("ctx", plugin_key, {"load": load, "method": method, "args": args, "kwargs": kwargs},
                                allow_objects=method in HOST_OBJECT_BASES)
 
     def facade_call(self, plugin_key: str, facade: str, method: str, *args: Any, _probe: bool = False,

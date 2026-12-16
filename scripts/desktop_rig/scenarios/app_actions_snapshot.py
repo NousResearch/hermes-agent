@@ -133,8 +133,9 @@ def _drive(leg) -> None:
     leg.record("after_double_click", len(items))
     leg.record("proposed_values", [i.get("value") for i in items])
 
-    # Reopen: the page's load-time forgeries run again and still file nothing.
-    leg.goto("/artifacts?tab=apps")
+    # Reopen: the page's load-time forgeries run again and still file nothing. The Library keeps
+    # the open app across a route change, so go back to the list the way a user does.
+    leg.click(selector=".library-back")
     leg.wait_for(visible('[data-slot="kept-apps"] [data-app-id]'), 60, "the kept app in Library")
     leg.eval("document.querySelector('[data-slot=\"kept-apps\"] [data-app-id]').click()")
     leg.wait_for(visible("[data-app-action]"), 30, "the approved button after reopening")

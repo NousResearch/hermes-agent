@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
@@ -78,6 +78,11 @@ def canonical_origin(source: object) -> Optional[str]:
 
 def export_receipts(plugins_dir: Path, enabled: Optional[set]) -> dict:
     """Receipts for every Hermes-tracked Git install under *plugins_dir*."""
+    from hermes_cli.plugins_cmd import _default_on
+    from hermes_cli.plugins_discovery import _get_disabled_plugins
+    from providers import _plugin_disabled
+
+    disabled = _get_disabled_plugins()
     out = []
     for prov in plugins_provenance(plugins_dir):
         row = prov.row or {}
@@ -86,28 +91,41 @@ def export_receipts(plugins_dir: Path, enabled: Optional[set]) -> dict:
             continue
         catalog = row.get("catalog")
         catalog = catalog if isinstance(catalog, dict) else {}
+        active = prov.name in (enabled or ()) and prov.name not in disabled
+        if _default_on(prov.path, "user"):
+            active = not _plugin_disabled(prov.path)
         item = _clean_receipt({
             "name": prov.name,
             "origin": source,
             "revision": row.get("revision") if isinstance(row.get("revision"), str) else None,
             "pinned": row.get("pinned") is True,
             "catalog_name": catalog.get("name") if isinstance(catalog.get("name"), str) else None,
-            "scope": "enabled" if enabled and prov.name in enabled else "installed",
+            "scope": "enabled" if active else "installed",
         })
         if item:
-            out.append(item)
+            out.append(asdict(item))
     return {"version": RECEIPT_VERSION, "plugins": out}
 
 
-@dataclass
+@dataclass(frozen=True)
+class PluginReceipt:
+    name: str
+    origin: str
+    revision: Optional[str]
+    pinned: bool
+    catalog_name: Optional[str]
+    scope: str
+
+
+@dataclass(frozen=True)
 class RestoreStep:
     name: str
     action: str
     detail: str
-    receipt: dict
+    receipt: Optional[PluginReceipt] = None
 
 
-def _clean_receipt(raw: object) -> Optional[dict]:
+def _clean_receipt(raw: object) -> Optional[PluginReceipt]:
     """The whitelisted identity fields of one receipt; None when malformed. Unknown keys
     (settings, grants, tokens) are dropped, never applied."""
     if not isinstance(raw, dict):
@@ -119,16 +137,16 @@ def _clean_receipt(raw: object) -> Optional[dict]:
     if revision is not None and not (isinstance(revision, str) and _SHA_RE.fullmatch(revision.lower())):
         return None
     catalog = raw.get("catalog_name")
-    return {
-        "name": name, "origin": origin, "revision": revision.lower() if revision else None,
-        "pinned": raw.get("pinned") is True and revision is not None,
-        "catalog_name": catalog if isinstance(catalog, str) and _NAME_RE.fullmatch(catalog) else None,
-        "scope": "enabled" if raw.get("scope") == "enabled" else "installed",
-    }
+    return PluginReceipt(
+        name=name, origin=origin, revision=revision.lower() if revision else None,
+        pinned=raw.get("pinned") is True and revision is not None,
+        catalog_name=catalog if isinstance(catalog, str) and _NAME_RE.fullmatch(catalog) else None,
+        scope="enabled" if raw.get("scope") == "enabled" else "installed",
+    )
 
 
-def _local_step(receipt: dict, prov) -> RestoreStep:
-    name, want = receipt["name"], canonical_origin(receipt["origin"])
+def _local_step(receipt: PluginReceipt, prov) -> RestoreStep:
+    name, want = receipt.name, canonical_origin(receipt.origin)
     row = prov.row or {}
     have = canonical_origin(row.get("source") or prov.origin_url or "")
     if prov.klass is not ProvenanceClass.GIT or have is None:
@@ -136,43 +154,49 @@ def _local_step(receipt: dict, prov) -> RestoreStep:
     if have != want:
         return RestoreStep(name, "conflict", f"installed here from {have}, receipt names {want}", receipt)
     local_rev = row.get("revision")
-    if not receipt["revision"] or not isinstance(local_rev, str) or not _SHA_RE.fullmatch(local_rev.lower()):
+    if not receipt.revision or not isinstance(local_rev, str) or not _SHA_RE.fullmatch(local_rev.lower()):
         return RestoreStep(name, "revision_differs", "same origin; revision unknown: kept", receipt)
-    if receipt["revision"] != local_rev.lower():
+    if receipt.revision != local_rev.lower():
         return RestoreStep(name, "revision_differs",
-                           f"same origin; local {str(local_rev)[:8]}, receipt {receipt['revision'][:8]}: kept", receipt)
+                           f"same origin; local {str(local_rev)[:8]}, receipt {receipt.revision[:8]}: kept", receipt)
     return RestoreStep(name, "match", "already installed from the same origin", receipt)
 
 
 def plan_restore(doc: object, plugins_dir: Path) -> list[RestoreStep]:
     """Reconcile a receipt document with this machine's install records. Pure: no writes."""
-    raw_list = doc.get("plugins") if isinstance(doc, dict) and doc.get("version") == RECEIPT_VERSION else None
-    if not isinstance(raw_list, list):
+    if not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != RECEIPT_VERSION:
         raise ValueError(f"not a version {RECEIPT_VERSION} plugin receipt document")
+    if not isinstance(doc.get("plugins"), list):
+        raise ValueError("plugin receipts must contain a plugins list")
+    raw_list = doc["plugins"]
     local = {prov.name: prov for prov in plugins_provenance(plugins_dir)}
     cleaned = [(raw, _clean_receipt(raw)) for raw in raw_list]
     identities: dict[str, set] = {}
     for _raw, receipt in cleaned:
         if receipt:
-            identity = (canonical_origin(receipt["origin"]), receipt["revision"], receipt["scope"], receipt["pinned"])
-            identities.setdefault(receipt["name"], set()).add(identity)
+            identity = (canonical_origin(receipt.origin), receipt.revision, receipt.scope, receipt.pinned)
+            identities.setdefault(receipt.name, set()).add(identity)
     steps: list[RestoreStep] = []
     seen: set = set()
     for raw, receipt in cleaned:
         if receipt is None:
             label = raw.get("name") if isinstance(raw, dict) else None
             label = label if isinstance(label, str) and _NAME_RE.fullmatch(label) else "?"
-            steps.append(RestoreStep(label, "skipped", "malformed or non-portable receipt", {}))
-        elif len(identities[receipt["name"]]) > 1:
-            steps.append(RestoreStep(receipt["name"], "conflict", "receipts disagree on the source, revision or scope", receipt))
-        elif receipt["name"] in seen:
+            steps.append(RestoreStep(label, "skipped", "malformed or non-portable receipt"))
+        elif len(identities[receipt.name]) > 1:
+            steps.append(RestoreStep(receipt.name, "conflict", "receipts disagree on the source, revision or scope", receipt))
+        elif receipt.name in seen:
             continue
-        elif receipt["name"] in local:
-            steps.append(_local_step(receipt, local[receipt["name"]]))
+        elif receipt.name in local:
+            steps.append(_local_step(receipt, local[receipt.name]))
+        elif not receipt.revision:
+            steps.append(RestoreStep(receipt.name, "conflict", "missing revision; review and install manually", receipt))
         else:
-            steps.append(RestoreStep(receipt["name"], "install", f"not installed here; from {receipt['origin']}", receipt))
+            pin = "pinned" if receipt.pinned else "unpinned"
+            detail = f"from {receipt.origin} at {receipt.revision} ({pin}, source scope: {receipt.scope})"
+            steps.append(RestoreStep(receipt.name, "install", detail, receipt))
         if receipt is not None:
-            seen.add(receipt["name"])
+            seen.add(receipt.name)
     return steps
 
 
@@ -203,11 +227,12 @@ def cmd_receipts_restore(path: str, apply: bool = False) -> int:
         return 2
     for step in steps:
         print(f"  {step.action:<16} {step.name:<28} {step.detail}")
-    installs = [s for s in steps if s.action == "install"]
+    installs = [s for s in steps if s.action == "install" and s.receipt is not None]
     conflicts = any(s.action == "conflict" for s in steps)
     if not apply:
-        print(f"Plan only: {len(installs)} to install. Re-run with --apply to install them "
-              "(each asks its own consent; nothing is enabled or granted without asking).")
+        print(f"Plan only: {len(installs)} to install.")
+        if installs:
+            print("Review the sources and revisions before using --apply. Source scope is informational only.")
         return 1 if conflicts else 0
     done: list[str] = []
     for index, step in enumerate(installs):

@@ -14,7 +14,10 @@ import tempfile
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
+
+if TYPE_CHECKING:
+    from hermes_cli.plugins_receipts import PluginReceipt
 
 from hermes_cli.cli_output import line_input
 from hermes_cli.plugin_install_phase import InstallPhase
@@ -911,19 +914,19 @@ def cmd_install(
     console.print()
 
 
-def install_receipt(receipt: dict) -> bool:
+def install_receipt(receipt: PluginReceipt) -> bool:
     """Install one receipt through the normal install path, held to its reviewed identity: its
     origin (never a catalog name, so a receipt cannot redirect the source), its name and its exact
     revision even when unpinned. Never ``--force`` (no overwrite) and never ``--enable``: the
     installer's own prompts decide enabling and grants. True only when the install completed."""
-    name, revision = receipt["name"], receipt["revision"]
+    name, revision = receipt.name, receipt.revision
     if not revision:
         print(f"  {name}: not installed: the receipt names no revision, so there is no reviewed commit "
               "to hold it to. Install it by hand with `hermes plugins install` after reviewing it.")
         return False
-    print(f"Installing {name} from {receipt['origin']} at {revision[:12]} (wanted scope: {receipt['scope']})")
+    print(f"Installing {name} from {receipt.origin} at {revision[:12]} (source scope: {receipt.scope})")
     try:
-        cmd_install(receipt["origin"], ref=revision if receipt["pinned"] else None,
+        cmd_install(receipt.origin, ref=revision if receipt.pinned else None,
                     expected_name=name, inspected_sha=revision)
     except _pc().PluginOperationError as exc:
         print(f"  {name}: not installed: {exc}")

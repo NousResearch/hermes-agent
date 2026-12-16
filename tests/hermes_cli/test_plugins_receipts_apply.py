@@ -138,7 +138,8 @@ def test_apply_installs_only_the_reviewed_name_and_revision(home, git_http, tmp_
 
     plugins = home / "plugins"
     rows = _read_install_metadata()
-    assert rc == 1 and "Installed 2 of 5; not installed: moved, renamed, norev." in out
+    assert rc == 1 and "Installed 2 of 4; not installed: moved, renamed." in out
+    assert any("conflict" in line and "norev" in line and "missing revision" in line for line in out.splitlines())
     # Installed exactly at the reviewed commit; unpinned stays unpinned (still follows its branch).
     assert rows["good"]["revision"] == good_sha and rows["good"]["pinned"] is False
     assert rows["pinned"]["revision"] == pinned_sha and rows["pinned"]["pinned"] is True

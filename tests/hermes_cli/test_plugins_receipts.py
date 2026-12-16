@@ -37,6 +37,20 @@ def test_export_restore_matches_same_origin_and_carries_no_secrets(tmp_path):
     assert steps == {"alpha": "match", "beta": "install"}
 
 
+def test_preview_requires_a_reviewable_commit_and_strict_version(tmp_path):
+    import pytest
+
+    item = {"name": "reader", "origin": "https://git.example.test/team/tools"}
+    with pytest.raises(ValueError):
+        plan_restore({"version": True, "plugins": [item]}, tmp_path)
+    step, = plan_restore({"version": 1, "plugins": [item]}, tmp_path)
+    assert step.action == "conflict" and "revision" in step.detail
+    pinned = dict(item, revision=SHA_A, pinned=True, scope="enabled")
+    step, = plan_restore({"version": 1, "plugins": [pinned]}, tmp_path)
+    assert step.action == "install" and SHA_A in step.detail
+    assert "pinned" in step.detail and "enabled" in step.detail
+
+
 def test_same_name_from_different_origin_is_a_conflict(tmp_path):
     local = tmp_path / "local"
     _install(local, "alpha", "https://github.com/acme/alpha", SHA_A)

@@ -11,7 +11,7 @@ import re
 import stat
 import time
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, List, Optional, Tuple
+from typing import Any, ClassVar, Dict, List, Optional, Sequence, Tuple
 
 
 @dataclass
@@ -293,15 +293,22 @@ def _split_line_ending(line: str) -> tuple[str, str]:
     return line, ""
 
 
-def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[str]) -> str:
+def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[str],
+                                 kept_lines: Optional[Sequence[Optional[int]]] = None) -> str:
     """``edited`` with every line it shares with ``original`` carrying the ending it
     had there. An edit writes the whole file back, so normalizing the whole text
     rewrites lines the edit never touched: one CRLF in an LF file turned every line
     CRLF, and a lone CR became a line break. Changed lines take the ending of the
     line they replace (``fallback`` when there is none), so an edit stays consistent
-    with its surroundings in a mixed file."""
+    with its surroundings in a mixed file. ``kept_lines`` (an explicit pairing, e.g.
+    V4A context lines) gives, per edited line, the original line it keeps or None;
+    it replaces the matcher, which pairs repeated text by guesswork."""
     old = [_split_line_ending(line) for line in _LF_LINE_RE.findall(original)]
     new = [_split_line_ending(line) for line in _LF_LINE_RE.findall(edited)]
+    if kept_lines is not None and len(kept_lines) == len(new) and all(
+            i is None or (0 <= i < len(old) and old[i][0].strip() == new[j][0].strip())
+            for j, i in enumerate(kept_lines)):
+        return _keep_paired_line_endings(old, new, kept_lines, fallback)
     # Most edits touch one region: strip the shared head and tail so the matcher only
     # sees what lies between the first and last change.
     shortest = min(len(old), len(new))
@@ -357,6 +364,28 @@ def _keep_untouched_line_endings(original: str, edited: str, fallback: Optional[
     return "".join(out)
 
 
+def _keep_paired_line_endings(old: list[tuple[str, str]], new: list[tuple[str, str]],
+                              kept_lines: Sequence[Optional[int]], fallback: Optional[str]) -> str:
+    """``_keep_untouched_line_endings`` with the pairing given: a kept line keeps its
+    ending; the n-th other line after it lands on the n-th line removed there (the
+    last one when it runs out) and takes that line's ending."""
+    out: list[str] = []
+    after, landed = 0, 0  # original line after the last kept one; other lines since
+    for j, ((body, ending), i) in enumerate(zip(new, kept_lines)):
+        if i is not None:
+            after, landed = i + 1, 0
+        if i is not None and bool(old[i][1]) == bool(ending):
+            ending = old[i][1]
+        elif ending:
+            gap_end = next((k for k in kept_lines[j + 1:] if k is not None), len(old))
+            near = i if i is not None else min(after + landed, max(after, gap_end - 1))
+            ending = next((old[k][1] for k in (near, near - 1) if 0 <= k < len(old) and old[k][1]),
+                          fallback or ending)
+        landed += i is None
+        out.append(body + ending)
+    return "".join(out)
+
+
 def _ending_of_line_at(text: str, index: int) -> Optional[str]:
     """Ending of the line holding ``text[index]``, else of the last terminated line
     before it; None when ``text`` has no line break."""
@@ -368,18 +397,26 @@ def _ending_of_line_at(text: str, index: int) -> Optional[str]:
     return "\r\n" if newline and text[newline - 1] == "\r" else "\n"
 
 
-def _with_local_line_endings(content: str, start: int, end: int, replacement: str) -> str:
+def _with_local_line_endings(content: str, start: int, end: int, replacement: str,
+                             kept_lines: Optional[Sequence[Optional[int]]] = None) -> str:
     """``replacement`` as it should be spliced over ``content[start:end]``: lines it keeps
     from that region keep their ending, new lines take the ending of the line they
     replace, else of the line the match sits on. Only the region is consulted, so the
     rest of the file is written back byte for byte however far apart the edits are."""
     if end > start and content[end - 1:end + 1] == "\r\n":
         # A span ending between CR and LF owns half a CRLF: judge the whole ending.
-        return _with_local_line_endings(content, start, end + 1, replacement + "\n")[:-1]
+        return _with_local_line_endings(content, start, end + 1, replacement + "\n", kept_lines)[:-1]
     if "\n" not in replacement:
         return replacement
+    region = content[start:end]
+    newline = -1 if region.endswith("\n") else content.find("\n", end)
+    if newline != -1:
+        # The match stops before its last line's ending, which stays in the file: pair
+        # that line with the ending it really has (the replacement's last line, left
+        # unterminated, still gets none).
+        region += "\r\n" if newline > end and content[newline - 1] == "\r" else "\n"
     return _keep_untouched_line_endings(
-        content[start:end], replacement, _ending_of_line_at(content, max(start, end - 1)))
+        region, replacement, _ending_of_line_at(content, max(start, end - 1)), kept_lines)
 
 
 # UTF-8 BOM (EF BB BF == U+FEFF), prepended by some Windows editors. Stripped on

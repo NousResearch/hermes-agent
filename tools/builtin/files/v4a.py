@@ -167,6 +167,19 @@ def _split_hunk(hunk: Hunk) -> tuple[list[str], list[str]]:
             [l.content for l in hunk.lines if l.prefix != '-'])
 
 
+def _kept_lines(hunk: Hunk) -> list[Optional[int]]:
+    """Per replace line, the search line a context line keeps (None for an added one):
+    the hunk says which of two identical lines survives, so its ending survives too."""
+    kept: list[Optional[int]] = []
+    search_index = 0
+    for line in hunk.lines:
+        if line.prefix != '-':
+            kept.append(search_index if line.prefix == ' ' else None)
+        if line.prefix != '+':
+            search_index += 1
+    return kept
+
+
 def _no_match_hint(error: Optional[str], search_pattern: str, content: str) -> str:
     """Best-effort 'Did you mean...' suffix; never lets a hint failure mask the real error."""
     with contextlib.suppress(Exception):
@@ -296,7 +309,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
-                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True)
+                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True,
+                kept_lines=_kept_lines(hunk))
             if count:
                 simulated = new_simulated
             elif not is_already_applied(simulated or "", search_pattern, replacement):
@@ -546,7 +560,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
             new_content, search_pattern, replacement, replace_all=False, correction_notes=notes,
-            keep_line_endings=True)
+            keep_line_endings=True, kept_lines=_kept_lines(hunk))
         if not (error and count == 0):
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
@@ -558,7 +572,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             window_end = min(len(new_content), hint_pos + 2000)
             window_new, count, strategy, error = fuzzy_find_and_replace(
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
-                correction_notes=notes, keep_line_endings=True)
+                correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
             if count > 0:
                 if strategy is not None:
                     strategies.append(strategy)

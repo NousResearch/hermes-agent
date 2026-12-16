@@ -104,7 +104,7 @@ def _active_uid_dedupe(
 ) -> dict[str, list[sqlite3.Row]]:
     """ACTIVE durable rows by uid among *messages*' restored, no-snapshot, no-``_row_id`` rows — the re-insert guard.
 
-    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of tool results it issued
+    The flush marks ``RESTORED_FROM_STORE`` for known durable uids and retries of tool-batch rows it reserved
     in this session. A copied uid alone is never proof, so a fresh identical message always inserts. A dict rebuilt
     from durable rows (crash/failed-turn history restore, session resume, a repaired sequence, any
     wire-crossing handoff) carries its durable ``message_uid`` — identity is restored on

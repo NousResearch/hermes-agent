@@ -125,6 +125,17 @@ def test_target_is_literal_and_bound_and_the_write_gate_holds_one_import(client,
     assert [c["reason"] for c in fresh["candidates"] if c["text"] == pick[0]["text"]] == ["pending"]
     assert len(list((homes["current"] / "pending" / "memory").glob("*.json"))) == 1
 
+    # Discarding restores the old disk state. The used preview stays spent, but
+    # a fresh review of exactly the same paste must be allowed to stage again.
+    from approval import write_approval
+    from hermes_cli.web_server_profiles import _config_profile_scope
+
+    with _config_profile_scope("current", named=True):
+        assert write_approval.discard_pending(write_approval.MEMORY, staged["pending_id"])
+    assert _apply(client, "current", token, pick).status_code == 409
+    retry = _preview(client, "current")["preview_token"]
+    assert _apply(client, "current", retry, pick).json()["staged"] is True
+
     # One paste naming two people: neither preselected, and picking both writes neither.
     two = "- Name: Joe\n- Name: Ken\n"
     preview = _preview(client, "default", two)

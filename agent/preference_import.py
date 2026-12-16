@@ -25,9 +25,7 @@ or was already used, so a retry or a replayed request never writes or stages twi
 
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
 import json
 import re
 import secrets
@@ -215,10 +213,11 @@ def _usage(store: MemoryStore) -> dict[str, int]:
 
 # --- preview token ------------------------------------------------------------------------
 
-_SECRET = secrets.token_bytes(32)  # per process: a restart retires every outstanding preview
-_USED: OrderedDict[str, None] = OrderedDict()
-_USED_LOCK = threading.Lock()
-_USED_MAX = 4096
+# Only outstanding previews are valid. Eviction and restarts retire them rather
+# than restoring used previews. Keep digests, not the paste or memory text.
+_PREVIEWS: OrderedDict[str, bytes] = OrderedDict()
+_PREVIEW_LOCK = threading.Lock()
+_PREVIEW_MAX = 4096
 
 
 def _snapshot_digest(store: MemoryStore) -> str:
@@ -229,13 +228,22 @@ def _snapshot_digest(store: MemoryStore) -> str:
     return hashlib.sha256(json.dumps(state, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _token(profile: str, text: str, store: MemoryStore) -> str:
+def _binding(profile: str, text: str, store: MemoryStore) -> bytes:
     from hermes_constants import get_hermes_home
 
     bound = json.dumps([profile, str(get_hermes_home().resolve()),
                         hashlib.sha256((text or "").encode()).hexdigest(), _snapshot_digest(store)])
-    mac = hmac.new(_SECRET, bound.encode(), hashlib.sha256).digest()
-    return "v1." + base64.urlsafe_b64encode(mac).decode().rstrip("=")
+    return hashlib.sha256(bound.encode()).digest()
+
+
+def _token(profile: str, text: str, store: MemoryStore) -> str:
+    token = secrets.token_urlsafe(32)
+    binding = _binding(profile, text, store)
+    with _PREVIEW_LOCK:
+        _PREVIEWS[token] = binding
+        if len(_PREVIEWS) > _PREVIEW_MAX:
+            _PREVIEWS.popitem(last=False)
+    return token
 
 
 def preview(profile: str, text: str, store: MemoryStore) -> dict[str, Any]:
@@ -278,13 +286,6 @@ def _operations(picked: list[Selection], store: MemoryStore) -> tuple[list[dict[
     return ops, skipped
 
 
-def _consume(token: str) -> None:
-    with _USED_LOCK:
-        _USED[token] = None
-        while len(_USED) > _USED_MAX:
-            _USED.popitem(last=False)
-
-
 def apply(profile: str, text: str, preview_token: str, selections: Iterable[Selection]) -> dict[str, Any]:
     """Write the selected facts to USER.md as ONE memory batch through the normal write path.
 
@@ -303,7 +304,9 @@ def apply(profile: str, text: str, preview_token: str, selections: Iterable[Sele
         for target in ("user", "memory"):
             locks.enter_context(MemoryStore._file_lock(MemoryStore._path_for(target)))
         store = load_on_disk_store()
-        if not hmac.compare_digest(_token(profile, text, store), preview_token or "") or preview_token in _USED:
+        with _PREVIEW_LOCK:
+            reviewed = _PREVIEWS.get(preview_token)
+        if reviewed != _binding(profile, text, store):
             raise ImportRefused(409, "preview_stale",
                                 "This profile's memory changed since the preview (or it was already "
                                 "imported). Preview again.")
@@ -316,7 +319,8 @@ def apply(profile: str, text: str, preview_token: str, selections: Iterable[Sele
         reply = json.loads(memory_tool(target="user", operations=ops, store=store))
         if not reply.get("success"):
             return {**result, "ok": False, "error": reply.get("error") or "", "usage": _usage(store)}
-        _consume(preview_token)
+        with _PREVIEW_LOCK:
+            _PREVIEWS.pop(preview_token, None)
         if reply.get("staged"):
             return {**result, **counts, "ok": True, "staged": True, "pending_id": reply.get("pending_id"),
                     "message": reply.get("message", ""), "usage": _usage(store)}

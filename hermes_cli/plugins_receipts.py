@@ -231,7 +231,7 @@ def cmd_receipts_restore(path: str, apply: bool = False) -> int:
         return 2
     for step in steps:
         print(f"  {step.action:<16} {step.name:<28} {step.detail}")
-    installs = [s for s in steps if s.action == "install" and s.receipt is not None]
+    installs = [(s.name, s.receipt) for s in steps if s.action == "install" and s.receipt is not None]
     conflicts = any(s.action == "conflict" for s in steps)
     if not apply:
         print(f"Plan only: {len(installs)} to install.")
@@ -239,17 +239,17 @@ def cmd_receipts_restore(path: str, apply: bool = False) -> int:
             print("Review the sources and revisions before using --apply. Source scope is informational only.")
         return 1 if conflicts else 0
     done: list[str] = []
-    for index, step in enumerate(installs):
+    for index, (name, receipt) in enumerate(installs):
         try:
-            ok = install_receipt(step.receipt)
+            ok = install_receipt(receipt)
         except KeyboardInterrupt:
-            left = [s.name for s in installs[index:]]
+            left = [n for n, _r in installs[index:]]
             print(f"\nRestore interrupted; not installed (or not finished): {', '.join(left)}. "
                   f"Installed: {', '.join(done) or 'none'}.")
             return 130
         if ok:
-            done.append(step.name)
-    failed = [s.name for s in installs if s.name not in done]
+            done.append(name)
+    failed = [n for n, _r in installs if n not in done]
     print(f"Installed {len(done)} of {len(installs)}"
           + (f"; not installed: {', '.join(failed)}." if failed else "."))
     return 1 if conflicts or failed else 0

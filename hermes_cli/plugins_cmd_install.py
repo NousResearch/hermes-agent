@@ -648,8 +648,7 @@ def _install_plugin_core(
         from hermes_cli.plugins_provenance import stamp_subdir_tree
         stamp_subdir_tree(record, tmp_target)  # subdirectory sources only; other rows are unchanged
         new_metadata = {**old_metadata, plugin_name: record}
-        if expected_name is not None:  # a restored receipt: settle what publication switches on first
-            _confirm_restore_activation(str(plugin_name), tmp_target, target)
+        _confirm_restore_activation(str(plugin_name), tmp_target, target, expected_name)
         from hermes_cli.plugins_transaction import publish_plugin
 
         if tracked_edits:
@@ -741,10 +740,14 @@ def _restore_activation_reasons(plugin_name: str, staged: Path, target: Path) ->
     return reasons
 
 
-def _confirm_restore_activation(plugin_name: str, staged: Path, target: Path) -> None:
-    """Before a restored receipt is published, ask the user to accept everything that makes it live at
-    once (:func:`_restore_activation_reasons`); a decline or a session nobody can answer refuses the
-    install before anything is written. Nothing to accept asks nothing: the normal prompts decide."""
+def _confirm_restore_activation(plugin_name: str, staged: Path, target: Path,
+                                expected_name: Optional[str]) -> None:
+    """Before a restored receipt (*expected_name* set) is published, ask the user to accept everything
+    that makes it live at once (:func:`_restore_activation_reasons`); a decline or a session nobody can
+    answer refuses the install before anything is written. Nothing to accept asks nothing: the normal
+    prompts decide. Any other install (*expected_name* None) is not asked here."""
+    if expected_name is None:
+        return
     reasons = _restore_activation_reasons(plugin_name, staged, target)
     if not reasons:
         return

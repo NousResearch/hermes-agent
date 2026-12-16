@@ -726,3 +726,13 @@ def test_protected_patch_replace_all_says_so(tmp_path, monkeypatch):
     shown = _denied_prompt(monkeypatch, tmp_path, lambda: patch_tool(
         path=str(agents), old_string="x", new_string="y", replace_all=True, task_id="tprev"))
     assert shown.startswith(f"patch (replace all occurrences) {agents}")
+
+
+def test_protected_write_prompt_redacts_a_secret_split_by_the_cut(tmp_path, monkeypatch):
+    """A token straddling the tail cut loses its prefix, so redaction must see the uncut text."""
+    secret = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+    half = file_tools_write_guards._PROTECTED_PREVIEW_MAX_CHARS // 2
+    new = "y" * 3000 + " " + secret + " " + "z" * (half - 25)  # cut falls inside the token
+    shown = _denied_prompt(monkeypatch, tmp_path,
+                           lambda: write_file_tool(str(tmp_path / "AGENTS.md"), new, task_id="tprev"))
+    assert "partial preview" in shown and secret[-16:] not in shown

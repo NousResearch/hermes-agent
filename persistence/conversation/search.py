@@ -111,7 +111,7 @@ class SessionSearch(Protocol):
         ...
 
     def search_available(self) -> bool:
-        """Whether ``search_messages`` reads the stored rows on its word route right now; False when this handle has neither a usable index nor a stored-row fallback (a read-only open of a store whose index is missing or unusable), where an empty result proves nothing. Never raises and never waits on writers."""
+        """Whether ``search_messages`` reads the stored rows on its word route right now; False when this handle has neither a usable index nor a stored-row fallback (a read-only open of a store whose index is missing or unusable, or whose index cannot run a query at all), where an empty result proves nothing. Never raises and never waits on writers."""
         ...
 
     def any_term_query(self, query: str) -> Optional[str]:

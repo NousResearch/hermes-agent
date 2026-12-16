@@ -20,6 +20,8 @@ logger = logging.getLogger("gateway.session")
 
 # The store's sort argument per contract order; relevance is its default rank order.
 _SORT = {SearchSort.RELEVANCE: None, SearchSort.NEWEST: "newest", SearchSort.OLDEST: "oldest"}
+# A word-route MATCH on a constant term: fails unless messages_fts is a working FTS5 table.
+_MATCH_PROBE_SQL = "SELECT 1 FROM messages_fts WHERE messages_fts MATCH 'hermessearchprobe' LIMIT 1"
 
 
 def _optional_list(values: Optional[Sequence[str]]) -> Optional[list[str]]:
@@ -81,7 +83,18 @@ class SQLiteSessionSearch:
     def search_available(self) -> bool:
         holder = self._store.holder()
         # A stale index answers from the stored rows; only a handle with neither returns () unread.
-        return bool(holder._fts_enabled or holder._fts_stale)
+        if holder._fts_stale:
+            return True
+        if not holder._fts_enabled:
+            return False
+        # The open probe only SELECTs, which an ordinary table of that name also passes; the word route's MATCH
+        # then fails and search_messages answers (). Run one MATCH with a constant query (no caller text).
+        try:
+            holder._read_one(_MATCH_PROBE_SQL)
+        except Exception:  # health: allow BLE001 -- contract never raises; any failed MATCH means an empty result proves nothing
+            logger.debug("Message search index failed its MATCH probe; search reported unavailable", exc_info=True)
+            return False
+        return True
 
     def any_term_query(self, query: str) -> Optional[str]:
         return _or_relaxed_query(_sanitize_fts5_query(query or ""))

@@ -227,6 +227,38 @@ class TestConnectionLifecycle:
             "fts-read-only"
         ]
 
+    @pytest.mark.parametrize("ordinary_table", [False, True], ids=["fts5", "ordinary-table"])
+    def test_search_available_requires_a_working_match(self, tmp_path, ordinary_table):
+        """An ordinary table named messages_fts passes the open's SELECT probe, yet every MATCH
+        fails and search answers (). Availability must say so; stored prompts still read."""
+        import sqlite3
+
+        from persistence_assembly import open_persistence_reader
+
+        db_path = tmp_path / "state.db"
+        writable = StoreHolder(db_path=db_path)
+        create_session(writable, "s-match", source="cli", system_prompt="intro\nsynthetic kiwifact line")
+        append_message(writable, "s-match", role="user", content="synthetic kiwifact line")
+        writable.close()
+        if ordinary_table:
+            conn = sqlite3.connect(db_path)
+            for (name,) in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type = 'trigger' AND sql LIKE '%messages_fts%'").fetchall():
+                conn.execute(f'DROP TRIGGER "{name}"')
+            conn.execute("DROP TABLE messages_fts")
+            conn.execute("CREATE TABLE messages_fts (content TEXT)")
+            conn.commit()
+            conn.close()
+
+        with open_persistence_reader(db_path) as store:
+            available = store.search.search_available()
+            hits = store.search.search_messages('"synthetic kiwifact"', include_inactive=True, sensitive=True)
+            prompts = store.sessions.stored_prompt_line_holders("synthetic kiwifact line")
+
+        assert available is (not ordinary_table)
+        assert [h.session_id for h in hits] == ([] if ordinary_table else ["s-match"])
+        assert prompts == (1, ("s-match",))
+
     def test_failed_read_only_open_does_not_leak_tracked_connection(
         self, tmp_path
     ):

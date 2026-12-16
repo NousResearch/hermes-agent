@@ -17,14 +17,15 @@ were first sent at, replays them byte-identically (prompt cache stays warm), and
 diff for this request. The ledger is durable session data (``state_meta`` key
 ``codex.persistent_turn.v1.<session_id>``), so an evicted/rebuilt agent -- a reasoning change through
 ``session.mutate`` evicts the cached agent, as does resume -- still replays what was sent and still
-sends the removal notices when leaving Persistent. Only texts this module generates are restored. A rewritten prefix (compaction, history edit) drops the stale ledger and the
-current state is sent in full, matching Codex's fresh-window behaviour.
+sends the removal notices when leaving Persistent. Only texts this module generates are restored. A rewritten prefix (compaction or history edit) drops
+the stale ledger and resends current state in full.
 """
 from __future__ import annotations
 
 import copy
 import hashlib
 import json
+import logging
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -193,9 +194,10 @@ def _budget_update(state: PersistentTurnState, budget: Optional[dict], now: floa
 
 
 def _meta_store(agent: Any) -> Any:
-    db = getattr(agent, "_session_db", None)
-    store = getattr(db, "state_meta", None)
-    return store if store is not None and callable(getattr(store, "get", None)) else None
+    if getattr(agent, "_persist_disabled", False):
+        return None
+    db = getattr(agent, "persistence", None) or getattr(agent, "_session_db", None)
+    return getattr(db, "state_meta", None)
 
 
 def _generated_text(text: Any) -> bool:
@@ -251,6 +253,7 @@ def _load_state(agent: Any, session_id: Any) -> Optional[PersistentTurnState]:
     try:
         raw = store.get(META_PREFIX + session_id)
     except Exception:  # a store outage must not fail the request; this request starts fresh
+        logging.getLogger(__name__).debug("Could not read Persistent turn state", exc_info=True)
         return None
     state = _state_from_json(raw, session_id)
     if state is not None:
@@ -269,7 +272,7 @@ def _save_state(agent: Any, state: PersistentTurnState) -> None:
         store.set(META_PREFIX + state.session_id, raw)
         setattr(agent, SAVED_ATTR, raw)
     except Exception:  # keep the in-memory ledger; the next request retries the write
-        pass
+        logging.getLogger(__name__).debug("Could not save Persistent turn state", exc_info=True)
 
 
 def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model: Any = None,

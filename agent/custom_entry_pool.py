@@ -172,7 +172,7 @@ def custom_entry_for_endpoint(
     """``(normalized_name, entry)`` of the configured custom entry that owns ``base_url``: by name
     first (a named entry's pool never serves another URL), else by URL. ``config`` is a frozen
     route's config, whose entry owns the endpoint even after a live edit."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     if not base_url:
         return None
     url = cp._norm_url(base_url)
@@ -189,7 +189,7 @@ def bare_custom_owner(base_url: Optional[str], config: Optional[dict] = None) ->
     model's, #100413), else no entry: a same-URL entry with another key is another account, so it
     neither receives the model's key nor lends its own. Otherwise the first entry on the URL.
     Seeding, resolution, the pool gates, restore and delegation all take the owner from here."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     url = cp._norm_url(base_url)
     if config is None:
         config = cp._load_config_safe() or {}
@@ -205,7 +205,7 @@ def bare_custom_key_owner(base_url: Optional[str], config: Optional[dict] = None
                           ) -> tuple[bool, Optional[tuple[str, dict[str, Any]]]]:
     """``(decided, owner)``: whether the ``provider: custom`` model block's own key picks the entry that
     owns ``base_url`` (it declares one there), and :func:`bare_custom_owner`'s answer (None: withheld)."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     if config is None:
         config = cp._load_config_safe() or {}
     url = cp._norm_url(base_url)
@@ -215,7 +215,7 @@ def bare_custom_key_owner(base_url: Optional[str], config: Optional[dict] = None
 def bare_custom_withheld(base_url: Optional[str], config: Optional[dict] = None) -> bool:
     """Whether ``base_url`` has entries that :func:`bare_custom_owner` all ruled another account's:
     none lends the bare route its pool, so the model block must send its own key."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     if config is None:
         config = cp._load_config_safe() or {}
     url = cp._norm_url(base_url)
@@ -307,7 +307,7 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
 
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:
     """``(normalized_name, entry)`` of the configured custom entry ``provider_name`` names, else None."""
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     aliases = cp._requested_custom_name_aliases(provider_name) if provider_name else set()
     return next(((n, e) for n, e in cp._iter_custom_providers(config) if aliases & cp._custom_entry_name_aliases(n, e)), None) if aliases else None
 
@@ -319,7 +319,7 @@ def custom_entry_for_identity(provider: Optional[str], config: Optional[dict] = 
     built-in name means its same-keyed entry only when the resolver routes it there (#151775).
     None for a built-in, bare ``custom`` and ``auto``: the one test of "is this a custom entry's
     identity" for every pool acquisition, never a name prefix."""
-    from agent.credential_pool import CUSTOM_POOL_PREFIX, _iter_custom_providers, _load_config_safe, _normalize_custom_pool_name
+    from agent.credential_pool.providers import CUSTOM_POOL_PREFIX, _iter_custom_providers, _load_config_safe, _normalize_custom_pool_name
     name = str(provider or "").strip().lower()
     if not name or name in {"auto", "custom", "main"}:
         return None
@@ -394,7 +394,7 @@ def custom_header_name(provider: Optional[str], requested_provider: Optional[str
     key = api_key.strip() if isinstance(api_key, str) else ""
     if not key:
         return "custom"
-    from agent import credential_pool as cp
+    from agent.credential_pool import providers as cp
     from hermes_cli.providers import custom_provider_slug
     config, url = cp._load_config_safe() or {}, cp._norm_url(base_url)
     owner = bare_custom_owner(url, config)

@@ -2506,10 +2506,10 @@ def _set_relay_auxiliary_route(provider: str | None, model: str | None, api_mode
     context = _RELAY_AUX_CALL_CONTEXT.get()
     if context is None:
         return
-    context["provider"] = str(provider or "auxiliary")
-    context["model"] = str(model or "unknown")
-    context["response_model"] = None
-    context["api_mode"] = str(api_mode or "chat_completions")
+    context.update(provider=str(provider or "auxiliary"), model=str(model or "unknown"),
+                   response_model=None, api_mode=str(api_mode or "chat_completions"))
+    context.pop("local_model", None)
+    context.pop("route_class", None)  # a new candidate's attempt names its own endpoint class
 
 
 def _record_route_info(
@@ -6553,17 +6553,15 @@ def _validate_llm_response(
         raise shim
     # Retain the provider-reported model for terminal relay route attribution.
     context = _RELAY_AUX_CALL_CONTEXT.get()
-    if context is not None:
-        model = _field(response, "model")
-        if isinstance(model, str) and model.strip():
-            context["response_model"] = model
+    model = _field(response, "model")
+    if context is not None and isinstance(model, str) and model.strip():
+        context["response_model"] = model
     _complete_relay_auxiliary_call()
     return response
 
 
 def _complete_relay_auxiliary_call(*, outcome: str = "success", error_class: Optional[str] = None) -> None:
-    """Close one auxiliary logical call after acceptance or terminal failure. A success
-    reports the last attempt error it recovered from (``none`` when the first attempt held)."""
+    """Close a logical call, retaining the last recovered error even on success."""
     context = _RELAY_AUX_CALL_CONTEXT.get()
     if context is None:
         return
@@ -6575,9 +6573,11 @@ def _complete_relay_auxiliary_call(*, outcome: str = "success", error_class: Opt
                        auxiliary_call_outcome.error_class(noted.error, provider=noted.provider, model=noted.model))
     relay_llm.complete_logical_call(
         str(context.get("request_id") or ""), outcome=outcome,
-        model_name=str(context.get("model") or "unknown"),
+        model_name="custom" if context.get("local_model") else str(context.get("model") or "unknown"),
         provider_name=str(context.get("provider") or "auxiliary"),
-        response_model_name=context.get("response_model"), error_class=error_class or "none",
+        response_model_name=None if context.get("local_model") else context.get("response_model"),
+        error_class=error_class or "none",
+        **({"route_class": context["route_class"]} if context.get("route_class") else {}),
     )
 
 

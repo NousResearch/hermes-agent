@@ -709,7 +709,9 @@ def _owning_entry_credential(rp, base_url: str) -> tuple[bool, Any]:
     return True, _entry_credential(rp, entry, str(entry.get("name") or "custom"))
 
 
-def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provider: str) -> tuple[bool, Any]:
+def owned_config_url_credential(
+    base_url: str, model_cfg: dict[str, Any], provider: str, *, declaration_only: bool = False,
+) -> tuple[bool, Any]:
     """:func:`_owning_entry_credential` for a built-in route running on ``model.base_url``: an entry
     that owns that URL and declares a credential supplies it, never the built-in's env/pool key.
     A built-in's own canonical endpoint is the exception: no ``providers:`` row owns that URL."""
@@ -724,7 +726,61 @@ def owned_config_url_credential(base_url: str, model_cfg: dict[str, Any], provid
     builtin = PROVIDER_REGISTRY.get(str(provider).strip().lower())
     if builtin and _clean(builtin.inference_base_url).rstrip("/") == cfg_url:
         return False, ""
+    if declaration_only:
+        # A preview must not resolve a key or construct a command token provider.
+        entry = _owning_entry(rp, base_url)
+        return entry is not None and entry_declares_credential(entry), ""
     return _owning_entry_credential(rp, base_url)
+
+
+def declared_endpoint_key(provider: str, base_url: str, config: dict[str, Any]) -> str | None:
+    """No declaration returns None. Ambiguous or unusable declarations veto automatic reads."""
+    from hermes_cli.config_providers import get_compatible_custom_providers
+    from hermes_cli.providers import _is_static_canonical
+
+    def destination(url: str) -> str:
+        if provider == "openai-codex":
+            from agent.account_usage import _codex_backend_urls
+            return _codex_backend_urls(url)[0]
+        return url.rstrip("/")
+
+    # Count owners before checking credentials or provider, using the same
+    # usage endpoint as the fetcher. Never select the first matching alias.
+    target = destination(base_url)
+    matches = [entry for entry in get_compatible_custom_providers(config)
+               if (url := _clean(entry.get("base_url"))) and _route_key(destination(url)) == _route_key(target)]
+    if not matches:
+        return None
+    if len(matches) != 1:
+        return ""
+    entry = matches[0]
+    name = _clean(entry.get("name"))
+    # A retained chat, not the mutable default, names the adapter. A named
+    # built-in declaration may not be used as another adapter's mirror.
+    owner = normalize_provider(_clean(entry.get("provider_key")) or name, overlay_profiles=[])
+    if _is_static_canonical(owner) and owner != provider:
+        return ""
+    if _clean(entry.get("key_cmd")) or destination(_clean(entry.get("base_url"))) != target:
+        return ""
+    return _declared_usage_key(entry, name)
+
+
+def _declared_usage_key(entry: dict[str, Any], name: str) -> str:
+    from hermes_cli.config_providers import provider_declaration_current, provider_declaration_source
+    from hermes_cli.runtime_provider_backends import current_env_binding
+
+    source = provider_declaration_source(entry)
+    if source is None:
+        return ""
+    rp = _rp()
+    key = _entry_credential(rp, entry, name)
+    inline = rp.has_usable_secret(_clean(entry.get("api_key")))
+    if not key or not provider_declaration_current(source, entry, inline=inline, binding_current=current_env_binding):
+        return ""
+    if inline:
+        return key
+    variable = _clean(entry.get("key_env") or entry.get("api_key_env"))
+    return key if variable and current_env_binding(variable, key) else ""
 
 
 def _entry_credential(rp, entry: dict[str, Any], name: str) -> Any:

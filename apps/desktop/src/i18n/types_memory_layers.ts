@@ -64,6 +64,4 @@ export interface RememberedDetailsTranslations {
   cancel: string
   save: string
   saving: string
-  loadingEntry: string
-  entryFailed: string
 }

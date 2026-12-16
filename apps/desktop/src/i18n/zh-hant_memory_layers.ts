@@ -57,7 +57,5 @@ export const zhHantMemoryLayers: MemoryLayersTranslations = {
     cancel: '取消',
     save: '儲存',
     saving: '正在儲存…',
-    loadingEntry: '正在載入項目…',
-    entryFailed: '無法載入完整項目；顯示已儲存的預覽。'
   }
 }

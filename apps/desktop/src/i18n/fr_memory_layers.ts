@@ -60,7 +60,5 @@ export const frMemoryLayers: MemoryLayersTranslations = {
     cancel: 'Annuler',
     save: 'Enregistrer',
     saving: 'Enregistrement…',
-    loadingEntry: 'Chargement de l’entrée…',
-    entryFailed: 'Impossible de charger l’entrée complète ; affichage de l’aperçu enregistré.'
   }
 }

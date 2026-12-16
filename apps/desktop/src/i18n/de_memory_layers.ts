@@ -59,7 +59,5 @@ export const deMemoryLayers: MemoryLayersTranslations = {
     cancel: 'Abbrechen',
     save: 'Speichern',
     saving: 'Wird gespeichert…',
-    loadingEntry: 'Eintrag wird geladen…',
-    entryFailed: 'Der vollständige Eintrag konnte nicht geladen werden; die gespeicherte Vorschau wird angezeigt.'
   }
 }

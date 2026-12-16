@@ -57,7 +57,5 @@ export const zhMemoryLayers: MemoryLayersTranslations = {
     cancel: '取消',
     save: '保存',
     saving: '正在保存…',
-    loadingEntry: '正在加载条目…',
-    entryFailed: '无法加载完整条目；显示已保存的预览。'
   }
 }

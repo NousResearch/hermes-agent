@@ -59,7 +59,5 @@ export const arMemoryLayers: MemoryLayersTranslations = {
     cancel: 'إلغاء',
     save: 'حفظ',
     saving: 'جارٍ الحفظ…',
-    loadingEntry: 'جارٍ تحميل الإدخال…',
-    entryFailed: 'تعذّر تحميل الإدخال كاملًا؛ تُعرض المعاينة المحفوظة.'
   }
 }

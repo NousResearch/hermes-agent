@@ -60,7 +60,5 @@ export const esMemoryLayers: MemoryLayersTranslations = {
     cancel: 'Cancelar',
     save: 'Guardar',
     saving: 'Guardando…',
-    loadingEntry: 'Cargando entrada…',
-    entryFailed: 'No se pudo cargar la entrada completa; se muestra la vista previa guardada.'
   }
 }

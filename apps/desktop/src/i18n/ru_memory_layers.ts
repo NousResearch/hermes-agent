@@ -59,7 +59,5 @@ export const ruMemoryLayers: MemoryLayersTranslations = {
     cancel: 'Отмена',
     save: 'Сохранить',
     saving: 'Сохранение…',
-    loadingEntry: 'Загрузка записи…',
-    entryFailed: 'Не удалось загрузить запись полностью; показано сохранённое превью.'
   }
 }

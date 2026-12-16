@@ -60,7 +60,5 @@ export const enMemoryLayers: MemoryLayersTranslations = {
     cancel: 'Cancel',
     save: 'Save',
     saving: 'Saving…',
-    loadingEntry: 'Loading entry…',
-    entryFailed: 'Couldn\'t load the full entry; showing the saved preview.'
   }
 }

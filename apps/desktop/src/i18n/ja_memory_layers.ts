@@ -60,7 +60,5 @@ export const jaMemoryLayers: MemoryLayersTranslations = {
     cancel: 'キャンセル',
     save: '保存',
     saving: '保存中…',
-    loadingEntry: 'エントリを読み込み中…',
-    entryFailed: 'エントリ全体を読み込めませんでした。保存済みのプレビューを表示しています。'
   }
 }

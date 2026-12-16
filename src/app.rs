@@ -520,6 +520,11 @@ where
 /// are logged and skipped without hiding their names or pin failures. Stdio
 /// credentials are passed only to the child environment; HTTP credentials use
 /// an authorization header and are never placed in the URL.
+fn warn_mcp_error(server: &str, error: &HermesError, secrets: &SecretScope, message: &str) {
+    let error = crate::output::redact_display_text(&error.to_string(), secrets);
+    tracing::warn!(server = %server, %error, "{message}");
+}
+
 pub(crate) async fn register_mcp_tools(
     config: &HermesConfig,
     secrets: &SecretScope,
@@ -622,33 +627,25 @@ pub(crate) async fn register_mcp_tools(
         let client = match client_result {
             Ok(client) => client,
             Err(error) => {
-                tracing::warn!(
-                    server = %name,
-                    %error,
-                    "skipping MCP server with invalid transport configuration"
-                );
+                let m = "skipping MCP server with invalid transport configuration";
+                warn_mcp_error(name, &error, secrets, m);
                 continue;
             }
         };
-        let descriptors =
-            match tokio::time::timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools()).await {
-                Ok(Ok(descriptors)) => descriptors,
-                Ok(Err(error)) => {
-                    tracing::warn!(
-                        server = %name,
-                        %error,
-                        "MCP server unreachable; continuing without its tools"
-                    );
-                    continue;
-                }
-                Err(_) => {
-                    tracing::warn!(
-                        server = %name,
-                        "MCP discovery timed out; continuing without its tools"
-                    );
-                    continue;
-                }
-            };
+        let descriptors = match tokio::time::timeout(MCP_DISCOVERY_TIMEOUT, client.list_tools())
+            .await
+        {
+            Ok(Ok(descriptors)) => descriptors,
+            Ok(Err(error)) => {
+                let m = "MCP server unreachable; continuing without its tools";
+                warn_mcp_error(name, &error, secrets, m);
+                continue;
+            }
+            Err(_) => {
+                tracing::warn!(server = %name, "MCP discovery timed out; continuing without its tools");
+                continue;
+            }
+        };
         let mut count = 0;
         for descriptor in descriptors {
             count += usize::from(register_mcp_descriptor(
@@ -941,8 +938,10 @@ pub(crate) fn apply_runtime_overrides(
             secrets.set("LOCAL_API_KEY", api_key.as_str())?;
         }
     }
-    if let Ok(raw) = std::env::var("HERMES_MCP_SERVERS_JSON")
-        && !raw.trim().is_empty()
+    if let Some(raw) = secrets
+        .get("HERMES_MCP_SERVERS_JSON")
+        .map(|raw| raw.trim().to_owned())
+        .filter(|raw| !raw.is_empty())
     {
         merge_mcp_servers_json(config, &raw)?;
     }

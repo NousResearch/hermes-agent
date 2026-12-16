@@ -246,6 +246,16 @@ impl AgentTuiDriver {
     }
 }
 
+/// Clears the turn-in-progress flag when the spawned turn task ends, including
+/// on panic or task abort.
+struct RunningGuard(Arc<AtomicBool>);
+
+impl Drop for RunningGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 impl TuiDriver for AgentTuiDriver {
     fn submit_prompt(&self, prompt: String) -> DriverFuture<'_, ()> {
         Box::pin(async move {
@@ -262,12 +272,12 @@ impl TuiDriver for AgentTuiDriver {
             let cancel = self.cancel_tx.clone();
             let running = Arc::clone(&self.running);
             tokio::spawn(async move {
+                let _running_guard = RunningGuard(running);
                 // `AIAgent::run_turn` emits a single redacted `TurnFailed` event
                 // on error, so the driver avoids duplicating it here.
                 let _ = agent
                     .run_turn(&session_id, &prompt, cancel.subscribe())
                     .await;
-                running.store(false, Ordering::Release);
             });
             Ok(())
         })

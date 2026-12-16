@@ -1321,8 +1321,8 @@ async fn resolve_url(
 /// `message` and apply built-in secret redaction.
 fn sanitize_url_message(message: &str, raw_url: &str) -> String {
     let mut sanitized = message.to_owned();
-    if !raw_url.is_empty() {
-        let trimmed = raw_url.trim();
+    let trimmed = raw_url.trim();
+    if !trimmed.is_empty() {
         let parsed = Url::parse(trimmed).ok();
         let replacement = parsed.as_ref().map_or_else(
             || "[REDACTED_URL]".to_owned(),
@@ -1340,7 +1340,7 @@ fn sanitize_url_message(message: &str, raw_url: &str) -> String {
             },
         );
         sanitized = sanitized.replace(raw_url, &replacement);
-        if trimmed != raw_url {
+        if !trimmed.is_empty() && trimmed != raw_url {
             sanitized = sanitized.replace(trimmed, &replacement);
         }
         if let Some(url) = parsed {
@@ -1359,9 +1359,11 @@ fn sanitize_url_message(message: &str, raw_url: &str) -> String {
                     None => format!("{}@", url.username()),
                 };
                 sanitized = sanitized.replace(&authority, "");
-                if let Some(password) = url.password().filter(|value| !value.is_empty()) {
-                    sanitized = sanitized.replace(password, REDACTED);
-                }
+            } else if let Some(password) = url.password() {
+                sanitized = sanitized.replace(&format!(":{password}@"), "");
+            }
+            if let Some(password) = url.password().filter(|value| !value.is_empty()) {
+                sanitized = sanitized.replace(password, REDACTED);
             }
         }
     }
@@ -1371,26 +1373,44 @@ fn sanitize_url_message(message: &str, raw_url: &str) -> String {
 /// Sanitize any occurrence of `raw_url` embedded inside `error`.
 fn sanitize_url_error(error: HermesError, raw_url: &str) -> HermesError {
     match error {
+        HermesError::Config(message) => {
+            HermesError::Config(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Io(io_error) => HermesError::Io(std::io::Error::new(
+            io_error.kind(),
+            sanitize_url_message(&io_error.to_string(), raw_url),
+        )),
+        HermesError::Serialization(message) => {
+            HermesError::Serialization(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::NotFound(message) => {
+            HermesError::NotFound(sanitize_url_message(&message, raw_url))
+        }
         HermesError::Security(message) => {
             HermesError::Security(sanitize_url_message(&message, raw_url))
-        }
-        HermesError::Validation(message) => {
-            HermesError::Validation(sanitize_url_message(&message, raw_url))
         }
         HermesError::Provider(message) => {
             HermesError::Provider(sanitize_url_message(&message, raw_url))
         }
+        HermesError::Tool(message) => HermesError::Tool(sanitize_url_message(&message, raw_url)),
+        HermesError::Storage(message) => {
+            HermesError::Storage(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Conflict(message) => {
+            HermesError::Conflict(sanitize_url_message(&message, raw_url))
+        }
         HermesError::Protocol(message) => {
             HermesError::Protocol(sanitize_url_message(&message, raw_url))
         }
-        HermesError::Config(message) => {
-            HermesError::Config(sanitize_url_message(&message, raw_url))
+        HermesError::Validation(message) => {
+            HermesError::Validation(sanitize_url_message(&message, raw_url))
+        }
+        HermesError::Cancelled(message) => {
+            HermesError::Cancelled(sanitize_url_message(&message, raw_url))
         }
         HermesError::Timeout(message) => {
             HermesError::Timeout(sanitize_url_message(&message, raw_url))
         }
-        HermesError::Tool(message) => HermesError::Tool(sanitize_url_message(&message, raw_url)),
-        other => other,
     }
 }
 
@@ -2726,5 +2746,39 @@ mod tests {
         assert!(!body_err.contains("127.0.0.1"), "{body_err}");
         assert!(!body_err.contains("/v1/stream"), "{body_err}");
         assert!(!body_err.contains("tok_body_err_secret"), "{body_err}");
+    }
+
+    #[test]
+    fn sanitize_url_handles_whitespace_password_only_and_all_error_variants() {
+        // Whitespace-only raw_url must never trigger replace("", "[REDACTED_URL]").
+        assert_eq!(sanitize_url_message("plain error", "   "), "plain error");
+        assert_eq!(sanitize_url_message("a   b", "   "), "a   b");
+
+        // Password-only URL strips `:pw@` and scrubs password; empty password is safe.
+        let pw_only = "https://:only_pw_secret@example.com/path";
+        let scrubbed = sanitize_url_message(&format!("failed {pw_only} (only_pw_secret)"), pw_only);
+        assert!(!scrubbed.contains("only_pw_secret"), "{scrubbed}");
+        assert!(!scrubbed.contains(":only_pw_secret@"), "{scrubbed}");
+
+        let empty_pw = "https://:@example.com/path";
+        let scrubbed_empty = sanitize_url_message("failed", empty_pw);
+        assert_eq!(scrubbed_empty, "failed");
+
+        // Remaining HermesError variants are all scrubbed.
+        let secret_url = "https://u:sec_variant_99@example.com/x?k=v";
+        let msg = || format!("boom {secret_url}");
+        let errors = [
+            HermesError::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, msg())),
+            HermesError::Serialization(msg()),
+            HermesError::Conflict(msg()),
+            HermesError::NotFound(msg()),
+            HermesError::Cancelled(msg()),
+            HermesError::Storage(msg()),
+        ];
+        for err in errors {
+            let rendered = sanitize_url_error(err, secret_url).to_string();
+            assert!(!rendered.contains("sec_variant_99"), "{rendered}");
+            assert!(!rendered.contains("?k=v"), "{rendered}");
+        }
     }
 }

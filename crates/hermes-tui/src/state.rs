@@ -1140,6 +1140,11 @@ impl AppState {
     }
 
     fn quit(&mut self) -> UiAction {
+        if matches!(self.modal, ModalKind::Approval { .. })
+            && let ModalKind::Approval { call_id, .. } = std::mem::take(&mut self.modal)
+        {
+            self.queue_approval_denial(call_id);
+        }
         self.should_quit = true;
         UiAction::Quit
     }

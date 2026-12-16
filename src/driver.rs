@@ -24,16 +24,20 @@ const EVENT_CAPACITY: usize = 256;
 /// Maximum characters of the redacted command preview in approval prompts.
 const APPROVAL_PREVIEW_MAX_CHARS: usize = 200;
 
+type PendingApproval = (String, oneshot::Sender<ApprovalChoice>);
+
 /// Human approval broker shared by [`AIAgent`] and [`AgentTuiDriver`].
 ///
 /// The agent side parks in [`InteractiveApprovalHandler::request_approval`]
 /// until the terminal side resolves the pending prompt through
-/// [`AgentTuiDriver::respond_approval`].  Every pending prompt is announced on
-/// the handler's broadcast stream as [`AgentEvent::ApprovalRequested`], and
-/// dropping or replacing an unanswered prompt fails closed and denies the
-/// invocation instead of hanging the turn forever.
+/// [`AgentTuiDriver::respond_approval`] or
+/// [`AgentTuiDriver::respond_approval_for_call`].  Every pending prompt is
+/// announced on the handler's broadcast stream as
+/// [`AgentEvent::ApprovalRequested`], and dropping or replacing an unanswered
+/// prompt fails closed and denies the invocation instead of hanging the turn
+/// forever.
 pub struct InteractiveApprovalHandler {
-    pending: Arc<Mutex<Option<oneshot::Sender<ApprovalChoice>>>>,
+    pending: Arc<Mutex<Option<PendingApproval>>>,
     events: broadcast::Sender<AgentEvent>,
     secrets: Arc<SecretScope>,
     next_call_id: AtomicU64,
@@ -61,14 +65,14 @@ impl InteractiveApprovalHandler {
     /// A dropped or superseded prompt resolves to [`ApprovalChoice::Deny`].
     async fn prompt(&self, request: ApprovalRequest) -> HermesResult<ApprovalChoice> {
         let (sender, receiver) = oneshot::channel();
-        match self.pending.lock() {
-            Ok(mut guard) => *guard = Some(sender),
-            Err(poisoned) => *poisoned.into_inner() = Some(sender),
-        }
         let call_id = format!(
             "approval-{}",
             self.next_call_id.fetch_add(1, Ordering::Relaxed)
         );
+        match self.pending.lock() {
+            Ok(mut guard) => *guard = Some((call_id.clone(), sender)),
+            Err(poisoned) => *poisoned.into_inner() = Some((call_id.clone(), sender)),
+        }
         let preview = truncate_head_tail(
             &Redactor::redact_text(&request.arguments.to_string(), Some(self.secrets.as_ref())),
             APPROVAL_PREVIEW_MAX_CHARS,
@@ -94,8 +98,30 @@ impl InteractiveApprovalHandler {
     /// already gone away; both cases leave nothing to answer.
     pub(crate) fn resolve_pending(&self, choice: ApprovalChoice) -> bool {
         let sender = match self.pending.lock() {
-            Ok(mut guard) => guard.take(),
-            Err(poisoned) => poisoned.into_inner().take(),
+            Ok(mut guard) => guard.take().map(|(_, sender)| sender),
+            Err(poisoned) => poisoned.into_inner().take().map(|(_, sender)| sender),
+        };
+        sender.is_some_and(|sender| sender.send(choice).is_ok())
+    }
+
+    /// Resolve the pending prompt only when its `call_id` matches.
+    ///
+    /// Returns `false` and leaves any newer prompt untouched when `call_id`
+    /// is stale or no prompt is pending.
+    pub(crate) fn resolve_pending_for_call(&self, call_id: &str, choice: ApprovalChoice) -> bool {
+        let sender = {
+            let mut guard = self
+                .pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if guard
+                .as_ref()
+                .is_some_and(|(pending_id, _)| pending_id == call_id)
+            {
+                guard.take().map(|(_, sender)| sender)
+            } else {
+                None
+            }
         };
         sender.is_some_and(|sender| sender.send(choice).is_ok())
     }
@@ -335,6 +361,31 @@ impl TuiDriver for AgentTuiDriver {
         })
     }
 
+    fn respond_approval_for_call(
+        &self,
+        call_id: &str,
+        choice: ApprovalChoice,
+    ) -> DriverFuture<'_, ()> {
+        let call_id = call_id.to_owned();
+        Box::pin(async move {
+            if self.approval.resolve_pending_for_call(&call_id, choice) {
+                return Ok(());
+            }
+            // A stale denial for a superseded call is expected; leave any newer
+            // prompt untouched without spamming a warning banner.
+            if choice != ApprovalChoice::Deny {
+                let _ = self
+                    .event_tx
+                    .send(status_event(
+                        "warn",
+                        "No matching approval prompt is pending.",
+                    ))
+                    .await;
+            }
+            Ok(())
+        })
+    }
+
     fn set_model(&self, model: String) -> DriverFuture<'_, ()> {
         Box::pin(async move {
             let model = model.trim().to_owned();
@@ -408,5 +459,70 @@ fn risk_label(risk: RiskLevel) -> &'static str {
         RiskLevel::Medium => "medium",
         RiskLevel::High => "high",
         RiskLevel::Critical => "critical",
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn sample_request(tool: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            session_id: SessionId("session-1".to_owned()),
+            tool_name: tool.to_owned(),
+            arguments: json!({ "cmd": "ls" }),
+            reason: "gated".to_owned(),
+            risk: RiskLevel::High,
+        }
+    }
+
+    async fn recv_call_id(events: &mut broadcast::Receiver<AgentEvent>) -> String {
+        loop {
+            if let AgentEvent::ApprovalRequested { call_id, .. } = events.recv().await.unwrap() {
+                return call_id;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_pending_for_call_ignores_stale_call_id_and_resolves_matching() {
+        let handler = Arc::new(InteractiveApprovalHandler::new(Arc::new(
+            SecretScope::in_memory(),
+        )));
+        let mut events = handler.subscribe();
+
+        let h_a = Arc::clone(&handler);
+        let task_a = tokio::spawn(async move { h_a.request_approval(sample_request("a")).await });
+        let call_a = recv_call_id(&mut events).await;
+
+        let h_b = Arc::clone(&handler);
+        let task_b = tokio::spawn(async move { h_b.request_approval(sample_request("b")).await });
+        let call_b = recv_call_id(&mut events).await;
+        assert_ne!(call_a, call_b);
+
+        // Superseding prompt A drops its sender so A resolves to Deny.
+        assert_eq!(task_a.await.unwrap().unwrap(), ApprovalChoice::Deny);
+
+        // Stale call_id A (deny or approve) must never resolve pending prompt B.
+        assert!(!handler.resolve_pending_for_call(&call_a, ApprovalChoice::Deny));
+        assert!(!handler.resolve_pending_for_call(&call_a, ApprovalChoice::ApproveOnce));
+        assert!(!task_b.is_finished());
+
+        // Matching call_id B resolves B.
+        assert!(handler.resolve_pending_for_call(&call_b, ApprovalChoice::ApproveOnce));
+        assert_eq!(task_b.await.unwrap().unwrap(), ApprovalChoice::ApproveOnce);
+
+        // Fallback resolve_pending still works when no call_id is provided.
+        let h_c = Arc::clone(&handler);
+        let task_c = tokio::spawn(async move { h_c.request_approval(sample_request("c")).await });
+        let _ = recv_call_id(&mut events).await;
+        assert!(handler.resolve_pending(ApprovalChoice::ApproveSession));
+        assert_eq!(
+            task_c.await.unwrap().unwrap(),
+            ApprovalChoice::ApproveSession
+        );
     }
 }

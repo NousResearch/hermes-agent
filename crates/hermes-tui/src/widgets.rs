@@ -12,6 +12,7 @@ use hermes_core::ThemeName;
 use hermes_security::RiskLevel;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
+use unicode_width::UnicodeWidthChar;
 
 #[cfg(test)]
 use self::debug::DebugParser;
@@ -1141,7 +1142,7 @@ pub(crate) fn approval_modal_lines(view: &UiView, palette: &Palette) -> Vec<Line
         lines.push(Line::from(vec![
             Span::styled("  Tool    ", Style::default().fg(palette.text_muted)),
             Span::styled(
-                truncate_chars(&single_line(&view.approval_tool), 56),
+                truncate_display_width(&single_line(&view.approval_tool), 56),
                 Style::default()
                     .fg(palette.text_primary)
                     .add_modifier(Modifier::BOLD),
@@ -1151,7 +1152,7 @@ pub(crate) fn approval_modal_lines(view: &UiView, palette: &Palette) -> Vec<Line
     lines.push(Line::from(vec![
         Span::styled("  Action  ", Style::default().fg(palette.text_muted)),
         Span::styled(
-            truncate_chars(&single_line(&view.approval_action), 56),
+            truncate_display_width(&single_line(&view.approval_action), 56),
             Style::default()
                 .fg(palette.text_primary)
                 .add_modifier(Modifier::BOLD),
@@ -1160,7 +1161,7 @@ pub(crate) fn approval_modal_lines(view: &UiView, palette: &Palette) -> Vec<Line
     lines.push(Line::from(vec![
         Span::styled("  Reason  ", Style::default().fg(palette.text_muted)),
         Span::styled(
-            truncate_chars(&single_line(&view.approval_reason), 56),
+            truncate_display_width(&single_line(&view.approval_reason), 56),
             Style::default().fg(palette.text_muted),
         ),
     ]));
@@ -2096,17 +2097,42 @@ fn strip_bidi_in_place(value: &mut String) {
     }
 }
 
-fn single_line(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| {
-            if matches!(ch, '\n' | '\r' | '\t') {
-                ' '
-            } else {
-                ch
+fn truncate_display_width(value: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    let mut output = String::new();
+    let mut used: usize = 0;
+    for ch in value.chars() {
+        let width = UnicodeWidthChar::width(ch).unwrap_or(0);
+        if used.saturating_add(width) > max_width {
+            while used.saturating_add(1) > max_width {
+                let Some(popped) = output.pop() else {
+                    break;
+                };
+                used = used.saturating_sub(UnicodeWidthChar::width(popped).unwrap_or(0));
             }
-        })
-        .collect()
+            if used.saturating_add(1) <= max_width {
+                output.push('…');
+            }
+            break;
+        }
+        output.push(ch);
+        used = used.saturating_add(width);
+    }
+    output
+}
+
+fn single_line(value: &str) -> String {
+    let mut output = String::with_capacity(value.len());
+    for ch in value.chars() {
+        if matches!(ch, '\n' | '\r' | '\t') {
+            output.push(' ');
+        } else if !ch.is_control() {
+            output.push(ch);
+        }
+    }
+    output
 }
 
 fn subagent_is_running(status: &str) -> bool {

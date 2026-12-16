@@ -1004,4 +1004,49 @@ mod tests {
             "bidi override leaked into rendered frame:\n{rendered}"
         );
     }
+
+    #[test]
+    fn quit_clears_approval_modal_and_queues_denial() {
+        for (key_char, call_id) in [('c', "call-ctrl-c"), ('q', "call-ctrl-q")] {
+            let mut state = app_state();
+            state.apply_agent_event(AgentEvent::ApprovalRequested {
+                call_id: call_id.to_owned(),
+                tool: "terminal".to_owned(),
+                command_preview: "rm -rf /tmp/x".to_owned(),
+                risk: "high".to_owned(),
+                reason: "destructive".to_owned(),
+            });
+            let action = state.handle_key(KeyEvent::new(
+                KeyCode::Char(key_char),
+                KeyModifiers::CONTROL,
+            ));
+            assert_eq!(action, Some(UiAction::Quit));
+            assert!(state.should_quit);
+            assert_eq!(state.modal, ModalKind::None);
+            assert_eq!(state.take_pending_denials(), vec![call_id.to_owned()]);
+        }
+    }
+
+    #[test]
+    fn approval_modal_strips_control_chars_and_truncates_by_display_width() {
+        let mut state = app_state();
+        // 40 wide CJK chars = 80 display columns (would wrap under scalar-only 56-char cap).
+        let wide = "漢".repeat(40);
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-wide".to_owned(),
+            tool: format!("tool\x1b\x00\t{wide}"),
+            command_preview: format!("cmd\x1b[31m\n{wide}"),
+            risk: "critical".to_owned(),
+            reason: format!("why\r\n\x07{wide}"),
+        });
+        let view = UiView::from_state(&state);
+        let rendered = snapshot(&view, 90, 28);
+        assert!(!rendered.contains('\x1b'), "ESC leaked:\n{rendered}");
+        assert!(!rendered.contains('\x00'), "NUL leaked:\n{rendered}");
+        assert!(!rendered.contains('\x07'), "BEL leaked:\n{rendered}");
+        // Wide lines must stay single-line so all three choices remain visible.
+        assert!(rendered.contains("[1] Approve once"), "{rendered}");
+        assert!(rendered.contains("[2] Approve session"), "{rendered}");
+        assert!(rendered.contains("▸ [3] Deny"), "{rendered}");
+    }
 }

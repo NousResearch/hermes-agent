@@ -1181,10 +1181,17 @@ async fn gateway_health(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()
 }
 
 async fn run_acp(cli: &Cli) -> HermesResult<()> {
-    let runtime = Environment::load(cli)?.build_agent(cli).await?;
+    let environment = Environment::load(cli)?;
+    let runtime = environment.build_agent(cli).await?;
     let reader = tokio::io::BufReader::new(tokio::io::stdin());
     let writer = tokio::io::stdout();
-    hermes_gateway::serve_acp_io(reader, writer, runtime.agent).await
+    hermes_gateway::serve_acp_io_with_secrets(
+        reader,
+        writer,
+        runtime.agent,
+        Some(Arc::clone(&environment.secrets)),
+    )
+    .await
 }
 
 fn run_mcp(cli: &Cli, command: &McpCommand, printer: &mut Printer<'_>) -> HermesResult<()> {

@@ -408,31 +408,22 @@ fn wrap_compressed_context(body: &str) -> String {
 /// tags in the remaining message body.
 fn strip_outer_compressed_context_blocks(text: &str) -> &str {
     let mut remaining = text;
-    loop {
-        let mut changed = false;
-
-        let trimmed_start = remaining.trim_ascii_start();
-        if let Some(after_open) = trimmed_start.strip_prefix(COMPRESSED_CONTEXT_OPEN)
-            && let Some(close_idx) = after_open.find(COMPRESSED_CONTEXT_CLOSE)
-            && !after_open[..close_idx].contains(COMPRESSED_CONTEXT_OPEN)
-        {
-            remaining = after_open[close_idx + COMPRESSED_CONTEXT_CLOSE.len()..].trim_ascii_start();
-            changed = true;
-        }
-
-        let trimmed_end = remaining.trim_ascii_end();
-        if let Some(before_close) = trimmed_end.strip_suffix(COMPRESSED_CONTEXT_CLOSE)
-            && let Some(open_idx) = before_close.rfind(COMPRESSED_CONTEXT_OPEN)
-            && !before_close[open_idx + COMPRESSED_CONTEXT_OPEN.len()..]
-                .contains(COMPRESSED_CONTEXT_CLOSE)
-        {
-            remaining = before_close[..open_idx].trim_ascii_end();
-            changed = true;
-        }
-
-        if !changed {
-            break;
-        }
+    while let Some(after_open) = remaining
+        .trim_ascii_start()
+        .strip_prefix(COMPRESSED_CONTEXT_OPEN)
+        && let Some(close_idx) = after_open.find(COMPRESSED_CONTEXT_CLOSE)
+        && !after_open[..close_idx].contains(COMPRESSED_CONTEXT_OPEN)
+    {
+        remaining = after_open[close_idx + COMPRESSED_CONTEXT_CLOSE.len()..].trim_ascii_start();
+    }
+    while let Some(before_close) = remaining
+        .trim_ascii_end()
+        .strip_suffix(COMPRESSED_CONTEXT_CLOSE)
+        && let Some(open_idx) = before_close.rfind(COMPRESSED_CONTEXT_OPEN)
+        && !before_close[open_idx + COMPRESSED_CONTEXT_OPEN.len()..]
+            .contains(COMPRESSED_CONTEXT_CLOSE)
+    {
+        remaining = before_close[..open_idx].trim_ascii_end();
     }
     remaining
 }
@@ -679,5 +670,19 @@ mod tests {
         assert!(only.ends_with(COMPRESSED_CONTEXT_CLOSE));
         assert_eq!(only.matches(COMPRESSED_CONTEXT_OPEN).count(), 1);
         assert_eq!(strip_outer_compressed_context_blocks(only), "");
+    }
+
+    #[test]
+    fn strip_outer_compressed_context_blocks_handles_adversarial_input_linearly() {
+        let payload = "x".repeat(50_000);
+        let trailing = format!("{COMPRESSED_CONTEXT_OPEN}{COMPRESSED_CONTEXT_CLOSE}").repeat(500);
+        let input = format!("{COMPRESSED_CONTEXT_OPEN}{payload}{trailing}");
+        let expected = format!("{COMPRESSED_CONTEXT_OPEN}{payload}");
+        assert_eq!(strip_outer_compressed_context_blocks(&input), expected);
+
+        let wrapped = format!(
+            "{COMPRESSED_CONTEXT_OPEN}a{COMPRESSED_CONTEXT_CLOSE}\n{COMPRESSED_CONTEXT_OPEN}b{COMPRESSED_CONTEXT_CLOSE}\nbody\n{COMPRESSED_CONTEXT_OPEN}c{COMPRESSED_CONTEXT_CLOSE}"
+        );
+        assert_eq!(strip_outer_compressed_context_blocks(&wrapped), "body");
     }
 }

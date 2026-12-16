@@ -848,6 +848,39 @@ function rewriteProseSegment(segment: string, sources: CitationSources, linksPar
   return linkifySessionRefs(out)
 }
 
+// An escaped `[` is literal text, but the streaming repair (remend) counts
+// every `[` as a link opener: `[foo\[]: url` or `Use \[x` gained a
+// `](streamdown:incomplete-link)` tail. Outside code, math and URLs it becomes
+// the character reference `&#x5B;`, which every Markdown context that decodes
+// escapes (text, labels, destinations, titles) reads as the same `[`. A reply
+// already holding that reference keeps its escapes, so no reference label can
+// start matching a definition it did not match as written.
+const ESCAPED_OPEN_BRACKET_RE = /(?<!\\)((?:\\\\)*)\\\[/g
+const OPEN_BRACKET_REFERENCE = '&#x5B;'
+const OPEN_BRACKET_REFERENCE_RE = /&#x5B;/i
+
+function encodeEscapedOpenBrackets(text: string): string {
+  return splitInlineCode(text)
+    .map((part, codeIndex) =>
+      codeIndex % 2 === 1 || !part.includes('\\[')
+        ? part
+        : part
+            .split(MATH_SPAN_SPLIT_RE)
+            .map((segment, mathIndex) =>
+              mathIndex % 2 === 1
+                ? segment
+                : segment
+                    .split(URL_LIKE_SPLIT_RE)
+                    .map((piece, urlIndex) =>
+                      urlIndex % 2 === 1 ? piece : piece.replace(ESCAPED_OPEN_BRACKET_RE, `$1${OPEN_BRACKET_REFERENCE}`)
+                    )
+                    .join('')
+            )
+            .join('')
+    )
+    .join('')
+}
+
 /**
  * Lift every directive outside inline code out of `text`, leaving a slot the
  * prose rewrites cannot match. `restore` puts each back shielded: inline
@@ -1688,7 +1721,13 @@ function normalizeFenceBlocks(text: string): string {
   return out.join('\n')
 }
 
-function preprocessProseSegment(part: string, sources: CitationSources, linksParked: boolean, cacheable: boolean): string {
+function preprocessProseSegment(
+  part: string,
+  sources: CitationSources,
+  linksParked: boolean,
+  encodeBrackets: boolean,
+  cacheable: boolean
+): string {
   if (cacheable) {
     const cached = settledProseCache.get(part)
 
@@ -1698,8 +1737,9 @@ function preprocessProseSegment(part: string, sources: CitationSources, linksPar
   }
 
   const { text: prose, restore } = liftDirectives(part)
-  const visible = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
-  const result = restore(visible.includes('<') ? clampHtmlNestingDepth(visible) : visible)
+  const normalized = normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
+  const visible = normalized.includes('<') ? clampHtmlNestingDepth(normalized) : normalized
+  const result = restore(encodeBrackets ? encodeEscapedOpenBrackets(visible) : visible)
 
   if (cacheable) {
     settledProseCache.set(part, result)
@@ -1755,9 +1795,14 @@ export function preprocessMarkdown(text: string): string {
   // survives the orphan strip exactly when this response lists a matching
   // `[n] url` entry there (see collectCitationSources).
   const sources = collectCitationSources(strippedEmptyFences)
-  const canCacheSettledProse = sources.size === 0
   const parked = parkAuthoredLinkMarkers(strippedEmptyFences, sources)
   const linksParked = parked !== strippedEmptyFences
+
+  const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)
+  // Keyed by its text, a settled prose segment's rewrite also reads the reply's
+  // Sources and its escaped-bracket choice; cache it only when neither applies.
+  // (Parking shows in the segment text itself.)
+  const canCacheSettledProse = sources.size === 0 && !encodeBrackets
   const proseSegments = linksParked ? splitFencedCode(parked) : segments
   const lastIndex = proseSegments.length - 1
 
@@ -1777,6 +1822,7 @@ export function preprocessMarkdown(text: string): string {
         part,
         sources,
         linksParked,
+        encodeBrackets,
         canCacheSettledProse && index < lastIndex && part.length <= SETTLED_PROSE_CACHE_MAX_LEN
       )
     })

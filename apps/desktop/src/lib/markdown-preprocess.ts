@@ -798,6 +798,39 @@ function rewriteProseSegment(segment: string, sources: CitationSources, linksPar
   )
 }
 
+// An escaped `[` is literal text, but the streaming repair (remend) counts
+// every `[` as a link opener: `[foo\[]: url` or `Use \[x` gained a
+// `](streamdown:incomplete-link)` tail. Outside code, math and URLs it becomes
+// the character reference `&#x5B;`, which every Markdown context that decodes
+// escapes (text, labels, destinations, titles) reads as the same `[`. A reply
+// already holding that reference keeps its escapes, so no reference label can
+// start matching a definition it did not match as written.
+const ESCAPED_OPEN_BRACKET_RE = /(?<!\\)((?:\\\\)*)\\\[/g
+const OPEN_BRACKET_REFERENCE = '&#x5B;'
+const OPEN_BRACKET_REFERENCE_RE = /&#x5B;/i
+
+function encodeEscapedOpenBrackets(text: string): string {
+  return splitInlineCode(text)
+    .map((part, codeIndex) =>
+      codeIndex % 2 === 1 || !part.includes('\\[')
+        ? part
+        : part
+            .split(MATH_SPAN_SPLIT_RE)
+            .map((segment, mathIndex) =>
+              mathIndex % 2 === 1
+                ? segment
+                : segment
+                    .split(URL_LIKE_SPLIT_RE)
+                    .map((piece, urlIndex) =>
+                      urlIndex % 2 === 1 ? piece : piece.replace(ESCAPED_OPEN_BRACKET_RE, `$1${OPEN_BRACKET_REFERENCE}`)
+                    )
+                    .join('')
+            )
+            .join('')
+    )
+    .join('')
+}
+
 /**
  * Lift every directive outside inline code out of `text`, leaving a slot the
  * prose rewrites cannot match. `restore` puts each back shielded: inline
@@ -1620,6 +1653,8 @@ export function preprocessMarkdown(text: string): string {
   const parked = parkAuthoredLinkMarkers(strippedEmptyFences, sources)
   const linksParked = parked !== strippedEmptyFences
 
+  const encodeBrackets = strippedEmptyFences.includes('\\[') && !OPEN_BRACKET_REFERENCE_RE.test(strippedEmptyFences)
+
   const rewritten = splitFencedCode(parked)
     .map(({ code, text: part }) => {
       // Fence blocks pass through untouched.
@@ -1634,11 +1669,11 @@ export function preprocessMarkdown(text: string): string {
       // Directives sit out the rewrites entirely (see liftDirectives).
       const { text: prose, restore } = liftDirectives(part)
 
-      return restore(
-        clampHtmlNestingDepth(
-          normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
-        )
+      const visible = clampHtmlNestingDepth(
+        normalizeVisibleProse(stripPreviewTargets(normalizeProseMath(prose)), sources, linksParked)
       )
+
+      return restore(encodeBrackets ? encodeEscapedOpenBrackets(visible) : visible)
     })
     .join('')
 

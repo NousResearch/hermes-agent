@@ -142,8 +142,13 @@ describe('citation markers inside authored links', () => {
     ]
 
     for (const line of authored) {
-      // The autolinker may angle-bracket an address (same link).
-      expect(preprocessMarkdown(`${line}${SOURCES}`).replace(/\]\(<([^>\s]+)>/g, ']($1')).toContain(line)
+      // The autolinker may angle-bracket an address (same link); an escaped `[`
+      // comes back as its character reference (same text).
+      expect(
+        preprocessMarkdown(`${line}${SOURCES}`)
+          .replace(/\]\(<([^>\s]+)>/g, ']($1')
+          .replaceAll('&#x5B;', '\\[')
+      ).toContain(line)
     }
 
     expect(preprocessMarkdown('Fact.[1] See [docs[2]](https://exa')).toBe('Fact. See [docs[2]](https://exa')

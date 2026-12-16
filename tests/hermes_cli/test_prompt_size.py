@@ -96,5 +96,7 @@ def test_skills_breakdown_attributes_demoted_category_shared_line(isolated_home)
         assert entry["index_line_skill_count"] == 2
 
 
-
-
+def test_inspection_needs_no_inference_client(isolated_home):
+    agent = _build_inspection_agent("cli")
+    assert agent.client is None
+    assert agent.tools

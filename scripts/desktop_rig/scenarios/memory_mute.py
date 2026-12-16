@@ -23,8 +23,9 @@ import time
 
 HOBBY = "Plays the cello on weekends"
 OTHER = "Prefers metric units"
-MENU_ITEMS = """[...document.querySelectorAll('[role="menuitem"]')].map(e => e.innerText.trim())"""
-MENU_LABEL = "document.querySelector('[role=\"menu\"]')?.innerText ?? ''"
+# textContent, not innerText: the menu's label row is CSS-uppercased ("PLAYS THE CELLO ...").
+MENU_ITEMS = """[...document.querySelectorAll('[role="menuitem"]')].map(e => e.textContent.trim())"""
+MENU_LABEL = "document.querySelector('[role=\"menu\"]')?.textContent ?? ''"
 HITS = """(async () => {
   const { openStarMapNodeMenuFor } = await import('/src/app/starmap/context-menu-handle.ts')
   const c = document.querySelector('canvas'); const r = c.getBoundingClientRect(); const hits = []
@@ -94,23 +95,26 @@ def _open_graph(leg, rec: Frames) -> None:
 
 
 def _clear_menus(leg) -> None:
-    """Close any open menu and wait until the page takes pointer input again.
+    """Close an open menu, if any, and wait until the page takes pointer input again.
 
-    The hit scan below opens and closes the node menu through the picker; Radix keeps
-    ``pointer-events: none`` on <body> for a moment after a modal menu closes, and a right-click
-    landing then hits <html> instead of the canvas, so the shell's app menu answers it.
+    Escape only when a menu is open: on the bare Memory Graph, Escape leaves the page for the
+    chat view, and every later right-click then lands on the shell's app menu. Radix also keeps
+    ``pointer-events: none`` on <body> for a moment after a modal menu closes.
     """
-    _key(leg, "Escape", "Escape", 27)
+    if leg.eval("!!document.querySelector('[role=\"menu\"]')"):
+        _key(leg, "Escape", "Escape", 27)
     leg.wait_for("!document.querySelector('[role=\"menu\"]') && getComputedStyle(document.body).pointerEvents !== 'none'",
                  10, "menus closed and pointer input restored")
 
 
 def _open_hobby_menu(leg, rec: Frames) -> None:
     """Real right-click on the hobby's node: every hit the star map's own picker reports, until its menu names it."""
-    hits = leg.eval(HITS)
+    hits = leg.wait_for(HITS, 30, "star-map nodes the picker can hit")
     leg.record("node_hits", len(hits))
     for x, y in hits:
         _clear_menus(leg)
+        if leg.eval("location.hash") != "#/starmap":
+            raise RuntimeError(f"[{leg.name}] left the Memory Graph while looking for the node")
         under = leg.eval(f"document.elementFromPoint({x}, {y})?.tagName ?? ''")
         if under != "CANVAS":
             continue
@@ -178,7 +182,7 @@ def run(leg):
     leg.shot("node-menu")
 
     if "Mute memory" not in items:  # main: nothing between keeping a memory and deleting it
-        _key(leg, "Escape", "Escape", 27)
+        _clear_menus(leg)
         prompt = _new_chat_prompt(leg, rec, f"{run_token}a")
         leg.record("hobby_in_prompt_unmuted", HOBBY in prompt)
         rec.write()
@@ -186,7 +190,7 @@ def run(leg):
 
     _toggle(leg, rec, "Mute memory", "Memory muted")
     leg.shot("muted-toast")
-    _key(leg, "Escape", "Escape", 27)
+    _clear_menus(leg)
     rec.grab(3)
     leg.record("ledger", json.loads((_home(leg) / "memories" / "muted.json").read_text(encoding="utf-8")))
     leg.shot("graph-muted")
@@ -199,6 +203,8 @@ def run(leg):
     _open_graph(leg, rec)
     _open_hobby_menu(leg, rec)
     _toggle(leg, rec, "Unmute memory", "Memory unmuted")
+    leg.shot("unmuted-toast")
+    leg.record("ledger_after_unmute", json.loads((_home(leg) / "memories" / "muted.json").read_text(encoding="utf-8")))
     prompt = _new_chat_prompt(leg, rec, f"{run_token}u")
     leg.record("hobby_in_prompt_unmuted", HOBBY in prompt)
     rec.write()

@@ -42,7 +42,8 @@ async def test_discord_tool_long_reply_uses_file(monkeypatch, forum, attached):
     import aiohttp
     from gateway.config import Platform
     from gateway.outbound.send import _send_to_platform
-    from tests.gateway.outbound.test_send_message_tool import _StreamingAiohttpResponse, _discord_entry
+    from contextlib import nullcontext
+    from hermes_cli.plugins import discover_plugins
     calls = []
     class Session:
         def __init__(self, **kwargs): pass
@@ -52,8 +53,9 @@ async def test_discord_tool_long_reply_uses_file(monkeypatch, forum, attached):
             calls.append(dict(kwargs, url=url))
             msg = {'id': str(len(calls)), 'attachments': [{'id': '42'}] if attached else []}
             data = {'id': '1111', 'message': msg} if url.endswith('/threads') else msg
-            return _StreamingAiohttpResponse(200, json.dumps(data).encode())
-    _discord_entry()
+            read = AsyncMock(side_effect=[json.dumps(data).encode(), b''])
+            return nullcontext(SimpleNamespace(status=200, content=SimpleNamespace(read=read)))
+    discover_plugins()
     monkeypatch.setattr(aiohttp, 'ClientSession', Session)
     monkeypatch.setattr('gateway.channel_directory.lookup_channel_type', lambda *_: 'forum' if forum else 'text')
     text = _body(60000)

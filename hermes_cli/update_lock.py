@@ -20,6 +20,7 @@ Two artifacts, one authority each:
 """
 
 from __future__ import annotations
+from typing import Callable
 
 import calendar
 import errno
@@ -315,8 +316,8 @@ class _World:
     pid: int
     ct: float | None
     now: float
-    alive: object  # Callable[[int], bool]
-    ct_of: object  # Callable[[int], float | None]
+    alive: Callable[[int], bool]
+    ct_of: Callable[[int], float | None]
 
 
 def _real_world() -> _World:
@@ -338,7 +339,7 @@ def _incarnation(pid: int, recorded: float | None, w: _World) -> bool | None:
     if not w.alive(pid):
         return False
     actual = None if recorded is None else w.ct_of(pid)
-    return None if actual is None else abs(actual - recorded) <= CREATE_TIME_TOLERANCE_SECONDS
+    return None if recorded is None or actual is None else abs(actual - recorded) <= CREATE_TIME_TOLERANCE_SECONDS
 
 
 def _identity_live(pid: int, create_time: float | None, age: float, world: _World | None = None) -> bool:
@@ -909,7 +910,7 @@ def _live_partners(marker: _Marker) -> list[int]:
     partners = []
     if marker.owner_live():
         partners.append(marker.pid)
-    if marker.delegate_live():
+    if marker.delegate_live() and marker.delegate_pid is not None:
         partners.append(marker.delegate_pid)
     return partners
 
@@ -1660,7 +1661,7 @@ class UpdateLock:
 
     @staticmethod
     def _is_partner(pid: int) -> bool:
-        return pid == os.getpid() or (pid and (pid == _handoff_pid() or _is_ancestor_pid(pid)))
+        return pid == os.getpid() or bool(pid and (pid == _handoff_pid() or _is_ancestor_pid(pid)))
 
     def _adopt_or_refuse(self, existing: _Marker) -> bool:
         """C1 rule 4: a LIVE claim by us, an ancestor or the hand-off partner is run under.

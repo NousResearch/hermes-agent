@@ -7,6 +7,16 @@ export const AGENT_CHAT_STEP = 10
 export const AGENT_CHAT_SNAP_REMAINING = 12
 /** Maximum extra unread rows kept above the fold when an agent is folded. */
 export const MAX_FOLDED_UNREAD_KEEP = 2
+/** Unread chats older than this stay in date order instead of jumping above newer read chats. */
+export const FOLDED_UNREAD_MAX_AGE_MS = 24 * 60 * 60 * 1000
+/** Chats opened from past the fold that stay in place after the user moves on (most recent first). */
+export const MAX_FOLDED_VISITED_KEEP = 2
+
+/** Whether an unread chat last active at `seconds` (epoch seconds) is recent enough to lift above
+ *  the fold. An undated row (an older backend) stays eligible. */
+export function liftsFoldedUnread(seconds: number, now: number): boolean {
+  return seconds <= 0 || now - seconds * 1000 <= FOLDED_UNREAD_MAX_AGE_MS
+}
 
 /** Rendered row and chrome heights (px) measured from live Chromium layout so water-fill uses
  *  real spare viewport height without overflowing sibling agents off-screen. */
@@ -143,18 +153,29 @@ export function computeAgentChatLimits(input: AgentChatBudgetInput): Record<stri
 }
 /** The chats an agent card shows: its `limit` most recent, plus any further down that must stay in
  *  reach (selected or working chat unconditionally; extra unread rows bounded by `maxSoftKeep` so
- *  unread cron/background bursts never blow past the cap). Order is kept. */
+ *  unread cron/background bursts never blow past the cap). Order is kept.
+ *  Rows matching `uncounted` (such as open provisional drafts) stay governed by `keep` without
+ *  consuming one of the `limit` slots reserved for stored chats. */
 export function capAgentChats<T>(
   rows: readonly T[],
   limit: number,
   keep: (row: T) => boolean,
-  options?: { softKeep?: (row: T) => boolean; maxSoftKeep?: number }
+  options?: { softKeep?: (row: T) => boolean; maxSoftKeep?: number; uncounted?: (row: T) => boolean }
 ): T[] {
   const softKeep = options?.softKeep
   const maxSoftKeep = options?.maxSoftKeep ?? MAX_FOLDED_UNREAD_KEEP
+  const uncounted = options?.uncounted
+  let counted = 0
   let softKept = 0
 
-  return rows.filter((row, index) => {
+  return rows.filter(row => {
+    if (uncounted?.(row)) {
+      return keep(row)
+    }
+
+    const index = counted
+    counted += 1
+
     if (index < limit || keep(row)) {
       return true
     }

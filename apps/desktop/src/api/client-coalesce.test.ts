@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, type Mock, vi } from 'vitest'
 
 import { hermesApi, setApiRequestConnection } from './client'

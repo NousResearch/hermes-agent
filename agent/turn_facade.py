@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Generator, Iterator, List, Optional
 
 from agent.lazy_forward import forward as _forward
+from terminal_backends.terminal_scope import bind_terminal_task
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -38,13 +39,15 @@ def bind_detached_fork_origin(origin: str) -> Iterator[None]:
 class TurnFacadeMixin:
     """run_conversation()/chat() (see module docstring)."""
 
+    _turn_origin: str | None = None  # Review forks set this before starting their turn.
+
     def run_conversation(
         self, user_message: Any, system_message: str | None=None,
         conversation_history: list[dict[str, Any]] | None=None, task_id: str | None=None,
         stream_callback: Optional[callable]=None, persist_user_message: Optional[Any]=None,
         persist_user_timestamp: Optional[float]=None, persist_user_display_kind: Optional[str]=None,
         persist_user_display_metadata: Optional[dict[str, Any]]=None,
-        persist_user_platform_id: Optional[str]=None, moa_config: Optional[dict[str, Any]]=None,
+        persist_user_platform_id: Optional[str]=None,
         turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None,
         title_user_message: Optional[str]=None,
@@ -68,6 +71,7 @@ class TurnFacadeMixin:
         from agent.aux_accounting import reset_accounting_context, set_accounting_context
         from agent.auxiliary_client import scoped_runtime_main
         from agent.conversation_loop import run_conversation
+        from agent.message_metadata import data_use_requirement
         from agent.portal_tags import (
             reset_affinity_scope, reset_conversation_context, set_affinity_scope,
             set_conversation_context,
@@ -79,6 +83,7 @@ class TurnFacadeMixin:
         from agent.interrupt_scope import track_in_interrupt_scope
         from agent.turn_facade_lease import admit_durable_turn_lease, carry_unadmitted_user_message
         from hermes_cli.observability.relay_shared_metrics import finish_task_run, start_task_run
+        from tools.connectors.data_use import bind_session_data_use
 
         effective_task_id = task_id or str(uuid.uuid4())
         session_id = str(getattr(self, "session_id", None) or "")
@@ -149,6 +154,11 @@ class TurnFacadeMixin:
                 start_task_run(
                     **task_context,
                     parent_session_id=getattr(self, "_parent_session_id", None) or "",
+                    # A review fork shares the user's session and platform: name its work kind.
+                    entrypoint=(
+                        "background_review"
+                        if isinstance(self, TurnFacadeMixin) and self._turn_origin == "background_review" else ""
+                    ),
                 )
                 task_started = True
             # Ambient Nous Portal tagging: every LLM call in this turn (loop, compression,
@@ -167,7 +177,9 @@ class TurnFacadeMixin:
             # Use the builder's turn label, not skill/memory write provenance. An ordinary turn
             # masks any inherited fork context, while a fork worker already owns its binding.
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
-                  bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self)):
+                  bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
+                  bind_session_data_use(data_use_requirement(conversation_history)),
+                  bind_terminal_task(effective_task_id)):
                 try:
                     if lease is not None:
                         lease.start()
@@ -177,7 +189,7 @@ class TurnFacadeMixin:
                         persist_user_timestamp=persist_user_timestamp,
                         persist_user_display_kind=persist_user_display_kind,
                         persist_user_display_metadata=persist_user_display_metadata,
-                        persist_user_platform_id=persist_user_platform_id, moa_config=moa_config,
+                        persist_user_platform_id=persist_user_platform_id,
                         turn_author=turn_author,
                         title_user_message=title_user_message,
                         prelude=prelude,

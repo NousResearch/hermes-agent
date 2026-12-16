@@ -417,7 +417,7 @@ describe("session token stays on the dashboard origin", () => {
       "/api/plugins/demo/data",
     ]);
     for (const [, init] of fetchMock.mock.calls) {
-      expect((init?.headers as Headers).get(SESSION_HEADER)).toBe("live-token");
+      expect((init?.headers as Headers | undefined)?.get(SESSION_HEADER)).toBe("live-token");
       expect(init?.credentials).toBe("include");
       // Pinned after the caller's init: the browser then refuses cross-origin
       // redirects and off-origin <base href> resolution the URL check can't see.

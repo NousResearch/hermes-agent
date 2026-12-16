@@ -15,8 +15,8 @@ interface LandingProps {
 }
 
 /**
- * What a newcomer's empty chat says above the composer ($landingMoment): "Welcome to Hermes" before a
- * first task (18695:18388, the eyebrow naming the hosted Portal where sign up is required), "Welcome
+ * What a newcomer's empty chat says above the composer ($landingMoment): "Welcome to Hermes Agent"
+ * before a first task (18695:18388; "Welcome to Hermes Portal" where sign up is required), "Welcome
  * back." after one (C4, C5), "Good to see you again." after a month away (C8). The check-in takes its
  * place while it is due (C7). The app knows no one's name, so it is never "Welcome back, [name]"
  * (18732:32622).
@@ -40,16 +40,16 @@ export function LandingGreeting({ target }: LandingProps) {
   }
 
   const heading = {
-    first: { title: copy.landing.title, line: copy.landing.subtitleRetired },
+    first: {
+      title: signUpRequired ? copy.landing.titlePortal : copy.landing.title,
+      line: copy.landing.subtitleRetired
+    },
     back: { title: copy.landing.back, line: copy.landing.subtitleRetired },
     away: { title: copy.landing.awayTitle, line: copy.landing.awayLine }
   }[moment]
 
   return (
     <div className="discovery-landing-greeting" data-moment={moment}>
-      {moment === 'first' && (
-        <p className="discovery-welcome-eyebrow">{signUpRequired ? copy.landing.eyebrowPortal : copy.splash.eyebrow}</p>
-      )}
       <div className="discovery-landing-heading">
         <h1 className="discovery-welcome-title">{heading.title}</h1>
         <p className="discovery-landing-subtitle">{heading.line}</p>

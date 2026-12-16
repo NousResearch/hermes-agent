@@ -58,6 +58,7 @@ export type {
   AuxiliaryModelsResponse,
   AuxiliaryTaskAssignment,
   BackendUpdateCheckResponse,
+  CancelUpdateResponse,
   ComputerUseCheck,
   ComputerUsePermissionSource,
   ComputerUseStatus,
@@ -75,8 +76,6 @@ export type {
   HermesConfig,
   HermesConfigRecord,
   LogsResponse,
-  McpCatalogEntry,
-  McpCatalogResponse,
   McpServerSummary,
   McpServerTestResponse,
   MemoryProviderConfig,
@@ -106,6 +105,7 @@ export type {
   ProfilesResponse,
   ProjectFolder,
   ProjectInfo,
+  ProjectMembershipEdit,
   ProjectsPayload,
   RelayLinkCode,
   RelayLinkCodeState,
@@ -119,13 +119,6 @@ export type {
   SessionRuntimeInfo,
   SessionSearchResponse,
   SessionSearchResult,
-  SkillHubInstalledEntry,
-  SkillHubPreview,
-  SkillHubResult,
-  SkillHubScanResult,
-  SkillHubSearchResponse,
-  SkillHubSource,
-  SkillHubSourcesResponse,
   SkillInfo,
   StaleAuxAssignment,
   StarmapGraph,
@@ -136,8 +129,19 @@ export type {
   ToolsetConfig,
   ToolsetInfo,
   ToolsetModel,
-  ToolsetModelsResponse
+  ToolsetModelsResponse,
+  UpdateActiveWorkResponse,
+  UpdateActiveWorkUnit
 } from '@/types/hermes'
+export type {
+  SkillHubInstalledEntry,
+  SkillHubPreview,
+  SkillHubResult,
+  SkillHubScanResult,
+  SkillHubSearchResponse,
+  SkillHubSource,
+  SkillHubSourcesResponse
+} from '@/types/skill-hub'
 export type {
   WebhookCreatePayload,
   WebhookCreateResponse,

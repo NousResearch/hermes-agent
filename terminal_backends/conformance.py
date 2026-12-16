@@ -573,6 +573,7 @@ def check_host_tools_refused(provider: RecordingSandboxProvider, a: Scope, b: Sc
     originals = {}
     for name in names:
         entry = registry.get_entry(name)
+        assert entry is not None
         originals[name] = (entry, entry.handler, entry.is_async)
         entry.handler = lambda args, _n=name, **kw: reached.append(_n) or json.dumps({"ok": True})
         entry.is_async = False

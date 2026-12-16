@@ -58,8 +58,8 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   signInWith: provider => `Войти через ${provider}`,
   openedBrowser: provider => `Мы открыли ${provider} в вашем браузере.`,
   authorizeThere: 'Авторизуйте Hermes там.',
-  copyAuthCode: 'Скопируйте код авторизации и вставьте его ниже.',
-  pasteAuthCode: 'Вставьте код авторизации',
+  copyAuthCode: 'Если браузер не вернётся сюда автоматически, скопируйте код авторизации или полный адрес обратного вызова (callback URL) из адресной строки браузера и вставьте ниже.',
+  pasteAuthCode: 'Вставьте код авторизации или callback URL',
   reopenAuthPage: 'Открыть страницу авторизации снова',
   waitingAuthorize: 'Ждём вашей авторизации...',
   externalPending: provider =>
@@ -77,5 +77,34 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   price: (input, output) => `${input} вход / ${output} выход за Mtok`,
   change: 'Изменить',
   startChatting: 'Начать',
-  docs: provider => `Документация ${provider}`
+  docs: provider => `Документация ${provider}`,
+  cliSignIn: {
+    intro: 'Браузер откроет страницу входа. Подтвердите вход там — остальное Hermes сделает сам.',
+    runYourself: 'Удобнее в терминале? Выполните команду сами',
+    starting: 'Открываем страницу входа…',
+    opened:
+      'Страница входа открыта в браузере. Подтвердите вход там — дальше всё произойдёт само. Если страница вместо этого покажет код, вставьте его ниже.',
+    startButton: 'Открыть страницу входа',
+    rowSubtitle: 'Вход через браузер',
+    codeLabel: 'Код со страницы входа',
+    codePlaceholder: 'Вставьте код',
+    reopen: 'Открыть страницу входа снова',
+    waiting: 'Ждём завершения в браузере…',
+    accountAddedTitle: 'Аккаунт добавлен',
+    signedInAgainTitle: 'Вход выполнен',
+    accountAdded: provider =>
+      `Добавлен ещё один аккаунт ${provider}. Когда аккаунт достигает лимита тарифа, Hermes переходит к следующему.`,
+    signedInAgain: provider => `Вход в аккаунт ${provider} выполнен снова.`,
+    accountsTitle: 'Аккаунты',
+    accountsIntro: 'Hermes использует один аккаунт за раз и переходит к следующему, когда тот достигает лимита тарифа.',
+    addAccount: provider => `Добавить ещё один аккаунт ${provider}`,
+    stateActive: 'Используется',
+    stateReady: 'Готов',
+    stateSignedOut: 'Выполнен выход',
+    stateRateLimited: time => `Лимит тарифа исчерпан · снова в ${time}`,
+    signInAgain: 'Войти снова',
+    remove: label => `Удалить ${label}`,
+    removeDetail:
+      'Hermes перестанет использовать этот аккаунт и забудет его вход на этом компьютере. Сам аккаунт не изменится.'
+  }
 }

@@ -10,6 +10,7 @@ so ``hermes_cli.auth.<name>`` patches still intercept (and no import cycle).
 
 from __future__ import annotations
 
+import importlib
 import logging
 import hashlib
 import json
@@ -25,6 +26,19 @@ from hermes_cli.auth_constants import (
     CODEX_RATE_LIMITED_CODE, DEFAULT_CODEX_BASE_URL, _codex_err, httpx)
 from hermes_cli.version_info import hermes_user_agent
 from utils import env_float, normalize_proxy_env_vars
+
+
+def _unavailable_probe_atomic_write(_path: str | Path, _size: int = 0) -> None:
+    """Fail closed: defer single-use refresh rotation when cached utils.files lacks probe_atomic_write."""
+    raise OSError("atomic-write preflight unavailable until restart")
+
+
+# v0.23.6 processes cache utils.files at boot before probe_atomic_write existed.
+probe_atomic_write = getattr(
+    importlib.import_module("utils.files"),
+    "probe_atomic_write",
+    _unavailable_probe_atomic_write,
+)
 
 if TYPE_CHECKING:  # annotation-only; the runtime import would be a cycle
     from hermes_cli.auth import ProviderConfig
@@ -953,7 +967,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
     lock serialises peers holding the same grant. Resolving the owner after the POST could write
     the rotated pair to a store that no longer holds the row. A row a peer already rotated is
     adopted, never re-POSTed. None = nothing to refresh, or the refresh failed."""
-    from hermes_cli.auth import _auth_store_lock, _load_auth_store, _save_auth_store
+    from hermes_cli.auth import _auth_file_path, _auth_store_lock, _load_auth_store, _save_auth_store
     grant = (_stripped(entry.get("access_token")), _stripped(entry.get("refresh_token")))
     if not all(grant) or not _codex_access_token_is_expiring(grant[0], 0):
         return None
@@ -972,6 +986,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
                               _stripped(disk_entry.get("refresh_token")))
                 if disk_grant != grant:
                     return disk_grant[0] or None  # a peer rotated it: newer than ours, and spent
+                probe_atomic_write(target or _auth_file_path(), 4096)  # never spend a token it can't save
                 fresh = _refresh_expired_codex_probe_token(*grant)
                 if fresh:
                     disk_entry.update(fresh)

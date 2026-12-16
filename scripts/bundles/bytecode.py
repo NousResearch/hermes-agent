@@ -39,6 +39,7 @@ invalid test data) are counted and skipped, not failed.
 
 import json
 import subprocess
+import sys
 from pathlib import Path
 
 MARKER = ".hermes-baked-pycache"
@@ -84,7 +85,7 @@ def verify_hpkg_archive_bytecode(archive_path: Path, python: Path) -> tuple[int,
     Returns ``(checked_py_count, missing_or_invalid_member_names, unparseable_count)``.
     """
     proc = subprocess.run(
-        [str(python), "-I", "-c", _HPKG_AUDIT, str(archive_path)],
+        [str(python), "-I", "-B", "-c", _HPKG_AUDIT, str(archive_path)],
         capture_output=True, text=True, encoding="utf-8", errors="replace",
         check=False, timeout=10 * 60, stdin=subprocess.DEVNULL,
     )
@@ -154,6 +155,22 @@ def _uncovered(root: Path, python: Path) -> tuple[list[Path], int]:
     return missing, unparseable
 
 
+def _compileall_command(
+    python: Path,
+    source_root: Path,
+    *,
+    is_stdlib: bool,
+    is_windows: bool,
+) -> list[str]:
+    cmd = [str(python), "-I", "-B", "-m", "compileall", "-q", "-f"]
+    # Spawned Windows compileall workers open Lib/__pycache__/*.pyc during startup while
+    # peers os.replace() them, causing WinError 5 when compiling the interpreter's own stdlib.
+    if not (is_windows and is_stdlib):
+        cmd.extend(["-j", "0"])
+    cmd.extend(["--invalidation-mode", "unchecked-hash", str(source_root)])
+    return cmd
+
+
 def bake_bytecode(root: Path, python: Path) -> dict:
     """Compile every payload module with the staged interpreter and seal the
     caches owner-writable. ``root`` is the payload root; ``python`` MUST be the
@@ -164,13 +181,18 @@ def bake_bytecode(root: Path, python: Path) -> dict:
     if not python.is_file():
         raise FileNotFoundError(f"staged interpreter is missing: {python}")
     roots = _import_roots(root, staged)
+    stdlib = roots[-1]
     total = 0
     for source_root in roots:
         # -f: compileall keeps a timestamp pyc whose mtime still matches (uv's, the build's
         # own imports'), and those ship stale once packaging moves the sources' mtimes.
         subprocess.run(
-            [str(python), "-I", "-m", "compileall", "-q", "-f",
-             "--invalidation-mode", "unchecked-hash", str(source_root)],
+            _compileall_command(
+                python,
+                source_root,
+                is_stdlib=(source_root == stdlib),
+                is_windows=(sys.platform == "win32"),
+            ),
             check=True, timeout=30 * 60, stdin=subprocess.DEVNULL)
         missing, _unparseable = _uncovered(source_root, python)
         if missing:

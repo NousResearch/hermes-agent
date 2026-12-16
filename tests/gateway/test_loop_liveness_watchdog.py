@@ -798,14 +798,14 @@ def test_hard_exit_does_not_import_the_foreground_registry_on_the_kill_path(monk
 
     exits: list[int] = []
     monkeypatch.setattr(watchdog.os, "_exit", exits.append)
-    monkeypatch.delitem(sys.modules, "terminal_backends.environment", raising=False)
+    monkeypatch.delitem(sys.modules, "terminal_backends.environment_foreground", raising=False)
     watchdog._hard_exit(75)
     assert exits == [75]
-    assert "terminal_backends.environment" not in sys.modules  # no first import on a thrashing host
+    assert "terminal_backends.environment_foreground" not in sys.modules  # no first import on a thrashing host
 
     reaped: list[bool] = []
     fake = types.SimpleNamespace(kill_live_foreground_processes=lambda *, now: reaped.append(now))
-    monkeypatch.setitem(sys.modules, "terminal_backends.environment", fake)
+    monkeypatch.setitem(sys.modules, "terminal_backends.environment_foreground", fake)
     watchdog._hard_exit(75)
     assert reaped == [True] and exits == [75, 75]  # already loaded: foreground children still reaped
 

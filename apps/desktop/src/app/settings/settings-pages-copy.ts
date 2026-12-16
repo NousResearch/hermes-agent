@@ -1,4 +1,5 @@
-import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
+import { type BundledLocale, useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -7,7 +8,6 @@ import { hostHas } from '@/lib/host-capabilities'
 export interface SettingsPagesCopy {
   archive: string
   newSessions: string
-  version: string
   intro: { account: string; gateways: string; sessions: string; about: string }
   /** Device-scoped pages, worded for where this renderer runs (Figma web note 832:2953). */
   hostIntro: { notifications: HostWording; keybinds: HostWording }
@@ -32,7 +32,11 @@ export interface SettingsPagesCopy {
     /** A saved connection's agent count, after its address (18563:12580 "[host] · [n] agents"). */
     agents: (count: number) => string
   }
-  about: { whatsNew: string; checkForUpdates: string; gateway: string; detailsDesc: string }
+  about: {
+    whatsNew: string
+    checkForUpdates: string
+    detailsDesc: string
+  }
   keybinds: { bindings: string; all: string; allDesc: string; reset: string }
   /** `browserAlerts` names the alerts group in a browser tab (856:4096); the app keeps its own. */
   notifications: { advancedDesc: string; browserAlerts: string; completionSound: string }
@@ -69,7 +73,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   en: {
     archive: 'Archive',
     newSessions: 'New chats',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Alerts from this browser when Hermes needs you while the tab is in the background.',
@@ -109,7 +112,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: 'What’s new',
       checkForUpdates: 'Check for updates',
-      gateway: 'Machine',
       detailsDesc: 'Build, runtime and install details'
     },
     keybinds: {
@@ -125,7 +127,10 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     },
     account: { planCredits: 'Plan & credits' },
     schedules: { scheduled: 'Scheduled', scheduledDesc: 'Each run starts fresh and posts where you choose.' },
-    model: { fallbacks: 'Fallbacks', fallbacksDesc: 'Tried in order if the main model fails.' },
+    model: {
+      fallbacks: 'Fallback models',
+      fallbacksDesc: 'Backup provider and model pairs tried in order if the main model fails or hits a rate limit.'
+    },
     providers: { addKey: 'Add key' },
     messaging: {
       channels: 'Channels',
@@ -154,7 +159,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   fr: {
     archive: 'Archives',
     newSessions: 'Nouvelles discussions',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Alertes de ce navigateur quand Hermes a besoin de vous et que l’onglet est en arrière-plan.',
@@ -195,7 +199,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: 'Nouveautés',
       checkForUpdates: 'Rechercher des mises à jour',
-      gateway: 'Machine',
       detailsDesc: 'Détails de build, d’exécution et d’installation'
     },
     keybinds: {
@@ -243,7 +246,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   de: {
     archive: 'Archiv',
     newSessions: 'Neue Chats',
-    version: 'Version',
     hostIntro: {
       notifications: {
         browser: 'Hinweise von diesem Browser, wenn Hermes dich braucht und der Tab im Hintergrund ist.',
@@ -283,7 +285,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: 'Neuigkeiten',
       checkForUpdates: 'Nach Updates suchen',
-      gateway: 'Rechner',
       detailsDesc: 'Build-, Laufzeit- und Installationsdetails'
     },
     keybinds: {
@@ -328,7 +329,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   es: {
     archive: 'Archivo',
     newSessions: 'Chats nuevos',
-    version: 'Versión',
     hostIntro: {
       notifications: {
         browser: 'Avisos de este navegador cuando Hermes te necesita y la pestaña está en segundo plano.',
@@ -368,7 +368,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: 'Novedades',
       checkForUpdates: 'Buscar actualizaciones',
-      gateway: 'Máquina',
       detailsDesc: 'Detalles de compilación, ejecución e instalación'
     },
     keybinds: {
@@ -413,7 +412,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ja: {
     archive: 'アーカイブ',
     newSessions: '新しいチャット',
-    version: 'バージョン',
     hostIntro: {
       notifications: {
         browser: 'タブがバックグラウンドのときに Hermes が呼びかける、このブラウザーの通知です。',
@@ -453,7 +451,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: '新機能',
       checkForUpdates: 'アップデートを確認',
-      gateway: 'マシン',
       detailsDesc: 'ビルド、ランタイム、インストールの詳細'
     },
     keybinds: {
@@ -494,7 +491,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   zh: {
     archive: '归档',
     newSessions: '新对话',
-    version: '版本',
     hostIntro: {
       notifications: {
         browser: '标签页在后台、Hermes 需要你时，由此浏览器发出的提醒。',
@@ -533,7 +529,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: '新功能',
       checkForUpdates: '检查更新',
-      gateway: '机器',
       detailsDesc: '构建、运行时和安装详情'
     },
     keybinds: {
@@ -574,7 +569,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   'zh-hant': {
     archive: '封存',
     newSessions: '新對話',
-    version: '版本',
     hostIntro: {
       notifications: {
         browser: '分頁在背景、Hermes 需要你時，由此瀏覽器發出的提醒。',
@@ -613,7 +607,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: '新功能',
       checkForUpdates: '檢查更新',
-      gateway: '機器',
       detailsDesc: '建置、執行環境與安裝詳細資料'
     },
     keybinds: {
@@ -654,7 +647,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ru: {
     archive: 'Архив',
     newSessions: 'Новые чаты',
-    version: 'Версия',
     hostIntro: {
       notifications: {
         browser: 'Оповещения этого браузера, когда Hermes нужен ваш ответ, а вкладка в фоне.',
@@ -693,7 +685,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: 'Что нового',
       checkForUpdates: 'Проверить обновления',
-      gateway: 'Компьютер',
       detailsDesc: 'Сборка, среда выполнения и установка'
     },
     keybinds: {
@@ -741,7 +732,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   ar: {
     archive: 'الأرشيف',
     newSessions: 'المحادثات الجديدة',
-    version: 'الإصدار',
     hostIntro: {
       notifications: {
         browser: 'تنبيهات من هذا المتصفح عندما يحتاجك Hermes والتبويب في الخلفية.',
@@ -780,7 +770,6 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
     about: {
       whatsNew: 'الجديد',
       checkForUpdates: 'التحقق من التحديثات',
-      gateway: 'الجهاز',
       detailsDesc: 'تفاصيل البناء وبيئة التشغيل والتثبيت'
     },
     keybinds: {
@@ -824,9 +813,7 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   }
 }
 
-export function settingsPagesCopy(locale: string): SettingsPagesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const settingsPagesCopy = redesignCopy('settingsPages', COPY)
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {
   return settingsPagesCopy(useI18n().locale)

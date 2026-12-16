@@ -2,6 +2,8 @@ import type { WritableAtom } from 'nanostores'
 
 import { Codecs, persistentAtom } from '@/lib/persisted'
 
+import { dropPortalAgentAvatar, rekeyPortalAgentAvatar } from './portal-agent-avatar'
+import { dropPortalProjectOrder, rekeyPortalProjectOrder } from './portal-agent-order'
 export interface AgentSidebarOwner {
   connectionId: string | null
   profile: string
@@ -38,20 +40,40 @@ export const $hiddenSidebarAgentsExpanded = persistentAtom(
   Codecs.bool
 )
 
-/** Redesign-only Agents section disclosure. Global: one window presentation preference, never shared
- *  with classic's section atoms, so collapsing in one shell leaves the other untouched. */
-export const $portalAgentsSectionOpen = persistentAtom(
-  'hermes.desktop.portalSidebar.agentsOpen.global.v1',
-  true,
-  Codecs.bool
-)
-
-/** Redesign-only Pinned section disclosure, scoped like `$portalAgentsSectionOpen`: classic's
- *  Pinned section keeps its own (session-only) `$sidebarPinsOpen`. */
+/** Redesign-only Pinned section disclosure. Global: one window presentation preference, never
+ *  shared with classic's Pinned section, which keeps its own (session-only) `$sidebarPinsOpen`. */
 export const $portalPinnedSectionOpen = persistentAtom(
   'hermes.desktop.portalSidebar.pinnedOpen.global.v1',
   true,
   Codecs.bool
+)
+
+/** Redesign-only Group chats section disclosure. Global like the other portal sections: the Bots
+ *  plugin's own roster keeps its section state separately. */
+export const $portalGroupChatsSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.groupChatsOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
+const sanitizePinnedHeight = (value: unknown): null | number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : null
+
+/** Redesign-only Pinned height the user dragged to (px), or null for the stock cap (45% of the
+ *  sections column). The sections' own flexbox still shrinks it when the window is shorter. */
+export const $portalPinnedSectionHeight = persistentAtom<null | number>(
+  'hermes.desktop.portalSidebar.pinnedHeight.global.v1',
+  null,
+  Codecs.json(sanitizePinnedHeight)
+)
+
+/** Redesign-only: whether Pinned rows show their agent and machine (`Hermes · Max`) beside the
+ *  age. On by default; only an explicit 'false' hides them, so a stray stored value never does,
+ *  and the default encodes as removal. */
+export const $portalPinnedShowDetails = persistentAtom<boolean>(
+  'hermes.desktop.portalSidebar.pinnedDetails.global.v1',
+  true,
+  { decode: raw => raw !== 'false', encode: value => (value ? null : 'false') }
 )
 
 /** A hand-made order for one agent's chats: durable session ids as arranged, and when. */
@@ -110,6 +132,12 @@ function rekeyAgentEntries(from: string, to?: string): void {
   rekeyAgentEntry($sidebarAgentExpanded, from, to)
   rekeyAgentEntry($portalAgentChatOrder, from, to)
   rekeyAgentEntry($portalAgentShowAll, from, to)
+
+  if (to === undefined) {
+    dropPortalProjectOrder(from)
+  } else {
+    rekeyPortalProjectOrder(from, to)
+  }
 }
 
 export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean): void {
@@ -124,6 +152,7 @@ export function setSidebarAgentHidden(owner: AgentSidebarOwner, hidden: boolean)
 export function dropAgentSidebarPreferences(owner: AgentSidebarOwner): void {
   setSidebarAgentHidden(owner, false)
   rekeyAgentEntries(agentSidebarKey(owner))
+  dropPortalAgentAvatar(owner.profile, owner.connectionId)
 }
 
 export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile: string): void {
@@ -141,4 +170,5 @@ export function migrateAgentSidebarPreferences(owner: AgentSidebarOwner, profile
   }
 
   rekeyAgentEntries(from, to)
+  rekeyPortalAgentAvatar(owner.profile, profile, owner.connectionId)
 }

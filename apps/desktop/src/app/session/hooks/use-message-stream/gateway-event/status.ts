@@ -1,12 +1,13 @@
-import { registryBackendScopeKey } from '@hermes/shared'
+import { type GatewayEvent, registryBackendScopeKey } from '@hermes/shared'
 
 import { isSessionNotOwnedError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { runtimeTranslations, translateNow } from '@/i18n'
-import { textPart } from '@/lib/chat-messages'
+import { type ChatMessage, textPart } from '@/lib/chat-messages'
 import { coerceGatewayText } from '@/lib/chat-runtime'
-import type { ErrorSurface } from '@/lib/error-surface'
+import { type ErrorSurface, parseErrorSurface } from '@/lib/error-surface'
 import { errorCardText } from '@/lib/error-surface-copy'
 import { isProviderSetupErrorCode, isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
+import { markReviewArrival } from '@/lib/review-entrance'
 import {
   type AgentNoticePayload,
   clearAgentNotice,
@@ -27,7 +28,7 @@ import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
 import { clearActiveSessionTodos } from '@/store/todos'
 
-import type { GatewayEventContext } from './types'
+import type { GatewayEventContext, GatewayEventDeps } from './types'
 
 /** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
 function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
@@ -86,8 +87,94 @@ function toastGatewayError(
   })
 }
 
+function recoverGatewayErrorSurface(rawSurface: unknown, errorMessage: string): ErrorSurface | null {
+  return (
+    parseErrorSurface(rawSurface, errorMessage) ??
+    (isSessionNotOwnedError(new Error(errorMessage))
+      ? { code: 'SESSION_NOT_OWNED', layer: 'gateway', retryable: false }
+      : isDiskFullErrorMessage(errorMessage)
+        ? { code: 'disk_full', layer: 'disk', retryable: false }
+        : null)
+  )
+}
+
 /** status.update / review.summary / notification.show / notification.clear /
  *  error — the status-and-notice tail of the dispatcher. */
+function markLiveReviewArrival(id: string, replayed?: boolean): void {
+  if (!replayed) {
+    markReviewArrival(id)
+  }
+}
+
+/** The frame's identity: the backend stamps `(replay_epoch, seq)` once per event before its fan-out,
+ *  so a second copy of the SAME frame (another socket's late replay, a redelivery) keys the same while
+ *  a new event with identical text keys differently. Null for an unstamped frame. No `:` in it: the
+ *  thread's group signature (`thread/list.tsx::buildGroups`) splits rows on `:`. */
+function frameKey({ replayEpoch, replay_epoch, seq }: GatewayEvent): null | string {
+  return typeof seq === 'number' && Number.isFinite(seq) ? `${replay_epoch ?? replayEpoch ?? 'seq'}-${seq}` : null
+}
+
+/** A notice row's id: its natural key (a task id) when it has one, else the frame's identity, else `last`. */
+function noticeId(prefix: string, event: GatewayEvent, natural = '', last: number | string = Date.now()): string {
+  return `${prefix}-${natural || frameKey(event) || last}`
+}
+
+/** A task result's transcript text, headed by its task id when it has one (the TUI's `[bg <id>]` line). */
+function taggedNotice(tag: string, taskId: string, text: string): string {
+  return taskId ? `[${tag} ${taskId}]\n${text}` : text
+}
+
+/** A copy of a notice already drawn: same id and same text. A reused id with other text is a new event
+ *  (a session's seq restarts once it leaves the backend's replay ring) and gets its own row. */
+function drawnNotice(messages: ChatMessage[], id: string, text: string): 'copy' | 'new' | 'taken' {
+  const row = messages.find(m => m.id === id)
+  const part = row?.parts[0]
+
+  return !row ? 'new' : part?.type === 'text' && part.text === text ? 'copy' : 'taken'
+}
+
+/** A short stable key for a notice's text (FNV-1a), so a reused id resolves to the same row every time. */
+function textKey(text: string): string {
+  let hash = 0x811c9dc5
+
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  }
+
+  return (hash >>> 0).toString(36)
+}
+
+/** The row id a notice draws under, or null when that row is already drawn. A reused id with other text
+ *  moves to an id keyed by the text, so each later copy of that notice finds its row too. */
+function noticeRowId(messages: ChatMessage[], id: string, text: string): null | string {
+  const drawn = drawnNotice(messages, id, text)
+  const rowId = drawn === 'taken' ? `${id}-${textKey(text)}` : id
+
+  return drawn === 'copy' || drawnNotice(messages, rowId, text) === 'copy' ? null : rowId
+}
+
+/** Append a transcript notice row once per event, however many times that event reaches the renderer. */
+function appendNoticeOnce(
+  deps: GatewayEventDeps,
+  sessionId: string,
+  row: { at: number; entrance?: boolean; id: string; text: string }
+): void {
+  const { at, text } = row
+  const id = noticeRowId(deps.sessionStateByRuntimeIdRef.current.get(sessionId)?.messages ?? [], row.id, text)
+
+  if (!id) {
+    return
+  }
+
+  markLiveReviewArrival(id, !row.entrance)
+  deps.flushQueuedDeltas(sessionId)
+  deps.updateSessionState(sessionId, state =>
+    noticeRowId(state.messages, row.id, text) === null
+      ? state
+      : { ...state, messages: [...state.messages, { id, role: 'system', parts: [textPart(text, at)], timestamp: at }] }
+  )
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -182,19 +269,11 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       // model with no indication.
       const text = coerceGatewayText(payload?.text).trim()
 
-      flushQueuedDeltas(sessionId)
-      updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          {
-            id: `fallback-switch-${occurredAt}`,
-            role: 'system',
-            parts: [textPart(text, occurredAt)],
-            timestamp: occurredAt
-          }
-        ]
-      }))
+      appendNoticeOnce(deps, sessionId, {
+        at: occurredAt,
+        id: noticeId('fallback-switch', event, '', occurredAt),
+        text
+      })
     }
 
     return true
@@ -211,19 +290,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       const question = coerceGatewayText(payload?.question).trim()
       const header = `[btw${question ? ` "${question}"` : ''}${taskId ? ` (${taskId})` : ''}]`
 
-      flushQueuedDeltas(sessionId)
-      updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          {
-            id: `btw-complete-${taskId || Date.now()}`,
-            role: 'system',
-            parts: [textPart(`${header}\n${text}`, occurredAt)],
-            timestamp: occurredAt
-          }
-        ]
-      }))
+      const id = noticeId('btw-complete', event, taskId)
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: `${header}\n${text}` })
     }
 
     return true
@@ -248,19 +316,12 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       .replace(/^[^\p{L}\p{N}]+/u, '')
 
     if (text && sessionId) {
-      flushQueuedDeltas(sessionId)
-      updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          {
-            id: `review-summary-${Date.now()}`,
-            role: 'system',
-            parts: [textPart(`review:${text}`, occurredAt)],
-            timestamp: occurredAt
-          }
-        ]
-      }))
+      // Keyed by the frame, not the clock: a second copy of this event keeps its one row.
+      const id = noticeId('review-summary', event)
+
+      // Only this live arrival earns the row's one-shot entrance (HADESK-590);
+      // reconnect replays, remounts, chat switches and reloads render it settled.
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, entrance: !event.replayed, id, text: `review:${text}` })
     }
 
     return true
@@ -278,19 +339,8 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     if (text && sessionId) {
       const taskId = String(payload?.task_id ?? '').trim()
 
-      flushQueuedDeltas(sessionId)
-      updateSessionState(sessionId, state => ({
-        ...state,
-        messages: [
-          ...state.messages,
-          {
-            id: `background-complete-${taskId || Date.now()}`,
-            role: 'system',
-            parts: [textPart(taskId ? `[bg ${taskId}]\n${text}` : text, occurredAt)],
-            timestamp: occurredAt
-          }
-        ]
-      }))
+      const id = noticeId('background-complete', event, taskId)
+      appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: taggedNotice('bg', taskId, text) })
     }
 
     return true
@@ -350,11 +400,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // as a classified turn: a live-owner refusal (SESSION_NOT_OWNED, #106217)
     // is deterministic — Retry hits the same wall, only a new chat helps —
     // and disk-full is a machine problem, not a provider one.
-    const surface: ErrorSurface | null = isSessionNotOwnedError(new Error(errorMessage))
-      ? { code: 'SESSION_NOT_OWNED', layer: 'gateway', retryable: false }
-      : isDiskFullErrorMessage(errorMessage)
-        ? { code: 'disk_full', layer: 'disk', retryable: false }
-        : null
+    const surface: ErrorSurface | null = recoverGatewayErrorSurface(payload?.error_surface, errorMessage)
 
     // When a code was recovered, the glossed card sentence explains it better
     // than the raw refusal. When none was, the server's own text IS the plain

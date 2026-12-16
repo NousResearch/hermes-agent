@@ -52,3 +52,22 @@ def test_override_without_fields_still_gates_on_bundled_names(name, monkeypatch)
         assert own == (*declared["own_policy_env"], declared["allow_all_env"])
     else:
         assert own is None
+
+
+def test_a_stale_bundled_env_module_reads_as_unavailable_and_warns_once(tmp_path, monkeypatch, caplog):
+    from gateway.platform_env import bundled_env_rows, bundled_sibling
+    for name, body in {"staleplat": "from gateway.config import Platform\nX = Platform.STALEPLAT\n",
+                       "goodchat": "AUTHZ = {'allowed_users_env': 'GOODCHAT_ALLOWED_USERS'}\n"}.items():
+        folder = tmp_path / "platforms" / name
+        folder.mkdir(parents=True)
+        for file, text in {"__init__.py": "", "plugin.yaml": f"name: {name}\n", "gateway_env.py": body}.items():
+            (folder / file).write_text(text, encoding="utf-8")
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path))
+    bundled_sibling.cache_clear()
+    try:
+        assert bundled_env_rows("staleplat") is None and bundled_authz("staleplat") == {}
+        assert bundled_authz("goodchat") == {"allowed_users_env": "GOODCHAT_ALLOWED_USERS"}
+        warnings = [r.getMessage() for r in caplog.records if "staleplat" in r.getMessage()]
+        assert len(warnings) == 1 and "AttributeError" in warnings[0], warnings
+    finally:
+        bundled_sibling.cache_clear()

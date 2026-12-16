@@ -13,7 +13,7 @@ same head boundary, and the same message structure (roles, tool call and result 
 message vouched for by its durable ``message_uid``. The text of a persisted
 message is not compared: plugins rewrite text in place, and a summary written
 before such a rewrite still summarises the same messages. A redaction is the exception: a row whose content
-was replaced to remove what it said carries a redaction revision (``session_rules.turns.redaction_revision``:
+was replaced to remove what it said carries a redaction revision (``agent.message_metadata.redaction_revision``:
 marked on the replayed copy, or persisted in ``display_metadata``), and a summary prepared before that revision never splices, restored
 ones included, so the redacted text cannot come back through it. Only a message that
 has no uid on one side (caller-supplied history that is never persisted) is
@@ -97,7 +97,7 @@ _SAVED_VERSION = 1
 
 # Per message: (structure, durable uid or None, text digest).
 _Identity = tuple[str, Optional[str], str]
-# Joins a redacted message's structure with its redaction revision (session_rules.turns.mark_redacted).
+# Joins a redacted message's structure with its redaction revision (agent.message_metadata.mark_redacted).
 _REDACTED = "\x1fredacted:"
 # Why a compaction stopped waiting on a running pass; the pass then records it as its cancel reason.
 _WAIT_CANCEL_REASONS = frozenset({"wait_timeout", "host_cancelled"})
@@ -178,7 +178,8 @@ def _message_identity(msg: Any) -> _Identity:
     its revision joins the structure, so a summary of the text before it never splices."""
     if not isinstance(msg, dict):
         return "?", None, ""
-    from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none, redaction_revision
+    from agent.message_metadata import redaction_revision
+    from session_rules.turns import sanitize_context, flatten_message_text, message_uid_or_none
 
     role = str(msg.get("role") or "")
     uid = message_uid_or_none(msg)

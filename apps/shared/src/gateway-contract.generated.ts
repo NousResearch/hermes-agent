@@ -5858,6 +5858,7 @@ export interface CanonicalReplaceQueuedParams {
   admission_id: string
   submission_id: string
   text: string
+  surface?: 'desktop' | 'tui' | 'cli' | null
   attachments?: CanonicalAttachment[] | null
   display_kind?: 'hidden' | null
   title_preview?: string | null
@@ -6401,6 +6402,7 @@ export interface GatewayReadyPayload {
   replay_epoch: string
   heartbeat?: boolean | null
   session_authority?: boolean | null
+  reply_surface?: boolean | null
   skin_etag?: string
   skin_profile?: string | null
   profile_skins?: Record<string, SkinPayload> | null

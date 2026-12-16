@@ -10393,6 +10393,23 @@
             "title": "Text",
             "type": "string"
           },
+          "surface": {
+            "anyOf": [
+              {
+                "enum": [
+                  "desktop",
+                  "tui",
+                  "cli"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Surface"
+          },
           "attachments": {
             "anyOf": [
               {
@@ -20710,6 +20727,18 @@
             ],
             "default": null,
             "title": "Session Authority"
+          },
+          "reply_surface": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply Surface"
           },
           "skin_etag": {
             "default": "",

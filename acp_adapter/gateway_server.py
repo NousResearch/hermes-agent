@@ -679,8 +679,7 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         prepared = await self._prepare_submit(session_id, prompt)
         if prepared is None:
             return PromptResponse(stop_reason='cancelled')
-        retry_key, input_id, staged = prepared
-        text, attachments = staged
+        text, attachments = prepared[2]
         answered, text = await self._run_slash(held_id, session_id, text) if not attachments else (False, text)
         if answered:
             return PromptResponse(stop_reason='end_turn')
@@ -689,6 +688,27 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
         submit = {'text': text}
         if attachments:
             submit['attachments'] = attachments
+        client, link, resumes, receipt = await self._submit_prompt(session_id, prepared, submit)
+        admission_id = await self._admission_from_receipt(client, held_id, session_id, receipt)
+        if admission_id is None:
+            return PromptResponse(stop_reason='end_turn')
+        terminal = await self._await_terminal(session_id, admission_id, link, resumes)
+        outcome = terminal.get("outcome")
+        if outcome == "unknown":
+            # Our own lost turn: the same refusal whether session.info or this completion woke us.
+            raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
+        if outcome == "failed":
+            raise GatewayClientError("admitted_turn_failed")
+        from acp_adapter.gateway_session_meta import turn_usage
+        # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
+        return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
+                              usage=turn_usage(self._usage.get(session_id)))
+
+    async def _submit_prompt(self, session_id, prepared, submit):
+        """``(client, link, resumes, receipt)`` for the admitted ``prompt.submit``. A refused dispatch
+        re-attaches once and resubmits the same input_id; an ambiguous failure keeps ``prepared`` as
+        the editor's retained retry identity."""
+        retry_key, input_id, staged = prepared
         self._submitting.add(session_id)
         try:
             # Inside the try: a failed reconnect is as ambiguous for a retained identity as a lost ack.
@@ -722,9 +742,11 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
             raise
         finally:
             self._submitting.discard(session_id)
-        admission_id = await self._admission_from_receipt(client, held_id, session_id, receipt)
-        if admission_id is None:
-            return PromptResponse(stop_reason='end_turn')
+        return client, link, resumes, receipt
+
+    async def _await_terminal(self, session_id, admission_id, link, resumes):
+        """The committed terminal for this admission; raises when the turn is lost or the link that
+        carried its outcome died."""
         self._inflight[(session_id, admission_id)] = None
         try:
             await self._after_ack(session_id, admission_id, link, resumes)
@@ -745,23 +767,13 @@ class GatewayACPAgent(GatewayReplyMixin, acp.Agent):
                         raise self._failure
                     raise self._lost.pop(admission_id, None) or GatewayClientError(
                         self._unknown_recovery(session_id, admission_id))
-                terminal = self._terminals.pop(admission_id)
+                return self._terminals.pop(admission_id)
         finally:
             # Do not let one prompt tear down a newer mapping if the session has
             # already advanced while this coroutine unwinds.
             if self._admissions.get(session_id) == admission_id:
                 self._admissions.pop(session_id, None)
             self._inflight.pop((session_id, admission_id), None)
-        outcome = terminal.get("outcome")
-        if outcome == "unknown":
-            # Our own lost turn: the same refusal whether session.info or this completion woke us.
-            raise GatewayClientError(self._unknown_recovery(session_id, admission_id))
-        if outcome == "failed":
-            raise GatewayClientError("admitted_turn_failed")
-        from acp_adapter.gateway_session_meta import turn_usage
-        # The turn's last ``session.usage`` precedes its ``message.complete`` on the stream.
-        return PromptResponse(stop_reason="cancelled" if outcome == "cancelled" else "end_turn",
-                              usage=turn_usage(self._usage.get(session_id)))
 
     async def _admission_from_receipt(self, client, held_id, session_id, receipt):
         """The admission a ``prompt.submit`` receipt names, or None when the owner admitted nothing."""

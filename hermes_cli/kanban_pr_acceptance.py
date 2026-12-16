@@ -28,13 +28,30 @@ def validate_contract(value: str | None) -> str:
     return value
 
 
+def _decode_documents(text: str) -> list:
+    """Decode the back-to-back JSON documents ``gh api --paginate`` prints, one per page."""
+    decoder, offset, documents = json.JSONDecoder(), 0, []
+    while True:
+        while offset < len(text) and text[offset].isspace():
+            offset += 1
+        if offset >= len(text):
+            break
+        document, offset = decoder.raw_decode(text, offset)
+        documents.append(document)
+    if not documents:
+        raise ValueError("GitHub returned empty JSON evidence")
+    return documents
+
+
 def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
          profile_home: str | None = None):
     command = ["gh", "api", endpoint, "--hostname", "github.com"]
     if query is not None:
         command += ["-f", "query=" + query]
     if paginate:
-        command += ["--paginate", "--slurp"]
+        # No --slurp: it needs gh >= 2.48 and older gh rejects it as an unknown flag.
+        # Without it gh writes each page as its own JSON document; _decode_documents joins them.
+        command.append("--paginate")
     try:
         result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                                 text=True, encoding="utf-8", errors="replace", timeout=30,
@@ -49,10 +66,12 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
             raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
         raise
-    value = json.loads(result.stdout)
-    if isinstance(value, dict) and value.get("errors"):
+    documents = _decode_documents(result.stdout)
+    if not paginate and len(documents) != 1:
+        raise ValueError("GitHub returned multiple JSON documents for an unpaginated call")
+    if any(isinstance(d, dict) and d.get("errors") for d in documents):
         raise ValueError("GitHub returned incomplete GraphQL evidence")
-    return value
+    return documents if paginate else documents[0]  # paginated: one entry per page
 
 
 class _GateAuthError(RuntimeError):

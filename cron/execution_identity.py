@@ -5,7 +5,7 @@ restart-safe worker adopted it) and resets it when the fire ends. It is a Contex
 the agent onto the threads the scheduler already runs it on via ``contextvars.copy_context()`` and
 never leaks to another concurrently firing job or profile. Model output cannot reach it: tool
 subprocesses do not share the interpreter. Delegated children read ``None`` — they are not the
-scheduled occurrence.
+scheduled occurrence — while ``initiating_cron_execution()`` still names the run they work for.
 """
 from __future__ import annotations
 
@@ -66,6 +66,15 @@ def _current_bound() -> Optional[_BoundCronExecution]:
 
 def current_cron_execution() -> Optional[CronExecution]:
     bound = _current_bound()
+    return bound.execution if bound is not None else None
+
+
+def initiating_cron_execution() -> Optional[CronExecution]:
+    """The cron run that started the work executing now: the run itself, or, inside a delegated
+    child at any depth, the run its delegation tree belongs to. Attribution only (a budget or
+    usage total per run): a child is not the scheduled occurrence, so a check that grants
+    something keeps reading ``current_cron_execution()``."""
+    bound = _CURRENT.get()
     return bound.execution if bound is not None else None
 
 

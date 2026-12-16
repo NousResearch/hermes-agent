@@ -20,10 +20,23 @@ TOOL_REQUEST_MIDDLEWARE = "tool_request"
 TOOL_EXECUTION_MIDDLEWARE = "tool_execution"
 LLM_REQUEST_MIDDLEWARE = "llm_request"
 LLM_EXECUTION_MIDDLEWARE = "llm_execution"
+AUXILIARY_EXECUTION_MIDDLEWARE = "auxiliary_execution"
 
 VALID_MIDDLEWARE: set[str] = {
     TOOL_REQUEST_MIDDLEWARE, TOOL_EXECUTION_MIDDLEWARE, LLM_REQUEST_MIDDLEWARE, LLM_EXECUTION_MIDDLEWARE,
+    AUXILIARY_EXECUTION_MIDDLEWARE,
 }
+
+
+@dataclass(frozen=True)
+class LocalReply:
+    """Returned by ``llm_execution`` or ``auxiliary_execution`` middleware INSTEAD of calling
+    ``next_call``: the provider is never contacted. A main-loop call ends with ``text`` as the
+    assistant's reply, built in the active transport's own reply shape, so no api_mode retries it
+    or falls back to another provider. An auxiliary call fails with ``AuxiliaryCallHeld(text)``."""
+
+    text: str
+    reason: str = ""
 
 
 @dataclass
@@ -141,6 +154,16 @@ def run_llm_execution_middleware(
         request=request, original_request=context.pop("original_request", request), **context)
 
 
+def run_auxiliary_execution_middleware(
+    request: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any) -> Any:
+    """Run one physical auxiliary provider attempt through ``auxiliary_execution`` middleware.
+
+    ``request`` is read-only here: ``next_call()`` sends the attempt as built. It returns what the
+    provider call returns: a response, an unconsumed stream (``streaming=True``) or an awaitable
+    (async callers); a middleware hands back the same kind, or a :class:`LocalReply`."""
+    return _run_execution_chain(AUXILIARY_EXECUTION_MIDDLEWARE, next_call, request=request, **context)
+
+
 def run_tool_execution_middleware(
     tool_name: str, args: dict[str, Any], next_call: Callable[[dict[str, Any]], Any], **context: Any,
 ) -> Any:
@@ -148,15 +171,6 @@ def run_tool_execution_middleware(
     return _run_execution_chain(
         TOOL_EXECUTION_MIDDLEWARE, next_call,
         tool_name=tool_name, args=args, original_args=context.pop("original_args", args), **context)
-
-
-class _DownstreamExecutionError(Exception):
-    """Marks an exception raised BELOW a middleware frame so the frame's own failure handling
-    (skip-and-continue) doesn't swallow it."""
-
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(str(original))
-        self.original = original
 
 
 def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwargs: Any) -> Any:
@@ -177,9 +191,13 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
         next_called = False
         next_succeeded = False
         next_result: Any = None
+        # An exception raised BELOW this frame reaches the callback unwrapped (its type, status and
+        # attributes intact) and is re-raised as is, so the frame's own failure handling
+        # (skip-and-continue) doesn't swallow it. Matched by identity.
+        downstream_error: BaseException | None = None
 
         def next_call(next_payload: Any = None) -> Any:
-            nonlocal next_called, next_succeeded, next_result
+            nonlocal next_called, next_succeeded, next_result, downstream_error
             # Single-use per frame: a second call would re-run the downstream provider/tool, so it
             # is a contract violation, not a retry.
             if next_called:
@@ -194,16 +212,17 @@ def _run_execution_chain(kind: str, terminal_call: Callable[[Any], Any], **kwarg
                 next_succeeded = True
                 return next_result
             except Exception as exc:
-                raise _DownstreamExecutionError(exc) from exc
+                downstream_error = exc
+                raise
 
         call_kwargs = middleware_payload(**kwargs)
         call_kwargs[payload_key] = payload
         call_kwargs["next_call"] = next_call
         try:
             return callback(**PluginDispatchMixin._hook_callback_kwargs(callback, call_kwargs))  # narrow signatures, as hooks
-        except _DownstreamExecutionError as exc:
-            raise exc.original
         except Exception as exc:
+            if exc is downstream_error:
+                raise
             # Runs once per tool/LLM call: a mis-declared callback fails identically every time,
             # so it goes through the manager's warn-once reporter (#111922).
             manager._report_hook_failure(kind, callback, call_kwargs, exc, surface="Middleware")

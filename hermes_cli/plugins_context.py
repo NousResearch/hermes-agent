@@ -227,6 +227,13 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from cron.execution_identity import current_cron_execution
         return current_cron_execution()
 
+    def initiating_cron_execution(self) -> Any:
+        """The cron run the current work belongs to, also inside its ``delegate_task`` children
+        (``cron.execution_identity.initiating_cron_execution``), else ``None``. For attribution
+        such as a per-run budget; never treat a child as the scheduled run."""
+        from cron.execution_identity import initiating_cron_execution
+        return initiating_cron_execution()
+
     def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
         """The platforms cron delivers a job's output to, lower-cased, in order
         (``cron.plugin_api.delivery_platforms``). With ``job_id=None``, answers for the firing cron
@@ -491,6 +498,12 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
         from hermes_cli.plugin_session import in_delegated_child
         return in_delegated_child(include_subprocesses=include_subprocesses)
+
+    def initiating_session_id(self) -> str:
+        """The delegation tree's top-level session id (``plugin_session.initiating_session_id``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import initiating_session_id
+        return initiating_session_id()
 
     def fork_origin(self) -> str:
         """The detached fork's label, ``""`` for a regular agent (``plugin_session.fork_origin``).

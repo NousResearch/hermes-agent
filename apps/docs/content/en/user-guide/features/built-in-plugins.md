@@ -56,6 +56,7 @@ The repo ships these bundled plugins under `plugins/`. All are opt-in — enable
 | Plugin | Kind | Purpose |
 |---|---|---|
 | `disk-cleanup` | hooks + slash command | Auto-track ephemeral files and clean them on session end |
+| `spend-reserve` | llm_execution + auxiliary_execution middleware, CLI command | Local spend allowance: books each model call's estimated cost before it runs, keeps money set aside for named scheduled jobs, limits one run with its subagents and retries |
 | `security-guidance` | hooks | Pattern-match dangerous code on `write_file`/`patch` and append a security warning (or block) — 25 rules (Apache-2.0 fork of Anthropic's `claude-plugins-official` patterns) |
 | `image_gen/openai` | image backend | OpenAI GPT Image 2 and 2.5 Flare/Sunburst generation and editing (API key) |
 | `image_gen/openai-codex` | image backend | OpenAI image generation via Codex OAuth |
@@ -135,6 +136,44 @@ The file is still written. The model reads the warning in the next turn's tool m
 **Disabling again:** `hermes plugins disable security-guidance`.
 
 **What it does not do (yet):** the upstream Anthropic plugin has two more layers — an LLM diff review on each agent turn that touched files, and an agentic commit-time review that traces data flow across files. Neither is ported. The agent can already run those reviews on demand via `delegate_task`.
+
+### spend-reserve
+
+A local spending allowance for one profile. Every model call books its estimated cost before the provider is called: main-loop calls, subagents, and auxiliary calls (titles, compression, vision, MoA, cache keep-alives). When the call returns, the booking becomes the call's actual cost (from the usage the provider reports). A streamed auxiliary call settles when its stream ends. When the call fails or is stopped, the booking is given back. A booking stays held for as long as the process that made it is running, however long the call takes. A booking left by a process that exited without settling it is given back the next time the ledger is read.
+
+The CLI, the gateway and cron on the same profile share one ledger (`$HERMES_HOME/plugin-data/spend-reserve/ledger.db`). The check and the booking happen in one database transaction, so two calls racing for the last of an allowance cannot both get it, even from different processes.
+
+**Amounts are estimates from the rates you configure.** They are not a provider bill. A reserve keeps part of *your local allowance* for a job; it does not reserve capacity at a provider. When the provider itself is out of quota, the job is held by the provider and the status says so.
+
+```yaml
+plugins:
+  enabled:
+    - spend-reserve
+  entries:
+    spend-reserve:
+      settings:
+        daily_usd: 5.00            # today's allowance (local calendar day)
+        reserves:                  # set aside for named cron jobs; ad hoc work cannot use it
+          morning brief: 1.00
+        per_task_usd: 2.00         # one top-level session or cron run, subagents and retries included
+        prices:                    # USD per million tokens; model name or the part after the last "/"
+          claude-sonnet-4.6: {input: 3.0, output: 15.0}
+        allow_unpriced: false      # a model with no rate is held for review
+        default_output_tokens: 4096  # output assumed when a request sets no max_tokens
+```
+
+Every limit is optional. With none set, the plugin only records spend.
+
+- **Reserves.** A call made for a reserved cron job (by name or id), or by a subagent that job started, draws on that job's reserve first. Any other call is held when it would eat into money still set aside for a reserved job.
+- **Per-run limit.** `per_task_usd` counts the whole delegation tree, parallel and background subagents included. A retry is a new booking against the same run, so retrying never resets the limit.
+- **Held calls.** A held call never reaches the provider. The agent gets a short reply instead that says why the call was held and shows the allowance, spent, in-flight and set-aside amounts. The reply is built in the shape of whichever API the model is on (chat completions, Anthropic Messages, Responses, Bedrock), so it ends the turn and is never retried or sent to a fallback provider. Subagents and cron jobs see that reply as their result.
+- **Unknown prices.** A model with no rate under `prices` is held for review while any limit is set, unless `allow_unpriced: true`.
+- **Auxiliary calls** (titles, compression, vision, MoA) pass the same check before they are sent and count against the same run. A held auxiliary call fails the way that task fails when its provider is unreachable: the title is skipped, compression falls back, and so on. A stream that reports no usage, or that the caller stops early, counts at its estimate. The status shows how many calls were counted that way. In a MoA turn, a held reference is left out like any failed reference; a held aggregator ends the turn with the held reply, so the references are not run again and no fallback provider is called.
+- **Provider out of quota.** A call the provider refuses with HTTP 429 (whatever the message says) gives its booking back and is marked as held by the provider. The status then says a reserved job's local reserve is kept and that provider capacity is not guaranteed.
+
+`hermes spend-reserve status` (add `--json` for the raw snapshot) shows today's allowance, spent, in-flight and set-aside amounts, the auxiliary share of the spend, what each reserved job has used and still has kept, and how many calls were held and why.
+
+**Enabling:** `hermes plugins enable spend-reserve`, then add `settings` as above.
 
 ### Langfuse (moved to the plugin catalog)
 

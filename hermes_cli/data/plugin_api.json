@@ -227,6 +227,13 @@
       ]
     },
     {
+      "source": "developer-guide/middleware.md § Ending a call locally",
+      "entries": [
+        "agent.auxiliary_hooks:AuxiliaryCallHeld",
+        "hermes_cli.middleware:LocalReply"
+      ]
+    },
+    {
       "source": "user-guide/features/plugins.md § Plugin code inside the gateway: which client created the session",
       "entries": [
         "hermes_cli.plugin_session:session_client"
@@ -247,6 +254,7 @@
       "entries": [
         "hermes_cli.plugin_session:session_source",
         "hermes_cli.plugin_session:in_delegated_child",
+        "hermes_cli.plugin_session:initiating_session_id",
         "hermes_cli.plugin_session:fork_origin"
       ]
     },

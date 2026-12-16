@@ -121,6 +121,14 @@ class AnthropicTransport(ProviderTransport):
             return "content_filter"
         return self.map_finish_reason(response.stop_reason)
 
+    def local_reply(self, text: str, model: str) -> Any:
+        """A Messages-shaped ``end_turn`` reply holding one text block."""
+        from types import SimpleNamespace
+
+        return SimpleNamespace(id="local-reply", type="message", role="assistant", model=model,
+                               content=[SimpleNamespace(type="text", text=text)], stop_reason="end_turn",
+                               stop_sequence=None, usage=None)
+
     def validate_response(self, response: Any) -> bool:
         """Structural check; empty content is legitimate for ``end_turn``/``refusal`` (retrying
         either would loop forever)."""

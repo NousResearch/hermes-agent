@@ -92,11 +92,6 @@ def user_namespace(namespace: str, plugin_dir: Path) -> str:
     return f"{namespace}.p{digest}"
 
 
-def user_module_name(namespace: str, plugin_dir: Path) -> str:
-    """``<namespace>.p<digest>.<dir name>``: the module name for a user plugin (see ``user_namespace``)."""
-    return f"{user_namespace(namespace, plugin_dir)}.{Path(plugin_dir).name}"
-
-
 def _same_file(mod: Any, init_file: Path) -> bool:
     try:
         return Path(mod.__file__).resolve() == init_file.resolve()

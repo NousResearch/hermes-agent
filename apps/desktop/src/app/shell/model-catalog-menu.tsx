@@ -52,6 +52,7 @@ import {
   catalogProviderMatches,
   compareCatalogProviders,
   modelOptionsQueryKey,
+  persistentReasoningOffered,
   requestModelOptions
 } from '@/lib/model-options'
 import { displayModelName, modelDisplayParts } from '@/lib/model-status-label'
@@ -1247,6 +1248,7 @@ function ModelFamilyRow({
         onSetOptions={patch =>
           controller.setOptions(patch, { isActive: isCurrent, model: family.id, provider: provider.slug })
         }
+        persistentSupported={persistentReasoningOffered(provider.capabilities, activeId || family.id)}
         provider={provider.slug}
         reasoning={caps?.reasoning ?? true}
         serviceTier={effTier}

@@ -3819,6 +3819,7 @@ export const ruOverrides = {
       xhigh: 'Очень высокое',
       max: 'Максимум',
       ultra: 'Ультра',
+      persistent: 'Постоянный',
       effortShort: {
         none: 'Выкл',
         minimal: 'Мин.',
@@ -3827,7 +3828,8 @@ export const ruOverrides = {
         high: 'Выс.',
         xhigh: 'Оч. выс.',
         max: 'Макс.',
-        ultra: 'Ультра'
+        ultra: 'Ультра',
+        persistent: 'Постоянный'
       },
       sendsOnRoute: (level: string) => `на этом маршруте отправляется ${level}`,
       updateFailed: 'Не удалось обновить опцию модели',
@@ -3856,6 +3858,7 @@ export const ruOverrides = {
       machineStatus: (machine, status) => `Состояние ${machine}: ${status}`,
 
       address: 'Адрес',
+      cloudMachine: 'Машина Hermes Cloud',
       deviceActions: device => `Действия и сведения об устройстве: ${device}`,
       expandAgentsFor: device => `Развернуть агентов устройства ${device}`,
       collapseAgentsFor: device => `Свернуть агентов устройства ${device}`,
@@ -4238,6 +4241,10 @@ export const ruOverrides = {
       errorChooseModelLink: 'Выбрать другую модель',
       errorRetryAtResetShort: time => `Повторить в ${time}`,
       errorRateLimitResetBody: (provider, time) => `Вы достигли лимита запросов ${provider}. Он сбросится в ${time}.`,
+      errorRateLimitQuotaTitle: provider => `Лимит использования ${provider} исчерпан`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Лимит использования ${provider} сброшен. Повторите, чтобы отправить сообщение снова.`,
+      errorResolvedNote: title => `${title} · Решено: следующий ответ прошёл.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
       showNewer: 'Показать более новые сообщения',

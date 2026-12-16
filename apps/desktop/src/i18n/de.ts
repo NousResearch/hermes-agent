@@ -4945,6 +4945,8 @@ export const deOverrides = {
       xhigh: 'Extra hoch',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Dauerhaft',
+      effortShort: { persistent: 'Dauerhaft' },
       sendsOnRoute: (level: string) => `sendet ${level} auf dieser Route`,
       updateFailed: 'Aktualisierung der Modelloptie schlug fehl',
       fastFailed: 'Aktualisierung des Schnell-Modus schlug fehl',
@@ -4972,6 +4974,7 @@ export const deOverrides = {
       machineStatus: (machine, status) => `Status von ${machine}: ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Hermes-Cloud-Maschine',
       deviceActions: device => `Gerätedetails und Aktionen: ${device}`,
       expandAgentsFor: device => `Agenten von ${device} ausklappen`,
       collapseAgentsFor: device => `Agenten von ${device} einklappen`,
@@ -5556,6 +5559,10 @@ export const deOverrides = {
       errorRetryAtResetShort: time => `Um ${time} erneut versuchen`,
       errorRateLimitResetBody: (provider, time) =>
         `Sie haben das Anfragelimit von ${provider} erreicht. Es wird um ${time} zurückgesetzt.`,
+      errorRateLimitQuotaTitle: provider => `${provider}-Nutzungslimit erreicht`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Ihr ${provider}-Nutzungslimit wurde zurückgesetzt. Versuchen Sie es erneut, um die Nachricht zu senden.`,
+      errorResolvedNote: title => `${title} · Behoben, eine spätere Antwort kam durch.`,
       errorGenericProvider: 'Der KI-Dienst',
       errorToastTitle: 'Hermes konnte die Antwort nicht fertigstellen',
       errorRetry: 'Erneut versuchen',

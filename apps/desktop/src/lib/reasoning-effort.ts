@@ -3,6 +3,12 @@ import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } fro
 import { runtimeTranslations } from '@/i18n'
 import { normalize } from '@/lib/text'
 
+/** An effort list without `persistent` unless the route offers it (GPT-6.3 Astra Persistent mode).
+ */
+export function offeredEfforts<T extends string>(values: readonly T[], persistentOffered: boolean): T[] {
+  return values.filter(value => value !== 'persistent' || persistentOffered)
+}
+
 /** Compact labels for chrome where space is tight (pill, picker rows), from the
  *  catalog (`shell.modelOptions.effortShort`). React callers pass their `t`
  *  copy so the label re-renders with the language; other code reads the live

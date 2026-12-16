@@ -47,24 +47,42 @@ class GatewayPluginSessionControlMixin:
         return False
 
     def _plugin_list_running_sessions(self, *, plugin_home: Optional[Path], plugin_id: str) -> list[dict]:
-        """Sessions with a running turn that belong to the plugin's own profile, each as
-        ``{"session_key", "session_id", "model"}``.
+        """Sessions with a turn in flight that belong to the plugin's own profile, each as
+        ``{"session_key", "session_id", "model", "platform", "pending"}``.
 
         Sessions of other profiles never appear: the same per-key admissibility check the message
-        injector applies decides ownership. A turn still adopting its agent (the pending sentinel)
-        has no agent or model to report yet and is left out."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
+        injector applies decides ownership. A running turn reports the agent's own model and
+        platform (normalized with the gateway's own helper), so a plugin can act on exactly the
+        turns it cares about — e.g. every session whose ``model`` is a local model — and tell an
+        interactive chat from an automated run (cron/automation) to exclude the latter from bulk
+        stops. ``pending: true`` marks a queued follow-up still adopting its agent (the pending
+        sentinel): no model or platform to report yet (both ``None``), but still work in flight —
+        a plugin waiting for a true idle boundary (e.g. before unloading a local model) sees it
+        instead of a silently empty list. Interrupts still refuse pending keys: a queued message
+        is not a running turn."""
+        from gateway.run import _AGENT_PENDING_SENTINEL, _gateway_platform_value
 
         entries: list[dict] = []
         for key, agent in self._running_agent_items():
-            if agent is None or agent is _AGENT_PENDING_SENTINEL:
+            if agent is None:
                 continue
             if not self._plugin_session_key_admissible(key, plugin_home=plugin_home, plugin_id=plugin_id):
+                continue
+            if agent is _AGENT_PENDING_SENTINEL:
+                entries.append({
+                    "session_key": key,
+                    "session_id": None,
+                    "model": None,
+                    "platform": None,
+                    "pending": True,
+                })
                 continue
             entries.append({
                 "session_key": key,
                 "session_id": getattr(agent, "session_id", None),
                 "model": getattr(agent, "model", None),
+                "platform": _gateway_platform_value(getattr(agent, "platform", None)) or None,
+                "pending": False,
             })
         return entries
 

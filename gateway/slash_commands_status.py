@@ -701,8 +701,10 @@ class GatewayStatusCommandsMixin:
             snapshot = await self._chat_activity(event.source)
             # list_sessions also refreshes detached processes and writes checkpoints. Read live owners only.
             owners = snapshot.worker_ids | snapshot.owners
+            # Handoff re-keys a child's process to the parent's stored session ID, not the chat route.
+            process_keys = snapshot.work_routes | snapshot.owners
             processes = [p for owner in owners for p in process_registry.running_owned_by(owner)
-                         if p.session_key in snapshot.work_routes and sandbox_visible(p.sandbox_key)]
+                         if p.session_key in process_keys and sandbox_visible(p.sandbox_key)]
         count = int(snapshot.agent is not None) + len(snapshot.worker_ids)
         lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=count), *snapshot.lines]
         lines += ["", t("gateway.agents.running_processes", count=len(processes))]

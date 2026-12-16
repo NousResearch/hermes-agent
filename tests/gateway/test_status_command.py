@@ -469,6 +469,39 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_agents_keeps_a_handed_off_process_through_compression_but_not_a_new_session(monkeypatch, tmp_path):
+    from agent.subagents.registry import _active_subagents
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    from tools.process_registry_handoff import handoff_process
+
+    event = _make_event("/agents")
+    entry = SessionEntry(build_session_key(event.source), "original", datetime.now(), datetime.now())
+    runner = _make_runner(entry)
+    registry = ProcessRegistry()
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
+    registry._running["proc-child"] = ProcessSession(
+        id="proc-child", session_key=entry.session_key, owner_task_id="sa-child",
+        started_at=time.time(), command="sleep 30",
+    )
+    parent = SimpleNamespace(session_id=entry.session_id)
+    child = SimpleNamespace(_delegate_parent_ref=lambda: parent)
+    with monkeypatch.context() as active:
+        active.setitem(_active_subagents, "sa-child", {"agent": child})
+        assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-child")["status"] == "handed_off"
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        runner.persistence = db
+        seed_session(db, "original", "telegram", end_reason="compression")
+        seed_session(db, "tip", "telegram", parent_session_id="original")
+        for session_id in ("original", "tip"):
+            entry.session_id = session_id
+            result = await runner._handle_agents_command(event)
+            assert "proc-child" in result and "sleep 30" not in result
+        entry.session_id = "new-session"
+        assert "proc-child" not in await runner._handle_agents_command(event)
+
+
+@pytest.mark.asyncio
 async def test_tasks_alias_routes_to_agents_command():
     session_entry = SessionEntry(
         session_key=build_session_key(_make_source()),

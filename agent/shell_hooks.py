@@ -382,14 +382,18 @@ def _scope(spec: ShellHookSpec) -> Scope:
 
 
 def _entry_scope(e: Any) -> Optional[Scope]:
-    """An approval row's ``(event, command, when)``; a row without ``when`` (every row written before
-    filters existed) approved the unfiltered hook. A malformed ``when`` approves nothing."""
-    if not (isinstance(e, dict) and isinstance(e.get("event"), str) and isinstance(e.get("command"), str)):
+    """Old readers ignore filtered grants because they have no plain event key."""
+    if not isinstance(e, dict) or not isinstance(e.get("command"), str):
+        return None
+    if "when" not in e and "filtered_event" not in e:
+        return (e["event"], e["command"], None) if isinstance(e.get("event"), str) else None
+    if "event" in e or not isinstance(e.get("filtered_event"), str):
         return None
     try:
-        return (e["event"], e["command"], _when_key(e.get("when")))
+        when = _when_key(e.get("when"))
     except ValueError:
         return None
+    return (e["filtered_event"], e["command"], when) if when else None
 
 
 def _approved_scopes(approvals: list[Any]) -> set[Scope]:
@@ -922,6 +926,7 @@ def _record_approval(event: str, command: str, *, when: WhenKey = None) -> None:
     entry: dict[str, Any] = {"event": event, "command": command, "approved_at": _utc_now_iso(),
                              "script_mtime_at_approval": script_mtime_iso(command)}
     if when:
+        entry["filtered_event"] = entry.pop("event")
         entry["when"] = {name: list(values) for name, values in when}
     with _locked_update_approvals() as data:
         data["approvals"] = [e for e in data.get("approvals", []) if _entry_scope(e) != (event, command, when)] + [entry]

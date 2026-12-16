@@ -65,6 +65,11 @@ def test_widening_a_filter_needs_fresh_consent_narrowing_does_not(tmp_path):
     def allowed(when) -> bool:
         return shell_hooks.spec_allowlisted(shell_hooks.iter_configured_hooks(_cfg(command, when))[0])
 
+    # Older releases load only (event, command) pairs. Never let a downgrade
+    # convert this filtered grant into permission to run on every turn.
+    row = shell_hooks.load_allowlist()["approvals"][0]
+    assert "event" not in row and row["filtered_event"] == "on_session_end"
+    assert shell_hooks._entry_scope({**row, "when": {}}) is None
     assert allowed({"failure_class": ["rate_limit"]})
     assert not allowed({"failure_class": ["rate_limit", "auth"]})
     assert not allowed(None)

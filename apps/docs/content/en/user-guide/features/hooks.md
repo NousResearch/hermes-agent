@@ -2361,7 +2361,7 @@ Manual allowlisting is useful for non-TTY or service-account deployments where a
 }
 ```
 
-A filtered hook's approval also carries its filter, as `"when": {"failure_class": ["billing", "rate_limit"]}`; an entry without `when` approves the hook with or without a filter. The command string must match the configured hook command exactly. A path-keyed object with a `sha256` field is not the expected format and will not approve the hook. Verify manual entries with `hermes hooks list`.
+A filtered approval uses `"filtered_event": "on_session_end"` **instead of** `"event"`, along with `"when": {"failure_class": ["billing", "rate_limit"]}`. Older versions ignore that approval rather than treating it as permission to run on every turn. They do not enforce filters: avoid approving the command on an older version. Existing unfiltered `event` approvals still cover narrower filters. The command string must match the configured hook command exactly. A path-keyed object with a `sha256` field is not the expected format and will not approve the hook. Verify manual entries with `hermes hooks list`.
 
 ### The `hermes hooks` CLI
 

@@ -1001,9 +1001,14 @@ def _healed_nous_inference_url(refreshed: dict[str, Any]) -> str:
 
 
 def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
+    """Client for Portal token, mint and account calls.
+
+    Plaintext ``http://`` (a local dev Portal) is always dialed directly: these requests carry a
+    refresh token, guest secret or bearer, and an environment proxy would receive them in clear
+    text. HTTPS keeps the environment's proxy settings, where a proxy only tunnels the bytes."""
     return httpx.Client(
         timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"},
-        verify=verify)
+        verify=verify, mounts={"http://": None})
 
 
 def _model_priority(mid: str) -> tuple:

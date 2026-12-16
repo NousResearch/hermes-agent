@@ -59,7 +59,8 @@ from hermes_cli.auth_nous import (
     _compute_nous_auth_status, _format_nous_entitlement_auth_error, _healed_nous_inference_url,
     _login_nous, _merge_shared_nous_oauth_state, _migrate_stale_nous_portal_url,
     _nous_device_code_login, _nous_inference_env_override, _nous_invoke_jwt_is_usable,
-    _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override, _nous_shared_store_lock,
+    _nous_http_client, _nous_invoke_jwt_status, _nous_portal_base_url, _nous_portal_env_override,
+    _nous_shared_store_lock,
     _nous_shared_store_path, _pool_first_oauth_status, _quarantine_nous_oauth_state,
     _quarantine_nous_pool_entries, _read_shared_nous_state, _refresh_access_token,
     _refresh_nous_or_quarantine, _select_nous_invoke_jwt, _sync_nous_pool_from_auth_store,
@@ -1825,8 +1826,7 @@ def _resolve_nous_access_token(
                 # A live held token serves (an inference one is a superset); else mint connectors-only.
                 if access_token := held_connectors_token(state, skew_seconds=refresh_skew_seconds):
                     return _memo(access_token)
-                with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 15.0),
-                                  headers={"Accept": "application/json"}, verify=verify) as client:
+                with _nous_http_client(timeout_seconds or 15.0, verify) as client:
                     minted = refresh_guest_state(state, client, purpose="connectors")
                 persist()
                 _write_shared_nous_state(state, renewal=True)
@@ -1852,8 +1852,7 @@ def _resolve_nous_access_token(
                     "Session expired and no refresh token is available.", "nous_auth_missing_refresh_token",
                     relogin=True)
 
-            with httpx.Client(timeout=httpx.Timeout(timeout_seconds or 15.0),
-                              headers={"Accept": "application/json"}, verify=verify) as client:
+            with _nous_http_client(timeout_seconds or 15.0, verify) as client:
                 refreshed = _refresh_nous_or_quarantine(
                     client=client, auth_store=auth_store, state=state, portal_base_url=portal_base_url,
                     client_id=client_id, refresh_token=refresh_token,

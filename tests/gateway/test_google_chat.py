@@ -1059,6 +1059,7 @@ class TestTypingLifecycle:
         await _ticks_pass(3)
         event = MagicMock()
         event.source.chat_id = "spaces/S"
+        event.source.thread_id = None
         await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         await _ticks_pass(3)
         stop.set()
@@ -1095,6 +1096,7 @@ class TestTypingLifecycle:
         await started.wait()
         event = MagicMock()
         event.source.chat_id = "spaces/S"
+        event.source.thread_id = None
         await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
         release.set()
         await typing
@@ -1131,6 +1133,38 @@ class TestTypingLifecycle:
         await loop
         assert [c.args[0] for c in adapter._patch_message.await_args_list] == [
             "spaces/S/messages/M1", "spaces/S/messages/M2"]
+
+    @pytest.mark.asyncio
+    async def test_finished_turn_leaves_sibling_thread_typing(self, adapter):
+        """Turns in two threads of one space run concurrently: one finishing must not stop the
+        other's refresh loop from posting its card."""
+        from gateway.platforms.base import SendResult
+        from tests.waiting import async_wait_until
+        created = []
+
+        async def _create(chat_id, body):
+            created.append(body["thread"]["name"])
+            return SendResult(success=True, message_id=f"spaces/S/messages/M{len(created)}")
+
+        adapter._create_message = _create
+        adapter._patch_message = AsyncMock(return_value=SendResult(success=True, message_id="x"))
+        meta_a, meta_b = ({"thread_id": f"spaces/S/threads/{n}"} for n in "AB")
+        stop_a, stop_b = asyncio.Event(), asyncio.Event()
+        loop_a = asyncio.create_task(adapter._keep_typing("spaces/S", interval=0.01, metadata=meta_a, stop_event=stop_a))
+        await async_wait_until(lambda: created == [meta_a["thread_id"]])
+        loop_b = asyncio.create_task(adapter._keep_typing("spaces/S", interval=0.01, metadata=meta_b, stop_event=stop_b))
+        await asyncio.sleep(0)  # thread B's loop is running before A finishes
+        await adapter.send("spaces/S", "reply A", metadata=meta_a)
+        await adapter._stop_typing_with_metadata("spaces/S", meta_a)
+        event = MagicMock()
+        event.source.chat_id, event.source.thread_id = "spaces/S", meta_a["thread_id"]
+        await adapter.on_processing_complete(event, ProcessingOutcome.SUCCESS)
+        stop_a.set()
+        await loop_a
+        await async_wait_until(lambda: meta_b["thread_id"] in created, what="thread B's typing card")
+        stop_b.set()
+        await loop_b
+        assert created == [meta_a["thread_id"], meta_b["thread_id"]]
 
 
 # ===========================================================================

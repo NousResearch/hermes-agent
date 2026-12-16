@@ -133,7 +133,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices
+from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, typing_pause_key
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -452,9 +452,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # on_processing_complete has run. A tick in that window must not post a fresh card, which
         # nothing would reap. stop_typing marks a chat stopped (refresh ticks post nothing until an
         # explicit send_typing or a new loop); on_processing_complete marks it closed (no card at
-        # all until the next turn's loop starts).
-        self._typing_stopped: set[str] = set()
-        self._typing_closed: set[str] = set()
+        # all until the next turn's loop starts). Keyed on (chat, thread): turns in sibling threads
+        # of one space run concurrently.
+        self._typing_stopped: set[tuple] = set()
+        self._typing_closed: set[tuple] = set()
         # Snapshot profile-scoped settings now: Pub/Sub callbacks run on threads
         # where the ContextVar secret scope is unavailable.
         extra = self.config.extra
@@ -1338,13 +1339,14 @@ class GoogleChatAdapter(BasePlatformAdapter):
         ``wait_for(timeout=1.5)``: a cancelled create would still land an unrecorded card and
         the next tick would create a second, so the slot is reserved with an in-flight Event
         and the create runs in a shielded task that records the msg_id regardless."""
-        if chat_id in self._typing_closed:
+        key = typing_pause_key(chat_id, metadata)
+        if key in self._typing_closed:
             return
         if _IN_TYPING_REFRESH.get():
-            if chat_id in self._typing_stopped:
+            if key in self._typing_stopped:
                 return
         else:
-            self._typing_stopped.discard(chat_id)  # an explicit restart (follow-up turn)
+            self._typing_stopped.discard(key)  # an explicit restart (follow-up turn)
         # Already have a card (real msg_id, sentinel, or in-flight) — bail.
         if chat_id in self._typing_messages:
             return
@@ -1361,11 +1363,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
             try:
                 result = await self._create_message(chat_id, body)
                 if result.success and result.message_id:
-                    if chat_id in self._typing_closed:
+                    if key in self._typing_closed:
                         # The turn was reaped while this create was in flight.
                         await self._patch_quietly(result.message_id, "·",
                                                   "[GoogleChat] late typing-card patch failed: %s", result.message_id)
-                    elif chat_id not in self._typing_messages and chat_id not in self._typing_stopped:
+                    elif chat_id not in self._typing_messages and key not in self._typing_stopped:
                         self._typing_messages[chat_id] = result.message_id
                     else:
                         # send() or another create claimed the slot first, or typing stopped
@@ -1380,20 +1382,21 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # The shielded task keeps running if our awaiter is cancelled.
         await asyncio.shield(asyncio.create_task(_create_and_record()))
 
-    async def stop_typing(self, chat_id: str) -> None:
+    async def stop_typing(self, chat_id: str, metadata: Any = None) -> None:
         """Leaves a live card in place: upstream calls ``stop_typing`` BEFORE ``send()`` patches it
-        (deleting would tombstone). Marks the chat stopped, so the still-running refresh loop
+        (deleting would tombstone). Marks the turn's thread stopped, so the still-running refresh loop
         posts no fresh card, and pops the SENTINEL so an explicit restart (a follow-up turn)
         gets a card; stranded cards are reaped by ``on_processing_complete``."""
-        self._typing_stopped.add(chat_id)
+        self._typing_stopped.add(typing_pause_key(chat_id, metadata))
         if self._typing_messages.get(chat_id) == _TYPING_CONSUMED_SENTINEL:
             self._typing_messages.pop(chat_id, None)
 
     async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,
                            stop_event: asyncio.Event | None = None) -> None:
         """A new refresh loop is a new turn: lift the previous turn's stop and close."""
-        self._typing_stopped.discard(chat_id)
-        self._typing_closed.discard(chat_id)
+        key = typing_pause_key(chat_id, metadata)
+        self._typing_stopped.discard(key)
+        self._typing_closed.discard(key)
         token = _IN_TYPING_REFRESH.set(True)
         try:
             await super()._keep_typing(chat_id, interval=interval, metadata=metadata, stop_event=stop_event)
@@ -1410,11 +1413,11 @@ class GoogleChatAdapter(BasePlatformAdapter):
         """Reap typing card(s) after the turn: pop the SENTINEL on success; on
         failure/cancel patch a still-tracked card to a final label (no tombstone);
         patch orphan cards (background creates that lost a race with send()) to "·".
-        Closes the chat first: a create still in flight patches its own card to "·"."""
+        Closes the turn's thread first: a create still in flight patches its own card to "·"."""
         if event.source is None:
             return
         chat_id = event.source.chat_id
-        self._typing_closed.add(chat_id)  # the refresh loop is stopped only after this hook
+        self._typing_closed.add((chat_id, event.source.thread_id))  # the loop is stopped after this hook
         try:
             current = self._typing_messages.pop(chat_id, None)
             if current and current != _TYPING_CONSUMED_SENTINEL:

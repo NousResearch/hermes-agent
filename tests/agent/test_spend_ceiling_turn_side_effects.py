@@ -93,7 +93,8 @@ def test_unenforceable_refusal_returns_the_resumed_history(monkeypatch):
                             session_api_calls=0)
     bind(agent, 1.0, False)
     monkeypatch.setattr("agent.agent_runtime_helpers.note_turn_persisted", lambda _a: None)
-    s: Any = SimpleNamespace(conversation_history=history, messages=[*history, {"role": "user", "content": "new"}])
+    s: Any = SimpleNamespace(conversation_history=history, messages=[*history, {"role": "user", "content": "new"}],
+                             current_turn_user_idx=len(history))
     result = conversation_loop._turn_without_loop(agent, s, "")
     assert result is not None
     assert result["spend_ceiling"]["stop"] == "unenforceable"

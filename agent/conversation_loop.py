@@ -19,7 +19,7 @@ from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholde
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
-from agent.spend_ceiling import refuse_unenforceable_turn, stop_after_request, stop_before_call, tally as spend_tally
+from agent.spend_ceiling import stop_after_request, stop_before_call, tally as spend_tally
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -37,7 +37,10 @@ from agent.runtime_cwd import resolve_agent_cwd
 from agent.surface_switch import (
     identity_line_value, note_inert_pinned_tools, runtime_host_value, stage_surface_switch_note,
 )
-from agent.turn_context import PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context
+from agent.turn_context import (
+    PRE_LLM_BLOCK_EXIT_REASON, PreflightCompressionTimedOut, build_turn_context, history_before_current_turn,
+    spend_refusal_before_send,
+)
 from hermes_cli.observability.shared_metrics_efficiency import record_cache_break, record_prompt_rebuild
 from hermes_cli.plugins_dispatch import held_stream_transforms
 from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
@@ -1655,8 +1658,15 @@ def _turn_without_loop(agent: Any, s: _LoopState, block_message: str) -> Optiona
     if block_message:
         s.final_response, s._turn_exit_reason = block_message, PRE_LLM_BLOCK_EXIT_REASON
         return _finalize_from_state(agent, s)
+    if (refusal := spend_refusal_before_send(agent)) is not None:
+        # Nothing was sent: no finalize (no memory mirror, review or stored turn), only the clean
+        # pre-turn history, so a resume or replay never carries the unsent prompt.
+        from agent.agent_runtime_helpers import note_turn_persisted
+        note_turn_persisted(agent)
+        return {**refusal, "messages": history_before_current_turn(
+            s.messages, s.current_turn_user_idx, s.conversation_history)}
     if agent.api_mode == "codex_app_server":
-        return refuse_unenforceable_turn(agent, s.conversation_history) or _codex_app_server_turn(agent, s)
+        return _codex_app_server_turn(agent, s)
     return None
 
 

@@ -24,7 +24,7 @@ from agent.notice_clear import deliver_notice_clear
 from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.gateway_client import GatewayClientError, GatewayRPCError
 from hermes_cli.gateway_connection import DISCONNECTED, NOT_SENT, CallStopped, lost_before, usage_warm_until
-from session_rules.results import REFUSED_FAILURE_REASON
+from session_rules.results import carries_clean_history
 
 logger = logging.getLogger(__name__)
 
@@ -1485,12 +1485,12 @@ class GatewayAgent:
         suffix = stored.get("messages") if isinstance(stored.get("messages"), list) else None
         if suffix is not None and stored.get("_compressed"):
             out["messages"] = list(suffix)
-        elif stored.get("failure_reason") == REFUSED_FAILURE_REASON:
+        elif carries_clean_history(stored):
             # A refused turn leaves the clean prefix: never rebuild the refused prompt into history.
             out["messages"] = list(history)
         else:
             out["messages"] = history + [self._user_row(user_message)] + list(suffix or [])
-        if not suffix and out.get("final_response") and not out.get("failed"):
+        if not suffix and out.get("final_response") and not out.get("failed") and not carries_clean_history(stored):
             out["messages"].append({"role": "assistant", "content": out["final_response"]})
         out["session_id"] = self.session_id
         if (complete or {}).get("failure_reason") == "disk_full" and (complete or {}).get("warning"):

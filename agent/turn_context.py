@@ -1128,17 +1128,32 @@ def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> st
     return ""
 
 
+def spend_refusal_before_send(agent: Any) -> Optional[dict[str, Any]]:
+    """The turn's result when its spend ceiling refuses it before anything is sent, else None: a
+    runtime that cannot enforce the ceiling, or a first call ``stop_before_call`` already stops (a
+    ``--require-pricing`` route with no known price, a balance already spent). The prompt never left
+    the host, so the turn leaves nothing behind: no stored row, memory mirror or compaction. The
+    caller adds ``messages`` (the clean pre-turn history)."""
+    from agent.spend_ceiling import bound_ceiling, stop_before_call, unenforceable_refusal
+    if bound_ceiling(agent) is None:
+        return None
+    if (refusal := unenforceable_refusal(agent)) is not None:
+        return refusal
+    if (stop := stop_before_call(agent, 0)) is None:
+        return None
+    reason, message, report = stop
+    return {"final_response": message, "api_calls": 0, "completed": False, "failed": False,
+            "turn_exit_reason": reason, "spend_ceiling": report}
+
+
 def _memory_turn_start_and_prefetch(
     agent: Any, original_user_message: Any, turn_author: Optional[dict[str, Any]], previous_message: str,
 ) -> str:
     """Notify memory providers of the new turn, then prefetch external memory once
     before the tool loop (skipped on trivial prompts with no semantic signal).
     Returns the prefetch text (``""`` when nothing was injected)."""
-    if not agent._memory_manager:
-        return ""
     # Memory providers can forward the prompt before the model loop checks its budget.
-    from agent.spend_ceiling import bound_ceiling, stop_before_call, unenforceable_refusal
-    if bound_ceiling(agent) is not None and (unenforceable_refusal(agent) or stop_before_call(agent, 0)):
+    if not agent._memory_manager or spend_refusal_before_send(agent):
         return ""
     _query = _memory_query_text(original_user_message)
     # The author rides along so a provider can attribute THIS turn, not whoever opened the session.
@@ -1439,10 +1454,13 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    # A turn its spend ceiling refuses before the first call sends nothing: no summary request quoting
+    # it, no stored row (the loop returns the clean pre-turn history, agent/conversation_loop.py).
+    spend_refused = spend_refusal_before_send(agent) is not None
     compaction = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
-    ) if plugin_block_message else run_turn_start_compaction(
+    ) if plugin_block_message or spend_refused else run_turn_start_compaction(
         agent, messages=messages, system_message=system_message,
         active_system_prompt=active_system_prompt, conversation_history=conversation_history,
         current_turn_user_idx=current_turn_user_idx, user_message=user_message,
@@ -1488,7 +1506,8 @@ def build_turn_context(
                 plugin_user_context, preflight_compressed=compaction.compressed,
             )
 
-    _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
+    if not spend_refused:
+        _persist_turn_start(agent, messages, conversation_history, pending_cli_message)
 
     turn_trace_mark("prompt_built")
     return TurnContext(

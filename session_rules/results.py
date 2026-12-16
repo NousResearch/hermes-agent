@@ -13,6 +13,17 @@ from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
 REFUSED_FAILURE_REASON = 'content_policy_blocked'
 
 
+def carries_clean_history(value: Any) -> bool:
+    """*value*'s ``messages`` is the clean pre-turn history, the turn itself dropped: a safety refusal,
+    or a turn its spend ceiling refused before any model call (nothing was sent)."""
+    if not isinstance(value, dict):
+        return False
+    if value.get('failure_reason') == REFUSED_FAILURE_REASON:
+        return True
+    stop = value.get('spend_ceiling')
+    return isinstance(stop, dict) and bool(stop.get('stop')) and not value.get('api_calls')
+
+
 def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> int:
     """Locate this turn's user message after compaction rebuilt ``messages``.
 
@@ -70,8 +81,8 @@ def compact_result(result, *, user_message=None):
         # assistant/tool suffix; previous_response_id stores its own history. Compression
         # is the exception: its replacement snapshot is the only immutable record of the
         # rewritten prefix for this turn. A later live transcript may include a successor.
-        if value.get('failure_reason') == REFUSED_FAILURE_REASON and not value.get('_compressed'):
-            # A safety refusal hands back the CLEAN pre-turn history (the refused turn dropped), so
+        if carries_clean_history(value) and not value.get('_compressed'):
+            # A refusal hands back the CLEAN pre-turn history (the refused turn dropped), so
             # this turn added no rows. Re-anchoring would land on the previous user turn and keep
             # its answer as this turn's output.
             value['messages'] = []

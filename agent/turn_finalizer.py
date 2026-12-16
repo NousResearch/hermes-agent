@@ -654,10 +654,12 @@ def public_pre_transform(agent, pre_transform: Optional[Any]) -> Optional[Any]:
 
 def _mirror_turn_to_memory(
     agent, *, original_user_message, final_response, interrupted, messages, review_memory, review_skills, vetoed,
+    spend_stopped=False,
 ) -> None:
     """External-memory sync (+ next prefetch), then the background memory/skill review. A prompt a
-    ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn."""
-    if vetoed:
+    ``pre_llm_call`` hook vetoed never leaves the host, so neither runs for that turn. Nor after a
+    spend-ceiling stop: a provider's sync and the review are calls the ceiling cannot meter."""
+    if vetoed or spend_stopped:
         return
     agent._sync_external_memory_for_turn(
         original_user_message=original_user_message, final_response=final_response,
@@ -954,7 +956,7 @@ def finalize_turn(
     _mirror_turn_to_memory(
         agent, original_user_message=original_user_message, final_response=final_response,
         interrupted=interrupted, messages=messages, review_memory=_should_review_memory,
-        review_skills=_should_review_skills, vetoed=vetoed,
+        review_skills=_should_review_skills, vetoed=vetoed, spend_stopped=spend_ceiling_report is not None,
     )
 
     # compression.prepare_ahead (default on): near the trigger, write the next compaction summary

@@ -189,3 +189,13 @@ def test_refusal_under_the_ceiling_keeps_the_running_tally(run_turn, monkeypatch
     assert result["failure_reason"] == "content_policy_blocked" and result["messages"] == []
     assert result["spend_ceiling"]["estimated_usd"] == 0.03 and result["spend_ceiling"].get("stop") is None
     assert turn_exit_code(result, kanban_worker=False) == 1
+
+
+def test_stopped_turn_mirrors_nothing_into_memory(run_turn, monkeypatch):
+    # A provider's sync/prefetch and the background review are calls the ceiling cannot meter.
+    from run_agent import AIAgent
+    mirrored: list = []
+    monkeypatch.setattr(AIAgent, "_sync_external_memory_for_turn", lambda self, **kw: mirrored.append("sync"))
+    monkeypatch.setattr(AIAgent, "_spawn_background_review", lambda self, **kw: mirrored.append("review"))
+    result, _ = run_turn(max_iterations=10)
+    assert result["spend_ceiling"]["stop"] == "ceiling" and mirrored == []

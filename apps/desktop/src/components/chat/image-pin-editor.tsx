@@ -3,6 +3,7 @@
 import { useStore } from '@nanostores/react'
 import { type KeyboardEvent, useCallback, useEffect, useState } from 'react'
 
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Textarea } from '@/components/ui/textarea'
 import { useImageDownload } from '@/hooks/use-image-download'
 import { useI18n } from '@/i18n'
@@ -123,7 +124,9 @@ export function useImagePinEditor({
       current.source.kind === 'ready' ? current : { ...current, source: { kind: 'hashing' } }
     )
     hashImageSource(src, readBytes).then(
-      sha256 => isCurrentImagePinHashTicket(key, ticket) && updateImagePinSession(key, current => applySourceHash(current, sha256)),
+      sha256 =>
+        isCurrentImagePinHashTicket(key, ticket) &&
+        updateImagePinSession(key, current => applySourceHash(current, sha256)),
       () => isCurrentImagePinHashTicket(key, ticket) && updateImagePinSession(key, applySourceHashError)
     )
   }, [key, readBytes, src])
@@ -139,9 +142,10 @@ export function useImagePinEditor({
 
     let live = true
     const asked = owned.key
-    void resolveImagePinEditCapability(adapter, sourcePath ? { path: sourcePath, sessionId: sourceSession } : null).then(
-      capability => live && setAnswer({ capability, key: asked })
-    )
+    void resolveImagePinEditCapability(
+      adapter,
+      sourcePath ? { path: sourcePath, sessionId: sourceSession } : null
+    ).then(capability => live && setAnswer({ capability, key: asked }))
 
     return () => {
       live = false
@@ -268,6 +272,7 @@ function sourceMessage(copy: ImagePinsCopy, session: ImagePinSession): string | 
 /** The edited image, read through the same owner-pinned media path as transcript images, and savable. */
 function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: string; route?: ImagePinRoute }) {
   const [display, setDisplay] = useState('')
+  const [preview, setPreview] = useState(false)
   const { download, saving } = useImageDownload(display || undefined)
 
   useEffect(() => {
@@ -284,7 +289,30 @@ function ImagePinResult({ copy, image, route }: { copy: ImagePinsCopy; image: st
 
   return (
     <div className="flex items-center gap-2" data-image-pin-result={image} data-slot="image-pin-result">
-      {display && <img alt={copy.resultReady} className="size-16 rounded-md object-cover" src={display} />}
+      {display && (
+        <>
+          <button
+            aria-haspopup="dialog"
+            aria-label={copy.resultReady}
+            className="cursor-zoom-in"
+            onClick={() => setPreview(true)}
+            type="button"
+          >
+            <img alt={copy.resultReady} className="h-24 w-32 rounded-md object-contain" src={display} />
+          </button>
+          <Dialog onOpenChange={setPreview} open={preview}>
+            <DialogContent bodyClassName="p-2" className="w-auto max-w-[95vw]">
+              <DialogTitle className="sr-only">{copy.resultReady}</DialogTitle>
+              <img
+                alt={copy.resultReady}
+                className="max-h-[78dvh] max-w-[90vw] object-contain"
+                data-slot="pin-preview"
+                src={display}
+              />
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
       <span className="min-w-0 flex-1 truncate text-xs" title={image}>
         {copy.resultReady}
       </span>
@@ -352,7 +380,7 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
   return (
     <div
       aria-label={copy.markCorrections}
-      className="relative z-50 flex w-[min(30rem,calc(100vw-2rem))] flex-col gap-2 rounded-xl border border-border/70 bg-background/95 p-3 text-sm shadow-lg backdrop-blur"
+      className="relative z-50 flex max-h-[44dvh] w-full max-w-[30rem] flex-col gap-2 overflow-y-auto lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:max-h-full rounded-xl border border-border/70 bg-background/95 p-3 text-sm shadow-lg backdrop-blur"
       data-slot="image-pin-panel"
       onClick={event => event.stopPropagation()}
       onPointerDown={event => event.stopPropagation()}
@@ -370,10 +398,13 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
         {copy.addPinAtCenter}
       </button>
       {session.pins.length > 0 && (
-        <ol className="flex max-h-48 flex-col gap-2 overflow-y-auto">
+        <ol className="flex shrink-0 flex-col gap-2">
           {session.pins.map(pin => (
             <li className="flex items-start gap-2" key={pin.id}>
-              <span aria-hidden className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[0.625rem] font-semibold text-primary-foreground">
+              <span
+                aria-hidden
+                className="mt-1.5 grid size-5 shrink-0 place-items-center rounded-full bg-primary text-[0.625rem] font-semibold text-primary-foreground"
+              >
                 {pin.number}
               </span>
               <Textarea
@@ -430,8 +461,14 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
       )}
       {send.kind === 'confirm' && supported && batch ? (
         <div aria-live="polite" className="flex items-center gap-2" role="group">
-          <span className="flex-1 font-medium">{copy.confirmTitle(batch.pins.length, supported.provider, supported.model)}</span>
-          <button className="rounded-md px-2 py-1 text-xs hover:bg-accent" onClick={() => setSend({ kind: 'idle' })} type="button">
+          <span className="flex-1 font-medium">
+            {copy.confirmTitle(batch.pins.length, supported.provider, supported.model)}
+          </span>
+          <button
+            className="rounded-md px-2 py-1 text-xs hover:bg-accent"
+            onClick={() => setSend({ kind: 'idle' })}
+            type="button"
+          >
             {copy.cancel}
           </button>
           <button
@@ -456,7 +493,9 @@ export function ImagePinPanel({ editor, src }: { editor: ImagePinEditor; src: st
           {send.kind === 'sending' ? copy.sending : copy.send(batch?.pins.length ?? 0)}
         </button>
       )}
-      {supported && !batch && session.pins.length > 0 && <p className="text-xs text-muted-foreground">{copy.needNote}</p>}
+      {supported && !batch && session.pins.length > 0 && (
+        <p className="text-xs text-muted-foreground">{copy.needNote}</p>
+      )}
     </div>
   )
 }

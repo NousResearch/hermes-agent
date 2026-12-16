@@ -228,8 +228,17 @@ export function ImageLightbox({
   return (
     <Dialog onOpenChange={onOpenChange} open={open}>
       <DialogContent
-        bodyClassName="flex flex-col items-center gap-4 overflow-visible p-0"
-        className="w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] border-0 bg-transparent! shadow-none! sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]"
+        bodyClassName={
+          editing
+            ? 'grid h-[calc(100dvh-3rem)] grid-rows-[minmax(0,1fr)_auto_auto] items-center justify-items-center gap-2 overflow-hidden p-0 lg:grid-cols-[minmax(0,1fr)_22rem] lg:grid-rows-[minmax(0,1fr)_auto] lg:gap-4'
+            : 'flex flex-col items-center gap-4 overflow-visible p-0'
+        }
+        className={cn(
+          'border-0 bg-transparent! shadow-none!',
+          editing
+            ? 'w-[calc(100vw-2rem)] max-h-[calc(100dvh-3rem)] max-w-none'
+            : 'w-auto max-h-[calc(100vh-4rem)] max-w-[calc(100vw-2rem)] sm:max-h-[calc(100vh-8rem)] sm:max-w-[calc(100vw-12rem)]'
+        )}
         // The media-lightbox shell variant. styles.css paints every
         // [data-slot='dialog-content'] with the themed elevated background +
         // --shadow-md — fine for opaque dialogs, but this shell is meant to be
@@ -273,35 +282,44 @@ export function ImageLightbox({
         showCloseButton={false}
       >
         <div
-          className="group/lightbox relative inline-block"
-          onClick={onStageClick}
-          ref={ref}
-          style={{ cursor, touchAction: 'none' }}
-          {...stageProps}
+          className={
+            editing
+              ? 'grid size-full min-h-0 min-w-0 place-items-center overflow-hidden [container-type:size]'
+              : 'contents'
+          }
         >
-          <img
-            alt={alt ?? ''}
-            className={cn(
-              'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
-              panning && 'cursor-grabbing'
-            )}
-            onLoad={pins.rehash}
-            ref={imgRef}
-            src={src}
-            style={style}
-          />
-          {/* A box carrying the image's own transform, so the Save button rides
+          <div
+            className="group/lightbox relative inline-block"
+            onClick={onStageClick}
+            ref={ref}
+            style={{ cursor, touchAction: 'none' }}
+            {...stageProps}
+          >
+            <img
+              alt={alt ?? ''}
+              className={cn(
+                'block max-h-[calc(100vh-9rem)] max-w-[calc(100vw-2rem)] select-none rounded-lg object-contain shadow-2xl sm:max-h-[calc(100vh-14rem)] sm:max-w-[calc(100vw-12rem)]',
+                editing && 'max-h-[100cqh] max-w-[100cqw] sm:max-h-[100cqh] sm:max-w-[100cqw]',
+                panning && 'cursor-grabbing'
+              )}
+              onLoad={pins.rehash}
+              ref={imgRef}
+              src={src}
+              style={style}
+            />
+            {/* A box carrying the image's own transform, so the Save button rides
               the visible image's top-right corner at any zoom or pan; the
               button undoes the scale to keep its size. */}
-          <div className="pointer-events-none absolute inset-0" style={style}>
-            <ImageActionButton
-              className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
-              copy={copy}
-              onClick={onClick}
-              saving={saving}
-              style={{ transform: `scale(${1 / scale})` }}
-            />
-            {editing && <ImagePinMarkers editor={pins} scale={scale} />}
+            <div className="pointer-events-none absolute inset-0" style={style}>
+              <ImageActionButton
+                className="pointer-events-auto origin-top-right group-hover/lightbox:opacity-100"
+                copy={copy}
+                onClick={onClick}
+                saving={saving}
+                style={{ transform: `scale(${1 / scale})` }}
+              />
+              {editing && <ImagePinMarkers editor={pins} scale={scale} />}
+            </div>
           </div>
         </div>
         {/* Rendered in normal flow below the stage (HADESK-482) rather than `fixed` inside the
@@ -350,7 +368,11 @@ export function ImageLightbox({
             </button>
           )}
           {hasGallery && (
-            <ToolbarButton disabled={!gallery?.next || editing} label={copy.nextImage} onClick={() => step(gallery?.next)}>
+            <ToolbarButton
+              disabled={!gallery?.next || editing}
+              label={copy.nextImage}
+              onClick={() => step(gallery?.next)}
+            >
               <ChevronRight className="size-4" />
             </ToolbarButton>
           )}

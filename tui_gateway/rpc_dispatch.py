@@ -14,7 +14,7 @@ _undo_origin: contextvars.ContextVar[tuple | None] = contextvars.ContextVar("und
 def _capture_undo_origin(params):
     # An inline submit can finish while undo waits for a pool worker. Never rewind that newer turn.
     sid = params.get("session_id")
-    session = _sessions.get(sid) if isinstance(sid, str) else None
+    session = _sessions.get(sid) if isinstance(sid, str) else None  # ty: ignore[unresolved-reference]  # server binding
     _undo_origin.set((session, session.get("history_version", 0) if session else None,
                       bool(session and session.get("running"))))
 

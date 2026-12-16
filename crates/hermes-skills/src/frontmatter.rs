@@ -760,6 +760,19 @@ impl YamlScanState {
         }
     }
 
+    fn starts_mapping_indicator(&self, byte: u8, next: Option<u8>, at_value_start: bool) -> bool {
+        match byte {
+            b':' => {
+                is_yaml_space_or_eol(next)
+                    || (self.flow_depth > 0
+                        && (self.last_token != LastToken::Plain
+                            || matches!(next, Some(b',' | b'[' | b']' | b'{' | b'}'))))
+            }
+            b'?' => at_value_start && (self.flow_depth > 0 || is_yaml_space_or_eol(next)),
+            _ => false,
+        }
+    }
+
     fn step_plain(&mut self, bytes: &[u8], mut index: usize) -> Result<usize, SkillError> {
         let byte = bytes[index];
         if byte == b'#' && (index == 0 || is_yaml_space_or_eol(Some(bytes[index - 1]))) {
@@ -807,7 +820,13 @@ impl YamlScanState {
                 self.last_token = LastToken::Other;
             }
             b',' if self.flow_depth > 0 => self.last_token = LastToken::ValueStart,
-            b':' if self.flow_depth > 0 || is_yaml_space_or_eol(bytes.get(index + 1).copied()) => {
+            b':' | b'?'
+                if self.starts_mapping_indicator(
+                    byte,
+                    bytes.get(index + 1).copied(),
+                    at_value_start,
+                ) =>
+            {
                 if self.flow_depth == 0 {
                     self.mapping_indent = Some(self.parent_indent);
                 }
@@ -1038,6 +1057,63 @@ mod tests {
     }
 
     #[test]
+    fn reject_yaml_aliases_catches_flow_plain_colon_quote_desync() {
+        let cases = [
+            "extra: [a:\"]\nanchor: &x 1\nalias: *x\nz: [b:\"]",
+            "extra: [a:\"]\n<<: *x\nz: [b:\"]",
+            "extra: [a:']\nanchor: &x 1\nalias: *x\nz: [b:']",
+            "extra: [a:']\n<<: *x\nz: [b:']",
+        ];
+        for yaml in cases {
+            assert!(
+                reject_yaml_aliases(yaml).is_err(),
+                "flow plain colon must not hide aliases or merge keys:\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_yaml_aliases_catches_flow_and_explicit_mapping_values() {
+        let cases = [
+            "? &$a\n: 1",
+            "{\"a\":&x 1}",
+            "{\"a\":*x}",
+            "{\"a\": &$a}",
+            "{\"a\":\"b\", \"c\":&$x 1}",
+            "[a: &x 1]",
+            "[a:\"x\", &y 2]",
+        ];
+        for yaml in cases {
+            assert!(
+                reject_yaml_aliases(yaml).is_err(),
+                "anchor or alias must be rejected:\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
+    fn reject_yaml_aliases_allows_flow_plain_colons() {
+        let cases = [
+            "{\"a\":\"&not-an-anchor\"}",
+            "{\"a\":'b'}",
+            "{\"a\":\"b\"}",
+            "{\"a\":[1]}",
+            "{\"a\":,}",
+            "extra: [https://example.com]",
+            "extra: [http://example.com]",
+            "{\"url\": \"https://example.com\"}",
+            "extra: [a:\"]",
+            "extra: [a:']",
+        ];
+        for yaml in cases {
+            assert!(
+                reject_yaml_aliases(yaml).is_ok(),
+                "flow plain colon or quoted value must be allowed:\n{yaml}"
+            );
+        }
+    }
+
+    #[test]
     fn reject_yaml_aliases_allows_legitimate_quoted_punctuation() {
         let cases = [
             "name: s\ndescription:\n  \"R&D * safe &anchor *alias\"\n",
@@ -1057,5 +1133,47 @@ mod tests {
             parse_skill_markdown("---\nname: cont\ndescription: hello\n  \"world\n---\nbody\n")
                 .unwrap_or_else(|error| panic!("continuation quote without alias: {error}"));
         assert_eq!(continuation_quote.frontmatter.description, "hello \"world");
+    }
+
+    #[test]
+    fn reject_yaml_aliases_handles_flow_question_marks_and_empty_explicit_keys() {
+        let rejected = [
+            "tags: [foo? \"stray, &x a, *x, bar? \"close]",
+            "{?&a 1: 2, ?*a: 3}",
+            "[?&a 1, ?*a]",
+            "{\"a\" :&x 1}",
+            "{?&a: 1}",
+            "{?:\"&x\", \"b\": &y 1}",
+            "{?:&x}",
+        ];
+        for yaml in rejected {
+            assert!(
+                reject_yaml_aliases(yaml).is_err(),
+                "flow question mark or explicit key must be rejected:\n{yaml}"
+            );
+        }
+
+        let markdown = "---\nname: flow-question\ndescription: Valid description.\ntags: [foo? \"stray, &x a, *x, bar? \"close]\n---\nbody\n";
+        assert!(
+            matches!(
+                parse_skill_markdown(markdown),
+                Err(HermesError::Serialization(msg)) if msg.contains("anchors and aliases")
+            ),
+            "end-to-end parse_skill_markdown must reject mid-plain flow `? \"` anchor bypass"
+        );
+
+        let allowed = [
+            "{?\"&x\": 1}",
+            "{?\"}\": 1, \"a &x\": 2}",
+            "{? :\"&x\"}",
+            "{?:\"&x\"}",
+            "{\"a\"\t:\"b\"}",
+        ];
+        for yaml in allowed {
+            assert!(
+                reject_yaml_aliases(yaml).is_ok(),
+                "legitimate flow explicit key or quoted value must be allowed:\n{yaml}"
+            );
+        }
     }
 }

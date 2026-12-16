@@ -320,3 +320,63 @@ def test_signature_parts_are_hashes_and_accept_non_dict_keys():
                           "user_id", "user_id_alt", "skip_context_files", "compression.threshold"}
     assert all(re.fullmatch(r"[0-9a-f]{16}", value) for value in parts.values())
     assert _agent_config_signature_parts(*args, cache_keys=()) == _agent_config_signature_parts(*args)
+
+
+def test_cache_hit_skips_signature_parts_and_mismatch_computes_once(registry, turn, caplog, monkeypatch):
+    import gateway.session_execution as session_exec
+
+    _register(registry)
+    parts_spy = Mock(wraps=session_exec._agent_config_signature_parts)
+    monkeypatch.setattr(session_exec, "_agent_config_signature_parts", parts_spy)
+
+    first, reused = _resolve(turn)
+    assert not reused
+    assert parts_spy.call_count == 1
+
+    second, reused = _resolve(turn)
+    third, reused2 = _resolve(turn)
+    assert reused and reused2 and second is first and third is first
+    assert parts_spy.call_count == 1
+
+    with caplog.at_level(logging.INFO, logger="gateway.run"):
+        rebuilt, reused = _resolve(turn, model="changed-model")
+    assert not reused and rebuilt is not first
+    assert parts_spy.call_count == 2
+    assert "Agent cache rebuild for session test-session: signature changed (model)" in caplog.text
+
+
+def test_surface_signature_hashes_single_pass_outside_registry_lock(registry, monkeypatch):
+    import gateway.run_agent_cache as cache_mod
+
+    for i in range(5):
+        _register(registry, name=f"tool_{i}", schema={"parameters": {"type": "object", "properties": {"q": {"type": "string"}}}})
+
+    lock_depth = 0
+    raw_lock = registry._lock
+
+    class TrackingLock:
+        def __enter__(self):
+            nonlocal lock_depth
+            raw_lock.acquire()
+            lock_depth += 1
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            nonlocal lock_depth
+            lock_depth -= 1
+            raw_lock.release()
+            return False
+
+    monkeypatch.setattr(registry, "_lock", TrackingLock())
+    dumps_calls = []
+    real_dumps = cache_mod.json.dumps
+
+    def spy_dumps(*args, **kwargs):
+        dumps_calls.append(lock_depth)
+        return real_dumps(*args, **kwargs)
+
+    monkeypatch.setattr(cache_mod.json, "dumps", spy_dumps)
+    digest = GatewayAgentCacheMixin._tool_registry_surface_signature()
+    assert re.fullmatch(r"[0-9a-f]{16}", digest)
+    assert dumps_calls == [0]
+

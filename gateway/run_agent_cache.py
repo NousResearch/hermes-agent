@@ -52,11 +52,13 @@ def _tuple_agent(entry: Any) -> Any:
 # collected, and two equal callables can still return different schemas.
 _OVERRIDE_SERIALS: dict[int, tuple[weakref.ref, int]] = {}
 _OVERRIDE_SERIAL_COUNTER = itertools.count(1)
+_OVERRIDE_SERIAL_LOCK = threading.RLock()
 
 
 def _forget_override_serial(key: int, dead: weakref.ref) -> None:
-    if _OVERRIDE_SERIALS.get(key, (None,))[0] is dead:  # a newer callable may already hold this id
-        _OVERRIDE_SERIALS.pop(key, None)
+    with _OVERRIDE_SERIAL_LOCK:
+        if _OVERRIDE_SERIALS.get(key, (None,))[0] is dead:  # a newer callable may already hold this id
+            _OVERRIDE_SERIALS.pop(key, None)
 
 
 def _override_serial(callback: Any, generation: int) -> Any:
@@ -64,16 +66,17 @@ def _override_serial(callback: Any, generation: int) -> Any:
     if callback is None:
         return None
     key = id(callback)
-    held = _OVERRIDE_SERIALS.get(key)
-    if held is not None and held[0]() is callback:
-        return held[1]
-    try:
-        ref = weakref.ref(callback, lambda dead: _forget_override_serial(key, dead))
-    except TypeError:
-        return f"generation:{generation}"
-    serial = next(_OVERRIDE_SERIAL_COUNTER)
-    _OVERRIDE_SERIALS[key] = (ref, serial)
-    return serial
+    with _OVERRIDE_SERIAL_LOCK:
+        held = _OVERRIDE_SERIALS.get(key)
+        if held is not None and held[0]() is callback:
+            return held[1]
+        try:
+            ref = weakref.ref(callback, lambda dead: _forget_override_serial(key, dead))
+        except TypeError:
+            return f"generation:{generation}"
+        serial = next(_OVERRIDE_SERIAL_COUNTER)
+        _OVERRIDE_SERIALS[key] = (ref, serial)
+        return serial
 
 def _agent_config_signature_parts(model, runtime, enabled_toolsets, ephemeral_prompt,
                                   cache_keys=None, user_id=None, user_id_alt=None, skip_context_files=False):
@@ -97,8 +100,9 @@ def _log_agent_cache_rebuild(runner, session_key, cached, sig, parts=None):
     if not isinstance(previous, dict) or not cached or cached[1] == sig:
         return
     old = previous.get(session_key)
-    changed = (sorted(k for k in old.keys() | parts.keys() if old.get(k) != parts.get(k))
-               if old and isinstance(parts, dict) else [])
+    resolved = parts() if callable(parts) and old else parts
+    changed = (sorted(k for k in old.keys() | resolved.keys() if old.get(k) != resolved.get(k))
+               if old and isinstance(resolved, dict) else [])
     logger.info("Agent cache rebuild for session %s: signature changed (%s)",
                 session_key, ",".join(changed) or "unknown")
 
@@ -146,20 +150,26 @@ class GatewayAgentCacheMixin:
     def _tool_registry_surface_signature(cls) -> str:
         from tools.registry import _session_slot_key, registry
         with registry._lock:
-            key = (id(registry), registry._generation, registry.current_scope_key(), _session_slot_key())
-            if key not in cls._TOOL_SURFACE_MEMO:
-                surface = [
-                    (e.name, e.toolset, json.dumps(e.schema, sort_keys=True, default=str), e.description,
-                     e.requires_env, e.is_async, e.emoji, e.max_result_size_chars, e.execution_timeout,
-                     _override_serial(e.dynamic_schema_overrides, registry._generation))
-                    for e in sorted(registry.get_all_entries(), key=lambda e: e.name)
-                ]
-                blob = json.dumps([surface, sorted(registry.get_registered_toolset_aliases().items())],
-                                  sort_keys=True, default=str)
-                if len(cls._TOOL_SURFACE_MEMO) >= 256:
-                    cls._TOOL_SURFACE_MEMO.clear()
-                cls._TOOL_SURFACE_MEMO[key] = hashlib.sha256(blob.encode()).hexdigest()[:16]
-            return cls._TOOL_SURFACE_MEMO[key]
+            generation = registry._generation
+            key = (id(registry), generation, registry.current_scope_key(), _session_slot_key())
+            cached = cls._TOOL_SURFACE_MEMO.get(key)
+            if cached is not None:
+                return cached
+            entries = registry.get_all_entries()
+            aliases = registry.get_registered_toolset_aliases()
+        surface = [
+            (e.name, e.toolset, e.schema, e.description,
+             e.requires_env, e.is_async, e.emoji, e.max_result_size_chars, e.execution_timeout,
+             _override_serial(e.dynamic_schema_overrides, generation))
+            for e in sorted(entries, key=lambda e: e.name)
+        ]
+        blob = json.dumps([surface, sorted(aliases.items())], sort_keys=True, default=str)
+        digest = hashlib.sha256(blob.encode()).hexdigest()[:16]
+        with registry._lock:
+            if len(cls._TOOL_SURFACE_MEMO) >= 256:
+                cls._TOOL_SURFACE_MEMO.clear()
+            cls._TOOL_SURFACE_MEMO[key] = digest
+        return digest
 
     # Kept for the process lifetime: loading a provider imports its plugin module, and this runs on every inbound message.
     _MEMORY_IDENTITY_PROVIDER_MEMO: dict[str, Any] = {}
@@ -205,11 +215,10 @@ class GatewayAgentCacheMixin:
         broke #27371's per-user-peer contract in multi-user gateways. Per-user agent rebuilds in shared
         threads trade prompt-cache warmth for correct memory attribution.
         """
-        import hashlib, json as _j
         # Fingerprint the FULL credential, not a short prefix: OAuth/JWT-style tokens often share a
         # common prefix (e.g. "eyJhbGci"), so a prefix would give false cache hits across auth switches.
         _api_key = str(runtime.get("api_key", "") or "")
-        blob = _j.dumps(
+        blob = json.dumps(
             [
                 model,
                 hashlib.sha256(_api_key.encode()).hexdigest() if _api_key else "",

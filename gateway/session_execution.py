@@ -248,12 +248,19 @@ class GatewaySessionAgentMixin:
         )
         sig_args = (turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral)
         sig = runner._agent_config_signature(*sig_args, **sig_kwargs)
-        parts = _agent_config_signature_parts(*sig_args, **sig_kwargs)
+        parts: dict[str, str] | None = None
+
+        def _signature_parts() -> dict[str, str]:
+            nonlocal parts
+            if parts is None:
+                parts = _agent_config_signature_parts(*sig_args, **sig_kwargs)
+            return parts
+
         cache_lock = getattr(runner, "_agent_cache_lock", None)
         cache = getattr(runner, "_agent_cache", None)
         peek_sid, dead = self._cached_sid_is_dead(cache_lock, cache)
         msg_count = self._current_message_count()
-        found = self._lookup_cached_agent(sig, cache_lock, cache, max_iterations, peek_sid, dead, msg_count, parts)
+        found = self._lookup_cached_agent(sig, cache_lock, cache, max_iterations, peek_sid, dead, msg_count, _signature_parts)
         agent = found.agent
         # Lock released — refresh the reused agent's fallback chain from disk OUTSIDE the cache lock
         # (disk I/O under the lock stalls the idle-sweep watcher and Discord heartbeats). A chain
@@ -271,6 +278,9 @@ class GatewaySessionAgentMixin:
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)
         if agent is None:
+            new_parts = (_signature_parts()
+                         if cache_lock and cache is not None and isinstance(getattr(runner, "_agent_cache_sig_parts", None), dict)
+                         else None)
             from agent.subagents.config import gateway_delegation_inline, gateway_delegation_inline_scope
             # delegation.gateway_mode from this turn's own (profile-scoped) config and the chat's resolved interim
             # setting (never muted for a heartbeat turn, which shares the user's session and its cached agent);
@@ -288,7 +298,8 @@ class GatewaySessionAgentMixin:
                     # can skip the meaningless count comparison if the active session_id switches.
                     cache[ctx.session_key] = (agent, sig, msg_count, ctx.session_id)
                     runner._enforce_agent_cache_cap()
-                    _store_agent_cache_sig_parts(runner, ctx.session_key, parts)
+                    if new_parts is not None:
+                        _store_agent_cache_sig_parts(runner, ctx.session_key, new_parts)
             logger.debug("Created new agent for session %s (sig=%s)", ctx.session_key, sig)
         # The chat's idle policy (a channel override, else the global key), read every turn: a cached
         # agent keeps whatever its build saw, and the background idle run reads this value.

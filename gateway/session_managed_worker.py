@@ -162,6 +162,11 @@ def _worker_producer_scope(producer):
         yield
 
 
+def _worker_event(authority, session_id, generation, frame):
+    """Handle non-terminal tool events and background work started by this turn."""
+    return worker_producer_frame(frame) or publish_worker_tool_event(authority, session_id, generation, frame)
+
+
 def worker_producer_frame(frame):
     """Owner side of the worker's ``producer`` frame (``agent.spend_ceiling.relay_unbudgeted``): background
     work its turn started, kept in the owner's memory, since the worker's ends with the turn. Taken only
@@ -798,9 +803,7 @@ async def execute_managed(authority, ref, row, policy):
             if kind == 'delta' and set(frame) == {'type', 'text'} and isinstance(frame['text'], str):
                 authority.publish_execution(ref.session_id, row['generation'], 'message.delta', {'text': frame['text']})
                 continue
-            if publish_worker_tool_event(authority, ref.session_id, row['generation'], frame):
-                continue
-            if worker_producer_frame(frame):
+            if _worker_event(authority, ref.session_id, row['generation'], frame):
                 continue
             if kind == 'result' and set(frame) == {'type', 'result'} and accepted is None:
                 try:

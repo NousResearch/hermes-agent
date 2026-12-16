@@ -2196,8 +2196,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     """Request a summary when max iterations are reached. Returns the final response text."""
     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
     if getattr(agent, "suppress_status_output", False):
-        # Strict machine-readable mode (-Q, oneshot): keep diagnostics off stdout. quiet_mode is
-        # NOT the gate — the interactive CLI runs quiet_mode=True by default and must see this (#93220 class).
+        # Only machine-readable mode needs clean stdout; interactive CLI also sets quiet_mode.
         logger.warning(warning)
     else:
         agent._safe_print(warning, diagnostic=True)
@@ -2205,8 +2204,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     summary_api_request_id = f"iteration-summary:{uuid.uuid4()}"
     summary_call_outcome = "failed"
 
-    # Shared constant so compaction recognizers can identify this runtime nudge by its stable
-    # content after SessionDB projection strips metadata flags.
+    # Compaction recognizes the nudge by content after storage strips metadata.
     from agent.context_compressor import MAX_ITERATIONS_SUMMARY_REQUEST
     nudge = append_message(messages, {"role": "user", "content": MAX_ITERATIONS_SUMMARY_REQUEST})
 
@@ -2230,8 +2228,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
             break
 
     except InterruptedError:
-        # Cancellation is not a summary failure: drop the unanswered nudge and let the
-        # finalizer end the turn as interrupted so the pending message is requeued.
+        # Drop the unanswered nudge so the finalizer can requeue the interrupted message.
         summary_call_outcome = "cancelled"
         if messages and messages[-1] is nudge:
             messages.pop()

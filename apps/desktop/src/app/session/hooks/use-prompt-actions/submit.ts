@@ -508,6 +508,15 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
 }
 
 /** The first large-paste preview among the attachments (titler input only). */
+function submitAttachments(options: SubmitTextOptions | undefined, scope: NonNullable<SubmitPromptDeps['scope']>) {
+  // A draft restore can leave holes. Filter once before building the title and transport.
+  const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
+    Boolean(a)
+  )
+
+  return { attachments, titlePreview: firstTitlePreview(attachments) }
+}
+
 function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
@@ -539,16 +548,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const startingDraftOwner = captureFreshDraftSendOwner()
       const usingComposerAttachments = !options?.attachments
 
-      // Drop undefined/null holes a session switch or draft restore can leave in
-      // the attachments array (same bug class as AttachmentList #49624). Without
-      // this, the sibling iterations below (a.kind / a.label / a.refText, and the
-      // sync step) throw "Cannot read properties of undefined (reading 'refText')"
-      // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
-
-      const titlePreview = firstTitlePreview(attachments)
+      const { attachments, titlePreview } = submitAttachments(options, scope)
 
       // Freeze `@terminal:` chips into transport text before send. Queue drains
       // already carry frozen transport (tokens stripped at enqueue) — never

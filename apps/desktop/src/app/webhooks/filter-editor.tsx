@@ -222,8 +222,8 @@ export function WebhookFilterEditor({ onChange, profile, rows }: WebhookFilterEd
       {rows.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <Select onValueChange={value => pickSample(value as FilterSampleKey)} value={sample}>
-            <SelectTrigger aria-label={f.sample} className="h-8 w-44 rounded-md text-xs">
-              <SelectValue />
+            <SelectTrigger aria-label={f.sample} className={TRIGGER_CLASS}>
+              <SizedValue labels={SAMPLE_KEYS.map(key => f.samples[key])}>{f.samples[sample]}</SizedValue>
             </SelectTrigger>
             <SelectContent>
               {SAMPLE_KEYS.map(key => (

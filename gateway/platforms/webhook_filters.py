@@ -172,14 +172,17 @@ def filter_spec_error(spec: Any, path: str = "filters") -> Optional[str]:
     return f"{path}: {error}" if error else None
 
 
+def _field_parts(field: Any) -> list[str]:
+    return [part for part in field.strip().split(".") if part] if isinstance(field, str) else []
+
+
 def _not_previewable(spec: Any) -> bool:
     """True when a leaf reads files (``in_file``) or request headers, which a sample cannot supply."""
     if isinstance(spec, list):
         return any(_not_previewable(item) for item in spec)
     if not isinstance(spec, dict):
         return False
-    field = spec.get("field")
-    if "in_file" in spec or (isinstance(field, str) and field.strip().split(".")[0] == "headers"):
+    if "in_file" in spec or _field_parts(spec.get("field"))[:1] == ["headers"]:
         return True
     return any(_not_previewable(spec.get(key)) for key in _GROUP_KEYS if key in spec)
 
@@ -192,9 +195,7 @@ class WebhookRouteProcessor:
 
     def resolve_filter_field(self, field: Any, payload: dict, event_type: str, headers: Any) -> Any:
         """Resolve a dotted filter field against payload/event/headers context; ``_MISSING`` when absent."""
-        if not isinstance(field, str) or not field.strip():
-            return _MISSING
-        parts = [part for part in field.strip().split(".") if part]
+        parts = _field_parts(field)
         if not parts:
             return _MISSING
         context = {"payload": payload.get("payload", payload), "event": event_type, "event_type": event_type, "headers": dict(headers or {})}

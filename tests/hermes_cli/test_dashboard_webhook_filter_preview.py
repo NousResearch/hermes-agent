@@ -140,5 +140,6 @@ def test_preview_verdict_equals_gateway_verdict_over_a_corpus(client):
             expected = gateway.route_filters_match({"filters": filters}, sample, infer_event_type({}, sample), {})
             assert body["matched"] is expected, (filters, sample)
 
-    r = client.post("/api/webhooks/preview-filters", json={"filters": [{"field": "headers.X-Team", "equals": "a"}], "sample": samples[0]})
-    assert [x["reason"] for x in r.json()["results"]] == ["not_previewable"]
+    for rule in ({"field": "headers.X-Team", "equals": "a"}, {"field": "..headers.X-Team", "missing": True}):
+        r = client.post("/api/webhooks/preview-filters", json={"filters": [rule], "sample": samples[0]})
+        assert [x["reason"] for x in r.json()["results"]] == ["not_previewable"]

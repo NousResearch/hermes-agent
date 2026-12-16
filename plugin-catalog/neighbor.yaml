@@ -1,19 +1,16 @@
 name: neighbor
 title: Palimpsest
 repo: https://github.com/cygnostik/hermes-neighbor
-sha: 6db7cacbf92be3addb97b2ede741d9737c084b11
+sha: f5b03a6b055c59c0daf1c6beffb284ba2b178147
 description: "Help Hermes update existing rules. Find repeats and possible conflicts in memories, notes, startup instructions and skills. Checks run locally by default. Optional reviews send excerpts to your configured model provider. Automatic memory updates are opt-in."
 maintainer: cygnostik
 tier: community
 category: memory
 requires_hermes: ">=0.23.2"
-version: "2.2.0"
+version: "2.2.1"
 docs_url: https://github.com/cygnostik/hermes-neighbor#readme
 readme: true
-image: https://raw.githubusercontent.com/cygnostik/hermes-neighbor/6db7cacbf92be3addb97b2ede741d9737c084b11/docs/media/catalog-banner.png
-screenshots:
-  - https://raw.githubusercontent.com/cygnostik/hermes-neighbor/6db7cacbf92be3addb97b2ede741d9737c084b11/docs/media/local-review.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-neighbor/6db7cacbf92be3addb97b2ede741d9737c084b11/docs/media/settings.png
+image: https://raw.githubusercontent.com/cygnostik/hermes-neighbor/f5b03a6b055c59c0daf1c6beffb284ba2b178147/docs/media/catalog-banner.png
 platforms: []
 capabilities:
   provides_tools: []

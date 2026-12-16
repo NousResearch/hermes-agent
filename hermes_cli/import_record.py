@@ -55,6 +55,7 @@ class ImportEntry:
     undo_archive: Optional[str] = None
     exit_code: Optional[int] = None
     source: Optional[str] = None
+    plain_restore_started: bool = False
 
     @classmethod
     def parse(cls, raw: Any) -> Optional[ImportEntry]:
@@ -64,7 +65,8 @@ class ImportEntry:
         if any(raw.get(key) is not None and not isinstance(raw[key], kind) for key, kind in optional.items()):
             return None
         return cls(raw.get("action_id"), raw["pid"], raw.get("start_time"), bool(raw.get("keep_host")),
-                   raw.get("undo_archive"), raw.get("exit_code"), raw.get("source"))
+                   raw.get("undo_archive"), raw.get("exit_code"), raw.get("source"),
+                   bool(raw.get("plain_restore_started", True)))  # older records cannot rule out partial writes
 
     @property
     def finished(self) -> bool:
@@ -77,6 +79,10 @@ class ImportEntry:
         if self.start_time is None:
             return pid_exists_stdlib(self.pid)
         return get_process_start_time(self.pid) == self.start_time
+
+    def may_replace(self) -> bool:
+        started = self.undo_archive is not None if self.keep_host else self.plain_restore_started
+        return started or self.live()
 
     def status(self) -> dict[str, Any]:
         """The action-status fields this entry answers on its own."""
@@ -113,13 +119,11 @@ def _same_archive(left: Optional[str], right: str) -> bool:
 
 def undo_superseded(home: Path, archive: str) -> bool:
     """True when *archive* is an undo point this home took and a later import replaced what it
-    undoes. A ``--keep-host`` import that ended without an undo point refused before changing
-    anything, so it replaces nothing; any other later import does."""
+    undoes. A stopped import that never reached the write phase replaces nothing."""
     entries = read_record(home)
     if not any(_same_archive(entry.undo_archive, archive) for entry in entries):
         return False
-    latest = next((entry for entry in reversed(entries)
-                   if not (entry.keep_host and entry.undo_archive is None and not entry.live())), None)
+    latest = next((entry for entry in reversed(entries) if entry.may_replace()), None)
     if latest is None or _same_archive(latest.undo_archive, archive):
         return False
     # Only continue the same incomplete restore, never a completed undo or an older source.
@@ -177,6 +181,12 @@ def _update_own(change: dict[str, Any]) -> None:
 def _warn(exc: OSError) -> None:
     print(f"  Could not update this agent's import record ({record_path(get_hermes_home())}): {exc}",
           file=sys.stderr)
+
+
+def record_plain_restore_start() -> None:
+    """After maintenance admission, even a failed restore may have replaced files."""
+    if record_path(get_hermes_home()).is_file():
+        _update_own({"plain_restore_started": True})
 
 
 def record_undo_point(archive: Path, source: Path) -> None:

@@ -109,6 +109,22 @@ def test_an_undo_point_is_superseded_only_by_an_import_that_changed_the_agent(ho
     assert import_record.undo_superseded(home, "/b/A.zip") is superseded
 
 
+def test_plain_import_only_retires_undo_after_admission(home, tmp_path, monkeypatch):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    undo = str(home / "backups" / "undo.zip")
+    _write(home, {"undo_archive": undo, **DONE})
+    archive = tmp_path / "restore.zip"
+    args = Namespace(zipfile=str(archive), force=True)
+    with pytest.raises(SystemExit):
+        import_record.run_recorded_import(args)
+    assert not import_record.undo_superseded(home, undo)
+
+    with zipfile.ZipFile(archive, "w") as zf:
+        zf.writestr("config.yaml", "model: {}\n")
+    assert import_record.run_recorded_import(args) is None
+    assert import_record.undo_superseded(home, undo)
+
+
 def test_only_the_unfinished_undo_can_continue(home):
     _write(home, {"undo_archive": "A.zip", **DONE}, {"undo_archive": "U.zip", "source": "A.zip", "exit_code": 1})
     marker = home / "backups" / ".transfer-unfinished"

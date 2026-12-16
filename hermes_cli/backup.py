@@ -30,7 +30,7 @@ from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import print_backup_residue, prune_backup_staging, staged_backup_file, sweep_backup_folders, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
 from hermes_cli.profiles_initialization import is_profile_staging
-from hermes_cli.import_record import protected_destination
+from hermes_cli.import_record import protected_destination, record_plain_restore_start
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
     external_lands_on_proxy_token, is_proxy_token_path, profile_root_entry)
@@ -842,6 +842,8 @@ def _import_members(
             homes.update([target.absolute().parent, target.resolve().parent])
     homes.update(keep_host.homes() if keep_host else ())
     with exclusive_maintenance(homes):
+        if not keep_host:
+            record_plain_restore_start()
         restore = keep_host.around(_import_members_exclusive) if keep_host else _import_members_exclusive
         return restore(zf, members, prefix, hermes_root, file_count, unchecked_records=unchecked_records, external=external)
 
@@ -916,8 +918,7 @@ def _import_members_exclusive(
             errors.append(f"  {rel}: path traversal blocked")
             continue
 
-        # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
-        # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
+        # Match integrity preflight, also checking the resolved destination and keep-host policy.
         if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
                 archived_tombstone_name(parts) in live_here):
             skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
@@ -925,7 +926,6 @@ def _import_members_exclusive(
 
         target = hermes_root.joinpath(*parts)
 
-        # Security: reject absolute paths and traversals
         try:
             target.resolve().relative_to(hermes_root.resolve())
         except ValueError:

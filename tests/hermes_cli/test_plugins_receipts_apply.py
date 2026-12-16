@@ -185,3 +185,47 @@ def test_late_tree_is_never_overwritten_and_cancel_is_not_success(home, git_http
     assert "not installed (or not finished): second, third. Installed: first." in out
     assert (home / "plugins" / "late" / "mine.txt").read_text(encoding="utf-8-sig") == "mine"
     assert sorted(p.name for p in (home / "plugins" / "late").iterdir()) == ["mine.txt"]
+
+
+def test_subdirectory_install_round_trips_and_its_published_code_vouches_for_the_revision(home, git_http, tmp_path,
+                                                                                           capsys):
+    from hermes_cli.plugins_cmd_git import _read_install_metadata, _write_install_metadata
+    from hermes_cli.plugins_receipts import export_receipts, plan_restore
+
+    work = _repo(tmp_path, "mono")
+    (work / "README.md").write_text("outside the leaf\n", encoding="utf-8")
+    leaf = work / "pkgs" / "leaf"
+    leaf.mkdir(parents=True)
+    (leaf / "plugin.yaml").write_text(yaml.safe_dump({"name": "nested", "version": "1.0.0"}), encoding="utf-8")
+    (leaf / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    _git(work, "add", ".")
+    _git(work, "commit", "-qm", "v1")
+    _git(work, "push", "-q", "origin", "HEAD:main")
+    sha = _git(work, "rev-parse", "HEAD")
+    receipt = {"name": "nested", "origin": f"{git_http}/mono.git#pkgs/leaf", "revision": sha}
+    assert _restore(tmp_path, [receipt]) == 0 and "Installed 1 of 1." in capsys.readouterr().out
+    plugins = home / "plugins"
+    assert not (plugins / "nested" / ".git").exists()  # only the subdirectory was published
+
+    def actions(doc) -> dict:
+        return {s.name: (s.action, s.detail) for s in plan_restore(doc, plugins)}
+
+    exported = export_receipts(plugins, None)
+    assert [(p["name"], p["origin"], p["revision"]) for p in exported["plugins"]] == [
+        ("nested", receipt["origin"], sha)]
+    assert actions(exported)["nested"][0] == "match"  # repeat restore: nothing to install
+    (plugins / "nested" / "notes.json").write_text("{}", encoding="utf-8")  # user state is not code
+    assert actions(exported)["nested"][0] == "match"
+    wrong = {"version": 1, "plugins": [{**receipt, "origin": f"{git_http}/mono.git#pkgs/other"}]}
+    assert actions(wrong)["nested"][0] == "conflict"
+
+    # Edited code no longer matches the recorded revision: kept and reported, never a match.
+    (plugins / "nested" / "extra.py").write_text("x = 1\n", encoding="utf-8")
+    assert actions(exported)["nested"] == ("revision_differs", "same origin; plugin files changed since install: kept")
+
+    # A missing .git is explained only by a subdirectory source: a full-repo row stays drift.
+    rows = _read_install_metadata()
+    rows["nested"] = {**rows["nested"], "source": f"{git_http}/mono.git"}
+    _write_install_metadata(rows)
+    assert export_receipts(plugins, None)["plugins"] == []
+    assert actions({"version": 1, "plugins": [{**receipt, "origin": f"{git_http}/mono.git"}]})["nested"][0] == "conflict"

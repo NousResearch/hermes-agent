@@ -645,6 +645,8 @@ def _install_plugin_core(
             write_catalog_sidecar_record(tmp_target, catalog, installed_revision)
         if allow_removed:
             record["allow_removed"] = True
+        from hermes_cli.plugins_provenance import stamp_subdir_tree
+        stamp_subdir_tree(record, tmp_target)  # subdirectory sources only; other rows are unchanged
         new_metadata = {**old_metadata, plugin_name: record}
         from hermes_cli.plugins_transaction import publish_plugin
 

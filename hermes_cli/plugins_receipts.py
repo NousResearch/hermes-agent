@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import urlsplit
 
-from hermes_cli.plugins_provenance import ProvenanceClass, plugins_provenance
+from hermes_cli.plugins_provenance import ProvenanceClass, plugins_provenance, subdir_install_state
 
 RECEIPT_VERSION = 1
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
@@ -87,7 +87,7 @@ def export_receipts(plugins_dir: Path, enabled: Optional[set]) -> dict:
     for prov in plugins_provenance(plugins_dir):
         row = prov.row or {}
         source = _public_url(row.get("source"), exporting=True)
-        if prov.klass is not ProvenanceClass.GIT or not source:
+        if not source or (prov.klass is not ProvenanceClass.GIT and subdir_install_state(prov) is None):
             continue
         catalog = row.get("catalog")
         catalog = catalog if isinstance(catalog, dict) else {}
@@ -149,11 +149,15 @@ def _local_step(receipt: PluginReceipt, prov) -> RestoreStep:
     name, want = receipt.name, canonical_origin(receipt.origin)
     row = prov.row or {}
     have = canonical_origin(row.get("source") or prov.origin_url or "")
-    if prov.klass is not ProvenanceClass.GIT or have is None:
+    # A subdirectory install has no .git: its installer-recorded tree digest vouches for the revision.
+    subdir = subdir_install_state(prov) if prov.klass is not ProvenanceClass.GIT else None
+    if (prov.klass is not ProvenanceClass.GIT and subdir is None) or have is None:
         return RestoreStep(name, "conflict", f"a local {prov.klass.value} plugin already uses this name", receipt)
     if have != want:
         return RestoreStep(name, "conflict", f"installed here from {have}, receipt names {want}", receipt)
-    local_rev = row.get("revision")
+    if subdir == "modified":
+        return RestoreStep(name, "revision_differs", "same origin; plugin files changed since install: kept", receipt)
+    local_rev = row.get("revision") if subdir != "unrecorded" else None
     if not receipt.revision or not isinstance(local_rev, str) or not _SHA_RE.fullmatch(local_rev.lower()):
         return RestoreStep(name, "revision_differs", "same origin; revision unknown: kept", receipt)
     if receipt.revision != local_rev.lower():

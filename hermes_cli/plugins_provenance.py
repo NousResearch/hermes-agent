@@ -104,6 +104,61 @@ def _git_origin_url(plugin_dir: Path) -> Optional[str]:
     return None
 
 
+def subdir_tree_digest(root: Path) -> str:
+    """sha256 over the revision-owned files of a no-git tree (code and control surfaces, the set an
+    update never carries from the old tree). User state, installer caches and dependency dirs are
+    outside it, so only an edit to the plugin's own code or manifests changes it."""
+    import hashlib
+    import os
+
+    from hermes_cli.plugins_cmd_catalog import _revision_owned_without_git, _skip_preserve
+    from hermes_cli.plugins_install_scan import EXCLUDED_DIRS
+
+    digest = hashlib.sha256()
+    entries = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in EXCLUDED_DIRS and not _skip_preserve(d)]
+        here = Path(dirpath)
+        for name in [*filenames, *(d for d in dirnames if (here / d).is_symlink())]:
+            rel = (here / name).relative_to(root)
+            if not _skip_preserve(name) and _revision_owned_without_git(rel):
+                entries.append(rel)
+    for rel in sorted(entries, key=lambda p: p.as_posix()):
+        path = root / rel
+        body = os.readlink(path).encode("utf-8", "surrogateescape") if path.is_symlink() else path.read_bytes()
+        digest.update(rel.as_posix().encode("utf-8", "surrogateescape") + b"\0")
+        digest.update(hashlib.sha256(body).digest())
+    return digest.hexdigest()
+
+
+def stamp_subdir_tree(record: dict, tree: Path) -> None:
+    """Installer hook: a subdirectory install (``source`` ends in ``#<subdir>``) publishes no
+    ``.git``, so its row carries the digest of the tree it published instead. Other rows lose it."""
+    if "#" in str(record.get("source") or ""):
+        record["tree"] = subdir_tree_digest(tree)
+    else:
+        record.pop("tree", None)
+
+
+def subdir_install_state(prov: Provenance) -> Optional[str]:
+    """For a recorded subdirectory install: ``"verified"`` (its revision-owned files are the ones
+    the installer published), ``"modified"`` (they changed since) or ``"unrecorded"`` (installed
+    before the installer recorded a digest). ``None`` for everything else, including any other
+    DRIFT row: a missing ``.git`` is only explained by a subdirectory source."""
+    row = prov.row or {}
+    source = row.get("source")
+    if (prov.klass is not ProvenanceClass.DRIFT or not isinstance(source, str) or "#" not in source
+            or not source.split("#", 1)[1] or prov.path.is_symlink() or not prov.path.is_dir()):
+        return None
+    recorded = row.get("tree")
+    if not isinstance(recorded, str):
+        return "unrecorded"
+    try:
+        return "verified" if subdir_tree_digest(prov.path) == recorded else "modified"
+    except OSError:
+        return "modified"
+
+
 def plugins_provenance(plugins_dir: Path) -> list[Provenance]:
     """Classify every plugin dir under plugins_dir per the 2x2."""
     rows = read_sidecar_rows(plugins_dir)

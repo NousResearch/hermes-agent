@@ -502,8 +502,15 @@ def _bootstrap_lane(info: dict[str, str]) -> Optional[str]:
     _cprint(f"\033[33m⚠ Lane setup {_LANE_SETUP_REASON.get(report['status'], report['status'])}:\033[0m "
             f"{bad['command']} ({detail})")
     print("  The lane is usable but NOT ready.")
-    print(f"  Retry: hermes hooks setup --phase worktree --project {shlex.quote(info['path'])}")
+    print(f"  Retry: hermes{_profile_flag()} hooks setup --phase worktree --project {shlex.quote(info['path'])}")
     return report["status"]
+
+
+def _profile_flag() -> str:
+    """`` -p <name>`` when a named profile is active, so a printed retry reads that profile's config."""
+    from hermes_cli.profiles import get_active_profile_name
+    name = get_active_profile_name()
+    return "" if name in ("default", "custom") else f" -p {shlex.quote(name)}"
 
 
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")

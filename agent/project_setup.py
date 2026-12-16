@@ -96,18 +96,39 @@ def _registered_common_dir(checkout: Path) -> Path:
     return common
 
 
+def registered_lane_root(lane: str, repo_root: str | None = None) -> str:
+    """``lane`` itself (resolved) when it is an existing, registered linked worktree; else ``ValueError``.
+
+    Never walks up to a parent checkout, so a deleted lane or a subdirectory is refused rather than
+    resolved to the repository. Registration means the lane's ``.git`` file points at
+    ``<common>/worktrees/<id>`` whose ``gitdir`` backlink names this exact checkout, so a copied
+    ``.git`` pointer is refused too. With ``repo_root``, that checkout must share the lane's common
+    git dir."""
+    target = Path(_resolve_dir(lane))
+    if not (target / ".git").is_file():
+        raise ValueError(f"not an existing linked worktree: {target}")
+    try:
+        common = _registered_common_dir(target)
+        same_repo = repo_root is None or _registered_common_dir(Path(_resolve_dir(repo_root))) == common
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"not a registered worktree: {target} ({exc})") from exc
+    if not same_repo:
+        raise ValueError(f"{target} is not a worktree of {repo_root}")
+    return str(target)
+
+
 def select_tasks(tasks: list[SetupTask], *, phase: str, root: str) -> list[SetupTask]:
     roots = {None, root}
-    lane = Path(root)
-    # A retry from a linked checkout must select the same repo-bound tasks as creation.
-    # A copied .git pointer is not enough: check the registration back to this exact lane.
+    lane = Path(_resolve_dir(root))
+    # A retry from a linked checkout must select the same repo-bound tasks as creation, which binds
+    # a lane at <checkout>/.worktrees/<name> to <checkout>; only a registered lane of it inherits them.
     if phase == LANE_PHASE and lane.parent.name == ".worktrees":
-        repo = lane.parent.parent
+        repo = str(lane.parent.parent)
         try:
-            if (lane / ".git").is_file() and _registered_common_dir(lane) == _registered_common_dir(repo):
-                roots.add(str(repo))
-        except (OSError, ValueError, RuntimeError):
-            pass  # Never inherit repo-scoped setup from unreadable metadata.
+            registered_lane_root(root, repo)
+            roots.add(repo)
+        except ValueError:
+            pass  # Never inherit repo-scoped setup from a copied pointer or unreadable metadata.
     return [t for t in tasks if t.phase == phase and t.project in roots]
 
 

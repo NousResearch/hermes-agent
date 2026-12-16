@@ -43,8 +43,8 @@ _MAX_DELEGATE_PROVENANCE_HOPS = 16
 
 def _local_completion_card(evt: dict) -> dict[str, str]:
     """The card of a local process notice: the async-result card the in-process TUI wrote for a
-    completion or async delegation (a gateway-side ``/review`` reports as one), and a liveness tick's
-    or watch match's one-line receipt. The claim's ``message.start`` carries it, and an idle classic
+    completion or async delegation (a gateway-side ``/review`` reports as one), and a one-line receipt
+    for a liveness tick, watch match or watch disable. The claim's ``message.start`` carries it, and an idle classic
     CLI only opens a turn that has one."""
     from agent.completion_notices.rendering import (
         PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, process_completion_display_text)
@@ -68,6 +68,11 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
         from agent.completion_notices.rendering import watch_match_display_text
         return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND,
                 "display_text": evt.get("_display_text") or watch_match_display_text(evt)}
+    if evt_type == "watch_disabled":
+        # Also a wake turn of its own. The event's command is not redacted, so name the process only.
+        from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
+        return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND,
+                "display_text": f"Background Process Watch Disabled: {evt.get('session_id', 'unknown')}"}
     from agent.completion_notices.rendering import WAKE_NOTICE_KINDS
     if (kind := WAKE_NOTICE_KINDS.get(evt_type)) is not None:  # an idle classic CLI opens only a turn with a card
         return {"display_kind": kind.display_kind, "display_text": kind.title(evt)}

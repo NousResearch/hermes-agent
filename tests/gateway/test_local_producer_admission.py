@@ -194,6 +194,23 @@ async def test_a_watch_match_carries_the_receipt_that_opens_an_idle_viewer(gatew
 
 
 @pytest.mark.asyncio
+async def test_a_watch_disable_notice_carries_a_receipt_too(gateway):
+    """The strike-limit / lifetime-cap notice wakes its own turn, so an idle viewer needs a card."""
+    from gateway.session_automation import admission_display
+    from hermes_cli.gateway_tools_notify import _card
+    sid = gateway.launch.session_id
+
+    notice = gateway.process_event(gateway.primary, sid, 'watch_disabled', event_id='disabled-1',
+                                   message='Watch patterns disabled for process proc_job')
+    assert await gateway.drain(notice) == [], 'the notice was refused and requeued'
+    await gateway.settled(gateway.primary, sid, 1)
+    [row] = gateway.rows(gateway.primary, sid)
+    card = _card({'payload': admission_display(row.payload)})
+    assert card is not None and (card['display_text'], card.get('notification_category')) == (
+        'Background Process Watch Disabled: proc_job', 'diagnostic')
+
+
+@pytest.mark.asyncio
 async def test_waiting_ticks_fold_into_one_turn_and_none_outlives_its_process(gateway):
     primary, sid = gateway.primary, gateway.launch.session_id
     viewer = await gateway.watch(primary, sid)

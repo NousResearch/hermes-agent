@@ -39,6 +39,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.config import GatewayConfig
     from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
@@ -101,6 +102,7 @@ class GatewayStartupMixin:
     _sdk_warmup_task: Optional[asyncio.Future] = None  # best-effort SDK warm-up, retained; the gate never awaits it
 
     if TYPE_CHECKING:
+        config: GatewayConfig
         session_store: SessionStore
 
     @staticmethod

@@ -132,7 +132,9 @@ describe('WCAG AA contrast baseline across all themes (HADESK-309)', () => {
 
   it('flattens translucent ink over the backdrop before measuring it', () => {
     expect(resolveColorHex('rgba(0, 0, 0, 0.1)', '#ffffff')).toBe('#e6e6e6')
+    expect(resolveColorHex('rgb(0 0 0 / 10%)', '#ffffff')).toBe('#e6e6e6')
     expect(resolveColorHex('#0000001a', '#ffffff')).toBe('#e5e5e5')
+    expect(resolveColorHex('#000a', '#ffffff')).toBe('#555555')
 
     const report = auditDesktopTheme({
       ...portalTheme,

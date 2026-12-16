@@ -2,9 +2,14 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { contrastRatio } from '@hermes/shared/color'
 import { describe, expect, it } from 'vitest'
 
-import { hexColor, leadingComment, parseTokenCss, specimenKind, tokenImportOrder } from './design-tokens'
+import { getBaseColors } from '@/themes/context'
+import { resolveColorHex } from '@/themes/contrast'
+import { BUILTIN_THEME_LIST } from '@/themes/presets'
+
+import { type DesignToken, hexColor, leadingComment, parseTokenCss, specimenKind, tokenImportOrder } from './design-tokens'
 
 // The shipped token files' text (vitest hands CSS imports over empty, `?raw` included).
 const TOKENS = join(dirname(fileURLToPath(import.meta.url)), '../app/redesign/tokens')
@@ -41,6 +46,79 @@ describe('parseTokenCss on the shipped token files', () => {
     const files = tokenFiles.map(file => file.name.replace(/\.css$/, '')).filter(stem => stem !== 'index')
 
     expect(new Set([...imported, 'tailwind'])).toEqual(new Set(files))
+  })
+})
+
+const colorTokens = parseTokenCss(tokenFiles.find(file => file.name === 'color.css')!.css)
+const bridgeTokens = parseTokenCss(tokenFiles.find(file => file.name === 'bridge.css')!.css)
+
+/** What a colour token paints when a skin supplies the palette: its `[data-custom-skin]` override
+ *  (else the mode's value) with that skin's seeds substituted for the variables the value reads. */
+function skinPaint(
+  tokens: readonly DesignToken[],
+  name: string,
+  mode: 'light' | 'dark',
+  seeds: Record<string, string>
+): string {
+  const token = tokens.find(entry => entry.name === name)!
+  const custom = token.overrides.find(entry => entry.condition.includes('[data-custom-skin]'))
+  let value = (custom?.value ?? token.values[mode] ?? token.values.base)!
+
+  for (const [variable, seed] of Object.entries(seeds)) {
+    value = value.replaceAll(variable, seed)
+  }
+
+  return value
+}
+
+describe('Portal tokens under a non-Portal skin', () => {
+  const skins = BUILTIN_THEME_LIST.filter(theme => theme.name !== 'portal')
+
+  it('keeps control and field strokes at 3:1 on the stage and the card in both modes', () => {
+    for (const theme of skins) {
+      for (const mode of ['light', 'dark'] as const) {
+        const colors = getBaseColors(theme.name, mode)
+        const seeds = {
+          'var(--theme-background-seed)': colors.background,
+          'var(--ui-base)': colors.foreground
+        }
+        const stage = resolveColorHex(skinPaint(colorTokens, '--portal-surface-stage', mode, seeds), colors.background)!
+        const card = resolveColorHex(skinPaint(colorTokens, '--portal-surface-card', mode, seeds), stage)!
+
+        for (const surface of [stage, card]) {
+          for (const role of ['--portal-stroke-control', '--portal-stroke-field']) {
+            const stroke = resolveColorHex(skinPaint(colorTokens, role, mode, seeds), surface)!
+
+            expect
+              .soft(contrastRatio(stroke, surface), `${theme.name} ${mode} ${role} on ${surface}`)
+              .toBeGreaterThanOrEqual(3)
+          }
+        }
+      }
+    }
+  })
+
+  it("paints a skin's audited muted ink for tertiary text in both modes", () => {
+    expect(bridgeTokens.find(token => token.name === '--ui-text-tertiary')!.values.base).toBe(
+      'var(--portal-text-tertiary)'
+    )
+
+    for (const theme of skins) {
+      for (const mode of ['light', 'dark'] as const) {
+        const colors = getBaseColors(theme.name, mode)
+        const seeds = {
+          'var(--dt-muted-foreground)': colors.mutedForeground,
+          'var(--theme-background-seed)': colors.background,
+          'var(--ui-base)': colors.foreground
+        }
+        const stage = resolveColorHex(skinPaint(colorTokens, '--portal-surface-stage', mode, seeds), colors.background)!
+        const ink = resolveColorHex(skinPaint(colorTokens, '--portal-text-tertiary', mode, seeds), stage)!
+
+        expect
+          .soft(contrastRatio(ink, stage), `${theme.name} ${mode} tertiary ink on ${stage}`)
+          .toBeGreaterThanOrEqual(4.5)
+      }
+    }
   })
 })
 

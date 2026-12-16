@@ -1621,11 +1621,11 @@ def _classify_400(c: _Ctx) -> Verdict:
     verdict = _first_match(msg, _400_TAIL_RULES)
     if verdict is not None:
         return verdict
-    # Generic 400 + large session → probable overflow (Anthropic can return a
-    # bare "Error"); proxy shapes are read so a descriptive rejection isn't "bare".
+    if re.search(r"\bthe prompt does not fit: it is \d+ tokens and the context is \d+\b", msg):
+        return _V_CONTEXT_OVERFLOW
+    # Only treat a bare 400 in a large session as probable overflow. Check proxy messages too.
     body_msg = next((m for m in (str(x or "").strip().lower() for x in _body_message_candidates(c.body)) if m), "")
-    is_generic = len(body_msg) < 30 or body_msg in {"error", ""}
-    if is_generic and c.large_session(0.4, 80000, 80):
+    if len(body_msg) < 30 and c.large_session(0.4, 80000, 80):
         return _V_CONTEXT_OVERFLOW
     return _V_FORMAT_ERROR
 

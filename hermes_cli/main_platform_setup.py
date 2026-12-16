@@ -159,9 +159,6 @@ def _whatsapp_install_bridge(bridge_dir) -> bool:
     except (pm.InstallError, OSError, subprocess.TimeoutExpired) as exc:
         print(f"  ✗ Bridge dependency preparation failed: {exc}")
         return False
-    except KeyboardInterrupt:
-        print("\n  ✗ Install cancelled")
-        return False
     if result.returncode != 0:
         err = (result.stderr or "").strip()
         preview = "\n".join(err.splitlines()[-30:]) if err else "(no output)"
@@ -218,7 +215,11 @@ def cmd_whatsapp(args):
     if not bridge_script.exists():
         print(f"\n✗ Bridge script not found at {bridge_script}")
         return
-    if not _whatsapp_install_bridge(bridge_dir):
+    try:  # only the wizard turns Ctrl+C into a quiet stop; `hermes update` must see it
+        if not _whatsapp_install_bridge(bridge_dir):
+            return
+    except KeyboardInterrupt:
+        print("\n  ✗ Install cancelled")
         return
     from gateway.platforms.whatsapp_common import apply_web_version_env, web_version_from_config, whatsapp_web_version
     try:  # once, before the re-pair prompt can clear a session that a malformed pin would then fail to replace

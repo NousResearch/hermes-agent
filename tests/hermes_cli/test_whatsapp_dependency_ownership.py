@@ -1,5 +1,7 @@
 import subprocess
 
+import pytest
+
 from hermes_cli.main_platform_setup import _whatsapp_install_bridge
 from hermes_cli.web_routers.messaging import _ensure_whatsapp_bridge_dependencies
 
@@ -68,3 +70,20 @@ def test_explicit_maintenance_paths_refresh_and_stamp_whatsapp_dependencies(
     assert update_stamp and update_stamp != dashboard_stamp
     assert installs == ["cli", "dashboard", "update"]
     assert npm_modes == [True, True, True]
+
+
+def test_ctrl_c_during_update_bridge_refresh_stops_the_update(tmp_path, monkeypatch):
+    import pm
+    from hermes_cli.source_build import refresh_installed_whatsapp_bridge
+
+    (tmp_path / "scripts" / "whatsapp-bridge" / "node_modules").mkdir(parents=True)
+    monkeypatch.setattr(pm, "npm_command", lambda **_kwargs: ("npm", {}))
+
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr("subprocess.run", interrupted)
+
+    # A RuntimeError here would be collected as one failed product and the update would carry on.
+    with pytest.raises(KeyboardInterrupt):
+        refresh_installed_whatsapp_bridge(tmp_path)

@@ -254,8 +254,11 @@ def mount_spa(application: FastAPI):
     @application.get("/assets/{filename}.css")
     async def serve_css(filename: str, request: Request):
         dist = web_dist()
-        css_path = dist / "assets" / f"{filename}.css"
-        if not css_path.is_file() or not css_path.resolve().is_relative_to(dist.resolve()):
+        try:
+            css_path = (dist / "assets" / f"{filename}.css").resolve(strict=True)
+        except (OSError, RuntimeError, ValueError):
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if not css_path.is_relative_to(dist.resolve()) or not css_path.is_file():
             return JSONResponse({"error": "not found"}, status_code=404)
         prefix = _normalise_prefix(request.headers.get("x-forwarded-prefix"))
         css = css_path.read_text(encoding="utf-8-sig")

@@ -57,8 +57,10 @@ def _record_replayed_cron(row: dict, result: Any) -> None:
     from hermes_constants import get_process_hermes_home
 
     with _log_suppressed(logging.DEBUG, "cron replay marker update failed", exc_info=True):
-        profile = (row.get("routing_metadata") or {}).get("profile") or row.get("profile")
-        home = get_process_hermes_home() if profile in (None, "default", "custom") else get_profile_dir(profile)
+        # Only a legacy adapter key uses "default" to mean the launch bot.
+        legacy = row.get("profile") if row.get("profile") != "default" else None
+        profile = (row.get("routing_metadata") or {}).get("profile") or legacy
+        home = get_profile_dir(profile) if profile and profile != "custom" else get_process_hermes_home()
         with _profile_runtime_scope(home, hydrate_secrets=False):
             record_cron_delivery(row["platform"], row["chat_id"], row["content"].strip(), result)
 

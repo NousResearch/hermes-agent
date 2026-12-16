@@ -409,7 +409,7 @@ class TestGatewayRedeliverySweep:
         return adapter
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("routed", [False, True])
+    @pytest.mark.parametrize("routed", [None, "satellite", "default"])
     async def test_reconnected_cron_chunks_are_past_reports(self, monkeypatch, tmp_path, routed):
         from types import SimpleNamespace
         from gateway.inbound_reply_context import reply_pointer
@@ -418,7 +418,7 @@ class TestGatewayRedeliverySweep:
         monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda _: tmp_path / "other")
         report = "Cronjob Response: nightly\n(job_id: j1)\nReport text"
         _record(session_key="cron:slack:C1", content=report,
-                routing_metadata={"profile": "satellite"} if routed else {})
+                routing_metadata={"profile": routed} if routed else {})
         dl.mark_failed("ob-1", "send_path_degraded")
         adapter = self._adapter()
         adapter.send.return_value = SimpleNamespace(

@@ -125,7 +125,16 @@ class WaveGate:
         entry: dict[str, Any] = {}
         try:
             entry = start()
+        except Exception as exc:
+            # Publish the failure before waking queued siblings, not in the future collector.
+            entry = _fabricated_entry(i, "error", str(exc), child)
         finally:
+            if isinstance(entry, dict) and "_child_cost_usd" not in entry:
+                # A timeout can still have completed paid calls before the wait ended.
+                accrued = getattr(child, "session_estimated_cost_usd", None)
+                if isinstance(accrued, (int, float)) and accrued > 0:
+                    entry["_child_cost_usd"] = float(accrued)
+                    entry["cost_usd"] = round(accrued, 6)
             to_stop = self._finish(unit, i, entry if isinstance(entry, dict) else {})
             # Queued work in the group is already refused (the trigger is recorded); now stop the writers.
             for sibling in to_stop:

@@ -1,4 +1,4 @@
-"""Signed-in provider requests that core makes FOR plugins; the token never reaches plugin code.
+"""Signed-in provider requests that core makes FOR plugins, without handing them the credential.
 
 A plugin that needs the user's subscription sign-in (Codex / ChatGPT, or Nous Portal) must not read,
 refresh or rewrite Hermes's auth store or ``~/.codex/auth.json``. Refresh tokens are single-use, so a
@@ -7,7 +7,9 @@ second refresher races Hermes's locked refresh and can sign the user out. Instea
 :func:`credentialed_provider_request`.
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
-status, headers and body.
+status, headers and body. Hermes never hands the plugin its auth objects, and the exact credential it
+attached is replaced with ``[REDACTED]`` wherever the response echoes it; encoded or derived forms of
+the credential are not detected.
 
 The caller is identified by file location: the nearest stack frame inside an installed plugin
 directory. Like capabilities this is consent and visibility, not a sandbox. In-process plugin code
@@ -173,6 +175,36 @@ def _refuse_unsafe_transport(provider: str, url: str) -> None:
             "use https:// (plaintext http:// only for localhost)")
 
 
+_REDACTED = "[REDACTED]"
+
+
+def _credential_strings(auth_headers: Mapping[str, str]) -> list[str]:
+    """The exact ``Authorization`` value Hermes attached and its credential part, longest first.
+
+    Also the JSON-escaped form, so a ``/`` in an opaque token echoed as ``\\/`` is caught. Other
+    encodings or values derived from the token (base64 of it, a hash) are not detected."""
+    values: set[str] = set()
+    for name, value in auth_headers.items():
+        if name.lower() == "authorization" and value:
+            values.add(value)
+            values.add(value.split(" ", 1)[-1])
+    forms = {f for v in values for f in (v, _json.dumps(v)[1:-1]) if len(f) >= 8}
+    return sorted(forms, key=len, reverse=True)
+
+
+def _redacted(response: Any, secrets: list[str]) -> ProviderResponse:
+    """*response* with every known credential string replaced in its headers and body."""
+    body = response.content
+    for secret in secrets:
+        body = body.replace(secret.encode(), _REDACTED.encode())
+    headers = dict(response.headers)
+    for name, value in headers.items():
+        for secret in secrets:
+            value = value.replace(secret, _REDACTED)
+        headers[name] = value
+    return ProviderResponse(response.status_code, headers, body)
+
+
 def declared_auth_providers(manifest: Mapping[str, Any]) -> list[str]:
     """``requires_auth`` from a manifest dict: the providers whose sign-in the plugin uses."""
     raw = (manifest or {}).get("requires_auth")
@@ -185,7 +217,7 @@ def requires_auth_notice(manifest: Mapping[str, Any]) -> str:
 
     providers = declared_auth_providers(manifest)
     sign_in = (f"Uses your sign-in for: {', '.join(providers)} (Hermes sends the requests; "
-               "the plugin never receives the token)") if providers else ""
+               "the plugin is not handed the token)") if providers else ""
     return "; ".join(part for part in (sign_in, oauth_notice(manifest)) if part)
 
 
@@ -207,7 +239,8 @@ def credentialed_provider_request(
     Refuses (``PermissionError``) a caller outside an installed plugin, a plugin whose ``plugin.yaml``
     does not list *provider* under ``requires_auth``, and any origin outside the provider's
     allowlist; raises :class:`ProviderNotSignedIn` when this profile has no sign-in. Redirects are
-    returned as-is, never followed. The result carries no credential.
+    returned as-is, never followed. The exact credential Hermes attached is redacted from the
+    returned headers and body.
     """
     from hermes_cli.plugin_oauth import _plugin_oauth_spec
 
@@ -259,10 +292,12 @@ def credentialed_provider_request(
                     response = client.send(request)
                 except httpx.HTTPError as exc:
                     refusal = type(exc)(str(exc))
+                else:
+                    result = _redacted(response, _credential_strings(auth_headers))
             auth_headers = request = None
     if refusal is not None:
         raise refusal
-    return ProviderResponse(response.status_code, dict(response.headers), response.content)
+    return result
 
 
 __all__ = [

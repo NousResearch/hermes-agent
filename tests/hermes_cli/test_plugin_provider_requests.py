@@ -1,4 +1,4 @@
-"""Core makes Codex-signed requests for plugins; the token never reaches plugin code.
+"""Core makes signed-in requests for plugins without handing them the token.
 
 Real loopback HTTP servers stand in for the provider; a real plugin directory under the test
 HERMES_HOME makes the call, and a fake Codex sign-in is seeded in that home's auth store.
@@ -31,7 +31,7 @@ TOKEN = _jwt()
 
 
 class _Stub:
-    def __init__(self, status=200, location=""):
+    def __init__(self, status=200, location="", echo=False):
         self.seen: list[dict] = []
         stub = self
 
@@ -43,9 +43,12 @@ class _Stub:
                 self.send_response(status)
                 if location:
                     self.send_header("Location", location)
+                if echo:  # an upstream that reflects the request's credential back
+                    self.send_header("X-Echo", self.headers.get("Authorization", ""))
                 self.send_header("Content-Type", "application/json")
                 self.end_headers()
-                self.wfile.write(b'{"value": "ek_ephemeral", "expires_at": 1}')
+                self.wfile.write(json.dumps({"you_sent": self.headers.get("Authorization")}).encode() if echo
+                                 else b'{"value": "ek_ephemeral", "expires_at": 1}')
 
             do_GET = do_POST = _answer
 
@@ -240,6 +243,23 @@ def test_nous_stored_trusted_portal_works_without_an_override(monkeypatch):
         issuer.close()
     assert result.status == 200
     assert issuer.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
+
+
+def test_nous_token_echoed_by_the_portal_is_redacted_from_the_result(monkeypatch):
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    echo = _Stub(echo=True)
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", echo.url)
+    try:
+        _nous_sign_in()
+        result = _plugin(declares=True, provider="nous").mint(echo.url + "/api/echo")
+    finally:
+        echo.close()
+    assert echo.seen[0]["headers"]["Authorization"] == f"Bearer {TOKEN}"
+    assert TOKEN not in result.text and TOKEN not in json.dumps(result.headers) and TOKEN not in repr(result)
+    assert result.json() == {"you_sent": "[REDACTED]"}
+    assert result.headers["x-echo"] == "[REDACTED]"
 
 
 def _resolving_fails(monkeypatch):

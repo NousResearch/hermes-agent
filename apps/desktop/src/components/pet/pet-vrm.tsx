@@ -1,13 +1,14 @@
 import type { VRM } from '@pixiv/three-vrm'
 import { useEffect, useRef, useState } from 'react'
-import type { Mesh, Object3D, PerspectiveCamera, Scene, WebGLRenderer } from 'three'
+import type { Mesh, Object3D, PerspectiveCamera, Scene, Vector3, WebGLRenderer } from 'three'
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
-import { $petState, type PetInfo, type PetModelAsset } from '@/store/pet'
+import { $petState, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
 
 import { PetSprite } from './pet-sprite'
-import { VRM_PET_BONES, type VrmPetBone, type VrmPetRotation, vrmPoseTarget } from './pet-vrm-pose'
+import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, vrmPetPoseAt } from './pet-vrm-animation'
+import { VRM_PET_BONES, type VrmPetBone, type VrmPetRotation } from './pet-vrm-pose'
 
 const MAX_FRAME_RATE = 30
 
@@ -56,10 +57,11 @@ function disposeVrmScene(scene: Object3D): void {
 interface PetVrmProps {
   info: PetInfo
   model: PetModelAsset | null
+  dragMotion?: PetDragMotion
   pauseWhenUnfocused?: boolean
 }
 
-export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) {
+export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = true }: PetVrmProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -80,11 +82,20 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
     let stopped = false
     let raf = 0
     let lastRender = 0
-    let pointerX = 0.5
-    let pointerY = 0.5
+    let lastTick: number | null = null
+    let elapsed = 0
+    let stateStartedAt = 0
+    let previousState: PetState | null = null
+    let gazeTarget = { x: 0, y: 0 }
+    let gaze = { x: 0, y: 0 }
+    let blinkStartedAt: number | null = null
+    let nextBlinkAt = nextBlinkDelay(Math.random)
+    let happyValue = 0
+    let sadValue = 0
     let leftArmX = -1
     let rightArmX = 1
-    let baseScaleY = 1
+    let lookAtPosition: Vector3 | null = null
+    let lookAtDistance = 3.4
     let vrm: VRM | null = null
     let renderer: WebGLRenderer | null = null
     let pauseController: ReturnType<typeof createRendererLoopPauseController> | null = null
@@ -126,10 +137,22 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
       }
 
       if (now - lastRender >= 1000 / MAX_FRAME_RATE) {
-        const elapsed = now / 1000
+        const delta = lastTick === null ? 1 / MAX_FRAME_RATE : boundedSimulationDelta((now - lastTick) / 1000)
+        lastTick = now
+        elapsed += delta
         const state = $petState.get()
-        const pose = vrmPoseTarget(state, leftArmX, rightArmX)
-        const head = bone(vrm, 'head')
+
+        if (state !== previousState) {
+          previousState = state
+          stateStartedAt = elapsed
+        }
+
+        const pose = vrmPetPoseAt(state, leftArmX, rightArmX, elapsed - stateStartedAt, elapsed)
+        const drag = dragMotion?.update(now, delta)
+        const smoothing = dampingFactor(delta, 9)
+        gaze.x += (gazeTarget.x - gaze.x) * smoothing
+        gaze.y += (gazeTarget.y - gaze.y) * smoothing
+        const headGaze = headGazeRotation(gaze)
 
         for (const name of VRM_PET_BONES) {
           const node = bone(vrm, name)
@@ -140,25 +163,43 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
             continue
           }
 
-          const wave = state === 'wave' && name === 'rightUpperArm' ? Math.sin(elapsed * 8) * 0.22 : 0
           const targetRotation = target ?? { x: 0, y: 0, z: 0 }
-          const gazeX = name === 'head' ? (0.5 - pointerY) * 0.22 : 0
-          const gazeY = name === 'head' ? (pointerX - 0.5) * 0.3 : 0
-          node.rotation.x += (base.x + targetRotation.x + gazeX - node.rotation.x) * 0.08
-          node.rotation.y += (base.y + targetRotation.y + gazeY - node.rotation.y) * 0.08
-          node.rotation.z += (base.z + targetRotation.z + wave - node.rotation.z) * 0.08
+          const gazeX = name === 'head' ? headGaze.x : 0
+          const gazeY = name === 'head' ? headGaze.y : 0
+          const dragX = name === 'hips' ? (drag?.y ?? 0) * 0.12 : 0
+          const dragZ = name === 'hips' ? (drag?.x ?? 0) * 0.2 : name === 'spine' ? -(drag?.x ?? 0) * 0.08 : 0
+          node.rotation.x += (base.x + targetRotation.x + gazeX + dragX - node.rotation.x) * smoothing
+          node.rotation.y += (base.y + targetRotation.y + gazeY - node.rotation.y) * smoothing
+          node.rotation.z += (base.z + targetRotation.z + dragZ - node.rotation.z) * smoothing
         }
 
-        if (head) {
-          const blink = (elapsed % 4.1) < 0.12 ? 1 - (elapsed % 4.1) / 0.12 : 0
-          setExpression(vrm, 'blink', blink)
+        if (blinkStartedAt === null && elapsed >= nextBlinkAt) {
+          blinkStartedAt = elapsed
         }
 
-        setExpression(vrm, 'happy', state === 'wave' || state === 'jump' ? 0.5 : 0)
-        setExpression(vrm, 'sad', state === 'failed' ? 0.5 : 0)
-        const breathe = 1 + Math.sin(elapsed * 1.3) * 0.008
-        vrm.scene.scale.y = baseScaleY * breathe
-        vrm.update(1 / MAX_FRAME_RATE)
+        const blink = blinkStartedAt === null ? 0 : blinkWeight(elapsed, blinkStartedAt)
+        setExpression(vrm, 'blink', blink)
+
+        if (blinkStartedAt !== null && elapsed - blinkStartedAt > BLINK_DURATION_SECONDS) {
+          blinkStartedAt = null
+          nextBlinkAt = elapsed + nextBlinkDelay(Math.random)
+        }
+
+        if (vrm.lookAt && lookAtPosition) {
+          if (Math.abs(gaze.x) + Math.abs(gaze.y) < 0.001) {
+            vrm.lookAt.reset()
+          } else {
+            setCameraGazeTarget(lookAtPosition, camera, lookAtDistance, gaze)
+            vrm.lookAt.lookAt(lookAtPosition)
+          }
+        }
+
+        const gesture = completionGestureWeight(state, elapsed - stateStartedAt)
+        happyValue += ((state === 'wave' || state === 'jump' ? gesture * 0.5 : 0) - happyValue) * smoothing
+        sadValue += ((state === 'failed' ? 0.5 : 0) - sadValue) * smoothing
+        setExpression(vrm, 'happy', happyValue)
+        setExpression(vrm, 'sad', sadValue)
+        vrm.update(delta)
         renderer.render(scene, camera)
         lastRender = now
       }
@@ -167,8 +208,11 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
     }
 
     const onPointerMove = (event: PointerEvent) => {
-      pointerX = window.innerWidth ? event.clientX / window.innerWidth : 0.5
-      pointerY = window.innerHeight ? event.clientY / window.innerHeight : 0.5
+      gazeTarget = gazeFromPointer(canvas.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }, event.clientX, event.clientY)
+    }
+
+    const resetGaze = () => {
+      gazeTarget = { x: 0, y: 0 }
     }
 
     const initialize = async () => {
@@ -185,6 +229,7 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
 
         const scene = new THREE.Scene()
         const camera = new THREE.PerspectiveCamera(28, width / height, 0.1, 50)
+        lookAtPosition = new THREE.Vector3()
         camera.position.set(0, 0.78, 3.4)
         scene.add(new THREE.HemisphereLight(0xffffff, 0x7d8290, 2.1))
         const keyLight = new THREE.DirectionalLight(0xffffff, 1.6)
@@ -218,11 +263,14 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
 
           vrm = loaded
           VRMUtils.rotateVRM0(vrm)
+          if (vrm.lookAt) {
+            vrm.lookAt.target = null
+            vrm.lookAt.autoUpdate = false
+          }
           scene.add(vrm.scene)
-          baseScaleY = vrm.scene.scale.y
           leftArmX = vrm.humanoid.getNormalizedBoneNode('leftLowerArm')?.position.x ?? -1
           rightArmX = vrm.humanoid.getNormalizedBoneNode('rightLowerArm')?.position.x ?? 1
-          const idlePose = vrmPoseTarget('idle', leftArmX, rightArmX)
+          const idlePose = vrmPetPoseAt('idle', leftArmX, rightArmX, 0, 0)
 
           for (const name of VRM_PET_BONES) {
             const node = bone(vrm, name)
@@ -246,6 +294,7 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
 
           if (Number.isFinite(frameHeight) && frameHeight > 0) {
             const distance = (frameHeight * 0.6) / Math.tan((camera.fov * Math.PI) / 360)
+            lookAtDistance = distance
             camera.position.set(center.x, center.y, center.z + distance)
             camera.lookAt(center)
             camera.near = Math.max(0.01, distance - frameHeight)
@@ -257,6 +306,8 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
           resizeObserver.observe(canvas)
           window.addEventListener('resize', resize)
           window.addEventListener('pointermove', onPointerMove, { passive: true })
+          document.addEventListener('pointerleave', resetGaze)
+          window.addEventListener('blur', resetGaze)
           pauseController = createRendererLoopPauseController(schedule, { pauseWhenUnfocused })
           setReady(true)
           schedule()
@@ -286,14 +337,17 @@ export function PetVrm({ info, model, pauseWhenUnfocused = true }: PetVrmProps) 
       }
       window.removeEventListener('resize', resize)
       window.removeEventListener('pointermove', onPointerMove)
+      document.removeEventListener('pointerleave', resetGaze)
+      window.removeEventListener('blur', resetGaze)
       resizeObserver?.disconnect()
       pauseController?.dispose()
+      dragMotion?.reset()
       if (vrm) {
         disposeVrmScene(vrm.scene)
       }
       renderer?.dispose()
     }
-  }, [currentModel, info.frameH, info.frameW, info.modelRevision, info.scale, pauseWhenUnfocused])
+  }, [currentModel, dragMotion, info.frameH, info.frameW, info.modelRevision, info.scale, pauseWhenUnfocused])
 
   if (failed && !info.spritesheetBase64) {
     return null

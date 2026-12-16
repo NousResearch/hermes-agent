@@ -35,6 +35,7 @@ import { clampPetPoint, loadPetPosition, PET_POSITION_KEY, type PetPoint } from 
 import { PET_STARTUP_RETRY_MS, petInfoPollIntervalMs } from './pet-info-poll'
 import { PetSprite, roamWalkRow } from './pet-sprite'
 import { PetVrm } from './pet-vrm'
+import { createPetDragMotion } from './pet-vrm-animation'
 import { usePetRoam } from './use-pet-roam'
 import { type PetZoomAnchor, usePetZoomGesture } from './use-pet-zoom-gesture'
 
@@ -110,6 +111,7 @@ export function FloatingPet() {
   // directly to avoid a React re-render (and canvas reflow) per pointermove —
   // state is only committed on release.
   const dragRef = useRef<{ dx: number; dy: number; x: number; y: number } | null>(null)
+  const dragMotion = useRef(createPetDragMotion()).current
 
   // Keep the *whole* pet on-screen at its current size and below the native
   // drag chrome, so growing it near an edge can't leave the window cropping it.
@@ -437,9 +439,10 @@ export function FloatingPet() {
     }
 
     dragRef.current = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, x: rect.left, y: rect.top }
+    dragMotion.begin(rect.left, rect.top, performance.now())
     el.setPointerCapture(e.pointerId)
     el.style.cursor = 'grabbing'
-  }, [])
+  }, [dragMotion])
 
   const onPointerMove = useCallback(
     (e: React.PointerEvent) => {
@@ -451,6 +454,7 @@ export function FloatingPet() {
       }
 
       const next = clamp({ x: e.clientX - drag.dx, y: e.clientY - drag.dy })
+      dragMotion.move(next.x, next.y, performance.now())
       drag.x = next.x
       drag.y = next.y
       // Mutate the DOM directly — no setState, so no re-render while dragging. The
@@ -459,15 +463,16 @@ export function FloatingPet() {
       el.style.left = `${next.x}px`
       el.style.top = `${next.y}px`
 
-      if (spriteWrapRef.current) {
+      if (spriteWrapRef.current && info.renderer !== 'vrm') {
         spriteWrapRef.current.style.transform = facing(next.x, petW)
       }
     },
-    [clamp, petW]
+    [clamp, dragMotion, info.renderer, petW]
   )
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {
     const drag = dragRef.current
+    dragMotion.end()
 
     if (drag) {
       dragRef.current = null
@@ -482,7 +487,7 @@ export function FloatingPet() {
       el.style.cursor = 'grab'
       el.releasePointerCapture?.(e.pointerId)
     }
-  }, [])
+  }, [dragMotion])
 
   // Alt+wheel over the pet resizes it (persisted via the same path as the
   // settings slider). Zoom toward the cursor — shift the top-left so the pixel
@@ -550,6 +555,20 @@ export function FloatingPet() {
     <div
       className="[-webkit-app-region:no-drag]"
       data-slot="floating-pet"
+      onLostPointerCapture={() => {
+        dragMotion.end()
+        const drag = dragRef.current
+        dragRef.current = null
+        if (drag) {
+          const committed = { x: drag.x, y: drag.y }
+          setPosition(committed)
+          persistString(PET_POSITION_KEY, JSON.stringify(committed))
+          if (containerRef.current) {
+            containerRef.current.style.cursor = 'grab'
+          }
+        }
+      }}
+      onPointerCancel={onPointerUp}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -588,7 +607,7 @@ export function FloatingPet() {
           zIndex: 1
         }}
       >
-        {info.renderer === 'vrm' ? <PetVrm info={info} model={model} /> : <PetSprite info={info} rowOverride={walk.row} />}
+        {info.renderer === 'vrm' ? <PetVrm dragMotion={dragMotion} info={info} model={model} /> : <PetSprite info={info} rowOverride={walk.row} />}
       </div>
       {/* Hearts puff off the pet; its celebrate ("yay"/jump) pose is driven by
           burstVibeHearts's router. */}

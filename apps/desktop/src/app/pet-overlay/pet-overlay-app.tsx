@@ -5,6 +5,7 @@ import { PetHeartField, playVibeHearts } from '@/components/chat/vibe-hearts'
 import { PetBubble } from '@/components/pet/pet-bubble'
 import { PetSprite } from '@/components/pet/pet-sprite'
 import { PetVrm } from '@/components/pet/pet-vrm'
+import { createPetDragMotion } from '@/components/pet/pet-vrm-animation'
 import { type PetZoomAnchor, usePetZoomGesture } from '@/components/pet/use-pet-zoom-gesture'
 import { Mail } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
@@ -72,6 +73,7 @@ export function PetOverlayApp() {
   const [unread, setUnread] = useState(false)
 
   const dragRef = useRef<DragState | null>(null)
+  const dragMotion = useRef(createPetDragMotion()).current
   // Last Alt+wheel anchor, consumed by the resize effect to zoom toward the
   // cursor; null means a non-wheel scale change (slider) → anchor bottom-center.
   const zoomAnchorRef = useRef<PetZoomAnchor | null>(null)
@@ -227,6 +229,7 @@ export function PetOverlayApp() {
     }
 
     ;(e.target as Element).setPointerCapture?.(e.pointerId)
+    dragMotion.begin(e.screenX, e.screenY, performance.now())
     dragRef.current = {
       height: window.outerHeight,
       moved: false,
@@ -247,6 +250,7 @@ export function PetOverlayApp() {
 
     if (Math.hypot(e.screenX - drag.startX, e.screenY - drag.startY) > CLICK_SLOP_PX) {
       drag.moved = true
+      dragMotion.move(e.screenX, e.screenY, performance.now())
     }
 
     window.hermesDesktop?.petOverlay?.setBounds({
@@ -260,6 +264,7 @@ export function PetOverlayApp() {
   const onPetPointerUp = (e: React.PointerEvent) => {
     const drag = dragRef.current
     dragRef.current = null
+    dragMotion.end()
     ;(e.target as Element).releasePointerCapture?.(e.pointerId)
 
     if (!drag) {
@@ -437,6 +442,14 @@ export function PetOverlayApp() {
       )}
 
       <div
+        onLostPointerCapture={() => {
+          dragRef.current = null
+          dragMotion.end()
+        }}
+        onPointerCancel={() => {
+          dragRef.current = null
+          dragMotion.end()
+        }}
         onPointerDown={onPetPointerDown}
         onPointerMove={onPetPointerMove}
         onPointerUp={onPetPointerUp}
@@ -455,7 +468,7 @@ export function PetOverlayApp() {
         </div>
         <div style={{ lineHeight: 0, position: 'relative' }}>
           {info.renderer === 'vrm' ? (
-            <PetVrm info={info} model={model} pauseWhenUnfocused={false} />
+            <PetVrm dragMotion={dragMotion} info={info} model={model} pauseWhenUnfocused={false} />
           ) : (
             <PetSprite info={info} pauseWhenUnfocused={false} />
           )}

@@ -1,6 +1,7 @@
-import { Vector3 } from 'three'
+import { PerspectiveCamera, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 
+import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, createPetDragMotion, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, setCameraGazeTarget, vrmPetPoseAt } from './pet-vrm-animation'
 import { vrmPoseTarget } from './pet-vrm-pose'
 
 function posedHeight(armX: number, angle: number): number {
@@ -29,5 +30,128 @@ describe('VRM pet poses', () => {
     expect(waiting.leftUpperArm).toEqual(idle.leftUpperArm)
     expect(waiting.rightUpperArm).toEqual(idle.rightUpperArm)
     expect(waiting.head).toBeDefined()
+  })
+
+  it.each([[-1, 1], [1, -1]])('bends and gently moves the thinking arm for either rig orientation', (leftX, rightX) => {
+    const first = vrmPetPoseAt('review', leftX, rightX, 0, 0)
+    const later = vrmPetPoseAt('review', leftX, rightX, 1, 1)
+    const idle = vrmPoseTarget('idle', leftX, rightX)
+
+    expect(posedHeight(leftX, first.leftUpperArm!.z)).toBeGreaterThan(posedHeight(leftX, idle.leftUpperArm!.z))
+    expect(posedHeight(leftX, first.leftUpperArm!.z)).toBeLessThan(-0.5)
+    expect(Math.abs(first.leftLowerArm!.z - later.leftLowerArm!.z)).toBeGreaterThan(0.1)
+    expect(first.rightUpperArm).toEqual(idle.rightUpperArm)
+  })
+
+  it('animates the working arm before a reasoning event arrives', () => {
+    const first = vrmPetPoseAt('run', -1, 1, 0, 0)
+    const later = vrmPetPoseAt('run', -1, 1, 0.8, 0.8)
+    const idle = vrmPoseTarget('idle', -1, 1)
+
+    expect(posedHeight(1, first.rightUpperArm!.z)).toBeGreaterThan(posedHeight(1, idle.rightUpperArm!.z) + 0.5)
+    expect(Math.abs(first.rightUpperArm!.z - later.rightUpperArm!.z)).toBeGreaterThan(0.15)
+  })
+
+  it('caps simulation delta after a stall or resume', () => {
+    expect(boundedSimulationDelta(0.5)).toBe(0.05)
+    expect(boundedSimulationDelta(-1)).toBe(0)
+  })
+
+  it('damps similarly at 30 and 60 frames per second', () => {
+    const approach = (frames: number, delta: number) => {
+      let value = 0
+      const factor = dampingFactor(delta, 8)
+
+      for (let frame = 0; frame < frames; frame += 1) {
+        value += (1 - value) * factor
+      }
+
+      return value
+    }
+
+    expect(approach(30, 1 / 30)).toBeCloseTo(approach(60, 1 / 60), 3)
+  })
+
+  it('schedules blinks in the two-to-six second range and eases them closed then open', () => {
+    expect(nextBlinkDelay(() => 0)).toBe(2)
+    expect(nextBlinkDelay(() => 1)).toBe(6)
+    expect(blinkWeight(0.1, 0.1)).toBe(0)
+    expect(blinkWeight(0.1 + BLINK_DURATION_SECONDS / 2, 0.1)).toBeCloseTo(1)
+    expect(blinkWeight(0.1 + BLINK_DURATION_SECONDS, 0.1)).toBeCloseTo(0)
+  })
+
+  it('tracks the pointer on either side of the pet throughout the window', () => {
+    const rect = { left: 450, top: 300, width: 100, height: 200 }
+    const viewport = { width: 1000, height: 800 }
+
+    expect(gazeFromPointer(rect, viewport, 500, 400)).toEqual({ x: 0, y: 0 })
+    expect(gazeFromPointer(rect, viewport, 100, 100).x).toBeLessThan(-0.5)
+    expect(gazeFromPointer(rect, viewport, 900, 700).x).toBeGreaterThan(0.5)
+    expect(gazeFromPointer(rect, viewport, 900, 700).y).toBeGreaterThan(0.5)
+    expect(gazeFromPointer(rect, viewport, -1, 400)).toEqual({ x: 0, y: 0 })
+  })
+
+  it('turns the normalized head toward the pointer without reversing vertical gaze', () => {
+    const front = new Vector3(0, 0, 1)
+    const axis = new Vector3(0, 1, 0)
+    const visibleDirection = (x: number) => front.clone().applyAxisAngle(axis, headGazeRotation({ x, y: 0 }).y).x
+
+    expect(visibleDirection(-1)).toBeLessThan(-0.3)
+    expect(visibleDirection(1)).toBeGreaterThan(0.3)
+    expect(headGazeRotation({ x: 0, y: 1 }).x).toBe(-0.2)
+  })
+
+  it('reacts to drag velocity within bounds and settles after release or inactivity', () => {
+    const motion = createPetDragMotion()
+    motion.begin(0, 0, 0)
+    motion.move(200, 100, 100)
+    const moving = { ...motion.update(100, 1 / 30) }
+
+    expect(moving.x).toBeGreaterThan(0)
+    expect(moving.x).toBeLessThanOrEqual(1)
+    expect(moving.y).toBeGreaterThan(0)
+    motion.end()
+    for (let frame = 0; frame < 60; frame += 1) {
+      motion.update(100 + frame * 33, 1 / 30)
+    }
+    expect(Math.abs(motion.update(2200, 1 / 30).x)).toBeLessThan(0.001)
+    motion.begin(0, 0, 3000)
+    motion.move(100, 0, 3100)
+    expect(motion.update(3100, 1 / 30).x).toBeGreaterThan(0)
+    expect(motion.update(3300, 1 / 30).x).toBeLessThan(moving.x)
+    motion.reset()
+    expect(motion.update(3333, 1 / 30)).toEqual({ x: 0, y: 0 })
+  })
+
+  it('places eye gaze targets in front of the avatar on the camera plane', () => {
+    const camera = new PerspectiveCamera(28, 1, 0.1, 50)
+    camera.position.set(0, 0, 4)
+    camera.lookAt(0, 0, 0)
+    const target = new Vector3()
+
+    setCameraGazeTarget(target, camera, 4, { x: 1, y: -1 })
+
+    expect(target.z).toBeCloseTo(4)
+    expect(target.x).toBeCloseTo(1.2)
+    expect(target.y).toBeCloseTo(1.2)
+  })
+
+  it('settles completion gestures and expressions after 1.8 seconds', () => {
+    const wave = vrmPetPoseAt('wave', -1, 1, 2.5, 2.5)
+    const jump = vrmPetPoseAt('jump', -1, 1, 2.5, 2.5)
+    const idle = vrmPetPoseAt('idle', -1, 1, 0, 2.5)
+
+    expect(wave.leftUpperArm).toEqual(idle.leftUpperArm)
+    expect(wave.rightUpperArm).toEqual(idle.rightUpperArm)
+    expect(jump.leftUpperArm).toEqual(idle.leftUpperArm)
+    expect(jump.rightUpperArm).toEqual(idle.rightUpperArm)
+    expect(completionGestureWeight('wave', 2.5)).toBe(0)
+  })
+
+  it('keeps idle micro-movement subtle and bounded', () => {
+    const samples = Array.from({ length: 200 }, (_, index) => vrmPetPoseAt('idle', -1, 1, 0, index / 10))
+
+    expect(Math.max(...samples.map(pose => Math.abs(pose.chest?.x ?? 0)))).toBeLessThan(0.013)
+    expect(Math.max(...samples.map(pose => Math.abs(pose.hips?.z ?? 0)))).toBeLessThan(0.026)
   })
 })

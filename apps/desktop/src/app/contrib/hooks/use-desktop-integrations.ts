@@ -598,12 +598,18 @@ export function useDesktopIntegrations({
   useEffect(() => {
     const unsubscribe = window.hermesDesktop?.onPreviewNav?.(command => {
       if (commandFocusedTerminal(command)) {
-        return
+        return true
       }
 
-      if (!commandFocusedPreview(command) && command === 'reload') {
+      const focusedPreview = commandFocusedPreview(command)
+
+      if (!focusedPreview && command === 'reload') {
         window.location.reload()
+
+        return true
       }
+
+      return focusedPreview
     })
 
     return () => unsubscribe?.()

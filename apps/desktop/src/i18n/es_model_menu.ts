@@ -32,6 +32,7 @@ export const esModelMenu = {
   allowanceRemaining: (percent: string) => `${percent} % restante`,
   modelShares: 'Proporción de uso por modelo',
   usageUnavailable: 'Uso no disponible temporalmente',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% restante, lectura ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `Queda ${percent} % · se restablece ${time}` : `Queda ${percent} %`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'cuenta' : 'cuentas'}`,

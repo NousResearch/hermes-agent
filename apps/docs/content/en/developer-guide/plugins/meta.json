@@ -1,0 +1,25 @@
+{
+  "title": "Plugins",
+  "pagesIndex": "index",
+  "pages": [
+    "../plugin-llm-access",
+    "../observer-hooks",
+    "../middleware",
+    "../subagent-lifecycle-api",
+    "../desktop-plugin-sdk",
+    "../memory-provider-plugin",
+    "../context-engine-plugin",
+    "../secret-source-plugin",
+    "../browser-vault-plugin",
+    "../model-provider-plugin",
+    "../image-gen-provider-plugin",
+    "../video-gen-provider-plugin",
+    "../web-search-provider-plugin",
+    "../browser-provider-plugin",
+    "../terminal-environment-plugin",
+    "../delegation-provider-plugin",
+    "application-declarations",
+    "catalog-submission",
+    "public-api"
+  ]
+}

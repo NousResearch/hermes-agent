@@ -921,17 +921,19 @@ def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
     jobs = workflow("stable-release.yml")["jobs"]
     purge = jobs["purge-cdn"]
     assert {"publish-bundles", "publish-canary", "publish-linux-updater", "stage-linux-evidence",
-            "complete"} <= set(direct_needs(jobs, "purge-cdn"))
-    assert {"publication", "publish-docker", "candidate-manifest"} <= ancestors(jobs, "purge-cdn")
+            "publication", "complete"} <= set(direct_needs(jobs, "purge-cdn"))
+    assert {"publish-docker", "candidate-manifest"} <= ancestors(jobs, "purge-cdn")
     assert str(purge.get("continue-on-error")).lower() == "true"
     for gated in ("acceptance", "publication", "complete", "track-canary-red"):
         assert "purge-cdn" not in ancestors(jobs, gated), gated
 
-    def needs(policy, bundles="skipped", canary="skipped", admit="success", complete="failure"):
+    def needs(policy, bundles="skipped", canary="skipped", admit="success", complete="failure",
+              publication="failure"):
         return {"admit": {"result": admit, "outputs": {"policy": policy}},
                 "publish-bundles": {"result": bundles}, "publish-canary": {"result": canary},
                 "publish-linux-updater": {"result": "skipped"},
-                "stage-linux-evidence": {"result": "skipped"}, "complete": {"result": complete}}
+                "stage-linux-evidence": {"result": "skipped"}, "complete": {"result": complete},
+                "publication": {"result": publication}}
 
     assert gate(purge["if"], {}, needs("stable", bundles="success"))
     assert gate(purge["if"], {}, needs("canary", canary="success"))
@@ -941,6 +943,10 @@ def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
     # A Docker-only stable run publishes no bundles, but its green sequencer pass can finish an
     # older release or repair Linux feeds.
     assert gate(purge["if"], {}, needs("stable", complete="success"))
+    # A green publication gate lets complete's sequencer pass run, and a pass that fails after
+    # moving heads or repairing feeds on every attempt still wrote objects.
+    assert gate(purge["if"], {}, needs("stable", publication="success"))
+    assert not gate(purge["if"], {}, needs("canary", publication="success"))
     # A canary publishes only through publish-canary; a held-back one wrote nothing public.
     assert not gate(purge["if"], {}, needs("canary", complete="success"))
     assert not gate(purge["if"], {}, needs("canary", bundles="success"))

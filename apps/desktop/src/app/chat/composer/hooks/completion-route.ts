@@ -37,7 +37,17 @@ export function requestCompletion<T>(
   gateway: HermesGateway,
   owner: SessionOwnerScope,
   method: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  { onServed }: { onServed?: (gateway: HermesGateway) => void } = {}
 ): Promise<T> {
-  return requestForSessionProfile<T>(owner, ambientRequestFor(gateway), method, params)
+  const ambient = ambientRequestFor(gateway)
+  const reportAmbient = async <R>(...args: Parameters<typeof ambient>) => {
+    const result = await ambient<R>(...args)
+    onServed?.(gateway)
+    return result
+  }
+
+  return onServed
+    ? requestForSessionProfile<T>(owner, reportAmbient, method, params, undefined, undefined, { onServed })
+    : requestForSessionProfile<T>(owner, ambient, method, params)
 }

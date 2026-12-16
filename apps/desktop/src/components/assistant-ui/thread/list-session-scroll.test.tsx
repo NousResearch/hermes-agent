@@ -543,6 +543,7 @@ describe('list session-scroll restore', () => {
         }
       })
 
+      await settleScroll(5)
       expect(vp.scrollTop).toBe(atBottom)
     } finally {
       Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
@@ -556,7 +557,7 @@ describe('list session-scroll restore', () => {
     }
   })
 
-  it('lets a reader escape bottom-follow when a running transcript grows during the scroll gesture', async () => {
+  it.each([5, 900])('keeps a reader %i px up in place as a running transcript grows', async distance => {
     // #116273: a pending clarify keeps the turn running while the transcript
     // can still resize. If that resize lands in the same frame as scroll-up,
     // the reader's intent must win over bottom-follow.
@@ -606,10 +607,10 @@ describe('list session-scroll restore', () => {
       await settleScroll(3)
       expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
 
-      const readingTop = scrollHeightValue - CLIENT_H - 900
+      const readingTop = scrollHeightValue - CLIENT_H - distance
 
       act(() => {
-        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -160 }))
+        vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -distance }))
         vp.scrollTop = readingTop
         vp.dispatchEvent(new Event('scroll'))
         scrollHeightValue += 120
@@ -618,8 +619,30 @@ describe('list session-scroll restore', () => {
 
       await settleScroll(10)
 
-      expect(vp.scrollTop).toBeLessThan(scrollHeightValue - CLIENT_H - 100)
-      expect(vp.scrollTop).toBeGreaterThanOrEqual(readingTop - 1)
+      expect(Math.abs(vp.scrollTop - readingTop)).toBeLessThanOrEqual(1)
+
+      // A tool collapses above the tail, clamping the reader to the end.
+      act(() => {
+        scrollHeightValue = readingTop + CLIENT_H - 50
+        vp.scrollTop = scrollHeightValue - CLIENT_H
+        deliverContentResize(scrollHeightValue)
+        vp.dispatchEvent(new Event('scroll'))
+      })
+      await settleScroll(4)
+      act(() => {
+        if (distance === 5) {
+          requestThreadPageScroll(1, 'pending')
+        } else {
+          vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 50 }))
+        }
+      })
+      await settleScroll(6)
+      act(() => {
+        scrollHeightValue += 120
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
     } finally {
       unmount()
       vi.stubGlobal('ResizeObserver', previousObserver)
@@ -654,6 +677,23 @@ describe('list session-scroll restore', () => {
     act(() => vp.dispatchEvent(new Event('scroll')))
     await settleScroll()
     expect(vp.dataset.following).toBe('true')
+  })
+
+  it('preserves a five-pixel scroll up across a session switch', async () => {
+    const chat = (key: string) => <ScrollHarness messages={sessionMessages(key)} sessionKey={key} />
+    const { container, rerender } = render(chat('a'))
+    await settleScroll()
+    const vp = viewportEl(container)
+    act(() => {
+      vp.scrollTop = SCROLL_H - CLIENT_H - 5
+      vp.dispatchEvent(new Event('scroll'))
+    })
+    await settleScroll()
+    rerender(chat('b'))
+    await settleScroll()
+    rerender(chat('a'))
+    await settleScroll()
+    expect(viewportEl(container).scrollTop).toBe(SCROLL_H - CLIENT_H - 5)
   })
 
   it('restores a reading offset on return after switching away', async () => {

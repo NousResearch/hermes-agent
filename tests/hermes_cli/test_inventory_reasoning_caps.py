@@ -182,3 +182,15 @@ def test_declared_model_levels_reach_the_picker_from_the_clamp_resolver(monkeypa
     assert caps["Qwen4-35B-A3B"]["reasoning_efforts"] == list(
         route_supported_efforts("qwen-local", "Qwen4-35B-A3B", None, base_url)) == ["none", "low", "high", "xhigh"]
     assert "reasoning_efforts" not in caps["Other-Model"]
+
+
+def test_moa_presets_offer_no_effort_or_speed_controls():
+    """MoA presets read effort from their own slots, never the session dial: the picker must not
+    put an effort badge or speed toggle on them now that they list as a normal provider group."""
+    rows = [{"slug": "moa", "models": ["default", "BeastMode"]}]
+    inv._apply_capabilities(rows)
+
+    assert rows[0]["capabilities"] == {
+        "default": {"fast": False, "reasoning": False},
+        "BeastMode": {"fast": False, "reasoning": False},
+    }

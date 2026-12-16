@@ -8,11 +8,19 @@ description: "将 Hermes Agent 与 Google Gemini 配合使用——原生 AI Stu
 
 Hermes Agent 通过 **Google AI Studio / Gemini API** 原生支持 Google Gemini——而非 OpenAI 兼容端点。这使 Hermes 能够将其内部 OpenAI 格式的消息和工具循环转换为 Gemini 原生的 `generateContent` API，同时保留工具调用、流式传输、多模态输入以及 Gemini 特有的响应元数据。
 
+:::info[由官方 `google` 插件提供]
+Gemini 支持（`gemini` 和 `google-ai-ultra` provider，包括 `google`、`google-gemini` 和 `google-ai-studio` 别名）以官方 `google` 插件的形式发布，并随插件版本更新。新安装默认包含该插件，现有 Gemini 用户会自动迁移。如果 `hermes model` 中没有 Google 选项，请运行：
+
+```bash
+hermes plugins install google
+```
+:::
+
 ## 前提条件
 
 - **Google AI Studio API 密钥** — 在 [aistudio.google.com/apikey](https://aistudio.google.com/apikey) 创建
 - **已启用计费的 Google Cloud 项目** — 推荐用于 Agent 场景。Gemini 免费层级对长时间运行的 Agent 会话而言配额过小，因为 Hermes 每次用户交互可能发起多次模型调用。
-- **已安装 Hermes** — 原生 Gemini provider 无需额外安装 Python 包。
+- **已安装 Hermes** 及官方 `google` 插件（默认包含）— 原生 Gemini provider 无需额外安装 Python 包。
 
 :::tip[API 密钥路径]
 设置 `GOOGLE_API_KEY` 或 `GEMINI_API_KEY`。Hermes 对 `gemini` provider 会同时检查这两个名称。

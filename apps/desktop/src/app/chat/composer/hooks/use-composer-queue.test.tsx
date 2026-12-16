@@ -106,6 +106,10 @@ describe('useComposerQueue park integration', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    // Queue writes merge into the localStorage copy (the cross-window source of truth), not the atom:
+    // resetting only the atom leaves this test's rows in storage, and the next test's first enqueue
+    // brings them back.
+    window.localStorage.clear()
     $queuedPromptsBySession.set({})
     $parkedQueueSessions.set({})
     resetFrozenQueuedTransportsForTests()

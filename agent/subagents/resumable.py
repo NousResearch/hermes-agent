@@ -138,7 +138,7 @@ def _limits():
 def _subagent_write(record: dict[str, Any], *, state: str, pinned: bool, expires_at: Optional[float],
                     stop_cause: Optional[str] = None):
     from persistence.authority.subagents import SubagentState, SubagentWrite
-    # ``auto_claim`` / ``auto_cancel`` mark only a claim no run has started yet: a written run record never carries them.
+    # Claim and cancellation markers belong to the ledger, never to a caller's replacement document.
     record = {k: v for k, v in record.items() if k not in ("state", "stop_cause", "auto_claim", "auto_cancel")}
     document = json.loads(json.dumps(record, ensure_ascii=False, default=str))
     return SubagentWrite(state=SubagentState(state), pinned=pinned, stop_cause=stop_cause,
@@ -278,7 +278,7 @@ def record_start(run: Any) -> None:
         return
     path = _db_path_for(run.parent_agent)
     cwd = _child_cwd(run)
-    from agent.subagents.registry import _recent_subagents, _active_subagents_lock
+    from agent.subagents.registry import _recent_subagents, _active_subagents_lock, ancestor_session_ids
     owners = {str(getattr(child, "_parent_session_id", "") or "") or str(getattr(run.parent_agent, "session_id", "")
                                                                          or "")}
     # The git probes run before the write transaction (seconds on a slow repo; no state.db lock held through them).
@@ -306,7 +306,7 @@ def record_start(run: Any) -> None:
             with _active_subagents_lock:
                 owners.update((_recent_subagents.get(sid) or {}).get("ancestor_owner_session_ids") or ())
             owners.update(prev.get("owners") or ())
-            owners.update(_ancestor_sessions(child))
+            owners.update(ancestor_session_ids(child))
             owners.discard("")
             record = {**prev, **spec, **_owner_identity(), "subagent_id": sid,
                       "delegation_id": getattr(child, "_delegation_id", None), "owners": sorted(owners),
@@ -359,19 +359,6 @@ def _flush(durable: dict[str, Any]) -> bool:
         if pending is not None and not durable.get("stopped") and _write(durable.get("db"), pending):
             durable["pending"] = pending = None
         return pending is None
-
-
-def _ancestor_sessions(child: Any) -> set[str]:
-    owners, cur = set(), child
-    for _ in range(8):
-        ref = getattr(cur, "_delegate_parent_ref", None)
-        cur = ref() if callable(ref) else None
-        if cur is None:
-            break
-        sid = getattr(cur, "session_id", None)
-        if isinstance(sid, str) and sid:
-            owners.add(sid)
-    return owners
 
 
 def _child_cwd(run: Any) -> Optional[str]:

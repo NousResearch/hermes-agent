@@ -71,7 +71,7 @@ def test_hermes_usage_names_and_logs_the_http_status_of_a_rejected_fetch(capsys,
 
     request = httpx.Request("GET", "https://api.anthropic.com/api/oauth/usage")
 
-    def rejected(_base_url, _api_key):
+    def rejected(_base_url, _api_key, _attempt):
         raise httpx.HTTPStatusError("401", request=request, response=httpx.Response(401, request=request))
 
     monkeypatch.setitem(account_usage._USAGE_FETCHERS, "anthropic", rejected)

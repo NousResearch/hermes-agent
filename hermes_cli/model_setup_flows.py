@@ -908,7 +908,6 @@ def _model_flow_anthropic(config, current_model=""):
 def _external_process_login_gate(profile, status) -> bool:
     """Logged in → say so (with plan). Logged out → run the CLI's own login on a TTY (it is
     browser/device based, so it must own the terminal), else print the instruction and stop."""
-    import shlex
     import subprocess
     import sys
 
@@ -920,14 +919,26 @@ def _external_process_login_gate(profile, status) -> bool:
     if not login or not sys.stdin.isatty():
         _say(f"  ✗ {status['detail']}")
         return False
-    _say(f"  {status['detail'].split('.')[0]}.", f"  Starting `{shlex.join(login[-2:])}` (press Ctrl-C to cancel)...", "")
+    # The profile's login may live outside the CLI's default place (its config directory): sign THAT one in.
+    login_env = profile.login_env() if callable(getattr(profile, "login_env", None)) else {}
+    from agent.turn_failure_copy import powershell_command_line, render_login_command
+    from terminal_backends.local import build_subprocess_env
+    # "" only on Windows (no one line runs in both cmd.exe and PowerShell): show PowerShell's, never POSIX quotes.
+    line = render_login_command(list(login), env=login_env) or powershell_command_line(list(login), login_env)
+    _say(f"  {status['detail'].split('.')[0]}.", f"  Starting `{line}` (press Ctrl-C to cancel)...", "")
+    retry = (f"  Sign-in didn't finish. Run `{line}` in a terminal, then pick "
+             f"{profile.display_name or profile.name} again in `hermes model`.")
     try:
-        subprocess.run(login, check=False)
+        # An interactive sign-in owns the terminal until the user finishes or presses Ctrl-C (no timeout), and
+        # `hermes model` runs in the profile's own CLI process, so os.environ is that profile's.
+        env = (build_subprocess_env(scrub_secrets=False, inherit_profile_home=False, extra=login_env)
+               if login_env else None)
+        subprocess.run(login, check=False, env=env)  # health: allow HX006, PS-P05 -- interactive login, own profile
     except (KeyboardInterrupt, OSError):
-        print("Login cancelled or failed.")
+        print(retry)
         return False
     if not profile.setup_status()["logged_in"]:
-        print("Login failed.")
+        print(retry)
         _note_setup_failure("auth")
         return False
     _say("", f"  {profile.display_name} credentials: ✓", "")
@@ -938,7 +949,7 @@ def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] 
     from hermes_cli.auth import get_external_process_provider_status, resolve_external_process_provider_credentials
     status = get_external_process_provider_status(provider_id)
     _say(f"  {profile.display_name or provider_id} delegates Hermes turns to a local `{status.get('command') or profile.process_command}` process.",
-         f"  Command: {status.get('resolved_command') or status.get('command') or '(not found)'}",
+         f"  Command: {status.get('resolved_command') or '(not found)'}",
          f"  Backend marker: {status.get('base_url') or profile.base_url}", "")
     try:
         creds = resolve_external_process_provider_credentials(provider_id)

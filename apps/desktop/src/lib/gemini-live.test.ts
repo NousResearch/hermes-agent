@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 
 import { GeminiLiveSession } from './gemini-live'
+import { GeminiCaptionFilter } from './gemini-live-captions'
 import { float32ToPcm16, resampleLinear } from './live-pcm'
 import type { VoiceLiveHandlers } from './voice-live'
 
@@ -301,6 +302,67 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  // sign2-05: Hermes' Paris answer finished as the user said "swap Paris for Rome"; it waited behind
+  // Gemini's steer turn, the steer replaced the request, and the stale answer was still read (with
+  // an invented "I've updated it to Rome").
+  it('a result still waiting when the request is replaced is never read', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const said = () =>
+      ws.parsedSent().flatMap(frame => {
+        const input = frame.realtimeInput as undefined | { text?: string }
+
+        return input?.text ? [input.text] : []
+      })
+
+    ws.receive({ serverContent: { modelTurn: { parts: [] } } })
+    session.speak('call-1', 'Lisbon will be warmest, Paris is at 8 degrees.')
+    session.dropQueuedSpeech()
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(said()).toEqual([])
+
+    // The corrected request's answer is read as usual.
+    session.speak('call-2', 'Lisbon will be warmest, Rome is at 16 degrees.')
+    await vi.advanceTimersByTimeAsync(400)
+    expect(said()).toEqual(['[Task result] Lisbon will be warmest, Rome is at 16 degrees.'])
+
+    session.close()
+  })
+
+  it('a result already being read when the request is replaced is cut, and Gemini told it predates the change', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const context = () =>
+      ws.parsedSent().flatMap(frame => {
+        const turns = (frame.clientContent as undefined | { turns: Array<{ parts: Array<{ text: string }> }> })?.turns
+
+        return turns ? [turns[0].parts[0].text] : []
+      })
+
+    session.speak('call-1', 'Lisbon will be warmest, Paris is at 8 degrees.')
+    await vi.advanceTimersByTimeAsync(10)
+    ws.receive({ serverContent: { modelTurn: { parts: [] }, outputTranscription: { text: 'Lisbon will be' } } })
+    session.dropQueuedSpeech()
+
+    expect(context()).toHaveLength(1)
+    expect(context()[0]).toMatch(/before the user's (latest )?change/i)
+
+    session.close()
+  })
+
+  it('replacing a request with nothing of its result waiting says nothing to Gemini', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const before = ws.parsedSent().length
+
+    session.dropQueuedSpeech()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(ws.parsedSent()).toHaveLength(before)
+
+    session.close()
+  })
+
   it('progress is silent context: clientContent without turnComplete, held while the model speaks', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()
@@ -326,6 +388,82 @@ describe('GeminiLiveSession', () => {
       }
     ])
     expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual([])
+
+    session.close()
+  })
+
+  // Gemini transcribes the user late: a transcript of words said before Hermes' answer went out
+  // ended the reading, so the answer was captioned as Gemini's own words.
+  it("a late transcript of words said before the answer went out does not make the reading Gemini's own", async () => {
+    vi.useFakeTimers()
+    const { handlers, session, ws } = await startLiveSession()
+    const spoken = () =>
+      handlers.onTranscript.mock.calls.flatMap(([fragment]) =>
+        fragment.speaker === 'assistant' ? [[fragment.text, Boolean(fragment.relayed)]] : []
+      )
+
+    session.speak('call-1', 'Lisbon will be warmest this weekend.')
+    await vi.advanceTimersByTimeAsync(10)
+    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame)).toHaveLength(1)
+
+    ws.receive({ serverContent: { inputTranscription: { text: "How's it going?" } } })
+    ws.receive({ serverContent: { modelTurn: { parts: [] }, outputTranscription: { text: 'Lisbon will be warmest' } } })
+
+    expect(spoken()).toEqual([['Lisbon will be warmest', true]])
+
+    session.close()
+  })
+
+  // Hermes' answer reaches the voice a sentence at a time; the last sentence went out before Gemini
+  // had started reading the first ones, interrupted that reply, and only the last sentence was said.
+  it("a result's later sentences wait for Gemini to start reading the earlier ones", async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const notices = () =>
+      ws.parsedSent().flatMap(frame => {
+        const input = frame.realtimeInput as undefined | { text?: string }
+
+        return input?.text ? [input.text] : []
+      })
+
+    session.speak('call-1', 'Lisbon will be warmest overall. Saturday highs are 14 in Lisbon and 14 in Rome.')
+    await vi.advanceTimersByTimeAsync(10)
+    session.speak('call-1', 'Lisbon and Rome are tied for the warmest.')
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(notices()).toHaveLength(1)
+
+    ws.receive({ serverContent: { modelTurn: { parts: [] } } })
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(notices()).toHaveLength(2)
+    expect(notices()[1]).toContain('Lisbon and Rome are tied for the warmest.')
+
+    session.close()
+  })
+
+  it('a later sentence still goes out when Gemini never starts a reply to the earlier one', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const notices = () =>
+      ws.parsedSent().flatMap(frame => {
+        const input = frame.realtimeInput as undefined | { text?: string }
+
+        return input?.text ? [input.text] : []
+      })
+
+    session.speak('call-1', 'Lisbon will be warmest overall.')
+    await vi.advanceTimersByTimeAsync(10)
+    session.speak('call-1', 'Lisbon and Rome are tied for the warmest.')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(notices()).toHaveLength(1)
+
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(notices()).toHaveLength(2)
+    expect(notices()[1]).toContain('Lisbon and Rome are tied for the warmest.')
 
     session.close()
   })
@@ -497,6 +635,318 @@ describe('GeminiLiveSession', () => {
     expect(ws.readyState).toBe(FakeWebSocket.CLOSED)
     expect(track.stop).toHaveBeenCalled()
     expect(session.connected).toBe(false)
+  })
+})
+
+/** Mic + playback audio for the talk-over tests: one clock, the cancelled capture and its
+ *  uncancelled twin on their own channels, and the voice's output gain readable. */
+function audioRig() {
+  interface Capture {
+    cancelled: boolean
+    track: { enabled: boolean }
+  }
+
+  const clock = { now: 0 }
+  const channelOf = new Map<Capture, number>()
+  const voiceGains: Array<{ value: number }> = []
+  const processors: Array<{ onaudioprocess: ((event: unknown) => void) | null }> = []
+
+  const getUserMedia = async ({ audio }: { audio: MediaTrackConstraints }) => {
+    const cancelled = audio.echoCancellation !== false
+    const track = { enabled: true, getSettings: () => ({ echoCancellation: cancelled }), stop: () => undefined }
+
+    return { cancelled, getAudioTracks: () => [track], getTracks: () => [track], track }
+  }
+
+  class FakeAudioContext {
+    readonly sampleRate: number
+    readonly destination = {}
+    state = 'running'
+    constructor(options?: { sampleRate?: number }) {
+      this.sampleRate = options?.sampleRate ?? 48_000
+    }
+    get currentTime() {
+      return clock.now
+    }
+    createMediaStreamSource(capture: Capture) {
+      return {
+        connect: (_node: unknown, _output = 0, channel = 0) => channelOf.set(capture, channel),
+        disconnect: () => undefined
+      }
+    }
+    createChannelMerger() {
+      return { connect: () => undefined }
+    }
+    createScriptProcessor() {
+      const processor = { connect: () => undefined, disconnect: () => undefined, onaudioprocess: null }
+      processors.push(processor)
+
+      return processor
+    }
+    createGain() {
+      const gain = { value: 1 }
+
+      if (this.sampleRate === 24_000) {
+        voiceGains.push(gain)
+      }
+
+      return { connect: () => undefined, disconnect: () => undefined, gain }
+    }
+    createBuffer(_channels: number, length: number, rate: number) {
+      return { duration: length / rate, getChannelData: () => new Float32Array(length) }
+    }
+    createBufferSource() {
+      return { buffer: null, connect: () => undefined, onended: null, start: () => undefined, stop: () => undefined }
+    }
+    resume() {
+      return Promise.resolve()
+    }
+    close() {
+      return Promise.resolve()
+    }
+  }
+
+  /** The voice is audible (its output gain is up). */
+  const voiceAudible = () => voiceGains.length > 0 && voiceGains.every(gain => gain.value > 0)
+
+  /** One ~100 ms mic frame (16 kHz) with these levels on each capture; the clock moves on. */
+  const hear = (cancelled: number, uncancelled: number) => {
+    const level = (channel: number) => {
+      const capture = [...channelOf].find(([, wired]) => wired === channel)?.[0]
+
+      return capture?.cancelled === false ? uncancelled : cancelled
+    }
+
+    processors.at(-1)?.onaudioprocess?.({
+      inputBuffer: { getChannelData: (channel: number) => new Float32Array(1_600).fill(level(channel)) }
+    })
+    clock.now += 0.1
+  }
+
+  return { FakeAudioContext, getUserMedia, hear, processors, voiceAudible }
+}
+
+/** `seconds` of 24 kHz PCM16 silence, base64, as Gemini streams its audio. */
+function geminiAudio(seconds: number): Record<string, unknown> {
+  const bytes = new Uint8Array(24_000 * 2 * seconds)
+  let binary = ''
+
+  for (const byte of bytes) {
+    binary += String.fromCharCode(byte)
+  }
+
+  return {
+    serverContent: { modelTurn: { parts: [{ inlineData: { data: btoa(binary), mimeType: 'audio/pcm;rate=24000' } }] } }
+  }
+}
+
+describe('Gemini Live talk-over', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  /** A live call whose voice has played `echo` into the uncancelled twin for 2.5 s. */
+  async function talkingVoice(echo: number) {
+    const rig = audioRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+    const { handlers, session, ws } = await startLiveSession()
+    // Gemini's own capture, then the twin the talk-over tap reads.
+    await vi.waitFor(() => expect(rig.processors).toHaveLength(2))
+    vi.useFakeTimers()
+    ws.receive(geminiAudio(8))
+
+    for (let frame = 0; frame < 25; frame += 1) {
+      rig.hear(0, echo)
+    }
+
+    return { handlers, rig, session, ws }
+  }
+
+  it('over headphones the voice goes quiet ~200 ms into talk-over, and comes back after a cough', async () => {
+    const { rig, session } = await talkingVoice(0)
+
+    // The canceller holds the user's first words down; the twin hears them.
+    rig.hear(0, 0.2)
+    expect(rig.voiceAudible()).toBe(true)
+    rig.hear(0, 0.2)
+    expect(rig.voiceAudible()).toBe(false)
+
+    // No `interrupted` follows (a cough): the voice is heard again.
+    rig.hear(0, 0)
+    vi.advanceTimersByTime(1_400)
+    expect(rig.voiceAudible()).toBe(false)
+    vi.advanceTimersByTime(200)
+    expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+
+  it('a result whose turn is complete but whose audio still plays stops when the request is replaced', async () => {
+    const rig = audioRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+    const { handlers, session, ws } = await startLiveSession()
+    await vi.waitFor(() => expect(rig.processors).toHaveLength(2))
+    vi.useFakeTimers()
+    const onSpeaking = handlers.onSpeakingChange
+
+    session.speak('call-1', 'Lisbon will be warmest, Paris is at 8 degrees.')
+    await vi.advanceTimersByTimeAsync(10)
+    ws.receive(geminiAudio(8))
+    ws.receive({ serverContent: { turnComplete: true } })
+    onSpeaking.mockClear()
+
+    session.dropQueuedSpeech()
+
+    expect(onSpeaking).toHaveBeenCalledWith(false)
+    session.close()
+  })
+
+  it("Gemini's interruption ends the silence: its next reply is heard", async () => {
+    const { rig, session, ws } = await talkingVoice(0)
+
+    rig.hear(0, 0.2)
+    rig.hear(0, 0.2)
+    expect(rig.voiceAudible()).toBe(false)
+    ws.receive({ serverContent: { interrupted: true } })
+    expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+
+  it('over speakers the voice echo on the twin never silences it', async () => {
+    const { rig, session } = await talkingVoice(0.1)
+
+    for (let frame = 0; frame < 6; frame += 1) {
+      rig.hear(0.2, 0.3)
+    }
+
+    expect(rig.voiceAudible()).toBe(true)
+    session.close()
+  })
+})
+
+describe('Gemini Live captions', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    makeFakeMic()
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  // Recorded live (lvf-s2-04): this chunk arrived beside Gemini's second ask_hermes call.
+  it('tool-call text leaked into the output transcription never reaches a caption', async () => {
+    const { handlers, session, ws } = await startLiveSession()
+    const said = () =>
+      handlers.onTranscript.mock.calls
+        .map(([fragment]) => fragment)
+        .filter(fragment => fragment.speaker === 'assistant')
+        .map(fragment => fragment.text)
+        .join('')
+
+    ws.receive({ serverContent: { outputTranscription: { text: "I'll check the current weather " } } })
+    ws.receive({ serverContent: { outputTranscription: { text: 'conditions in Tokyo for you.' } } })
+    ws.receive({
+      serverContent: {
+        outputTranscription: { text: "\u09be\u09ac\u09be\u09a6call:ask_hermes{request:What's the weather" }
+      }
+    })
+    ws.receive({ serverContent: { outputTranscription: { text: ' in Tokyo' } } })
+    ws.receive({ serverContent: { outputTranscription: { text: ' right now?}' } } })
+    ws.receive({ serverContent: { outputTranscription: { text: ' One moment.' } } })
+
+    expect(said()).toBe("I'll check the current weather conditions in Tokyo for you. One moment.")
+    session.close()
+  })
+})
+
+describe('Gemini Live caption filter', () => {
+  const said = (filter: GeminiCaptionFilter, chunks: Array<[string, boolean]>) =>
+    chunks.map(([chunk, withAudio]) => filter.push(chunk, withAudio)).join('') + filter.end()
+
+  it('a leak split before its brace never reaches a caption', () => {
+    const filter = new GeminiCaptionFilter()
+
+    expect(
+      said(filter, [
+        ['conditions in Tokyo for you.\u09be\u09ac\u09be\u09a6call', false],
+        [':ask_hermes{request:What', false],
+        ["'s the weather}", false],
+        [' One moment.', true]
+      ])
+    ).toBe('conditions in Tokyo for you. One moment.')
+  })
+
+  it('a leak that never closes ends at the next chunk spoken with audio, or after 200 characters', () => {
+    expect(
+      said(new GeminiCaptionFilter(), [
+        ["call:ask_hermes{request:What's the weather", false],
+        [" I'll check that for you.", true]
+      ])
+    ).toBe(" I'll check that for you.")
+
+    expect(
+      said(new GeminiCaptionFilter(), [
+        ['call:ask_hermes{request:', false],
+        ['x'.repeat(210), false],
+        [' Here it is.', false]
+      ])
+    ).toBe(' Here it is.')
+  })
+
+  it('a word that only looks like the start of a call is spoken, one chunk later', () => {
+    expect(said(new GeminiCaptionFilter(), [['I will call', true], [' you back.', true]])).toBe('I will call you back.')
+    expect(said(new GeminiCaptionFilter(), [['Give them a call', true]])).toBe('Give them a call')
+  })
+})
+
+describe('Gemini Live captions across a reconnect', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    makeFakeMic()
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  it('a connection dropped inside an unfinished leak does not hide the next reply', async () => {
+    const { handlers, session, ws } = await startLiveSession()
+    ws.receive({ serverContent: { outputTranscription: { text: "call:ask_hermes{request:What's the weather" } } })
+    ws.drop()
+    await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(1))
+    const next = FakeWebSocket.instances.at(-1)!
+    next.openAndSetup()
+    await vi.waitFor(() => expect(session.connected).toBe(true))
+    next.receive({ serverContent: { outputTranscription: { text: 'Sorry, where were we?' } } })
+
+    const assistant = handlers.onTranscript.mock.calls.map(([fragment]) => fragment).filter(f => f.speaker === 'assistant')
+    expect(assistant.map(fragment => fragment.text).join('')).toBe('Sorry, where were we?')
+    session.close()
   })
 })
 

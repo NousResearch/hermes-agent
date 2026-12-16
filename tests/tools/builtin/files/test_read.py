@@ -30,6 +30,21 @@ def _bind_local(monkeypatch, tmp_path):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
 
 
+@pytest.mark.parametrize("width, tail", [(58, "next"), (59, "next"), (59, "")])
+def test_read_budget_distinguishes_clipping_from_paging(monkeypatch, tmp_path, width, tail):
+    _bind_local(monkeypatch, tmp_path)
+    home = tmp_path / ".hermes"
+    home.mkdir(exist_ok=True)
+    (home / "config.yaml").write_text("file_read_max_chars: 60\n", encoding="utf-8")
+    path = tmp_path / "boundary.txt"
+    path.write_text("x" * width + "\n" + tail, encoding="utf-8")
+    result = _j(read_file_tool(str(path), task_id=tmp_path.name))
+    assert result["content"] == "1|" + "x" * 58
+    assert bool(result.get("truncated_lines")) == (width > 58)
+    assert result.get("next_offset") == (2 if tail else None)
+    assert ("Use offset=" in result["hint"]) == bool(tail)
+
+
 def test_cell_can_follow_line_pages_without_skipping_or_looping(monkeypatch, tmp_path):
     _bind_local(monkeypatch, tmp_path)
     path = tmp_path / "array.json"

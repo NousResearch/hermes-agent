@@ -31,7 +31,8 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
     user.mkdir()
     peer = ThreadingHTTPServer(('127.0.0.1', 0), Model)
     peer.requests = []
-    peer.blocked, peer.release = threading.Event(), threading.Event()
+    model_called = threading.Event()
+    peer.blocked, peer.release = model_called, threading.Event()
     peer.release.set()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
     thread.start()
@@ -118,10 +119,11 @@ def test_preload_and_slash_meeting_skill_mark_their_own_session_once(tmp_path):
             refused = await rpc(ws, 'session.mutate', session_id=frozen, request_id='reset-refused', expected_revision=0,
                                 expected_generation=0, operation='reset', payload={})
             assert refused.get('error', {}).get('message') == 'storage_unavailable', refused
-            queued = await rpc(ws, 'prompt.submit', session_id=frozen, input_id='after-reset', text='AFTER_RESET')
+            queued = await rpc(ws, 'prompt.submit', session_id=frozen, input_id='after-reset', text='BLOCK_STARTED')
             assert queued['result']['status'] == 'queued', queued
             assert 'error' in await rpc(ws, 'session.resume', session_id=frozen)
-            await asyncio.sleep(3)
+            # The model fixture signals if this queued turn escapes while tag writes are refused.
+            assert not await asyncio.to_thread(model_called.wait, 3)
             assert not peer.requests and admission('after-reset') == 'queued'
             refuse_tags(False)
             fresh = await new_chat(target_of=frozen, request_id='reset-refused')

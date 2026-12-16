@@ -57,7 +57,8 @@ def _token_server(calls, on_post=lambda: None):
 def _teams_adapter(monkeypatch, token_url):
     from tests.gateway.test_teams import TestTeamsBotFrameworkAttachments, _teams_mod
 
-    monkeypatch.setattr(_teams_mod, "_bf_token_request", lambda *args:
+    # Certificate auth passes cert_path/key_path/thumbprint/scope as keywords.
+    monkeypatch.setattr(_teams_mod, "_bf_token_request", lambda *args, **_kwargs:
                         (token_url, {"grant_type": "client_credentials"}))
     return TestTeamsBotFrameworkAttachments()._make_adapter()
 

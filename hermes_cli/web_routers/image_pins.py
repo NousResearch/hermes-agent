@@ -36,11 +36,19 @@ NOTICE = ("Pinned corrections are approximate: the image backend receives each p
           "and a note, not a mask, so it may change nearby areas or miss a spot.")
 
 
+class PinRecipient(BaseModel):
+    """Where the edit is sent: the endpoint's origin and an opaque binding of its full route."""
+    model_config = ConfigDict(extra="forbid")
+    origin: str
+    binding: str
+
+
 class PinTarget(BaseModel):
     model_config = ConfigDict(extra="forbid")
     provider_id: str
     provider: str
     model: str
+    recipient: Optional[PinRecipient] = None  # required (and compared) whenever the backend binds one
 
 
 class PinSource(BaseModel):

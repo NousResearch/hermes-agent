@@ -671,6 +671,8 @@ def _dispatch_to_plugin_provider(
             kwargs["_brief_model"] = model
         if mask_url:
             kwargs["mask_url"] = mask_url
+        if route.recipient is not None and route.recipient is not _UNBOUND:
+            kwargs["_recipient"] = route.recipient  # the endpoint the route bound; never re-read
         result = provider.generate(**kwargs)
     except Exception as exc:
         # A TypeError from generate() predating image_url support (third-party plugin not yet
@@ -741,12 +743,15 @@ class _ImageRoute(NamedTuple):
 
     ``kind``: ``plugin`` (explicit ``image_gen.provider``), ``managed`` (Krea / Portal model under
     the managed selection) or ``fal`` (in-tree FAL, direct key or the managed FAL gateway).
-    ``model`` is the exact id the call runs; ``error`` is set when the selected plugin is missing."""
+    ``model`` is the exact id the call runs; ``error`` is set when the selected plugin is missing.
+    ``recipient`` is the endpoint a plugin bound via ``bound_recipient()`` (``None`` when it has no
+    such hook, :data:`_UNBOUND` when the hook failed); dispatch hands that same binding to the call."""
     kind: str
     plugin: Optional[str]
     provider: Any
     model: str
     error: Optional[str] = None
+    recipient: Any = None
 
     @property
     def provider_id(self) -> str:
@@ -773,6 +778,30 @@ def _plugin_effective_model(provider, explicit: Optional[str]) -> str:
         return ""
 
 
+_UNBOUND = object()  # a plugin declared a recipient hook but could not bind one: never confirmable
+
+
+def _bound_recipient(provider) -> Any:
+    """The provider's ``bound_recipient()`` (endpoint resolved once), ``None`` without the hook."""
+    hook = getattr(provider, "bound_recipient", None)
+    if not callable(hook):
+        return None
+    try:
+        bound = hook()
+    except Exception:  # plugin code reading config/secrets
+        logger.debug("image_gen plugin bound_recipient() failed", exc_info=True)
+        return _UNBOUND
+    ok = isinstance(getattr(bound, "binding", None), str) and bound.binding
+    return bound if ok else _UNBOUND
+
+
+def _recipient_wire(recipient: Any) -> Optional[dict[str, str]]:
+    """``{origin, binding}`` shown to the user: the safe origin and an opaque route binding only."""
+    if recipient is None or recipient is _UNBOUND or not getattr(recipient, "origin", None):
+        return None
+    return {"origin": recipient.origin, "binding": recipient.binding}
+
+
 def _resolve_image_route() -> _ImageRoute:
     """Decide the backend once, mirroring dispatch order: explicit plugin provider, then the managed
     Krea / Portal gateway the stored model belongs to, then in-tree FAL. Never raises."""
@@ -791,7 +820,8 @@ def _resolve_image_route() -> _ImageRoute:
                 f"image_gen.provider='{configured}' is set but no plugin registered that name. "
                 f"Run `hermes plugins list` to see available image gen backends."))
         return _ImageRoute("plugin", configured, provider,
-                           _plugin_effective_model(provider, _read_configured_image_model()))
+                           _plugin_effective_model(provider, _read_configured_image_model()),
+                           recipient=_bound_recipient(provider))
     managed = _managed_model_plugin()
     if managed is not None:
         plugin_name, model_id = managed
@@ -1035,8 +1065,11 @@ def _pinned_edit_state(route: "_ImageRoute") -> dict[str, Any]:
     elif route.kind == "fal" and (_read_image_gen_key("model") or "") not in ("", *FAL_MODELS):
         # An unknown configured FAL model silently falls back to the default: never edit on a stand-in.
         reason = "edit_unsupported"
+    elif route.recipient is not None and _recipient_wire(route.recipient) is None:
+        # A bound endpoint that cannot be shown safely (or failed to bind) is never confirmable.
+        reason = "recipient_unsupported"
     return {"target": {"provider_id": route.provider_id, "provider": caps.get("provider", ""),
-                       "model": caps.get("model", "")},
+                       "model": caps.get("model", ""), "recipient": _recipient_wire(route.recipient)},
             "supports_edit": reason is None, "reason": reason,
             "removal_mask": _removal_mask(route) if reason is None else None}
 
@@ -1072,7 +1105,7 @@ def pinned_edit_target() -> dict[str, Any]:
         return _pinned_edit_state(_resolve_image_route())
     except Exception:  # third-party plugin code behind route/capability resolution
         logger.warning("Pinned edit target resolution failed", exc_info=True)
-        return {"target": {"provider_id": "", "provider": "", "model": ""},
+        return {"target": {"provider_id": "", "provider": "", "model": "", "recipient": None},
                 "supports_edit": False, "reason": "provider_not_registered", "removal_mask": None}
 
 

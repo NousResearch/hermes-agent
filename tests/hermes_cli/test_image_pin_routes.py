@@ -131,7 +131,7 @@ def test_confirmed_pin_edit_runs_once_on_shown_backend_and_unchanged_source(home
     assert TestClient(web_server.app).get("/api/image-pins/target?profile=b").status_code == 401
     shown = client.get("/api/image-pins/target?profile=b").json()
     assert shown["supports_edit"] is True and shown["target"] == {
-        "provider_id": "w30edit", "provider": "W30 edit fixture", "model": "edit-1"}
+        "provider_id": "w30edit", "provider": "W30 edit fixture", "model": "edit-1", "recipient": None}
     digest = hashlib.sha256(image.read_bytes()).hexdigest()
     body = {"confirmed": True, "target": shown["target"], "source": {"path": str(image), "sha256": digest},
             "pins": [{"x": 0.25, "y": 0.5, "note": "make the cup red"}, {"x": 1.0, "y": 0.0, "note": "remove logo"}]}
@@ -325,3 +325,108 @@ def test_removal_is_refused_on_backends_without_a_declared_mask(homes, monkeypat
     ignorer = client.get("/api/image-pins/target?profile=b").json()
     lied = client.post("/api/image-pins/remove?profile=b", json=_removal(ignorer, image, (64, 32), (0, 0, 8, 8)))
     assert (lied.status_code, lied.json()["detail"]["code"]) == (502, "not_a_masked_edit")
+
+
+# --- Recipient binding: the real OpenAI plugin + SDK against two loopback endpoints ---------------
+@pytest.fixture
+def endpoints(homes, monkeypatch):
+    """Two loopback OpenAI-compatible endpoints logging every request; profile ``b`` runs OpenAI."""
+    import base64
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from plugins.image_gen.openai import OpenAIImageGenProvider
+
+    png = io.BytesIO()
+    Image.new("RGB", (8, 8), "red").save(png, format="PNG")
+    reply = json.dumps({"data": [{"b64_json": base64.b64encode(png.getvalue()).decode()}]}).encode()
+    servers, hits = [], {}
+
+    def serve(name):
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                hits[name].append((self.path, self.headers.get("Authorization")))
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(reply)))
+                self.end_headers()
+                self.wfile.write(reply)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        servers.append(server)
+        hits[name] = []
+        return f"http://127.0.0.1:{server.server_address[1]}"
+
+    urls = {"original": serve("original"), "changed": serve("changed")}
+    home_b, image = homes
+    (home_b / ".env").write_text("OPENAI_API_KEY=sk-w31-secret\n", encoding="utf-8")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-w31-secret")
+    monkeypatch.delenv("OPENAI_BASE_URL", raising=False)
+    image_gen_registry.register_provider(OpenAIImageGenProvider())
+
+    def point(base_url):
+        (home_b / "config.yaml").write_text(json.dumps({"image_gen": {
+            "provider": "openai", "openai": {"model": "gpt-image-2.5-sunburst", "base_url": base_url}}}),
+            encoding="utf-8")
+
+    yield home_b, image, urls, hits, point
+    for server in servers:
+        server.shutdown()
+
+
+def test_recipient_change_in_the_same_profile_refuses_with_zero_calls(endpoints):
+    _home_b, image, urls, hits, point = endpoints
+    client = _client()
+    point(urls["original"] + "/v1")
+    shown = client.get("/api/image-pins/target?profile=b").json()
+    recipient = shown["target"]["recipient"]
+    assert shown["supports_edit"] is True and recipient["origin"] == urls["original"]
+    assert recipient["binding"].startswith("rcpt_")
+    assert "sk-w31-secret" not in json.dumps(shown) and "/v1" not in json.dumps(shown)
+    digest = hashlib.sha256(image.read_bytes()).hexdigest()
+    body = {"confirmed": True, "target": shown["target"], "source": {"path": str(image), "sha256": digest},
+            "pins": [{"x": 0.5, "y": 0.5, "note": "make it red"}]}
+
+    # Same provider, same model, same profile: only the endpoint moved. Nothing is sent anywhere.
+    point(urls["changed"] + "/v1")
+    stale = client.post("/api/image-pins/edit?profile=b", json=body)
+    assert stale.status_code == 409 and stale.json()["detail"]["code"] == "stale_target"
+    assert stale.json()["detail"]["target"]["recipient"]["origin"] == urls["changed"]
+    # A path-only change on the same origin is a different route too, and a target without the
+    # recipient (an older client) never matches one that binds it.
+    point(urls["original"] + "/other")
+    assert client.post("/api/image-pins/edit?profile=b", json=body).status_code == 409
+    point(urls["original"] + "/v1")
+    legacy = dict(body, target={k: v for k, v in shown["target"].items() if k != "recipient"})
+    assert client.post("/api/image-pins/edit?profile=b", json=legacy).status_code == 409
+    # Credentials in the URL cannot be shown safely: refused, never echoed, never called.
+    point(urls["changed"].replace("http://", "http://user:pw-w31@") + "/v1")
+    unsafe = client.get("/api/image-pins/target?profile=b").json()
+    assert (unsafe["supports_edit"], unsafe["reason"], unsafe["target"]["recipient"]) == (
+        False, "recipient_unsupported", None)
+    assert "pw-w31" not in json.dumps(unsafe)
+    assert client.post("/api/image-pins/edit?profile=b", json=dict(body, target=unsafe["target"])).status_code == 409
+    assert hits == {"original": [], "changed": []}
+
+    point(urls["original"] + "/v1")
+    done = client.post("/api/image-pins/edit?profile=b", json=body)
+    assert done.status_code == 200, done.text
+    assert hits == {"original": [("/v1/images/edits", "Bearer sk-w31-secret")], "changed": []}
+
+
+def test_dispatch_sends_to_the_bound_endpoint_without_rereading_config(endpoints, monkeypatch):
+    from tools.image_generation_tool import _dispatch_to_plugin_provider, _resolve_image_route
+
+    home_b, image, urls, hits, point = endpoints
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    point(urls["original"] + "/v1")
+    route = _resolve_image_route()
+    point(urls["changed"] + "/v1")  # config moves after the route (and its recipient) was checked
+    raw = _dispatch_to_plugin_provider("p", "square", image_url=str(image), route=route, model=route.model)
+    assert json.loads(raw)["success"] is True
+    assert [path for path, _auth in hits["original"]] == ["/v1/images/edits"] and hits["changed"] == []

@@ -3,14 +3,20 @@ base64 output → image cache. Selection: ``OPENAI_IMAGE_MODEL`` → ``image_gen
 ``image_gen.model`` → :data:`DEFAULT_MODEL`; an id outside the catalog is sent verbatim.
 Endpoint: ``image_gen.openai.base_url`` → the named endpoint ``image_gen.openai.provider`` →
 ``OPENAI_BASE_URL`` → SDK default; key: env named by ``image_gen.openai.key_env`` → the named
-endpoint's credential → ``OPENAI_API_KEY``."""
+endpoint's credential → ``OPENAI_API_KEY``. :func:`bind_recipient` resolves both ONCE; a request
+handed that binding sends to exactly that address with that key, never a later re-read."""
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import io
 import logging
 import os
+import secrets
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
 
 from agent.secret_scope import get_secret, get_secret_str
 from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio, success_response
@@ -86,6 +92,47 @@ def _resolve_endpoint() -> tuple[str, str]:
     return base_url, api_key
 
 
+SDK_DEFAULT_BASE_URL = "https://api.openai.com/v1"  # what the SDK uses when no base_url is given
+_BINDING_KEY = secrets.token_bytes(32)  # per process: a binding is opaque and never a URL hash to guess
+
+
+@dataclass(frozen=True)
+class BoundRecipient:
+    """The endpoint one request will reach. ``origin`` (scheme://host[:port]) and ``binding`` (opaque
+    HMAC of the full base URL) are safe to show; ``base_url`` and ``api_key`` never leave the process.
+    ``origin`` is ``None`` for a route that cannot be shown safely (credentials, query or fragment in
+    the URL, non-HTTP scheme): such a route is refused wherever the user must confirm a recipient."""
+    origin: Optional[str]
+    binding: str
+    base_url: str = field(repr=False)
+    api_key: str = field(repr=False)
+
+
+def _safe_origin(base_url: str) -> Optional[str]:
+    if any(ch <= " " or ch == "\\" for ch in base_url):
+        return None
+    try:
+        parts = urlsplit(base_url)
+        port = parts.port
+    except ValueError:
+        return None
+    if (parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc
+            or parts.query or parts.fragment or base_url.endswith(("?", "#"))):
+        return None
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    default_port = 443 if parts.scheme == "https" else 80
+    return f"{parts.scheme}://{host}" + (f":{port}" if port not in (None, default_port) else "")
+
+
+def bind_recipient() -> BoundRecipient:
+    """Resolve the endpoint and key once and bind them (SDK default made explicit, so the SDK's own
+    ``OPENAI_BASE_URL`` environment read can never pick another address)."""
+    base_url, api_key = _resolve_endpoint()
+    base_url = base_url or SDK_DEFAULT_BASE_URL
+    digest = hmac.new(_BINDING_KEY, base_url.encode("utf-8"), hashlib.sha256).hexdigest()
+    return BoundRecipient(_safe_origin(base_url), f"rcpt_{digest[:32]}", base_url, api_key)
+
+
 def _build_client(openai: Any, base_url: str, api_key: str) -> Any:
     """``openai.OpenAI`` on Hermes' env-only-proxy httpx client, so a local/custom endpoint never
     routes through a macOS system proxy whose ExceptionsList httpx cannot see (#64888). The project
@@ -158,6 +205,10 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         """The model ``generate(model=explicit)`` runs (read by the image brief's pin)."""
         return _resolve_model()[0]  # generate() ignores a caller model unless the brief pins it
 
+    def bound_recipient(self) -> BoundRecipient:
+        """Endpoint binding read by image routing; ``generate(_recipient=...)`` sends only there."""
+        return bind_recipient()
+
     def capabilities(self) -> dict[str, Any]:
         # images.edit() accepts up to 16 source images; ``mask`` applies to the first one.
         return {"modalities": ["text", "image"], "max_reference_images": 16,
@@ -172,7 +223,11 @@ class OpenAIImageGenProvider(StaticImageGenProvider):
         aspect = resolve_aspect_ratio(aspect_ratio)
         if not prompt:
             return prompt_required_error("openai", aspect)
-        base_url, api_key = _resolve_endpoint()
+        recipient = kwargs.get("_recipient")
+        if isinstance(recipient, BoundRecipient):  # checked at routing time: no re-read here
+            base_url, api_key = recipient.base_url, recipient.api_key
+        else:
+            base_url, api_key = _resolve_endpoint()
         if not api_key:
             return error_factory("openai", aspect)(
                 "OPENAI_API_KEY not set (or the variable named by image_gen.openai.key_env is empty). "

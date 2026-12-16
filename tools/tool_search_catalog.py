@@ -142,6 +142,22 @@ def _corpus_stats(catalog: list[CatalogEntry]) -> _CorpusStats:
     return doc_lengths, avg_dl, dict(doc_freq), len(catalog)
 
 
+def unmatched_query_terms(query: str, doc_freq: dict[str, int], *, limit: int = 6) -> list[str]:
+    """Surface query tokens whose stem has df == 0 in the searchable corpus (deduped, order-
+    preserving; surface forms, not stems) so the caller can NAME the words that caused the
+    empty result instead of leaving the model to guess which term to drop."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in _TOKEN_RE.findall(query or ""):
+        stem = _stem(raw.lower())
+        if doc_freq.get(stem, 0) == 0 and stem not in seen:
+            seen.add(stem)
+            out.append(raw)
+            if len(out) >= limit:
+                break
+    return out
+
+
 def _gate_tokens(query_tokens: list[str], doc_freq: dict[str, int]) -> frozenset[str]:
     """The query tokens with the highest IDF: the words that name the intent. ``send``,
     ``read``, ``create`` sit in dozens of tool documents and separate nothing; ``gmail``,
@@ -173,6 +189,15 @@ def _required_term_coverage(answerable_term_count: int) -> int:
     return math.ceil(answerable_term_count * MIN_QUERY_TERM_COVERAGE)
 
 
+def _source_label_tokens(entry: CatalogEntry) -> set[str]:
+    """Tokens of the entry's human-facing source label (``mcp-wu_remote`` -> ``wu remot``).
+    Used only by the source-anchored OOV degradation: a query naming a CONNECTED service by
+    its label stays search-safe when it also carries words the corpus has never seen."""
+    if not entry.source_name:
+        return set()
+    return set(_tokenize(_listing_group_label(entry.source_name)))
+
+
 def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
                    corpus_stats: Optional[_CorpusStats] = None) -> list[CatalogEntry]:
     """Top-``limit`` catalog entries for ``query`` by BM25 (exact name match ranks first).
@@ -182,7 +207,14 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     ``score > 0`` admits one-token matches and fills every slot with them (measured: "send
     gmail email" returned 5 incident tools that only shared ``email``). A token no document
     carries admits nothing; the caller's empty-group hint tells the model to retry without it.
-    Long queries additionally need :func:`_required_term_coverage` of their answerable terms."""
+    Long queries additionally need :func:`_required_term_coverage` of their answerable terms.
+
+    One relaxation: when EVERY rarest token is out-of-vocabulary (df == 0 — a device name
+    like ``alice`` in a long hunt) AND the query names a CONNECTED source via its label,
+    search degrades to that source's subset, gates on the rarest ANSWERABLE tokens jointly
+    (OR-gate, so equal-df position bias cannot pick a loser), and raises the coverage bar to
+    the FULL unique-token count. Un-anchored or short OOV queries still return [] — the floor
+    is what stopped the 216-search hunt; the caller's hint names the unknown terms."""
     query_tokens = _tokenize(query) if catalog and limit > 0 else []
     if not query_tokens:
         return []
@@ -190,8 +222,26 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     doc_freq = corpus_stats[2]
     gates = _gate_tokens(query_tokens, doc_freq)
     answerable = {t for t in query_tokens if doc_freq.get(t, 0) > 0}
-    required_terms = _required_term_coverage(len(answerable))
     exact_name = query.strip().lower()
+
+    if any(doc_freq.get(g, 0) > 0 for g in gates):
+        # Strict-first: the rarest tokens exist in the corpus — original admission behavior.
+        required_terms = _required_term_coverage(len(answerable))
+        pool = catalog
+    elif answerable and len(set(query_tokens)) >= MIN_ANSWERABLE_TERMS_FOR_COVERAGE:
+        # Source-anchored OOV degradation, not a re-run of ``score > 0``: only the named
+        # source's tools are in scope, the rarest answerable tokens all gate jointly, and
+        # coverage counts every unique query token (OOV ones included) with a floor of 2.
+        pool = [e for e in catalog if _source_label_tokens(e) & answerable]
+        if not pool:
+            return [e for e in catalog if e.name.lower() == exact_name][:limit]
+        min_df = min(doc_freq[t] for t in answerable)
+        gates = frozenset(t for t in answerable if doc_freq[t] == min_df)
+        required_terms = max(2, math.ceil(len(set(query_tokens)) * MIN_QUERY_TERM_COVERAGE))
+    else:
+        # Short or un-anchored OOV query: the relevance floor holds; only an exact-name
+        # match still passes, and the caller's empty-group hint names the unknown terms.
+        return [e for e in catalog if e.name.lower() == exact_name][:limit]
 
     def _admitted(entry: CatalogEntry) -> bool:
         """Carries the intent word AND enough of the answerable terms (exact name is exempt)."""
@@ -203,7 +253,7 @@ def search_catalog(catalog: list[CatalogEntry], query: str, limit: int = 5, *,
     scored = [
         (float("inf") if entry.name.lower() == exact_name
          else _bm25_score(query_tokens, entry._tokens, *corpus_stats), entry)
-        for entry in catalog if _admitted(entry)]
+        for entry in pool if _admitted(entry)]
     scored.sort(key=lambda x: x[0], reverse=True)
     return [e for _, e in scored[:limit]]
 

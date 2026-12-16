@@ -405,6 +405,67 @@ class TestBridgeDispatch:
         assert group["hint"]
         assert "available_sources" not in result
 
+    def test_zero_match_hint_names_unknown_terms(self):
+        """A2: a 0-match hint NAMES the words no description carries (surface forms, the
+        query's own casing) instead of leaving the model to guess which term to drop."""
+        from tools.registry import registry
+        from tools.deferral import dispatch_tool_search
+
+        defs = [
+            _td("mcp__wu_remote__desktop_act", "Handle gui input on the remote desktop."),
+            _td("mcp__wu_remote__device_takeover", "Take over a paired remote device."),
+        ]
+        for d in defs:
+            registry.register(
+                name=d["function"]["name"],
+                handler=lambda args, **kwargs: "{}",
+                schema=d,
+                toolset="mcp-wu_remote",
+            )
+        result = json.loads(dispatch_tool_search(
+            {"queries": ["wu remote takeover", "take over alice hermes"]},
+            current_tool_defs=defs,
+        ))
+        named = next(g for g in result["results"]
+                     if g["query"] == "take over alice hermes")
+        clean = next(g for g in result["results"]
+                     if g["query"] == "wu remote takeover")
+        assert named["matches"] == []
+        # Surface forms, original casing, query order — not stems.
+        assert named["unmatched_terms"] == ["alice", "hermes"]
+        assert "alice, hermes" in named["hint"]
+        assert "not present in any tool description" in named["hint"]
+        # A query that does hit must not grow the field or the new wording.
+        assert clean["matches"]
+        assert "unmatched_terms" not in clean
+
+    def test_fully_unknown_query_names_all_unknown_terms(self):
+        """Words no document carries all come back named; the group stays a group."""
+        from tools.registry import registry
+        from tools.deferral import dispatch_tool_search
+
+        defs = [
+            _td("mcp__wu_remote__desktop_act", "Handle gui input on the remote desktop."),
+            _td("mcp__wu_remote__device_takeover", "Take over a paired remote device."),
+        ]
+        for d in defs:
+            registry.register(
+                name=d["function"]["name"],
+                handler=lambda args, **kwargs: "{}",
+                schema=d,
+                toolset="mcp-wu_remote",
+            )
+        result = json.loads(dispatch_tool_search(
+            {"queries": ["quantum teleportation frobnicate"]},
+            current_tool_defs=defs,
+        ))
+        [group] = result["results"]
+        assert group["matches"] == []
+        assert group["unmatched_terms"] == ["quantum", "teleportation", "frobnicate"]
+        assert group["hint"]
+        assert group["available_sources"] == [{"name": "wu_remote", "tool_count": 2}]
+        assert result["tools"] == {}
+        assert result["total_available"] == 2
 
     def test_resolve_underlying_call_parses_object_args(self):
         from tools.deferral import resolve_underlying_call

@@ -33,8 +33,9 @@ from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
     BRIDGE_TOOL_NAMES, CHARS_PER_TOKEN, TOOL_CALL_NAME, TOOL_DESCRIBE_NAME, TOOL_SEARCH_NAME,
-    CatalogEntry, _fn, _listing_group_label, _registry_entry, _registry_toolset,
-    build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog)
+    CatalogEntry, _corpus_stats, _fn, _listing_group_label, _registry_entry, _registry_toolset,
+    build_catalog, build_catalog_listing_with_form, hidden_declared_sources, search_catalog,
+    unmatched_query_terms)
 from tools.connectors import CONNECTOR_BATCH_SENTINEL, is_connector_name
 from tools.connectors.search import (
     connections_in_scope, connector_entries_by_group, connectors_unavailable, remote_schemas_for)
@@ -755,18 +756,28 @@ def dispatch_tool_search(args: dict[str, Any], *, current_tool_defs: list[dict[s
     available_sources = _available_source_summary(catalog)
     for position, query in enumerate(queries):
         corpus = catalog + remote_entries[position]
-        hits = search_catalog(corpus, query, limit=limit)
+        stats = _corpus_stats(corpus) if corpus else None
+        hits = search_catalog(corpus, query, limit=limit, corpus_stats=stats)
         for h in hits:
             tools_map.setdefault(h.name, _shared_tool_record(h))
         matches = [h.name for h in hits]
         group: dict[str, Any] = {"query": query, "matches": matches}
         if not matches and available_sources:
             group["available_sources"] = available_sources
+            missing = unmatched_query_terms(query, stats[2]) if stats else []
+            if missing:
+                group["unmatched_terms"] = missing
+                missing_note = (
+                    f" Terms not present in any tool description (causing 0 matches): "
+                    f"{', '.join(missing)} — drop them and retry with only the service name "
+                    "plus concrete action/object keywords.")
+            else:
+                missing_note = (
+                    " Retry tool_search with the service name plus a concrete action or "
+                    "object before concluding the capability is unavailable.")
             group["hint"] = (
                 "This query returned no lexical matches, but the sources above "
-                "are connected and their tools remain available. Retry "
-                "tool_search with the service name plus a concrete action or "
-                "object before concluding the capability is unavailable.")
+                "are connected and their tools remain available." + missing_note)
         results.append(group)
     remote_count = sum(1 for name in tools_map if is_connector_name(name))
     payload: dict[str, Any] = {"queries": queries, "total_available": len(catalog) + remote_count,

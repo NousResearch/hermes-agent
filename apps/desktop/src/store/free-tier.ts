@@ -1,12 +1,7 @@
 import { atom, computed } from 'nanostores'
 
 import { runFreeTierChallenge } from '@/store/free-tier-challenge'
-import {
-  $dismissedFreeTierNoticeIds,
-  filterNoticesByExperiments,
-  sanitizeFreeTierNotices,
-  setFreeTierNotices
-} from '@/store/free-tier-notices'
+import { setFreeTierNotices } from '@/store/free-tier-notices'
 import { setModeContext } from '@/store/interface-mode'
 import { $onboardingSurfaceClear, onboardingSurfaceActive } from '@/store/onboarding-presence'
 import { $connection } from '@/store/session'
@@ -45,12 +40,8 @@ export const $freeTierSignInOpen = computed(
 
 // Fed here, beside the atom, so every importer of this store gets the same link.
 $freeTierSignInOpen.subscribe(open => setModeContext({ freeTierSignInOpen: open }))
-/** Only the newest `refreshFreeTierStatus` may publish notices; older awaits or post-reset finishes are stale. */
-let freeTierRefreshSequence = 0
-
 $freeTierStatus.listen(status => {
   if (status === null) {
-    freeTierRefreshSequence += 1
     setFreeTierNotices([])
   }
 })
@@ -91,46 +82,25 @@ export async function refreshFreeTierStatus(
   isCurrent?: () => boolean,
   ownerConnectionId: null | string = activeFreeTierConnectionId()
 ): Promise<FreeTierStatus | null> {
-  // Concurrent calls race: only the newest may write notices. A profile or
-  // connection switch after an await is handled by the same latch.
-  const sequence = ++freeTierRefreshSequence
-  const stale = () => sequence !== freeTierRefreshSequence || Boolean(isCurrent && !isCurrent())
-
   try {
     const status = await requestGateway<FreeTierStatus>('free_tier.status')
 
-    if (!isFreeTierStatus(status) || stale()) {
+    if (!isFreeTierStatus(status) || (isCurrent && !isCurrent())) {
       return $freeTierStatus.get()
     }
 
     $freeTierStatus.set(status)
     // A newer backend may attach optional announcements to the same read. An
     // older one sends none, which clears the cache rather than leaving stale
-    // copy behind. `setFreeTierNotices` validates every entry and every link.
+    // copy behind. `setFreeTierNotices` validates every entry and every link;
+    // gated notices are evaluated lazily by the surface that displays them so
+    // startup reads never start a conversion window before exposure.
     const statusWithNotices = status as FreeTierStatus & { notices?: unknown }
-    const upcoming = Array.isArray(statusWithNotices.notices) ? statusWithNotices.notices : []
 
-    if (!upcoming.length) {
-      // Nothing to gate: publish synchronously and never evaluate experiments.
-      setFreeTierNotices([], ownerConnectionId)
-      void runFreeTierChallenge(status.challenge, requestGateway)
-
-      return status
-    }
-
-    // Evaluation makes one batched call, only for notices that carry a cohort
-    // key. A stale scope after it must not publish notices for the old owner.
-    const notices = await filterNoticesByExperiments(
-      sanitizeFreeTierNotices(upcoming),
-      undefined,
-      new Set($dismissedFreeTierNoticeIds.get())
+    setFreeTierNotices(
+      Array.isArray(statusWithNotices.notices) ? statusWithNotices.notices : [],
+      ownerConnectionId
     )
-
-    if (stale()) {
-      return $freeTierStatus.get()
-    }
-
-    setFreeTierNotices(notices, ownerConnectionId)
     // A client that connected after the `free_tier.challenge` event still has
     // a window to open; the run is de-duplicated per URL.
     void runFreeTierChallenge(status.challenge, requestGateway)

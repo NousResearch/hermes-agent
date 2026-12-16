@@ -1,7 +1,7 @@
 import './trial-ended.css'
 
 import { useStore } from '@nanostores/react'
-import { type ReactNode, Suspense } from 'react'
+import { type ReactNode, Suspense, useEffect } from 'react'
 
 import { FreeTierNoticePill } from '@/components/free-tier/notice-pill'
 import { Codicon } from '@/components/ui/codicon'
@@ -10,8 +10,10 @@ import { openExternalLink } from '@/lib/external-link'
 import {
   $limitCardFreeTierNotice,
   dismissFreeTierNotice,
+  evaluateFreeTierNoticeExperiments,
   type FreeTierNotice,
   limitCardNoticeForOwner,
+  pendingLimitCardExperimentForOwner,
   sanitizePortalNoticeUrl
 } from '@/store/free-tier-notices'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
@@ -134,6 +136,13 @@ interface ComposerSlotProps {
  */
 export function ComposerSlot({ children, empty, fallback, ownerConnectionId }: ComposerSlotProps) {
   const notice = useStore(limitCardNoticeForOwner(ownerConnectionId))
+  const pendingExperiment = useStore(pendingLimitCardExperimentForOwner(ownerConnectionId))
+
+  useEffect(() => {
+    if (pendingExperiment) {
+      void evaluateFreeTierNoticeExperiments('limit_card', ownerConnectionId)
+    }
+  }, [ownerConnectionId, pendingExperiment])
 
   return notice ? (
     <FreeTierTrialEndedSurface empty={empty} notice={notice} />

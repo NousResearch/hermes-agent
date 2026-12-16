@@ -14,11 +14,20 @@ import { $trayCleared, $traySeen } from '@/store/notification-tray'
 
 import { ComposerSlot, FreeTierTrialEndedSurface } from './trial-ended'
 
+const { evaluate } = vi.hoisted(() => ({
+  evaluate: vi.fn<(experiments: readonly string[]) => Promise<Record<string, string>>>()
+}))
+
+vi.mock('@/lib/experiments', () => ({
+  evaluateExperiments: (experiments: readonly string[]) => evaluate(experiments)
+}))
+
 const PRICING = 'https://portal.nousresearch.com/pricing'
 const LOCAL = 'https://portal.nousresearch.com/desktop'
 
 beforeEach(() => {
   window.localStorage.clear()
+  evaluate.mockReset()
   setFreeTierNotices([])
   $freeTierNoticeClock.set(Date.now())
   $dismissedFreeTierNoticeIds.set([])
@@ -294,5 +303,61 @@ describe('the composer slot (Figma 666:1406)', () => {
     })
 
     expect(screen.queryByText('This chat is read-only')).toBeNull()
+  })
+
+  it('evaluates a gated tray notice only when Notifications opens, never while closed', async () => {
+    evaluate.mockResolvedValueOnce({ 'tray-offer': 'treatment' })
+    setFreeTierNotices([
+      {
+        id: 'tray-exp',
+        placement: 'tray',
+        title: 'Upgrade experiment',
+        body: 'Shown only after opening the tray.',
+        ctaLabel: 'Upgrade plan',
+        ctaUrl: PRICING,
+        experiment: 'tray-offer'
+      }
+    ])
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <NotificationBell />
+        <Routes>
+          <Route element={null} path="*" />
+        </Routes>
+      </MemoryRouter>
+    )
+
+    expect(evaluate).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Notifications' }))
+
+    await vi.waitFor(() => expect(evaluate).toHaveBeenCalledWith(['tray-offer']))
+    const tray = screen.getByRole('dialog', { name: 'Notifications' })
+    expect(await within(tray).findByText('Upgrade experiment')).toBeTruthy()
+  })
+
+  it('evaluates a gated limit card only when a chat on its owning connection mounts', async () => {
+    evaluate.mockResolvedValueOnce({ 'card-offer': 'treatment' })
+    setFreeTierNotices([trialEndedNotice({ ctaLabel: 'Upgrade plan', experiment: 'card-offer' })], 'cloud-1')
+
+    const local = render(
+      <ComposerSlot empty={false} fallback={<p>loading</p>} ownerConnectionId="local">
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+
+    expect(evaluate).not.toHaveBeenCalled()
+    expect(screen.getByText('the composer')).toBeTruthy()
+    local.unmount()
+
+    render(
+      <ComposerSlot empty={false} fallback={<p>loading</p>} ownerConnectionId="cloud-1">
+        <p>the composer</p>
+      </ComposerSlot>
+    )
+
+    await vi.waitFor(() => expect(evaluate).toHaveBeenCalledWith(['card-offer']))
+    expect(await screen.findByText('This chat is read-only')).toBeTruthy()
   })
 })

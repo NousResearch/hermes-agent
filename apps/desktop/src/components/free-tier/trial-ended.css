@@ -72,6 +72,7 @@
    actions at the end (753:1621). */
 .free-tier-paused {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 0.75rem;
@@ -88,6 +89,7 @@
 
 .free-tier-paused-status {
   display: flex;
+  flex: 1 1 14rem;
   min-width: 0;
   align-items: flex-start;
   gap: 0.75rem;
@@ -132,7 +134,8 @@
 }
 
 .free-tier-paused-actions {
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
   gap: 0.5rem;
 }
 
@@ -141,13 +144,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  max-width: 100%;
   padding: 0.5rem 0.875rem;
   border-radius: var(--trial-control-radius);
   font-family: inherit;
   font-size: 0.875rem;
   font-weight: 600;
   line-height: 1.4;
-  white-space: nowrap;
+  text-align: center;
+  white-space: normal;
   cursor: pointer;
 }
 

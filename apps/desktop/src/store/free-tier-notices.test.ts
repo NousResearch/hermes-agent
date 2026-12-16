@@ -7,12 +7,13 @@ import {
   $freeTierNoticeConnectionId,
   $freeTierNotices,
   $limitCardFreeTierNotice,
+  $pendingTrayNoticeExperiment,
   $trayFreeTierNotice,
   dismissFreeTierNotice,
-  filterNoticesByExperiments,
+  evaluateFreeTierNoticeExperiments,
   type FreeTierNotice,
-  freeTierNoticeDismissKey,
   limitCardNoticeForOwner,
+  pendingLimitCardExperimentForOwner,
   sanitizeFreeTierNotices,
   sanitizePortalNoticeUrl,
   setFreeTierNotices
@@ -318,103 +319,156 @@ describe('experiment-gated notices', () => {
 
   it('never evaluates when no notice carries a cohort key', async () => {
     const evaluator = vi.fn(evaluate({ control: 'control' }))
-    const plain = [notice({ id: 'plain' })]
 
-    await expect(filterNoticesByExperiments(plain, evaluator)).resolves.toEqual(plain)
-    await expect(filterNoticesByExperiments([], evaluator)).resolves.toEqual([])
+    setFreeTierNotices([notice({ id: 'plain' })])
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluator)
+
+    setFreeTierNotices([])
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluator)
+
     expect(evaluator).not.toHaveBeenCalled()
   })
 
-  it('evaluates every unique key once, batched', async () => {
-    const evaluator = vi.fn(evaluate({ 'key-a': 'a', 'key-b': 'b' }))
-    const notices = [
-      notice({ id: 'a1', experiment: 'key-a' }),
-      notice({ id: 'b1', experiment: 'key-b' }),
-      notice({ id: 'a2', experiment: 'key-a', experimentVariant: 'a' }),
-      notice({ id: 'plain' })
-    ]
+  it('never evaluates gated notices hidden behind an earlier eligible notice in the same placement', async () => {
+    const evaluator = vi.fn(evaluate({ 'hidden-key': 'treatment' }))
 
-    const kept = await filterNoticesByExperiments(notices, evaluator)
+    setFreeTierNotices([
+      notice({ id: 'plain-first', placement: 'tray' }),
+      notice({ id: 'gated-behind', placement: 'tray', experiment: 'hidden-key' })
+    ])
+
+    expect($pendingTrayNoticeExperiment.get()).toBeNull()
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluator)
+
+    expect(evaluator).not.toHaveBeenCalled()
+    expect($trayFreeTierNotice.get()?.id).toBe('plain-first')
+  })
+
+  it('evaluates only the requested placement and stops once a gated notice wins', async () => {
+    const evaluator = vi.fn(evaluate({ 'key-a': 'treatment', 'key-b': 'treatment', 'key-limit': 'treatment' }))
+
+    setFreeTierNotices(
+      [
+        notice({ id: 'tray-first', placement: 'tray', experiment: 'key-a' }),
+        notice({ id: 'tray-second', placement: 'tray', experiment: 'key-b' }),
+        notice({ id: 'card', placement: 'limit_card', experiment: 'key-limit' })
+      ],
+      'cloud-1'
+    )
+
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluator)
 
     expect(evaluator).toHaveBeenCalledTimes(1)
-    expect(evaluator).toHaveBeenCalledWith(['key-a', 'key-b'])
-    expect(kept.map(entry => entry.id)).toEqual(['a1', 'b1', 'a2', 'plain'])
+    expect(evaluator).toHaveBeenCalledWith(['key-a'])
+    expect($trayFreeTierNotice.get()?.id).toBe('tray-first')
+    expect($pendingTrayNoticeExperiment.get()).toBeNull()
+    expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
   })
 
-  it('keeps only the ordinary experience on control', async () => {
-    const evaluator = vi.fn(evaluate({ 'key-a': 'control', 'key-b': 'control' }))
-    const notices = [
-      notice({ id: 'treatment', experiment: 'key-a' }),
-      notice({ id: 'variant', experiment: 'key-b', experimentVariant: 'a' }),
-      notice({ id: 'plain' })
-    ]
+  it('never evaluates a limit card for a different connection owner', async () => {
+    const evaluator = vi.fn(evaluate({ 'cloud-key': 'treatment' }))
 
-    expect((await filterNoticesByExperiments(notices, evaluator)).map(entry => entry.id)).toEqual(['plain'])
+    setFreeTierNotices([notice({ id: 'card', placement: 'limit_card', experiment: 'cloud-key' })], 'cloud-1')
+
+    expect(pendingLimitCardExperimentForOwner('local').get()).toBeNull()
+    await evaluateFreeTierNoticeExperiments('limit_card', 'local', evaluator)
+
+    expect(evaluator).not.toHaveBeenCalled()
+    expect(limitCardNoticeForOwner('local').get()).toBeNull()
+    expect(pendingLimitCardExperimentForOwner('cloud-1').get()).toBe('cloud-key')
   })
 
-  it('falls back to the ordinary experience when evaluation rejects', async () => {
-    const evaluator = vi.fn(async () => {
+  it('keeps only the ordinary experience on control and falls through to a plain fallback', async () => {
+    const evaluator = vi.fn(evaluate({ 'key-a': 'control' }))
+
+    setFreeTierNotices([
+      notice({ id: 'treatment', placement: 'tray', experiment: 'key-a' }),
+      notice({ id: 'plain', placement: 'tray' })
+    ])
+
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluator)
+
+    expect(evaluator).toHaveBeenCalledWith(['key-a'])
+    expect($trayFreeTierNotice.get()?.id).toBe('plain')
+  })
+
+  it('falls back to the ordinary experience when evaluation rejects or returns empty', async () => {
+    const failing = vi.fn(async () => {
       throw new Error('offline')
     })
-    const notices = [notice({ id: 'treatment', experiment: 'key-a' }), notice({ id: 'plain' })]
 
-    await expect(filterNoticesByExperiments(notices, evaluator)).resolves.toEqual([notice({ id: 'plain' })])
-  })
-
-  it('treats an unknown or missing variant as control', async () => {
-    const evaluator = vi.fn(async () => ({ 'key-a': '' }) as Record<string, string>)
-    const notices = [
-      notice({ id: 'any-treatment', experiment: 'key-a' }),
-      notice({ id: 'variant-a', experiment: 'key-b', experimentVariant: 'a' })
-    ]
-
-    await expect(filterNoticesByExperiments(notices, evaluator)).resolves.toEqual([])
-  })
-
-  it('selects the assigned variant when variants share a placement', async () => {
-    const notices = [
-      notice({ id: 'variant-a', placement: 'limit_card', experiment: 'trial-copy', experimentVariant: 'a' }),
-      notice({ id: 'variant-b', placement: 'limit_card', experiment: 'trial-copy', experimentVariant: 'b' }),
+    setFreeTierNotices([
+      notice({ id: 'treatment', placement: 'tray', experiment: 'key-a' }),
       notice({ id: 'plain', placement: 'tray' })
+    ])
+
+    await evaluateFreeTierNoticeExperiments('tray', undefined, failing)
+    expect($trayFreeTierNotice.get()?.id).toBe('plain')
+
+    setFreeTierNotices([notice({ id: 'any-treatment', placement: 'tray', experiment: 'key-b' })])
+    await evaluateFreeTierNoticeExperiments('tray', undefined, vi.fn(async () => ({ 'key-b': '' })))
+    expect($trayFreeTierNotice.get()).toBeNull()
+  })
+
+  it('preserves distinct variants sharing a logical (placement, id) and selects the assigned variant', async () => {
+    const raw = [
+      notice({
+        id: 'trial-limit',
+        placement: 'limit_card',
+        title: 'Variant A',
+        experiment: 'trial-copy',
+        experimentVariant: 'a'
+      }),
+      notice({
+        id: 'trial-limit',
+        placement: 'limit_card',
+        title: 'Variant B',
+        experiment: 'trial-copy',
+        experimentVariant: 'b'
+      })
     ]
 
-    const keepA = await filterNoticesByExperiments(notices, evaluate({ 'trial-copy': 'a' }))
-    expect(keepA.map(entry => entry.id)).toEqual(['variant-a', 'plain'])
+    expect(sanitizeFreeTierNotices(raw)).toHaveLength(2)
 
-    const keepB = await filterNoticesByExperiments(notices, evaluate({ 'trial-copy': 'b' }))
-    expect(keepB.map(entry => entry.id)).toEqual(['variant-b', 'plain'])
+    setFreeTierNotices(raw, 'cloud-1')
+    expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
 
-    const keepControl = await filterNoticesByExperiments(notices, evaluate({ 'trial-copy': 'control' }))
-    expect(keepControl.map(entry => entry.id)).toEqual(['plain'])
+    await evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluate({ 'trial-copy': 'b' }))
+    expect(limitCardNoticeForOwner('cloud-1').get()?.title).toBe('Variant B')
+
+    // Resetting notices clears resolved variants so a new assignment applies cleanly.
+    setFreeTierNotices([])
+    setFreeTierNotices(raw, 'cloud-1')
+    await evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluate({ 'trial-copy': 'a' }))
+    expect(limitCardNoticeForOwner('cloud-1').get()?.title).toBe('Variant A')
   })
 
   it('does not evaluate a cohort key whose only notice the person put away', async () => {
     const evaluator = vi.fn(evaluate({ 'key-a': 'a' }))
-    const putAway = new Set([freeTierNoticeDismissKey(notice({ id: 'gated' }))])
+    const gated = notice({ id: 'gated', experiment: 'key-a' })
 
-    const kept = await filterNoticesByExperiments(
-      [notice({ id: 'gated', experiment: 'key-a' })],
-      evaluator,
-      putAway
-    )
+    dismissFreeTierNotice(gated)
+    setFreeTierNotices([gated])
+
+    await evaluateFreeTierNoticeExperiments('tray', undefined, evaluator)
 
     expect(evaluator).not.toHaveBeenCalled()
-    expect(kept).toEqual([notice({ id: 'gated', experiment: 'key-a' })])
+    expect($trayFreeTierNotice.get()).toBeNull()
   })
 
-  it('preserves distinct variants sharing a logical (placement, id) through sanitization', async () => {
-    const raw = [
-      notice({ id: 'trial-limit', placement: 'limit_card', title: 'Variant A', experiment: 'trial-copy', experimentVariant: 'a' }),
-      notice({ id: 'trial-limit', placement: 'limit_card', title: 'Variant B', experiment: 'trial-copy', experimentVariant: 'b' })
-    ]
+  it('discards an in-flight evaluation when notices are cleared before it settles', async () => {
+    let finish: (variants: Record<string, string>) => void = () => undefined
+    const evaluator = vi.fn(() => new Promise<Record<string, string>>(resolve => (finish = resolve)))
 
-    const sanitized = sanitizeFreeTierNotices(raw)
-    expect(sanitized).toHaveLength(2)
+    setFreeTierNotices([notice({ id: 'gated', placement: 'limit_card', experiment: 'key-a' })], 'cloud-1')
 
-    const keepB = await filterNoticesByExperiments(sanitized, evaluate({ 'trial-copy': 'b' }))
-    expect(keepB.map(entry => entry.title)).toEqual(['Variant B'])
+    const inflight = evaluateFreeTierNoticeExperiments('limit_card', 'cloud-1', evaluator)
+    await vi.waitFor(() => expect(evaluator).toHaveBeenCalledTimes(1))
 
-    setFreeTierNotices(sanitized)
-    expect($freeTierNotices.get().map(entry => entry.title)).toEqual(['Variant A'])
+    setFreeTierNotices([])
+    finish({ 'key-a': 'treatment' })
+    await inflight
+
+    expect(limitCardNoticeForOwner('cloud-1').get()).toBeNull()
   })
 })

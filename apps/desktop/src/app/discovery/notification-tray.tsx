@@ -9,6 +9,10 @@ import { Codicon } from '@/components/ui/codicon'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Tip } from '@/components/ui/tooltip'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
+import {
+  $pendingTrayNoticeExperiment,
+  evaluateFreeTierNoticeExperiments
+} from '@/store/free-tier-notices'
 import { $globalNavEffectiveWidth, globalNavProgress } from '@/store/global-nav'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
 
@@ -42,6 +46,12 @@ export function NotificationBell() {
   const [newOnOpen, setNewOnOpen] = useState(NOTHING_UNSEEN)
   const collisionPadding = useRailMenuCollisionPadding()
   useEffect(() => setOpen(false), [pathname, search])
+  const pendingTrayExperiment = useStore($pendingTrayNoticeExperiment)
+  useEffect(() => {
+    if (open && pendingTrayExperiment) {
+      void evaluateFreeTierNoticeExperiments('tray')
+    }
+  }, [open, pendingTrayExperiment])
   // A card that takes the person elsewhere (the splash, an update) keeps focus there on close.
   const handedOff = useRef(false)
   const trayRef = useRef<HTMLDivElement>(null)

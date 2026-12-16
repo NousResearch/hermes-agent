@@ -7,10 +7,12 @@ import { $freeTierStatus, type FreeTierRequester, refreshFreeTierStatus } from '
 import {
   $freeTierNoticeConnectionId,
   $freeTierNotices,
+  $limitCardFreeTierNotice,
+  $trayFreeTierNotice,
+  evaluateFreeTierNoticeExperiments,
   type FreeTierNotice,
   setFreeTierNotices
 } from './free-tier-notices'
-
 const { evaluate } = vi.hoisted(() => ({
   evaluate: vi.fn<(experiments: readonly string[]) => Promise<Record<string, string>>>()
 }))
@@ -70,17 +72,13 @@ describe('refreshFreeTierStatus notices', () => {
     expect($freeTierNoticeConnectionId.get()).toBe('conn-1')
   })
 
-  it('makes one batched evaluation for the cohort keys that arrived', async () => {
-    evaluate.mockResolvedValueOnce({ 'key-a': 'treatment', 'key-b': 'variant' })
-
+  it('caches gated notices on status refresh without starting experiments early', async () => {
     await refreshFreeTierStatus(
       gateway(
         status({
           notices: [
-            notice({ id: 'gated', experiment: 'key-a' }),
-            notice({ id: 'variant', placement: 'limit_card', experiment: 'key-b', experimentVariant: 'variant' }),
-            notice({ id: 'gated-again', experiment: 'key-a' }),
-            notice({ id: 'plain' })
+            notice({ id: 'gated-tray', placement: 'tray', experiment: 'key-a' }),
+            notice({ id: 'gated-card', placement: 'limit_card', experiment: 'key-b', experimentVariant: 'variant' })
           ]
         })
       ),
@@ -88,96 +86,48 @@ describe('refreshFreeTierStatus notices', () => {
       'conn-1'
     )
 
-    expect(evaluate).toHaveBeenCalledTimes(1)
-    expect(evaluate).toHaveBeenCalledWith(['key-a', 'key-b'])
-    expect($freeTierNotices.get().map(entry => entry.id)).toEqual(['gated', 'variant', 'gated-again', 'plain'])
+    expect(evaluate).not.toHaveBeenCalled()
+    expect($freeTierNotices.get().map(entry => entry.id)).toEqual(['gated-tray', 'gated-card'])
     expect($freeTierNoticeConnectionId.get()).toBe('conn-1')
+    expect($trayFreeTierNotice.get()).toBeNull()
+    expect($limitCardFreeTierNotice.get()).toBeNull()
   })
 
-  it('keeps the ordinary experience when the viewer is control', async () => {
-    evaluate.mockResolvedValueOnce({ 'key-a': 'control' })
-
-    await refreshFreeTierStatus(
-      gateway(status({ notices: [notice({ id: 'gated', experiment: 'key-a' }), notice({ id: 'plain' })] })),
-      undefined,
-      'conn-1'
-    )
-
-    expect($freeTierNotices.get().map(entry => entry.id)).toEqual(['plain'])
-  })
-
-  it('keeps the ordinary experience when evaluation rejects', async () => {
-    evaluate.mockRejectedValueOnce(new Error('offline'))
-
-    await refreshFreeTierStatus(
-      gateway(status({ notices: [notice({ id: 'gated', experiment: 'key-a' }), notice({ id: 'plain' })] })),
-      undefined,
-      'conn-1'
-    )
-
-    expect(evaluate).toHaveBeenCalledTimes(1)
-    expect($freeTierNotices.get().map(entry => entry.id)).toEqual(['plain'])
-  })
-
-  it('drops stale notices when the scope moved during evaluation', async () => {
+  it('drops stale status responses when the caller scope moved before the read resolved', async () => {
     const seeded = [notice({ id: 'new-scope', placement: 'limit_card' })]
-
     let current = true
 
     setFreeTierNotices(seeded, 'conn-new')
-    evaluate.mockImplementationOnce(async () => {
-      current = false
-
-      return { 'key-a': 'treatment' }
-    })
 
     await refreshFreeTierStatus(
-      gateway(status({ notices: [notice({ id: 'old-scope', experiment: 'key-a' })] })),
+      async <T,>() => {
+        current = false
+
+        return status({ notices: [notice({ id: 'old-scope', experiment: 'key-a' })] }) as T
+      },
       () => current,
       'conn-old'
     )
 
+    expect(evaluate).not.toHaveBeenCalled()
     expect($freeTierNotices.get()).toEqual(seeded)
     expect($freeTierNoticeConnectionId.get()).toBe('conn-new')
   })
 
-  it('lets the newest refresh win when an older evaluation lands later', async () => {
+  it('discards an in-flight surface evaluation when $freeTierStatus resets to null', async () => {
     let finishEvaluation: (variants: Record<string, string>) => void = () => undefined
 
     evaluate.mockImplementationOnce(
       () => new Promise(resolve => (finishEvaluation = resolve))
     )
 
-    const older = refreshFreeTierStatus(
-      gateway(status({ notices: [notice({ id: 'old-scope', experiment: 'key-a' })] })),
+    await refreshFreeTierStatus(
+      gateway(status({ notices: [notice({ id: 'reset-race', placement: 'limit_card', experiment: 'key-a' })] })),
       undefined,
       'conn-old'
     )
 
-    await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(1))
-
-    await refreshFreeTierStatus(gateway(status({ notices: [] })), undefined, 'conn-new')
-
-    finishEvaluation({ 'key-a': 'treatment' })
-    await older
-
-    expect($freeTierNotices.get()).toEqual([])
-    expect($freeTierNoticeConnectionId.get()).toBeNull()
-  })
-
-  it('drops stale notices when $freeTierStatus is reset to null during evaluation', async () => {
-    let finishEvaluation: (variants: Record<string, string>) => void = () => undefined
-
-    evaluate.mockImplementationOnce(
-      () => new Promise(resolve => (finishEvaluation = resolve))
-    )
-
-    const inflight = refreshFreeTierStatus(
-      gateway(status({ notices: [notice({ id: 'reset-race', experiment: 'key-a' })] })),
-      undefined,
-      'conn-old'
-    )
-
+    const inflight = evaluateFreeTierNoticeExperiments('limit_card', 'conn-old')
     await vi.waitFor(() => expect(evaluate).toHaveBeenCalledTimes(1))
 
     $freeTierStatus.set(null)
@@ -185,6 +135,7 @@ describe('refreshFreeTierStatus notices', () => {
     await inflight
 
     expect($freeTierNotices.get()).toEqual([])
+    expect($limitCardFreeTierNotice.get()).toBeNull()
     expect($freeTierNoticeConnectionId.get()).toBeNull()
   })
 })

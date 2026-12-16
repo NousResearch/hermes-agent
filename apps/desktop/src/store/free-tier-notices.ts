@@ -205,74 +205,165 @@ export function sanitizeFreeTierNotices(notices: readonly unknown[]): FreeTierNo
 
   return next
 }
+/** Resolved viewer experiment assignments for the active notice cache. */
+export const $freeTierExperimentVariants = atom<Record<string, string>>({})
+
+let noticeGeneration = 0
+const pendingExperimentKeys = new Set<string>()
 
 /** Replace the cache: drops malformed entries, untrusted links, and expired notices. */
 export function setFreeTierNotices(notices: readonly FreeTierNotice[], ownerConnectionId?: string | null) {
-  const seen = new Set<string>()
-  const next: FreeTierNotice[] = []
+  const next = sanitizeFreeTierNotices(notices)
+  const nextOwner = next.length ? ownerKey(ownerConnectionId) : null
 
-  for (const notice of sanitizeFreeTierNotices(notices)) {
-    const key = `${notice.placement}:${notice.id}`
-
-    if (seen.has(key)) {
-      continue
-    }
-
-    seen.add(key)
-    next.push(notice)
+  if (!next.length || nextOwner !== $freeTierNoticeConnectionId.get()) {
+    noticeGeneration += 1
+    pendingExperimentKeys.clear()
+    $freeTierExperimentVariants.set({})
   }
 
   $freeTierNotices.set(next)
-  $freeTierNoticeConnectionId.set(next.length ? ownerKey(ownerConnectionId) : null)
+  $freeTierNoticeConnectionId.set(nextOwner)
 }
 
 export type ExperimentEvaluator = (experiments: readonly string[]) => Promise<Record<string, string>>
 
-/**
- * Keep the notices the viewer's experiment assignments allow.
- *
- * `evaluateExperiments` starts the viewer's conversion window, so it runs only
- * when at least one candidate is cohort-gated — never on startup, an empty
- * list, or plain copy (#169583's discipline). One batched call covers every
- * key. A notice without an `experiment` always stays; `control` (also what an
- * offline client, a signed-out viewer, a timeout, a rejection, or an older
- * server resolves to) hides treatment copy so the ordinary experience wins.
- */
-export async function filterNoticesByExperiments(
+type NoticeVariantState = 'eligible' | 'ineligible' | 'unresolved'
+
+function noticeVariantState(
+  notice: FreeTierNotice,
+  variants: Readonly<Record<string, string>>
+): NoticeVariantState {
+  if (!notice.experiment) {
+    return 'eligible'
+  }
+
+  const assigned = variants[notice.experiment]
+
+  if (assigned === undefined) {
+    return 'unresolved'
+  }
+
+  const variant = assigned || 'control'
+  const matched = notice.experimentVariant ? variant === notice.experimentVariant : variant !== 'control'
+
+  return matched ? 'eligible' : 'ineligible'
+}
+
+function pickEligibleNotice(
   notices: readonly FreeTierNotice[],
-  evaluate: ExperimentEvaluator = evaluateExperiments,
-  dismissed: ReadonlySet<string> = new Set()
-): Promise<FreeTierNotice[]> {
-  const keys = [
-    ...new Set(
-      notices
-        .filter(notice => notice.dismissible === false || !dismissed.has(freeTierNoticeDismissKey(notice)))
-        .map(notice => notice.experiment)
-        .filter((key): key is string => Boolean(key))
-    )
-  ]
+  dismissed: readonly string[],
+  variants: Readonly<Record<string, string>>,
+  now: number,
+  placement: FreeTierNoticePlacement
+): FreeTierNotice | null {
+  const putAway = new Set(dismissed)
 
-  if (!keys.length) {
-    return [...notices]
-  }
-
-  let variants: Record<string, string>
-
-  try {
-    variants = await evaluate(keys)
-  } catch {
-    variants = {}
-  }
-
-  return notices.filter(notice => {
-    if (!notice.experiment) {
-      return true
+  for (const notice of notices) {
+    if (notice.placement !== placement || !noticeStillActive(notice, putAway, now)) {
+      continue
     }
 
-    const assigned = variants[notice.experiment]
-    const variant = typeof assigned === 'string' && assigned ? assigned : 'control'
+    if (noticeVariantState(notice, variants) === 'eligible') {
+      return notice
+    }
+  }
 
-    return notice.experimentVariant ? variant === notice.experimentVariant : variant !== 'control'
+  return null
+}
+
+function nextPendingExperimentKey(
+  notices: readonly FreeTierNotice[],
+  dismissed: readonly string[],
+  variants: Readonly<Record<string, string>>,
+  now: number,
+  placement: FreeTierNoticePlacement
+): string | null {
+  const putAway = new Set(dismissed)
+
+  for (const notice of notices) {
+    if (notice.placement !== placement || !noticeStillActive(notice, putAway, now)) {
+      continue
+    }
+
+    const state = noticeVariantState(notice, variants)
+
+    // An earlier notice already occupies this placement: never evaluate hidden candidates behind it.
+    if (state === 'eligible') {
+      return null
+    }
+
+    if (state === 'unresolved' && notice.experiment) {
+      return notice.experiment
+    }
+  }
+
+  return null
+}
+
+/**
+ * Evaluate the next gated notice experiment for a surface that is actually about
+ * to show that placement.
+ *
+ * `evaluateExperiments` starts the viewer's conversion window (#169583), so it
+ * never runs during startup status reads, for a closed tray, for a different
+ * connection's chat, or for notices hidden behind an earlier eligible notice.
+ * Offline/error/missing responses resolve to `control` so treatment copy stays
+ * hidden and the ordinary experience wins.
+ */
+export async function evaluateFreeTierNoticeExperiments(
+  placement: FreeTierNoticePlacement,
+  ownerConnectionId?: string | null,
+  evaluate: ExperimentEvaluator = evaluateExperiments
+): Promise<void> {
+  if (
+    placement === 'limit_card' &&
+    ownerConnectionId !== undefined &&
+    (ownerKey(ownerConnectionId) ?? '') !== (ownerKey($freeTierNoticeConnectionId.get()) ?? '')
+  ) {
+    return
+  }
+
+  const key = nextPendingExperimentKey(
+    $freeTierNotices.get(),
+    $dismissedFreeTierNoticeIds.get(),
+    $freeTierExperimentVariants.get(),
+    $freeTierNoticeClock.get(),
+    placement
+  )
+
+  if (!key || pendingExperimentKeys.has(key)) {
+    return
+  }
+
+  const generation = noticeGeneration
+
+  pendingExperimentKeys.add(key)
+
+  let variant = 'control'
+
+  try {
+    const variants = await evaluate([key])
+    const assigned = variants?.[key]
+
+    if (typeof assigned === 'string' && assigned) {
+      variant = assigned
+    }
+  } catch {
+    variant = 'control'
+  } finally {
+    if (generation === noticeGeneration) {
+      pendingExperimentKeys.delete(key)
+    }
+  }
+
+  if (generation !== noticeGeneration) {
+    return
+  }
+
+  $freeTierExperimentVariants.set({
+    ...$freeTierExperimentVariants.get(),
+    [key]: variant
   })
 }
 
@@ -360,23 +451,24 @@ function noticeStillActive(notice: FreeTierNotice, putAway: ReadonlySet<string>,
 
 function activeNotice(placement: FreeTierNoticePlacement) {
   return computed(
-    [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeClock],
-    (notices, dismissed, now) => {
-      const putAway = new Set(dismissed)
-
-      return (
-        notices.find(
-          notice => notice.placement === placement && noticeStillActive(notice, putAway, now)
-        ) ?? null
-      )
-    }
+    [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeClock, $freeTierExperimentVariants],
+    (notices, dismissed, now, variants) =>
+      pickEligibleNotice(notices, dismissed, variants, now, placement)
   )
 }
 
 export const $trayFreeTierNotice = activeNotice('tray')
 export const $limitCardFreeTierNotice = activeNotice('limit_card')
 
+/** The next unresolved experiment key for the tray, evaluated only when the tray is open. */
+export const $pendingTrayNoticeExperiment = computed(
+  [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeClock, $freeTierExperimentVariants],
+  (notices, dismissed, now, variants) =>
+    nextPendingExperimentKey(notices, dismissed, variants, now, 'tray')
+)
+
 const ownerLimitCardNotices = new Map<string, ReadableAtom<FreeTierNotice | null>>()
+const ownerPendingLimitCardExperiments = new Map<string, ReadableAtom<string | null>>()
 
 /**
  * The limit card this chat's owner may see. A notice read from another backend
@@ -396,23 +488,56 @@ export function limitCardNoticeForOwner(
   }
 
   const store = computed(
-    [$freeTierNotices, $dismissedFreeTierNoticeIds, $freeTierNoticeConnectionId, $freeTierNoticeClock],
-    (notices, dismissed, source, now) => {
+    [
+      $freeTierNotices,
+      $dismissedFreeTierNoticeIds,
+      $freeTierNoticeConnectionId,
+      $freeTierNoticeClock,
+      $freeTierExperimentVariants
+    ],
+    (notices, dismissed, source, now, variants) => {
       if (owner !== (ownerKey(source) ?? '')) {
         return null
       }
 
-      const putAway = new Set(dismissed)
-
-      return (
-        notices.find(
-          notice => notice.placement === 'limit_card' && noticeStillActive(notice, putAway, now)
-        ) ?? null
-      )
+      return pickEligibleNotice(notices, dismissed, variants, now, 'limit_card')
     }
   )
 
   ownerLimitCardNotices.set(owner, store)
+
+  return store
+}
+
+/** The next unresolved `limit_card` experiment key for THIS chat's connection owner. */
+export function pendingLimitCardExperimentForOwner(
+  ownerConnectionId?: null | string
+): ReadableAtom<string | null> {
+  const owner = ownerKey(ownerConnectionId) ?? ''
+  const cached = ownerPendingLimitCardExperiments.get(owner)
+
+  if (cached) {
+    return cached
+  }
+
+  const store = computed(
+    [
+      $freeTierNotices,
+      $dismissedFreeTierNoticeIds,
+      $freeTierNoticeConnectionId,
+      $freeTierNoticeClock,
+      $freeTierExperimentVariants
+    ],
+    (notices, dismissed, source, now, variants) => {
+      if (owner !== (ownerKey(source) ?? '')) {
+        return null
+      }
+
+      return nextPendingExperimentKey(notices, dismissed, variants, now, 'limit_card')
+    }
+  )
+
+  ownerPendingLimitCardExperiments.set(owner, store)
 
   return store
 }

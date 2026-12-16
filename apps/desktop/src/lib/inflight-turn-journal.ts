@@ -693,15 +693,18 @@ function promptSubmissionId(message: ChatMessage): string | undefined {
   return message.submissionId || SUBMITTED_PROMPT_ID.exec(message.id)?.[1]
 }
 
-function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
-  const compatible = (message: ChatMessage) =>
+function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage, afterIndex = -1): number {
+  const compatible = (message: ChatMessage, index: number) =>
+    index > afterIndex &&
     message.role === 'user' &&
     (prompt.rowId === undefined || message.rowId === undefined || message.rowId === prompt.rowId)
   const submissionId = promptSubmissionId(prompt)
 
   // A pasted image has a blob URL in the optimistic bubble and a retained path in history.
   if (submissionId) {
-    const exact = messages.findLastIndex(message => compatible(message) && promptSubmissionId(message) === submissionId)
+    const exact = messages.findLastIndex(
+      (message, index) => compatible(message, index) && promptSubmissionId(message) === submissionId
+    )
 
     if (exact >= 0) {
       return exact
@@ -713,8 +716,8 @@ function findPromptIndex(messages: ChatMessage[], prompt: ChatMessage): number {
   const text = normalizedText(chatMessageText(prompt))
   const attachments = attachmentSignature(prompt)
   const fallback = messages.findLastIndex(
-    message =>
-      compatible(message) &&
+    (message, index) =>
+      compatible(message, index) &&
       normalizedText(chatMessageText(message)) === text &&
       attachmentSignature(message) === attachments
   )
@@ -1392,6 +1395,15 @@ export function mergeInFlightMessages(
   let tailUserIndex = tail.findLastIndex(message => message.role === 'user')
   let matchingUserIndex = -1
 
+  // Once the original submission is in history, a later correction cannot
+  // match an older turn's prompt, even if it repeats the same words.
+  const firstUserIndex = tail.findIndex(message => message.role === 'user')
+  const firstUser = tail[firstUserIndex]
+  const firstSubmissionId = firstUser && promptSubmissionId(firstUser)
+  const candidate = firstSubmissionId && firstUserIndex < tailUserIndex ? findPromptIndex(baseMessages, firstUser) : -1
+  const candidateUser = baseMessages[candidate]
+  const turnStart = candidateUser && promptSubmissionId(candidateUser) === firstSubmissionId ? candidate : -1
+
   for (let index = tailUserIndex; index >= 0; index -= 1) {
     const tailUser = tail[index]
 
@@ -1399,7 +1411,7 @@ export function mergeInFlightMessages(
       continue
     }
 
-    matchingUserIndex = findPromptIndex(baseMessages, tailUser)
+    matchingUserIndex = findPromptIndex(baseMessages, tailUser, index > firstUserIndex ? turnStart : -1)
 
     if (matchingUserIndex >= 0) {
       tailUserIndex = index

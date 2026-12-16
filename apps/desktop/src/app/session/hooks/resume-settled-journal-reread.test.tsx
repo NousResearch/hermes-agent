@@ -721,6 +721,81 @@ it('names the turn a warm activation adopts, not the one this tab last streamed'
   expect(await reopen(lost, [...settledTurn, anotherPrompt])).toContain('Only in the snapshot')
 })
 
+it.each([
+  ['owner resume', false, false],
+  ['REST fallback', true, false],
+  ['owner resume with a stored correction', false, true],
+  ['REST fallback with a stored correction', true, true]
+] as const)(
+  'keeps a repeated early correction and its partial reply on %s',
+  async (_route, fallback, storedCorrection) => {
+    const prompt = 'Describe this'
+    const correction = 'hurry up'
+    const partial = 'New image analysis'
+    const streamId = 'assistant-stream-repeated-correction'
+    const admissionId = 'adm-repeated-correction'
+    const page: SessionMessage[] = [
+      { id: 1, role: 'user', content: correction, timestamp: 1 },
+      { id: 2, role: 'assistant', content: 'Earlier final', timestamp: 2 },
+      {
+        id: 3,
+        role: 'user',
+        content: prompt,
+        timestamp: 10,
+        display_metadata: JSON.stringify({ submission_id: submissionId })
+      }
+    ]
+
+    if (storedCorrection) {
+      page.push({ id: 4, role: 'user', content: correction, timestamp: 11 })
+    }
+
+    persistInFlightTurnState({
+      awaitingResponse: false,
+      busy: true,
+      messages: [
+        { id: 'user-' + submissionId, role: 'user', parts: [textPart(prompt)], timestamp: 10 },
+        { id: 'user-11000', role: 'user', parts: [textPart(correction)], timestamp: 11 },
+        { id: streamId, role: 'assistant', parts: [textPart(partial)], pending: true }
+      ],
+      storedSessionId: storedId,
+      streamId,
+      turnAdmissionId: admissionId,
+      turnStartedAt: 10_000
+    })
+    await vi.advanceTimersByTimeAsync(500)
+    expect(readInFlightTurnJournal(storedId)).not.toBeNull()
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValue({
+      session_id: storedId,
+      messages: page,
+      pagination: { has_more: false, limit: 120, next_cursor: null, offset: 0, order: 'latest', returned: page.length }
+    })
+
+    const live = mount({
+      session_id: runtimeId,
+      resumed: storedId,
+      messages: [],
+      messages_omitted: true,
+      message_count: page.length,
+      running: true,
+      turn_started_at: 10,
+      pending: [{ admission_id: admissionId, input_id: submissionId, status: 'started' }]
+    } as SessionResumeResult)
+
+    if (fallback) {
+      live.requestGateway.mockRejectedValue(new Error('gateway RPC unavailable'))
+    }
+
+    await act(async () => {
+      await live.result.current.actions.resumeSession(storedId, true)
+    })
+
+    expect($messages.get().map(chatMessageText)).toEqual([correction, 'Earlier final', prompt, correction, partial])
+    expect(readInFlightTurnJournal(storedId)).not.toBeNull()
+  }
+)
+
 it('verifies an early-close rowId-less journal via before_cursor when session.resume fails and REST fallback succeeds', async () => {
   const promptText = 'Audit the entire release pipeline.'
 

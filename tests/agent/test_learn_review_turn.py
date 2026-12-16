@@ -135,6 +135,33 @@ def test_a_review_turn_preserves_tool_schemas_and_triggers_no_learning_side_effe
     agent._spawn_background_review.assert_called_once()
 
 
+def test_cancelled_revision_invalidates_old_approval_and_empty_files_survive_reload(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    (tmp_path / ".git").mkdir()
+    rules = tmp_path / "AGENTS.md"
+    rules.touch()
+    agent = SimpleNamespace(session_id="cancel-test")
+    answer = json.dumps({"lessons": [{"kind": "rule", "destination": "AGENTS.md", "before": "",
+                                     "after": "Use tests", "reason": "repo rule", "evidence": "user correction"}]})
+
+    def turn(mode, result):
+        token = learn_review_turn.begin_turn(agent, f"[/learn:{mode}] ...")
+        try:
+            if result:
+                shown = learn_review_turn.render_review(agent, result)
+                return " ".join(shown.split("/learn --approve ")[1].split()[:2])
+        finally:
+            learn_review_turn.end_turn(agent, token)
+
+    first = turn("propose", answer)
+    turn("revise", None)
+    assert "No pending" in learn_review_turn.approve_command(agent.session_id, first)
+    second = turn("propose", answer)
+    assert learn_review_turn.approve_command(agent.session_id, second).startswith("Saved Proposal")
+    assert rules.read_bytes() == b"Use tests"
+
+
 def test_only_the_users_approval_of_the_current_unchanged_proposal_saves_it(tmp_path, monkeypatch):
     """Propose and revise write nothing; a stale version or a target edited since review is refused;
     approving the current version saves exactly the reviewed text (record shared via HERMES_HOME)."""

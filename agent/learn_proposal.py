@@ -216,11 +216,13 @@ def exact_diff(change: StagedChange) -> str:
     return "".join(out)
 
 
-def _digest(scope: ProposalScope, version: int, nonce: str, lessons: tuple[Lesson, ...]) -> str:
+def _digest(scope: ProposalScope, version: int, nonce: str, lessons: tuple[Lesson, ...],
+            changes: tuple[StagedChange, ...]) -> str:
     body = {
         "scope": [scope.session_id, scope.profile, scope.project],
         "version": version,
         "nonce": nonce,
+        "creates": [c.creates for c in changes],
         "lessons": [[x.kind.value, x.destination, x.evidence, x.reason, x.before, x.after] for x in lessons],
     }
     raw = json.dumps(body, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -298,8 +300,12 @@ class ProposalStore:
             return None
         try:
             lessons = parse_lessons({"lessons": data["lessons"]})
-            changes = tuple(StagedChange(x.kind, x.destination, x.before, x.after, x.before == "")
-                            for x in lessons if x.kind is not LessonKind.SKIP)
+            creates = data["creates"]
+            if not isinstance(creates, list) or not all(isinstance(flag, bool) for flag in creates):
+                return None
+            edits = (x for x in lessons if x.kind is not LessonKind.SKIP)
+            changes = tuple(StagedChange(x.kind, x.destination, x.before, x.after, flag)
+                            for x, flag in zip(edits, creates, strict=True))
             view = ProposalView(scope, int(data["version"]), str(data["digest"]), lessons,
                                 tuple(exact_diff(c) for c in changes), changes)
             return _Record(view, str(data["nonce"]))
@@ -323,7 +329,7 @@ class ProposalStore:
             v = record.view
             body["last_version"] = v.version
             body["record"] = {"scope": [sid, scope.profile, scope.project], "version": v.version,
-                              "digest": v.digest, "nonce": record.nonce,
+                              "digest": v.digest, "nonce": record.nonce, "creates": [c.creates for c in v.changes],
                               "lessons": [{f: (x.kind.value if f == "kind" else getattr(x, f)) for f in _FIELDS}
                                           for x in v.lessons]}
         self._dir.mkdir(parents=True, exist_ok=True)
@@ -371,7 +377,7 @@ class ProposalStore:
             view = ProposalView(
                 scope=scope,
                 version=version,
-                digest=_digest(scope, version, nonce, lessons),
+                digest=_digest(scope, version, nonce, lessons, changes),
                 lessons=lessons,
                 diffs=tuple(exact_diff(c) for c in changes),
                 changes=changes,
@@ -404,7 +410,7 @@ class ProposalStore:
             view = record.view
             if version != view.version:
                 raise ProposalError(f"stale approval: version {version} is not current ({view.version})")
-            expected = _digest(scope, view.version, record.nonce, view.lessons)
+            expected = _digest(scope, view.version, record.nonce, view.lessons, view.changes)
             given = digest.encode("utf-8", "replace") if isinstance(digest, str) else b""
             if not secrets.compare_digest(given, view.digest.encode()) or view.digest != expected:
                 raise ProposalError("approval digest does not match the reviewed proposal")

@@ -49,7 +49,9 @@ READ_ONLY_TOOLS = frozenset({"read_file", "search_files", "skill_view", "skills_
 # it. A marker quoted mid-line (a user asking about it) is not a proposal turn.
 _MARKER_RE = re.compile(r"(?m)^[ \t]*(?:\[[^\]\n]*\][ \t]+)?\[/learn:(propose|revise)\](?=\s|$)")
 
-_active: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("learn_review_mode", default=None)
+_active: contextvars.ContextVar[tuple[str, ProposalScope, int] | None] = contextvars.ContextVar(
+    "learn_review_mode", default=None
+)
 
 _REFUSAL = (
     "{tool} is not available in a /learn proposal turn: this turn is read-only and nothing may be "
@@ -78,8 +80,13 @@ def detect_mode(user_message: Any) -> Optional[str]:
 def begin_turn(agent: Any, user_message: Any) -> contextvars.Token:
     """Set this turn's mode on the agent and the context (worker threads inherit the context)."""
     mode = detect_mode(user_message)
+    if mode is None:
+        agent._learn_review_mode = None
+        return _active.set(None)
+    scope = ProposalScope(str(getattr(agent, "session_id", "") or "default"), str(get_hermes_home()), _project_root())
+    generation = _store().begin(scope)
     agent._learn_review_mode = mode
-    return _active.set(mode)
+    return _active.set((mode, scope, generation))
 
 
 def end_turn(agent: Any, token: contextvars.Token) -> None:
@@ -88,7 +95,8 @@ def end_turn(agent: Any, token: contextvars.Token) -> None:
 
 
 def active_mode(agent: Any = None) -> Optional[str]:
-    mode = _active.get() or (getattr(agent, "_learn_review_mode", None) if agent is not None else None)
+    turn = _active.get()
+    mode = turn[0] if turn else getattr(agent, "_learn_review_mode", None)
     return mode if mode in (PROPOSE, REVISE) else None
 
 
@@ -180,13 +188,16 @@ def render_review(agent: Any, answer: Any) -> Any:
     Any revision, even an invalid one, withdraws the previous proposal so it can no longer be saved."""
     if active_mode(agent) is None or not isinstance(answer, str) or not answer:
         return answer
-    scope = ProposalScope(str(getattr(agent, "session_id", "") or "default"), str(get_hermes_home()), _project_root())
+    turn = _active.get()
+    if turn is None:
+        return "Proposal context expired. Nothing was written."
+    _, scope, generation = turn
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", answer.strip())
     try:
-        view = _store().stage(scope, json.loads(text), _reader(scope))
+        view = _store().stage(scope, json.loads(text), _reader(scope), generation=generation)
     except ValueError as exc:  # JSONDecodeError and ProposalError
         logger.info("learn proposal not staged (session=%s): %s", scope.session_id, exc)
-        _store().discard(scope)
+        _store().discard(scope, generation=generation)
         return f"{answer}\n\nProposal not staged: {exc}. Nothing was written and no earlier proposal can be saved."
     return _format_view(view)
 

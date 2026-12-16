@@ -26,7 +26,7 @@ from agent.skill_utils import (
     is_skill_support_path as _is_skill_support_path,
 )
 from tools.skills_tool_setup import (
-    SkillReadinessStatus, _build_setup_note, _capture_required_environment_variables,
+    SkillReadinessStatus, _activate_skill_dependencies, _build_setup_note, _capture_required_environment_variables,
     _get_required_environment_variables, _is_env_var_persisted, _is_remote_env_backend)
 from agent import skill_utils
 from tools import skills_tool_plugin
@@ -819,7 +819,6 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
-@_host_skills
 def _disabled_skill_error(resolved_name, skill_dir, skill_md, all_dirs) -> str | None:
     # Disabled by declared name, or by the exact path that IS this copy's load name (a same-tier
     # duplicate's row) — whatever alias reached it; an unrelated copy at that path elsewhere is not.
@@ -830,37 +829,7 @@ def _disabled_skill_error(resolved_name, skill_dir, skill_md, all_dirs) -> str |
     return None
 
 
-def _activate_skill_dependencies(frontmatter: dict) -> str | None:
-    # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
-    # Loading the skill IS the activation moment: ensure each declared
-    # pm package now so the skill's commands work when the model runs
-    # them. Failure never blocks the skill content — the note carries
-    # the remedy.
-    deps_note = None
-    declared_deps = frontmatter.get("deps") or []
-    if isinstance(declared_deps, str):
-        declared_deps = [declared_deps]
-    if isinstance(declared_deps, list) and declared_deps:
-        failed_deps = []
-        for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
-            try:
-                import pm  # health: allow PLC0415 -- optional installer only needed when activating declared deps
-
-                pm.ensure(dep)
-            except Exception as exc:
-                logger.debug("Optional skill dependency could not be installed", exc_info=True)
-                failed_deps.append(f"{dep}: {exc}")
-        if failed_deps:
-            deps_note = (
-                "Tool dependencies could not be installed — "
-                + "; ".join(failed_deps)
-                + ". Run `hermes pm install "
-                + " ".join(str(d) for d in declared_deps)
-                + "` and reload."
-            )
-    return deps_note
-
-
+@_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True,
     *, reference_only: bool = False) -> str:

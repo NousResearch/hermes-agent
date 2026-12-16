@@ -105,6 +105,7 @@ def test_preloaded_skills_never_read_host(monkeypatch):
         assert skill_commands.build_skill_invocation_message("/private-probe", task_id="t") is None
         assert build_skills_system_prompt(skills_dir_override=root) == ""
         viewed, listed = json.loads(skill_view("private_probe")), json.loads(skills_list())
+        assert not json.loads(skill_view("private_probe", reference_only=True))["success"]
     assert preloaded == ("", [], ["private_probe"]) and automatic == ("", [], [])
     assert not viewed["success"] and "not available to a hosted agent" in viewed["error"]
     assert not listed["success"] and "HOST-SKILL-PRIVATE" not in json.dumps(listed)

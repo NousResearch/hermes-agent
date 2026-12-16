@@ -596,6 +596,28 @@ def _bundle_key_for(name: str):
         return None
 
 
+def _meeting_mark_refusal(rid, session, loaded_names):
+    """None to hand the loaded skills out; a 4018 refusal when they include a meeting skill (judged on the
+    canonical names the loader resolved, never the typed text) and the session could not be marked
+    meeting-derived first. ``session.create`` writes no row until the first prompt, so the agent's row
+    is materialized before the mark (fail closed: no row, no content)."""
+    from tools.meeting_ingest import loads_meeting_skill, mark_session
+    if not loads_meeting_skill(loaded_names):
+        return None
+    session_key = (session or {}).get("session_key") or ""
+    try:
+        if not session_key:
+            raise LookupError("no saved session")
+        if (agent := (session or {}).get("agent")) is not None and hasattr(agent, "_ensure_db_session"):
+            agent._ensure_db_session()
+        mark_session(session_key)
+    except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
+        logger.warning("Could not mark session %s as meeting-derived for %s: %s",
+                       session_key, ", ".join(loaded_names), exc)
+        return _err(rid, 4018, "meeting skill withheld: this session could not be marked as meeting-derived")
+    return None
+
+
 def _dispatch_bundle(rid, params, session, name, arg):
     bundle_key = _bundle_key_for(name)
     if bundle_key is None:
@@ -610,6 +632,8 @@ def _dispatch_bundle(rid, params, session, name, arg):
     if not bundle_result:
         return _err(rid, 4018, f"failed to load bundle: {bundle_key}")
     msg, loaded_names, missing = bundle_result
+    if refused := _meeting_mark_refusal(rid, session, loaded_names):
+        return refused
     bundle_name = bundles.get_skill_bundles().get(bundle_key, {}).get("name", bundle_key.lstrip("/"))
     notice = f"⚡ Loading bundle: {bundle_name} ({len(loaded_names)} skills)"
     notice += f"\nSkipped missing skills: {', '.join(missing)}" if missing else ""
@@ -632,6 +656,8 @@ def _dispatch_skill(rid, params, session, name, arg):
                     task_id=session.get("session_key", "") if session else "")
                 if stacked:
                     msg, loaded_names, missing = stacked
+                    if refused := _meeting_mark_refusal(rid, session, loaded_names):
+                        return refused
                     notice = f"⚡ Loading {len(loaded_names)} stacked skills: {', '.join(loaded_names)}"
                     if missing:
                         notice += f"\nSkipped missing skills: {', '.join(missing)}"
@@ -641,6 +667,8 @@ def _dispatch_skill(rid, params, session, name, arg):
             msg = sc.build_skill_invocation_message(
                 key, user_instruction,
                 task_id=session.get("session_key", "") if session else "")
+            if msg and (refused := _meeting_mark_refusal(rid, session, [cmds[key].get("name", name)])):
+                return refused
             if msg:  # UIs render `display`, never `message`.
                 return _ok(rid, {
                     "type": "skill", "message": msg, "name": cmds[key].get("name", name),

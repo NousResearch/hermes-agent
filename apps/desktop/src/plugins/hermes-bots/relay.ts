@@ -567,6 +567,18 @@ function forgetDepartedRelayRoutes(connections: RelayConnection[]) {
   }
 }
 
+function pinRelayEnvelopes(pending: Map<string, RelayPin>, envelopes: RelayEnvelope[] | undefined, recovering: boolean) {
+  const before = pending.size
+
+  for (const envelope of Array.isArray(envelopes) ? envelopes : []) {
+    if (envelope.id && !pending.has(envelope.id)) {
+      pending.set(envelope.id, { mayBeAdmitted: recovering, envelope: structuredClone(envelope), pinnedAt: Date.now() })
+    }
+  }
+
+  return pending.size > before
+}
+
 /** Drain every gateway's outbox and deliver each envelope on the target
  *  connection's own socket; the reply (or error) is posted back to the
  *  sender gateway for its waiter. */
@@ -644,12 +656,7 @@ async function drainRelayOutboxes() {
 
         drainedRelayRoutes.add(routeKey)
 
-        for (const envelope of Array.isArray(res?.envelopes) ? res.envelopes : []) {
-          if (envelope.id && !pending.has(envelope.id)) {
-            pending.set(envelope.id, { mayBeAdmitted: recovering, envelope: structuredClone(envelope), pinnedAt: Date.now() })
-            claimedNew = true
-          }
-        }
+        claimedNew = pinRelayEnvelopes(pending, res?.envelopes, recovering) || claimedNew
 
         // Every claimed-but-unACKed envelope rides again: a delivery that
         // settled without an exact identity, or whose ACK was lost, retries
@@ -679,14 +686,18 @@ async function drainRelayOutboxes() {
 
     scheduleRelayFollowUp(connections, claimedNew)
   } finally {
-    if (generation === relay.rosterGeneration) {relay.drainBusy = false}
+    finishRelayDrain(generation)
+  }
+}
 
-    if (generation === relay.rosterGeneration && relay.drainRerun && !relay.disposed) {
-      // Envelopes signaled mid-drain: schedule one follow-up pass (debounced)
-      // instead of leaving them to the interval poll.
-      relay.drainRerun = false
-      scheduleRelayPushDrain()
-    }
+function finishRelayDrain(generation: number) {
+  if (generation !== relay.rosterGeneration) {return}
+
+  relay.drainBusy = false
+  if (relay.drainRerun && !relay.disposed) {
+    // A push raced the drain. Don't leave the new mail until the next tick.
+    relay.drainRerun = false
+    scheduleRelayPushDrain()
   }
 }
 
@@ -699,7 +710,7 @@ function scheduleRelayFollowUp(connections: RelayConnection[], claimedNew: boole
     return
   }
 
-  if (relay.disposed || (relay.followUpTimer !== null && !claimedNew)) {
+  if (relay.disposed || (relay.followUpTimer !== null && (!claimedNew || relay.followUpDelayMs === 2 * RELAY_FOLLOW_UP_MIN_MS))) {
     return
   }
 

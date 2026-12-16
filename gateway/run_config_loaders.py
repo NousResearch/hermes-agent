@@ -76,8 +76,9 @@ def _profile_channel_overrides(home: Path, platform: Platform):
 
 
 DEFAULT_HUMAN_DELAY_RANGE_MS: tuple[int, int] = (800, 2500)
+DEFAULT_MAX_CONCURRENT_TASKS: int = 3
 
-_BUSY_INPUT_MODES = {"interrupt", "queue", "steer"}
+_BUSY_INPUT_MODES = {"interrupt", "queue", "steer", "concurrent"}
 
 
 def streaming_config_for_source(runner, source):
@@ -447,7 +448,26 @@ class GatewayConfigLoadersMixin:
     def _load_busy_input_mode(cls) -> str:
         """Gateway drain-time busy-input behavior from env/config (default ``interrupt``)."""
         mode = cls._env_or_cfg_str("HERMES_GATEWAY_BUSY_INPUT_MODE", "display", "busy_input_mode").lower()
-        return mode if mode in {"queue", "steer"} else "interrupt"
+        return mode if mode in _BUSY_INPUT_MODES else "interrupt"
+
+    @staticmethod
+    def _load_max_concurrent_tasks() -> int:
+        """Load ``display.max_concurrent_tasks`` from config.yaml (default 3)."""
+        from gateway.run import _load_gateway_config
+        raw = cfg_get(_load_gateway_config(), "display", "max_concurrent_tasks", default=None)
+        if raw is None or raw == "":
+            return DEFAULT_MAX_CONCURRENT_TASKS
+        try:
+            val = int(raw)
+            if val > 0:
+                return val
+        except (TypeError, ValueError):
+            pass
+        logger.warning(
+            "display.max_concurrent_tasks=%r is not a positive integer; using %d",
+            raw, DEFAULT_MAX_CONCURRENT_TASKS,
+        )
+        return DEFAULT_MAX_CONCURRENT_TASKS
 
     @classmethod
     def _load_busy_text_mode(cls) -> str:

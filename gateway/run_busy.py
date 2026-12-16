@@ -1202,6 +1202,8 @@ class GatewayBusySessionMixin:
         if getattr(event, "internal", False):
             self._queue_or_replace_pending_event(session_key, event)
             return True
+        if effective_mode == "concurrent":
+            return await self._spawn_concurrent_task(event, session_key, adapter)
         if (
             event.message_type == MessageType.TEXT
             and self._effective_busy_text_mode(event.source) == "queue"
@@ -1393,11 +1395,18 @@ class GatewayBusySessionMixin:
         processes = chat_process_ids(  # before the slot is released: the next turn's stay
             {quick_key}, (getattr(self._running_agents.get(quick_key), "session_id", None),))
         await _busy_accepted()
+        concurrent_cancelled = self.cancel_concurrent_tasks(quick_key)
         await self._interrupt_and_clear_session(
             quick_key, source, interrupt_reason=_INTERRUPT_REASON_STOP, invalidation_reason="stop_command",
         )
         logger.info("STOP for session %s — agent interrupted, session lock released", quick_key)
-        return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+        reply = stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
+        if concurrent_cancelled:
+            if hasattr(reply, "text"):
+                reply = type(reply)(f"{reply.text}\n已取消 {concurrent_cancelled} 个并发任务。")
+            else:
+                reply = f"{reply}\n已取消 {concurrent_cancelled} 个并发任务。"
+        return reply
 
     async def _busy_new_command(self, event: MessageEvent, quick_key: str, source):
         # /reset and /new bypass the running-agent guard (else they'd queue as user text and replay

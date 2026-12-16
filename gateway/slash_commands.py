@@ -541,6 +541,7 @@ class GatewaySlashCommandsMixin(
         revoked = self._revoke_slash_confirm_for_stop(event, *pre_keys)
         session_entry = await self.async_session_store.get_or_create_session(source)
         session_key = session_entry.session_key
+        concurrent_cancelled = self.cancel_concurrent_tasks(session_key)
         # A turn the app started while the chat was elsewhere still runs on its own key (/resume).
         run_key = chat_running_key(self, session_key, session_entry)
         processes = chat_process_ids(  # before any yield: a later turn's stay
@@ -590,8 +591,14 @@ class GatewaySlashCommandsMixin(
         from agent.subagents.background import interrupt_for_session
         interrupted = interrupt_for_session(session_key=session_key, reason="stop_command",
                                             parent_session_id=str(getattr(session_entry, "session_id", "") or ""))
-        if (killed := await stop_chat_processes(processes)) or interrupted or revoked:
-            return stopped_reply("gateway.stop.stopped", killed)
+        if (killed := await stop_chat_processes(processes)) or interrupted or revoked or concurrent_cancelled:
+            reply = stopped_reply("gateway.stop.stopped", killed)
+            if concurrent_cancelled:
+                if hasattr(reply, "text"):
+                    reply = type(reply)(f"{reply.text}\n已取消 {concurrent_cancelled} 个并发任务。")
+                else:
+                    reply = f"{reply}\n已取消 {concurrent_cancelled} 个并发任务。"
+            return reply
         # A platform status indicator can still be stuck —
         # e.g. Slack's persistent assistant.threads.setStatus survives a gateway restart or a turn
         # that died without a final send.

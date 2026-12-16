@@ -3099,13 +3099,14 @@ def _instantiate_builtin_adapter(platform: Platform, config: Any) -> Optional[Ba
     return adapter_cls(config)
 
 
+from gateway.run_concurrent import GatewayConcurrentMixin
 from gateway.run_runtime_init import GatewayRuntimeInitMixin
 
 
 class GatewayRunner(
     GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, GatewaySlashCommandsMixin,
     GatewayVoiceMixin, GatewayAdapterLifecycleMixin, GatewayTopicThreadsMixin, GatewayTurnMixin,
-    GatewayShutdownMixin, GatewayBusySessionMixin, GatewayConfigLoadersMixin, GatewayStartupMixin,
+    GatewayShutdownMixin, GatewayBusySessionMixin, GatewayConcurrentMixin, GatewayConfigLoadersMixin, GatewayStartupMixin,
     GatewaySessionWatchersMixin, GatewayNotificationsMixin, GatewayInboundMixin, GatewayGoalsMixin,
     GatewayAgentCacheMixin, GatewayRuntimeInitMixin, GatewayProfileReconcileMixin, GatewayPluginRewireMixin):
     """Main gateway controller: manages adapter lifecycles, routes messages to/from the agent."""
@@ -3119,6 +3120,7 @@ class GatewayRunner(
 
     # Class-level defaults so partial construction in tests doesn't blow up on attribute access.
     _busy_input_mode: str = "interrupt"
+    _max_concurrent_tasks: int = 3
     _busy_text_mode: str = "interrupt"
     _restart_drain_timeout: float = DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
     _restart_after_turn_timeout: float = DEFAULT_GATEWAY_RESTART_AFTER_TURN_TIMEOUT
@@ -3781,6 +3783,33 @@ class GatewayRunner(
             lambda: concurrent.futures.ThreadPoolExecutor(
                 max_workers=_HOUSEKEEPING_MAX_WORKERS, thread_name_prefix="hermes-gateway-hk"))
 
+    def _get_concurrent_executor(self) -> concurrent.futures.Executor:
+        """Return the executor for concurrent busy_input_mode tasks, sized to ``_max_concurrent_tasks``."""
+        max_workers = max(1, int(getattr(self, "_max_concurrent_tasks", 3) or 3))
+        return GatewayRunner._get_or_create_pool(
+            self, "_concurrent_executor",
+            lambda: concurrent.futures.ThreadPoolExecutor(
+                max_workers=max_workers, thread_name_prefix="concurrent"))
+
+    def _shutdown_concurrent_executor(self, drain_timeout: float = 0.0) -> int:
+        """Stop ``_concurrent_executor`` and join its worker threads up to *drain_timeout*."""
+        lock = getattr(self, "_executor_lock", None)
+        if lock is not None:
+            with lock:
+                executor = getattr(self, "_concurrent_executor", None)
+                self._concurrent_executor = None
+        else:
+            executor = getattr(self, "_concurrent_executor", None)
+            self._concurrent_executor = None
+        workers = GatewayRunner._stop_pool(executor)
+        deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
+        for worker in workers:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            worker.join(remaining)
+        return sum(1 for worker in workers if worker.is_alive())
+
     @staticmethod
     def _stop_pool(executor) -> list:
         """Shut ``executor`` down without waiting; return its threads to join (`_threads` absent on test doubles)."""
@@ -3807,11 +3836,17 @@ class GatewayRunner(
             self._executor = None
             housekeeping = getattr(self, "_housekeeping_executor", None)
             self._housekeeping_executor = None
+            concurrent_exec = getattr(self, "_concurrent_executor", None)
+            self._concurrent_executor = None
         # Housekeeping workers run SessionDB writes too (session finalize, agent cleanup), so a wedged
         # one is exactly the mid-write worker the #101093 skip-close heuristic exists for. Both pools
         # are therefore joined under the SAME drain deadline and both contribute to the live count.
         # Class-qualified: run_shutdown and tests invoke these unbound on a duck-typed `self`.
-        workers = GatewayRunner._stop_pool(executor) + GatewayRunner._stop_pool(housekeeping)
+        workers = (
+            GatewayRunner._stop_pool(executor)
+            + GatewayRunner._stop_pool(housekeeping)
+            + GatewayRunner._stop_pool(concurrent_exec)
+        )
         deadline = time.monotonic() + max(float(drain_timeout or 0.0), 0.0)
         for worker in workers:
             remaining = deadline - time.monotonic()

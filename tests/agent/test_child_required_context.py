@@ -86,3 +86,52 @@ def test_missing_or_oversize_manifest_stops_and_marker_text_declares_nothing():
     plain = _compressor()
     _compress(plain, _transcript(["gone-skill"]))
     assert stop_message(MagicMock(context_compressor=plain)) is None
+
+
+def test_summary_failure_fallback_and_anti_growth_salvage_keep_the_restored_body():
+    """Summarizer down -> static fallback handoff still restores the body; the commit-site salvage that elides a long
+    handoff to its head keeps the restored section (appended last) instead of cutting it off."""
+    from agent.context_compressor import salvage_grown_transcript
+    _make_skill("required-skill", "REQUIRED-RULE-7: field ids are integers " + "keep " * 600)
+    comp = _compressor(["required-skill"])
+    with patch("agent.context_compressor.call_llm", side_effect=RuntimeError("summarizer exploded")):
+        failed = comp.compress(_transcript(["required-skill"]), force=True)
+    assert comp._last_summary_fallback_used is True
+    assert _texts(failed).count("REQUIRED-RULE-7: field ids are integers") == 1
+    long_summary = MagicMock()
+    long_summary.choices = [MagicMock()]
+    long_summary.choices[0].message.content = "## Goal\nFix the schema.\n" + "finding " * 3000
+    original = _transcript(["required-skill"])
+    with patch("agent.context_compressor.call_llm", return_value=long_summary):
+        compressed = _compressor(["required-skill"]).compress(original, force=True)
+    salvaged = salvage_grown_transcript(original, compressed, budget=10**9)
+    assert salvaged is not None and _texts(salvaged).count("REQUIRED-RULE-7: field ids are integers") == 1
+    assert RESTORED_HEADING in _texts(salvaged)
+
+
+def test_provider_413_retry_sends_the_restored_body(monkeypatch):
+    """A 413 overflow retry compacts through the real compressor; the retried request carries the required body."""
+    import time as _time
+    from tests.agent.test_413_compression import _make_413_error, _mock_response, _new_test_agent
+    monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
+    _make_skill("required-skill", "REQUIRED-RULE-7: field ids are integers")
+    agent = _new_test_agent()
+    agent.context_compressor.required_context = RequiredContext(["required-skill"])
+    agent.context_compressor.pin_task_turn = True
+    sent = []
+
+    def create(**kwargs):
+        sent.append(_texts(kwargs["messages"]))
+        if len(sent) == 1:
+            raise _make_413_error()
+        return _mock_response(content="done", finish_reason="stop")
+
+    agent.client.chat.completions.create.side_effect = create
+    history = _transcript(["required-skill"])[1:-1]
+    with (patch.object(agent, "_persist_session"), patch.object(agent, "_save_trajectory"),
+          patch.object(agent, "_cleanup_task_resources"), patch("agent.context_compressor.call_llm",
+          return_value=MagicMock(choices=[MagicMock(message=MagicMock(content="## Goal\nFix the schema."))]))):
+        result = agent.run_conversation("continue the schema fix", conversation_history=history)
+    assert result["completed"] is True and len(sent) == 2
+    assert "[CONTEXT COMPACTION" in sent[1] and len(sent[1]) < len(sent[0])
+    assert sent[1].count("REQUIRED-RULE-7: field ids are integers") == 1

@@ -92,6 +92,17 @@ class RequiredContext:
         return f"{summary}\n\n{RESTORED_HEADING}\n" + "\n\n".join(parts)
 
 
+def split_restored(content: str, end_marker: str) -> tuple[str, str]:
+    """``(content without the restored section, the section)``. The section is the last ``RESTORED_HEADING`` block,
+    up to *end_marker* or the end of *content*, so a cut that elides a long handoff can keep it whole."""
+    start = content.rfind(f"\n\n{RESTORED_HEADING}\n")
+    if start < 0:
+        return content, ""
+    end = content.find(end_marker, start)
+    end = len(content) if end < 0 else end
+    return content[:start] + content[end:], content[start:end]
+
+
 def stop_message(agent: Any) -> Optional[str]:
     """Pre-inference verdict for *agent*: None unless it is a child holding a failed manifest."""
     cc = getattr(agent, "context_compressor", None)

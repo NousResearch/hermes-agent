@@ -228,11 +228,16 @@ def without_skill_safety_rule(content: str) -> str:
 
 def elide_keeping_skill_safety_rule(content: str, limit: int) -> str:
     """``elide(content, limit)`` that keeps an attached rule: the head-only cut would drop it from a long handoff
-    while marker rows beside it survive (anti-growth salvage)."""
+    while marker rows beside it survive (anti-growth salvage). A delegated child's restored required references
+    (appended last, already within their own budget) are kept whole for the same reason."""
     from agent.compression_marker import elide
+    from agent.context_compressor import _SUMMARY_END_MARKER
+    from agent.subagents.required_context import split_restored
+    content, restored = split_restored(content, _SUMMARY_END_MARKER)
     if SKILL_SAFETY_RULE not in content:
-        return elide(content, limit)
-    return elide(without_skill_safety_rule(content), limit - len(_SKILL_SAFETY_SUFFIX)) + _SKILL_SAFETY_SUFFIX
+        return elide(content, limit - len(restored)) + restored
+    rule = _SKILL_SAFETY_SUFFIX + restored
+    return elide(without_skill_safety_rule(content), limit - len(rule)) + rule
 
 
 def with_pruned_row_skill_safety_rule(original: list[dict[str, Any]], pruned: list[dict[str, Any]]) -> list[dict[str, Any]]:

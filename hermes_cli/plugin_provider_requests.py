@@ -21,7 +21,9 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlsplit
 
+from agent.proxy_bypass import is_loopback_host
 from hermes_cli.urllib_security import url_origin
 
 
@@ -155,6 +157,22 @@ def _detached(exc: BaseException) -> BaseException:
     return exc.with_traceback(None)
 
 
+def _refuse_unsafe_transport(provider: str, url: str) -> None:
+    """Refuse before any credential is resolved: plaintext ``http`` off loopback, and URL userinfo.
+
+    An operator's Portal override may name any HTTPS host (staging, dev), so the origin allowlist alone
+    does not keep the bearer off the network in clear text. Userinfo would make httpx replace the
+    attached bearer with Basic auth, so it is refused for predictable semantics."""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if parts.username is not None or parts.password is not None:
+        raise PermissionError(f"Refusing to send the {provider} sign-in to a URL with userinfo")
+    if not (scheme == "https" or (scheme == "http" and is_loopback_host(parts.hostname))):
+        raise PermissionError(
+            f"Refusing to send the {provider} sign-in to {scheme or '(no scheme)'}://{parts.hostname or ''}: "
+            "use https:// (plaintext http:// only for localhost)")
+
+
 def declared_auth_providers(manifest: Mapping[str, Any]) -> list[str]:
     """``requires_auth`` from a manifest dict: the providers whose sign-in the plugin uses."""
     raw = (manifest or {}).get("requires_auth")
@@ -196,6 +214,7 @@ def credentialed_provider_request(
     plugin_dir = _calling_plugin_dir()
     if plugin_dir is None:
         raise PermissionError("credentialed_provider_request must be called from an installed plugin's code")
+    _refuse_unsafe_transport(provider, url)
     # The plugin's own oauth: entry first, so a core provider added later under the same id cannot take it over.
     spec = _plugin_oauth_spec(plugin_dir, provider)
     if spec is None:

@@ -17,9 +17,9 @@ from hermes_cli.gateway_client import GatewayClient
 class Owner:
     """One gateway instance: answers the canonical RPCs ACP uses and records them."""
 
-    def __init__(self, profile_id, epoch, *, die_on_submit=None, retire_on_submit=False):
+    def __init__(self, profile_id, epoch, *, die_on_submit=None, retire_on_submit=False, retire_on=()):
         self.profile_id, self.epoch, self.die_on_submit = profile_id, epoch, die_on_submit
-        self.retire_on_submit = retire_on_submit
+        self.retire_on_submit, self.retire_on = retire_on_submit, retire_on
         self.calls, self.configs = [], []
         self.server = None
 
@@ -33,7 +33,7 @@ class Owner:
             if method == "prompt.submit" and self.die_on_submit == "before_ack":
                 await ws.close()  # the owner dies with the submit in flight
                 return
-            if method == "prompt.submit" and self.retire_on_submit:
+            if method in self.retire_on or (method == "prompt.submit" and self.retire_on_submit):
                 # Authority retired in place: refused before admission, socket stays open.
                 await ws.send(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "error": {
                     "code": 4001, "message": "runtime_retired", "data": {"reason": "runtime_retired"}}}))
@@ -133,6 +133,35 @@ async def test_prompt_reattaches_when_the_owner_retires_the_connection_in_place(
         texts = [call.kwargs["update"].content.text for call in agent._conn.session_update.await_args_list
                  if call.kwargs["update"].session_update == "agent_message_chunk"]
         assert texts.count("AFTER-RESTART") == 1
+    finally:
+        await agent.aclose()
+        for owner in owners:
+            owner.server.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("verb", ["session.info", "session.resume"])
+async def test_load_reattaches_when_the_owner_retired_the_connection(monkeypatch, verb):
+    """The load path retries a verb refused ``runtime_retired`` on a successor: a retired
+    authority refusing ``session.info``/``session.resume`` must re-attach, not brick the load."""
+    agent = GatewayACPAgent()
+    agent._conn = AsyncMock()
+    home = str(agent._home)
+    owners = [Owner(home, "first", retire_on=(verb,)), Owner(home, "second")]
+    for owner in owners:
+        owner.server = await serve(owner.handler, "127.0.0.1", 0)
+    order = iter(owners)
+
+    @asynccontextmanager
+    async def connect_gateway():
+        async with connect(next(order).url) as ws:
+            async with GatewayClient(ws) as client:
+                yield client
+
+    monkeypatch.setattr(server, "connect_gateway", connect_gateway)
+    try:
+        await asyncio.wait_for(agent.load_session(cwd="/", session_id="s"), 5)
+        assert agent._snapshots["s"]["replay_epoch"] == "second"
     finally:
         await agent.aclose()
         for owner in owners:

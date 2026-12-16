@@ -263,6 +263,8 @@ def start_draft(ws: Path, aid: str, owner: str | None = None, due: str | None = 
         if row["draft_of"]:  # already started, here or on a duplicate
             group = next(p for p in proposals(ws) if p["id"] == row["draft_of"])
             draft = _current_draft(ws, group["id"], group["revision"])
+            if draft is None:
+                raise Refused("The draft changed. Reload the proposals and review again.", 409)
             changed = [f for f, v in (("owner", owner), ("due", due))
                        if v is not None and (v.strip() if f == "owner" else v) != draft["action"][f]]
             if changed:

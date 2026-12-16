@@ -128,7 +128,8 @@ def relist_now(account: Account, session: Session, is_self: SelfIdentity) -> Non
 
 
 def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
-    """Start the install account's listing at boot or after sign-in, even with no Machines page open."""
+    """Start the install account's listing without waiting (a Nous sign-in just completed), under
+    the default profile's scope, so its machines are saved with no Machines page open."""
     with accounts.default_scope():
         # Resolving a fresh token takes the auth store lock, even on a read-only install.
         if accounts.install_signed_out():

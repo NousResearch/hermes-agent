@@ -272,6 +272,12 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
     from agent.subagents.resumable import continuable_of
     now = time.time()
     recoveries, promised_ids = [], set()
+    # Expiry ends manual continuation, not the scheduler's obligation to report once.
+    owed: dict[str, dict[str, Any]] = {}
+    for child in ledger.list_auto_resume_candidates(owed_only=True):
+        unit = child.document.get("unit_id")
+        if isinstance(unit, str):
+            owed.setdefault(unit, {})[child.subagent_id] = child.document
     for row in ledger.list_inflight_delegations():
         if alive(row.owner_pid, row.owner_started_at):
             continue
@@ -300,21 +306,23 @@ def _recoveries(ledger, alive: Callable[[Any, Any], bool], recovered: dict[str, 
             from agent.subagents.auto_resume import boot_notice
             notice, promised = boot_notice(records, recovered)
             promised_ids.update(promised)
-            # A child still running at owner exit has no partial to identify its slot.
-            slots = {r["task_index"]: r for r in recovered_results or () if r.get("status") == "unknown"}
-            for sid, auto in promised.items():
-                if entry := slots.get(records[sid].get("task_index")):
-                    entry.update(subagent_id=sid, waiting_to_resume=True)
-                    if auto:
-                        entry["auto_resume"] = auto
             error += notice or (
                 " Its subagents can be continued on their own conversation and worktree: "
                 "delegate_task(action='continue', subagent_id=..., message=...); check git state and the "
                 "last tool before re-running side effects.")
+        reports = {**owed.get(delegation_id, {}), **{sid: records[sid] for sid in promised}}
+        if reports:
+            # A child still running at owner exit has no partial to identify its slot.
+            slots = {r["task_index"]: r for r in recovered_results or () if r.get("status") == "unknown"}
+            for sid, record in reports.items():
+                if entry := slots.get(record.get("task_index")):
+                    entry.update(subagent_id=sid, waiting_to_resume=True)
+                    if auto := promised.get(sid):
+                        entry["auto_resume"] = auto
             n_tasks = len(task.get("task_indexes") or task.get("goals") or [0])
             finished = any(r.get("status") != "unknown" and not waiting_on_resume(r) for r in recovered_results or ())
-            silent = len(promised) >= n_tasks and not finished  # the scheduler reports each child: no wake
-            diagnostics.update({"waiting_to_resume": list(promised)} if silent else {})
+            silent = len(reports) >= n_tasks and not finished  # the scheduler reports each child: no wake
+            diagnostics.update({"waiting_to_resume": list(reports)} if silent else {})
         event = {
             "type": "async_delegation", "delegation_id": delegation_id, "session_key": row.origin_session,
             "origin_ui_session_id": row.origin_ui_session_id, "origin_session_id": row.origin_session_id or "",

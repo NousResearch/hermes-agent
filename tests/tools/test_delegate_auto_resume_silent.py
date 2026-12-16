@@ -120,6 +120,27 @@ def test_boot_keeps_a_recorded_batch_stop_silent_until_its_promised_outcome(tmp_
     assert [e["results"][0]["subagent_id"] for e in _events(unit)] == [sid]
 
 
+@pytest.mark.parametrize("swept", [False, True])
+def test_boot_leaves_expired_promises_to_the_scheduler(tmp_path, swept):
+    from agent.subagents.background import restore_undelivered_completions
+    from agent.subagents.auto_resume import tick
+    _enable()
+    parent = _parent()
+    sid, unit = _silent_stop(tmp_path, parent)
+    _sql(parent, "UPDATE async_delegations SET state='running', owner_pid=NULL, delivery_state='pending', "
+                 "result_json=NULL WHERE delegation_id=?", (unit,))
+    if swept:
+        _expire(parent, sid)
+    else:
+        _sql(parent, "UPDATE resumable_subagents SET expires_at=1 WHERE subagent_id=?", (sid,))
+    restore_undelivered_completions(process_registry.completion_queue)
+    assert _events(unit) == []
+    for _ in range(2):
+        tick(lambda *args: None, capacity=0)
+    events = _events(unit)
+    assert len(events) == 1 and "expired" in events[0]["results"][0]["error"]
+
+
 def test_pool_refusal_refunds_an_automatic_attempt(tmp_path):
     from agent.subagents.auto_resume import tick
     _enable()

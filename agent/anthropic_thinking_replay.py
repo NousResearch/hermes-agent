@@ -23,10 +23,10 @@ import hashlib
 import logging
 from typing import Any
 
+from persistence.workers.vocabulary import ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY
 
 logger = logging.getLogger(__name__)
 
-_MODEL_CONFIG_KEY = "_anthropic_rejected_thinking"
 _THINKING_TYPES = frozenset({"thinking", "redacted_thinking"})
 _CARRIERS = ("reasoning_details", "anthropic_content_blocks", "_anthropic_content_blocks")
 
@@ -61,7 +61,7 @@ def rejected_thinking_fingerprints(session_db: Any, session_id: Any, *, persiste
     if not session_id or not callable(getter):
         return set()
     try:
-        raw = getter(session_id, _MODEL_CONFIG_KEY, [])
+        raw = getter(session_id, ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY, [])
     except Exception:
         logger.debug("Anthropic thinking suppression restore failed", exc_info=True)
         return set()
@@ -107,7 +107,7 @@ def _persist(agent: Any, rejected: set[str]) -> None:
     if not session_id or not callable(patcher):
         return
     try:
-        patcher(session_id, {_MODEL_CONFIG_KEY: sorted(rejected)})
+        patcher(session_id, {ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY: sorted(rejected)})
     except Exception:
         logger.debug("Anthropic thinking suppression persist failed", exc_info=True)
 

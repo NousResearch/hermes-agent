@@ -24,7 +24,8 @@ from typing import Callable, Dict, Any, List, Optional
 
 import copy
 
-from hermes_constants import display_hermes_home, get_hermes_dir
+from agent.file_safety import get_write_denied_error, is_write_approval_required
+from hermes_constants import get_hermes_dir
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ from speech.command_provider import (
     BUILTIN_TTS_PROVIDERS, _configured_command_tts_output_path, _generate_command_tts,
     _get_command_tts_output_format, _is_command_tts_voice_compatible, _resolve_command_provider_config)
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
+from utils import is_truthy_value
 from speech.synthesis.delivery import (
     _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
     _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
@@ -83,7 +85,26 @@ _import_edge_tts = _sdk_importer("edge_tts", feature=_SDK_ON_DEMAND["edge"][0])
 _import_elevenlabs = _sdk_importer("elevenlabs.client", "ElevenLabs", feature=_SDK_ON_DEMAND["elevenlabs"][0])
 _import_openai_client = _sdk_importer("openai", "OpenAI")
 _import_mistral_client = _sdk_importer("mistralai.client", "Mistral", feature=_SDK_ON_DEMAND["mistral"][0])
-_import_sounddevice = _sdk_importer("sounddevice")
+
+
+class PortAudioInitError(OSError):
+    """PortAudio is installed but ``Pa_Initialize()`` failed (no reachable audio backend)."""
+
+
+def _import_sounddevice() -> Any:
+    """sounddevice, raising OSError when PortAudio is missing OR cannot start.
+
+    sounddevice runs ``Pa_Initialize()`` at import; with no reachable audio backend (headless box,
+    no PulseAudio server) that raises ``PortAudioError``, a plain ``Exception``. Every audio probe
+    catches ``(ImportError, OSError)``, so it is re-raised as :class:`PortAudioInitError`."""
+    try:
+        return importlib.import_module("sounddevice")
+    except (ImportError, OSError):
+        raise
+    except Exception as exc:  # health: allow BLE001 -- PortAudioError subclasses Exception only
+        raise PortAudioInitError(f"PortAudio could not be initialized: {exc}") from exc
+
+
 _import_kittentts = _sdk_importer("kittentts", "KittenTTS")
 _import_piper = _sdk_importer("piper", "PiperVoice")  # piper-tts wheels embed espeak-ng
 
@@ -134,7 +155,11 @@ def _load_tts_config() -> dict[str, Any]:
 
 def _get_provider(tts_config: dict[str, Any]) -> str:
     """Configured provider or the free default (inference credentials never imply consent to paid
-    speech); ``nous`` is serviced by the OpenAI path through the managed openai-audio gateway."""
+    speech); ``nous`` is serviced by the OpenAI path through the managed openai-audio gateway.
+    Legacy ``use_gateway: true`` is that same managed selection whatever ``provider`` says, as
+    ``read_selection`` and the Nous status read it: synthesis must take the route status shows."""
+    if is_truthy_value(tts_config.get("use_gateway"), default=False):
+        return "openai"
     provider = (tts_config.get("provider") or DEFAULT_PROVIDER).lower().strip()
     return "openai" if provider == NOUS_MANAGED_PROVIDER else provider
 
@@ -353,11 +378,14 @@ def _resolve_output_base(
         file_path = Path(output_path).expanduser()
         if command_provider_config is not None:
             file_path = _configured_command_tts_output_path(file_path, command_provider_config)
-        from agent.file_safety import is_write_approval_required, is_write_denied
-        if is_write_denied(str(file_path)) or is_write_approval_required(str(file_path)):
-            return None, _error_json(
-                f"output_path targets a protected credential or system path: "
-                f"{file_path}. Choose a normal audio output location.")
+        # The denial's own class (outside HERMES_WRITE_SAFE_ROOT, a credential file, needs
+        # approval): one "protected credential" message for all of them misled the caller.
+        denied = get_write_denied_error(str(file_path), verb="TTS write")
+        if denied is None and is_write_approval_required(str(file_path)):
+            denied = (f"TTS write denied: '{file_path}' requires explicit approval. "
+                      "Choose a normal audio output location.")
+        if denied is not None:
+            return None, _error_json(denied)
     else:
         if command_provider_config is not None:
             ext = _get_command_tts_output_format(command_provider_config)
@@ -639,11 +667,8 @@ def _output_path_description(home: str) -> str:
 
 
 def _tts_schema_overrides() -> dict:
-    """Rebuild the ``output_path`` default hint from the ACTIVE profile at every get_definitions():
-    the multiplexed gateway serves every profile from one process, so a path baked in at import
-    would name the launch profile's home for everyone else (#95685)."""
+    """The ElevenLabs voice-selection surface, only while ElevenLabs is the configured provider."""
     params = copy.deepcopy(TTS_SCHEMA["parameters"])
-    params["properties"]["output_path"]["description"] = _output_path_description(display_hermes_home())
     if not elevenlabs_voice_selection_active():
         return {"parameters": params}
     from tools.tts_elevenlabs_voices import FIND_VOICES_SCHEMA

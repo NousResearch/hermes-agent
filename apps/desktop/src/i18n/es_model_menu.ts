@@ -28,6 +28,11 @@ export const esModelMenu = {
   modelResets: (time: string) => `vuelve a las ${time}`,
   modelLimitedTip: (time: string) =>
     `Este modelo alcanzó su propio límite y vuelve a las ${time}. Los demás modelos de aquí siguen funcionando.`,
+  allowanceUsed: (percent: string) => `${percent} % usado`,
+  allowanceRemaining: (percent: string) => `${percent} % restante`,
+  modelShares: 'Proporción de uso por modelo',
+  usageUnavailable: 'Uso no disponible temporalmente',
+  usageLastKnown: (percent: number, ago: string) => `${percent}% restante, lectura ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `Queda ${percent} % · se restablece ${time}` : `Queda ${percent} %`,
   poolAccounts: (count: number) => `${count} ${count === 1 ? 'cuenta' : 'cuentas'}`,

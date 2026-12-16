@@ -25,6 +25,13 @@ interface RpcErrorShape {
 const rpcShape = (err: unknown): RpcErrorShape =>
   err instanceof Error ? { code: (err as { code?: number }).code, message: err.message } : {}
 
+/** A gateway refusal's structured data: its `reason` and its trimmed human `detail` (`''` when absent). */
+const rpcData = (err: unknown): { detail: string; reason?: unknown } => {
+  const data = (err as { data?: { detail?: unknown; reason?: unknown } } | null)?.data
+
+  return { detail: typeof data?.detail === 'string' ? data.detail.trim() : '', reason: data?.reason }
+}
+
 const detailLine = (raw: string | undefined): string | null => {
   const text = (raw ?? '').replace(/\s+/g, ' ').trim()
 
@@ -183,23 +190,23 @@ export const describeRpcError = (err: unknown): string => {
     }
   }
 
-  return text
+  // A canonical refusal's message is its bare reason; the human words ride in `data.detail`.
+  const { detail, reason } = rpcData(err)
+
+  return detail && text === reason ? `${text}\n${detail}` : text
 }
 
 /** The shared owner's slash.exec refuses every command outside its reviewed reads with
  *  `unsupported_command` (gateway/session_commands.py): name the command, as the classic CLI does. */
-export const isUnsupportedCommand = (err: unknown): boolean =>
-  (err as { data?: { reason?: string } } | null)?.data?.reason === 'unsupported_command'
+export const isUnsupportedCommand = (err: unknown): boolean => rpcData(err).reason === 'unsupported_command'
 
 /** The shared owner refuses `!cmd` / `{!cmd}` for a session whose terminal backend is not local
  *  (gateway/session_shell.py): the command would run on the gateway host, outside the session's
  *  sandbox. Name the backend and point at the agent; other errors read as describeRpcError. */
 export const describeShellExecError = (err: unknown): string => {
-  const data = (err as { data?: { detail?: unknown; reason?: unknown } } | null)?.data
+  const { detail: backend, reason } = rpcData(err)
 
-  if (data?.reason === 'unsupported_terminal_backend') {
-    const backend = typeof data.detail === 'string' ? data.detail.trim() : ''
-
+  if (reason === 'unsupported_terminal_backend') {
     // An older gateway names no backend: say so without a backend-shaped sentence.
     return backend ? t('userMessages.rpc.shellBackendRefused', backend) : t('userMessages.rpc.shellBackendRefusedUnnamed')
   }
@@ -215,10 +222,10 @@ export const describeSlashExecError = (command: string, err: unknown): string =>
   if (isUnsupportedCommand(err)) {
     // The owner names what to use instead for its client-local refusals (gateway/session_commands.py
     // REFUSAL_HINTS) in `data.detail`; print it under the refusal.
-    const detail = (err as { data?: { detail?: unknown } } | null)?.data?.detail
+    const { detail } = rpcData(err)
     const refusal = t('canonical.controls.notAvailable', command)
 
-    return typeof detail === 'string' && detail.trim() ? `${refusal}\n${detail.trim()}` : refusal
+    return detail ? `${refusal}\n${detail}` : refusal
   }
 
   if (/slash worker timed out/.test(text)) {

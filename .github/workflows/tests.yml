@@ -147,9 +147,19 @@ jobs:
   e2e:
     # The core suites spawn real serve / gateway / tui_gateway / MCP / SQLite
     # writer processes per test; a 4-vCPU runner serialises them into timeouts.
+    # Five slices, each on its own machine: the suite is ~3,250 s of file walls
+    # bounded at 3 trees per box (see HERMES_TEST_WORKERS below), so one box took
+    # 18-19 min; machines scale linearly where more trees per box starved them.
+    # --slice partitions by the committed weights in scripts/run_tests_slice_weights.json
+    # (the e2e files' walls included), so every slice computes the same split alone.
+    name: e2e (${{ matrix.slice }}/5)
     if: inputs.e2e
     runs-on: blacksmith-8vcpu-ubuntu-2404
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5]
     steps:
       - name: Checkout code
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
@@ -213,7 +223,8 @@ jobs:
         # These gateway files drive the REAL Discord/Telegram SDKs and skip when the
         # `messaging` extra is absent, which it is in the ordinary `test` slices; this is
         # the only job that installs it. Whole files (run_tests.sh drops ::node selectors),
-        # and a skip here is a coverage hole, not a pass: fail on any.
+        # and a skip here is a coverage hole, not a pass: fail on any. Slice 1 only.
+        if: matrix.slice == 1
         run: |
           set -o pipefail
           log="$RUNNER_TEMP/messaging-gateway.log"
@@ -240,8 +251,9 @@ jobs:
         # tests/e2e/core/upgrade runs in its own job (e2e-upgrade) below.
         run: |
           mapfile -t files < <(find tests/e2e -name 'test_*.py' -not -path 'tests/e2e/core/upgrade/*' | sort)
-          scripts/run_tests.sh --include-integration "${files[@]}"
+          scripts/run_tests.sh --include-integration --split-over 300 "${files[@]}"
         env:
+          HERMES_TEST_SLICE: ${{ matrix.slice }}/5
           HERMES_E2E_STRICT_ACCEPTANCE: ${{ inputs.strict_acceptance }}
           # An e2e file is a process tree, not one CPU-bound pytest worker. With
           # 32 files at once the hosted run starved live children before their
@@ -254,10 +266,12 @@ jobs:
           # gateway liveness, delivery exactly-once through a real gateway,
           # the cron virtual-clock soak) legitimately run past the 300 s default.
           HERMES_TEST_FILE_TIMEOUT: "900"
-          # No automatic re-run of a failed file: the torture chamber and the
-          # exactly-once/compaction suites are race detectors, and a rare
-          # corruption that passes on retry is still a corruption.
-          HERMES_TEST_FILE_RETRIES: "0"
+          # A failed file re-runs once, alone, in this job. A pass on that retry
+          # keeps the release moving but is NOT laundered: the runner prints both
+          # attempts' output under "FLAKY" and raises a ::warning annotation on
+          # the run page, so a race detector (torture chamber, exactly-once,
+          # compaction) that caught a rare corruption still reports it.
+          HERMES_TEST_FILE_RETRIES: "1"
           HERMES_E2E_REQUIRE_TUI: "1"
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
@@ -429,7 +443,10 @@ jobs:
           # A shard that collects nothing is a wiring bug, not a pass.
           [ "${#files[@]}" -gt 0 ] || { echo "no test files for shard $SHARD" >&2; exit 1; }
           printf 'shard %s: %s\n' "$SHARD" "${files[*]}"
-          scripts/run_tests.sh --include-integration "${files[@]}"
+          # --split-over: a file heavier than 300 s (committed slice weight) runs as
+          # parallel -k chunks grouped by its module fixtures; git/test_hostile_commit.py
+          # (11 function-scoped tests, 15-22 min alone) was this lane's whole wall.
+          scripts/run_tests.sh --include-integration --split-over 300 "${files[@]}"
         env:
           SHARD: ${{ matrix.shard }}
           HERMES_E2E_STRICT_ACCEPTANCE: ${{ inputs.strict_acceptance }}

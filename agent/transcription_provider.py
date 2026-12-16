@@ -21,6 +21,11 @@ class TranscriptionProvider(CatalogProviderBase):
 
     Subclasses must implement :attr:`name` (rejected at registration if it
     collides with a built-in STT name) and :meth:`transcribe`.
+
+    ``is_available()`` answers both the picker's readiness (``hermes tools``, the desktop Voice
+    settings) and the dispatcher's gate, each inside the target profile's secret scope. Read
+    credentials with :func:`agent.secret_scope.get_secret`, never ``os.environ``: one process serves
+    several profiles and ``os.environ`` holds the launch profile's values.
     """
 
     @abc.abstractmethod

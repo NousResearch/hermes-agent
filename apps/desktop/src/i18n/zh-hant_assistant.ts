@@ -6,6 +6,16 @@ export const zhHantAssistant = {
     mcpSetup: {
       launchCommand: target => `將執行：${target}`,
       launchRemote: target => `將連線：${target}`,
+      updateTitle: '更新 MCP 伺服器',
+      updated: server => `已更新 ${server}`,
+      disableTitle: '停用 MCP 伺服器',
+      removeTitle: '移除 MCP 伺服器',
+      updateAction: '更新',
+      disableAction: '停用',
+      removeAction: '移除',
+      disabled: server => `已停用 ${server}`,
+      removed: server => `已移除 ${server}`,
+      launchPrevious: target => `先前：${target}`,
       launchEnv: keys => `環境變數：${keys}`,
       launchCwd: dir => `工作目錄：${dir}`
     },
@@ -37,6 +47,14 @@ export const zhHantAssistant = {
       showEarlier: '顯示較早的訊息',
       showNewer: '顯示較新的訊息',
       loadingResponse: 'Hermes 正在載入回覆',
+      waitingForModel: model => `正在等待 ${model}`,
+      waitingForResponse: '正在等待回覆',
+      waitingFirstToken: model => `正在等待 ${model} · 第一個權杖`,
+      waitingSlowModel: model => `正在等待 ${model} · 耗時較平時更長`,
+      waitingSlowResponse: '耗時較平時更長',
+      stillThinking: '仍在思考',
+      reviewingToolOutput: '正在檢視工具輸出',
+      continuingWithModel: model => `正在使用 ${model} 繼續`,
       resumeWhenBackgroundDone: count =>
         count === 1 ? '背景工作完成後將自動繼續' : `${count} 個背景工作完成後將自動繼續`,
       thinking: '思考中',
@@ -46,6 +64,7 @@ export const zhHantAssistant = {
       worked: '已工作',
       workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本輪耗時 ${duration}`,
+      reviewGroup: count => `${count} 次自我改進回顧`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
       copy: '複製',
@@ -77,6 +96,10 @@ export const zhHantAssistant = {
       errorChooseModelLink: '選擇其他模型',
       errorRetryAtResetShort: time => `${time} 重試`,
       errorRateLimitResetBody: (provider, time) => `你已達到 ${provider} 的速率限制，將於 ${time} 重設。`,
+      errorRateLimitQuotaTitle: provider => `已達到 ${provider} 使用上限`,
+      errorRateLimitQuotaResetBody: provider =>
+        `你的 ${provider} 使用上限已重設。重試即可再次傳送。`,
+      errorResolvedNote: title => `${title} · 已解決，後續回覆已成功送達。`,
       errorLayerBodies: {
         generic: 'Hermes 回覆時發生問題。請重試；若問題持續，請複製錯誤詳細資訊。',
         provider: 'AI 服務無法完成此請求。請稍後重試或切換服務商。',
@@ -286,6 +309,8 @@ export const zhHantAssistant = {
       filesChanged: count => `${count} 個檔案已變更`,
       reviewChanges: '檢視',
       readAloudFailed: '朗讀失敗',
+      saidAloud: '語音說出',
+      youSaid: '你說：',
       preparingAudio: '正在準備音訊...',
       stopReading: '停止朗讀',
       readAloud: '朗讀',
@@ -346,13 +371,8 @@ export const zhHantAssistant = {
         alwaysDescription: '此網站將加入此設定檔的允許網站。Hermes 在任何對話中都不會再詢問。'
       },
       device: {
-        title: '在你的電腦上執行？',
-        allowOnce: '允許一次',
-        allowSession: '在此對話中允許',
-        deny: '拒絕',
         badge: '你的電腦',
-        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
-        sendFailed: '無法傳送你的回答'
+        badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。'
       }
     },
     clarify: {

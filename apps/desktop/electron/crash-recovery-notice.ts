@@ -92,6 +92,7 @@ export function createCrashRecoveryTracker(options: {
   const now = options.now ?? Date.now
   const log = options.log ?? (() => undefined)
   let pending: CrashRecoveryNotice[] = []
+  let runStarted = false
 
   const write = (state: RunState) => {
     try {
@@ -114,10 +115,14 @@ export function createCrashRecoveryTracker(options: {
         })
       }
 
+      runStarted = true
       write({ state: 'running', startedAt: now(), version: options.version })
     },
     markCleanExit() {
-      write({ state: 'clean', version: options.version })
+      // A pre-ready relaunch must leave the previous run’s marker for its successor.
+      if (runStarted) {
+        write({ state: 'clean', version: options.version })
+      }
     },
     recordRendererGone(reason) {
       const value = typeof reason === 'string' ? reason : 'unknown'

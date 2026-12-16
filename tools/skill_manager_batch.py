@@ -307,6 +307,8 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
         rollback_failed = False
+        pending = []
+        activity_token = _smt._batch_activity.set(pending)
         token = _smt._skill_gate_bypass.set(True)
         try:
             for i, op in enumerate(operations):
@@ -337,11 +339,17 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                 results.append(entry)
         finally:
             _smt._skill_gate_bypass.reset(token)
+            _smt._batch_activity.reset(activity_token)
             if rollback_failed:
                 # Keep the snapshots so the operator can still recover by hand.
                 logger.warning("skill_manage batch rollback failed, snapshots kept at %s", snap_root)
             else:
                 shutil.rmtree(snap_root, ignore_errors=True)
+        # Only a committed batch reaches here. Publish in order under the mutation locks,
+        # after restoring the context so lifecycle hooks cannot append to this batch.
+        for event in pending:
+            with suppress(Exception):  # Per-event best effort, as for single writes.
+                event()
     # utf-8-sig + errors="replace": SKILL.md files are user-authored and sometimes carry a Notepad BOM or
     # stray non-UTF-8 bytes. Pinning UTF-8 with replacement keeps skill_view deterministic across platforms
     # — falling back to the machine locale (cp1252/GBK) would make the same skill render differently per

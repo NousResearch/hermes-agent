@@ -43,7 +43,30 @@ class TestSkillManageBatch(unittest.TestCase):
             op.setdefault("name", name)
         return json.loads(self.smt.skill_manage(action="", name="", operations=ops))
 
+    def test_curator_activity_tracks_only_committed_operations(self):
+        from tools import skill_usage
+
+        self.assertTrue(self._call("probe", [{"action": "create", "content": SK.format(n="probe")}])["success"])
+        skill_usage.bump_use("probe")
+        before = skill_usage.get_record("probe")
+        first = {"action": "patch", "old_string": "Step 1.", "new_string": "Step A."}
+        aborted = self._call("probe", [
+            first, {"action": "patch", "old_string": "Missing.", "new_string": "Step B."},
+        ])
+        self.assertEqual(aborted["failed_index"], 1)
+        self.assertEqual(skill_usage.get_record("probe"), before)
+
+        committed = self._call("probe", [
+            first, {"action": "patch", "old_string": "Step A.", "new_string": "Step B."},
+        ])
+        self.assertTrue(committed["success"], committed)
+        after = skill_usage.get_record("probe")
+        self.assertEqual(after["patch_count"], before["patch_count"] + 2)
+        self.assertEqual(after["patch_generation"], before["patch_generation"] + 2)
+
     def test_create_plus_files_atomic(self):
+        from tools import skill_usage
+
         r = self._call("probe", [
             {"action": "create", "content": SK.format(n="probe")},
             {"action": "write_file", "file_path": "references/a.md", "file_content": "a"},
@@ -51,6 +74,8 @@ class TestSkillManageBatch(unittest.TestCase):
         ])
         self.assertTrue(r["success"], r)
         self.assertEqual(r["operations_applied"], 3)
+        # Creation resets the usage record, so both file writes must be counted after it.
+        self.assertEqual(skill_usage.get_record("probe")["patch_count"], 2)
         base = os.path.join(self.home, "skills", "probe")
         for rel in ("SKILL.md", "references/a.md", "scripts/r.py"):
             self.assertTrue(os.path.exists(os.path.join(base, rel)), rel)
@@ -182,6 +207,8 @@ class TestSkillManageBatch(unittest.TestCase):
         every touched skill, including removing a batch-created one — but a dir
         that pre-dated the batch (empty leftover create adopted) is never rmtree'd:
         every file the BATCH wrote there is undone, anything else survives."""
+        from tools import skill_usage
+
         self._call("alpha", [{"action": "create", "content": SK.format(n="alpha")}])
         gamma = os.path.join(self.home, "skills", "gamma")
         os.mkdir(gamma)  # empty pre-existing dir with no SKILL.md: create adopts it
@@ -206,6 +233,8 @@ class TestSkillManageBatch(unittest.TestCase):
             ]))
         self.assertFalse(r["success"])
         self.assertEqual(r["failed_index"], 4)
+        self.assertNotIn("beta", skill_usage.load_usage())
+        self.assertNotIn("gamma", skill_usage.load_usage())
         # alpha's patch undone; beta (batch-created) removed entirely.
         with open(os.path.join(self.home, "skills", "alpha", "SKILL.md"), encoding="utf-8") as fh:
             content = fh.read()

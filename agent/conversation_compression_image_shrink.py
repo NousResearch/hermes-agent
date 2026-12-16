@@ -244,11 +244,7 @@ def _fitted_store(agent: Any) -> dict[str, _Rendition]:
     """Agent-scoped content-addressed rendition store: ``orig_digest → _Rendition``.
     Survives compaction's ``session_id`` rotation (keys are SHA-256 hashes of image bytes, never
     session-local IDs) so a ``TEXT_BOUND`` fit→compact→resend never replays full-size originals."""
-    held = getattr(agent, "_fitted_image_renditions", None)
-    if not isinstance(held, dict):
-        held = {}
-        agent._fitted_image_renditions = held
-    return held
+    return agent._fitted_image_renditions
 
 
 def fitted_renditions(agent: Any) -> dict[str, str]:
@@ -297,12 +293,11 @@ def apply_fitted_renditions(
     omission never drops a smaller copy before its image returns."""
     store = _fitted_store(agent)
     if not store:
-        if getattr(agent, "_rendition_digest_memo", None):
+        if agent._rendition_digest_memo:
             agent._rendition_digest_memo = {}
         return 0
     orig_lengths = {r.orig_len for r in store.values()}
-    prev_memo = getattr(agent, "_rendition_digest_memo", None)
-    prev_memo = prev_memo if isinstance(prev_memo, dict) else {}
+    prev_memo: dict[int, tuple[str, str]] = agent._rendition_digest_memo
     next_memo: dict[int, tuple[str, str]] = {}
 
     def _digest_cached(u: str) -> str:
@@ -385,7 +380,7 @@ def strip_turn_uploads(messages: list, *, model: str = "", agent: Any = None) ->
         msg["content"] = kept
         msg.pop(_DB_PERSISTED_MARKER, None)
         drop_stale_api_content(msg)
-        override = getattr(agent, "_persist_user_message_override", None) if agent is not None else None
+        override = agent._persist_user_message_override if agent is not None else None
         if isinstance(override, list):
             stripped_override, override_dropped = _strip_inline_data_images(override, model=model)
             if override_dropped:

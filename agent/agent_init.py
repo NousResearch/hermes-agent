@@ -554,8 +554,8 @@ _STREAM_STATE: dict[str, Any] = {
     "_persist_user_message_idx": None,
     "_persist_user_message_override": None,
     "_persist_user_message_timestamp": None,
-    # Image-to-text fallbacks cached per payload/URL so one tool loop doesn't re-run vision.
-    "_anthropic_image_fallback_cache": dict,
+    # Per-URL image-to-text fallbacks; 413-fit renditions by SHA-256(original URL), pruned per request, + digest memo.
+    "_anthropic_image_fallback_cache": dict, "_fitted_image_renditions": dict, "_rendition_digest_memo": dict,
 }
 
 

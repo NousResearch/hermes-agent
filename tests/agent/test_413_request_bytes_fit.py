@@ -417,8 +417,7 @@ def test_assemble_api_request_keeps_renditions_through_select_context_omission(s
     def _assemble():
         return assemble_api_request(
             agent, messages=history, current_turn_user_idx=len(history) - 1, _ext_prefetch_cache="",
-            _plugin_user_context="", moa_config=None, active_system_prompt="sys",
-            original_user_message=history[-1]["content"], pending_moa_prepared_request=None,
+            _plugin_user_context="", active_system_prompt="sys", pending_moa_prepared_request=None,
             request_logger=logging.getLogger(__name__),
         ).api_messages
 

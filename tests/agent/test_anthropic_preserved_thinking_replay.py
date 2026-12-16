@@ -98,6 +98,7 @@ def _agent(db, session_id="s1", model="claude-opus-4-6", route=ANTHROPIC):
         _current_turn_timestamp=1.0, ephemeral_system_prompt="", prefill_messages=[],
         tools=[], _use_prompt_caching=False, _usage_anchor=None, verbose_logging=False,
         reasoning_callback=None, stream_delta_callback=None, _stream_callback=None, log_prefix="",
+        _fitted_image_renditions={}, _rendition_digest_memo={},
     )
     agent._needs_thinking_reasoning_pad = lambda: False
     agent._reasoning_replay_route = lambda: ReasoningReplayRoute(False, None)

@@ -184,6 +184,34 @@ def test_adjacent_replacements_share_a_crlf_without_eating_inserted_text(tmp_pat
     assert target.read_bytes() == expected
 
 
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+@pytest.mark.parametrize("endings", [("\n", "\r\n", "\n"), ("\r\n", "\n", "\r\n")])
+def test_text_added_after_context_keeps_the_contexts_own_ending(tmp_path, mode, endings):
+    """The match stops before its last line's ending: that line keeps it, and the
+    added line takes it (#170634 review: the context line was rewritten)."""
+    head, ctx, tail = endings
+    target = tmp_path / "f.txt"
+    target.write_bytes(f"header{head}B{ctx}C{tail}".encode())
+    _edit(mode, target, "header\nB", "header\nB\nnew")
+    assert target.read_bytes() == f"header{head}B{ctx}new{ctx}C{tail}".encode()
+
+
+@pytest.mark.parametrize(("original", "hunk", "expected"), [
+    (b"A\nX\r\nX\nB\n", " A\n-X\n X\n B", b"A\nX\nB\n"),
+    (b"A\nX\r\nX\nB\n", " A\n X\n-X\n B", b"A\nX\r\nB\n"),
+    (b"A\n\r\n\nB\n", " A\n-\n \n B", b"A\n\nB\n"),
+])
+def test_v4a_context_line_keeps_its_bytes_beside_an_identical_removed_line(
+        tmp_path, original, hunk, expected):
+    target = tmp_path / "f.txt"
+    target.write_bytes(original)
+    ops, err = parse_v4a_patch(f"*** Begin Patch\n*** Update File: {target}\n@@\n{hunk}\n*** End Patch\n")
+    assert err is None
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    assert apply_v4a_operations(ops, fops).success
+    assert target.read_bytes() == expected
+
+
 _DISTANT_V4A = """*** Begin Patch
 *** Update File: {path}
 @@

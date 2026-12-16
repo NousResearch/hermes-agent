@@ -93,9 +93,12 @@ class _ToolCallAccumulator:
         tc_function = getattr(tc_delta, "function", None)
         if tc_function:
             if getattr(tc_function, "name", None):
-                # Assignment, not +=: names arrive complete and some providers (MiniMax via
-                # NVIDIA NIM) resend the full name every chunk — += gives "read_fileread_file".
-                entry["function"]["name"] = tc_function.name
+                current_name = entry["function"]["name"]
+                incoming_name = tc_function.name
+                if not current_name or incoming_name == current_name or incoming_name.startswith(current_name):
+                    entry["function"]["name"] = incoming_name
+                else:
+                    entry["function"]["name"] = current_name + incoming_name
             if getattr(tc_function, "arguments", None):
                 parts.append(tc_function.arguments)
             # Some gateways sign Gemini 3 calls inside ``function``.

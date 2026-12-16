@@ -1,4 +1,4 @@
-"""Slot assignment of streamed tool-call deltas whose id changes at a reused index."""
+"""Streamed tool-call slot and function-name assembly (regression for #170599)."""
 
 from types import SimpleNamespace
 
@@ -38,3 +38,17 @@ def test_same_name_fresh_id_splits_only_after_complete_arguments():
         ("terminal", '{"command": "ls"}'),
         ("read_file", "{}"),
     ]
+
+
+def test_fragmented_function_name_deltas_concatenate():
+    assert _calls(
+        ("call_1", "todo_", ""),
+        ("call_1", "list", '{"todos":[{"content":"x","status":"pending"}]}'),
+    ) == [("todo_list", '{"todos":[{"content":"x","status":"pending"}]}')]
+
+
+def test_repeated_full_function_name_is_not_duplicated():
+    assert _calls(
+        ("call_1", "todo_list", '{"todos":'),
+        ("call_1", "todo_list", "[]}"),
+    ) == [("todo_list", '{"todos":[]}')]

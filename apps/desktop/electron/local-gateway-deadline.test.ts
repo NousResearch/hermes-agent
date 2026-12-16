@@ -83,3 +83,73 @@ test('the default ensure client outlives the protocol deadline and reads a late 
   await expect(result).resolves.toEqual({ code: 5, stdout: '{"state":"starting","reason_code":"deadline"}', stderr: '' })
   expect(child.kill).not.toHaveBeenCalled()
 })
+
+// A `starting` verdict is a peer this app CAN reach: `gateway ensure` only answers it while it awaits
+// a pending start it saw, so the boot keeps re-ensuring instead of failing the way it did when one
+// protocol deadline was the whole budget. A Windows cold start publishes no owner PID until its lock
+// appears, so its adaptive wait never extends past the 60 s base and this is the common case there.
+test('a gateway that answers starting is re-ensured until it is ready, reporting progress', async () => {
+  vi.useFakeTimers()
+
+  const { ensureLocalGateway } = await import('./local-gateway')
+  const endpoint = { profile_id: '/h', instance_id: 'cold', authority_epoch: 1, runtime_protocol: 1, api_origin: 'http://127.0.0.1:1234', capabilities: ['session-authority-v1'], supervisor: 'none' }
+  const starting = { code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }
+  const answers = [{ ...starting }, { ...starting }, { code: 0, stdout: JSON.stringify({ state: 'ready', endpoint }) }]
+  const reported: number[] = []
+  let runs = 0
+
+  const attached = ensureLocalGateway(
+    async () => { runs += 1; return answers.shift()! },
+    undefined,
+    undefined,
+    { onStarting: ({ elapsedMs }) => void reported.push(elapsedMs) }
+  )
+
+  await vi.advanceTimersByTimeAsync(10_000)
+  await expect(attached).resolves.toMatchObject({ gatewayEndpoint: { instance_id: 'cold' } })
+  expect(runs).toBe(3)
+  expect(reported).toEqual([0, 5_000])
+})
+
+// The budget is the larger hard cap, and it is still a cap: a start that never comes up fails with
+// the same verdict-derived error the boot always surfaced, not later than the budget.
+test('a gateway that never leaves starting fails at the budget', async () => {
+  vi.useFakeTimers()
+
+  const { ensureLocalGateway } = await import('./local-gateway')
+  const starting = { code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }
+  let runs = 0
+
+  const failing = ensureLocalGateway(
+    async () => { runs += 1; return starting },
+    undefined,
+    undefined,
+    { startingBudgetMs: 12_000 }
+  )
+
+  const outcome = failing.catch((error: Error) => error.message)
+  await vi.advanceTimersByTimeAsync(60_000)
+  await expect(outcome).resolves.toBe('Gateway starting (deadline). Use hermes gateway status for recovery.')
+  expect(runs).toBe(4) // t=0, 5 s, 10 s, 15 s: the budget check ends the loop, never the last attempt
+})
+
+// Fail fast stays fail fast: a gateway that cannot be reached answers `inaccessible`, never
+// `starting`, so it still costs exactly one attempt and no waiting.
+test('an unreachable gateway fails on the first attempt, with no budget wait', async () => {
+  vi.useFakeTimers()
+
+  const { ensureLocalGateway } = await import('./local-gateway')
+  let runs = 0
+  const reported: unknown[] = []
+
+  const failing = ensureLocalGateway(
+    async () => { runs += 1; return { code: 7, stdout: JSON.stringify({ state: 'inaccessible', reason_code: 'runtime_start_failed' }) } },
+    undefined,
+    undefined,
+    { onStarting: progress => void reported.push(progress) }
+  )
+
+  await expect(failing).rejects.toThrow('Gateway inaccessible (runtime_start_failed)')
+  expect(runs).toBe(1)
+  expect(reported).toEqual([])
+})

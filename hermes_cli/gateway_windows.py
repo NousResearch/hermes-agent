@@ -527,14 +527,22 @@ def _write_task_script() -> Path:
     return scripts[0][0]
 
 
-def launcher_script_drift() -> list[str]:
-    """Names of the launcher scripts whose bytes differ from what this install generates."""
+def service_definition_drift() -> list[str] | None:
+    """Names of this profile's launcher scripts whose bytes differ from what this install generates,
+    or ``None`` when there is nothing to compare with (a Store install with no alias: nothing that
+    could run, which ``autostart_problem`` already names).
+
+    The launchers ARE the service definition a logon start runs, and they name the interpreter
+    absolutely. A packaged app update moves its payload into a new versioned folder, so the pair the
+    previous install wrote keeps naming a path that no longer exists while the registered task still
+    matches its template: only this comparison can say the definition is stale.
+    """
     _assert_windows()
-    drift = []
     try:
         scripts = _launcher_scripts()
     except AliasUnavailable:  # nothing that could run to compare with; status reports why
-        return drift
+        return None
+    drift = []
     for path, content, encoding in scripts:
         try:
             current = path.read_bytes() == content.encode(encoding)
@@ -543,6 +551,11 @@ def launcher_script_drift() -> list[str]:
         if not current:
             drift.append(path.name)
     return drift
+
+
+def launcher_script_drift() -> list[str]:
+    """Names of the launcher scripts whose bytes differ from what this install generates."""
+    return service_definition_drift() or []
 
 
 def _atomic_write(path: Path, content: str, tmp: Path, *, encoding: str = "utf-8") -> None:
@@ -1748,6 +1761,20 @@ def _print_deep_probes() -> None:
     _probe_exit_diag(home / "logs" / "gateway-exit-diag.log")
 
 
+def _print_service_definition_verdict() -> None:
+    """Whether the installed service definition starts THIS install: the verdict ``launchd_status``
+    prints on macOS. Read-only, so the repair is named instead of run: ``install`` rewrites the
+    launchers on every call, which is what a stale pair needs (``hermes update`` already does it)."""
+    drift = service_definition_drift()
+    if drift is None:
+        return  # nothing comparable to report; autostart_problem names why
+    if not drift:
+        print("✓ Service definition matches the current Hermes install")
+        return
+    print(f"⚠ Service definition is stale relative to the current Hermes install ({', '.join(drift)})")
+    print("  Run: hermes gateway install --force")
+
+
 def status(deep: bool = False) -> None:
     """Print a status report for the Windows gateway service."""
     _assert_windows()
@@ -1771,6 +1798,8 @@ def status(deep: bool = False) -> None:
         print(f"{mark} Windows login item installed: {entry if entry.exists() else _legacy_startup_entry_path()}")
     else:
         print("✗ Gateway service not installed")
+    if task_installed or startup_installed:
+        _print_service_definition_verdict()
     if problem:
         print(f"✗ Auto-start at sign-in cannot start the gateway: {problem}")
     from hermes_cli.gateway_windows_legacy import warn_legacy_launchers

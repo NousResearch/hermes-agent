@@ -3,7 +3,7 @@ import { type ChildProcess, execFileSync, spawn } from 'node:child_process'
 import { createGlobalRemoteSessionRoute, probeRemoteAuthMode } from './global-remote-session-route'
 import { createHermesCloudRuntime, lateCloudTokenRoute, registerHermesCloudIpc } from './hermes-cloud-runtime'
 import type { GatewayEndpoint } from './local-gateway'
-import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
+import { configurePythonGatewayTicketClient, createLocalGatewayDials, createStaleGatewayRestarter, ensureLocalGateway, GATEWAY_STARTING_BUDGET_MS, localGatewayDial, nativeGatewayHttpHeaders, registerRemoteGatewayTickets, restartLocalGatewayBehind, runGatewayEnsure, runGatewayOwnerRestart } from './local-gateway'
 import { closeGatewayTicketBridges, createGatewayTicketResolver } from './local-gateway-python'
 import { looksBinary } from './looks-binary'
 import { createPluginWsUrlHandler } from './plugin-ws-url'
@@ -225,6 +225,7 @@ import { resolveDesktopUserData } from './data-paths'
 import { parseDataUrl } from './data-url'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
+import { readGatewayStartBudgetMs } from './desktop-gateway-budget'
 import { loadOrCreateInstallationId, sshOwnershipId } from './desktop-installation'
 import { formatApiRequestFailure, formatDesktopLogLine, formatLogStamp } from './desktop-log-line'
 import {
@@ -561,6 +562,7 @@ import {
   withRosterEnumerationDeadline
 } from './remote-oauth-ticket'
 import { createRemoteOwnerCache } from './remote-owner-cache'
+import { RemoteRecoveryProbe } from './remote-recovery'
 import { remoteSessionCookies } from './remote-session-cookies'
 import {
   applyRemoteRequestHeaders,
@@ -1271,6 +1273,8 @@ const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))
 // Windows ssh client for when the in-box OpenSSH is missing or broken.
 let desktopSshPathOverride = ''
 let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
+// `desktop.gateway_start_budget`: how long boot tolerates a local gateway that answers `starting`.
+let desktopGatewayStartBudgetMs = GATEWAY_STARTING_BUDGET_MS
 
 {
   let desktopLaunchYaml: string = ''
@@ -1284,6 +1288,7 @@ let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
   const desktopLaunchConfig = readDesktopLaunchConfig(desktopLaunchYaml)
   desktopSshPathOverride = desktopLaunchConfig.sshPath || ''
   desktopSshBudgets = readDesktopSshBudgets(desktopLaunchYaml)
+  desktopGatewayStartBudgetMs = readGatewayStartBudgetMs(desktopLaunchYaml)
 
   // `desktop.renderer_accessibility: false` must reach packaged launches too,
   // not only the `hermes desktop` launcher's env bridge (#118271).
@@ -1854,6 +1859,19 @@ const remoteLiveness = new RemoteLivenessTracker()
 // than that cadence or a dead pooled descriptor's streak resets on every tick
 // and it is never dropped (#94381).
 const pooledRemoteLiveness = new RemoteLivenessTracker(undefined, REMOTE_POOLED_LIVENESS_FAILURE_WINDOW_MS)
+
+// A remote backend that is failing is watched on GET /api/health until it answers again: the
+// renderer's redial cadence is minutes long once the primary is healthy and each redial pays a full
+// /api/status probe, so a restarted remote gateway went unnoticed for 179 s in the field. A peer
+// that answers gets the redial the renderer already runs after sleep (sendPowerResume), not a
+// second connection path of its own.
+const remoteRecovery = new RemoteRecoveryProbe<{ baseUrl?: null | string; mode?: null | string }>({
+  log: rememberLog,
+  probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
+  recovered: () => {
+    sendPowerResume()
+  }
+})
 
 const remoteRevalidation = new RemoteRevalidationCoordinator()
 const registryDispatchRevalidation = new RemoteRevalidationCoordinator()
@@ -9599,6 +9617,9 @@ function resetHermesConnectionState({ soft = false }: { soft?: boolean } = {}): 
   remoteReauthFailure = null
   globalRemoteSessions.reset()
   remoteLiveness.clear()
+  // A parked or re-homed route owns no recovery watch: leaving one running would nudge a redial at
+  // a connection this process no longer holds.
+  remoteRecovery.stopAll()
   // The next startHermes() re-reads active-profile.json for its launch profile.
   primaryProfilePin.clear()
   invalidatePrimaryConnection()
@@ -9657,6 +9678,11 @@ function sendConnectionApplied() {
 // its renderer WebSocket open and streaming as a ghost, and an edited one
 // keeps talking to the OLD endpoint indefinitely.
 function broadcastConnectionsChanged(payload: { connectionId: string; reason: 'removed' | 'saved' | 'updated' }) {
+  if (payload.reason === 'removed') {
+    // A removed source has nothing left to recover, and an edited one is dialled afresh below.
+    remoteRecovery.stop(payload.connectionId)
+  }
+
   for (const win of BrowserWindow.getAllWindows()) {
     const { webContents } = win
 
@@ -11192,7 +11218,19 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
         onAfter: async () => { localBackendLifecycle.assertCanStart(); backendConnectionState.assertCurrentAttempt(connectionAttempt); await advanceBootProgress('backend.starting', 'Starting Hermes gateway...', 55) }
       }),
       undefined,
-      restartStaleLocalGateway
+      restartStaleLocalGateway,
+      {
+        // A cold start still coming up is progress, not a failure: keep the overlay moving and let
+        // ensureLocalGateway re-ensure inside its budget (desktop.gateway_start_budget).
+        onStarting: ({ elapsedMs }) => updateBootProgress({
+          phase: 'backend.starting',
+          message: `Hermes gateway is still starting (${Math.round(elapsedMs / 1000)}s)`,
+          progress: 55,
+          running: true,
+          error: null
+        }),
+        startingBudgetMs: desktopGatewayStartBudgetMs
+      }
     )
 
     backendConnectionState.assertCurrentAttempt(connectionAttempt)
@@ -13323,6 +13361,18 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
         // A window's primary route may be another machine: never force-reset a process primary known to be different.
         matchesForcedTarget: c => !targetId || [null, targetId].includes(resolvedConnectionId(readDesktopConnectionsRegistry(), c)),
         log: rememberLog,
+        // A failing remote is watched on /api/health until it answers, so the renderer redials the
+        // moment the peer is back instead of at the next minutes-long cadence tick. A peer that
+        // answered drops the watch: no extra request ever reaches a healthy connection.
+        onProbe: (outcome, descriptor) => {
+          const key = targetId ?? 'primary'
+
+          if (outcome === 'ok') {
+            remoteRecovery.noteSuccess(key)
+          } else if (outcome === 'failed' && descriptor?.mode === 'remote' && descriptor.baseUrl) {
+            remoteRecovery.noteFailure(key, descriptor)
+          }
+        },
         probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
         resetConnection: () => resetHermesConnectionState({ soft: true }),
         tracker: remoteLiveness
@@ -15758,6 +15808,7 @@ app.on('before-quit', () => {
 app.on('will-quit', () => {
   closeGatewayTicketBridges()
   killTimedGitChildren()
+  remoteRecovery.stopAll()
   sshIsolatedKeepalives.stopAll()
   destroyKeepaliveAgents()
   nativeNotifications.dispose()

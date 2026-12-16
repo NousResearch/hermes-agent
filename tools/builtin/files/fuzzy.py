@@ -788,6 +788,24 @@ def _preserve_unicode_in_replacement(file_region: str, new_string: str,
     return "".join(result_parts)
 
 
+def _paired_row_edit(content: str, start: int, end: int, replacement: str,
+                     pairs: list[Optional[int]]) -> tuple[int, int, str]:
+    """Include the last row's terminator independently of where the first match starts."""
+    taken = 2 if content.startswith("\r\n", end) else int(content.startswith("\n", end))
+    if taken:
+        end += taken
+        if not pairs:
+            # Pure deletion leaves at most the first row's prefix. Preserve its
+            # own ending, not the ending of the last removed row.
+            line_start = content.rfind("\n", 0, start) + 1
+            if not content[line_start:start].strip(" \t"):
+                return line_start, end, ""
+            lf = content.index("\n", start, end)
+            return start, end, "\r\n" if lf > start and content[lf - 1] == "\r" else "\n"
+        replacement += "\n"
+    return start, end, _with_local_line_endings(content, start, end, replacement, pairs)
+
+
 def _apply_replacements(content: str, matches: list[Span],
                         new_string: str, old_string: Optional[str] = None,
                         unicode_plan: Optional[tuple[str, list]] = None,
@@ -825,20 +843,10 @@ def _apply_replacements(content: str, matches: list[Span],
                 if result.startswith("\r\n", end):
                     adjusted = adjusted.removesuffix("\r")
             if isinstance(keep_line_endings, list):
-                # Exact matches can start inside a row. Never remove the newline
-                # under surviving text; indentation alone belongs to a deleted row.
-                line_start = content.rfind("\n", 0, start) + 1
-                taken = 2 if content.startswith("\r\n", end) else int(content.startswith("\n", end))
-                if taken and not content[line_start:start].strip(" \t"):
-                    end += taken
-                    if keep_line_endings:
-                        adjusted += "\n"
-                    else:
-                        start, adjusted = line_start, ""
+                start, end, adjusted = _paired_row_edit(content, start, end, adjusted, keep_line_endings)
+            else:
+                adjusted = _with_local_line_endings(content, start, end, adjusted)
             right_start = start
-            adjusted = _with_local_line_endings(
-                content, start, end, adjusted,
-                keep_line_endings if isinstance(keep_line_endings, list) else None)
         result = result[:start] + adjusted + result[end:]
     return result
 

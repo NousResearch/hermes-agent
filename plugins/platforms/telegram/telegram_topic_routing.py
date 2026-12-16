@@ -182,14 +182,29 @@ class TelegramTopicRoutingMixin:
         group_topics = self.config.extra.get("group_topics") or []
         if isinstance(group_topics, dict):
             group_topics = [{"chat_id": cid, "topics": topics} for cid, topics in group_topics.items()]
+        elif not isinstance(group_topics, list):
+            group_topics = []
         rows = [(entry, "dm") for entry in self._dm_topics_config or ()] + [(entry, "group") for entry in group_topics]
         found = []
         for entry, kind in rows:
             chat_id = entry.get("chat_id") if isinstance(entry, dict) else None
-            for topic in (entry.get("topics") or []) if chat_id is not None else ():
+            topics = entry.get("topics") if isinstance(entry, dict) else None
+            if chat_id is None or not str(chat_id).strip() or not isinstance(topics, list):
+                continue
+            raw_chat_name = (entry.get("chat_name") or entry.get("name")) if kind == "group" else None
+            chat_name = str(raw_chat_name).strip() if isinstance(raw_chat_name, str) and raw_chat_name.strip() else None
+            for topic in topics:
                 if isinstance(topic, dict) and topic.get("thread_id"):  # group-topic ``name`` is optional
-                    tid = str(topic["thread_id"])
-                    found.append((str(chat_id), tid, str(topic.get("name") or f"{chat_id} / topic {tid}"), kind))
+                    tid = str(topic["thread_id"]).strip()
+                    if not tid:
+                        continue
+                    topic_name = topic.get("name")
+                    topic_label = topic_name.strip() if isinstance(topic_name, str) and topic_name.strip() else None
+                    if chat_name:
+                        label = f"{chat_name} / {topic_label or f'topic {tid}'}"
+                    else:
+                        label = topic_label or f"{chat_id} / topic {tid}"
+                    found.append((str(chat_id), tid, label, kind))
 
         def _match_key(name: str) -> str:  # resolve_channel_name's normalisation: a "#x" label resolves as "x"
             return name.lstrip("#").strip().lower()

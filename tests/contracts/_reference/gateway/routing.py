@@ -694,5 +694,47 @@ class InMemoryRoutingRepository:
         )
         return True
 
+    def _group_topic_cache(self) -> dict[tuple[str, str, str, str], dict[str, Any]]:
+        cache: dict[tuple[str, str, str, str], dict[str, Any]] = self._store().setdefault("telegram_group_topic_cache", {})
+        return cache
+
+    def record_telegram_group_topic_observation(
+        self, *, profile_name: str, bot_id: str, chat_id: str, thread_id: str,
+    ) -> None:
+        if not all(isinstance(value, str) and value.strip() for value in (profile_name, bot_id)):
+            raise ValueError("Telegram group topic cache requires an explicit transport namespace")
+        key = (profile_name, bot_id, str(chat_id), str(thread_id))
+        cache = self._group_topic_cache()
+        if key not in cache:
+            cache[key] = {"name": "", "updated_at": time.time(), "source": "message_observation"}
+
+    def set_telegram_group_topic_name(
+        self, *, profile_name: str, bot_id: str, chat_id: str, thread_id: str,
+        name: str, source: str = "forum_topic_status_update", only_if_unknown: bool = False,
+    ) -> None:
+        if not isinstance(name, str) or not name.strip():
+            return
+        if not all(isinstance(value, str) and value.strip() for value in (profile_name, bot_id)):
+            raise ValueError("Telegram group topic cache requires an explicit transport namespace")
+        key = (profile_name, bot_id, str(chat_id), str(thread_id))
+        cache = self._group_topic_cache()
+        existing = cache.get(key)
+        if only_if_unknown and existing is not None and existing["name"]:
+            return
+        cache[key] = {"name": name.strip(), "updated_at": time.time(), "source": source}
+
+    def get_telegram_group_topic_name(
+        self, *, profile_name: str, bot_id: str, chat_id: str, thread_id: str,
+    ) -> str | None:
+        row = self._group_topic_cache().get((profile_name, bot_id, str(chat_id), str(thread_id)))
+        return (row["name"] or None) if row else None
+
+    def list_telegram_group_topic_names(self, *, profile_name: str, bot_id: str) -> list[dict[str, str]]:
+        return [
+            {"chat_id": chat_id, "thread_id": thread_id, "name": row["name"]}
+            for (p, b, chat_id, thread_id), row in self._group_topic_cache().items()
+            if p == profile_name and b == bot_id
+        ]
+
 
 register_repository("routing", InMemoryRoutingRepository)

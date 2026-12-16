@@ -322,6 +322,26 @@ class RoutingRepository(Protocol):
         """Run ``prepare_topic_storage``, then bind the (profile, chat, thread) to the session in a second write. A session already bound to another (profile, chat, thread) raises :class:`TopicAlreadyLinked`, unless ``move_session`` (a handoff moves the conversation) and that binding is in the same profile: it is dropped in the same write. Rebinding the same triple refreshes it (``linked_at`` kept); binding the triple to another session replaces the old session's binding. A session id with no row raises ``SessionRowMissing``. ``expected_session_id`` makes the bind a compare-and-swap inside that write: it goes through only while the triple's stored binding names that id, and an absent binding or one naming another session (a concurrent /new or /topic off that rebound or cleared the topic) returns ``False`` with nothing written. ``True`` otherwise."""
         ...
 
+    def record_telegram_group_topic_observation(
+        self, *, profile_name: str, bot_id: str, chat_id: str, thread_id: str,
+    ) -> None:
+        """Own an observed group forum thread without inventing a name (empty-string marker). Known observations are read-only."""
+        ...
+
+    def set_telegram_group_topic_name(
+        self,
+        *,
+        profile_name: str,
+        bot_id: str,
+        chat_id: str,
+        thread_id: str,
+        name: str,
+        source: str = "forum_topic_status_update",
+        only_if_unknown: bool = False,
+    ) -> None:
+        """Record a group forum create/rename, or atomically seed an unknown label from an old reply."""
+        ...
+
     # ── reads ───────────────────────────────────────────────────────────────
 
     def route_retired(self, session_key: str, entry_json: str) -> bool:
@@ -387,4 +407,14 @@ class RoutingRepository(Protocol):
 
     def is_session_linked_to_topic(self, *, session_id: str) -> bool:
         """Whether the session is bound to any topic under any profile."""
+        ...
+
+    def get_telegram_group_topic_name(
+        self, *, profile_name: str, bot_id: str, chat_id: str, thread_id: str,
+    ) -> str | None:
+        """Read a persisted group forum topic name without requiring a preceding write."""
+        ...
+
+    def list_telegram_group_topic_names(self, *, profile_name: str, bot_id: str) -> list[dict[str, str]]:
+        """Directory observations for this bot/profile, including unknown empty-name markers."""
         ...

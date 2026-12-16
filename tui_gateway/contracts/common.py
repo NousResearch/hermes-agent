@@ -130,6 +130,7 @@ class StoredSessionRow(OpenModel):
     cwd: str | None = None
     git_branch: str | None = None
     git_repo_root: str | None = None
+    project_id: str | None = None
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None
@@ -231,6 +232,16 @@ class MessageReaction(OpenModel):
     author: str
     at: float | None = None
     seen: bool | None = None
+
+
+class VoiceAside(Params):
+    """Words the client heard said aloud to a voice chat (``session.steer`` / ``session.redirect`` /
+    ``prompt.submit``; agent/voice_turn_route.py ``VOICE_ASIDE_MODES``). ``mode``: ``live`` when a live
+    voice (GPT-Live, Grok, Gemini Live) already answered the user aloud, ``chained`` for standard Voice
+    Chat, where Hermes still owes the spoken answer."""
+
+    spoken: bool
+    mode: Literal["live", "chained"] | None = None
 
 
 class SessionParams(Params):

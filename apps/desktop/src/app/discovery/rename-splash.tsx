@@ -33,7 +33,8 @@ function useRenamedCounts(): Record<RenamedDestination, Count> {
   const truncated = useStore($sessionProfilesTruncated)
   const routines = useStore($cronJobs)
   const { agents } = useSimplifiedAgents(sessions)
-  const library = useItemIndex()
+  // The kept index's count only: checking it reads chat transcripts, which is Library's own job.
+  const library = useItemIndex({ autoRefresh: false })
   const chats = sessions.filter(row => !row.hidden && !row.archived).length
 
   return {
@@ -97,7 +98,8 @@ export function RenameSplash({ reopened }: RenameSplashProps) {
       <section
         aria-describedby={subtitleId}
         aria-labelledby={titleId}
-        className="discovery-welcome-stage"
+        className="discovery-splash"
+        data-slot="discovery-splash"
         data-splash="rename"
         data-step="style"
         ref={styleFrame}

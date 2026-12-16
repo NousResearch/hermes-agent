@@ -12,6 +12,7 @@ import type { UpdateTarget } from '@/lib/update-copy'
 import { shortVersion } from '@/lib/version-label'
 
 export interface VersionStatusCopy {
+  backend?: string
   backendLabel: (version: string) => string
   backendVersion: (version: string) => string
   branch: (branch: string) => string
@@ -57,6 +58,10 @@ export interface VersionStatusInput {
   /** An update the commit count can't express (shallow clones, pip installs). */
   updateAvailable?: boolean
   version?: null | string
+  /** Optional statusbar hint while waiting on active work before restarting. */
+  waitingHint?: string
+  /** Optional tooltip lead line while waiting on active work. */
+  waitingTooltip?: string
 }
 
 export interface VersionStatusResult {
@@ -101,6 +106,51 @@ function pendingLines({ available, behind, branch, copy, latestTag, rollback, st
   return lines
 }
 
+function busyLead(waitingTooltip: string | undefined, applyMessage: string | undefined, copy: VersionStatusCopy): string {
+  return waitingTooltip || applyMessage || copy.updateInProgress
+}
+
+function busyLabel(base: string, restarting: boolean, copy: VersionStatusCopy, waitingHint?: string): string {
+  const tag = restarting ? copy.restart : waitingHint || copy.update
+
+  return `${base} · ${tag}`
+}
+
+function baseLabel(
+  client: boolean,
+  remote: boolean,
+  version: null | string,
+  sha: null | string,
+  copy: VersionStatusCopy
+): string {
+  // A client with no version still identifies itself by sha; a backend can't.
+  const named = version ?? (client ? sha : null) ?? copy.unknown
+
+  if (!client) {
+    return version ? copy.backendLabel(version) : (copy.backend ?? copy.backendLabel(named))
+  }
+
+  return remote ? copy.clientLabel(named) : (version && `v${version}`) || named
+}
+
+function availableHint(
+  busy: boolean,
+  stable: boolean,
+  behind: number,
+  available: boolean,
+  copy: VersionStatusCopy
+): string {
+  if (busy) {
+    return ''
+  }
+
+  if (!stable && behind > 0) {
+    return ` (+${behind})`
+  }
+
+  return available ? ` (${copy.update})` : ''
+}
+
 export function resolveVersionStatus({
   applyMessage,
   applying,
@@ -115,7 +165,9 @@ export function resolveVersionStatus({
   sha = null,
   target,
   updateAvailable,
-  version: rawVersion = null
+  version: rawVersion = null,
+  waitingHint,
+  waitingTooltip
 }: VersionStatusInput): VersionStatusResult {
   // The label names the distance past the release; the commit stays in the
   // tooltip and the expanded version details.
@@ -130,23 +182,16 @@ export function resolveVersionStatus({
   const stable = channel === 'stable'
   const available = behind > 0 || !!updateAvailable
 
-  // A client with no version still identifies itself by sha; a backend can't.
-  const named = version ?? (client ? sha : null) ?? copy.unknown
-
-  const base = !client
-    ? copy.backendLabel(named)
-    : remote
-      ? copy.clientLabel(named)
-      : (version && `v${version}`) || named
+  const base = baseLabel(client, remote, version, sha, copy)
 
   // Main channel: commits behind is the precise diff. Stable channel: a
   // count of commits is the wrong vocabulary — a release is one step, so
   // the hint is always the update word. `(update)` also covers a backend
   // that knows it's stale but can't count (pip, non-git checkout).
-  const hint = busy ? '' : !stable && behind > 0 ? ` (+${behind})` : available ? ` (${copy.update})` : ''
+  const hint = availableHint(busy, stable, behind, available, copy)
 
   const tooltip = [
-    busy && (applyMessage || copy.updateInProgress),
+    busy && busyLead(waitingTooltip, applyMessage, copy),
     ...(busy
       ? []
       : pendingLines({ available, behind, branch: client ? branch : 'main', copy, latestTag, rollback, stable })),
@@ -161,8 +206,11 @@ export function resolveVersionStatus({
 
   return {
     hasUpdate: !busy && available,
-    label: busy ? `${base} · ${restarting ? copy.restart : copy.update}` : `${base}${hint}`,
+    label: busy ? busyLabel(base, restarting, copy, waitingHint) : `${base}${hint}`,
     tooltip: tooltip || undefined,
-    unknown: !version && !(client && sha)
+    // Keep the row visible while an update is available, applying, or waiting on
+    // active work — even when the host cannot report a release tag (shallow/tagless
+    // checkouts, unstamped builds, or before /api/status resolves after a reload).
+    unknown: !version && !(client && sha) && !busy && !available
   }
 }

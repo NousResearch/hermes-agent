@@ -3,7 +3,6 @@ Entries are joined by ``ENTRY_DELIMITER``; budgets are in chars (model-independe
 Module state that tests monkeypatch (``get_memory_dir``, ``fcntl``/``msvcrt``) stays
 in ``tools.memory_tool`` and is read lazily."""
 
-import itertools
 import logging
 import os
 import re
@@ -290,9 +289,12 @@ class MemoryStore:
             def _flock(unlock: bool):
                 if fcntl:
                     fcntl.flock(fd, fcntl.LOCK_UN if unlock else fcntl.LOCK_EX)
-                else:
+                elif msvcrt is not None:
                     fd.seek(0)
-                    msvcrt.locking(fd.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_LOCK, 1)
+                    locking = getattr(msvcrt, "locking", None)
+                    if callable(locking):
+                        mode = getattr(msvcrt, "LK_UNLCK" if unlock else "LK_LOCK", 0)
+                        locking(fd.fileno(), mode, 1)
             _flock(False)
             try:
                 yield
@@ -597,7 +599,7 @@ class MemoryStore:
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
             for i, op in enumerate(ops):
-                act = op.get("action")
+                act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
@@ -734,13 +736,14 @@ class MemoryStore:
         each other, since a later delete's snapshot no longer holds what an earlier one removed."""
         path = self._path_for(target)
         stem = path.suffix + f".bak.{int(time.time())}"
-        for n in itertools.count():
+        n = 0
+        while True:
             bak_path = path.with_suffix(stem + (f".{n}" if n else ""))
             try:
                 with open(bak_path, "x", encoding="utf-8") as fh:
                     fh.write(raw)
                 return str(bak_path)
             except FileExistsError:
-                continue
+                n += 1
             except OSError:
                 return str(bak_path) + _BACKUP_FAILED

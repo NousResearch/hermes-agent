@@ -302,3 +302,23 @@ def test_a_pid_recycled_during_the_drain_wait_is_never_a_pending_restart():
     finally:
         child.kill()
         child.wait(timeout=10)
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_default_plugins_install_before_the_paused_gateways_resume(monkeypatch, fails):
+    """A default plugin's dependency sync must land before the resume, and its failure never
+    keeps the gateways stopped (#166693)."""
+    from hermes_cli import default_plugins, update_cmd, update_cmd_maint, update_completion
+
+    calls: list[str] = []
+
+    def install():
+        calls.append("plugins")
+        if fails:
+            raise RuntimeError("catalog down")
+
+    monkeypatch.setattr(update_cmd_maint, "_invalidate_live_plugin_catalog_caches", lambda: calls.append("invalidate"))
+    monkeypatch.setattr(default_plugins, "install_and_record", install)
+    monkeypatch.setattr(update_cmd._m(), "_resume_windows_gateways_after_update", lambda t: calls.append("resume"))
+    update_completion._resume_paused_before_build({"windows_resume": {"resume_needed": True, "platform": "posix"}})
+    assert calls == ["invalidate", "plugins", "resume"]

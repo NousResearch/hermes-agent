@@ -8,7 +8,7 @@ so tests patching that module still intercept the call.
 
 import logging
 import re
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Tuple
 from urllib.parse import urlparse
 
 from hermes_cli.route_identity import normalize_route_base_url
@@ -509,6 +509,12 @@ def get_custom_provider_extra_headers(
     header never rides with the other's key), else the first route-matching entry declaring any.
     SECURITY: values may carry credentials — callers must never log them."""
     entries = list(_entries_for_route(base_url, custom_providers, config))
+    if str(provider_name or "").strip().lower() == "custom":  # a bare custom runtime (custom_header_name)
+        from agent.custom_entry_pool import bare_custom_key_owner
+        decided, keyed = bare_custom_key_owner(base_url, config)
+        if decided:  # its own key picked its entry, or none: another account's header never rides along
+            return normalize_extra_headers(keyed[1].get("extra_headers")) if keyed else {}
+        provider_name = None
     owner = _named_route_entry(entries, provider_name)
     if owner is not None:
         return normalize_extra_headers(owner.get("extra_headers"))
@@ -544,6 +550,11 @@ def get_custom_provider_session_affinity_header(
     Opt-in per provider (default off): Hermes never ships a session identifier to an endpoint
     that did not ask for one (#86241).
     """
+    if custom_providers is None and config is None:
+        # Asked on every request build: the read-only loader skips the whole-config deepcopy
+        # load_config() pays (same pattern as get_custom_provider_context_length).
+        from hermes_cli.config import load_config_readonly
+        config = load_config_readonly()
     for entry in _entries_for_route(base_url, custom_providers, config):
         header = entry.get("session_affinity_header")
         if isinstance(header, str) and header.strip():
@@ -636,3 +647,49 @@ def is_provider_enabled(provider_cfg: Optional[dict[str, Any]]) -> bool:
     if isinstance(flag, str):
         return flag.strip().lower() not in _FALSE_WORDS
     return bool(flag)
+
+
+def _matches_declaration(source: dict[str, Any], entry: dict[str, Any], fields: Iterable[str]) -> bool:
+    from hermes_cli.config import _expand_env_vars
+
+    return all(str(_expand_env_vars(source.get(k)) or "").strip() == str(entry.get(k) or "").strip()
+               for k in fields)
+
+
+def provider_declaration_source(entry: dict[str, Any]) -> dict[str, Any] | None:
+    """Recover the selected provider's unexpanded declaration; never infer origin from key equality."""
+    from hermes_cli import config, managed_scope
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_cli.config_store import ConfigStore
+
+    # A worker's already-expanded snapshot cannot prove the original source.
+    if config._worker_config_snapshot() is not None:
+        return None
+    user = {} if user_config_ignored() else ConfigStore.active().read("raw", on_error="raise", backup=False)
+    # Managed leaves override user leaves. Keep their templates intact until
+    # the same provider normalizer has handled both maps and legacy lists.
+    raw = managed_scope.apply_managed_overlay(user, strict=True, expand=False)
+    # Match on route identity only: neither a reused key nor a coincidentally
+    # equal expansion can disambiguate competing sources.
+    fields = ("provider_key", "name", "base_url")
+    matches = [source for source in get_compatible_custom_providers(raw)
+               if _matches_declaration(source, entry, fields)]
+    return matches[0] if len(matches) == 1 else None
+
+
+def provider_declaration_current(
+    source: dict[str, Any], entry: dict[str, Any], *, inline: bool, binding_current: Callable[[str, str], bool],
+) -> bool:
+    """Re-attest the route and selected grant, never an unused fallback variable."""
+    from hermes_cli.config import _env_ref_snapshot
+    from hermes_cli.config_env_refs import env_snapshot_current
+
+    fields = ["name", "base_url", "api_key", "key_cmd"]
+    if not inline:
+        fields.append("key_env")
+    refs = _env_ref_snapshot([source.get(k) for k in fields])
+    if not all(value and binding_current(name, value) for name, value in refs.items()):
+        return False
+    # Reject a change between the effective config and the raw source read,
+    # including a rotation during re-attestation.
+    return _matches_declaration(source, entry, fields) and env_snapshot_current(refs)

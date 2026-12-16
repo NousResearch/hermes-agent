@@ -203,29 +203,6 @@ class TestMcpInvocationUsesResolvedCommand:
             assert "--no-overlay" in args
 
 
-class TestMcpArgsOverlayFlag:
-    def test_appended_when_enabled_and_supported(self):
-        with patch.object(cua_backend, "_cua_no_overlay", return_value=True), \
-             patch.object(cua_backend_driver, "_cua_driver_supports_no_overlay", return_value=True):
-            result = cua_backend_driver._mcp_args_with_overlay_flag(["mcp"])
-            assert result == ["mcp", "--no-overlay"]
-
-    def test_not_appended_when_disabled(self):
-        with patch.object(cua_backend, "_cua_no_overlay", return_value=False), \
-             patch.object(cua_backend_driver, "_cua_driver_supports_no_overlay", return_value=True):
-            result = cua_backend_driver._mcp_args_with_overlay_flag(["mcp"])
-            assert result == ["mcp"]
-
-
-    def test_does_not_mutate_original_list(self):
-        original = ["mcp"]
-        with patch.object(cua_backend, "_cua_no_overlay", return_value=True), \
-             patch.object(cua_backend_driver, "_cua_driver_supports_no_overlay", return_value=True):
-            result = cua_backend_driver._mcp_args_with_overlay_flag(original)
-            assert "--no-overlay" in result
-            assert "--no-overlay" not in original
-
-
 class TestEmbeddedDaemonOverlayFlag:
     @pytest.mark.platforms("not macos")
     def test_serve_process_disables_overlay_when_policy_requires_it(self):

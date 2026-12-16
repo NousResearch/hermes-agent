@@ -13,6 +13,7 @@ import {
   rescopeConnectionScopedStores
 } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
+import { carrySessionBranchMeta, touchBranchSessionPreview } from '@/lib/session-branch-tree'
 import { isMessagingSource } from '@/lib/session-source'
 import type { TileSessionFocusStamp } from '@/lib/session-timer-since'
 import {
@@ -83,10 +84,8 @@ function composerSelectionKey(base: string): string | null {
   return composerSelectionScope === null ? null : `${base}${composerSelectionScope}`
 }
 
-function storedComposerString(base: string): string | null {
-  const key = composerSelectionKey(base)
-
-  return key === null ? null : storedString(key)
+function storedComposerString(base: string, scope = composerSelectionScope): string | null {
+  return scope === null ? null : storedString(`${base}${scope}`)
 }
 
 // The last chat the user had open, so a relaunch lands back on it instead of an
@@ -355,9 +354,7 @@ function workspaceCwdKey(connection: HermesConnection | null = $connection.get()
     return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
   }
 
-  const base = encodeURIComponent(connection.baseUrl || 'remote')
-
-  return `${WORKSPACE_CWD_KEY}.remote.${base}.${encodeURIComponent(profile)}`
+  return `${WORKSPACE_CWD_KEY}${connectionScopeSuffix(connection)}`
 }
 
 export const getRememberedWorkspaceCwd = (): string => storedString(workspaceCwdKey())?.trim() || ''
@@ -695,9 +692,7 @@ export function mergeSessionPage(
       // the tag is kept only while the row still names the same profile.
       const connection_id = carriedConnectionId(prev, session)
 
-      return last_active === session.last_active && title === session.title && connection_id === session.connection_id
-        ? session
-        : { ...session, last_active, title, ...(connection_id ? { connection_id } : {}) }
+      return carrySessionBranchMeta(session, prev, { connection_id, last_active, title })
     })
 
   if (keep.size === 0) {
@@ -830,17 +825,21 @@ function sessionListIdentity(session: Pick<SessionInfo, 'id' | 'profile'>): stri
  * otherwise vanish until a later successful scan (#73847, #88528).
  *
  * Successful profiles are left alone: their incoming page is still authoritative.
+ * So are the rows of each gateway in `uncovered`: saved, but no rows read from it (a gateway that
+ * answered with none is covered).
  */
 export function carryForwardFailedProfileSessions(
   previous: SessionInfo[],
   incoming: SessionInfo[],
-  errors: Array<{ profile?: string; error?: string }> | undefined | null
+  errors: Array<{ profile?: string; error?: string }> | undefined | null,
+  uncovered?: readonly string[]
 ): SessionInfo[] {
-  if (!errors?.length || previous.length === 0) {
+  if ((!errors?.length && !uncovered?.length) || previous.length === 0) {
     return incoming
   }
 
-  const failed = new Set(errors.map(error => (error.profile ?? '').trim() || 'default'))
+  const failed = new Set((errors ?? []).map(error => (error.profile ?? '').trim() || 'default'))
+  const unread = new Set(uncovered)
   const incomingIds = new Set(incoming.map(sessionListIdentity))
   const carried: SessionInfo[] = []
 
@@ -849,7 +848,7 @@ export function carryForwardFailedProfileSessions(
     // failed-slice carry must not ride it back into the sidebar (#113273).
     if (
       session.hidden ||
-      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session))) ||
+      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session)) || unread.has(session.connection_id ?? '')) ||
       incomingIds.has(sessionListIdentity(session))
     ) {
       continue
@@ -931,15 +930,15 @@ export function touchSessionActivity(
         return session
       }
 
-      const last_active = Math.max(session.last_active ?? 0, at)
+      const updated = touchBranchSessionPreview(session, Math.max(session.last_active ?? 0, at), preview)
 
-      if (last_active === session.last_active && (!preview || preview === session.preview)) {
+      if (!updated) {
         return session
       }
 
       changed = true
 
-      return preview ? { ...session, last_active, preview } : { ...session, last_active }
+      return updated
     })
 
     return changed ? next : prev
@@ -1757,17 +1756,17 @@ export const setCurrentProvider = (next: Updater<string>) => {
 export const setCurrentModelTransient = (next: Updater<string>) => updateAtom($currentModel, next)
 export const setCurrentProviderTransient = (next: Updater<string>) => updateAtom($currentProvider, next)
 
-export const getCurrentModelSource = (): ComposerModelSource => {
-  const source = storedComposerString(COMPOSER_MODEL_SOURCE_KEY)
+const parseComposerModelSource = (source: string | null): ComposerModelSource =>
+  source === 'default' || source === 'manual' ? source : ''
 
-  return source === 'default' || source === 'manual' ? source : ''
-}
+export const getCurrentModelSource = (): ComposerModelSource =>
+  parseComposerModelSource(storedComposerString(COMPOSER_MODEL_SOURCE_KEY))
 
 /** The owner's sticky choice, not the runtime/fallback currently painted in the pill. */
-export const getComposerModelSelection = (): ComposerModelSelection => ({
-  model: storedComposerString(COMPOSER_MODEL_KEY) ?? '',
-  provider: storedComposerString(COMPOSER_PROVIDER_KEY) ?? '',
-  source: getCurrentModelSource()
+export const getComposerModelSelection = (scope = composerSelectionScope): ComposerModelSelection => ({
+  model: storedComposerString(COMPOSER_MODEL_KEY, scope) ?? '',
+  provider: storedComposerString(COMPOSER_PROVIDER_KEY, scope) ?? '',
+  source: parseComposerModelSource(storedComposerString(COMPOSER_MODEL_SOURCE_KEY, scope))
 })
 
 /** Which owner's saved pick the composer reads now; fences a write that outlives an await. */

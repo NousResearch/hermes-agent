@@ -90,7 +90,7 @@ export interface UpdaterApplyResultWire {
   command?: string
   hermesRoot?: string
   handedOff?: boolean
-  updater?: string
+  updater?: string | null
   [key: string]: unknown
 }
 

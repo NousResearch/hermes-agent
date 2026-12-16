@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
@@ -45,10 +46,17 @@ vi.mock('@/lib/storage', () => ({
 const notifySpy = vi.fn()
 const dismissSpy = vi.fn()
 
+const shownToasts: { id: string }[] = []
+
 vi.mock('@/store/notifications', () => ({
+  $notifications: { get: () => shownToasts },
   notify: (...args: unknown[]) => notifySpy(...args),
   dismissNotification: (...args: unknown[]) => dismissSpy(...args)
 }))
+
+const recordIaAction = vi.fn()
+
+vi.mock('@/store/ia-metrics', () => ({ recordIaAction: (...args: unknown[]) => recordIaAction(...args) }))
 
 // updates.ts reads the connections registry (multi-target gating + the
 // everything-flow fan-out). Mock the store shallowly: the real module drags in
@@ -68,8 +76,15 @@ const getActionStatusSpy = vi.fn()
 vi.mock('@/hermes', () => ({
   checkHermesUpdate: (...args: unknown[]) => checkHermesUpdateSpy(...args),
   updateHermes: (...args: unknown[]) => updateHermesSpy(...args),
-  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args)
+  getActionStatus: (...args: unknown[]) => getActionStatusSpy(...args),
+  getUpdateActiveWork: () => Promise.resolve({ active_work: [], count: 0 })
 }))
+
+// The everything-flow asks each other machine for its own version (`@/api/system`) and updates
+// only the ones behind; here every machine answers that an update is waiting.
+const machineCheckSpy = vi.fn()
+
+vi.mock('@/api/system', () => ({ checkHermesUpdate: (...args: unknown[]) => machineCheckSpy(...args) }))
 
 // A successful backend apply must nudge the gateway reconnect handler — the
 // update restarted the gateway process, and over tunnels the old socket dies
@@ -202,6 +217,19 @@ describe('maybeNotifyUpdateAvailable', () => {
   it('shows when an update is available and not snoozed', () => {
     maybeNotifyUpdateAvailable(status())
     expect(notifySpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('counts a new showing as an offer and See what’s new as opened, not a re-check of a shown toast', () => {
+    recordIaAction.mockClear()
+    maybeNotifyUpdateAvailable(status())
+    expect(recordIaAction.mock.calls).toEqual([['ia.update.offered', 'state']])
+
+    shownToasts.push({ id: 'desktop-update-available' })
+    maybeNotifyUpdateAvailable(status({ targetSha: 'sha-b' }))
+    lastToast().action.onClick()
+    shownToasts.length = 0
+
+    expect(recordIaAction.mock.calls).toEqual([['ia.update.offered', 'state'], ['ia.update.opened']])
   })
 
   it('stays quiet for new commits once the toast was closed', () => {
@@ -515,9 +543,11 @@ describe('requestActiveUpdate', () => {
     $updateStatus.set(null)
     $backendUpdateStatus.set(null)
     $updateOverlayOpen.set(false)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyClientMock, check: checkClientMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyClientMock, check: checkClientMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
@@ -530,7 +560,7 @@ describe('requestActiveUpdate', () => {
     // (fan-out + client check) so it can't bleed into the next test.
     await vi.waitFor(() => expect($updateEverything.get().running).toBe(false), { timeout: 5000 })
     setRemote(false)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('applies the CLIENT update in local mode, never the backend', async () => {
@@ -645,9 +675,11 @@ describe('explicit update targets', () => {
     $updateOverlayTarget.set('backend')
     $mockConnectionsRegistry.set(null)
     setRemote(true)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyClientMock, check: checkClientMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyClientMock, check: checkClientMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
@@ -655,7 +687,7 @@ describe('explicit update targets', () => {
     await vi.waitFor(() => expect($updateEverything.get().running).toBe(false), { timeout: 5000 })
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
     setRemote(false)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   // The macOS "Check for Updates…" app-menu item — the OS-standard affordance
@@ -726,6 +758,7 @@ describe('applyEverythingUpdate', () => {
     applyClientMock.mockReset().mockResolvedValue({ ok: true, handedOff: true })
     checkClientMock.mockReset().mockResolvedValue(status({ behind: 0, updateAvailable: false }))
     updateAllMock.mockReset().mockResolvedValue({ ok: true, results: [] })
+    machineCheckSpy.mockReset().mockResolvedValue({ behind: 2, can_apply: true, current_version: '1.0.2', install_method: 'git', update_available: true })
     updateHermesSpy.mockReset().mockResolvedValue({ ok: true, name: 'update' })
     checkHermesUpdateSpy.mockReset().mockResolvedValue({
       install_method: 'git',
@@ -742,12 +775,14 @@ describe('applyEverythingUpdate', () => {
     $backendUpdateStatus.set(null)
     $updateOverlayOpen.set(false)
     $mockConnectionsRegistry.set(null)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: {
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
         updates: { apply: applyClientMock, check: checkClientMock },
         connections: { updateAll: updateAllMock }
-      }
-    }
+      },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
@@ -756,7 +791,7 @@ describe('applyEverythingUpdate', () => {
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
     setRemote(false)
     $mockConnectionsRegistry.set(null)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('gates on multiple targets: remote mode OR a multi-connection registry', () => {
@@ -802,9 +837,11 @@ describe('applyEverythingUpdate', () => {
 
     await applyEverythingUpdate()
 
-    expect(updateAllMock).toHaveBeenCalledTimes(1)
-    const options = updateAllMock.mock.calls[0]?.[0] as { excludeIds: string[] }
-    expect(options.excludeIds).toContain('local')
+    // Each machine is dispatched on its own, as soon as its version check lands.
+    expect(updateAllMock).toHaveBeenCalled()
+    for (const [options] of updateAllMock.mock.calls) {
+      expect((options as { excludeIds: string[] }).excludeIds).toContain('local')
+    }
   })
 
   it('local mode with a multi-connection registry: fans out and updates the client, no active-backend leg', async () => {
@@ -935,16 +972,18 @@ describe('client nudge after a backend update', () => {
     $backendUpdateStatus.set(null)
     $mockConnectionsRegistry.set(null)
     setRemote(true)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyClientMock, check: checkClientMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyClientMock, check: checkClientMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
   afterEach(async () => {
     await vi.waitFor(() => expect($backendUpdateApply.get().applying).toBe(false), { timeout: 5000 })
     setRemote(false)
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('warns when the client is still behind after the backend caught up', async () => {
@@ -998,14 +1037,16 @@ describe('applyUpdates terminal state', () => {
     applyMock.mockReset()
     resetUpdateApplyState()
     $updateOverlayOpen.set(true)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
   afterEach(() => {
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('holds the restart view when a relauncher hands off (no close, no toast)', async () => {
@@ -1307,7 +1348,7 @@ describe('applyBackendUpdate recovery', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     await expect(promise).resolves.toMatchObject({ ok: true })
-    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000)
+    expect(getActionStatusSpy).toHaveBeenCalledWith('hermes-update', 2000, undefined, undefined, actionId)
   })
 
   it('proves a pre-action-ID backend reached its requested commit after restart', async () => {
@@ -1617,20 +1658,22 @@ describe('startUpdatePoller', () => {
       fetchedAt: 0
     })
     $updateStatus.set(null)
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { check: checkMock, onProgress: onProgressMock } },
-      addEventListener: vi.fn((event: string, handler: Function) => {
-        listeners[event] = handler
-      }),
-      removeEventListener: vi.fn()
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { check: checkMock, onProgress: onProgressMock } },
+      writable: true
+    })
+    vi.spyOn(window, 'addEventListener').mockImplementation((event: string, handler: EventListenerOrEventListenerObject) => {
+      listeners[event] = handler as Function
+    })
+    vi.spyOn(window, 'removeEventListener').mockImplementation(() => undefined)
     vi.useFakeTimers()
     stopUpdatePoller()
   })
 
   afterEach(() => {
     stopUpdatePoller()
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
     vi.useRealTimers()
   })
 
@@ -1853,14 +1896,16 @@ describe('discontinued retirement notice', () => {
     $updateStatus.set(null)
     $updateOverlayOpen.set(false)
     checkMock.mockImplementation(async () => discontinuedStatus())
-    ;(globalThis as unknown as { window: unknown }).window = {
-      hermesDesktop: { updates: { apply: applyMock, check: checkMock } }
-    }
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { updates: { apply: applyMock, check: checkMock } },
+      writable: true
+    })
     vi.useRealTimers()
   })
 
   afterEach(() => {
-    delete (globalThis as unknown as { window?: unknown }).window
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: undefined, writable: true })
   })
 
   it('checkUpdates surfaces the discontinued warning and never offers an apply', async () => {
@@ -1879,7 +1924,7 @@ describe('discontinued retirement notice', () => {
 
   it('dismissal persists per channel revision: a re-check stays quiet, a new retirement re-notifies', async () => {
     await checkUpdates({ force: true })
-    ;(notifySpy.mock.calls[0]?.[0] as { onDismiss: () => void }).onDismiss()
+    ;(notifySpy.mock.calls[0]?.[0] as { onDismiss: () => void } | undefined)?.onDismiss()
     notifySpy.mockClear()
 
     // Plain re-check of the same retired revision: no nag.

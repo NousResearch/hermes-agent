@@ -35,7 +35,7 @@ import {
 } from './terminals'
 
 const RAIL_ACTION =
-  'grid size-6 place-items-center rounded text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring [-webkit-app-region:no-drag]'
+  'grid size-6 place-items-center rounded text-(--ui-text-tertiary) transition-colors hover:bg-(--chrome-action-hover) hover:text-foreground focus-visible:bg-(--chrome-action-hover) focus-visible:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-sidebar-ring'
 
 /** Thin icon "bookmark" strip blended into the terminal surface, shown whenever a
  *  terminal exists. Each square is a tab (name + hotkey on hover); close via the
@@ -126,7 +126,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
       <ContextMenuTrigger asChild>
         <li
           className={cn(
-            'relative flex justify-center [-webkit-app-region:no-drag]',
+            'relative flex justify-center',
             horizontal ? 'shrink-0' : 'w-full'
           )}
         >
@@ -147,7 +147,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               aria-selected={active}
               className={cn(
                 'relative flex h-7 items-center justify-center transition-colors',
-                horizontal ? 'max-w-40 gap-1.5 rounded-[3px] px-2.5 text-[0.8125rem]' : 'w-7 rounded-md',
+                horizontal ? 'max-w-56 gap-1.5 rounded-[3px] px-2.5 text-[0.8125rem]' : 'w-7 rounded-md',
                 active
                   ? 'bg-(--chrome-action-hover) text-foreground'
                   : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
@@ -163,8 +163,15 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
                 name={term.kind === 'agent' ? 'agent' : 'terminal'}
                 size="0.875rem"
               />
-              {horizontal && <span className="truncate">{term.title}</span>}
-              <TerminalHostBadge host={shown} />
+              {horizontal && (
+                <span className="truncate">
+                  {term.title}
+                  {/* The machine it runs on, by name: the pill has room the icon rail lacks. */}
+                  {hostLabel && <span className="text-(--ui-text-tertiary)"> · {hostLabel}</span>}
+                </span>
+              )}
+              {/* The icon rail's corner badge; the pill names the machine in its text instead. */}
+              {!horizontal && <TerminalHostBadge host={shown} />}
             </button>
           </Tip>
         </li>

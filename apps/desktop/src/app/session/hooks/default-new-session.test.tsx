@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { newSessionSplitTarget } from '@/app/chat/sidebar/simplified-new-session-model'
 import type { DesktopProfileRoute } from '@/global'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $defaultProfileRoute, setDefaultProfile } from '@/store/default-profile'
@@ -10,9 +11,11 @@ import {
   $newChatConnectionId,
   $newChatProfile,
   $newChatRoute,
+  $profiles,
   captureNewChatSource,
   ensureGatewayAgent,
   ensureGatewayProfile,
+  newSessionInAgent,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
@@ -24,8 +27,11 @@ import {
   getSessionOwnerHint,
   setActiveSessionId,
   setConnection,
+  setSelectedStoredSessionId,
+  setSessionOwnerHint,
   setSessions
 } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 
 import { useSlashCommand } from './use-prompt-actions/slash'
 import { useSessionActions } from './use-session-actions'
@@ -38,6 +44,7 @@ vi.mock('@/store/profile', async original => ({
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   activeGatewayConnectionId: vi.fn(() => 'previous'),
+  ensureGatewayForAgent: vi.fn(async () => true),
   requestGatewayForAgent: vi.fn(),
   retainGatewayForAgent: vi.fn(async () => () => undefined)
 }))
@@ -48,7 +55,9 @@ const FOREGROUND_CREATE_DIAL = [undefined, undefined, { spawnPriority: 'foregrou
 
 function mountActions() {
   const ref = <T,>(current: T) => ({ current })
-  const requestGateway = vi.fn(async () => ({ session_id: 'ambient', stored_session_id: 'ambient-stored' }) as never)
+  const requestGateway = vi.fn(
+    async () => ({ info: {}, session_id: 'ambient', stored_session_id: 'ambient-stored' }) as never
+  )
   const navigate = vi.fn()
   const state = createClientSessionState()
 
@@ -77,7 +86,7 @@ function mountActions() {
   return { ...result, navigate, requestGateway }
 }
 
-function mountSlashCommand(startFreshSessionDraft: () => void) {
+function mountSlashCommand(startFreshSessionDraft: () => void, routedStoredSessionId: null | string = null) {
   return renderHook(() =>
     useSlashCommand({
       activeSessionIdRef: { current: 'existing-runtime' },
@@ -86,7 +95,7 @@ function mountSlashCommand(startFreshSessionDraft: () => void) {
       startFreshSessionDraft,
       requestGateway: vi.fn(async () => ({})),
       copy: {},
-      getRoutedStoredSessionId: () => null,
+      getRoutedStoredSessionId: () => routedStoredSessionId,
       getRuntimeIdForStoredSession: () => null
     } as never)
   )
@@ -130,10 +139,13 @@ afterEach(() => {
   $newChatRoute.set(null)
   $newChatProfile.set(null)
   $newChatConnectionId.set(null)
+  $profiles.set([])
   captureNewChatSource(null)
   setActiveSessionId(null)
+  setSelectedStoredSessionId(null)
   setConnection(null)
   setSessions([])
+  $sessionTiles.set([])
   vi.clearAllMocks()
 })
 
@@ -216,6 +228,26 @@ describe('generic new session default routing', () => {
     expect(requestGatewayForAgent).not.toHaveBeenCalled()
   })
 
+  it('keeps a connectionless local agent split target off a stale remote new-chat route', async () => {
+    const { result, requestGateway } = mountActions()
+    setConnection({ mode: 'local' } as never)
+    $profiles.set([{ name: 'default' }, { name: 'omar' }] as never)
+    $newChatRoute.set({ connectionId: 'mini', profile: 'omar' })
+    $newChatConnectionId.set('mini')
+    $newChatProfile.set('omar')
+
+    await act(() =>
+      result.current.openNewSessionTile('center', newSessionSplitTarget({ connectionId: null, profile: 'omar' }))
+    )
+
+    expect(ensureGatewayProfile).toHaveBeenCalledWith('omar', { forceLegacyRoute: true })
+    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'omar' }))
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    expect($sessionTiles.get()).toContainEqual(
+      expect.objectContaining({ ownerProfile: 'omar', storedSessionId: 'ambient-stored' })
+    )
+  })
+
   it('does not mistake the configured default folder for explicit project routing', async () => {
     applyConfiguredDefaultProjectDir('/configured-default')
     const { result } = mountActions()
@@ -279,6 +311,44 @@ describe('generic new session default routing', () => {
     }
   )
 
+  // `/new <name>` keeps both halves: the chat's own agent and the pending title.
+  it.each(['/new', '/new Quarterly planning'])("starts %s typed in a chat with that chat's agent ahead of the saved default", async command => {
+    const { result } = mountActions()
+    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+    setSessionOwnerHint('open-chat', { connectionId: 'previous', profile: 'chosen' })
+    const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'open-chat')
+
+    await act(() => slash.result.current(command))
+    await act(() => result.current.createBackendSessionForSend())
+
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'previous',
+      'chosen',
+      'session.create',
+      expect.objectContaining({ profile: 'chosen' }),
+      ...FOREGROUND_CREATE_DIAL
+    )
+    const titled = vi.mocked(requestGatewayForAgent).mock.calls.filter(call => call[2] === 'session.title')
+    expect(titled.map(call => [call[0], call[1], (call[3] as { title?: string }).title])).toEqual(
+      command === '/new' ? [] : [['previous', 'chosen', 'Quarterly planning']]
+    )
+  })
+
+  it("keeps /new from a profile-only chat on that profile's legacy door, not the active remote", async () => {
+    const { result, requestGateway } = mountActions()
+    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+    setSessions([{ id: 'legacy-chat', profile: 'chosen' } as never])
+    const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'legacy-chat')
+
+    await act(() => slash.result.current('/new'))
+    expect(resolveNewChatOwnerRoute()).toBeNull()
+    await act(() => result.current.createBackendSessionForSend())
+
+    expect(ensureGatewayProfile).toHaveBeenCalledWith('chosen', { forceLegacyRoute: true })
+    expect(requestGatewayForAgent).not.toHaveBeenCalled()
+    expect(requestGateway).toHaveBeenCalledWith('session.create', expect.objectContaining({ profile: 'chosen' }))
+  })
+
   it.each([
     { connectionId: 'lab', profile: 'research' },
     { connectionId: 'local', profile: 'personal' }
@@ -305,5 +375,36 @@ describe('generic new session default routing', () => {
       profile: expected.profile
     })
     expect(requestGateway).not.toHaveBeenCalled()
+  })
+
+  // HADESK-560: a saved default is the startup profile; once the user picks an
+  // owner in this window, generic New session follows that pick.
+  it.each(['draft', 'slash', 'tile'])('keeps an agent pick ahead of the saved default for a %s', async action => {
+    const { result } = mountActions()
+    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+    await act(async () => newSessionInAgent({ connectionId: 'previous', profile: 'chosen' }))
+
+    if (action === 'tile') {
+      await act(() => result.current.openNewSessionTile('right'))
+    } else {
+      if (action === 'slash') {
+        const slash = mountSlashCommand(result.current.startFreshSessionDraft)
+
+        await act(() => slash.result.current('/new'))
+      } else {
+        act(() => result.current.selectSidebarItem({ action: 'new-session' } as never))
+      }
+
+      await act(() => result.current.createBackendSessionForSend())
+    }
+
+    expect(ensureGatewayAgent).not.toHaveBeenCalledWith('lab', 'research')
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      'previous',
+      'chosen',
+      'session.create',
+      expect.objectContaining({ profile: 'chosen' }),
+      ...FOREGROUND_CREATE_DIAL
+    )
   })
 })

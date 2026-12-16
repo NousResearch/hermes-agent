@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 os.environ["HERMES_QUIET"] = "1"  # suppress our modules' startup chatter
 
 
+from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
@@ -42,12 +43,15 @@ from hermes_cli.cli_stream_mixin import CLIStreamMixin
 from hermes_cli.cli_session_mixin import CLISessionMixin
 from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
 from hermes_cli.cli_voice_mixin import CLIVoiceMixin
+from hermes_cli.cli_voice_realtime_mixin import CLIVoiceRealtimeMixin
 from hermes_cli.cli_status_bar_mixin import CLIStatusBarMixin
 from hermes_cli.cli_tui_mixin import CLITuiMixin
 from hermes_cli.cli_process_notifications import CLIProcessNotificationsMixin
 from hermes_cli.cli_init_mixin import CLIInitMixin
 from hermes_cli.cli_tui_runtime_mixin import CLITuiRuntimeMixin
 from hermes_cli.cli_backtrack import CLIBacktrackMixin
+from hermes_cli.gateway_side import connection_for
+from hermes_cli.mcp_picker import load_server_tools, run_mcp_picker
 # Extracted clusters (mechanical split, #116911); re-exported here so `cli.<name>` stays the seam.
 from hermes_cli.cli_shutdown import (
     _CLEANUP_STEPS,
@@ -142,9 +146,6 @@ from hermes_cli.cli_render import (
     _wrap_panel_text_keep_ws,
 )
 from hermes_cli.cli_config_load import (
-    _AUXILIARY_TASK_ENV,
-    _CWD_PLACEHOLDERS,
-    _TERMINAL_ENV_MAPPINGS,
     _init_logging_and_display_from_config,
     _load_prefill_messages,
     _mirror_config_to_env,
@@ -588,8 +589,10 @@ def _cleanup_worktree(info: dict[str, str] | None = None) -> None:
     _git_quiet(["worktree", "unlock", wt_path], repo_root, log="git worktree unlock failed (non-fatal)")
     _git_quiet(["worktree", "remove", wt_path, "--force"], repo_root, timeout=15, log="Failed to remove worktree")
     # `branch -D` runs the repository's reference-transaction hook under a plain environment.
-    from hermes_cli._subprocess_compat import noninteractive_git_env
-    _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=noninteractive_git_env())
+    from hermes_cli._subprocess_compat import workspace_git
+    if (guarded := workspace_git(repo_root)) is not None:
+        _git_quiet(["branch", "-D", branch], repo_root, log=f"Failed to delete branch {branch}", env=guarded[1],
+                   executable=guarded[0])
     _cprint(f"\033[32m{_t('cli.worktree.cleaned_up', path=wt_path)}\033[0m")
 
 
@@ -774,17 +777,15 @@ def save_config_value(key_path: str, value: any) -> bool:
 
     Never the repo's cli-config.yaml: no config reader loads it, so the value would vanish.
     """
-    config_path = get_hermes_home() / 'config.yaml'
+    from hermes_cli.config_backend import ConfigIgnoredError
+    from hermes_cli.config_store import ConfigStore
 
-    from hermes_cli.config_backend import ConfigIgnoredError, write_config_key
+    store = ConfigStore.active()
     try:
-        from hermes_constants import mkdir_under_hermes_home
-        mkdir_under_hermes_home(config_path.parent)
-        write_config_key(config_path, key_path, value)
-        try:  # owner-only: config files contain API keys
-            os.chmod(config_path, 0o600)
-        except (OSError, NotImplementedError):
-            pass
+        if value is None:
+            store.unset_key(key_path)
+        else:
+            store.set_key(key_path, value)
         return True
     except ConfigIgnoredError as e:
         print(f"  {e}")
@@ -846,9 +847,17 @@ class _SeededQueryMessage:
         return self.text
 
 
+class _LeftoverSteerMessage(_SeededQueryMessage):
+    """A /steer the turn finished before absorbing, sent as the next turn as LITERAL text: a leading
+    ``/`` or ``!`` is still the user's words, never a command, and a bare number never picks a /resume entry."""
+
+    __slots__ = ()
+
+
 def _should_seed_interactive(query, image, quiet: bool, oneshot: bool) -> bool:
-    """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits)."""
-    if not (query or image) or oneshot or quiet:
+    """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits).
+    A ``-q`` a Hermes turn ran stays single-query even under a pty: its turn is that turn's request."""
+    if not (query or image) or oneshot or quiet or launched_by_hermes_turn():
         return False
     try:
         return bool(sys.stdin.isatty() and sys.stdout.isatty())
@@ -874,14 +883,16 @@ class _ChatTurn:
     stream_callback: Optional[Any] = None
     stop_event: Optional[threading.Event] = None
     tts_normal_exit: bool = False
-    voice_prefix: str = ""
+    voice_input: bool = False
+    # The submitted user message — a realtime supervisor consult is matched by it.
+    message: Any = None
 from hermes_cli.cli_chat_turn_mixin import CLIChatTurnMixin
 
 
 _PASTE_REF_RE = re.compile(r'\[Pasted text #\d+: \d+ lines \u2192 (.+?)\]')
 
 
-class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin, CLITuiMixin, CLIStatusBarMixin, CLIVoiceMixin, CLIModelSwitchMixin, CLISessionMixin, CLIStreamMixin, CLIModalMixin, CLITerminalMixin, CLIInfoMixin, CLILoopsMixin, CLIChatTurnMixin):
+class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessNotificationsMixin, CLIAgentSetupMixin, CLICommandsMixin, CLIBillingMixin, CLITuiMixin, CLIStatusBarMixin, CLIVoiceMixin, CLIVoiceRealtimeMixin, CLIModelSwitchMixin, CLISessionMixin, CLIStreamMixin, CLIModalMixin, CLITerminalMixin, CLIInfoMixin, CLILoopsMixin, CLIChatTurnMixin):
     """Interactive REPL for the Hermes Agent."""
 
     # Seeded -q first message (see _should_seed_interactive); run() re-creates
@@ -1133,7 +1144,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
-        "plugins": ("_cmd_plugins", True), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
+        "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
         "agents": ("_handle_agents_command", False), "bg": ("_handle_background_command", True),
         "queue": ("_cmd_queue", True), "steer": ("_cmd_steer", True), "moa": ("_cmd_moa", True),
     }
@@ -1141,6 +1152,17 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_mcp(self) -> None:
+        load_tools = load_server_tools
+        if (connection := connection_for(self)) is not None:
+            # Only the gateway can see this chat's live MCP connections.
+            def read_tools(name: str, probe_timeout: float) -> dict:
+                # Allow the gateway to return the result even after a full cold probe.
+                return connection.call("mcp.servers.test", name=name, refresh=False, timeout=probe_timeout + 5)
+
+            load_tools = functools.partial(load_server_tools, read_tools=read_tools)
+        run_mcp_picker(on_reload=self._reload_mcp, load_tools_fn=load_tools)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:
@@ -1267,7 +1289,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             # the env is sanitized because this process holds every API key.
             from terminal_backends.local import build_subprocess_env
             from hermes_cli._subprocess_compat import windows_hide_flags
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
                 exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=30, env=build_subprocess_env(),
                 creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
@@ -1610,7 +1632,7 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
                     cli._auto_load_skills_result = build_auto_load_prompt(task_id=cli.session_id, user_config=CLI_CONFIG)
                 if parsed_skills:
                     cli._preload_skills_result = build_preloaded_skills_prompt(
-                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]))
+                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]) if cli._auto_load_skills_result else set())
             except Exception as exc:  # surfaced by finalize
                 cli._preload_skills_error = exc
 
@@ -1627,9 +1649,17 @@ def _run_legacy_gateway():
     with suppress(Exception):
         from hermes_startup_watchdog import arm_startup_watchdog
         arm_startup_watchdog()
-    from gateway.run import start_gateway
+    from gateway.run import _exit_after_graceful_shutdown, start_gateway
+    from gateway.run_exit_backstop import exit_after_teardown
     print(_t("cli.gateway.starting"))
-    asyncio.run(start_gateway())
+    try:
+        success = asyncio.run(exit_after_teardown(start_gateway))
+        exit_code = 0 if success else 1
+    except SystemExit as exc:
+        exit_code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
+    except KeyboardInterrupt:
+        exit_code = 0
+    _exit_after_graceful_shutdown(exit_code)
 
 
 def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
@@ -1640,6 +1670,12 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
     """
     if list_tools or list_toolsets or not (worktree or w or CLI_CONFIG.get("worktree", False)):
         return None
+    # The disk-space gate may ask the user, so it runs here on the main thread, before any UI.
+    _repo_for_gate = _git_repo_root()
+    if _repo_for_gate:
+        from hermes_cli.worktree_space import resolve_shortfall
+        if not resolve_shortfall(_repo_for_gate):
+            return lambda: None
     # Overlap tool discovery with the I/O-bound worktree setup so show_banner() hits a warm
     # cache (~0.4s). Only on the -w path: plain `hermes` has no I/O wait to hide.
     def _prewarm_tools() -> None:
@@ -1769,12 +1805,8 @@ def main(
 
     if not (list_tools or list_toolsets):
         from hermes_cli.process_identity import register_self
-        from hermes_cli.shared_profile_warning import shared_profile_warning
 
         register_self("cli")
-        warning = shared_profile_warning()
-        if warning:
-            print(_t("cli.startup.warning", warning=warning), file=sys.stderr)
 
     _join_worktree = _start_worktree_setup(list_tools, list_toolsets, worktree, w)
     query = query or q
@@ -1790,7 +1822,7 @@ def main(
     # A requested worktree whose setup failed aborts: never silently run without isolation.
     wt_info = _join_worktree() if _join_worktree is not None else None
     if _join_worktree is not None and not wt_info:
-        return
+        raise SystemExit(1)
 
     # The worktree note is rendered by the gateway from the session's folder (agent/coding_context.py).
 

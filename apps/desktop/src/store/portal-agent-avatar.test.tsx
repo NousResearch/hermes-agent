@@ -78,32 +78,43 @@ describe('portal-agent-avatar (HADESK-232/233)', () => {
     expect(resolved).toMatchObject({ image: null, index: 158, inverted: true, mask: { id: 'violet' } })
   })
 
-  it('keys records by connection and falls back to the bare legacy record', () => {
-    const photo = 'data:image/png;base64,legacy-photo'
+  it('isolates same-named agents across local and remote gateways (HADESK-291)', () => {
+    const localPhoto = 'data:image/png;base64,local-photo'
 
-    setPortalAgentAvatar('writer', { image: photo })
-    setPortalAgentAvatar('writer', { index: 12, inverted: true }, 'conn-a')
+    setPortalAgentAvatar('writer', { image: localPhoto, index: 44, inverted: true, color: '#ff33aa' })
+    $profileColors.set({ ...$profileColors.get(), writer: '#ff33aa' })
+    setPortalAgentAvatar('writer', { index: 12, inverted: false }, 'conn-a')
 
-    expect($portalAgentAvatars.get()['conn-a:writer']).toMatchObject({ index: 12, inverted: true })
+    expect($portalAgentAvatars.get()['conn-a:writer']).toMatchObject({ index: 12, inverted: false })
 
-    const scoped = resolvePortalAgentAvatar(
+    const localResolved = resolvePortalAgentAvatar(
+      'writer',
+      $portalAgentAvatars.get(),
+      $profileColors.get(),
+      undefined,
+      'local'
+    )
+    expect(localResolved).toMatchObject({ image: localPhoto, index: 44, inverted: true })
+
+    const connA = resolvePortalAgentAvatar(
       'writer',
       $portalAgentAvatars.get(),
       $profileColors.get(),
       undefined,
       'conn-a'
     )
-    expect(scoped).toMatchObject({ image: photo, index: 12, inverted: true })
+    expect(connA).toMatchObject({ image: null, index: 12, inverted: false })
 
-    const otherConnection = resolvePortalAgentAvatar(
+    const connB = resolvePortalAgentAvatar(
       'writer',
       $portalAgentAvatars.get(),
       $profileColors.get(),
       undefined,
       'conn-b'
     )
-    expect(otherConnection.image).toBe(photo)
-    expect(otherConnection.index).toBe(defaultAvatarIndexFor('writer'))
+    expect(connB.image).toBeNull()
+    expect(connB.index).toBe(defaultAvatarIndexFor('writer'))
+    expect(connB.inverted).toBe(false)
   })
 
   it('never lets an orb default replace a custom photo', () => {

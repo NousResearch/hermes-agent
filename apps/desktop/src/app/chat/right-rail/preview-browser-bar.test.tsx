@@ -319,3 +319,27 @@ describe('PreviewBrowserBar', () => {
     expect(onPopIn).toHaveBeenCalledOnce()
   })
 })
+
+// A page's tab ✕ rides the strip, but a lone page (or a hidden strip) must
+// still have a close in reach: the redesigned bar keeps one beside the address.
+describe('browser bar close control', () => {
+  it('closes the page from the bar in the portal shell', () => {
+    $shellChoice.set(true)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+
+  it('keeps the classic bar close control', () => {
+    $shellChoice.set(false)
+    const onClose = vi.fn()
+    const rendered = render(<PreviewBrowserBar {...baseProps} onClose={onClose} />)
+
+    fireEvent.click(rendered.getByLabelText('Close'))
+
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
+})

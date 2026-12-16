@@ -68,6 +68,7 @@ __all__ = [
     "RetryCandidate",
     "RetryDue",
     "acquire_turn_lease_waiting",
+    "cancelled_delegation_payload",
     "flood_not_before",
     "is_flood_error",
     "turn_lease_holder_pid",
@@ -322,6 +323,32 @@ class DeliveryState(StrEnum):
     DROPPED = "dropped"
 
 
+def cancelled_delegation_payload(event: JsonValue, result: JsonValue,
+                                 cancelled_error: Optional[str] = None) -> tuple[JsonValue, JsonValue]:
+    """Retain outcomes, not retry promises made before the session stop committed."""
+    event, result = _without_retry(event), _without_retry(result)
+    if cancelled_error is not None:
+        for payload in (event, result):
+            if isinstance(payload, dict):
+                payload["error"] = cancelled_error
+    if isinstance(event, dict) and isinstance(result, dict) and "results" in event and "results" in result:
+        event["results"] = result["results"]  # original outcomes, not the notice's waiting labels
+    return event, result
+
+
+def _without_retry(payload: JsonValue) -> JsonValue:
+    if not isinstance(payload, dict):
+        return payload
+    saved = dict(payload)
+    saved.pop("auto_resume", None)
+    saved.pop("auto_gave_up", None)
+    saved.pop("waiting_to_resume", None)
+    saved.pop("resumable_subagent_ids", None)
+    if isinstance(children := saved.get("results"), list):
+        saved["results"] = [_without_retry(child) for child in children]
+    return saved
+
+
 @dataclass(frozen=True, slots=True)
 class DelegationRecord:
     """One ledger row; ``result`` is the stored payload, which the caller redacts, ``origin_session_id`` is ``""`` when unset."""
@@ -382,6 +409,7 @@ class DelegationRecovery:
     event: JsonValue
     result: JsonValue
     delivery: Literal["pending", "delivered"] = "pending"
+    cancelled_error: Optional[str] = None  # caller-redacted outcome without a resume notice if the session stops
 
     def __post_init__(self) -> None:
         if self.delivery not in COMPLETION_DELIVERIES:
@@ -418,6 +446,7 @@ class ClaimedObligation:
     last_error: Optional[str] = None
     adopted: bool = False
     not_before: Optional[float] = None
+    routing_metadata: Optional[str] = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -531,16 +560,16 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Delete delivered rows not updated for :data:`DELEGATION_RETENTION_SECONDS`, then cap terminal rows at :data:`DELEGATION_MAX_RETAINED_TERMINAL` (delivered, then oldest first) and terminal pending rows at :data:`DELEGATION_MAX_DURABLE_PENDING` (oldest first), in one write. A unit still owed a resume (the ``unit_id`` of a ``resumable`` or ``expired`` subagent record owed its report) is neither deleted by the retention nor counted or deleted by the terminal cap, because its child's give-up is routed through it; the pending cap counts and deletes it like any row."""
         ...
 
-    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> None:
-        """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and ``delivery`` (``delivered``: recorded, never offered); a missing row writes nothing. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params`` with nothing written."""
+    def record_delegation_completion(self, *, delegation_id: DelegationId, state: str, completed_at: float, event: JsonValue, result: JsonValue, delivery: Literal["pending", "delivered"] = "pending") -> Optional[DeliveryState]:
+        """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and return the effective delivery. A missing row writes nothing and returns None. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params``. A session stop wins over a later offer: retain the outcome without retry promises and return ``dropped`` so the caller also withholds its in-memory notice."""
         ...
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> None:
-        """Only for a running row: merges the caller-redacted ``entry`` by ``task_index`` into the stored partial and writes ``{results, partial: true}``; a missing or non-running row writes nothing; the stored partial is not re-redacted."""
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> Optional[DeliveryState]:
+        """Merge the caller-redacted ``entry`` by ``task_index`` into ``{results, partial: true}`` without re-redacting. Return the running unit's delivery state for early notices. A missing or non-running row writes nothing and returns None."""
         ...
 
     def recover_abandoned_delegations(self, *, recoveries: Sequence[DelegationRecovery], subagent_recoveries: Sequence[SubagentRecovery] = (), limits: Optional[SubagentLimits] = None) -> int:
-        """Boot recovery in one write. First each subagent recovery whose record is still ``running`` or ``claimed`` and stamped with its dead owner is written as given, with ``limits`` applied after each when given (:meth:`persistence.authority.subagents.SubagentLedger.apply_subagent_limits`); others are skipped. Then each delegation recovery whose row still has its expected state and ``updated_at`` becomes ``unknown`` with the given event, result and completion time, ``updated_at`` now and the recovery's delivery; others are skipped. Returns the delegation rows written."""
+        """Boot recovery in one write. First each subagent recovery whose record is still ``running`` or ``claimed`` and stamped with its dead owner honors recorded cancellations as in ``put_subagent``, with ``limits`` applied after each when given (:meth:`persistence.authority.subagents.SubagentLedger.apply_subagent_limits`); others are skipped. Then each delegation recovery whose row still has its expected state and ``updated_at`` becomes ``unknown`` with the given event, result and completion time, ``updated_at`` now and the recovery's delivery. As in ``record_delegation_completion``, dropped delivery stays dropped without retry promises; other rows are skipped. Returns the delegation rows written."""
         ...
 
     def take_replayable_completions(self) -> tuple[PendingCompletion, ...]:
@@ -585,7 +614,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delivery obligations (gateway/delivery_ledger.py) ──
 
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp) -> None:
+    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp, routing_metadata: Optional[str] = None) -> None:
         """Insert or replace a ``pending`` row with 0 attempts, stamped to ``owner`` (``adapter_profile`` stripped, ``'default'`` when unset), then the retention prune in the same write."""
         ...
 
@@ -625,6 +654,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def turn_lease_expires_at(self, *, session_id: SessionId, holder: str) -> Optional[float]:
         """The committed ``expires_at`` of ``holder``'s turn lease on the conversation, else None; empty arguments are None."""
+        ...
+
+    def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
+        """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:
@@ -681,4 +714,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def list_runtime_retry_candidates(self, platform: str, *, profile: Optional[str] = None, owner: OwnerStamp) -> tuple[RetryCandidate, ...]:
         """One read: the ``failed`` rows on ``platform`` stamped exactly to ``owner`` with the expected profile (``'default'`` for None); ``owner.started_at`` None returns () without a read."""
+        ...
+
+    def list_pending_obligation_sessions(self) -> frozenset[str]:
+        """One non-creating read: distinct ``session_key`` values with obligations in ``pending``, ``attempting`` or ``failed``, or an empty set when the obligations table does not exist yet."""
         ...

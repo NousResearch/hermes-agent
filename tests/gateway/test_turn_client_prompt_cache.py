@@ -16,6 +16,10 @@ from pathlib import Path
 import sqlite3
 import threading
 
+import pytest
+
+from hermes_cli.gateway_chat_view import GatewayChatView
+from hermes_cli.gateway_client import GatewayClient
 from tests.gateway.fixtures.local_recovery_probe import Model, child_env, daemon, rpc, websocket
 from tests.waiting import wait_until
 
@@ -35,25 +39,45 @@ def _stamps(home):
                 for rid, payload in db.execute('SELECT request_id, payload_json FROM session_admissions')}
 
 
-def test_provider_requests_are_byte_identical_with_and_without_an_announced_client(tmp_path, monkeypatch):
+class RecordingServer(ThreadingHTTPServer):
+    requests: list[dict]
+    blocked: threading.Event
+    release: threading.Event
+
+
+@pytest.fixture
+def recording_gateway(tmp_path, request):
     root = Path(__file__).resolve().parents[2]
     home, user = tmp_path / 'state', tmp_path / 'user'
     home.mkdir(mode=0o700)
     user.mkdir()
-    model = ThreadingHTTPServer(('127.0.0.1', 0), Model)
+    model = RecordingServer(('127.0.0.1', 0), Model)
     model.requests = []
     model.blocked, model.release = threading.Event(), threading.Event()
     thread = threading.Thread(target=model.serve_forever, daemon=True)
     thread.start()
     base = f'http://127.0.0.1:{model.server_port}/v1'
+    managed = getattr(request, 'param', False)
     (home / 'config.yaml').write_text(json.dumps({
-        'gateway': {'multiplex_profiles': False},
+        'gateway': {'multiplex_profiles': False, 'managed_workers': managed},
         'model': {'provider': 'custom', 'default': 'local-wire-stub', 'base_url': base},
         'auxiliary': {'title_generation': {'enabled': False}},
         'platform_toolsets': {'gui': []}, 'terminal': {'cwd': str(home)},
     }))
     env = child_env() | dict(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home),
         PYTHONPATH=str(root), OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=base, PYTHONUNBUFFERED='1')
+    try:
+        with daemon(root, home, env, barrier=False) as (_proc, desc):
+            yield home, desc, model, managed
+    finally:
+        model.release.set()
+        model.shutdown()
+        model.server_close()
+        thread.join(timeout=5)
+
+
+def test_provider_requests_are_byte_identical_with_and_without_an_announced_client(recording_gateway):
+    home, desc, model, _ = recording_gateway
     bodies = {}
 
     async def conversation(desc, run, announce):
@@ -78,17 +102,91 @@ def test_provider_requests_are_byte_identical_with_and_without_an_announced_clie
         await conversation(desc, 'plain', announce=False)
         await conversation(desc, 'announced', announce=True)
 
-    try:
-        with daemon(root, home, env, barrier=False) as (_proc, desc):
-            asyncio.run(drive(desc))
-    finally:
-        model.release.set()
-        model.shutdown()
-        model.server_close()
-        thread.join(timeout=5)
+    asyncio.run(drive(desc))
 
     stamps = _stamps(home)
     assert stamps['plain-0'] is None and stamps['announced-1'] == {'client': DESKTOP}, 'the second run is stamped'
     assert len(bodies['plain']) == len(TURNS) and len(bodies['announced']) == len(TURNS), bodies
     for plain, announced in zip(bodies['plain'], bodies['announced']):
         assert announced == plain
+
+
+@pytest.mark.asyncio
+async def test_spoken_turn_defers_the_interface_switch_until_the_next_typed_turn(recording_gateway):
+    home, desc, model, _ = recording_gateway
+    async with websocket(home, desc) as ws:
+        created = await rpc(ws, 'session.create', request_id='voice', source='gui', cwd=str(home), toolsets=[])
+        sid = created['result']['session_id']
+        for text, spoken in [('Read the summary', True), ('Show the file', False)]:
+            reply = await rpc(ws, 'prompt.submit', session_id=sid, submission_id=text, text=text,
+                              surface='cli', voice_turn=spoken)
+            assert 'result' in reply, reply
+            await asyncio.to_thread(wait_until, lambda: _terminal(home, text), timeout=60)
+
+    voice, typed = (request['messages'] for request in model.requests)
+    assert 'Markdown renders' in voice[0]['content']
+    assert 'never read out URLs or file paths' in voice[-1]['content']
+    assert 'no attachment channel' not in voice[-1]['content']
+    assert typed[:len(voice)] == voice
+    assert 'no attachment channel' in typed[-1]['content']
+
+
+@pytest.mark.asyncio
+async def test_terminal_submission_does_not_move_bot_chat_off_desktop(recording_gateway):
+    home, desc, model, _ = recording_gateway
+    async with websocket(home, desc) as ws:
+        created = await rpc(ws, 'session.create', request_id='bot', title='Bot Chat', source='gui',
+                            cwd=str(home), toolsets=[])
+        sid = created['result']['session_id']
+        reply = await rpc(ws, 'prompt.submit', session_id=sid, submission_id='bot-turn', text='Report', surface='cli')
+        assert 'result' in reply, reply
+        await asyncio.to_thread(wait_until, lambda: _terminal(home, 'bot-turn'), timeout=60)
+    messages = model.requests[-1]['messages']
+    assert 'Markdown renders' in messages[0]['content']
+    assert 'no attachment channel' not in messages[-1]['content']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('recording_gateway', [False, True], indirect=True, ids=['in-process', 'worker'])
+async def test_queued_reply_follows_the_submitter_not_the_launch_or_last_viewer(recording_gateway):
+    home, desc, model, managed = recording_gateway
+    async with websocket(home, desc) as terminal, websocket(home, desc) as app:
+        created = await rpc(terminal, 'session.create', request_id='handoff', source='cli', cwd=str(home), toolsets=[],
+                            model='local-wire-stub', provider='custom', base_url=f'http://127.0.0.1:{model.server_port}/v1',
+                            api_key='loopback-only', ignore_rules=True)
+        sid = created['result']['session_id']
+        assert 'result' in await rpc(app, 'session.resume', session_id=sid)
+        first = await rpc(terminal, 'prompt.submit', session_id=sid, submission_id='first', text='BLOCK_STARTED')
+        assert 'result' in first, first
+        assert await asyncio.to_thread(model.blocked.wait, 30)
+        try:
+            for peer, surface, text in ((app, 'desktop', 'video'), (app, 'desktop', 'archive'),
+                                        (terminal, 'tui', 'inspect')):
+                reply = await rpc(peer, 'prompt.submit', session_id=sid, submission_id=text, text=text,
+                                  queued=True, surface=surface)
+                assert reply.get('result', {}).get('status') == 'queued', reply
+            async with websocket(home, desc) as ws, GatewayClient(ws) as cli:
+                snapshot = await cli.rpc('session.resume', session_id=sid)
+                receipt = await GatewayChatView(cli, snapshot, quiet=True).submit('back')
+                assert receipt['status'] == 'queued'
+                pending = (await cli.rpc('session.resume', session_id=sid))['pending']
+                rid = next(row['input_id'] for row in pending if row['admission_id'] == receipt['admission_id'])
+                assert _stamps(home)[rid]['surface'] == 'cli'
+        finally:
+            model.release.set()
+        await asyncio.to_thread(wait_until, lambda: _terminal(home, rid), timeout=60)
+
+    first, video, archive, tui, back = model.requests
+    with closing(sqlite3.connect(f'file:{home / "state.db"}?mode=ro', uri=True)) as db:
+        children = db.execute('SELECT COUNT(*) FROM worker_executions').fetchone()[0]
+        assert children == (len(model.requests) if managed else 0)
+    assert 'no attachment channel' in first['messages'][0]['content']
+    for previous, current in zip(model.requests, model.requests[1:]):
+        assert current.get('tools') == previous.get('tools')
+        assert current['messages'][:len(previous['messages'])] == previous['messages']
+    hint = video['messages'][-1]['content']
+    assert 'Markdown renders' in hint and 'MEDIA:/absolute/path/to/file' in hint
+    assert 'desktop_preview' not in hint
+    assert archive['messages'][-1]['content'] == 'archive'
+    assert 'terminal UI (TUI)' in tui['messages'][-1]['content']
+    assert 'cli' in back['messages'][-1]['content'] and 'superseded' in back['messages'][-1]['content']

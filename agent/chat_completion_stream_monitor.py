@@ -88,10 +88,14 @@ class StreamingWaitMonitor:
         lost step (#112419). Reset delivery so the failure is handled as undelivered (retry
         the unchanged request) instead. Returns whether a partial tool call is in flight."""
         tool_in_flight = bool(self.result.get("partial_tool_names")) or self.provider_tool_in_flight["yes"]
-        if self.deltas_were_sent["yes"] and not tool_in_flight and not self._visible_text_delivered():
+        streamed_text = getattr(self.agent, "_current_streamed_assistant_text", "") or ""
+        from agent.chat_completion_helpers import is_provider_error_stream_text
+        if self.deltas_were_sent["yes"] and not tool_in_flight and (
+            not self._visible_text_delivered() or is_provider_error_stream_text(exc, streamed_text)
+        ):
             logging.getLogger("agent.chat_completion_helpers").warning(
-                "Stream died after deltas but before any visible text was delivered (0 chars, "
-                "no tool call in flight); treating as an undelivered stream failure: %s", exc)
+                "Stream died after deltas but before any substantive text was delivered "
+                "(treating as an undelivered stream failure): %s", exc)
             self._quiet(self.agent._reset_stream_delivery_tracking)
             self.deltas_were_sent["yes"] = False
             self.first_delta_fired["done"] = False

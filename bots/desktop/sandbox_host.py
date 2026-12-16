@@ -4,7 +4,9 @@ Same launcher, same lease, same pane: only WHERE Xvnc + Xfce run changes. ``runt
 gateway host and this module via ``placement()``; callers keep using ``runtime.start/stop/status/desktop_env``.
 
 Layout inside the sandbox, under ``<sandbox tmp>/hermes-bot-desktop/<profile>/``: ``launcher.sh`` (copied in
-at start), ``env`` (published DISPLAY/XAUTHORITY/DBUS), ``rfb.sock`` (Xvnc's unix socket), ``launcher.pid``.
+at start), ``env`` (published DISPLAY/XAUTHORITY/DBUS), ``rfb.sock`` (Xvnc's unix socket), ``launcher.pid``
+(the launcher's ``<pid> <birth>`` record — see :data:`_BD_IDENTITY_SH` for why a bare pid is not a handle
+to kill by).
 Host-side state under ``<HERMES_HOME>/bot-desktop/``: ``sandbox.json`` = ``{"env_key": ..., "display": ...}``
 so status() knows which terminal environment owns the screen without re-deriving it.
 
@@ -206,13 +208,133 @@ def missing_binaries(env: Any) -> list[str]:
     return [b for b in proc.stdout.decode("utf-8", "replace").split() if b]
 
 
+# ── the launcher's identity ──────────────────────────────────────────────────────────────────────────
+# ``launcher.pid`` holds ``"<pid> <birth>"`` and a caller may signal that pid ONLY while the birth still
+# matches. A sandbox lives as long as the container, which is long enough for the kernel to hand the dead
+# launcher's number to somebody else (a ``sleep`` from a smoke script, a docker-exec child, anything the
+# image runs) — and ``stop()`` answering "is it alive?" with ``kill -0`` then sends ``kill -TERM -- -$pid``
+# into that stranger's session. The gateway-hosted path refuses on exactly this (runtime._launcher_identity);
+# this is its twin. It has to be shell, not psutil: the number is only meaningful inside the sandbox, where
+# the host's psutil never runs, so the stamp is ``/proc/<pid>/stat``'s own field 22 (starttime in clock
+# ticks since boot) divided by CLK_TCK — the same boot-relative counter ``hermes_cli.process_identity
+# .boot_start`` reads on the host, which is what makes it survive a wallclock step.
+_BIRTH_SLACK_S = 0.5  # the only slop is the stamp's own formatting (truncated, not rounded, hundredths of a
+                      # second) — a recycled pid sits seconds to hours away, so this is nowhere near a judgement
+
+# THE launcher bootstrap, written by the launcher itself before it does anything else. No single quotes in
+# here: the text is embedded in the single-quoted ``setsid -f bash -c '<...>'`` of start()'s spawn.
+_BD_IDENTITY_SH = """
+_bd_ticks() {  # $1 = pid; /proc/<pid>/stat field 22 (starttime in clock ticks since boot), or failure
+  local s rest f
+  [ -r "/proc/$1/stat" ] || return 1
+  IFS= read -r s < "/proc/$1/stat" 2>/dev/null || return 1
+  rest=${s##*) }  # strip pid and comm; comm may hold spaces AND parentheses, so cut at the last one
+  read -r -a f <<< "$rest"
+  f=${f[19]:-}  # field 22 is the 20th token once fields 1-2 (pid, comm) are gone
+  case "$f" in ""|*[!0-9]*) return 1;; esac
+  printf "%s" "$f"
+}
+_bd_hz() {  # clock ticks per second; 100 is the Linux default and what getconf says when it is there
+  local hz
+  hz=$(getconf CLK_TCK 2>/dev/null)
+  case "$hz" in ""|*[!0-9]*) hz=100;; esac
+  printf "%s" "$hz"
+}
+_bd_birth() {  # $1 = pid; its birth in seconds since boot — the unit hermes_cli.process_identity.boot_start uses
+  local t hz
+  t=$(_bd_ticks "$1") || return 1
+  hz=$(_bd_hz)
+  printf "%d.%02d" "$((t / hz))" "$(((t % hz) * 100 / hz))"
+}
+_bd_launcher_verdict() {  # $1 = rdir, $2 = tolerance in hundredths of a second
+  # One line: dead | unproven <pid> | stale <pid> <recorded> <live> | ours <pid>. A record nobody can prove
+  # (the pre-stamp format, or a /proc we cannot read) says somebody is there — it never says who.
+  local -a a
+  local p born bs fs t l d hz
+  [ -r "$1/launcher.pid" ] || { printf "dead -\\n"; return; }
+  read -r -a a < "$1/launcher.pid" 2>/dev/null || { printf "dead -\\n"; return; }
+  p=${a[0]:-}
+  born=${a[1]:-}
+  case "$p" in ""|*[!0-9]*) printf "dead -\\n"; return;; esac
+  [ "$p" -gt 1 ] || { printf "dead %s\\n" "$p"; return; }  # pid 1 is init here, and never our launcher
+  kill -0 "$p" 2>/dev/null || { printf "dead %s\\n" "$p"; return; }
+  case "$born" in
+    ""|*[!0-9.]*|.*|*.|*..*) printf "unproven %s\\n" "$p"; return;;
+    *.*) ;;
+  esac
+  t=$(_bd_ticks "$p") || { printf "unproven %s\\n" "$p"; return; }  # no /proc: nothing can be proved
+  bs=${born%%.*}
+  fs=${born#*.}
+  fs="${fs}00"
+  fs=${fs:0:2}
+  hz=$(_bd_hz)
+  l=$(( t * 100 / hz ))
+  d=$(( 10#$bs * 100 + 10#$fs - l ))
+  [ "$d" -lt 0 ] && d=$(( -d ))
+  if [ "$d" -le "$2" ]; then printf "ours %s\\n" "$p"
+  else printf "stale %s %s %d.%02d\\n" "$p" "$born" "$((l / 100))" "$((l % 100))"; fi
+}
+"""
+_BIRTH_SLACK_CS = int(_BIRTH_SLACK_S * 100)
+
+# The other half of the record: the launcher writes its own stamp, in the same units the verdict reads, so
+# the two always agree. When /proc has nothing to give (a backend without it) the fallback is the pid alone
+# — the pre-identity format, which every reader treats as unproven and therefore killable by nobody.
+_BD_SELF_RECORD_SH = """
+_bd_self_record() {  # run by the launcher itself, as its first act, before it spawns anything
+  local b
+  b=$(_bd_birth $$) || b=
+  if [ -n "$b" ]; then printf "%s %s\\n" "$$" "$b" > launcher.pid
+  else printf "%s\\n" "$$" > launcher.pid; fi
+}
+"""
+
+
+def _spawn_sh() -> str:
+    """What the detached launcher runs as its first act: define the identity helpers, stamp
+    ``launcher.pid`` with ``<own pid> <own birth>``, then exec the desktop. The stamp has to come from the
+    launcher itself (not from the exec that started it, whose ``$!`` would be the wrong process after
+    ``setsid -f`` forked) and it has to be the same value :func:`_verdict_sh` later reads, which is why both
+    share one helper text."""
+    return f"{_BD_IDENTITY_SH}\n{_BD_SELF_RECORD_SH.rstrip()}; _bd_self_record; exec bash launcher.sh"
+
+
+def _verdict_sh(rdir: str) -> str:
+    """The bash that asks ``launcher.pid`` who it is, in ONE sandbox exec: the helper definitions, then
+    ``$v`` holding the verdict — ``dead``, ``unproven <pid>`` (a live pid, no stamp to match: the record
+    format from before the identity existed), ``stale <pid> <recorded> <live>`` (a live pid that is NOT
+    ours, the number was recycled) or ``ours <pid>``. The verdict is echoed as the first line out, so the
+    caller can tell a screen down from a screen it merely cannot prove, and only ``ours`` is ever a handle
+    someone may signal."""
+    return (f"{_BD_IDENTITY_SH}\nv=$(_bd_launcher_verdict {shlex.quote(rdir)} {_BIRTH_SLACK_CS})\n"
+            f"printf 'BD-VERDICT %s\\n' \"$v\"\n")
+
+
+def _read_verdict(stdout: bytes) -> tuple[str, str]:
+    """``(verdict, rest)`` from a :func:`_verdict_sh` run: the first line is the verdict, everything after
+    it belongs to the caller (the env file). No verdict line means the exec never got that far."""
+    head, sep, rest = stdout.decode("utf-8", "replace").partition("\n")
+    if not sep or not head.startswith("BD-VERDICT "):
+        return "", rest
+    return head[len("BD-VERDICT "):].strip(), rest
+
+
 def _published(env: Any, rdir: str) -> dict[str, str]:
-    proc = streams.run_in(env, ["bash", "-c", f"kill -0 $(cat {shlex.quote(rdir)}/launcher.pid 2>/dev/null) 2>/dev/null "
-                                             f"&& test -S {shlex.quote(rdir)}/rfb.sock && cat {shlex.quote(rdir)}/env"],
+    # The read gate is the identified launcher *plus* the socket. A recycled pid (stale) is positive proof
+    # the launcher is gone, and publishing its DISPLAY then hands the agent a screen nobody serves; a record
+    # that merely cannot prove itself (unproven: the pre-stamp format, or a /proc we cannot read) still
+    # publishes, because refusing that would be its own regression — a working screen read as absent.
+    # What an unproven record never gets to do is authorise a kill: see :func:`stop`.
+    proc = streams.run_in(env, ["bash", "-c", _verdict_sh(rdir) +
+                                             f"case $v in ours*|unproven*) test -S {shlex.quote(rdir)}/rfb.sock "
+                                             f"&& cat {shlex.quote(rdir)}/env ;; esac"],
                           user=_user_for(env), timeout=15)
     if proc.returncode != 0:
         return {}
-    return parse_published(proc.stdout.decode("utf-8", "replace"))
+    verdict, env_text = _read_verdict(proc.stdout)
+    if verdict.split(maxsplit=1)[0] not in ("ours", "unproven"):
+        return {}  # dead, stale, or an exec that never reached the verdict line
+    return parse_published(env_text)
 
 
 # The keys launcher.sh writes into the env file (its `printf "DISPLAY=%s...` line inside the
@@ -298,9 +420,10 @@ def start(env: Any, profile: str, *, geometry: str, wait_seconds: float = 20.0,
         child_env["HERMES_BD_BROWSER_EXEC_LINE"] = browser_exec_line
     # The launcher must outlive this exec (docker exec / ssh) and be its own session so stop() can take the
     # whole group (Xvnc, dbus, Xfce) with one kill. `setsid -f` forks, so `$!` would be the wrong pid: the
-    # launcher records ITS OWN pid (= its session id) before doing anything else.
+    # launcher records ITS OWN pid (= its session id) before doing anything else — and its own birth with
+    # it, because a pid alone is a handle the kernel hands out again the moment we die.
     spawn = (f"cd {shlex.quote(rdir)} && setsid -f bash -c "
-             f"'echo $$ > launcher.pid; exec bash launcher.sh' > launcher.log 2>&1 < /dev/null; "
+             f"'{_spawn_sh()}' > launcher.log 2>&1 < /dev/null; "
              f"for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s launcher.pid ] && break; sleep 0.1; done; [ -s launcher.pid ]")
     proc = streams.run_in(env, ["bash", "-c", spawn], child_env=child_env, user=user, timeout=30)
     if proc.returncode != 0:
@@ -329,13 +452,22 @@ def _record(env: Any, rdir: str, profile: str, live: dict[str, str]) -> dict[str
 def stop(env: Any, profile: str) -> bool:
     """Kill the launcher's session (Xvnc, dbus, Xfce, anything the desktop spawned) and, as a backstop, every
     process still holding this profile's rfb.sock or Xauthority path (a launcher that lost its pid file left
-    an Xvnc that 'Server is already active for display 20' on the next start). True when something was live."""
+    an Xvnc that 'Server is already active for display 20' on the next start). True when something was live.
+
+    The group kill needs the identity, not just a heartbeat: ``launcher.pid`` names a number the kernel hands
+    out again, and anything in the container can hold it by the time we ask. So the record's birth is matched
+    against ``/proc`` in the same exec that does the signalling (no window between the look and the blow),
+    and only ``ours`` may be shot. An ``unproven`` record — the format from before the stamp existed — is
+    left running and the screen is taken down through the socket/pgrep backstop instead; a ``stale`` one is
+    named in the log, because that is a recycled pid we just declined to kill."""
     rdir = _remote_dir(env, profile)
     q = shlex.quote(rdir)
-    script = f"""
+    # health: allow HX003 -- the backstop matches the whole per-profile dir, an exact argv element
+    script = _verdict_sh(rdir) + f"""
 live=0
-p=$(cat {q}/launcher.pid 2>/dev/null)
-if [ -n "$p" ] && kill -0 "$p" 2>/dev/null; then live=1; kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; fi
+case $v in
+  ours*) p=${{v##* }}; kill -TERM -- -"$p" 2>/dev/null || kill -TERM "$p" 2>/dev/null; live=1 ;;
+esac
 for pid in $(pgrep -f -- {shlex.quote(rdir + "/")} 2>/dev/null); do [ "$pid" != "$$" ] && {{ live=1; kill -TERM "$pid" 2>/dev/null; }}; done
 sleep 0.5
 for pid in $(pgrep -f -- {shlex.quote(rdir + "/")} 2>/dev/null); do [ "$pid" != "$$" ] && kill -KILL "$pid" 2>/dev/null; done
@@ -343,6 +475,17 @@ rm -f {q}/env {q}/launcher.pid {q}/rfb.sock
 [ "$live" = 1 ]
 """
     proc = streams.run_in(env, ["bash", "-c", script], user=_user_for(env), timeout=30)
+    # The verdict is printed as the shell produced it: `stale <pid> <recorded> <live>` and
+    # `unproven <pid>` carry every number an operator needs, and re-splitting them here would be one more
+    # place where a short line turns the log call itself into the failure.
+    verdict = _read_verdict(proc.stdout)[0]
+    if verdict.startswith("stale"):
+        logger.warning("Bot Desktop: sandbox launcher.pid says %s — that pid was recycled, so nobody was "
+                       "signalled; the screen goes down through its socket instead", verdict)
+    elif verdict.startswith("unproven"):
+        logger.info("Bot Desktop: sandbox launcher.pid says %s — a record from before the stamp existed "
+                    "proves nobody, so it was not signalled; the screen goes down through its socket "
+                    "instead", verdict)
     _marker().unlink(missing_ok=True)
     return proc.returncode == 0
 

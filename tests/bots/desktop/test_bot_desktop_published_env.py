@@ -69,7 +69,10 @@ def backend(monkeypatch):
         state["calls"].append(list(argv))
         script = argv[-1] if argv else ""
         if "/env" in script and "launcher.pid" in script:
-            return subprocess.CompletedProcess(argv, 0, state["env_file"], b"")
+            # The sandbox answers the identity question on the first line (sandbox_host._verdict_sh) before it
+            # hands out the env file; here the launcher is one the record can name.
+            published = bytes(state["env_file"])
+            return subprocess.CompletedProcess(argv, 0, b"BD-VERDICT ours 4242\n" + published, b"")
         return subprocess.CompletedProcess(argv, 1, b"", b"")
 
     monkeypatch.setattr(streams, "run_in", run_in)

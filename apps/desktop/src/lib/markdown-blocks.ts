@@ -173,6 +173,11 @@ function lexIncrementally(entry: AppendEntry, text: string): null | string[] {
   let settledLength = 0
 
   for (const block of settled) {
+    // The splitter may normalize CRLF. Check each actual block against the
+    // input before reusing offsets, without joining the whole prefix per tick.
+    if (!text.startsWith(block, settledLength)) {
+      return null
+    }
     settledLength += block.length
   }
 
@@ -247,7 +252,7 @@ function parseMarkdownIntoBlocksCachedUnsafe(markdown: string, streaming: boolea
  * pipeline (`linkSafety`, `MarkdownLink`), so no destination bypasses it.
  */
 
-const referenceParser = unified()
+export const referenceParser = unified()
   .use(remarkParse)
   .use(remarkGfm)
   .use(remarkMath, { singleDollarTextMath: true })
@@ -375,10 +380,11 @@ function blockReferenceInfo(block: string): BlockReferenceInfo {
         return
       }
 
-      const key = normalizeLabel(node.label ?? node.identifier)
+      // The display label decodes entities and escapes that distinguish reference IDs.
+      const key = normalizeLabel(node.identifier)
 
       if (key && !definitions.has(key)) {
-        definitions.set(key, definitionSource(node.label ?? node.identifier, node.url, node.title))
+        definitions.set(key, definitionSource(node.identifier, node.url, node.title))
       }
     })
   }
@@ -456,13 +462,19 @@ function referenceBlocksUnsafe(raw: readonly string[]): string[] {
   const infos = raw.map(blockReferenceInfo)
   const owners = new Map<string, { index: number; source: string }>()
 
-  infos.forEach((info, index) => {
+  for (const [index, info] of infos.entries()) {
     for (const [key, source] of info.definitions) {
-      if (!owners.has(key)) {
+      // A local definition wins over an appended one. Let the whole-document
+      // parser enforce first-definition precedence when blocks disagree.
+      const prior = owners.get(key)
+      if (prior && prior.source !== source) {
+        return [raw.join('')]
+      }
+      if (!prior) {
         owners.set(key, { index, source })
       }
     }
-  })
+  }
 
   if (owners.size === 0) {
     return raw as string[]

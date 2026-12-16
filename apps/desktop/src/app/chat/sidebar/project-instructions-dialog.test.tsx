@@ -86,11 +86,26 @@ describe('ProjectInstructionsDialog', () => {
     expect(folderCard('/srv/alpha')).toBeNull()
   })
 
+  it('does not refresh the old project when a save finishes after switching', async () => {
+    const saved = deferred<ProjectInstructionFolder['editable']>()
+    saveProjectInstructions.mockReturnValueOnce(saved.promise)
+    loadProjectInstructions.mockImplementation(async id => result(folder(`/${id}`, id, 'v1')))
+    renderDialog()
+    act(() => openProjectInstructions({ id: 'alpha', name: 'Alpha' }))
+    await screen.findByText('/alpha')
+    fireEvent.change(textareaFor('/alpha'), { target: { value: 'mine' } })
+    fireEvent.click(within(editorFor('/alpha')).getByRole('button', { name: 'Save' }))
+    act(() => openProjectInstructions({ id: 'beta', name: 'Beta' }))
+    await screen.findByText('/beta')
+    await act(async () => saved.resolve(folder('/alpha', 'mine', 'v2').editable))
+    expect(folderCard('/alpha')).toBeNull()
+    expect(textareaFor('/beta').value).toBe('beta')
+  })
+
   it("keeps another folder's unsaved draft when a save refreshes the project", async () => {
     loadProjectInstructions
       .mockResolvedValueOnce(result(folder('/a', 'a v1', 'ra1'), folder('/b', 'b v1', 'rb1')))
       // After A's save: A has its new text, and B was changed on disk by someone else.
-      .mockResolvedValueOnce(result(folder('/a', 'a v2', 'ra2'), folder('/b', 'b outside', 'rb2')))
       .mockResolvedValueOnce(result(folder('/a', 'a v2', 'ra2'), folder('/b', 'b outside', 'rb2')))
     saveProjectInstructions.mockResolvedValueOnce({
       content: 'a v2',
@@ -114,6 +129,15 @@ describe('ProjectInstructionsDialog', () => {
     expect(textareaFor('/b').value).toBe('b draft')
     expect(editorFor('/b').querySelector('[data-slot="instructions-stale"]')).toBeTruthy()
 
+    // An unsuccessful reload must not discard the draft or dismiss the conflict.
+    loadProjectInstructions
+      .mockReset()
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(result(folder('/a', 'a v2', 'ra2'), folder('/b', 'b outside', 'rb2')))
+    await act(async () => {
+      fireEvent.click(within(editorFor('/b')).getByRole('button', { name: 'Reload' }))
+    })
+    expect(textareaFor('/b').value).toBe('b draft')
     // Reload is the explicit choice to take the disk version.
     fireEvent.click(within(editorFor('/b')).getByRole('button', { name: 'Reload' }))
     await waitFor(() => expect(textareaFor('/b').value).toBe('b outside'))

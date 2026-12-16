@@ -23,7 +23,7 @@ const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? 
 
 // Opened from a project's menu. Shows, per folder, the context files a new chat started there
 // considers (loaded vs shadowed, in the prompt builder's order) and edits the folder's own
-// .hermes.md. A save is revision-checked by the backend, so an outside edit is never overwritten,
+// .hermes.md. A save is revision-checked by the backend, to detect outside edits,
 // and it only reaches new chats: an open chat keeps the system prompt it started with.
 export function ProjectInstructionsDialog() {
   const { t } = useI18n()
@@ -36,26 +36,29 @@ export function ProjectInstructionsDialog() {
   const loadTicket = useRef(0)
 
   const reload = useCallback(async () => {
-    const ticket = ++loadTicket.current
-
-    if (!state) {
-      return
+    // A save may finish after its editor closed. It must not even take a ticket from the new project.
+    if (!state || $projectInstructionsDialog.get() !== state) {
+      return false
     }
+    const ticket = ++loadTicket.current
+    const current = () => ticket === loadTicket.current && $projectInstructionsDialog.get() === state
 
     setFailed(false)
 
     try {
       const result = await loadProjectInstructions(state.projectId, state.owner)
 
-      if (ticket === loadTicket.current) {
+      if (current()) {
         setData(result)
+        return true
       }
     } catch (err) {
-      if (ticket === loadTicket.current) {
+      if (current()) {
         setFailed(true)
         notifyError(err, copy.loadFailed)
       }
     }
+    return false
   }, [state, copy.loadFailed])
 
   useEffect(() => {
@@ -142,7 +145,7 @@ interface FolderCardProps {
   folder: ProjectInstructionFolder
   projectId: string
   owner?: ProjectInstructionsOwner
-  onReload: () => Promise<void>
+  onReload: () => Promise<boolean>
 }
 
 function FolderCard({ copy, folder, projectId, owner, onReload }: FolderCardProps) {
@@ -231,9 +234,12 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
 
   // The user asked for the disk version: replace the draft even though it has unsaved edits.
   const reloadFromDisk = async () => {
-    setOutcome('idle')
-    await onReload()
-    setAdoptRequest(n => n + 1)
+    setSaving(true)
+    if (await onReload()) {
+      setOutcome('idle')
+      setAdoptRequest(n => n + 1)
+    }
+    setSaving(false)
   }
 
   return (
@@ -260,7 +266,7 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
           {outcome === 'stale' && (
             <div className="flex items-center gap-2" data-slot="instructions-stale">
               <Notice icon="warning" text={copy.stale} tone="warn" />
-              <Button onClick={() => void reloadFromDisk()} size="sm" type="button" variant="ghost">
+              <Button disabled={saving} onClick={() => void reloadFromDisk()} size="sm" type="button" variant="ghost">
                 {copy.reload}
               </Button>
             </div>

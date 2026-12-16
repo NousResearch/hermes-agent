@@ -92,7 +92,7 @@ function Notice({ icon, text, tone }: { icon: string; text: string; tone?: 'warn
       className={cn(
         'flex items-start gap-2 rounded-md border px-2.5 py-2 text-[0.75rem]',
         tone === 'warn'
-          ? 'border-amber-500/40 bg-amber-500/10 text-(--ui-text-primary)'
+          ? 'border-ds-warning/40 bg-ds-warning/10 text-(--ui-text-primary)'
           : 'border-(--ui-stroke-tertiary) text-(--ui-text-secondary)'
       )}
       data-slot={tone === 'warn' ? 'instructions-conflict' : 'instructions-notice'}
@@ -111,7 +111,7 @@ function SourceRow({ copy, source }: { copy: ProjectInstructionsTranslations; so
       data-instruction-status={source.status}
     >
       <Codicon
-        className={source.loaded ? 'text-emerald-600' : 'text-(--ui-text-quaternary)'}
+        className={source.loaded ? 'text-ds-success' : 'text-(--ui-text-quaternary)'}
         name={source.loaded ? 'pass-filled' : 'circle-slash'}
         size="0.75rem"
       />

@@ -7,6 +7,7 @@ the ``session.context`` operation it served has no producer and no handler.
 import json
 
 from persistence.core.errors import AuthorityRefusal
+from persistence.sqlite._schema_ddl import _non_continuation_child_sql
 from persistence.workers.vocabulary import SIDECAR_KEYS
 
 
@@ -79,6 +80,63 @@ def worker_tail_role(holder, conn, session_id, payload):
     row = conn.execute("SELECT role FROM messages WHERE session_id=? AND active=1 "
                        "AND role NOT IN ('session_meta','system') ORDER BY id DESC LIMIT 1", (session_id,)).fetchone()
     return {'value': row[0] if row else None}
+
+
+def worker_meeting_tagged(holder, conn, session_id, payload):
+    """``agent.meeting_recall.is_meeting`` for this worker's own session, over the owner's lineage and tags."""
+    if payload:
+        raise AuthorityRefusal('invalid_params')
+    from ..conversation._store.meeting_tags import lineage_meeting_tagged
+    return {'value': bool(lineage_meeting_tagged(conn, session_id))}
+
+
+def worker_mark_meeting(holder, conn, session_id, payload, *, profile_key):
+    """``tools.meeting_ingest.mark_session`` for this worker's own session: the owner writes the session-scoped tag
+    (the worker names no meeting, workspace or profile; *profile_key* is the owner store's scope); an existing lineage
+    tag is kept. Without the store's scope there is no profile to tag with: ``unsupported_operation``."""
+    if payload:
+        raise AuthorityRefusal('invalid_params')
+    if not profile_key:
+        raise AuthorityRefusal('unsupported_operation')
+    from ..conversation._store.meeting_tags import mark_session_meeting
+    return {'value': bool(mark_session_meeting(conn, session_id, profile_key))}
+
+
+# ``(id, parent_session_id)`` of ``?`` and each compression ancestor it continues: the continuation edge every
+# lineage walk shares (``_SEGMENT_OF_SQL``: the parent ended ``compression`` and no marker of the child names it).
+_SEGMENTS_SQL = (
+    "WITH RECURSIVE segment(id) AS (SELECT ? UNION SELECT p.id FROM segment JOIN sessions c ON c.id = segment.id "
+    "JOIN sessions p ON p.id = c.parent_session_id WHERE p.end_reason = 'compression'\n"
+    + _non_continuation_child_sql("c.", "p.id")
+    + ") SELECT s.id, s.parent_session_id FROM segment JOIN sessions s ON s.id = segment.id")
+
+
+def _segments(conn, session_id):
+    return dict(conn.execute(_SEGMENTS_SQL, (session_id,)).fetchall())
+
+
+def _delegated_by(conn, source, session_id):
+    """Whether this worker's conversation delegated *source*: the first segment of *source*'s compression chain
+    (a compressed child's current segment points at its previous one) is a child of *session_id* or of a
+    compression segment *session_id* continues (the parent rotated while the child ran). A grandchild's first
+    segment hangs off the child, a sibling continuation of this conversation has no parent outside it."""
+    own, chain = _segments(conn, session_id), _segments(conn, source)
+    if not chain or source in own:
+        return False
+    roots = [parent for parent in chain.values() if parent not in chain]
+    return len(roots) == 1 and roots[0] in own
+
+
+def worker_inherit_meeting(holder, conn, session_id, payload):
+    """``agent.meeting_recall.inherit_meeting`` for this worker's own session: copy the meeting tags of a subagent
+    it delegated (``_delegated_by``) before the worker receives its summary."""
+    source = payload.get('source') if set(payload) == {'source'} else None
+    if not isinstance(source, str) or not source or source == session_id:
+        raise AuthorityRefusal('invalid_params')
+    if not _delegated_by(conn, source, session_id):
+        raise AuthorityRefusal('permission_denied')
+    from ..conversation._store.meeting_tags import inherit_meeting_tags
+    return {'value': bool(inherit_meeting_tags(conn, session_id, source))}
 
 
 def worker_row_role(holder, conn, session_id, payload):

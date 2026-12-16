@@ -219,17 +219,50 @@ def _background_delete_gate(store, action, operations, target="memory", content=
             "batch); 'add' is still available.", success=False)
 
 
+def _meeting_write_gate(store, action, target, content, old_text, operations) -> tuple[Optional[str], bool]:
+    """WORK-043: a write from a meeting-tagged session reaches MEMORY.md/USER.md (injected into every later
+    chat) only on a human's yes to that exact write, via the inline write-approval prompt. Returns
+    ``(refusal JSON or None, approved)``. Deletion-only calls carry no meeting content out: ``(None, False)``,
+    normal gates apply. Never staged: a pending record would copy the meeting text to disk for later review."""
+    ops = operations if operations is not None else [{"action": action, "content": content, "old_text": old_text}]
+    if all((op or {}).get("action") == "remove" for op in ops):
+        return None, False
+    label = "user profile" if target == "user" else "memory"
+    if operations is not None:
+        summary, detail = f"apply {len(operations)} op(s) to {label}", "\n".join(_batch_op_line(op) for op in operations)
+    else:
+        summary, detail = _STORE_ACTIONS[action][1](label, content, old_text)
+    granted = None
+    try:
+        from approval import write_approval as wa  # health: allow PLC0415 -- optional approval module; unavailable prompts must refuse meeting writes
+        if wa.current_origin() != "background_review":
+            granted = wa._prompt_inline_memory_approval(f"From a meeting session: {summary}", detail)
+    except Exception:
+        logger.warning("Meeting memory approval prompt unavailable; refusing", exc_info=True)
+    if granted:
+        return None, True
+    FAILURE_CLASS.set("gate_refused")
+    path = get_memory_dir() / ("USER.md" if target == "user" else "MEMORY.md")
+    reason = "The user declined it." if granted is False else "Nobody here can approve it."
+    return tool_error(
+        "Not saved: this conversation contains meeting content, and memory is shared with every future chat, "
+        f"so a write from it needs the user's approval. {reason} Nothing was written or staged. If the user "
+        f"wants this kept, they can add it themselves by editing {path}.", success=False), False
+
+
 def memory_tool(action: str | None = None, target: str = "memory", content: str | None = None, old_text: str | None = None,
                 new_text: str | None = None, operations: Optional[list[dict[str, Any]]] = None,
-                store: Optional[MemoryStore] = None) -> str:
+                store: Optional[MemoryStore] = None, meeting_session: bool = False) -> str:
     """Tool entry point; returns a JSON string. Single op (action + content/old_text)
     or batch (``operations``, atomic against the final budget). ``new_text``
-    aliases ``content``."""
+    aliases ``content``. ``meeting_session`` is set by the agent from the session's meeting tag, never from
+    model arguments (``_meeting_write_gate``)."""
     if store is None:
         return tool_error("Memory is not available. It may be disabled in config or this environment.", success=False)
     token = FAILURE_CLASS.set("other")
     try:
-        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store)
+        outcome, result = _memory_tool(action, target, content, old_text, new_text, operations, store,
+                                       meeting_session)
         failure_class = "none" if outcome == "success" else FAILURE_CLASS.get()
     finally:
         FAILURE_CLASS.reset(token)
@@ -247,7 +280,8 @@ def _invalid(message: str) -> tuple[str, str]:
     return "rejected", tool_error(message, success=False)
 
 
-def _memory_tool(action, target, content, old_text, new_text, operations, store) -> tuple[str, str]:
+def _memory_tool(action, target, content, old_text, new_text, operations, store,
+                 meeting_session=False) -> tuple[str, str]:
     """``(outcome, result_json)``: ``rejected`` when refused or held before touching the store."""
     # An omitted optional string can arrive as "" (#90468): let the new_text alias fill it.
     if not content and new_text:
@@ -263,8 +297,11 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
         denied = _background_delete_gate(store, action, operations, target)
         if denied is not None:
             return "rejected", denied
+        refused, approved = (_meeting_write_gate(store, "batch", target, None, None, operations)
+                             if meeting_session else (None, False))
         # Approval gate: stages (background/gateway) or prompts inline (CLI); off by default.
-        gate_result = _apply_write_gate(store, "batch", target, None, None, operations)
+        gate_result = refused or (None if approved else _apply_write_gate(store, "batch", target, None, None,
+                                                                            operations))
         if gate_result is not None:
             return "rejected", gate_result
         return _applied(store.apply_batch(target, operations))
@@ -282,8 +319,11 @@ def _memory_tool(action, target, content, old_text, new_text, operations, store)
     if action not in _STORE_ACTIONS:
         return _invalid(f"Unknown action '{action}'. Use: add, patch, remove")
     invalid = (_validate_single_op(store, action, target, content, old_text)
-               or _background_delete_gate(store, action, None, target, content, old_text)
-               or _apply_write_gate(store, action, target, content, old_text))
+               or _background_delete_gate(store, action, None, target, content, old_text))
+    if invalid is None:
+        invalid, approved = (_meeting_write_gate(store, action, target, content, old_text, None)
+                             if meeting_session else (None, False))
+        invalid = invalid or (None if approved else _apply_write_gate(store, action, target, content, old_text))
     if invalid is not None:
         return "rejected", invalid
     return _applied(_STORE_ACTIONS[action][0](store, target, content, old_text))

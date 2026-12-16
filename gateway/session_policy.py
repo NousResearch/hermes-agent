@@ -38,6 +38,19 @@ LOCAL_DESKTOP_CHAT = 'desktop_local'
 # the profile. Either wins over the creation request (the launch identity, never rewritten) and the older
 # pick receipts.
 SESSION_PINS = 'session_pins'
+# The ``-s`` preload frozen into this policy loaded a meeting skill (its canonical names, never the typed text):
+# every target serving it must carry a meeting tag before it is published (``require_meeting_tag``). Owner-set in
+# the policy's own config at creation, so an exact create retry or a later resume re-derives the requirement
+# from the frozen policy instead of from a render that only the first attempt ran.
+MEETING_PRELOAD = 'meeting_preload'
+
+
+def meeting_preloaded(policy):
+    """Whether *policy*'s frozen ``-s`` preload loaded a meeting skill (``MEETING_PRELOAD``)."""
+    try:
+        return policy is not None and json.loads(policy.config_json).get(MEETING_PRELOAD) is True
+    except (TypeError, ValueError, AttributeError):
+        return False
 
 
 def session_pinned(config, field, launched):
@@ -854,11 +867,12 @@ def launch_skills(params):
 
 def render_launch_skills(params, session_id):
     """`-s/--skills` preload blocks for a new session, rendered ONCE at creation and frozen in its
-    policy (the CLI's startup preload). Blocking skill-tree reads: callers run it off the owner
-    loop. A typo among good names is logged and skipped, like the CLI; none resolving refuses."""
+    policy (the CLI's startup preload), with the canonical names that loaded (``(None, [])`` when
+    none were asked). Blocking skill-tree reads: callers run it off the owner loop. A typo among
+    good names is logged and skipped, like the CLI; none resolving refuses."""
     skills = launch_skills(params)
     if not skills:
-        return None
+        return None, []
     from agent.skill_commands import build_preloaded_skills_prompt, format_missing_skills
     prompt, loaded, missing = build_preloaded_skills_prompt(skills, task_id=session_id)
     if not loaded:
@@ -867,7 +881,7 @@ def render_launch_skills(params, session_id):
         import logging
         logging.getLogger(__name__).warning('Skipping %s for session %s; continuing with: %s',
                                             format_missing_skills(missing), session_id, ', '.join(loaded))
-    return prompt or None
+    return prompt or None, loaded
 
 
 def accept_launch_hooks(policy):

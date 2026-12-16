@@ -234,7 +234,26 @@ def prepare_local_session(authority, sid, *, catch_up=True):
         if isinstance(exc, AuthorityRefusal):
             raise _ReceiptRefused(exc.reason, field=exc.field, detail=exc.detail) from exc
         raise _ReceiptRefused('storage_unavailable') from exc
+    require_meeting_tag(authority_persistence(authority), policy, entry.session_id)
     return receipt, source, route, entry, policy
+
+
+def require_meeting_tag(store, policy, target):
+    """Tag *target* as meeting-derived before it serves *policy*'s frozen meeting-skill preload
+    (``session_policy.MEETING_PRELOAD``); a no-op for any other policy, a read when already tagged. Every
+    publication of a local session (create, its exact retry, resume, boot) prepares through here, so a tag
+    write a first attempt lost is retried before the preload is ever served. Fails closed: any marker
+    failure refuses the session (``storage_unavailable``) instead of serving the preload untagged."""
+    from gateway.session_policy import meeting_preloaded
+    if not meeting_preloaded(policy):
+        return
+    from tools.meeting_ingest import mark_session
+    try:
+        mark_session(target, store=store)
+    except Exception as exc:  # health: allow BLE001 -- fail closed: any marker failure withholds the preload
+        logging.getLogger(__name__).warning('Local session %s withheld: meeting preload could not be tagged: %s',
+                                            target, exc)
+        raise AuthorityRefusal('storage_unavailable') from exc
 
 
 def restore_local_session(authority, sid):

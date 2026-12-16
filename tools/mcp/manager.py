@@ -805,6 +805,18 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
         return bool(server_name and _server_key(server_name) in _store.parallel_safe)
 
 
+def get_mcp_original_tool_name(tool_name: str) -> Optional[str]:
+    """The server's own name for MCP tool *tool_name* as the ACTIVE profile's registration (the entry a call
+    dispatches to) carries it, or None for a name no MCP server registered as a native tool. Never a
+    process-wide map: two profiles' same-key servers can share one sanitized registry name."""
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+
+    entry = registry.get_entry(tool_name)
+    if entry is None or not entry.toolset.startswith("mcp-"):
+        return None
+    return getattr(entry.handler, "mcp_tool_name", None)
+
+
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
     status (connected / disabled / connecting / failed / lazy / configured) and error for failed.

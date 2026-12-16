@@ -655,6 +655,9 @@ def _mirror_turn_to_memory(
         and (review_memory or review_skills)
     ):
         with suppress(Exception):
+            from agent.background_review import review_blocked_for_meeting
+            if review_blocked_for_meeting(agent):
+                return
             agent._spawn_background_review(
                 messages_snapshot=list(messages), review_memory=review_memory,
                 review_skills=review_skills,

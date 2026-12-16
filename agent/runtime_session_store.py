@@ -72,6 +72,12 @@ class WorkerPersistenceError(RuntimeError):
     pass
 
 
+# Meeting-gate operations whose callers fail closed on a raise, and the owner's handler verdicts that refuse
+# them inside the receipt transaction (nothing committed): ``RuntimeSessionStore._retract_refused``.
+_RETRACTABLE_OPERATIONS = frozenset({'session.meeting_tagged', 'session.inherit_meeting', 'session.mark_meeting'})
+_RETRACTABLE_REFUSALS = frozenset({'permission_denied', 'invalid_params', 'unsupported_operation'})
+
+
 class WorkerRPCRefused(WorkerPersistenceError):
     """Refused before the request left this process, so nothing reached the owner.
 
@@ -401,7 +407,27 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
                 self._record_failure(exc)
                 raise
             self.journal = candidate
-            return self.retry_pending()[0]
+            try:
+                return self.retry_pending()[0]
+            except Exception as exc:
+                self._retract_refused(entry, exc)
+                raise
+
+    def _retract_refused(self, entry, exc):
+        """Drop a meeting-gate entry the owner refused in its handler (``_RETRACTABLE_REFUSALS``).
+
+        The owner's receipt transaction rolled back, so the sequence was never consumed, and the caller fails
+        closed on the raise (withholds the child's summary, refuses the meeting call, blocks memory). Left
+        pending, the refusal stuck: every later write of the turn resent it and was refused again. Every other
+        failure keeps the class contract (sticky until retry or adoption)."""
+        if (entry['operation'] not in _RETRACTABLE_OPERATIONS or isinstance(exc, WorkerRPCRefused)
+                or str(exc) not in _RETRACTABLE_REFUSALS or self.journal['pending'] != [entry]):
+            return
+        candidate = dict(self.journal, pending=[], next_sequence=entry['sequence'])
+        self._save(candidate)
+        self.journal = candidate
+        self.failure = None
+        self._failure_retryable = False
 
     def retry_pending(self):
         with self.lock:
@@ -545,6 +571,28 @@ class RuntimeSessionStore(RuntimeSessionCompressionMixin, RuntimeSessionLifecycl
     def get_message_role(self, session_id, row_id):
         self._session(session_id)
         return self._apply('session.row_role', {'row_id': int(row_id)})['value']
+
+    def meeting_lineage_tagged(self, session_id):
+        """``agent.meeting_recall.is_meeting`` for this worker's session: the owner walks the lineage and its
+        tag rows (a worker reads no ``state_meta``). Raises like every owner read, so callers fail closed.
+        Hops off a running loop: delegation and memory gates read it inside Relay-driven tool callbacks."""
+        self._session(session_id)
+        return bool(call_off_event_loop(self._apply, 'session.meeting_tagged', {})['value'])
+
+    def inherit_meeting_tags(self, session_id, source_session_id):
+        """``agent.meeting_recall.inherit_meeting`` onto this worker's session from a subagent it delegated: the
+        owner copies the tag rows. Raises like every owner write, so the delegation result is withheld. Hops off
+        a running loop: ``delegate_task`` finalizes its children inside a Relay-driven tool callback."""
+        self._session(session_id)
+        return bool(call_off_event_loop(
+            self._apply, 'session.inherit_meeting', {'source': str(source_session_id)})['value'])
+
+    def mark_meeting_session(self, session_id):
+        """``tools.meeting_ingest.mark_session`` for this worker's session: the owner writes its session-scoped
+        meeting tag (a worker writes no ``state_meta``). Raises like every owner write, so the meeting call is
+        refused. Hops off a running loop: the mark runs inside a Relay-driven tool callback."""
+        self._session(session_id)
+        return bool(call_off_event_loop(self._apply, 'session.mark_meeting', {})['value'])
 
     def get_compression_failure_cooldown_row(self, session_id):
         row = self.get_session(session_id)

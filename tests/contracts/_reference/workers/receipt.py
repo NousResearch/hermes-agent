@@ -33,7 +33,7 @@ RETIRED_RECEIPT = {"retired": True}
 #: The operations whose handler writes nothing, so they never count as a change; the sibling reads they call may still materialize a default row in this backend, which is not a write.
 READ_ONLY = frozenset({
     "compression.context", "compression.lineage", "compression.history", "compression.watermark", "compression.lock.holder",
-    "compression.boundary", "session.lifecycle", "session.tail_role", "session.row_role", "session.next_title", "delegation.read",
+    "compression.boundary", "session.lifecycle", "session.tail_role", "session.row_role", "session.meeting_tagged", "session.next_title", "delegation.read",
 })
 
 

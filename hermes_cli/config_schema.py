@@ -461,6 +461,20 @@ class AttachmentsSection(SectionSchema):
     storage: str
 
 
+class MeetingsSection(SectionSchema):
+    SECTION_PATH = ("meetings",)
+    FIELDS = (
+        FieldSpec(
+            "recall",
+            "off",
+            FieldKind.STR,
+            choices=frozenset({"off", "same_meeting"}),
+            hint="Set meetings.recall to 'off' or 'same_meeting'.",
+        ),
+    )
+    recall: str
+
+
 def validate_registered_sections(config: Mapping[str, Any]) -> list[ConfigIssue]:
     """Validate every registered section present in *config* and return :class:`ConfigIssue`s."""
     issues: list[ConfigIssue] = []

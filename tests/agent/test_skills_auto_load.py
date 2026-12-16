@@ -104,3 +104,90 @@ class TestSharedPromptPath:
             no_skills.valid_tool_names = {"memory"}
             assert "ORIGINAL SKILL BYTES" not in no_skills._build_system_prompt()
             assert "ORIGINAL SKILL BYTES" in _bare_agent("full")._build_system_prompt()
+
+
+class TestMeetingSkillMarksSession:
+    """A pinned meeting skill marks the session it is served to, in the real profile store (WORK-043)."""
+
+    def _setup(self, tmp_path):
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
+
+        skills = tmp_path / "skills"
+        _write_skill(skills, "meeting-action-items", "MEETING SKILL BYTES")
+        _write_skill(skills, "other-skill", "OTHER SKILL BYTES")
+        home = tmp_path / "home"
+        home.mkdir()
+        store = open_persistence(profile_scope(home=home))
+        for sid in ("s1", "s2", "unrelated"):
+            store.sessions.create(NewSession(session_id=sid, source="cli"))
+        return skills, store
+
+    def _agent(self, store, sid):
+        agent = _bare_agent(sid)
+        agent.persistence = None
+        agent._session_db = store
+        return agent
+
+    def test_marks_served_session_and_each_rotation(self, tmp_path, monkeypatch):
+        from agent.meeting_recall import is_meeting
+
+        monkeypatch.delenv("HERMES_IGNORE_RULES", raising=False)
+        skills, store = self._setup(tmp_path)
+        cfg = {"skills": {"auto_load": ["meeting-action-items", "other-skill"]}}
+        with patch("tools.skills_tool.SKILLS_DIR", skills), \
+             patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+            agent = self._agent(store, "s1")
+            first = agent._build_system_prompt()
+            assert "MEETING SKILL BYTES" in first and "OTHER SKILL BYTES" in first
+            assert is_meeting(store, "s1")
+            # /new-style rotation: the cached blocks are re-served to a fresh session, which is marked first.
+            agent.session_id = "s2"
+            agent._cached_system_prompt = None
+            assert agent._build_system_prompt() == first
+            assert is_meeting(store, "s2")
+            # Control: unrelated sessions and an agent pinning only an ordinary skill stay untagged.
+            cfg["skills"]["auto_load"] = ["other-skill"]
+            plain = self._agent(store, "unrelated")
+            assert "OTHER SKILL BYTES" in plain._build_system_prompt()
+        assert not is_meeting(store, "unrelated")
+
+    def test_fresh_agent_creates_its_row_before_marking(self, tmp_path, monkeypatch):
+        """An agent that creates its own session row lazily (after the first prompt build) still gets the
+        pinned meeting skill: the row is created before the mark, and the first build is the cached one."""
+        from agent.meeting_recall import is_meeting
+
+        monkeypatch.delenv("HERMES_IGNORE_RULES", raising=False)
+        skills, store = self._setup(tmp_path)
+        cfg = {"skills": {"auto_load": ["meeting-action-items", "other-skill"]}}
+        with patch("tools.skills_tool.SKILLS_DIR", skills), \
+             patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+            agent = self._agent(store, "fresh")
+            agent.persistence = store
+            agent._persist_disabled = False
+            agent._session_db_created = False
+            agent._session_init_model_config = None
+            agent._parent_session_id = None
+            assert store.sessions.get("fresh") is None
+            assert "MEETING SKILL BYTES" in agent._build_system_prompt()
+        assert agent._session_db_created and store.sessions.get("fresh") is not None
+        assert is_meeting(store, "fresh")
+
+    def test_unmarkable_session_withholds_only_the_meeting_skill(self, tmp_path, monkeypatch):
+        from agent.meeting_recall import is_meeting
+
+        monkeypatch.delenv("HERMES_IGNORE_RULES", raising=False)
+        skills, store = self._setup(tmp_path)
+        cfg = {"skills": {"auto_load": ["meeting-action-items", "other-skill"]}}
+        with patch("tools.skills_tool.SKILLS_DIR", skills), \
+             patch("hermes_cli.config.load_config_readonly", return_value=cfg):
+            for agent in (self._agent(store, "no-such-row"), self._agent(None, "s1")):
+                prompt = agent._build_system_prompt()
+                assert "MEETING SKILL BYTES" not in prompt and "OTHER SKILL BYTES" in prompt
+            # The failure is not cached: once the session is markable the skill is served.
+            agent = self._agent(store, "no-such-row")
+            agent._build_system_prompt()
+            agent.session_id = "s2"
+            agent._cached_system_prompt = None
+            assert "MEETING SKILL BYTES" in agent._build_system_prompt()
+        assert not is_meeting(store, "s1") and is_meeting(store, "s2")

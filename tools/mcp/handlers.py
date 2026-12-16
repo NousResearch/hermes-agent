@@ -801,6 +801,9 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 for charge in booked:
                     charge.refund()
         return _mcp_result_with_native_images(text, image_paths) if native_images and not _result_is_error(text) else text
+    # The server's own tool name, read back through the active profile's registry entry: sanitized registry
+    # names collide across profiles (``meet_transcript`` / ``meet-transcript``) and cannot be parsed back.
+    _handler.__dict__["mcp_tool_name"] = tool_name
     return _handler
 
 
@@ -1227,6 +1230,7 @@ class _Candidate:
     origin: str
     schema: dict
     handler: Callable
+    tool_name: str = ""  # the server's own tool name (native tools only)
 
     @property
     def is_utility(self) -> bool:
@@ -1245,7 +1249,7 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
         _schema._scan_mcp_description(name, t.name, t.description or "")
         schema = _schema._convert_mcp_schema(name, t)
         handler = _make_tool_handler(name, t.name, tool_timeout, native_images=True)
-        out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler))
+        out.append(_Candidate(schema["name"], f"tool {t.name!r}", schema, handler, t.name))
     return out
 
 

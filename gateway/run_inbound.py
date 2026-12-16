@@ -1101,6 +1101,7 @@ class GatewayInboundMixin(
             if not bundle_result:
                 return False
             event.text, _loaded, missing = bundle_result
+            event.loaded_skills = list(_loaded)
             if missing:
                 logger.info("Bundle %s skipped missing skills: %s", bundle_key, ", ".join(missing))
             return True  # Fall through to normal message processing with bundle content
@@ -1179,10 +1180,11 @@ class GatewayInboundMixin(
                 if not stacked_result:
                     return t("gateway.skills.stacked_load_failed", command=command)
                 event.text, _loaded, _missing = stacked_result
+                event.loaded_skills = list(_loaded)
             else:
                 msg = build_skill_invocation_message(cmd_key, user_instruction, task_id=_quick_key)
                 if msg:
-                    event.text = msg
+                    event.text, event.loaded_skills = msg, [_skill_name or cmd_key.lstrip("/")]
             # Fall through to normal message processing with skill content
         except Exception as e:
             logger.debug("Skill command check failed (non-fatal): %s", e)

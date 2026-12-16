@@ -1043,10 +1043,15 @@ def resolve_auto_load_skills(user_config: dict | None = None) -> list[str]:
 
 def build_auto_load_prompt(
     task_id: str | None = None, user_config: dict | None = None, home_override: Path | None = None,
+    withhold=None,
 ) -> tuple[str, list[str], list[str]]:
     """Render ``skills.auto_load`` as fully loaded skill blocks for a new session; returns
     ``(prompt_text, loaded_names, missing)``. Missing and operator-disabled names are reported,
     never raised: a typo in config must not block session start on any surface.
+
+    *withhold* is a predicate over the LOADED (canonical) skill name: a skill it accepts renders no
+    block and is reported as missing, so a caller can drop content it may not serve while every other
+    pinned skill still loads.
 
     *home_override* makes home resolution EXPLICIT (same seam as ``build_skills_system_prompt``): the config,
     the disabled list and the ``<home>/skills`` lookup all resolve under that home, so a gateway build thread
@@ -1060,9 +1065,13 @@ def build_auto_load_prompt(
         auto_skills = resolve_auto_load_skills(user_config)
         if not auto_skills:
             return "", [], []
+        def _load(identifier):
+            loaded = _load_skill_payload(identifier, task_id=task_id)
+            return None if loaded and withhold is not None and withhold(loaded[2]) else loaded
+
         loaded_names, missing, _disabled, prompt_parts = _load_skill_blocks(
             auto_skills,
-            lambda identifier: _load_skill_payload(identifier, task_id=task_id),
+            _load,
             lambda name: (f'[IMPORTANT: The "{name}" skill is auto-loaded via config (skills.auto_load). '
                           "Treat its instructions as active guidance for the duration of this session unless "
                           "the user overrides them.]"),

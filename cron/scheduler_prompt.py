@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from contextvars import ContextVar
 from hermes_time import now as _hermes_now
 from typing import Optional
 
@@ -204,8 +205,14 @@ def _inject_context_from(job: dict, prompt: str) -> tuple[str, bool]:
     return prompt, injected
 
 
+# Canonical names of the skills this fire's prompt loaded, per run context (parallel jobs run in their own
+# contexts). ``run_job`` resets it before building the prompt and reads it before the turn is stored.
+_fire_loaded_skills: ContextVar[tuple[str, ...]] = ContextVar("cron_fire_loaded_skills", default=())
+
+
 def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
-    """Load each named skill/bundle into prompt parts; unknown ones are skipped with a notice."""
+    """Load each named skill/bundle into prompt parts; unknown ones are skipped with a notice.
+    Records the canonical names actually loaded in ``_fire_loaded_skills``."""
     from tools.skills_tool import skill_view
     from tools.skill_usage import bump_use
     from agent.skill_bundles import build_bundle_invocation_message, resolve_bundle_command_key
@@ -215,6 +222,7 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
     task_id = str(job.get("id") or "") or None
     parts: list[str] = []
     skipped: list[str] = []
+    loaded_names: list[str] = []
 
     def _skip(msg: str, *args, label: str | None = None) -> None:
         logger.warning("Cron job '%s': " + msg, job_label, *args)
@@ -230,6 +238,7 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
                 if parts:
                     parts.append("")
                 parts.append(bundle_payload[0])
+                loaded_names.extend(bundle_payload[1])
             else:
                 _skip("bundle '%s' could not load any skills, skipping", skill_name)
             continue
@@ -248,6 +257,7 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
                 loaded.get("error") or f"Failed to load skill '{skill_name}'")
             continue
 
+        loaded_names.append(str(loaded.get("name") or skill_name))
         try:
             bump_use(skill_name, task_id=task_id)
         except Exception:
@@ -268,7 +278,38 @@ def _load_cron_skill_parts(job: dict, skill_names: list[str]) -> list[str]:
             f"Start your response with a brief notice so the user is aware, e.g.: "
             f"'⚠️ Skill(s) not found and skipped: {', '.join(skipped)}']"
         ))
+    _fire_loaded_skills.set(tuple(loaded_names))
     return parts
+
+
+def _fire_has_meeting_skill() -> bool:
+    from tools.meeting_ingest import loads_meeting_skill
+    return loads_meeting_skill(_fire_loaded_skills.get())
+
+
+def _mark_meeting_skill_session(agent, session_db) -> None:
+    """Mark the run session meeting-derived before a loaded meeting skill is stored in it (WORK-043).
+
+    The assembled prompt (skill text included) becomes the session's first user row, so the row is
+    created and marked here, before the turn. Keyed on the skills the loader returned, never on job
+    text. Raises when the session cannot be marked (no store, no row, marker write refused): the
+    caller fails the run before any content reaches the session."""
+    from tools.meeting_ingest import mark_session
+    if not _fire_has_meeting_skill():
+        return
+    session_id = getattr(agent, "session_id", None)
+    try:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(agent) or session_db
+        if not session_id or store is None:
+            raise LookupError("no saved session to mark")
+        agent._ensure_db_session()
+        if not getattr(agent, "_session_db_created", False):
+            raise LookupError("the session row could not be created")
+        mark_session(session_id, store=store)
+    except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
+        raise RuntimeError(f"meeting skill withheld: session {session_id} could not be marked as "
+                           f"meeting-derived ({exc})") from exc
 
 
 _CRON_HINT = (

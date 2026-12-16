@@ -1341,8 +1341,29 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             ChatConsole().print(f"[bold red]{_t('cli.skills.bundle_load_failed', command=base_cmd)}[/]")
             return
         msg, loaded_names, missing = bundle_result
+        if self._meeting_skill_unmarked(loaded_names):
+            ChatConsole().print(f"[bold red]{_t('cli.skills.bundle_load_failed', command=base_cmd)}[/]")
+            return
         self._queue_loaded_skills(
             msg, _t("cli.skills.loading_bundle", name=bundle_info['name'], count=str(len(loaded_names))), missing)
+
+    def _meeting_skill_unmarked(self, loaded_names) -> bool:
+        """True when *loaded_names* (the canonical names the loader resolved, never typed text) include a
+        meeting skill and this session could not be marked meeting-derived first: the content is withheld.
+        Off the gateway's ``slash.exec`` (which marks its own loads) the mark needs the session row, so the
+        gateway session is opened here, as the first message would."""
+        from tools.meeting_ingest import loads_meeting_skill, mark_session
+        if not loads_meeting_skill(loaded_names):
+            return False
+        try:
+            if not self._init_agent():
+                raise RuntimeError("the session could not be opened")
+            mark_session(self.session_id)
+        except Exception as exc:  # health: allow BLE001 -- fail closed: an unmarked session never gets the content
+            logger.warning("Could not mark session %s as meeting-derived for %s: %s",
+                           self.session_id, ", ".join(loaded_names), exc)
+            return True
+        return False
 
     def _queue_loaded_skills(self, msg, label: str, missing) -> None:
         print(f"\n⚡ {label}")
@@ -1368,12 +1389,17 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
                 ChatConsole().print(f"[bold red]{_t('cli.skills.stacked_load_failed', command=base_cmd)}[/]")
                 return
             msg, loaded_names, missing = stacked_result
+            if self._meeting_skill_unmarked(loaded_names):
+                ChatConsole().print(f"[bold red]{_t('cli.skills.stacked_load_failed', command=base_cmd)}[/]")
+                return
             self._queue_loaded_skills(
                 msg, _t("cli.skills.loading_stacked", count=str(len(loaded_names)), names=', '.join(loaded_names)),
                 missing,
             )
             return
         msg = build_skill_invocation_message(base_cmd, rest, task_id=self.session_id)
+        if msg and self._meeting_skill_unmarked([skill_info['name']]):
+            msg = None  # withheld: refused below like any load failure
         if msg:
             self._queue_loaded_skills(msg, _t("cli.skills.loading_skill", name=skill_info['name']), None)
         else:

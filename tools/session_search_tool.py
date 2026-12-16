@@ -21,6 +21,7 @@ from pathlib import Path
 from datetime import datetime, timezone, UTC
 from typing import Any, Dict, List, Optional, Union
 
+from agent.meeting_recall import can_recall
 from agent.message_metadata import DATA_USE
 from agent.redact import redact_derived_text
 from hermes_time import safe_strftime
@@ -236,6 +237,27 @@ def _same_lineage(persistence, a: str, b: str) -> bool:
     return bool(a_root and a_root == _resolve_lineage(persistence, b))
 
 
+class _RecallGate:
+    """Per-call meeting-recall decision for sessions that discovery would surface on its own (WORK-043).
+
+    Recording a meeting is not consent to resurface it in an unrelated chat, so every automatic path (keyword,
+    title, browse, any-term retry, lineage expansion) asks the policy BEFORE it reads a snippet, title or window.
+    can_recall owns lineage and reset boundaries. A policy error denies."""
+
+    def __init__(self, persistence, current_session_id: str | None):
+        self._persistence, self._current = persistence, current_session_id
+        self._verdicts: dict[str, bool] = {}
+
+    def allows(self, sid: str | None) -> bool:
+        if not sid:
+            return False
+        if sid not in self._verdicts:
+            self._verdicts[sid] = _quiet(
+                lambda: bool(can_recall(self._persistence, sid, current_session_id=self._current)), False,
+                "meeting recall policy failed for %s", sid)
+        return self._verdicts[sid]
+
+
 def _session_left_live_context(persistence, session_id: str) -> bool:
     """True when the transcript left everyone's live context: ``compression``
     (summarised into the child) or a fresh reset (child starts empty). Live delegation
@@ -409,22 +431,23 @@ def _session_link(session_id: str, profile: str | None = None) -> str:
     return f"@session:{name}/{session_id}" if name else f"@session:{session_id}"
 
 
-def _discovery_entry(lineage_root: Optional[str], **fields) -> dict[str, Any]:
-    """Canonical key order; ``parent_session_id`` set when the hit lives in a child."""
+def _discovery_entry(lineage_root: Optional[str], gate: Optional[_RecallGate] = None, **fields) -> dict[str, Any]:
+    """Canonical key order; ``parent_session_id`` set when the hit lives in a child (and *gate* lets it be named)."""
     entry = {k: fields[k] for k in (
         "session_id", "when", "source", "model", "title", "matched_role", "match_message_id", "snippet",
         "bookend_start", "messages", "bookend_end", "messages_before", "messages_after", "detail")}
-    if lineage_root and lineage_root != entry["session_id"]:
+    if lineage_root and lineage_root != entry["session_id"] and (gate is None or gate.allows(lineage_root)):
         entry["parent_session_id"] = lineage_root
     return entry
 
 
-def _title_match_result(persistence, query: str, current_lineage_root: Optional[str]) -> Optional[dict[str, Any]]:
-    """Discovery-shaped result when the query matches a session title, else None."""
+def _title_match_result(persistence, query: str, current_lineage_root: Optional[str],
+                        gate: _RecallGate) -> Optional[dict[str, Any]]:
+    """Discovery-shaped result when the query matches a session title *gate* allows, else None."""
     title_query = query.strip().strip("`'\"")  # models often quote a remembered title
     session_id = title_query and _quiet(lambda: persistence.sessions.resolve_by_title(title_query), None,
                                         "resolve_session_by_title failed for %r", title_query)
-    if not session_id:
+    if not session_id or not gate.allows(session_id):
         return None
     lineage_root = _resolve_lineage(persistence, session_id)
     # Same-lineage title hits are in-context only while the session is live;
@@ -432,7 +455,8 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
     if current_lineage_root and lineage_root == current_lineage_root and not _session_left_live_context(persistence, session_id):
         return None
     # Title-hit metadata also comes from the matched session, not the lineage root (#103184).
-    session_meta = _quiet(lambda: persistence.sessions.get(session_id) or persistence.sessions.get(lineage_root), None,
+    session_meta = _quiet(lambda: persistence.sessions.get(session_id) or (
+        persistence.sessions.get(lineage_root) if gate.allows(lineage_root) else None), None,
                           "get_session failed for title match %s", session_id)
     if session_meta is not None and session_meta.source in _HIDDEN_SESSION_SOURCES:
         return None
@@ -448,7 +472,7 @@ def _title_match_result(persistence, query: str, current_lineage_root: Optional[
         return [_shape_message(m, anchor_id=anchor, max_content_len=max_content_len, derived=True)
                 for m in (rows or fallback)]
     return {**_discovery_entry(
-        lineage_root, session_id=session_id,
+        lineage_root, gate, session_id=session_id,
         when=_format_timestamp(session_meta.started_at if session_meta else None),
         source=session_meta.source if session_meta else "unknown",
         model=(session_meta and session_meta.model) or "unknown",
@@ -515,7 +539,8 @@ def _derived_snippet(fts_snippet: Any, anchor: Optional[MessageRecord]) -> str:
     return ("..." if start else "") + window + ("..." if end < len(text) else "")
 
 
-def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: str) -> Optional[dict[str, Any]]:
+def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: str,
+                 gate: Optional[_RecallGate] = None) -> Optional[dict[str, Any]]:
     """Discovery result from a surviving FTS row; None (dropped) if the view can't load."""
     hit_sid, msg_id = hit.session_id or lineage_root, hit.message_id
     try:
@@ -525,11 +550,12 @@ def _hydrate_hit(persistence, lineage_root: str, hit: SearchHit, result_detail: 
         return None
     # Hydrate when/title from the session that owns the hit — a long-lived gateway
     # lineage's root can be months older than the matched conversation (#103184).
-    session_meta, full = (_get_session_meta(persistence, hit_sid) or _get_session_meta(persistence, lineage_root),
+    session_meta, full = (_get_session_meta(persistence, hit_sid) or (
+        _get_session_meta(persistence, lineage_root) if gate is None or gate.allows(lineage_root) else None),
                           result_detail == "full")
     anchor = next((m for m in view.window if m.id == msg_id), None)
     return _discovery_entry(
-        lineage_root, session_id=hit_sid,
+        lineage_root, gate, session_id=hit_sid,
         when=_format_timestamp((session_meta.started_at if session_meta is not None else None) or hit.session_started),
         source=(session_meta and session_meta.source) or hit.source,
         model=(session_meta and session_meta.model) or hit.model or "unknown",
@@ -573,7 +599,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
     one any-term retry and names the query that matched only rows already in context."""
     current_lineage_root = _resolve_lineage(persistence, current_session_id) if current_session_id else None
     excluded_roots = _excluded_lineage_roots(persistence, exclude_session_ids or [])
-    title_result = _title_match_result(persistence, query, current_lineage_root)
+    gate = _RecallGate(persistence, current_session_id)
+    title_result = _title_match_result(persistence, query, current_lineage_root, gate)
     # FTS rows are time-bounded in SQL (_search_filter_clauses); the title match bypasses that
     # query, so it is the one place the window is re-checked in Python.
     if title_result:
@@ -616,6 +643,9 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
             break
         raw_sid, resolved_sid = r.session_id, _resolve_lineage(persistence, r.session_id)
         if raw_sid in excluded_roots or resolved_sid in excluded_roots:
+            continue
+        # Meeting-recall policy first: a withheld row is not hydrated, counted or disclosed below.
+        if not gate.allows(raw_sid or resolved_sid):
             continue
         # Skip the current session lineage — UNLESS the hit's transcript has left live context. Three
         # sub-cases: Legacy compression rotation: the FTS hit lives in a session that itself ended with
@@ -663,7 +693,8 @@ def _discover(persistence, query: str, role_filter: Optional[list[str]], limit: 
         if hit is None:
             continue
         # Adaptive: only the top-ranked result is fully hydrated.
-        entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or not results else "compact")
+        entry = _hydrate_hit(persistence, lineage_root, hit, "full" if detail == "full" or not results else "compact",
+                             gate)
         if entry is not None:
             results.append(entry)
     for entry in results:
@@ -706,6 +737,11 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
         return _search_rows(persistence, query, role_filter, scan_limit, sort, after_ts, before_ts, **narrow)
     # The own leg needs no Python filtering, so `limit` rows suffice; the other leg over-fetches for the guard.
     own_sid = current_session_id if current_session_id in scope else None
+    # session_id itself was named explicitly; the rest of its lineage is an automatic expansion.
+    gate = _RecallGate(persistence, current_session_id)
+
+    def _expansion_ok(hit: SearchHit) -> bool:
+        return hit.session_id == session_id or gate.allows(hit.session_id)
     own, err = (_loud(lambda: _search(limit, compacted_in_session=own_sid), "FTS5 search failed: %s", "Search failed")
                 if own_sid else ((), None))
     if err:
@@ -725,17 +761,19 @@ def _search_session(persistence, session_id: str, query: str, role_filter: Optio
         seen_ids.update(r.message_id for r in archived)
     if sort in ("newest", "oldest"):  # the added originals join the date order before `limit` applies
         raw_results = sorted(raw_results, key=lambda hit: (hit.timestamp or 0.0, hit.message_id), reverse=sort == "newest")
-    hits, live_skipped = list(own), 0
+    hits, live_skipped = [r for r in own if _expansion_ok(r)], 0
     for r in raw_results:
         if len(hits) >= limit:
             break
+        if not _expansion_ok(r):
+            continue
         if current_session_id and _anchor_in_live_context(
                 persistence, _get_message_storage_state(persistence, r.message_id), r.session_id, current_session_id):
             live_skipped += 1
             continue
         hits.append(r)
     results = [entry for i, r in enumerate(hits) if (entry := _hydrate_hit(
-        persistence, scope[0], r, "full" if detail == "full" or i == 0 else "compact")) is not None]
+        persistence, scope[0], r, "full" if detail == "full" or i == 0 else "compact", gate)) is not None]
     for entry in results:
         entry["link"] = _session_link(entry["session_id"], profile)
     extra: dict[str, Any] = {"session_id": session_id}
@@ -835,29 +873,45 @@ def _derived_preview(preview: Any) -> str:
     return redact_derived_text(text)
 
 
+def _visible_recent(persistence, limit, hidden, gate):
+    """Grow the indexed window only when hidden rows crowd out visible chats.
+
+    The bounded store has no offset. Share its three-second budget across reads and
+    stop at its 2048-candidate ceiling. Never hydrate a full rich history here.
+    """
+    deadline = time.monotonic() + 3.0
+    window = limit + 15
+    seen = set()
+    while (remaining := deadline - time.monotonic()) > 0:
+        rows = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
+            limit=window, exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=remaining))
+        for row in rows:
+            sid = row.session_id
+            if sid not in seen and sid not in hidden and gate.allows(sid):
+                yield row
+            seen.add(sid)
+        if len(rows) < window or window >= 2048:
+            return
+        window = min(window * 2, 2048)
+
+
 def _list_recent_sessions(persistence, limit: int, current_session_id: str | None = None, link_profile: str | None = None) -> str:
     """Browse shape: metadata for the most recent sessions (no LLM, no FTS5)."""
     def _browse():
-        # Never use the rich session listing ordered by last activity here: it walks every
-        # compression chain and derives activity/previews before LIMIT, which can
-        # monopolise a gateway callback for minutes on a multi-GB state.db. The
-        # bounded browse query preselects an indexed candidate set and carries a
-        # cooperative SQLite VM cancellation deadline.
-        sessions = persistence.sessions.list_recent_sessions(RecentBrowseQuery(
-            limit=limit + 15,  # extra so we can skip current / compression roots
-            exclude_sources=_HIDDEN_SESSION_SOURCES, timeout_seconds=3.0))
         current_root, has_compression_hop = (
             _resolve_to_parent(persistence, current_session_id) if current_session_id else (None, False))
         # Compression continuation: the root was summarised into the live child, so hide
         # it. /new-reset children carry no transcript — keep that root browsable.
         hidden = {current_session_id, current_root if has_compression_hop and current_root else None}
+        gate = _RecallGate(persistence, current_session_id)
+        listed = islice(_visible_recent(persistence, limit, hidden, gate), limit)
         results = [{
             "session_id": s.session_id, "link": _session_link(s.session_id, link_profile),
             "title": redact_derived_text(s.title) or None,
             "source": s.source, "started_at": s.started_at, "last_active": s.last_active,
             "message_count": s.message_count,
             "preview": _derived_preview(s.preview)}
-            for s in [x for x in sessions if x.session_id not in hidden][:limit]]
+            for s in listed]
         return _ok(mode="browse", results=results, count=len(results), message=(
             f"Showing {len(results)} most recent sessions. Pass a query= to search, "
             "or session_id+around_message_id to scroll. " + _RESUME_HINT))
@@ -930,7 +984,8 @@ def _scroll(persistence, session_id: str, around_message_id: int, window: int = 
     if not messages and owning and owning != session_id:
         # Lineage rebind: the caller paired a parent session_id with a message id
         # living in a descendant — serve the owner's window transparently.
-        rebind_view = _same_lineage(persistence, session_id, owning) and _quiet(
+        rebind_view = _same_lineage(persistence, session_id, owning) and _RecallGate(
+            persistence, current_session_id).allows(owning) and _quiet(
             lambda: persistence.messages.read_around(owning, around_message_id, window=window),
             None, "rebind get_messages_around failed: %s", with_exc=True)
         if rebind_view and rebind_view.window:

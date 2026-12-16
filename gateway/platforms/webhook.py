@@ -715,7 +715,7 @@ class WebhookAdapter(BasePlatformAdapter):
         return route_name, route_config, profile, None
 
     @staticmethod
-    def _apply_skills(prompt: str, skills: list) -> str:
+    def _apply_skills(prompt: str, skills: list) -> tuple[str, Optional[list[str]]]:
         """Inject the first matching skill via build_skill_invocation_message() directly — /skill-name slash
         commands would be intercepted by the command parser."""
         try:
@@ -726,12 +726,12 @@ class WebhookAdapter(BasePlatformAdapter):
                 if cmd_key in skill_cmds:
                     skill_content = build_skill_invocation_message(cmd_key, user_instruction=prompt)
                     if skill_content:
-                        return skill_content
+                        return skill_content, [skill_cmds[cmd_key].get("name") or skill_name]
                 else:
                     logger.warning("[webhook] Skill '%s' not found", skill_name)
         except Exception as e:
             logger.warning("[webhook] Skill loading failed: %s", e)
-        return prompt
+        return prompt, None
 
     async def _handle_webhook(self, request: web.Request) -> web.Response:
         """POST /webhooks/{route_name} — receive and process a webhook event."""
@@ -740,6 +740,7 @@ class WebhookAdapter(BasePlatformAdapter):
             raw_body, family, error_response = await self._read_authenticated_body(request, route_name, route_config)
         if error_response is not None:
             return error_response
+        assert route_config is not None  # _resolve_route returned no error
         headers = request.headers
         delivery_id = _delivery_id(family, headers, raw_body)
         # A parked profile is retried, before any delivery id is recorded. The check resolves
@@ -791,7 +792,10 @@ class WebhookAdapter(BasePlatformAdapter):
                       or self._render_prompt(route_config.get("prompt", ""), payload, event_type, route_name))
             # cron_job routes: the job's own skills apply; the rendered prompt is only per-run context.
             if (skills := route_config.get("skills", [])) and not route_config.get("cron_job"):
-                prompt = self._apply_skills(prompt, skills)
+                # Keep the resolved name with this delivery, not the shared route. Looking up the
+                # catalog again after leaving the routed profile can identify a different skill.
+                prompt, rendered = self._apply_skills(prompt, skills)
+                route_config = {**route_config, "_rendered_skills": rendered}
         now = time.time()  # idempotency: skip duplicate deliveries (webhook retries)
         delivery_identity = _WebhookDeliveryIdentity.from_parts(profile, route_name, delivery_id)
         coalesce = route_config.get("coalesce")
@@ -888,7 +892,7 @@ class WebhookAdapter(BasePlatformAdapter):
         # The prompt renders the provider's fields: a leading "/" is text for the agent, never a command.
         event = MessageEvent(text=prompt, message_type=MessageType.TEXT, source=source, raw_message=payload,
                              message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC),
-                             allow_gateway_control=False)
+                             allow_gateway_control=False, loaded_skills=route_config.get("_rendered_skills"))
         event.set_webhook_delivery_platforms(route_config.get("deliver", "log"))
         if pre_upgrade_id:
             event._webhook_pre_upgrade_key = (

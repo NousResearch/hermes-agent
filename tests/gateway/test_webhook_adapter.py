@@ -1325,6 +1325,7 @@ class TestMultiplexProfileWebhookAuthentication:
 
         async def _capture(request, route_config, route_name, profile, payload, prompt,
                            event_type, delivery_id, now, **_kwargs):
+            assert route_config.get("_rendered_skills") == ["worker-only"]
             seen.append((profile, prompt))
             return web.Response(status=202)
 

@@ -172,6 +172,17 @@ def _session_search(agent, args: dict, ctx: InlineToolContext) -> Any:
     )
 
 
+def _meeting_session(agent) -> bool:
+    """Whether this agent's session is meeting-tagged (WORK-043), from the agent's own store and session id or
+    the flag a background-review fork inherits (it has no store); fails closed like automatic memory."""
+    if getattr(agent, "_meeting_memory_locked", False):
+        return True
+    from agent.memory_manager import meeting_memory_blocked
+
+    store = getattr(agent, "persistence", None) or getattr(agent, "_session_db", None)
+    return meeting_memory_blocked(store, getattr(agent, "session_id", None))
+
+
 def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
     result = _call_tool(
         "tools.memory_tool", "memory_tool", args,
@@ -179,7 +190,7 @@ def _memory(agent, args: dict, ctx: InlineToolContext) -> Any:
             ("action", "action"), ("target", "target"), ("content", "content"),
             ("old_text", "old_text"), ("new_text", "new_text"), ("operations", "operations"),
         ),
-        store=agent._memory_store,
+        store=agent._memory_store, meeting_session=_meeting_session(agent),
     )
     # Mirror built-in memory writes to external providers; gating lives in
     # MemoryManager.notify_memory_tool_write.

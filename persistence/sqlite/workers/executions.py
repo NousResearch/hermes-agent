@@ -84,7 +84,8 @@ class SQLiteWorkerExecutionRepository:
         with refused():
             return mutate_worker_execution(self._store.holder(), epoch=epoch, execution_id=execution_id,
                                            session_id=session_id, generation=generation, sequence=sequence,
-                                           operation=operation, payload=payload)
+                                           operation=operation, payload=payload,
+                                           profile_key=self._store.scope.hermes_home_key)
 
     def _value(self, operation: str, payload: Any, epoch: Any, execution_id: Any, session_id: Any, generation: Any,
                sequence: Any) -> Any:
@@ -271,6 +272,16 @@ class SQLiteWorkerExecutionRepository:
 
     def message_role(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, row_id: int) -> str | None:
         return self._value('session.row_role', {'row_id': row_id}, epoch, execution_id, session_id, generation, sequence)  # type: ignore[no-any-return]
+
+    def meeting_lineage_tagged(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> bool:
+        return bool(self._value('session.meeting_tagged', {}, epoch, execution_id, session_id, generation, sequence))
+
+    def inherit_meeting_tags(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, source_session_id: SessionId) -> bool:
+        return bool(self._value('session.inherit_meeting', {'source': source_session_id}, epoch, execution_id,
+                                session_id, generation, sequence))
+
+    def mark_meeting_session(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> bool:
+        return bool(self._value('session.mark_meeting', {}, epoch, execution_id, session_id, generation, sequence))
 
     def append_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], **options: Unpack[TranscriptAppendOptions]) -> WorkerAppendResult:
         _key_set(options, _APPEND_OPTION_KEYS)

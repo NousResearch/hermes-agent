@@ -1182,8 +1182,8 @@ def _init_memory(agent, _agent_cfg, skip_memory, platform, memory_manager=None):
             _ra().logger.warning("Memory provider plugin init failed: %s", _mpe)
             agent._memory_manager = None
 
-    from agent.memory_manager_tools import inject_memory_provider_tools
-    inject_memory_provider_tools(agent)
+    from agent.memory_manager_tools import attach_memory_manager
+    attach_memory_manager(agent)
 
 
 def _apply_agent_section(agent, _agent_cfg):

@@ -201,6 +201,18 @@ class WorkerSessionVerbs(Protocol):
         """``session.row_role``: the role of active row ``row_id`` of this session, else ``None``; ``row_id`` an int."""
         ...
 
+    def meeting_lineage_tagged(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> bool:
+        """``session.meeting_tagged`` with ``{}``: whether this session or an ancestor up to a reset boundary (the parent edge, else a ``_branched_from`` marker; a ``_reset_from`` row stops the walk) holds a meeting tag (``agent.meeting_recall.is_meeting``); a cyclic or absurdly long lineage reads as tagged. No row changes."""
+        ...
+
+    def inherit_meeting_tags(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, source_session_id: SessionId) -> bool:
+        """``session.inherit_meeting`` with ``{"source"}``: copy every meeting tag of ``source``'s lineage onto this session (rows only added); False when that lineage holds none. ``source`` must be a non-empty string other than this session (``invalid_params``) whose compression chain starts at a child of this session or of a compression segment it continues, i.e. a subagent this conversation delegated (``permission_denied``)."""
+        ...
+
+    def mark_meeting_session(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int) -> bool:
+        """``session.mark_meeting`` with ``{}``: tag this session with its own session-scoped meeting identity (meeting id the session id, workspace ``session``, the profile of the store's scope) unless its lineage already holds a tag, which is kept; True when a tag was added. The worker names no meeting, workspace or profile."""
+        ...
+
     def append_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], **options: Unpack[TranscriptAppendOptions]) -> WorkerAppendResult:
         """``transcript.append`` with ``{"messages"[, "turn_lease_holder"]}``: at most 1000 dicts within :data:`persistence.workers.vocabulary.WORKER_MESSAGE_FIELDS` with role user, assistant, system or tool (``invalid_params``); a ``_row_id`` outside this transcript is ``permission_denied``; then the transcript append with its write guards (``TurnLeaseLost``, ``CompressionInProgress``, ``CompressionClosed``). Backend lease reclaim: a stale compression lock or turn lease whose holder process is dead is deleted inside the append guard."""
         ...

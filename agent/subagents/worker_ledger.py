@@ -6,7 +6,8 @@ Fresh executor/helper threads retain the registered interpreter's owner boundary
 import os
 import threading
 
-from agent.runtime_session_store import WorkerPersistenceError, call_off_event_loop, is_worker_process
+from agent.runtime_session_store import RuntimeSessionStore, WorkerPersistenceError, call_off_event_loop, is_worker_process
+from agent.subagent_lifecycle import get_active_subagent_parent
 
 _store = None
 _lock = threading.Lock()
@@ -29,6 +30,18 @@ def worker_ledger():
         if _store is None or _store.scope['pid'] != os.getpid():
             raise WorkerPersistenceError('worker_delegation_ledger_unbound')
         return WorkerDelegationLedger(_store)
+
+
+def worker_session_store():
+    """The executing agent's ``RuntimeSessionStore`` in this registered worker, else None (an owner process).
+
+    A delegated child runs beside its parent in the same worker on its own ``ChildSessionStore``, which never
+    binds the process ledger, so the turn's bound agent picks the store; outside a turn it is the process store.
+    """
+    if not is_worker_process():
+        return None
+    bound = getattr(get_active_subagent_parent(), '_session_db', None)
+    return bound if isinstance(bound, RuntimeSessionStore) else worker_ledger().store
 
 
 def require_ledger_owner():

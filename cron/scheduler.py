@@ -2444,11 +2444,19 @@ def run_job(
     _audit: Optional[_FireAudit] = None
     result, _worker_state = {}, {}  # result outlives the try: a turn failed after it returned keeps its usage
     scope = None
+    prompt_text = "[prompt unavailable]"
     try:
+        _fire_loaded_skills.set(())
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
             return early
-        prompt_text = prompt or ""
+        # Failed-run documents have no session recall boundary. The job name may
+        # also have been generated from the prompt, so omit both from diagnostics.
+        if prompt is None:
+            raise ValueError("Cron job did not produce a prompt")
+        prompt_text = prompt
+        if _fire_has_meeting_skill():
+            job_name, prompt_text = "Meeting job", "[meeting prompt withheld]"
         from run_agent import AIAgent
 
         logger.info("Running job '%s' (ID: %s)", job_name, job_id)
@@ -2472,6 +2480,7 @@ def run_job(
         agent = _construct_cron_agent(AIAgent, job, _cfg, setup, workdir=scope.workdir, session_id=_cron_session_id,
                                       session_db=_session_db, persistence=_session_db)
         _audit = _FireAudit(job, job_id, model)
+        _mark_meeting_skill_session(agent, _session_db)
 
         result = _run_agent_with_watchdog(
             agent, prompt, job, job_id, job_name, scope.task_id, cancel_event,
@@ -2524,7 +2533,7 @@ def run_job(
             _audit.write(result, error_msg)
         from cron.scheduler_diagnostics import format_run_error
         output = (
-            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt)
+            _run_doc_header(job, f"{job_name} (FAILED)", job_id, prompt_text)
             + format_run_error(e)
         )
         return False, output, "", error_msg
@@ -4229,8 +4238,8 @@ from cron.scheduler_script import (
 )
 from cron.scheduler_prompt import (
     _PROMPT_FRAME, _PROMPT_HEADING, _PROMPT_SEPARATOR, _RESPONSE_FRAME, _RESPONSE_HEADING,
-    _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _guard_job_credential_exfil,
-    _job_doc_header, _parse_wake_gate,
+    _RESPONSE_TERMINATOR, _block_and_pause_job, _build_job_prompt, _fire_has_meeting_skill, _fire_loaded_skills,
+    _guard_job_credential_exfil, _job_doc_header, _mark_meeting_skill_session, _parse_wake_gate,
 )
 from cron.scheduler_preflight import (
     BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER, _cron_preflight_enabled,

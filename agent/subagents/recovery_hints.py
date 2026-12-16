@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import subprocess
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from hermes_cli._subprocess_compat import harden_git_argv, workspace_git
 
@@ -40,6 +40,32 @@ def transcript_tail(path: str, *, lines: int = TAIL_LINES, chars: int = TAIL_CHA
 
 def transcript_tails(paths: dict[str, str]) -> dict[str, str]:
     return {index: tail for index, path in (paths or {}).items() if (tail := transcript_tail(path))}
+
+
+def cleared_transcript_tails(store: Any, task: dict[str, Any]) -> dict[str, str]:
+    """Tails of *task*'s transcripts minus any whose child session is meeting-tagged (WORK-043): a recovery event
+    lands in the parent, where unrelated search would find meeting text the parent's tags do not cover. A child whose
+    tags cannot be read is withheld too. A row dispatched before ``task_sessions`` was recorded keeps every tail."""
+    paths, sessions = task.get("task_transcripts") or {}, task.get("task_sessions")
+    if isinstance(sessions, dict):
+        parent = task.get("parent_session_id")
+        paths = {index: path for index, path in paths.items() if _cleared(store, parent, sessions.get(str(index)))}
+    return transcript_tails(paths)
+
+
+def _cleared(store: Any, parent_id: Any, session_id: Any) -> bool:
+    """True when every meeting tag the child's log can hold is already on the receiving parent's lineage. The log
+    outlives compression, so it covers the dispatch-time segment's lineage AND every continuation segment after it."""
+    if not isinstance(session_id, str) or not session_id or store is None:
+        return False
+    from agent import meeting_recall
+    try:
+        child = meeting_recall._lineage_tags(store, session_id)
+        for edge in store.sessions.descendants(session_id):
+            child |= meeting_recall._own_tags(store, edge.session_id)
+        return not child or (isinstance(parent_id, str) and child <= meeting_recall._lineage_tags(store, parent_id))
+    except Exception:  # health: allow BLE001 -- fail closed on any store error; never log private transcript data
+        return False
 
 
 def git_state_hint(cwd: Optional[str]) -> Optional[str]:

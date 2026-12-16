@@ -18,6 +18,7 @@ from typing import Any, Optional
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
+from tools.meeting_ingest import meeting_mark_refusal
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
@@ -474,6 +475,10 @@ def handle_function_call(
         if blocked is not None:
             result, error_type, error_message = blocked
             return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
+        # Meeting content reaches a session only after it is marked meeting-derived (fail closed).
+        if meeting_refusal := meeting_mark_refusal(function_name, function_args, ids.session_id):
+            return _emit(tool_error(meeting_refusal), status="blocked", error_type="meeting_mark_failed",
+                         error_message=meeting_refusal)
         # Always emit on_tool_start here after _pre_dispatch_guards approves (including ACP edit approval);
         # outer executors skip their own emit for calls routed through handle_function_call.
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,

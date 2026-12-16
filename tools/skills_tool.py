@@ -819,6 +819,14 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _file_with_source_note(served: str, skill_name: str, skill_dir: Path) -> str:
+    """A linked file and SKILL.md share the same sources. Preserve unmodified responses verbatim."""
+    result = json.loads(served)
+    if result.get("success"):
+        _add_source_note(result, skill_name, skill_dir)
+    return _json(result) if "source_note" in result else served
+
+
 def _add_source_note(result: dict, skill_name: str, skill_dir: Path | None) -> None:
     """``tools.skill_sources.source_note``, fail-open: provenance must never stop a skill loading."""
     try:
@@ -873,11 +881,7 @@ def skill_view(
             served = _serve_skill_file(
                 skill_dir, file_path, name, list_available=True, mark_read=True,
                 hint="Use a relative path within the skill directory")
-            # A linked file (or SKILL.md by path) is drawn from the same sources as the skill.
-            file_result = json.loads(served)
-            if file_result.get("success"):
-                _add_source_note(file_result, resolved_name, skill_dir)
-            return _json(file_result)
+            return _file_with_source_note(served, resolved_name, skill_dir)
         # tags/related_skills: metadata.hermes.* (agentskills.io) first, then top-level.
         metadata = frontmatter.get("metadata")
         hermes_meta = (metadata.get("hermes", {}) or {}) if isinstance(metadata, dict) else {}

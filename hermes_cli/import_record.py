@@ -1,7 +1,8 @@
 """Each home's record of its own imports, ``<home>/backups/imports.json``.
 
-``hermes import`` is its only writer: an entry when an import starts, the undo point once a
-``--keep-host`` import has taken it, and the exit code when the import ends. ``backups/`` is never
+The dashboard holds the record lock from admission through spawn and registration. Its child
+checks the registered process identity under that same lock before restoring anything. A direct
+CLI import registers itself. Both record the undo point and exit code. ``backups/`` is never
 backed up, and an import skips any ``backups/imports.json`` an archive carries
 (``backup._import_skipped``), so no import replaces the record of the home it runs in.
 
@@ -41,7 +42,7 @@ def protected_destination(target: Path) -> bool:
     return parent.name.casefold() == "backups"
 
 
-def _record_lock(home: Path):
+def record_lock(home: Path):
     return _file_lock(home / "backups" / _LOCK_NAME, threading.local(), 10, "Import record busy")
 
 
@@ -70,7 +71,7 @@ class ImportEntry:
         return self.exit_code is not None
 
     def live(self) -> bool:
-        """Still running: not finished, and its process is the one that wrote the entry."""
+        """Still running: not finished, and its process is the one registered."""
         if self.finished:
             return False
         if self.start_time is None:
@@ -132,13 +133,39 @@ def undo_superseded(home: Path, archive: str) -> bool:
 
 
 def _write(home: Path, entries: list[ImportEntry]) -> None:
-    atomic_json_write(record_path(home), [asdict(entry) for entry in entries[-_KEPT:]])
+    # A burst of direct CLI starts must not evict an active dashboard reservation.
+    retained = [entry for entry in entries[:-_KEPT] if entry.live()] + entries[-_KEPT:]
+    atomic_json_write(record_path(home), [asdict(entry) for entry in retained])
+
+
+def register_child(home: Path, action_id: str, pid: int, keep_host: bool) -> None:
+    """Publish the child before releasing the dashboard's admission lock."""
+    entry = ImportEntry(action_id, pid, get_process_start_time(pid), keep_host)
+    _write(home, [*read_record(home), entry])
+
+
+def _begin(home: Path, keep_host: bool) -> bool:
+    action_id = os.environ.get("HERMES_ACTION_ID")
+    pid = os.getpid()
+    try:
+        with record_lock(home):
+            if action_id:
+                # A crash before publication releases the lock but must not authorize the
+                # orphan, even if a replacement dashboard already retried the same key.
+                entry = find(home, action_id)
+                return entry is not None and entry.pid == pid and entry.live()
+            entry = ImportEntry(None, pid, get_process_start_time(pid), keep_host)
+            _write(home, [*read_record(home), entry])
+    except OSError as exc:
+        _warn(exc)
+        return not action_id  # only direct CLI imports may proceed without a record
+    return True
 
 
 def _update_own(change: dict[str, Any]) -> None:
     """Apply *change* to this process's unfinished entry in the current home's record."""
     home = get_hermes_home()
-    with _record_lock(home):
+    with record_lock(home):
         entries = list(read_record(home))
         for index in range(len(entries) - 1, -1, -1):
             if entries[index].pid == os.getpid() and not entries[index].finished:
@@ -164,13 +191,9 @@ def run_recorded_import(args) -> Optional[int]:
     """``hermes import`` (``backup.run_import``), with its start and end in the home's record."""
     from hermes_cli.backup import run_import  # backup imports this module (through backup_keep_host)
     home = get_hermes_home()
-    entry = ImportEntry(os.environ.get("HERMES_ACTION_ID") or None, os.getpid(),
-                        get_process_start_time(os.getpid()), bool(getattr(args, "keep_host", False)))
-    try:
-        with _record_lock(home):
-            _write(home, [*read_record(home), entry])
-    except OSError as exc:
-        _warn(exc)
+    if not _begin(home, bool(getattr(args, "keep_host", False))):
+        print("Import not registered by the dashboard; nothing was restored.", file=sys.stderr)
+        return 1
     code = 1
     try:
         result = run_import(args)

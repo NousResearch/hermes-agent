@@ -91,14 +91,15 @@ def start_import(args: list[str], profile: Optional[str], request_key: Optional[
         raise HTTPException(status_code=400, detail=f"request_key must be 1 to {REQUEST_KEY_MAX} characters")
     home = profile_home(profile)
     action_id = _action_id(profile, request_key)
-    if request_key and (started := _started(action_id, home)) is not None:
-        return started
-    if undo_archive is not None:
-        refuse_superseded_undo(undo_archive, profile)
-    _refuse_while_running(home)
-    with http_failure("Failed to spawn import", 500, "Failed to run import"):
+    with http_failure("Failed to spawn import", 500, "Failed to run import"), import_record.record_lock(home):
+        if request_key and (started := _started(action_id, home)) is not None:
+            return started
+        if undo_archive is not None:
+            refuse_superseded_undo(undo_archive, profile)
+        _refuse_while_running(home)
         proc = _spawn_hermes_action(_profile_cli_args(profile) + args, "import",
                                     env_overrides={"HERMES_ACTION_ID": action_id})
+        import_record.register_child(home, action_id, proc.pid, "--keep-host" in args)
     return {"ok": True, "pid": proc.pid, "name": "import", "action_id": action_id}
 
 

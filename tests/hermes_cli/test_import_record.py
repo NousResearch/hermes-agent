@@ -19,7 +19,7 @@ def home(tmp_path, monkeypatch):
     home = tmp_path / "hermes"
     home.mkdir()
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setenv("HERMES_ACTION_ID", ACTION)
+    monkeypatch.delenv("HERMES_ACTION_ID", raising=False)
     return home
 
 
@@ -37,11 +37,17 @@ def test_an_import_is_running_while_it_runs_and_ends_with_its_exit_code_and_undo
 
     assert _recorded(monkeypatch, run) is None
 
-    assert seen["running"].action_id == ACTION
+    assert seen["running"].pid == os.getpid()
     (entry,) = import_record.read_record(home)
-    assert entry.status() == {"action_id": ACTION, "running": False, "exit_code": 0, "interrupted": False,
+    assert entry.status() == {"action_id": None, "running": False, "exit_code": 0, "interrupted": False,
                               "undo_archive": "/backups/undo.zip"}
     assert import_record.running(home) is None
+
+
+def test_child_cannot_restore_if_dashboard_died_before_registering_it(home, monkeypatch):
+    monkeypatch.setenv("HERMES_ACTION_ID", ACTION)
+    assert _recorded(monkeypatch, lambda args: pytest.fail("orphan restored")) == 1
+    assert not import_record.read_record(home)
 
 
 def _raise(exc):
@@ -63,7 +69,8 @@ def test_every_way_an_import_ends_is_recorded_and_still_reaches_the_caller(home,
     else:
         with pytest.raises(raised):
             _recorded(monkeypatch, run)
-    assert import_record.find(home, ACTION).exit_code == code
+    entry, = import_record.read_record(home)
+    assert entry.exit_code == code
 
 
 def _write(home, *entries):

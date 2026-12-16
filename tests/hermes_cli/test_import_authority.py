@@ -89,6 +89,7 @@ def test_a_second_import_is_refused_while_one_runs_and_allowed_once_it_ended(age
     assert refused.json()["detail"]["action_id"] == first["action_id"]
     assert len(spawned) == 1
     gw._ACTION_PROCS["import"].code = 0
+    _record(home, {"action_id": first["action_id"], "exit_code": 0})
     assert _import(http, _archive(home)).status_code == 200 and len(spawned) == 2
 
 
@@ -117,6 +118,33 @@ def test_a_repeated_request_key_answers_with_the_import_it_started(agent, http):
     assert _import(http, _archive(home), request_key="k1").json()["replayed"] is True
     assert len(spawned) == 1
     assert _import(http, _archive(home), request_key="k2").json().get("replayed") is None
+
+
+def test_replacement_dashboard_sees_the_child_before_it_enters_import(agent, http, monkeypatch):
+    from argparse import Namespace
+
+    from hermes_cli import import_record
+    from hermes_cli.web_routers import import_ops
+
+    _app, home, spawned, _gw = agent
+    archive = _archive(home)
+
+    def spawn(argv, name, *, env_overrides):
+        spawned.append(argv)
+        monkeypatch.setenv("HERMES_ACTION_ID", env_overrides["HERMES_ACTION_ID"])
+        return _Import(os.getpid())  # no dashboard-local registry survives the restart
+
+    monkeypatch.setattr(import_ops, "_spawn_hermes_action", spawn)
+    first = _import(http, archive, request_key="same").json()
+    retry = _import(http, archive, request_key="same").json()
+    assert retry["replayed"] and retry["action_id"] == first["action_id"]
+    assert _import(http, archive, request_key="different").status_code == 409
+    assert len(spawned) == 1
+    assert _status(http, first["action_id"]).json()["running"]
+    monkeypatch.setattr("hermes_cli.backup.run_import", lambda args: 0)
+    assert import_record.run_recorded_import(Namespace()) == 0
+    entry, = import_record.read_record(home)
+    assert entry.action_id == first["action_id"] and entry.exit_code == 0
 
 
 def test_undo_replay_precedes_supersession(agent, http):

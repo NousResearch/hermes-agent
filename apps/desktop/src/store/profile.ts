@@ -495,11 +495,27 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
   }
 }
 
+// Draft-owner source for a new chat on the profile-only door (a named This-device pick, a pinned
+// legacy default, a v1 primary): no registry identity, yet a stable owner. Kept apart from
+// `local::<profile>` because this door may resolve to the profile's own remote override.
+const PROFILE_DOOR_DRAFT_SOURCE = '@profile-door'
+
+function draftOwnerKey(route: AgentProfileRoute | null, profile: string): string {
+  return route
+    ? freshDraftOwnerKey(route.connectionId, normalizeProfileKey(route.profile))
+    : freshDraftOwnerKey(PROFILE_DOOR_DRAFT_SOURCE, normalizeProfileKey(profile))
+}
+
 /** `<connection>::<profile>` of the new chat on screen: whom its draft belongs to right now. */
 export function newChatOwnerKey(): null | string {
-  const route = resolveNewChatOwnerRoute()
+  return draftOwnerKey(resolveNewChatOwnerRoute(), $newChatProfile.get() || $activeGatewayProfile.get())
+}
 
-  return route ? freshDraftOwnerKey(route.connectionId, normalizeProfileKey(route.profile)) : null
+/** The draft owner a profile pick of `target` lands on (selectProfile's pins, before it sets them). */
+function profilePickDraftOwnerKey(target: string): string {
+  const connectionId = profilePickConnectionId(target)
+
+  return draftOwnerKey(connectionId ? { connectionId, profile: target } : null, target)
 }
 
 /** A switch is leaving the new chat on screen: park its draft for the owner it was typed for. */
@@ -1154,7 +1170,16 @@ export function selectProfile(name: string): void {
   const target = normalizeProfileKey(name)
   // Switching profiles (or coming back from the all-profiles browse view) starts
   // fresh; re-tapping the profile you're already in leaves your session be.
-  const switching = $showAllProfiles.get() || target !== normalizeProfileKey($activeGatewayProfile.get())
+  // A new chat on screen belongs to its draft owner, not the gateway: while an
+  // earlier pick is still activating, the gateway is behind the draft, so
+  // pressing the gateway's profile must still move the draft (decided before
+  // the pins below change the owner).
+  const onNewChat = !$activeSessionId.get() && !$selectedStoredSessionId.get()
+
+  const switching =
+    $showAllProfiles.get() ||
+    target !== normalizeProfileKey($activeGatewayProfile.get()) ||
+    (onNewChat && newChatOwnerKey() !== profilePickDraftOwnerKey(target))
   $showAllProfiles.set(false)
   // Until this switch lands the window has not moved, so New session keeps the
   // default meanwhile (and after a failure) instead of the profile it may never reach.

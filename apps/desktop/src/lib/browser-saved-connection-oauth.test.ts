@@ -32,6 +32,22 @@ it.each(['token', 'oauth'] as const)('does not edit or sign in to a duplicate %s
   expect(api).toHaveBeenCalledTimes(1)
 })
 
+it('returns the saved draft id for retry if starting sign-in fails', async () => {
+  const { api, saved } = fixture('token')
+  const draft = { connectionId: null, label: 'New' }
+  const connection = { id: 'new', kind: 'remote', label: 'New', url: 'https://other.example' }
+
+  api
+    .mockResolvedValueOnce({ connection, registry: { connections: [connection] } })
+    .mockRejectedValueOnce(new Error('Start failed'))
+  await expect(signInSavedConnection(api, saved, connection.url, draft)).resolves.toMatchObject({
+    connectionId: 'new',
+    connected: false,
+    ok: false,
+    error: 'Start failed'
+  })
+})
+
 it.each([true, false])('keeps the redirect field until the current attempt finishes (success: %s)', async success => {
   vi.useFakeTimers()
   vi.spyOn(window, 'open').mockReturnValue(null)
@@ -40,8 +56,18 @@ it.each([true, false])('keeps the redirect field until the current attempt finis
 
   api
     .mockResolvedValueOnce({ attemptId: 'new', authorizeUrl: url, expiresAt: Date.now() / 1000 + 60, redirectUri })
-    .mockResolvedValueOnce({ pending: true, signedIn: true, completedAttemptId: 'old' })
-    .mockResolvedValueOnce({ pending: false, signedIn: true, completedAttemptId: success ? 'new' : 'old' })
+    .mockResolvedValueOnce({
+      pending: true,
+      pendingAttemptIds: ['new', 'other'],
+      signedIn: true,
+      completedAttemptId: 'old'
+    })
+    .mockResolvedValueOnce({
+      pending: true,
+      pendingAttemptIds: ['other'],
+      signedIn: true,
+      completedAttemptId: success ? 'new' : 'old'
+    })
 
   const result = signInSavedConnection(api, saved, url)
 

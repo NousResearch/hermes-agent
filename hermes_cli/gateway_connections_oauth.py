@@ -301,16 +301,16 @@ def sign_out(connection_id: str) -> None:
 
 
 def sign_in_status(connection_id: str) -> dict:
-    """``{signedIn, provider, userId, expiresAt, pending, completedAttemptId}``; never a token."""
+    """``{signedIn, provider, userId, expiresAt, pending, pendingAttemptIds, completedAttemptId}``; never a token."""
     _connection(connection_id)
     with _flights_lock:
         _gc_flights_locked(time.time())
-        pending = any(f.connection_id == connection_id for f in _flights.values())
+        pending = [f.attempt_id for f in _flights.values() if f.connection_id == connection_id]
         completed = _completed.get(connection_id)
     tokens = store.read_tokens(connection_id) or {}
     return {"signedIn": bool(tokens.get("accessToken")), "provider": tokens.get("provider") or "",
             "userId": tokens.get("userId") or "", "expiresAt": tokens.get("expiresAt") or 0,
-            "pending": pending, "completedAttemptId": completed}
+            "pending": bool(pending), "pendingAttemptIds": pending, "completedAttemptId": completed}
 
 
 # ── Access tokens (electron/native-access-token.ts) ──────────────────────────

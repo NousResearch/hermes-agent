@@ -84,12 +84,20 @@ async function waitForSignIn(
   { attemptId, expiresAt }: StartedSignIn
 ): Promise<boolean> {
   while (Date.now() / 1000 < expiresAt) {
-    const status = await api<{ completedAttemptId?: null | string; pending?: boolean; signedIn?: boolean }>({
+    const status = await api<{
+      completedAttemptId?: null | string
+      pendingAttemptIds?: string[]
+      pending?: boolean
+      signedIn?: boolean
+    }>({
       path: route(connectionId)
     })
 
     // A previous login survives a failed retry. Older gateways only report pending and signedIn.
-    if (status?.pending === false) {
+    const pending =
+      attemptId && status?.pendingAttemptIds ? status.pendingAttemptIds.includes(attemptId) : status?.pending
+
+    if (pending === false) {
       return Boolean(status.signedIn && (!attemptId || status.completedAttemptId === attemptId))
     }
 
@@ -107,16 +115,19 @@ export async function signInSavedConnection(
 ): Promise<DesktopOauthLoginResult> {
   const connectionId = await savedConnectionFor(saved, remoteUrl, identity)
 
-  const started = await api<StartedSignIn>({
-    body: {},
-    method: 'POST',
-    path: `${route(connectionId)}/start`
-  })
-
-  window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer')
-  $webappOauthPending.set({ connectionId, redirectUri: started.redirectUri })
+  let pending: WebappOauthPending | undefined
 
   try {
+    const started = await api<StartedSignIn>({
+      body: {},
+      method: 'POST',
+      path: `${route(connectionId)}/start`
+    })
+
+    window.open(started.authorizeUrl, '_blank', 'noopener,noreferrer')
+    pending = { connectionId, redirectUri: started.redirectUri }
+    $webappOauthPending.set(pending)
+
     const connected = await waitForSignIn(api, connectionId, started)
 
     return {
@@ -126,8 +137,21 @@ export async function signInSavedConnection(
       ...(connected ? {} : { error: 'The sign-in did not finish' }),
       ok: connected
     }
+  } catch (error) {
+    // Add already created its row. Settle the draft id even on failure so Retry can edit it.
+    if (identity?.connectionId !== null) {
+      throw error
+    }
+
+    return {
+      baseUrl: remoteUrl,
+      connected: false,
+      connectionId,
+      error: error instanceof Error ? error.message : String(error),
+      ok: false
+    }
   } finally {
-    if ($webappOauthPending.get()?.connectionId === connectionId) {
+    if (pending && $webappOauthPending.get() === pending) {
       $webappOauthPending.set(null)
     }
   }

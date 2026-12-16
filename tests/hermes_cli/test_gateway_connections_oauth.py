@@ -133,7 +133,8 @@ def test_reauthentication_stays_pending_through_exchange_and_only_marks_success_
     write = oauth._store_tokens
 
     def check_pending(*args):
-        assert oauth.sign_in_status(cid)["pending"]
+        pending = oauth.sign_in_status(cid)
+        assert pending["pending"] and pending["pendingAttemptIds"] == [retry["attemptId"]]
         write(*args)
 
     monkeypatch.setattr(oauth, "_store_tokens", check_pending)

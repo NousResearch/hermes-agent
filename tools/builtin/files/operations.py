@@ -740,13 +740,18 @@ class ShellFileOperations(FileOperations):
         """Prefix each line with a compact ``<n>|`` gutter, clamping long lines. Not
         fixed-width: padding cost ~16% more tokens per line for no accuracy gain in
         A/B, while dropping numbers regressed line-referencing."""
-        max_line_length = _results.get_max_line_length()
         # A trailing newline terminates the final line — it does not start a new,
         # empty one. Splitting without dropping it rendered a phantom "<N+1>|"
         # gutter line on every newline-terminated file (`cat -n` semantics).
         # Exactly ONE terminator is dropped, so a genuinely selected trailing
         # blank line in a page keeps its own number.
         lines = content.removesuffix('\n').split('\n')
+        return ShellFileOperations._number_lines(lines, start_line)
+
+    @staticmethod
+    def _number_lines(lines: list[str], start_line: int) -> tuple[str, bool]:
+        """Number a private page list in place, retaining even the last selected blank row."""
+        max_line_length = _results.get_max_line_length()
         truncated = False
         for index, line in enumerate(lines):
             if len(line) > max_line_length:
@@ -974,10 +979,11 @@ class ShellFileOperations(FileOperations):
             "        text = text[1:]\n"
             "    text = text.replace('\\r\\n', '\\n')\n"
             "    lines = text.split('\\n')\n"
+            "    if len(lines) > 1 and lines[-1] == '':\n"
+            "        lines.pop()  # a final newline terminates the last line, it is not one\n"
             "    total = len(lines)\n"
             "    sel = lines[offset - 1: offset - 1 + limit]\n"
-            "    out = {'total_lines': total, 'encoding': enc,\n"
-            "           'content': '\\n'.join(sel)}\n"
+            "    out = {'total_lines': total, 'encoding': enc, 'lines': sel}\n"
             "    print('HERMES_UTF16:OK')\n"
             "    print(json.dumps(out, ensure_ascii=True))\n"
             "except Exception:\n"
@@ -995,7 +1001,7 @@ class ShellFileOperations(FileOperations):
         payload = stdout[marker + len("HERMES_UTF16:OK"):].strip()
         try:
             data = json.loads(payload.split("\n", 1)[0] if "\n" in payload else payload)
-            content = data["content"]
+            page_lines = [str(line) for line in data["lines"]]
             total_lines = int(data["total_lines"])
             encoding = str(data.get("encoding", "utf-16"))
         except (ValueError, KeyError, TypeError):
@@ -1008,7 +1014,7 @@ class ShellFileOperations(FileOperations):
             hint_parts.append(
                 f"Use offset={end_line + 1} to continue reading "
                 f"(showing {offset}-{end_line} of {total_lines} lines)")
-        numbered, truncated_lines = self._numbered_page(content, offset)
+        numbered, truncated_lines = self._number_lines(page_lines, offset)
         return ReadResult(
             content=numbered, total_lines=total_lines,
             file_size=file_size, truncated=truncated, hint=" ".join(hint_parts),

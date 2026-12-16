@@ -520,14 +520,16 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     total_lines = len(lines)
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
-    page_text = "\n".join(lines[offset - 1:end_line])
-    numbered, truncated_lines = ShellFileOperations._numbered_page(page_text, offset) if page_text else ("", False)
+    # A blank final row is part of the page, not a string terminator.
+    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset)
     result_dict = {
         "content": numbered,
         "total_lines": total_lines,
         "file_size": binary.file_size,
         "truncated": total_lines > end_line,
         "extracted_document": True}
+    if truncated_lines:  # clipped rows are not recoverable by paging; say so like the plain read path
+        result_dict["truncated_lines"] = True
     if wrapped:  # the archive file itself is byte-exact; only this view splits its long lines
         result_dict["long_lines_wrapped_at"] = wrap_width
     if result_dict["truncated"]:

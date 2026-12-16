@@ -3,13 +3,20 @@
 Ordinary approvals and clarify prompts share the existing native waiters.
 Secret/sudo prompts remain native; no response is published or journaled here.
 """
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 import time
+from typing import TYPE_CHECKING
 
+from gateway.session_contract import SUBSCRIPTION_REQUIRED, SessionActor
 from gateway.session_prompt_hooks import PromptTable
 from persistence.core.errors import AuthorityRefusal
 from approval.gate import ack_gateway_approval, list_gateway_approvals, observe_gateway_settle, resolve_gateway_approval
 from tools.connectors.effects import redact_effect
+
+
+if TYPE_CHECKING:
+    from gateway.session_authority import LiveSession
 
 
 def _stamps(created_at, deadline_at):
@@ -174,17 +181,25 @@ class PendingControls:
                 return {'status': 'resolved' if resolved else 'already_resolved', 'prompt_id': prompt_id}
             return self._answer_approval(session_id, route, prompt, response)
 
-    def respond_dispatch(self, session_id, route, generation, prompt_id, response, kind):
-        """Called under the stream lock. Only the server's registered owner can relax the turn fence."""
-        entry = self.pending.get(prompt_id)
-        if entry is None or entry[1].get('lifetime') != 'dispatch':
-            return None
-        original_route, prompt = entry
-        if original_route != route or prompt['execution_generation'] != generation:
-            raise AuthorityRefusal('stale_generation')
-        if prompt['kind'] != kind:
-            raise AuthorityRefusal('invalid_params')
-        return self._answer_approval(session_id, route, prompt, response)
+    async def respond_for_viewer(
+        self, session_id: str, live: "LiveSession", actor: SessionActor, generation: int,
+        prompt_id: str, response: dict, kind: str, answer_turn: Callable[[], Awaitable[dict]],
+    ) -> dict:
+        """Only a registered dispatch prompt can be answered outside the running turn."""
+        with self.events.lock:
+            if actor not in live.subscribers.values():
+                raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
+            if type(generation) is not int:
+                raise AuthorityRefusal('stale_generation')
+            entry = self.pending.get(prompt_id) if isinstance(prompt_id, str) else None
+            if entry is not None and entry[1].get('lifetime') == 'dispatch':
+                route, prompt = entry
+                if route != live.route or prompt['execution_generation'] != generation:
+                    raise AuthorityRefusal('stale_generation')
+                if prompt['kind'] != kind:
+                    raise AuthorityRefusal('invalid_params')
+                return self._answer_approval(session_id, route, prompt, response)
+        return await answer_turn()
 
     def _answer_approval(self, session_id, route, prompt, response):
         if not isinstance(response, dict) or set(response) != {'choice'} or response['choice'] not in prompt['choices']:

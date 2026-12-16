@@ -25,7 +25,6 @@ from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_messag
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
-from agent.surface_switch import stage_turn_reply_surface
 from agent.stream_diag import turn_trace_mark
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
@@ -1282,6 +1281,8 @@ def build_turn_context(
     Order matters: the DB session row is created only AFTER the system prompt is built
     (else it persists system_prompt=NULL and costs a cache miss) and BEFORE preflight
     compression."""
+    # The updater imports transcript helpers here without the full prompt builder.
+    from agent.surface_switch import stage_turn_reply_surface
     from agent.turn_context_compaction import CompactionOutcome, run_turn_start_compaction
 
     turn_trace_mark("prompt_start")

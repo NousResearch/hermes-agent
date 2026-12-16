@@ -117,6 +117,7 @@ describe('mergeDelegateRows', () => {
           goal: 'Research Cursor',
           model: 'anthropic/claude-opus-5',
           sessionId: 'child-1',
+          currentTool: 'read_file',
           stream: [
             { at: 1, kind: 'tool', text: 'Read File("a.ts")' },
             { at: 2, kind: 'progress', text: 'comparing' }
@@ -127,7 +128,8 @@ describe('mergeDelegateRows', () => {
     )
 
     expect(merged[0]).toMatchObject({
-      activity: ['Read File("a.ts")', 'comparing'],
+      activity: [],
+      currentTool: 'read_file',
       model: 'anthropic/claude-opus-5',
       sessionId: 'child-1',
       status: 'running'

@@ -121,7 +121,10 @@ const compact = (text: string, max = PREVIEW_MAX) => {
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
-const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name
+export const liveToolName = (value: unknown): string | undefined =>
+  isStr(value) && /^[\w.:-]{1,128}$/.test(value) ? value : undefined
+
+export const toolLabel = (name: string) => name.split('_').filter(Boolean).map(capitalize).join(' ') || name
 
 const formatTool = (name: string, preview = '') => {
   const snippet = compact(preview, TOOL_PREVIEW_MAX)
@@ -208,10 +211,27 @@ function streamFromPayload(
   return out
 }
 
-function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
-  const at = Date.now()
+function currentToolFor(eventType: string, payload: SubagentPayload, prev?: SubagentProgress) {
+  if (eventType === 'subagent.tool') {
+    return liveToolName(payload.tool_name)
+  }
+
+  // The relay batches names at tool START. Unlike a roster, a summary
+  // omitting current_tool says nothing about whether the call finished.
+  if (eventType === 'subagent.progress' && !Object.hasOwn(payload, 'current_tool')) {
+    return prev?.currentTool
+  }
+
+  return liveToolName(payload.current_tool)
+}
+
+function toProgress(
+  payload: SubagentPayload,
+  prev: SubagentProgress | undefined,
+  eventType = '',
+  at = Date.now()
+): SubagentProgress {
   const status = asStatus(payload.status, eventType === 'subagent.complete')
-  const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, prev?.stream ?? [])
   const filesRead = strList(payload.files_read)
   const filesWritten = strList(payload.files_written)
@@ -237,8 +257,22 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     filesWritten: filesWritten.length ? filesWritten : (prev?.filesWritten ?? []),
     stream,
     summary: str(payload.summary) || timeoutSummary(payload) || prev?.summary || undefined,
-    currentTool: TERMINAL.has(status) ? undefined : tool || prev?.currentTool
+    currentTool: status === 'running' ? currentToolFor(eventType, payload, prev) : undefined
   }
+}
+
+function rosterProgress(payload: SubagentPayload, prev?: SubagentProgress) {
+  const projected = toProgress(payload, prev)
+  projected.startedAt = (num(payload.started_at) ?? 0) * 1000 || prev?.startedAt || projected.startedAt
+  projected.updatedAt = (num(payload.last_activity_at) ?? 0) * 1000 || prev?.updatedAt || projected.startedAt
+
+  // last_tool is historical even when current_tool is null. Seed cold
+  // history only; a repeated snapshot must not append over newer live text.
+  if (!projected.stream.length && str(payload.last_tool)) {
+    projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
+  }
+
+  return projected
 }
 
 const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
@@ -271,15 +305,7 @@ export function reconcileSubagentSnapshot(
       continue
     }
 
-    const projected = toProgress(payload, prev)
-    projected.startedAt = (num(payload.started_at) ?? 0) * 1000 || prev?.startedAt || projected.startedAt
-    projected.updatedAt = prev?.updatedAt ?? projected.startedAt
-
-    // A roster records the last tool, not a currently executing call. Seed cold
-    // activity only; a repeated snapshot must not append over newer live text.
-    if (!projected.stream.length && str(payload.last_tool)) {
-      projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
-    }
+    const projected = rosterProgress(payload, prev)
 
     if (index < 0) {
       next.push(projected)
@@ -375,7 +401,13 @@ export function pruneDelegateFallbackSubagents(sid: string) {
   setSessionSubagents(sid, list, next)
 }
 
-export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMissing = true, eventType?: string) {
+export function upsertSubagent(
+  sid: string,
+  payload: SubagentPayload,
+  createIfMissing = true,
+  eventType?: string,
+  occurredAt?: number
+) {
   const map = $subagentsBySession.get()
   const list = getSubagentsForSession(map, sid) ?? []
   const id = idOf(payload)
@@ -391,7 +423,7 @@ export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMi
     return
   }
 
-  const next = toProgress(payload, prev, eventType)
+  const next = toProgress(payload, prev, eventType, occurredAt ? occurredAt * 1000 : undefined)
   const nextList = idx >= 0 ? list.map(item => (item.id === id ? next : item)) : [...list, next]
 
   setSessionSubagents(sid, list, nextList)

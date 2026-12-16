@@ -13,8 +13,8 @@ import type { GatewayEventContext } from './types'
 // 'running' forever. Terminal completions must land; live progress must not.
 const sid = 'stopped-session'
 
-function subagentEvent(type: string, payload: Record<string, unknown>): GatewayEvent {
-  return { type, session_id: sid, seq: 1, payload } as GatewayEvent
+function subagentEvent(type: string, payload: Record<string, unknown>, seq = 1): GatewayEvent {
+  return { type, session_id: sid, seq, payload } as GatewayEvent
 }
 
 function deliver(event: GatewayEvent, interrupted: boolean) {
@@ -47,6 +47,35 @@ describe('subagent events across an interrupted session', () => {
   afterEach(() => {
     clearSessionSubagents(sid)
     $subagentsBySession.set({})
+  })
+
+  it('keeps the fifth tool live through its batch summary without replaying it after a clear', () => {
+    const child = {
+      subagent_id: 'sa-1',
+      child_session_id: 'child',
+      goal: 'audit files',
+      task_count: 1,
+      task_index: 0,
+      tool_count: 5
+    }
+    const worker = () => $subagentsBySession.get()[sid][0]
+    const summary = subagentEvent(
+      'subagent.progress',
+      { ...child, text: '🔀 read_file, search_files, read_file, search_files, terminal' },
+      7
+    )
+
+    const tool = { ...child, tool_name: 'terminal', text: 'input', tool_preview: 'input' }
+    deliver(subagentEvent('subagent.tool', tool, 6), false)
+    expect(worker().currentTool).toBe('terminal')
+    deliver(summary, false)
+    expect(worker().stream.at(-1)?.kind).toBe('progress')
+    expect(worker().currentTool).toBe('terminal')
+
+    deliver(subagentEvent('subagent.progress', { ...child, current_tool: null }, 8), false)
+    expect(worker().currentTool).toBeUndefined()
+    deliver({ ...summary, replayed: true }, false)
+    expect(worker().currentTool).toBeUndefined()
   })
 
   it('a terminal subagent.complete still lands after Stop instead of leaving the row running forever', () => {

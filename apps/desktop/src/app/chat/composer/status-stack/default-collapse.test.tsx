@@ -80,15 +80,23 @@ it('auto-expands only todos and keeps other groups closed as activity arrives', 
     expect(screen.queryByText(text)).toBeNull()
   }
 
-  act(() => upsertSubagent('owner', { subagent_id: 'worker', text: 'Progress arrived' }, false, 'subagent.progress'))
+  act(() => {
+    const child = { subagent_id: 'worker', tool_count: 5 }
+    const tool = { ...child, tool_name: 'search_files', tool_preview: 'private args' }
+    upsertSubagent('owner', tool, false, 'subagent.tool')
+    upsertSubagent('owner', { ...child, text: 'Progress arrived' }, false, 'subagent.progress')
+  })
   view.rerender(stack(true))
   expect(screen.queryByText('Worker task')).toBeNull()
+  expect(screen.queryByText('Search Files')).toBeNull()
   expect(screen.queryByText('Queued request')).toBeNull()
 
   const header = screen.getByRole('button', { name: /1 Subagent/ })
+  expect(header.getAttribute('aria-expanded')).toBe('false')
   fireEvent.click(header)
   expect(screen.getByText('Worker task')).toBeTruthy()
-  expect(screen.getByText('Progress arrived')).toBeTruthy()
+  expect(screen.getByText('Search Files')).toBeTruthy()
+  expect(screen.queryByText(/Progress arrived|private args/)).toBeNull()
   view.rerender(stack(false))
   expect(screen.getByText('Worker task')).toBeTruthy()
 })

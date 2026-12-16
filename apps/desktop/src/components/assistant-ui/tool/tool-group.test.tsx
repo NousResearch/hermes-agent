@@ -92,6 +92,7 @@ function pendingOnlyMessage(): ThreadMessage {
       {
         type: 'tool-call',
         toolCallId: 'term-only',
+        timestamp: Date.now() / 1000 - 37,
         toolName: 'terminal',
         args: { command: 'sleep 10' },
         argsText: JSON.stringify({ command: 'sleep 10' })
@@ -533,6 +534,25 @@ describe('flat tool list approval surfacing', () => {
     await waitFor(() => {
       expect(screen.queryByLabelText('Dismiss')).toBeNull()
     })
+  })
+
+  it('resumes the running tool clock without echoing the command into the live label', async ({ onTestFinished }) => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(createdAt.getTime())
+    onTestFinished(() => {
+      clock.mockRestore()
+    })
+
+    const { container } = render(<GroupHarness message={pendingOnlyMessage()} />)
+    const title = await waitFor(() => {
+      const label = container.querySelector('[data-slot="tool-title"]')
+      expect(label?.textContent).toContain('Terminal')
+      return label
+    })
+
+    expect(title?.textContent).not.toContain('sleep 10')
+    const row = title?.closest('[data-slot="tool-block"]')
+    expect(row?.querySelector('[data-slot="activity-timer"]')?.textContent).toBe('37s')
+    expect(row?.textContent).toContain('updated 37s ago')
   })
 
   it('does not show dismiss for pending tool rows', async () => {

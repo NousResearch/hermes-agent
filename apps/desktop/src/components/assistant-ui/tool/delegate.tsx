@@ -4,6 +4,7 @@ import { useStore } from '@nanostores/react'
 import { type FC, type ReactNode, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { ActivityAge } from '@/app/chat/turn-activity'
 import { useElapsedSeconds } from '@/components/chat/activity-timer'
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS } from '@/components/chat/scaffold-row'
@@ -14,7 +15,7 @@ import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $subagentsBySession } from '@/store/subagents'
+import { $subagentsBySession, toolLabel } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import {
@@ -26,11 +27,6 @@ import {
 } from './delegate-model'
 import { formatDurationSeconds, type ToolPart } from './fallback-model'
 import { ToolRunTicker } from './run-ticker'
-
-// Activity lines kept mounted behind the visible one. Enough for the reel to
-// read as motion, few enough that a chatty child doesn't hold a hundred rows
-// in the DOM per subagent.
-const TICKER_DEPTH = 6
 
 function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
   if (isDelegateRowLive(status)) {
@@ -71,8 +67,9 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   const copy = t.assistant.tool
   const { sessionId } = row
   const live = isDelegateRowLive(row.status)
-  const elapsed = useElapsedSeconds(live, `delegate:${row.id}`)
-  const activity = row.activity.slice(-TICKER_DEPTH)
+  const elapsed = useElapsedSeconds(live, `delegate:${row.id}`, row.startedAt)
+  const phase = row.currentTool ? toolLabel(row.currentTool) : row.status === 'queued' ? t.agents.queued : t.agents.running
+  const activity = live ? [phase] : row.activity
 
   const statusLabel = live
     ? copy.statusRunning
@@ -110,6 +107,7 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
           {row.goal}
         </button>
         {meta.length > 0 && <span className={SCAFFOLD_META_CLASS}>{meta.join(' · ')}</span>}
+        {live && <ActivityAge updatedAt={row.updatedAt} />}
         {live && <ActivityTimerText className={cn(SCAFFOLD_META_CLASS, 'ml-auto')} seconds={elapsed} />}
         <Codicon className="ml-auto shrink-0 text-(--conversation-scaffold-text)" name="agent" size="0.625rem" />
       </div>

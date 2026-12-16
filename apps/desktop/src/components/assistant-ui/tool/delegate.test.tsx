@@ -91,7 +91,9 @@ describe('delegate card fade', () => {
     const ticker = container.querySelector('[data-tool-ticker]')
     const marked = container.querySelector('[data-conversation-scaffold]')
 
-    expect(ticker).not.toBeNull()
+    expect(ticker?.textContent).toContain('Terminal')
+    expect(container.textContent).not.toContain('git status')
+    expect(container.textContent).not.toContain('Thinking about the card')
     expect(marked).not.toBeNull()
     expect(ticker?.closest('[data-conversation-scaffold]')).toBeNull()
     // The card wrapper itself carries no mark — the fade is per surface, never
@@ -148,7 +150,8 @@ describe('delegate card animation budget', () => {
 
     // The activity text reports progress by changing, not by sweeping.
     expect(container.querySelector('.shimmer')).toBeNull()
-    expect(container.querySelector('[data-tool-ticker]')?.textContent).toBe('Running checks')
+    expect(container.querySelector('[data-tool-ticker]')?.textContent).toContain('Running')
+    expect(container.textContent).not.toContain('Running checks')
     // No looping glyph: the running command owns the only spinner on screen.
     expect(container.querySelector('.glyph-spinner')).toBeNull()
   })

@@ -1,7 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW, SessionViewProvider } from '@/app/chat/session-view'
+import { TurnActivityProvider } from '@/app/chat/turn-activity'
+import { ResponseLoadingIndicator } from '@/components/assistant-ui/thread/status'
 import * as gateway from '@/store/gateway'
 import { _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 import { $subagentsBySession, upsertSubagent } from '@/store/subagents'
@@ -54,7 +58,9 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
 
   fireEvent.click(await screen.findByRole('button', { name: /1 Subagent/ }))
   await screen.findByText('Recovered work')
-  expect(screen.getByText('Read File')).toBeTruthy()
+  // Legacy snapshots only have last_tool: a completed call is not current work.
+  expect(screen.queryByText('Read File')).toBeNull()
+  expect(screen.getByText('Running')).toBeTruthy()
   expect(request).toHaveBeenCalledWith('remote-owner', 'research', 'subagent.list', { session_id: 'parent' })
   expect($subagentsBySession.get().parent[0].startedAt).toBe(1000000)
   fireEvent.click(screen.getByRole('button', { name: /Recovered work/ }))
@@ -69,6 +75,40 @@ it('hydrates the empty owner composer and exposes an extended owner-routed trans
     </MemoryRouter>
   )
   expect(document.querySelector('[data-slot="subagent-transcript"]')).toBeNull()
+})
+
+it('hydrates only the active parent and drops its activity as soon as the turn ends', async () => {
+  const busy = atom(true)
+  const view = {
+    ...PRIMARY_SESSION_VIEW,
+    $busy: busy,
+    $runtimeId: atom<string | null>('parent'),
+    $turnStartedAt: atom<number | null>(Date.now())
+  }
+  setSessionOwnerHint('parent', { connectionId: 'remote-owner', profile: 'research' })
+  vi.spyOn(gateway, 'requestGatewayForAgent').mockImplementation(async (_c, _p, method) => {
+    const now = Date.now() / 1000
+    return (method === 'subagent.list'
+      ? { subagents: [], turn_activity: { started_at: now - 75, last_activity_at: now - 5, current_tool: 'terminal' } }
+      : {}) as never
+  })
+
+  render(
+    <MemoryRouter initialEntries={['/settings']}>
+      <SessionViewProvider value={view}>
+        <TurnActivityProvider>
+          <ResponseLoadingIndicator />
+          <ComposerStatusStack queue={null} sessionId="parent" />
+        </TurnActivityProvider>
+      </SessionViewProvider>
+    </MemoryRouter>
+  )
+
+  await screen.findByText('Terminal')
+  expect(screen.getByText(/updated .* ago/)).toBeTruthy()
+  act(() => busy.set(false))
+  expect(screen.queryByText('Terminal')).toBeNull()
+  expect(screen.queryByText(/updated .* ago/)).toBeNull()
 })
 
 it('does not resurrect a child completed while the roster snapshot was in flight', async () => {

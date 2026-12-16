@@ -24,6 +24,11 @@ def _edit_skipped(result: Any) -> bool:
 class StreamFallbackMixin:
     """Non-streaming delivery paths used once progressive edits fail or the turn ends oddly."""
 
+    # Supplied by GatewayStreamConsumer.__init__.
+    adapter: Any
+    chat_id: str
+    _initial_reply_to_id: Optional[str]
+
     async def _send_new_chunk(self, text: str, reply_to_id: Optional[str], *,
                               final: bool = False, first: bool = False) -> Optional[str]:
         """Send a sealed head. ``__no_edit__`` means it may have landed without an id;

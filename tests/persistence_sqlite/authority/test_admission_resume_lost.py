@@ -79,3 +79,31 @@ def test_a_lost_turn_is_resumed_only_when_unfinished_and_never_after_its_persons
     assert resumed == [ids["midway"], ids["noticed"]]
     assert get(db, ids["midway"])["payload"]["crash_resume_v1"] == {"attempt": 1, "stored": True}
     assert get(db, ids["done"])["status"] == get(db, ids["stopped"])["status"] == "unknown"
+
+
+def test_an_automation_turn_is_found_by_its_identity_and_an_interrupted_reply_is_not_its_answer(seeded):
+    """A local automation turn stores its request under the producer identity, not its admission id;
+    the partial reply (or interrupt banner) an interrupted agent closes its turn with is marked
+    ``finish_reason='interrupted'`` and is not the turn's answer, so the turn is still resumed."""
+    identity = '["async_delegation","deleg_1",""]'
+
+    def seed(db, epoch):
+        ids = {}
+        for sid in ("partial", "answered"):
+            db.create_session(sid, source="desktop")
+            ids[sid] = admit(db, sid, identity, principal_id=f"automation:agent:main:local:dm:{sid}", payload={
+                "text": "RESULT", "local_automation_v1": {"identity": identity, "owner": sid}})["admission_id"]
+            claim(db, sid)
+            db.append_message(sid, role="user", content="RESULT", platform_message_id=identity)
+        db.append_message("partial", role="assistant", content="Reviewing the res", finish_reason="interrupted")
+        db.append_message("answered", role="assistant", content="All good.")
+        return ids
+
+    _path, store, ids = seeded(seed)
+    db = BackendSeed(store)
+    epoch = begin_epoch(db, "owner-2")
+    recover(db, epoch)
+    resumed = store.admissions.resume_lost(epoch=epoch, cutoff=time.time() - 900, max_attempts=2)
+    assert resumed == [ids["partial"]]
+    assert get(db, ids["partial"])["payload"]["crash_resume_v1"] == {"attempt": 1, "stored": True}
+    assert get(db, ids["answered"])["status"] == "unknown"

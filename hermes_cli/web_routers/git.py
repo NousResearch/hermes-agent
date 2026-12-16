@@ -174,6 +174,19 @@ def _lane_setup(repo: str, lane: str, run: bool) -> Optional[dict]:
     unapproved or edited script is reported, and the lane is never removed on failure."""
     from agent import project_setup
     from hermes_cli.config import load_config
+    trees = _web_git.worktree_list(repo)
+    repo = trees[0]["path"] if trees else repo
+    if run:
+        target = Path(lane).resolve()
+        root = _web_git.repo_root(str(target))
+        if (not root or Path(root).resolve() != target
+                or target.parent != Path(repo).resolve() / ".worktrees"
+                or not (target / ".git").is_file()
+                or not any(Path(tree["path"]).resolve() == target for tree in trees[1:])):
+            raise RuntimeError("Setup requires a registered worktree of this repository.")
+        lane = str(target)
+    else:
+        lane = repo
     cfg = load_config()
     if not run:
         tasks = project_setup.lane_tasks(cfg, lane=lane, repo_root=repo)

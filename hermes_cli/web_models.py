@@ -223,7 +223,8 @@ class GitLaneSetupBody(BaseModel):
     lane: str
     # False = report which setup tasks apply (nothing runs). True = the user ticked
     # "Run project setup" when creating this lane: run them now.
-    run: bool = False
+    run: StrictBool = False
+
 
 class GitFileBody(BaseModel):
     path: str

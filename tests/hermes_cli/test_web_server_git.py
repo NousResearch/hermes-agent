@@ -194,6 +194,9 @@ def test_desktop_lane_setup_plans_without_running_and_runs_only_on_opt_in(client
     assert not (Path(good) / "deps-installed").exists()
 
     shell_hooks._prompt_and_record("project_setup", str(script), accept_hooks=True)
+    for wrong in (repo, tmp_path):
+        refused = client.post("/api/git/worktree/setup", json={"path": str(repo), "lane": str(wrong), "run": True})
+        assert refused.status_code == 400 and not (wrong / "deps-installed").exists()
     assert setup(good, True)["status"] == "ready" and (Path(good) / "deps-installed").is_file()
     failed = setup(bad, True)
     assert failed["status"] == "failed" and failed["tasks"][0]["returncode"] == 4

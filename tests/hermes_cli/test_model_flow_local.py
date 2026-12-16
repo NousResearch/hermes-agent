@@ -18,6 +18,43 @@ def test_local_models_row_follows_the_engine_pin_and_exclusions():
     assert "llamacpp" not in _picker_keys({"model_catalog": {"excluded_providers": ["llama.cpp"]}})
 
 
+@pytest.mark.parametrize("active", ["my-quant", "sideloaded"])
+@pytest.mark.parametrize("enabled, stopped", [(True, False), (True, True), (False, False)])
+def test_local_model_recovery_installs_only_the_engine_for_the_downloaded_variant(monkeypatch, active, enabled, stopped):
+    from hermes_cli import main_provider_setup, setup
+    from hermes_cli.model_setup_flows_local import _model_flow_local
+    from hermes_cli.web_routers import local_models as lm
+
+    lm._set_runtime_enabled(enabled)
+    monkeypatch.setattr(lm, "local_models_hardware", dict)
+    monkeypatch.setattr(lm, "local_models_status", lambda: {
+        "runtime_installed": False, "configured_tag": "b1", "active_model_id": active, "enabled": enabled,
+        "models": [{"id": "my-quant"}, {"id": "sideloaded", "size_label": "2 GB"}]})
+    monkeypatch.setattr(lm, "local_models_catalog", lambda: {"models": [{
+        "id": "family", "display_name": "Model", "size_label": "4 GB", "fits": True,
+        "downloaded": True, "downloaded_model_id": "my-quant", "model_id": "another-quant"}]})
+    monkeypatch.setattr(main_provider_setup, "_prompt_provider_choice", lambda labels, default, title: default)
+    monkeypatch.setattr(setup, "prompt_yes_no", lambda *args: True)
+    monkeypatch.setattr(lm, "local_models_quickstart", lambda body: pytest.fail("would reselect the quant"))
+    actions = []
+
+    def install(body):
+        actions.append("install")
+        if stopped:
+            lm._set_runtime_enabled(False)
+        job = lm._job("install", "Model")
+        job["status"] = "done"
+        return job
+
+    monkeypatch.setattr(lm, "local_models_runtime_install", install)
+    monkeypatch.setattr(lm.bootstrap, "staged_model_ids", lambda: [active])
+    monkeypatch.setattr(lm, "_ensure_server", lambda *a, **kw: actions.append("start"))
+    monkeypatch.setattr(lm, "_assign_default", lambda job, model_id: actions.append(model_id))
+    _model_flow_local({})
+    assert actions == (["install"] if stopped else ["install", "start", active])
+    assert lm._runtime_section()["enabled"] is not stopped
+
+
 @pytest.mark.parametrize("outcome", ["done", "error"])
 def test_picked_model_runs_the_quickstart_job_and_reports_how_it_ended(monkeypatch, capsys, outcome):
     """The CLI starts the same quickstart job the desktop's button does and reports that job's

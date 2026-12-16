@@ -206,6 +206,8 @@ def _found(sessions: list[str], count: int | None = None) -> dict[str, Any]:
 
 def _chats_containing(store: Any, words: str, _text: str) -> dict[str, Any]:
     """Possible matches for the first words, not proof of origin or an exhaustive search."""
+    if not store.search.search_available():
+        return dict(_UNKNOWN)  # no index to read: an empty result would claim "none" without searching
     # Do not copy a deleted fact into slow-search logs or materialize chat snippets.
     hits = store.search.search_messages(f'"{words}"', limit=50, include_inactive=True,
                                         sensitive=True, fields={"session_id", "source", "role"})
@@ -246,6 +248,8 @@ def _origin_chats(store: Any, words: str, text: str) -> dict[str, Any]:
     Candidates come from the search index (assistant rows); each is confirmed against the stored call
     arguments and that call's own result. Saves the index misses, or patches that produced this text,
     are not found, so ``none`` means "no confirmed save", never "it came from nowhere"."""
+    if not store.search.search_available():
+        return dict(_UNKNOWN)
     hits = store.search.search_messages(f'"{words}"', role_filter=["assistant"], limit=50, include_inactive=True,
                                         sensitive=True, fields={"id", "session_id"})
     sessions = []

@@ -110,6 +110,10 @@ class SessionSearch(Protocol):
         """The hits of ``query`` under the filters, ordered by ``sort`` and paged by ``limit`` / ``offset`` (module docstring). ``fields`` given as a string raises ``TypeError`` and naming an unknown field ``ValueError``, both before the query is read; a query matching nothing returns ``()``."""
         ...
 
+    def search_available(self) -> bool:
+        """Whether ``search_messages`` reads the stored rows on its word route right now; False when this handle has neither a usable index nor a stored-row fallback (a read-only open of a store whose index is missing or unusable), where an empty result proves nothing. Never raises and never waits on writers."""
+        ...
+
     def any_term_query(self, query: str) -> Optional[str]:
         """``query`` as this store's any-term retry (its sanitizer, then every unit ORed), or ``None`` when relaxation does not apply: fewer than two units, or an explicit ``OR`` / ``NOT``. Pure: reads no rows."""
         ...

@@ -323,3 +323,35 @@ def test_forget_receipt_reports_unknown_when_lookups_cannot_run(home, monkeypatc
     assert res["receipt"]["review"] == []
     assert "Could not check saved chats." in res["message"] and "Could not check saved chat prompts." in res["message"]
     assert "No matching" not in res["message"]
+
+
+@pytest.mark.parametrize("index", ["missing", "present"])
+def test_forget_receipt_tells_an_unsearchable_index_from_no_matches(home, index):
+    """Saved messages hold the text. Without a search index a read-only lookup searches nothing, so chats
+    and origin are unknown (never "none"); with the index and no matching text they are none. The prompt
+    check reads stored prompts, not the index, and runs either way."""
+    import sqlite3
+
+    from persistence.conversation.messages import NewMessage as Msg
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    text = "user profile note" if index == "missing" else "beta note"
+    with open_persistence(profile_scope(home=home)) as store:
+        store.sessions.create(NewSession("chat-a", "cli"))
+        store.messages.append("chat-a", Msg("user", "remember this: user profile note"))
+        store.messages.append("chat-a", Msg("assistant", "", tool_calls=_memory_call("c1", "user profile note")))
+        store.messages.append("chat-a", Msg("tool", '{"success": true}', tool_name="memory", tool_call_id="c1"))
+        store.sessions.update_system_prompt("chat-a", f"header\n{text}\n")
+    if index == "missing":
+        with sqlite3.connect(home / "state.db") as conn:
+            names = [r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND sql LIKE '%messages_fts%'")]
+            conn.executescript("".join(f'DROP TRIGGER "{n}";' for n in names)
+                               + "DROP TABLE IF EXISTS messages_fts_trigram; DROP TABLE IF EXISTS messages_fts;")
+
+    res = lm.delete_node("memory:profile:2" if index == "missing" else "memory:memory:1")
+    receipt = res["receipt"]
+    want = "unknown" if index == "missing" else "none"
+    assert res["ok"] and receipt["chats"]["status"] == want and receipt["origin"]["status"] == want
+    assert receipt["prompts"] == {"status": "found", "count": 1, "sessions": ["chat-a"]}
+    assert ("No matching" in res["message"]) is (index == "present")

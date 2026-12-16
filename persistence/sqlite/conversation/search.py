@@ -78,6 +78,11 @@ class SQLiteSessionSearch:
                 session_ids=_optional_list(session_ids), compacted_in_session=compacted_in_session, sensitive=sensitive)
         return tuple(_hit(match) for match in matches)
 
+    def search_available(self) -> bool:
+        holder = self._store.holder()
+        # A stale index answers from the stored rows; only a handle with neither returns () unread.
+        return bool(holder._fts_enabled or holder._fts_stale)
+
     def any_term_query(self, query: str) -> Optional[str]:
         return _or_relaxed_query(_sanitize_fts5_query(query or ""))
 

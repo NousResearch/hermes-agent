@@ -4,6 +4,7 @@ import { useCallback, useContext, useEffect, useRef } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import { TurnActivityContext } from '@/app/chat/turn-activity'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { pendingSessionReplay } from '@/store/gateway'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
 import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
@@ -11,6 +12,29 @@ import { $subagentsBySession, liveToolName, reconcileSubagentSnapshot, type Suba
 
 export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
   throw new Error('Subagent owner unavailable')
+}
+
+// A replayed start can refer to the same child as a newer resumed run. Drain
+// replay before reading the roster. If reconnect interrupts the read, take
+// one fresh snapshot; further reconnects use the normal gateway-state effect.
+async function readAfterReplay(sessionId: string, stillOwned: () => boolean) {
+  let replay = pendingSessionReplay(sessionId)
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (replay && (!(await replay) || !stillOwned())) {
+      return
+    }
+
+    const before = $subagentsBySession.get()[sessionId]
+    const snapshot = await requestForOwnedSession<{
+      delegations?: SubagentPayload[]
+      subagents: SubagentPayload[]
+      turn_activity?: { started_at?: number; last_activity_at?: number; current_tool?: string | null }
+    }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
+    replay = pendingSessionReplay(sessionId)
+    if (!replay) {
+      return { before, snapshot }
+    }
+  }
 }
 
 /** Hydrate even an empty composer; live events remain authoritative over reads.
@@ -39,22 +63,18 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
 
     const gen = state.gen
     state.pending = true
-    const before = $subagentsBySession.get()[sessionId]
     const owner = JSON.stringify(knownOwnerForSession(sessionId))
+    const stillOwned = () => state.gen === gen && owner === JSON.stringify(knownOwnerForSession(sessionId))
 
     try {
-      const snapshot = await requestForOwnedSession<{
-        delegations?: SubagentPayload[]
-        subagents: SubagentPayload[]
-        turn_activity?: { started_at?: number; last_activity_at?: number; current_tool?: string | null }
-      }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
-
-      if (state.gen === gen) {
-        if (owner !== JSON.stringify(knownOwnerForSession(sessionId))) {
+      const result = await readAfterReplay(sessionId, stillOwned)
+      if (result && state.gen === gen) {
+        if (!stillOwned()) {
           activity?.set(null)
           return
         }
 
+        const { before, snapshot } = result
         const live = snapshot.turn_activity
         activity?.set(
           busy && live

@@ -53,17 +53,20 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
-// A turn prunes display rows, not child identities. Keep retired IDs with the
-// session's current list so late starts/rosters cannot recreate completed work.
-// Clearing the session (or resetting the store) releases this history too.
-const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
+// Resume reuses the child ID but assigns a new delegation. Keep retired runs
+// across turn pruning, but release them when the owning session is cleared.
+const retiredSubagents = new WeakMap<SubagentProgress[], Map<string, Set<string>>>()
 
 function setSessionSubagents(sid: string, previous: SubagentProgress[], next: SubagentProgress[]) {
-  const retired = retiredSubagents.get(previous) ?? new Set<string>()
+  const retired = retiredSubagents.get(previous) ?? new Map<string, Set<string>>()
+  const current = new Map(next.map(item => [item.id, item.delegationId]))
 
   for (const item of previous) {
-    if (TERMINAL.has(item.status)) {
-      retired.add(item.id)
+    const replaced = item.delegationId && current.has(item.id) && current.get(item.id) !== item.delegationId
+    if (TERMINAL.has(item.status) || replaced) {
+      const runs = retired.get(item.id) ?? new Set<string>()
+      runs.add(item.delegationId ?? '')
+      retired.set(item.id, runs)
     }
   }
 
@@ -277,6 +280,23 @@ function rosterProgress(payload: SubagentPayload, prev?: SubagentProgress) {
 
 const failedDelegationId = (p: SubagentPayload) => `delegation:${str(p.delegation_id)}:${num(p.task_index) ?? 0}`
 
+function runTransition(
+  list: SubagentProgress[],
+  id: string,
+  prev: SubagentProgress | undefined,
+  run: string,
+  canStart: boolean
+) {
+  const retired = retiredSubagents.get(list)?.get(id)
+  if (retired && (!run || retired.has('') || retired.has(run))) {
+    return 'ignore'
+  }
+  if (!prev || (run && prev.delegationId && run !== prev.delegationId)) {
+    return canStart ? 'start' : 'ignore'
+  }
+  return TERMINAL.has(prev.status) ? 'ignore' : 'update'
+}
+
 /** Reconcile a scoped, race-checked snapshot without replacing stream history.
  *  `failedDelegations` are durable failed tasks the live roster no longer holds
  *  (ended, or a renderer reload dropped them): they land as terminal failed rows
@@ -294,18 +314,19 @@ export function reconcileSubagentSnapshot(
   for (const payload of children) {
     const id = str(payload.subagent_id)
 
-    if (!id || retiredSubagents.get(previous)?.has(id)) {
+    if (!id) {
       continue
     }
 
     const index = next.findIndex(item => item.id === id)
     const prev = next[index]
 
-    if (prev && TERMINAL.has(prev.status)) {
+    const transition = runTransition(previous, id, prev, str(payload.delegation_id), true)
+    if (transition === 'ignore') {
       continue
     }
 
-    const projected = rosterProgress(payload, prev)
+    const projected = rosterProgress(payload, transition === 'start' ? undefined : prev)
 
     if (index < 0) {
       next.push(projected)
@@ -413,16 +434,12 @@ export function upsertSubagent(
   const id = idOf(payload)
   const idx = list.findIndex(item => item.id === id)
 
-  if (retiredSubagents.get(list)?.has(id) || (idx < 0 && !createIfMissing)) {
+  const transition = runTransition(list, id, list[idx], str(payload.delegation_id), createIfMissing)
+  if (transition === 'ignore') {
     return
   }
 
-  const prev = idx >= 0 ? list[idx] : undefined
-
-  if (prev && TERMINAL.has(prev.status)) {
-    return
-  }
-
+  const prev = transition === 'start' ? undefined : list[idx]
   const next = toProgress(payload, prev, eventType, occurredAt ? occurredAt * 1000 : undefined)
   const nextList = idx >= 0 ? list.map(item => (item.id === id ? next : item)) : [...list, next]
 

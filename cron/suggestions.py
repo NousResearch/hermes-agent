@@ -64,7 +64,7 @@ class SuggestionChanged(ValueError):
 
 class SuggestionClaimAmbiguous(RuntimeError):
     """A dead accept from before claim ids may already have created a job that cannot be told apart
-    from a look-alike; nothing was changed. Check the cron jobs, then dismiss or retry."""
+    from another; nothing was changed. Check the cron jobs, then dismiss."""
 
 # Cap pending suggestions so the list never becomes a nag wall; when full, new ones are dropped.
 MAX_PENDING = 5
@@ -135,9 +135,42 @@ def _save_raw(suggestions: list[dict[str, Any]]) -> None:
     atomic_json_write(_current_suggestions_file(), payload, mode=0o600)
 
 
+def _settle_dead_claims(suggestions: list[dict[str, Any]]) -> bool:
+    """Settle every pending record whose claim carries an id; call under ``_store_lock`` (so each
+    claim's holder is gone) and save when True is returned. The job stamped with the claim's id is
+    adopted (the record becomes accepted, linked to that job, wherever it delivers); a claim whose
+    job never landed is released. Legacy claims (no id) are left for :func:`_legacy_claim_blocks`."""
+    from cron.jobs import load_jobs
+
+    claimed = [s for s in _pending(suggestions) if s.get("accepting_claim")]
+    if not claimed:
+        return False
+    by_claim = {j.get("suggestion_claim"): j for j in load_jobs() if j.get("suggestion_claim")}
+    for record in claimed:
+        job = by_claim.get(record["accepting_claim"])
+        if job is not None:
+            _resolve_record(record, _STATUS_ACCEPTED, job_id=job.get("id"))
+        else:
+            record.pop("accepting_at", None)
+            record.pop("accepting_claim", None)
+    return True
+
+
 def load_suggestions() -> list[dict[str, Any]]:
-    """Return all suggestion records (any status)."""
-    return _load_raw().get("suggestions", [])
+    """Return all suggestion records (any status). A record left claimed by an accept that died is
+    settled first, so no reader previews, lists or offers to dismiss a job that already exists.
+    Reads without such a claim take no lock; a live holder past the timeout yields the raw store."""
+    suggestions = _load_raw().get("suggestions", [])
+    if not any(s.get("accepting_claim") for s in _pending(suggestions)):
+        return suggestions
+    try:
+        with _store_lock():
+            suggestions = _load_raw().get("suggestions", [])
+            if _settle_dead_claims(suggestions):
+                _save_raw(suggestions)
+    except SuggestionStoreBusy:
+        logger.debug("suggestions store busy; listing without settling interrupted accepts")
+    return suggestions
 
 
 def suggestion_kind(record: dict[str, Any]) -> str:
@@ -157,6 +190,7 @@ def list_pending() -> list[dict[str, Any]]:
 def pending_snapshot() -> dict[str, Any]:
     """Pending suggestions plus the store's ``revision`` (its last write time), read in one load so
     a client can tell a stale list from a newer one."""
+    load_suggestions()  # settle interrupted accepts first; the revision then reflects that write
     data = _load_raw()
     return {
         "revision": str(data.get("updated_at") or ""),
@@ -268,11 +302,15 @@ def _resolve_record(record: dict[str, Any], status: str, **fields: Any) -> None:
 
 def dismiss_suggestion(ref: str) -> bool:
     """Dismiss a PENDING suggestion (latched — never re-offered for its dedup_key). An accepted one
-    (its job or draft is already out) is left untouched and False is returned."""
+    (its job or draft is already out) is left untouched and False is returned, including one whose
+    interrupted accept already created its job (settled to accepted here, not dismissed)."""
     with _store_lock():
         suggestions = _load_raw().get("suggestions", [])
+        settled = _settle_dead_claims(suggestions)
         s = _resolve(suggestions, ref)
         if not s or s.get("status") != _STATUS_PENDING:
+            if settled:  # an interrupted accept's job exists: record it, never claim a dismiss
+                _save_raw(suggestions)
             return False
         _resolve_record(s, _STATUS_DISMISSED)
         _save_raw(suggestions)
@@ -298,37 +336,30 @@ def open_step_draft(ref: str) -> Optional[dict[str, Any]]:
         return {"suggestion": dict(s), "draft": str(s.get("draft") or ""), "opened": opened}
 
 
-def _job_from_dead_claim(record: dict[str, Any], spec: dict[str, Any]) -> Optional[dict[str, Any]]:
-    """A pending record still carrying ``accepting_at`` was claimed by an accept that died before
-    recording its outcome (we hold the lock now, so that holder is gone). Its ``create_job`` either
-    landed in jobs.json stamped with the claim's ``accepting_claim`` id, or never ran: return exactly
-    that job, else None (safe to create). A look-alike job (same prompt, created later by hand or by
-    another suggestion) is never adopted.
-
-    A legacy claim (written before claim ids) carries no identity: when any job could be the one it
-    created, raise :class:`SuggestionClaimAmbiguous` rather than adopt a stranger or duplicate it."""
+def _legacy_claim_blocks(record: dict[str, Any]) -> None:
+    """A pending record still carrying ``accepting_at`` but no ``accepting_claim`` was claimed by an
+    accept from before claim ids that died before recording its outcome. Its job (if any) carries no
+    identity and may since have been edited (prompt, name, delivery), so any unstamped job that is not
+    provably older than the claim could be it: raise :class:`SuggestionClaimAmbiguous` rather than
+    adopt a stranger or create a duplicate. Unreadable or mixed (naive vs aware) timestamps count as
+    "could be it"."""
     from cron.jobs import load_jobs
 
-    claim_id = record.get("accepting_claim")
-    if claim_id:
-        return next((j for j in load_jobs() if j.get("suggestion_claim") == claim_id), None)
     try:
-        claimed = datetime.fromisoformat(str(record["accepting_at"]))
+        claimed: Optional[datetime] = datetime.fromisoformat(str(record["accepting_at"]))
     except (KeyError, TypeError, ValueError):
         claimed = None
-    prompt = str(spec.get("prompt") or "").strip()
     for job in load_jobs():
-        if job.get("suggestion_claim") or job.get("prompt") != prompt:
+        if job.get("suggestion_claim"):
             continue
         try:
-            created = datetime.fromisoformat(str(job.get("created_at")))
-        except (TypeError, ValueError):
-            created = None
-        if claimed is None or created is None or created >= claimed:
+            older = claimed is not None and datetime.fromisoformat(str(job.get("created_at"))) < claimed
+        except (TypeError, ValueError):  # unparseable, or naive vs aware: cannot be ordered
+            older = False
+        if not older:
             raise SuggestionClaimAmbiguous(
                 f"suggestion {record.get('id')}: an interrupted accept may already have created job "
                 f"{job.get('id')}; check `hermes cron list` before dismissing the suggestion")
-    return None
 
 
 def _effective_spec(record: dict[str, Any], origin: Optional[dict[str, Any]]) -> dict[str, Any]:
@@ -380,8 +411,10 @@ def accept_suggestion(
     The claim, the job creation and the outcome all happen under the cross-process store lock, so
     concurrent accepts (REST, CLI, gateway; any process) create exactly one durable job and a dismiss
     waits for the outcome. ``accepting_at`` is persisted before creating so a holder that dies
-    mid-accept is reconciled against jobs.json by the next accept instead of duplicated: the claim's id
-    (``accepting_claim``) is stored on the job it creates, so only that job is ever adopted.
+    mid-accept is reconciled against jobs.json instead of duplicated: the claim's id
+    (``accepting_claim``) is stored on the job it creates, so only that job is ever adopted. Adoption
+    happens before the guard and returns None like any non-pending record: the adopted job delivers
+    where its original accept sent it, which a review from another chat never described.
 
     ``guard`` is called with the locked record (a copy) before anything is claimed; it raises (for
     example :class:`SuggestionChanged` when the record no longer matches what was reviewed) to refuse,
@@ -393,19 +426,17 @@ def accept_suggestion(
 
     with _store_lock():
         suggestions = _load_raw().get("suggestions", [])
+        if _settle_dead_claims(suggestions):
+            _save_raw(suggestions)
         s = _resolve(suggestions, ref)
         if not s or s.get("status") != _STATUS_PENDING or suggestion_kind(s) != KIND_JOB:
             return None
+        if s.get("accepting_at"):
+            _legacy_claim_blocks(s)
         if guard is not None:
             guard(json.loads(json.dumps(s, default=str)))
         spec = _effective_spec(s, origin)
 
-        if s.get("accepting_at"):
-            job = _job_from_dead_claim(s, spec)
-            if job is not None:
-                _resolve_record(s, _STATUS_ACCEPTED, job_id=job.get("id"))
-                _save_raw(suggestions)
-                return job
         claim_id = uuid.uuid4().hex
         s["accepting_at"] = _hermes_now().isoformat()
         s["accepting_claim"] = claim_id

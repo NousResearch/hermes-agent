@@ -125,15 +125,66 @@ def test_accept_that_died_mid_flight_is_reconciled_not_duplicated(store, die_aft
     proc = _CTX.Process(target=dying_accept)
     proc.start()
     proc.join(30)
-    claimed = store.get_suggestion(rec["id"])
+    claimed = next(r for r in store._load_raw()["suggestions"] if r["id"] == rec["id"])
     assert claimed["status"] == "pending" and claimed.get("accepting_at")
     assert len(load_jobs()) == (1 if die_after_create else 0)
 
     job = store.accept_suggestion(rec["id"])
-    assert job is not None
-    assert [j["id"] for j in load_jobs()] == [job["id"]]
+    assert (job is None) is die_after_create  # an adopted job is reported as already accepted
+    assert len(load_jobs()) == 1
     final = store.get_suggestion(rec["id"])
-    assert final["status"] == "accepted" and final["job_id"] == job["id"] and "accepting_at" not in final
+    assert final["status"] == "accepted" and final["job_id"] == load_jobs()[0]["id"]
+    assert "accepting_at" not in final
+
+
+def _die_mid_accept(store, ref, *, origin, after_create):
+    """A real process accepts ``ref`` from ``origin`` and dies inside the lock, before (or after)
+    create_job persists the job, never recording the outcome."""
+    from cron import scheduler
+
+    def dying_accept():
+        real = scheduler.create_job_with_scheduler_registration
+
+        def create_then_die(**spec):
+            if after_create:
+                real(**spec)
+            os._exit(0)
+
+        scheduler.create_job_with_scheduler_registration = create_then_die
+        store.accept_suggestion(ref, origin=origin)
+
+    proc = _CTX.Process(target=dying_accept)
+    proc.start()
+    proc.join(30)
+
+
+def test_interrupted_accept_is_settled_before_preview_dismiss_or_retry_elsewhere(store):
+    """Telegram's accept created the job and died. From Slack the suggestion must read as accepted
+    (no preview promising Slack), a dismiss must not report success over the live job, and a retry
+    must neither adopt it as if it went to Slack nor create a second one."""
+    from cron.jobs import load_jobs
+    from hermes_cli.suggestions_cmd import handle_suggestions_command
+
+    rec = store.add_suggestion(
+        title="Brief", description="", source="catalog", dedup_key="brief",
+        job_spec={"prompt": "daily brief", "schedule": "every 1d", "name": "Brief"})
+    telegram = {"platform": "telegram", "chat_id": "111"}
+    slack = {"platform": "slack", "chat_id": "C222"}
+    _die_mid_accept(store, rec["id"], origin=telegram, after_create=True)
+    [job] = load_jobs()
+
+    shown = handle_suggestions_command(f"accept {rec['id']}", origin=slack, surface="gateway")
+    assert "already accepted" in shown and "slack" not in shown.lower()
+    assert handle_suggestions_command("", origin=slack, surface="gateway").startswith("No suggestions")
+    assert store.dismiss_suggestion(rec["id"]) is False
+
+    def guard(_record):
+        raise AssertionError("a Slack review must never be checked against Telegram's job")
+
+    assert store.accept_suggestion(rec["id"], origin=slack, guard=guard) is None
+    final = store.get_suggestion(rec["id"])
+    assert final["status"] == "accepted" and final["job_id"] == job["id"]
+    assert [(j["id"], j["origin"]["platform"]) for j in load_jobs()] == [(job["id"], "telegram")]
 
 
 def test_dead_claim_adopts_only_the_job_it_created(store):
@@ -151,7 +202,7 @@ def test_dead_claim_adopts_only_the_job_it_created(store):
     proc = _CTX.Process(target=die_before_create)
     proc.start()
     proc.join(30)
-    assert store.get_suggestion(rec["id"]).get("accepting_at")
+    assert next(r for r in store._load_raw()["suggestions"] if r["id"] == rec["id"]).get("accepting_at")
     # The user schedules an identical job by hand after the dead claim: it is not the suggestion's.
     mine = create_job(prompt="summarize the day", schedule="every 1d", name="Race", deliver="local")
     job = store.accept_suggestion(rec["id"])
@@ -167,6 +218,36 @@ def test_dead_claim_adopts_only_the_job_it_created(store):
         store.accept_suggestion(legacy["id"])
     assert len(load_jobs()) == 2 and store.get_suggestion(legacy["id"])["status"] == "pending"
     assert store.dismiss_suggestion(legacy["id"]) is True
+
+
+@pytest.mark.parametrize("claimed_at,job_created_at,job_prompt", [
+    ("2026-12-15T09:00:00+00:00", "2026-12-15T09:00:01", "summarize the day"),  # naive vs aware
+    ("2026-12-15T09:00:00", "2026-12-15T09:00:01", "summarize the week instead"),  # edited since
+    ("not a time", "2026-12-15T08:00:00", "unrelated"),  # claim time unreadable
+])
+def test_legacy_claim_fails_closed_on_any_job_it_could_have_created(store, claimed_at, job_created_at, job_prompt):
+    """A claim from before claim ids has no identity: any unstamped job not provably older than the
+    claim (timestamps that cannot be ordered, or a job edited after creation) refuses the accept."""
+    import json
+
+    from cron.jobs import create_job, load_jobs
+
+    legacy = _job(store, key="legacy")
+    with store._store_lock():
+        raw = store._load_raw()["suggestions"]
+        next(r for r in raw if r["id"] == legacy["id"])["accepting_at"] = claimed_at
+        store._save_raw(raw)
+    create_job(prompt=job_prompt, schedule="every 1d", name="Mine", deliver="local")
+    jobs_file = store._current_suggestions_file().parent / "jobs.json"
+    data = json.loads(jobs_file.read_text(encoding="utf-8"))
+    data["jobs"][0]["created_at"] = job_created_at
+    jobs_file.write_text(json.dumps(data), encoding="utf-8")
+    before = jobs_file.read_bytes()
+
+    with pytest.raises(store.SuggestionClaimAmbiguous):
+        store.accept_suggestion(legacy["id"])
+    assert jobs_file.read_bytes() == before and len(load_jobs()) == 1
+    assert store.get_suggestion(legacy["id"])["status"] == "pending"
 
 
 def test_failed_create_releases_claim_and_wedged_holder_fails_closed(store, monkeypatch):

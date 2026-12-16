@@ -221,6 +221,12 @@ def entrypoints_after_directory(
     return [m for m in entry_manifests if manifest_key(m) not in keys and m.name not in names]
 
 
+def registry_keys(winners, entry_manifests: list[PluginManifest], disabled: set[str]) -> frozenset[str]:
+    """The *keys* :func:`gate_manifest` reads. A disabled entry point keeps its key after being dropped, so
+    ``plugins.disabled: [demo]`` naming it never falls through to the nested directory copy."""
+    return frozenset(winners) | (disabled & {manifest_key(m) for m in entry_manifests})
+
+
 def collect_directory_manifests(user_home: Optional[Path] = None) -> list[PluginManifest]:
     """Read directory manifests in full-discovery order (bundled top-level, bundled/platforms, user, opt-in
     project) without loading or mutating anything, so startup probes share the exact precedence/containment

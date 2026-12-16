@@ -24,7 +24,7 @@ def _write_plugin(directory, description: str) -> None:
 
 
 def _load(monkeypatch, tmp_path, entry_names: list[str], *, nested: bool = True, bundled: bool = False,
-          disabled: tuple[str, ...] = ()):
+          disabled: tuple[str, ...] = (), extra_enabled: tuple[str, ...] = ()):
     bundled_root = tmp_path / "bundled"
     bundled_root.mkdir()
     if bundled:
@@ -37,7 +37,7 @@ def _load(monkeypatch, tmp_path, entry_names: list[str], *, nested: bool = True,
         _write_plugin(home / "plugins" / "demo" / "demo_pkg", "nested")
     # Since exact-key selection, ``demo`` names only the plugin keyed ``demo``;
     # the bundled copy is enabled by its own key.
-    listed = ("demo", *(("tools/demo",) if bundled else ()), *entry_names)
+    listed = ("demo", *(("tools/demo",) if bundled else ()), *entry_names, *extra_enabled)
     enabled = "".join(f"    - {name}\n" for name in listed)
     disabled_lines = "".join(f"    - {name}\n" for name in disabled)
     disabled_block = f"  disabled:\n{disabled_lines}" if disabled else ""
@@ -107,6 +107,18 @@ def test_nested_disabled_by_key_lets_the_entrypoint_load(monkeypatch, tmp_path):
     rows = _load(monkeypatch, tmp_path, ["demo"], disabled=("demo/demo_pkg",)).list_plugins()
     entry = next(row for row in rows if row["key"] == "demo")
     assert entry["source"] == "entrypoint" and entry["enabled"] and not entry["error"]
+
+
+def test_disabling_the_entrypoint_alias_keeps_the_enabled_nested_plugin(monkeypatch, tmp_path):
+    # What ``plugins enable demo/demo_pkg`` then ``plugins disable demo`` writes.
+    from hermes_cli.config_runtime_keys import _active_manifests
+    from hermes_cli.plugins_manifest import manifest_key
+
+    rows = _load(monkeypatch, tmp_path, ["demo"], disabled=("demo",),
+                 extra_enabled=("demo/demo_pkg",)).list_plugins()
+    nested = next(row for row in rows if row["key"] == "demo/demo_pkg")
+    assert nested["enabled"] and not nested["error"]
+    assert "demo/demo_pkg" in {manifest_key(m) for m in _active_manifests()}
 
 
 def test_config_keys_merge_matches_the_loader(monkeypatch, tmp_path):

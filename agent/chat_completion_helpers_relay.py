@@ -31,7 +31,8 @@ def _tool_call_delta_view(tc_delta: Any) -> Any:
 class RelayChatAccumulator:
     """Rebuild a chat.completion from Relay's post-intercept chunk dicts."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, suppress_reasoning: bool = False) -> None:
+        self._suppress_reasoning = suppress_reasoning
         self._content: list[str] = []
         self._reasoning: list[str] = []
         self._refusal: list[str] = []  # OpenAI ``delta.refusal`` — a refusal is content, not an empty stream
@@ -59,11 +60,12 @@ class RelayChatAccumulator:
         text = flatten_message_text(delta.get("content"), sep="")
         if text:
             self._content.append(text)
-        self._reasoning_details.extend(delta.get("reasoning_details") or [])
-        reasoning = delta.get("reasoning_content") or delta.get("reasoning")
-        if reasoning:
-            self._reasoning.append(separate_glued_reasoning_blocks(
-                self._reasoning[-1] if self._reasoning else "", reasoning))
+        if not self._suppress_reasoning:
+            self._reasoning_details.extend(delta.get("reasoning_details") or [])
+            reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+            if reasoning:
+                self._reasoning.append(separate_glued_reasoning_blocks(
+                    self._reasoning[-1] if self._reasoning else "", reasoning))
         refusal = delta.get("refusal")
         if isinstance(refusal, str) and refusal:
             self._refusal.append(refusal)

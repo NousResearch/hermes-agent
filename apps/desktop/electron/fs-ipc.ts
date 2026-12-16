@@ -56,6 +56,10 @@ export function registerFsIpc({
     // App windows only: preview guests and webviews never hear about grants.
     broadcastChange: change => {
       for (const window of BrowserWindow.getAllWindows()) {
+        if (window.isDestroyed() || window.webContents.isDestroyed()) {
+          continue
+        }
+
         window.webContents.send('hermes:pluginFiles:changed', change)
       }
     },
@@ -270,7 +274,7 @@ export function registerFsIpc({
 
     const text = String(content ?? '')
 
-    if (text.length > 1_000_000) {
+    if (Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) {
       throw new Error('Content too large')
     }
 

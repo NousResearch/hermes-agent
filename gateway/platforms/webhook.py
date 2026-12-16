@@ -776,6 +776,36 @@ class WebhookAdapter(BasePlatformAdapter):
             headers={"Retry-After": _CRON_TRIGGER_RETRY_AFTER},
         )
 
+    async def _mark_cron_run_started(self, row_id: int, receipt: receipts.DeliveryReceipt, delivery_id: str) -> bool:
+        try:
+            marked = await asyncio.to_thread(self._receipts.start_run, row_id, receipt.ref)
+        except sqlite3.Error:
+            logger.warning("[webhook] Could not record the cron run start for delivery %s", delivery_id, exc_info=True)
+            marked = False
+        receipt.reason = receipts.RUN_PENDING if marked else "cron run not started: its start could not be recorded"
+        return marked
+
+    async def _admit_cron_job(self, job_ref: str, route_name: str, profile,
+                              receipt: receipts.DeliveryReceipt) -> Optional[dict]:
+        """The claimed job snapshot, or None when the job was not admitted (nothing fired)."""
+        try:
+            from tools.cronjob_tools import admit_job_for_event
+            # The job store belongs to the ROUTED profile, not the gateway's default home;
+            # to_thread copies contextvars so the scope follows.
+            with self._profile_scope(profile):
+                admitted = await asyncio.to_thread(admit_job_for_event, job_ref)
+        except Exception:
+            logger.exception("[webhook] cron-trigger admission failed job=%s route=%s", job_ref, route_name)
+            receipt.reason = "cron admission raised"
+            return None
+        # claimed:true without a job snapshot is the claim-exception dict, not admission.
+        if not admitted.get("claimed") or not isinstance(admitted.get("job"), dict):
+            logger.warning("[webhook] cron-trigger job=%s route=%s not admitted: %s", job_ref, route_name,
+                           admitted.get("error"))
+            receipt.reason = str(admitted.get("error") or "")  # local history only, never the response
+            return None
+        return admitted["job"]
+
     async def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
                                    delivery_id: str, profile: Optional[str] = None) -> web.Response:
         """cron_job: fire an EXISTING cron job on this event instead of starting a webhook agent session.
@@ -794,30 +824,23 @@ class WebhookAdapter(BasePlatformAdapter):
                          f"(not the schedule).\n\n{prompt}")
         logger.info("[webhook] cron-trigger event=%s route=%s job=%s delivery=%s", event_type, route_name, job_ref,
                     delivery_id)
-        try:
-            from tools.cronjob_tools import admit_job_for_event
-            # The job store belongs to the ROUTED profile, not the gateway's default home;
-            # to_thread copies contextvars so the scope follows.
-            with self._profile_scope(profile):
-                admitted = await asyncio.to_thread(admit_job_for_event, job_ref)
-        except Exception:
-            logger.exception("[webhook] cron-trigger admission failed job=%s route=%s", job_ref, route_name)
+        row_id = receipt.claim_row
+        # The run's progress rides on the claim so a restart can tell it was cut short. It must read
+        # "run started" durably before the job is claimed or acked: a run nobody recorded would replay
+        # as a plain duplicate. A write that fails refuses retryably with nothing claimed or fired.
+        if row_id is not None and not await self._mark_cron_run_started(row_id, receipt, delivery_id):
             return self._cron_trigger_unavailable()
-        # claimed:true without a job snapshot is the claim-exception dict, not admission.
-        if not admitted.get("claimed") or not isinstance(admitted.get("job"), dict):
-            logger.warning("[webhook] cron-trigger job=%s route=%s not admitted: %s", job_ref, route_name,
-                           admitted.get("error"))
-            receipt.reason = str(admitted.get("error") or "")  # local history only, never the response
+        claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
+        if claimed_job is None:
+            if row_id is not None:  # never fired: the 503's receipt gives the claim back
+                self._receipts.abandon_run(row_id)
             return self._cron_trigger_unavailable()
 
-        claimed_job = admitted["job"]
-        row_id = receipt.claim_row
-        if row_id is not None:  # the run's progress rides on the claim: a restart can tell it was cut short
-            receipt.reason, receipt.filed = receipts.RUN_PENDING, asyncio.Event()
-            self._receipts.start_run(row_id)
+        if row_id is not None:  # the 202's receipt is filed before the run may overwrite it
+            receipt.filed = asyncio.Event()
 
         async def _run_admitted() -> None:
-            if row_id is not None:  # start only once the claim durably reads "run started"
+            if row_id is not None:
                 await receipt.filed.wait()  # ty: ignore[missing-union-attribute]
             error: Optional[str] = "run raised"
             try:

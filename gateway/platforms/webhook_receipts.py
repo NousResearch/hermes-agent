@@ -276,8 +276,25 @@ class WebhookReceipts:
                 (QUARANTINED, _HANDOFF_QUARANTINE_REASON, HANDOFF, *live))
         return released
 
-    def start_run(self, row_id: int) -> None:
+    def start_run(self, row_id: int, ref: str) -> bool:
+        """Durably mark a claimed delivery's cron run as started, naming what it fires, BEFORE anything
+        may fire it. True only once the claim row reads ``RUN_PENDING`` with *ref*: from then on a
+        restart quarantines it instead of firing it again. False or ``sqlite3.Error`` means nothing was
+        marked, so the caller must not fire and answers retryably."""
         self._running.add(row_id)
+        marked = False
+        try:
+            with self._connect() as conn, conn:
+                marked = conn.execute("UPDATE receipts SET reason = ?, ref = ? WHERE id = ? AND claim = 1",
+                                      (RUN_PENDING, ref, row_id)).rowcount == 1
+        finally:
+            if not marked:
+                self._running.discard(row_id)
+        return marked
+
+    def abandon_run(self, row_id: int) -> None:
+        """The marked run was refused before it fired; the refusal's answer gives the claim back."""
+        self._running.discard(row_id)
 
     def finish_run(self, row_id: int, error: Optional[str]) -> None:
         """Record what a claimed delivery's cron run did; an unrecorded run reads as an ambiguous handoff
@@ -285,8 +302,10 @@ class WebhookReceipts:
         reason = RUN_COMPLETED if error is None else f"{RUN_FAILED}: {error}"
         try:
             with self._connect() as conn, conn:
-                conn.execute("UPDATE receipts SET reason = ? WHERE id = ? AND claim = 1 AND reason = ?",
-                             (reason, row_id, RUN_PENDING))
+                if not conn.execute("UPDATE receipts SET reason = ? WHERE id = ? AND claim = 1 AND reason = ?",
+                                    (reason, row_id, RUN_PENDING)).rowcount:
+                    logger.warning("[webhook] Cron run of receipt %s finished but its run-started mark is gone",
+                                   row_id)
         finally:
             self._running.discard(row_id)
 

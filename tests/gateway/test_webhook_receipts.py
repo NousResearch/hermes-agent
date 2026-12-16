@@ -219,3 +219,38 @@ async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_sh
     assert cut_short[0] == 200 and cut_short[1]["status"] == "quarantined", cut_short
     assert again[1]["status"] == "quarantined" and again[1]["receipt"]["run"] == "quarantined"
     assert ("quarantined", cut_short[1]["delivery_id"], "") in _history(route="nightly")
+
+@pytest.mark.asyncio
+async def test_a_cron_run_whose_start_cannot_be_recorded_never_fires_and_its_retry_does():
+    """SQLite locked right after the claim: the run-started mark cannot land, so the delivery is refused
+    retryably with the job never claimed or fired; once the lock clears, the retry fires exactly once."""
+    import sqlite3
+    fired = []
+    admit = MagicMock(return_value={"claimed": True, "job": {"id": "count"}})
+    with patch("tools.cronjob_tools.admit_job_for_event", admit), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}):
+        gateway = _gateway([])
+        store = gateway._receipts
+        with store._connect() as conn:
+            conn.execute("PRAGMA busy_timeout = 200")  # fail fast instead of the 5 s production wait
+        locker = sqlite3.connect(receipts_path(get_hermes_home()), check_same_thread=False, isolation_level=None)
+        claim = store.claim
+
+        def claim_then_lock(*args):
+            row_id = claim(*args)
+            locker.execute("BEGIN IMMEDIATE")  # another writer holds the database from here on
+            return row_id
+
+        with patch.object(store, "claim", side_effect=claim_then_lock):
+            refused = await _post_cron(gateway, "nightly")
+        await asyncio.gather(*gateway._background_tasks)
+        locker.rollback()
+        assert refused[0] == 503 and fired == [] and not admit.called, refused
+
+        retried = await _post_cron(gateway, "nightly")
+        await asyncio.gather(*gateway._background_tasks)
+        replay = await _post_cron(_gateway([]), "nightly")  # a restarted gateway
+    locker.close()
+    assert retried[0] == 202 and fired == ["count"]
+    assert replay[1]["status"] == "duplicate" and replay[1]["receipt"]["run"] == "completed", replay

@@ -1113,7 +1113,7 @@ def _build_replay_entry(
 ) -> dict[str, Any]:
     """Build a replay entry for a non-tool-calling message, preserving ``_ASSISTANT_REPLAY_FIELDS``.
 
-    ``preserve_timestamp``: only user rows need it (stale-dangerous-confirmation stripper). Falsy fields are
+    ``preserve_timestamp``: user and summary rows need it (stale-dangerous-confirmation stripper). Falsy fields are
     dropped EXCEPT ``reasoning_content``: DeepSeek/Kimi treat "" as a sentinel; dropping it can 400.
 
     Empty values: most fields are dropped when falsy (matching the original PR #2974 behaviour) since an
@@ -1282,8 +1282,8 @@ def _build_gateway_agent_history(
                             replay_timestamp = embedded_timestamp
                 if not content:
                     continue
-            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
-            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
+            # Stale-confirmation expiry (agent/replay_cleanup.py) needs user AND summary stamps: summaries quote them.
+            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user" or is_compaction_scaffolding(msg)))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
                 # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.

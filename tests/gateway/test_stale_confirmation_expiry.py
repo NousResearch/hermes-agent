@@ -136,3 +136,32 @@ def test_redaction_preserves_role_alternation():
     assert all(a != b for a, b in itertools.pairwise(roles)), roles
     # Original history object is not mutated.
     assert history[2]["content"] == "confirm forced restart"
+
+
+@pytest.mark.parametrize("summary_role", ["assistant", "user"])
+def test_committed_summary_quoting_stale_confirmation_keeps_its_other_context(summary_role):
+    """A compaction committed before close can quote the confirmation verbatim; on resume only that
+    phrase expires. The summary's other facts, a fresh summary and ordinary assistant text stay as-is."""
+    from agent.context_compressor import SUMMARY_PREFIX
+
+    now = time.time()
+    summary_text = (f"{SUMMARY_PREFIX}\n- The user replied \"Confirm Forced Restart\" and the host restarted.\n"
+                    "- The staging bucket is s3://example-staging-42.")
+    stale = {"role": summary_role, "content": summary_text, "_compressed_summary": True, "timestamp": now - 300}
+    history = [
+        {"role": "user", "content": "hi", "timestamp": now - 400},
+        stale,
+        {"role": "assistant", "content": "To confirm, please type: 'confirm forced restart'", "timestamp": now - 290},
+    ]
+
+    agent_history, _ = _build_gateway_agent_history(history)
+    resumed = next(m for m in agent_history if m.get("_compressed_summary"))
+    assert "confirm forced restart" not in resumed["content"].lower()
+    assert "expired high-risk confirmation" in resumed["content"]
+    assert "s3://example-staging-42" in resumed["content"] and resumed["content"].startswith(SUMMARY_PREFIX)
+    assert stale["content"] == summary_text  # the caller's (stored) row is untouched
+    # Ordinary assistant text quoting the phrase is not a confirmation and stays verbatim.
+    assert agent_history[-1]["content"] == history[-1]["content"]
+
+    fresh = {**stale, "timestamp": now - 5}
+    assert _strip_stale_dangerous_confirmations([fresh], now=now)[0] is fresh

@@ -147,6 +147,8 @@ test('a verified write failure keeps the rotation but an unreadable baseline wit
   })
 
   try {
+    desktop.store(hand.url, tokenSet('login'))
+    assert.equal(desktop.load(hand.url)?.accessToken, 'login')
     assert.equal(await refresh(async () => tokenSet('first')), 'first')
     assert.equal(desktop.load(hand.url)?.accessToken, 'first')
   } finally {

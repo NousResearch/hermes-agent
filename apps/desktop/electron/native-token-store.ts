@@ -60,12 +60,20 @@ export interface NativeTokenStoreIo {
  * JSON.stringify drops on the way back out — the write would look like it
  * succeeded and the tokens would be gone on the next launch.
  */
-function readStore(io: NativeTokenStoreIo): Record<string, any> {
+function readStore(io: NativeTokenStoreIo, strict = false): Record<string, any> {
   try {
     const parsed = JSON.parse(io.readStoreText())
 
-    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
-  } catch {
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed
+    }
+
+    throw new Error('Invalid native token store')
+  } catch (error) {
+    if (strict) {
+      throw error
+    }
+
     return {}
   }
 }
@@ -99,8 +107,15 @@ function redactGatewayUrl(baseUrl: string): string {
  * Write (or, with `tokens === null`, drop) one gateway's token set, merging
  * into whatever other gateways are already stored.
  */
-export function persistNativeTokenSet(baseUrl: string, tokens: NativeTokenSet | null, io: NativeTokenStoreIo): void {
-  const store = readStore(io)
+export function persistNativeTokenSet(
+  baseUrl: string,
+  tokens: NativeTokenSet | null,
+  io: NativeTokenStoreIo,
+  onWriteFailure?: (previous: NativeTokenSet | null) => void
+): void {
+  // Never mistake an unreadable shared store for a confirmed empty baseline.
+  const store = readStore(io, !!onWriteFailure)
+  const previous = store[baseUrl]
 
   if (tokens) {
     // Encrypt the whole set as one blob so the refresh token never lands in
@@ -132,6 +147,7 @@ export function persistNativeTokenSet(baseUrl: string, tokens: NativeTokenSet | 
     const detail = error instanceof Error ? error.message : String(error)
 
     io.rememberLog?.(`[native-oauth] failed to persist tokens: ${detail}`)
+    onWriteFailure?.(previous ? parseStoredTokenSet(JSON.parse(io.decrypt(previous))) : null)
   }
 }
 
@@ -254,9 +270,10 @@ export function createNativeTokenCache(io: NativeTokenStoreIo, normalizeBaseUrl:
       }
 
       memory.set(baseUrl, tokens)
+      predecessors.delete(tokens)
 
       try {
-        persistNativeTokenSet(baseUrl, tokens, io)
+        persistNativeTokenSet(baseUrl, tokens, io, commit ? previous => predecessors.set(tokens, previous) : undefined)
       } catch (error) {
         const detail = error instanceof Error ? error.message : String(error)
 

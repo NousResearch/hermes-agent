@@ -615,7 +615,7 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     }
     names = set(plugin_identity(key))
     if catalog_name := legacy_plugin_alias(key):
-        names.update(plugin_identity(catalog_name))
+        names.update(plugin_identity(catalog_name) - other_owned)
     leaf = key.rsplit("/", 1)[-1]
     if leaf and leaf not in other_owned:
         names.add(leaf)

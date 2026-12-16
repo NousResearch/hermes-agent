@@ -73,7 +73,12 @@ async function connected(protocol: string | undefined, own: Partial<VoiceLiveHan
     }
   })
 
-  const session = new VoiceLiveSession({ onClosed: () => undefined, onDelegation: () => undefined, onError: () => undefined, ...own })
+  const session = new VoiceLiveSession({
+    onClosed: () => undefined,
+    onDelegation: () => undefined,
+    onError: () => undefined,
+    ...own
+  })
   await session.start([])
   const receive = (frame: unknown) => listeners.message({ data: JSON.stringify(frame) })
 
@@ -112,7 +117,13 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
     session.setMuted(true)
 
     // The set the call accepts (its own error lists them).
-    const accepted = ['session.context.append', 'delegation.context.append', 'input_audio.pause', 'input_audio.resume', 'session.close']
+    const accepted = [
+      'session.context.append',
+      'delegation.context.append',
+      'input_audio.pause',
+      'input_audio.resume',
+      'session.close'
+    ]
     const types = sent.map(frame => String(frame.type))
     expect(types.filter(type => !accepted.includes(type))).toEqual([])
     expect(sent).toContainEqual(
@@ -124,7 +135,11 @@ describe('GPT-Live on the ChatGPT sign-in (frameless bidi)', () => {
       })
     )
     expect(sent).toContainEqual(
-      expect.objectContaining({ channel: 'commentary', delegation_item_id: FRAMES.delegation.item.id, type: 'delegation.context.append' })
+      expect.objectContaining({
+        channel: 'commentary',
+        delegation_item_id: FRAMES.delegation.item.id,
+        type: 'delegation.context.append'
+      })
     )
     expect(sent).toContainEqual(expect.objectContaining({ channel: 'commentary', type: 'session.context.append' }))
     expect(types).toContain('input_audio.pause')
@@ -153,6 +168,8 @@ describe('GPT-Live on an API key (Live API events)', () => {
     receive({ delegation: { id: 'item_1', target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
     session.speak('item_1', 'It is 11:42 PM.')
 
-    expect(sent).toContainEqual(expect.objectContaining({ content: 'It is 11:42 PM.', type: 'session.commentary.append' }))
+    expect(sent).toContainEqual(
+      expect.objectContaining({ content: 'It is 11:42 PM.', type: 'session.commentary.append' })
+    )
   })
 })

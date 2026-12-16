@@ -53,12 +53,19 @@ function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']
 function handleEffortRefusal(ctx: GatewayEventContext): boolean {
   const update = ctx.payload as Record<string, unknown> | undefined
 
-  if ((ctx.event.type as string) !== 'session.updated' || update?.operation !== 'reasoning' || update.status !== 'refused') {
+  if (
+    (ctx.event.type as string) !== 'session.updated' ||
+    update?.operation !== 'reasoning' ||
+    update.status !== 'refused'
+  ) {
     return false
   }
 
   if (ctx.sessionId && ctx.fromActiveSource()) {
-    notifyError(new Error(String(update.detail ?? update.reason ?? 'refused')), translateNow('settings.model.reasoning'))
+    notifyError(
+      new Error(String(update.detail ?? update.reason ?? 'refused')),
+      translateNow('settings.model.reasoning')
+    )
   }
 
   return true
@@ -106,7 +113,6 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
     const target = String(update.target_model ?? pick.model ?? '')
     const committed = typeof update.committed_model === 'string' ? update.committed_model : ''
 
-
     void surfaceModelSwitchConfirm({
       confirmMessage: typeof update.confirm_message === 'string' ? update.confirm_message : undefined,
       failureMessage: translateNow('desktop.modelSwitchFailed'),
@@ -116,7 +122,11 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
       // The whole selection the owner asked about (its reasoning level included) with the owner's
       // token: the same canonical model mutation the TUI resends.
       requestConfirmed: () =>
-        requestGatewayForAgent(connectionId, profile, 'session.model', { confirm: update.confirm, payload: pick, session_id: sessionId }),
+        requestGatewayForAgent(connectionId, profile, 'session.model', {
+          confirm: update.confirm,
+          payload: pick,
+          session_id: sessionId
+        }),
       finish: invalidate
     }).then(applied => {
       if (!applied) {
@@ -125,7 +135,12 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
 
       // Declined, or the confirmed resend failed: the committed model is still the session's.
       if (!applied && committed && ownSource) {
-        repaintCommitted(ctx, target, committed, typeof update.committed_provider === 'string' ? update.committed_provider : '')
+        repaintCommitted(
+          ctx,
+          target,
+          committed,
+          typeof update.committed_provider === 'string' ? update.committed_provider : ''
+        )
         invalidate()
       }
     })

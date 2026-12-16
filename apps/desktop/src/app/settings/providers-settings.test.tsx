@@ -217,9 +217,7 @@ describe('ProvidersSettings', () => {
       ]
     })
 
-    const { container, rerender } = render(
-      <ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />
-    )
+    const { container, rerender } = render(<ProvidersSettings onClose={vi.fn()} onViewChange={vi.fn()} view="keys" />)
 
     await screen.findByText('Widget')
     const input = container.querySelector('input[type="password"]')!

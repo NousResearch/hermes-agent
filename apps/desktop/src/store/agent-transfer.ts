@@ -78,8 +78,8 @@ export const $busyTransferTargets = computed($agentTransfers, transfers => {
       return active.find(other => other.status.kind === 'unknown' && sameDestination(other, agent, target))
     },
     orphan(agent: DesktopCloudAgent, target?: TransferEndpoint) {
-      return Object.entries(transfers).find(([key, other]) =>
-        key !== transferKey(other.owner) && sameDestination(other, agent, target)
+      return Object.entries(transfers).find(
+        ([key, other]) => key !== transferKey(other.owner) && sameDestination(other, agent, target)
       )
     },
     activity(agent: DesktopCloudAgent, target?: TransferEndpoint, self?: AbortController) {
@@ -216,14 +216,12 @@ function boundRequest(operation: Operation, target: TransferEndpoint): TransferR
     }
     operation.controller.signal.throwIfAborted()
     const source = currentAttempt(operation.controller)![1].source
-    const endpoint =
-      owner === target
-        ? target
-        : operation.sourceDial
-          ? { ...source, connectionId: id }
-          : source
+    const endpoint = owner === target ? target : operation.sourceDial ? { ...source, connectionId: id } : source
     try {
-      return await transferRequest(endpoint, pinnedRequest(request, expected, owner === target ? undefined : operation.sourceDial))
+      return await transferRequest(
+        endpoint,
+        pinnedRequest(request, expected, owner === target ? undefined : operation.sourceDial)
+      )
     } catch (error) {
       if (transferRouteChanged(error)) {
         throw owner === target ? new TransferTargetChanged() : new TransferSourceChanged()
@@ -277,10 +275,7 @@ async function run(flow: Flow, previous?: TransferStatus) {
       }
       // Older snapshots would also roll back this replacement. A backup alone doesn't supersede them.
       for (const [key, other] of Object.entries($agentTransfers.get())) {
-        if (
-          (other.status.kind === 'done' || other.status.kind === 'failed') &&
-          sameDestination(other, agent, target)
-        ) {
+        if ((other.status.kind === 'done' || other.status.kind === 'failed') && sameDestination(other, agent, target)) {
           $agentTransfers.setKey(key, undefined)
         }
       }
@@ -329,9 +324,16 @@ export async function checkRestore(selected: Operation) {
       status: { kind: 'undoing' }
     }
     $agentTransfers.setKey(key, undo)
-    return settleUndo(undo, pollUndo(boundRequest(undo, undoTarget), undoTarget, status.error.action, line =>
-      publish(undo, { kind: 'undoing', line }), undo.polling.signal
-    ))
+    return settleUndo(
+      undo,
+      pollUndo(
+        boundRequest(undo, undoTarget),
+        undoTarget,
+        status.error.action,
+        line => publish(undo, { kind: 'undoing', line }),
+        undo.polling.signal
+      )
+    )
   }
   const operation: Operation = {
     ...selected,
@@ -419,9 +421,17 @@ export async function undoAgentTransfer(operation: Operation) {
     status: { kind: 'undoing' }
   }
   $agentTransfers.setKey(key, undo)
-  await settleUndo(undo, undoTransfer(boundRequest(undo, point.target), point.target, point.archive, line =>
-    publish(undo, { kind: 'undoing', line }), undefined, undo.polling.signal
-  ))
+  await settleUndo(
+    undo,
+    undoTransfer(
+      boundRequest(undo, point.target),
+      point.target,
+      point.archive,
+      line => publish(undo, { kind: 'undoing', line }),
+      undefined,
+      undo.polling.signal
+    )
+  )
 }
 
 // An accepted Undo keeps the agent reserved until its outcome is known.
@@ -433,6 +443,9 @@ async function settleUndo(undo: Operation, running: Promise<void>) {
       $agentTransfers.setKey(attempt[0], undefined)
     }
   } catch (error) {
-    publish(undo, error instanceof RestoreUnknown ? { kind: 'unknown', error } : { action: 'undo', error, kind: 'failed' })
+    publish(
+      undo,
+      error instanceof RestoreUnknown ? { kind: 'unknown', error } : { action: 'undo', error, kind: 'failed' }
+    )
   }
 }

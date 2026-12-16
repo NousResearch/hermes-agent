@@ -25,6 +25,7 @@ from functools import partial
 from persistence.core.errors import AuthorityRefusal
 
 from cron.inbox import INBOX_MARKER
+from cron.scheduler_failure_copy import is_failure_notice
 from gateway.session_persistence import authority_persistence
 from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
 
@@ -57,7 +58,7 @@ def continuing_surface(actor, transport):
     return 'gui' if not terminal and 'session:operator' in getattr(actor, 'capabilities', ()) else 'cli'
 
 
-def _item_from_record(record, *, unread_when_active: bool):
+def _item_from_record(store, record, *, unread_when_active: bool):
     model_config = record.model_config or {}
     if not isinstance(marker := model_config.get(INBOX_MARKER), dict):
         return None
@@ -66,9 +67,16 @@ def _item_from_record(record, *, unread_when_active: bool):
     # mark-unread (``set_read(False)`` writes the 0 watermark) does.
     continued = bool(model_config.get(CONTINUED))
     unread = record.last_read_at == 0 if continued else unread_when_active
+    preview = str(marker.get('preview') or '')
+    # A continued item is the user's own chat now. Its delivery-time preview is history, and a failure
+    # notice especially must not keep advertising a run that is over: the row would read as a live error
+    # on a session the user is working in. A reply the thread now holds (a re-run that landed its answer,
+    # or the user's own turn) is the row's current content, so it takes the notice's place.
+    if continued and is_failure_notice(preview):
+        preview = _latest_reply(store, record.session_id)
     return {'session_id': str(record.session_id), 'job_id': str(marker.get('job_id') or ''),
             'job_name': str(marker.get('job_name') or marker.get('job_id') or ''),
-            'delivered_at': float(marker.get('delivered_at') or 0), 'preview': str(marker.get('preview') or ''),
+            'delivered_at': float(marker.get('delivered_at') or 0), 'preview': preview,
             'unread': unread, 'running': record.ended_at is None and not continued}
 
 
@@ -77,7 +85,14 @@ def _item(store, session_id):
     if record is None or not isinstance((record.model_config or {}).get(INBOX_MARKER), dict):
         return None
     summary = store.sessions.summary(session_id, compact_rows=True)
-    return _item_from_record(record, unread_when_active=bool(summary is not None and summary.unread))
+    return _item_from_record(store, record, unread_when_active=bool(summary is not None and summary.unread))
+
+
+def _latest_reply(store, session_id):
+    """The current segment's newest assistant reply shaped as a preview (``''`` when none): the row's
+    live content once the item is the user's chat. One batched store read, like the session picker's."""
+    segment = store.lineage.current_segments([session_id]).get(session_id, session_id)
+    return store.sessions.picker_session_facts((), (), (segment,)).last_replies.get(segment) or ''
 
 
 def _list(store, limit):
@@ -94,7 +109,7 @@ def _list(store, limit):
     items = [
         item for sid in ids
         if (entry := entries.get(sid)) is not None
-        and (item := _item_from_record(entry.session, unread_when_active=bool(entry.unread))) is not None
+        and (item := _item_from_record(store, entry.session, unread_when_active=bool(entry.unread))) is not None
     ]
     items.sort(key=lambda item: item['delivered_at'], reverse=True)
     return {'items': items[:limit], 'unread_count': sum(item['unread'] for item in items)}

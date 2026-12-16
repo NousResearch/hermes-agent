@@ -35,7 +35,7 @@ from hermes_cli.dashboard_auth.refresh_singleflight import refresh_session_coale
 from hermes_cli.dashboard_auth.registry import list_interactive_entries
 from hermes_cli.dashboard_auth.request_utils import (
     access_token_max_age as _expires_in_seconds, client_ip as _client_ip,
-    cookie_origin_is_allowed, extract_bearer as _extract_bearer, is_safe_next_path,
+    cookie_origin_is_allowed, extract_bearer as _extract_bearer, is_safe_next_path, keyed_identity,
     scan_session_providers, unreachable_response)
 
 _log = logging.getLogger(__name__)
@@ -167,13 +167,14 @@ def _verify_access_token(
     """Run ``verify_session`` across the provider stack; Session or ``None``. ``audit=False`` is
     the native-app bearer path (no cookie, no server-side refresh — the desktop rotates via
     ``/auth/native/refresh``); 503-on-outage semantics come from :func:`scan_session_providers`."""
-    def _audit_unreachable(provider):
+    def _audit_unreachable(name: str):
         if audit:
-            audit_log(AuditEvent.SESSION_VERIFY_FAILURE, provider=provider.name,
+            audit_log(AuditEvent.SESSION_VERIFY_FAILURE, provider=name,
                       reason="provider_unreachable", ip=_client_ip(request))
 
     return scan_session_providers(
-        provider_hint, lambda entry: entry.provider.verify_session(access_token=access_token),
+        provider_hint,
+        lambda entry: keyed_identity(entry.provider.verify_session(access_token=access_token), entry.name),
         phase="verify" if audit else "bearer verify", log=_log, on_unreachable=_audit_unreachable)
 
 
@@ -194,9 +195,9 @@ def verify_bearer(request: Request, token: str):
         try:
             admitted = provider.issued_to_native_app(token=token)
         except Exception:  # health: allow BLE001 -- a broken hook answers no (a 401), not a 500 or 503
-            _log.warning("dashboard auth provider %s failed its native-app check", provider.name, exc_info=True)
+            _log.warning("dashboard auth provider %s failed its native-app check", entry.name, exc_info=True)
             return None
-        return provider.verify_session(access_token=token) if admitted else None
+        return keyed_identity(provider.verify_session(access_token=token), entry.name) if admitted else None
 
     return scan_session_providers(None, _native_app_session, phase="native-app bearer verify", log=_log)
 
@@ -226,7 +227,7 @@ def _session_token_header_session(request: Request):
     # provider's token (nor its IdP's outage) reaches anything through it.
     if provider is None or not webapp_sign_in.access_token_works_alone(request, token):
         return None
-    return provider.verify_session(access_token=token)
+    return keyed_identity(provider.verify_session(access_token=token), _SESSION_TOKEN_PROVIDER)
 
 
 def peek_session(request: Request):
@@ -414,9 +415,8 @@ def _attempt_refresh(request: Request, *, refresh_token, provider_hint: str | No
         return None
 
     def _audit_failure(reason):
-        return lambda provider: audit_log(
-            AuditEvent.REFRESH_FAILURE, provider=provider.name, reason=reason,
-            ip=_client_ip(request))
+        return lambda name: audit_log(
+            AuditEvent.REFRESH_FAILURE, provider=name, reason=reason, ip=_client_ip(request))
 
     return refresh_session_coalesced(
         refresh_token, provider_hint or "", phase="refresh", log=_log,

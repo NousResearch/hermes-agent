@@ -195,6 +195,29 @@ test('addWorktree: existingBranch checks the branch out without a new branch', a
   }
 })
 
+test('addWorktree: the repo stays clean and its tracked .gitignore untouched', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-wt-clean-'))
+  const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()
+
+  try {
+    await ensureGitRepo('git', dir)
+    fs.writeFileSync(path.join(dir, '.gitignore'), 'node_modules/\n')
+    execFileSync('git', ['add', '.gitignore'], { cwd: dir })
+    execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-qm', 'ignore'], { cwd: dir })
+
+    await addWorktree(dir, { name: 'feat' }, 'git')
+    await addWorktree(dir, { name: 'feat2' }, 'git')
+
+    // Before: `?? .worktrees/` (an embedded repo `git add -A` stages as a gitlink).
+    assert.equal(git('status', '--porcelain'), '')
+    assert.equal(fs.readFileSync(path.join(dir, '.gitignore'), 'utf8'), 'node_modules/\n')
+    const exclude = fs.readFileSync(path.join(dir, '.git', 'info', 'exclude'), 'utf8')
+    assert.equal(exclude.split('\n').filter(line => line === '.worktrees/').length, 1)
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('addWorktree: existing default branch switches the main checkout, not .worktrees/main', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-convert-default-'))
   const git = (...args) => execFileSync('git', args, { cwd: dir }).toString().trim()

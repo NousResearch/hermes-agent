@@ -100,6 +100,32 @@ async def test_text_and_media_image_are_one_email(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_session_ingress_delivery_combines_text_and_attachment(tmp_path):
+    """The settled-ingress delivery path uses the same combined lane (#74321)."""
+    from gateway.session_ingress import deliver_response
+
+    doc = tmp_path / "bericht.txt"
+    doc.write_text("Inhalt", encoding="utf-8")
+    adapter = _email_adapter()
+
+    with patch("smtplib.SMTP") as mock_smtp:
+        mock_server = MagicMock()
+        mock_smtp.return_value = mock_server
+        source = SessionSource(platform=Platform.EMAIL, chat_id="user@test.com")
+        delivered = await deliver_response(
+            adapter, MessageEvent(text="Bericht bitte", source=source), "session",
+            f"Anbei der Bericht.\nMEDIA:{doc}")
+
+        assert delivered is True
+        mock_server.send_message.assert_called_once()
+        sent = mock_server.send_message.call_args[0][0]
+        bodies = _parts(sent, "text/plain", "")
+        assert len(bodies) == 1
+        assert "Anbei der Bericht." in bodies[0].get_payload(decode=True).decode("utf-8")
+        assert [p.get_filename() for p in _parts(sent, "application/octet-stream", "attachment")] == ["bericht.txt"]
+
+
+@pytest.mark.asyncio
 async def test_refused_combined_mail_still_delivers_text_and_fitting_files(tmp_path):
     big = tmp_path / "big.txt"
     big.write_text("x" * 5000, encoding="utf-8")

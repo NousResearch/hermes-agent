@@ -1571,6 +1571,7 @@ const buildCtx = (overrides: CtxOverrides = {}): Ctx => {
 
 const buildComposer = () => ({
   appendPaste: vi.fn(async () => {}),
+  submitAfterPaste: vi.fn(),
   appendText: vi.fn(),
   attachClipboardImage: vi.fn(),
   attachImagePath: vi.fn(),

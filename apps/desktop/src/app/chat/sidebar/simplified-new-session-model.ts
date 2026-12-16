@@ -5,6 +5,7 @@ import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
 
@@ -28,6 +29,7 @@ export function startSimplifiedAgentSession(
   }
 
   setWorkspaceScope('sessions')
+  noteUserSessionOpen()
 
   if (agent.connectionId) {
     newSessionInAgent({

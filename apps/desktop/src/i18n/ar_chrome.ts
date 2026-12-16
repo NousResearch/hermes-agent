@@ -450,6 +450,7 @@ export const arChrome = {
       medium: 'متوسط',
       high: 'عالٍ',
       max: 'أقصى',
+      persistent: 'مستمر',
       sendsOnRoute: (level: string) => `يُرسل ${level} على هذا المسار`,
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
@@ -477,6 +478,7 @@ export const arChrome = {
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
 
       address: 'العنوان',
+      cloudMachine: 'جهاز Hermes Cloud',
       deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
       expandAgentsFor: device => `توسيع وكلاء ${device}`,
       collapseAgentsFor: device => `طي وكلاء ${device}`,

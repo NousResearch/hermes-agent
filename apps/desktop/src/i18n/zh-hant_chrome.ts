@@ -349,6 +349,7 @@ export const zhHantChrome = {
       xhigh: '極高',
       max: '最高',
       ultra: '超高',
+      persistent: '持續',
       sendsOnRoute: (level: string) => `此路由實際傳送 ${level}`,
       updateFailed: '模型選項更新失敗',
       fastFailed: '快速模式更新失敗',
@@ -376,6 +377,7 @@ export const zhHantChrome = {
       machineStatus: (machine, status) => `${machine} 狀態：${status}`,
 
       address: '位址',
+      cloudMachine: 'Hermes Cloud 機器',
       deviceActions: device => `${device} 的裝置詳細資料與操作`,
       expandAgentsFor: device => `展開 ${device} 的代理程式`,
       collapseAgentsFor: device => `收合 ${device} 的代理程式`,

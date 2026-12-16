@@ -1,0 +1,350 @@
+"""Direct Codex OAuth Persistent turn setup for GPT-6.3 Astra (``reasoning.effort = "disabled"``).
+
+The wire effort alone is not the whole mode. Codex ``rust-v0.177.3`` also keeps two world-state
+sections current in the conversation (``core/src/context/world_state/persistent_mode.rs``):
+
+* ``persistent_mode`` -- developer ``<persistent_mode>`` instructions from the account catalog's
+  ``model_messages.persistent_instructions`` (bundled text when missing, disabled when ``""``);
+  a later change replaces them and switching away from Persistent retires them.
+* ``persistent_turn_budget`` -- per root turn, the catalog's ``persistent_turn_budget.instructions``
+  plus ``deadline_template`` with ``{{ deadline }}`` = turn start + ``budget_seconds`` (UTC). The
+  first request at least ``refresh_interval_seconds`` after the start/last renewal renews it
+  (deadline-only update); leaving Persistent says the budget no longer applies.
+
+Codex records those updates into history once. Hermes rebuilds ``input`` from its transcript on
+every request, so this module keeps a per-session ledger of the update items and the position they
+were first sent at, replays them byte-identically (prompt cache stays warm), and appends only the
+diff for this request. The ledger is durable session data (``state_meta`` key
+``codex.persistent_turn.v1.<session_id>``), so an evicted/rebuilt agent -- a reasoning change through
+``session.mutate`` evicts the cached agent, as does resume -- still replays what was sent and still
+sends the removal notices when leaving Persistent. Only texts this module generates are restored. A rewritten prefix (compaction or history edit) drops
+the stale ledger and resends current state in full.
+"""
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from typing import Any, Optional
+
+PERSISTENT_OPEN, PERSISTENT_CLOSE = "<persistent_mode>", "</persistent_mode>"
+REPLACEMENT_NOTICE = "These persistent-mode instructions replace all previously provided persistent-mode instructions."
+REMOVAL_NOTICE = "The previously provided persistent-mode instructions no longer apply."
+BUDGET_REMOVAL_NOTICE = "The previous reasoning budget and deadline no longer apply."
+STATE_ATTR = "_codex_persistent_turn_state"
+SAVED_ATTR = "_codex_persistent_turn_saved"
+META_PREFIX = "codex.persistent_turn.v1."
+
+# Used only on an unavailable catalog. Do not advertise tools the client may not have.
+BUNDLED_PERSISTENT_INSTRUCTIONS = """## Proactivity
+Keep working on the requested task until it is complete, blocked, or the user stops it.
+Check the result before finishing. Ask for authorization{{ approval_request_channel }} when required.
+A longer task budget does not authorize unrelated work or additional actions."""
+
+
+@dataclass
+class _Ledger:
+    anchor: int            # index in the transcript-built input the items precede
+    prefix_hash: str       # fingerprint of input[:span] when first sent
+    items: list[dict[str, Any]]
+    span: int = 0          # anchor, plus the item it preceded (if any), so a rewrite at the anchor is seen
+
+
+@dataclass
+class PersistentTurnState:
+    """Per-agent world-state snapshot (Codex ``PersistentModeSnapshot``/``PersistentTurnBudgetSnapshot``)."""
+    session_id: Optional[str] = None
+    mode_known: bool = False            # False = section Absent
+    mode_hash: Optional[str] = None     # instructions hash, None = disabled
+    budget_known: bool = False
+    budget_instr_hash: Optional[str] = None
+    budget_deadline_hash: Optional[str] = None
+    turn_id: Optional[str] = None
+    turn_start: Optional[float] = None
+    renewal: Optional[float] = None
+    catalog: Optional[tuple] = None     # last resolved (instructions, budget) for unread-catalog requests
+    ledger: list[_Ledger] = field(default_factory=list)
+
+
+def _hash(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()[:24]
+
+
+def _developer(text: str) -> dict[str, Any]:
+    return {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": text}]}
+
+
+def format_deadline(epoch: float) -> str:
+    """Codex ``CurrentTimeReminder::formatted_time``: ``%Y-%m-%d %H:%M:%S UTC``."""
+    return datetime.fromtimestamp(int(epoch), tz=UTC).strftime("%Y-%m-%d %H:%M:%S UTC")
+
+
+def _role(item: Any) -> Optional[str]:
+    return item.get("role") if isinstance(item, dict) else None
+
+
+def _tool_names(kwargs: dict[str, Any]) -> set[str]:
+    names = set()
+    for tool in kwargs.get("tools") or ():
+        if isinstance(tool, dict):
+            name = tool.get("name") or (tool.get("function") or {}).get("name")
+            if isinstance(name, str):
+                names.add(name)
+    return names
+
+
+def render_persistent_instructions(template: str, kwargs: dict[str, Any]) -> str:
+    """Codex ``PersistentModeState::new`` substitutions, mapped to Hermes' own tools (the live catalog
+    text has no placeholders; the bundled fallback does)."""
+    tools = _tool_names(kwargs)
+    approval = " via clarify" if "clarify" in tools else ""
+    async_tool = "send_message" if "send_message" in tools else "functions.send_user_message_async"
+    return (template.strip().replace("{{ approval_request_channel }}", approval)
+            .replace("{{ async_message_tool }}", async_tool))
+
+
+def persistent_turn_eligible(agent: Any, model: Any) -> bool:
+    """Direct ChatGPT/Codex OAuth on the official backend with GPT-6.3 Astra (incl. ``-900k``)."""
+    from agent.codex_headers import is_official_codex_base_url
+    from agent.reasoning_effort import is_gpt63_astra_model
+    return (getattr(agent, "provider", None) == "openai-codex"
+            and getattr(agent, "api_mode", None) == "codex_responses"
+            and is_official_codex_base_url(str(getattr(agent, "base_url", "") or ""))
+            and is_gpt63_astra_model(str(model or "")))
+
+
+def _persistent_requested(kwargs: dict[str, Any]) -> bool:
+    reasoning = kwargs.get("reasoning")
+    return isinstance(reasoning, dict) and reasoning.get("effort") == "disabled"
+
+
+def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tuple[Optional[str], Optional[dict]]:
+    from agent.codex_service_tiers import persistent_messages_for_model
+    token = getattr(agent, "api_key", None)
+    found = None
+    if isinstance(token, str) and token:
+        try:
+            found = persistent_messages_for_model(token, str(getattr(agent, "base_url", "") or ""), model)
+        except (ValueError, OSError, RuntimeError):  # reuse the last good account catalog
+            found = None
+    if found is not None:
+        state.catalog = found
+    return state.catalog if state.catalog is not None else (None, None)
+
+
+def _turn_identity(items: list[Any], agent: Any = None) -> Optional[str]:
+    # The loop's root-turn id survives internal continuation rows (stop-gate nudges, incomplete
+    # retries), which are user-role on the wire; counting wire user items would renew the deadline.
+    root = getattr(agent, "_current_turn_id", None)
+    if isinstance(root, str) and root:
+        return _hash(["turn", root])
+    users = [i for i, item in enumerate(items) if _role(item) == "user"]
+    return None if not users else _hash([len(users), items[users[-1]]])
+
+
+def _validate_ledger(state: PersistentTurnState, items: list[Any]) -> None:
+    for index, entry in enumerate(state.ledger):
+        if entry.span > len(items) or _hash(items[:entry.span]) != entry.prefix_hash:
+            # History before this update changed (compaction/edit): the model no longer sees it.
+            del state.ledger[index:]
+            state.mode_known = state.budget_known = False
+            state.mode_hash = state.budget_instr_hash = state.budget_deadline_hash = None
+            return
+
+
+def _mode_update(state: PersistentTurnState, instructions: str) -> Optional[str]:
+    current = _hash(instructions) if instructions else None
+    if state.mode_known and state.mode_hash == current:
+        return None
+    previous_had = state.mode_known and state.mode_hash is not None
+    state.mode_known, state.mode_hash = True, current
+    if not instructions:
+        return REMOVAL_NOTICE if previous_had else None
+    body = f"{REPLACEMENT_NOTICE}\n\n{instructions}" if previous_had else instructions
+    return f"{PERSISTENT_OPEN}\n{body}\n{PERSISTENT_CLOSE}"
+
+
+def _budget_update(state: PersistentTurnState, budget: Optional[dict], now: float) -> Optional[str]:
+    if budget is None:
+        if not state.budget_known or state.budget_instr_hash is None:
+            return None
+        state.budget_instr_hash = state.budget_deadline_hash = None
+        return BUDGET_REMOVAL_NOTICE
+    if state.turn_start is None:
+        state.turn_start = now
+    refresh = budget.get("refresh_interval_seconds")
+    start = state.renewal if (refresh and state.renewal is not None) else state.turn_start
+    if refresh and now - start >= refresh:
+        state.renewal = start = now  # one fresh budget from now, never replayed intervals
+    deadline = format_deadline(start + int(budget["budget_seconds"]))
+    message = budget["deadline_template"].replace("{{ deadline }}", deadline)
+    instr_hash, deadline_hash = _hash([state.turn_id, budget["instructions"]]), _hash(message)
+    previous_known = state.budget_known
+    if previous_known and (state.budget_instr_hash, state.budget_deadline_hash) == (instr_hash, deadline_hash):
+        return None
+    same_instructions = previous_known and state.budget_instr_hash == instr_hash
+    state.budget_known, state.budget_instr_hash, state.budget_deadline_hash = True, instr_hash, deadline_hash
+    if same_instructions:
+        return f"<developer_instructions>{message} This replaces the previous task deadline.</developer_instructions>"
+    return f"<developer_instructions>{budget['instructions']}</developer_instructions>\n\n{message}"
+
+
+def _meta_store(agent: Any) -> Any:
+    if getattr(agent, "_persist_disabled", False):
+        return None
+    db = getattr(agent, "persistence", None) or getattr(agent, "_session_db", None)
+    return getattr(db, "state_meta", None)
+
+
+def _generated_text(text: Any) -> bool:
+    return isinstance(text, str) and (text.startswith((PERSISTENT_OPEN, "<developer_instructions>"))
+                                      or text in (REMOVAL_NOTICE, BUDGET_REMOVAL_NOTICE))
+
+
+def _state_to_json(state: PersistentTurnState) -> str:
+    data = {k: getattr(state, k) for k in ("session_id", "mode_known", "mode_hash", "budget_known",
+                                           "budget_instr_hash", "budget_deadline_hash", "turn_id",
+                                           "turn_start", "renewal")}
+    data["catalog"] = list(state.catalog) if state.catalog is not None else None
+    data["ledger"] = [{"anchor": e.anchor, "prefix_hash": e.prefix_hash, "span": e.span,
+                       "texts": [i["content"][0]["text"] for i in e.items]} for e in state.ledger]
+    return json.dumps(data, sort_keys=True, separators=(",", ":"))
+
+
+def _state_from_json(raw: Optional[str], session_id: Any) -> Optional[PersistentTurnState]:
+    """Rebuild a saved state; anything malformed or foreign is ignored (the next request sends full context)."""
+    try:
+        data = json.loads(raw) if raw else None
+        if not isinstance(data, dict) or data.get("session_id") != session_id:
+            return None
+        ledger = []
+        for e in data.get("ledger") or ():
+            texts = e["texts"]
+            if not (isinstance(e["anchor"], int) and isinstance(e["span"], int) and isinstance(e["prefix_hash"], str)
+                    and isinstance(texts, list) and texts and all(_generated_text(t) for t in texts)):
+                return None
+            ledger.append(_Ledger(e["anchor"], e["prefix_hash"], [_developer(t) for t in texts], e["span"]))
+        catalog = data.get("catalog")
+        state = PersistentTurnState(
+            session_id=session_id, mode_known=bool(data.get("mode_known")), mode_hash=data.get("mode_hash"),
+            budget_known=bool(data.get("budget_known")), budget_instr_hash=data.get("budget_instr_hash"),
+            budget_deadline_hash=data.get("budget_deadline_hash"), turn_id=data.get("turn_id"),
+            turn_start=data.get("turn_start"), renewal=data.get("renewal"),
+            catalog=tuple(catalog) if isinstance(catalog, list) and len(catalog) == 2 else None, ledger=ledger)
+        for name in ("mode_hash", "budget_instr_hash", "budget_deadline_hash", "turn_id"):
+            if getattr(state, name) is not None and not isinstance(getattr(state, name), str):
+                return None
+        for name in ("turn_start", "renewal"):
+            if getattr(state, name) is not None and not isinstance(getattr(state, name), (int, float)):
+                return None
+        return state
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def _load_state(agent: Any, session_id: Any) -> Optional[PersistentTurnState]:
+    store = _meta_store(agent)
+    if store is None or not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        raw = store.get(META_PREFIX + session_id)
+    except Exception:  # a store outage must not fail the request; this request starts fresh
+        logging.getLogger(__name__).debug("Could not read Persistent turn state", exc_info=True)
+        return None
+    state = _state_from_json(raw, session_id)
+    if state is not None:
+        setattr(agent, SAVED_ATTR, raw)
+    return state
+
+
+def _save_state(agent: Any, state: PersistentTurnState) -> None:
+    store = _meta_store(agent)
+    if store is None or not isinstance(state.session_id, str) or not state.session_id:
+        return
+    raw = _state_to_json(state)
+    if getattr(agent, SAVED_ATTR, None) == raw:
+        return
+    try:
+        store.set(META_PREFIX + state.session_id, raw)
+        setattr(agent, SAVED_ATTR, raw)
+    except Exception:  # keep the in-memory ledger; the next request retries the write
+        logging.getLogger(__name__).debug("Could not save Persistent turn state", exc_info=True)
+
+
+def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model: Any = None,
+                                now: Optional[float] = None) -> dict[str, Any]:
+    """Add Codex Persistent turn context to a final direct Codex OAuth Responses request, in place.
+
+    Call once per outgoing ``codex_responses`` request, after the effort/model are final (wire
+    ``reasoning.effort == "disabled"`` marks Persistent) and before preflight/sending. ``model``
+    defaults to ``api_kwargs["model"]`` (the effective wire model, so an override to GPT-6.2 is
+    inactive). Always safe to call: ineligible routes with no history are a no-op; after switching
+    away from Persistent it replays prior updates and emits the removal notices once.
+    Returns ``api_kwargs``.
+    """
+    items = api_kwargs.get("input")
+    state: Optional[PersistentTurnState] = getattr(agent, STATE_ATTR, None)
+    effective_model = str(model or api_kwargs.get("model") or getattr(agent, "model", "") or "")
+    session_id = getattr(agent, "session_id", None)
+    if state is not None and state.session_id != session_id:
+        reset_codex_persistent_turn(agent)
+        state = None
+    if not persistent_turn_eligible(agent, effective_model):
+        return api_kwargs
+    active = _persistent_requested(api_kwargs)
+    if not isinstance(items, list):
+        return api_kwargs
+    if state is None:  # a rebuilt agent (eviction after a reasoning change, resume) picks up the session's ledger
+        state = _load_state(agent, session_id)
+        if state is None and not active:
+            return api_kwargs
+        state = state or PersistentTurnState(session_id=session_id)
+        setattr(agent, STATE_ATTR, state)
+    now = time.time() if now is None else float(now)
+    base = list(items)
+    _validate_ledger(state, base)
+
+    turn_id = _turn_identity(base, agent)
+    if turn_id != state.turn_id:
+        state.turn_id, state.turn_start, state.renewal = turn_id, now, None
+
+    instructions, budget = ("", None)
+    if active:
+        catalog_instructions, catalog_budget = _resolve_catalog(agent, effective_model, state)
+        template = BUNDLED_PERSISTENT_INSTRUCTIONS if catalog_instructions is None else catalog_instructions
+        instructions = render_persistent_instructions(template, api_kwargs) if template.strip() else ""
+        # Codex sets no deadline for restricted children (Hermes subagents).
+        budget = None if getattr(agent, "_delegate_depth", 0) else catalog_budget
+
+    updates = [text for text in (_mode_update(state, instructions), _budget_update(state, budget, now)) if text]
+    if updates:
+        # A new user turn gets its context before the user message (Codex records world state first);
+        # a continuation (tool results, renewal) gets it at the end, right before sampling.
+        anchor = len(base) - 1 if base and _role(base[-1]) == "user" else len(base)
+        if state.ledger and anchor < state.ledger[-1].anchor:
+            anchor = len(base)
+        span = min(anchor + 1, len(base))
+        state.ledger.append(_Ledger(anchor, _hash(base[:span]), [_developer(text) for text in updates], span))
+
+    _save_state(agent, state)
+    if not state.ledger:
+        return api_kwargs
+    rebuilt, cursor = [], 0
+    for entry in state.ledger:
+        rebuilt.extend(base[cursor:entry.anchor])
+        rebuilt.extend(copy.deepcopy(entry.items))
+        cursor = entry.anchor
+    rebuilt.extend(base[cursor:])
+    api_kwargs["input"] = rebuilt
+    return api_kwargs
+
+
+def reset_codex_persistent_turn(agent: Any) -> None:
+    """Forget the ledger (new session / ``/new``); the next Persistent request sends full context."""
+    for attr in (STATE_ATTR, SAVED_ATTR):
+        if hasattr(agent, attr):
+            delattr(agent, attr)

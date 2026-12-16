@@ -571,6 +571,7 @@ async def select_toolset_provider(
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
                 before = copy.deepcopy(config)
+                preserve_keys = None
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
@@ -597,10 +598,13 @@ async def select_toolset_provider(
                     _write_web_tier(web_cfg, backend, prov.get("web_tier"))
                 else:
                     try:
-                        apply_provider_selection(name, body.provider, config)
+                        selected = apply_provider_selection(name, body.provider, config)
                     except KeyError as exc:
                         raise _bad_request(str(exc).strip('"'))
-                save_config(config)
+                    # Local Browser explicitly picks auto even when load_config supplied that default.
+                    if selected.get("browser_engine"):
+                        preserve_keys = {("browser", "engine")}
+                save_config(config, preserve_keys=preserve_keys)
                 # Exactly what this pick wrote (dotted key -> value, None when removed): the page
                 # shows these keys from the backend's answer, never from its own draft.
                 response: dict[str, Any] = {

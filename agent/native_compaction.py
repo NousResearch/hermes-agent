@@ -455,10 +455,15 @@ def merge_interim_reasoning_items(prior_items: Any, new_items: Any) -> list[dict
     A checkpoint on the EARLIER response is not re-emitted by the continuation, so a blind
     overwrite drops the only copy: newer items win, prior checkpoints are prepended unless
     the newer payload has its own.
+    Persistent timing items (``reasoning_deadline`` …) of the earlier response are kept too, ids intact:
+    the continuation does not re-emit them, and without them replay loses the turn's absolute deadline.
     """
+    from agent.codex_responses_adapter import _TIMING_ITEM_TYPES
     prior = prior_items if isinstance(prior_items, list) else []
-    kept_checkpoints = [item for item in prior if _is_compaction_item(item)]
     new_list = list(new_items) if isinstance(new_items, list) else []
-    if has_compaction_checkpoint(new_list) or not kept_checkpoints:
-        return new_list
-    return kept_checkpoints + new_list
+    keep_checkpoints = not has_compaction_checkpoint(new_list)
+    new_ids = {item.get("id") for item in new_list if isinstance(item, dict) and item.get("id")}
+    kept = [item for item in prior if (keep_checkpoints and _is_compaction_item(item)) or (
+        isinstance(item, dict) and item.get("type") in _TIMING_ITEM_TYPES
+        and not (item.get("id") in new_ids or item in new_list))]
+    return kept + new_list

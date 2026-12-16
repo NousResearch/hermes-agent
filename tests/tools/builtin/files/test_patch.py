@@ -109,6 +109,157 @@ def test_crlf_backslash_end_to_end_preserves_bytes(tmp_path):
     assert target.read_bytes() == f"path = {replacement}\r\nend = 1\r\n".encode()
 
 
+# An edit writes the whole file back, so the ending of a line it did not touch is the
+# file's own data: a CRLF inside a fixture, a lone CR in a captured progress bar, the
+# LF lines of a file that mixes both. (Cases from #125519 by @jonpol01.)
+_UNTOUCHED_ENDINGS = {
+    "lf_file_one_crlf_line": b"HEADER\nfixture = 'a\r\nb'\nkeep\nx = 1\n",
+    "lf_file_crlf_past_the_sample": b"HEADER\n# " + b"y" * 5000 + b"\nfixture = 'a\r\nb'\nx = 1\n",
+    "lf_file_lone_cr": b"HEADER\nbar 10%\rbar 100%\nx = 1\n",
+    "crlf_file_lf_line": b"HEADER\r\nkeep\nalso\r\nx = 1\r\n",
+    "crlf_file_lone_cr": b"HEADER\r\nbar 10%\rbar 100%\r\nx = 1\r\n",
+    "bom_lf_file_crlf_suffix": b"\xef\xbb\xbfHEADER\nx = 1\nunchanged\r\n",
+    "bom_crlf_file_lf_suffix": b"\xef\xbb\xbfHEADER\r\nx = 1\r\nunchanged\n",
+}
+
+
+def _edit(mode, target, old, new):
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(target.parent)), cwd=str(target.parent))
+    if mode.startswith("replace"):
+        res = fops.patch_replace(str(target), old, new, replace_all=mode == "replace_all")
+    else:
+        ops_list, err = parse_v4a_patch(_make_v4a_update(str(target), old.split("\n"), new.split("\n")))
+        assert err is None
+        res = apply_v4a_operations(ops_list, fops)
+    assert res.success is True, res.error
+
+
+@pytest.mark.parametrize("mode", ["replace", "replace_all", "v4a"])
+@pytest.mark.parametrize("case", sorted(_UNTOUCHED_ENDINGS))
+def test_one_line_edit_changes_only_that_lines_ending(tmp_path, mode, case):
+    original = _UNTOUCHED_ENDINGS[case]
+    target = tmp_path / "f.txt"
+    target.write_bytes(original)
+    _edit(mode, target, "x = 1", "x = 2")
+    assert target.read_bytes() == original.replace(b"x = 1", b"x = 2")
+
+
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+def test_new_lines_take_the_ending_of_the_lines_they_replace(tmp_path, mode):
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"keep\nx = 1\r\ny = 2\r\nlast")
+    _edit(mode, target, "x = 1\ny = 2", "x = 9\nnew\ny = 8")
+    assert target.read_bytes() == b"keep\nx = 9\r\nnew\r\ny = 8\r\nlast"
+
+
+@pytest.mark.parametrize("mode", ["replace", "replace_all", "v4a"])
+def test_patch_beginning_on_lf_borrows_the_preceding_cr(tmp_path, mode):
+    target = tmp_path / "f.txt"
+    copies = 2 if mode == "replace_all" else 1
+    target.write_bytes(b"a\r\nb\r\nc\r\n" * copies)
+    replacement = "\r\nx\r\nb" if mode == "replace_all" else "\nx\nb"
+    _edit(mode, target, "\nb", replacement)
+    assert target.read_bytes() == b"a\r\nx\r\nb\r\nc\r\n" * copies
+
+
+@pytest.mark.parametrize("mode", ["replace", "replace_all", "v4a"])
+@pytest.mark.parametrize("replacement", ["x", ""])
+def test_removing_leading_newline_consumes_both_crlf_bytes(tmp_path, mode, replacement):
+    target = tmp_path / "f.txt"
+    copies = 2 if mode == "replace_all" else 1
+    target.write_bytes(b"a\r\nb\r\nc\r\n" * copies)
+    _edit(mode, target, "\nb", replacement)
+    assert target.read_bytes() == (b"a" + replacement.encode() + b"\r\nc\r\n") * copies
+
+
+@pytest.mark.parametrize(("replacement", "expected"), [
+    ("XYZ", b"aXYZXYZXYZ\r\nc\r\n"),
+    ("\nx\r", b"a\r\nx\r\nx\r\nx\r\nc\r\n"),
+    ("\nx\r\r", b"a\r\nx\r\r\nx\r\r\nx\r\r\nc\r\n"),
+])
+def test_adjacent_replacements_share_a_crlf_without_eating_inserted_text(tmp_path, replacement, expected):
+    target = tmp_path / "f.txt"
+    target.write_bytes(b"a\r\nb\r\nb\r\nb\r\nc\r\n")
+    _edit("replace_all", target, "\nb\r", replacement)
+    assert target.read_bytes() == expected
+
+
+@pytest.mark.parametrize("mode", ["replace", "v4a"])
+@pytest.mark.parametrize("endings", [("\n", "\r\n", "\n"), ("\r\n", "\n", "\r\n")])
+def test_text_added_after_context_keeps_the_contexts_own_ending(tmp_path, mode, endings):
+    """The match stops before its last line's ending: that line keeps it, and the
+    added line takes it (#170634 review: the context line was rewritten)."""
+    head, ctx, tail = endings
+    target = tmp_path / "f.txt"
+    target.write_bytes(f"header{head}B{ctx}C{tail}".encode())
+    _edit(mode, target, "header\nB", "header\nB\nnew")
+    assert target.read_bytes() == f"header{head}B{ctx}new{ctx}C{tail}".encode()
+
+
+@pytest.mark.parametrize(("original", "hunk", "expected"), [
+    (b"A\nX\r\nX\nB\n", " A\n-X\n X\n B", b"A\nX\nB\n"),
+    (b"A\nX\r\nX\nB\n", " A\n X\n-X\n B", b"A\nX\r\nB\n"),
+    (b"A\n\r\n\nB\n", " A\n-\n \n B", b"A\n\nB\n"),
+    # Tolerant match: context keeps its own whitespace, the +/- lines stay as written.
+    (b"A  \nX\r\nX\nB\n", " A\n-X\n X\n B", b"A  \nX\nB\n"),
+    (b"if x:\t\n    y = 1\n    z = 2\n", " if x:\n-    y = 1\n-    z = 2\n+    y = 1\n+z = 2",
+     b"if x:\t\n    y = 1\nz = 2\n"),
+    # Deleting the last matched row takes its own ending; kept rows keep theirs.
+    (b"A\nX\r\nX\nB\n", " A\n X\n-X", b"A\nX\r\nB\n"),
+    (b"A  \nX\nB\n", " A\n-X", b"A  \nB\n"),
+    (b"A\r\nX\r\n\r\nB\r\n", " A\n-X\n ", b"A\r\n\r\nB\r\n"),
+    (b"A  \nX", " A\n-X", b"A  "),
+    (b"prefixX\r\nB\n", "-X", b"prefix\r\nB\n"),
+    (b"prefixA\nX\r\nB\n", " A\n-X", b"prefixA\nB\n"),
+    (b"prefixA\r\nX\nB\n", "-A\n-X", b"prefix\r\nB\n"),
+    (b"A\n    X\nB\n", "-X", b"A\nB\n"),
+])
+def test_v4a_context_line_keeps_its_bytes_beside_an_identical_removed_line(
+        tmp_path, original, hunk, expected):
+    target = tmp_path / "f.txt"
+    target.write_bytes(original)
+    ops, err = parse_v4a_patch(f"*** Begin Patch\n*** Update File: {target}\n@@\n{hunk}\n*** End Patch\n")
+    assert err is None
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    assert apply_v4a_operations(ops, fops).success
+    assert target.read_bytes() == expected
+
+
+_DISTANT_V4A = """*** Begin Patch
+*** Update File: {path}
+@@
+-MARK
++UPDATED
++insert
+ one
+@@
+ padding
+-MARK
++UPDATED
++insert
+*** End Patch
+"""
+
+
+@pytest.mark.parametrize("mode", ["replace_all", "v4a"])
+def test_edits_far_apart_leave_the_lines_between_untouched(tmp_path, mode):
+    """Two edits with a long, line-shifting gap between them: the CRLF line next to the
+    first edit keeps its ending (Greptile on #170634: whole-file pairing past its size
+    limit lined the shifted lines up by position)."""
+    original = b"MARK\none\nspecial\r\n" + b"padding\n" * 20_001 + b"MARK\n"
+    target = tmp_path / "f.txt"
+    target.write_bytes(original)
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    if mode == "replace_all":
+        res = fops.patch_replace(str(target), "MARK", "UPDATED\ninsert", replace_all=True)
+    else:
+        ops_list, err = parse_v4a_patch(_DISTANT_V4A.format(path=target))
+        assert err is None
+        res = apply_v4a_operations(ops_list, fops)
+    assert res.success is True, res.error
+    assert target.read_bytes() == original.replace(b"MARK\n", b"UPDATED\ninsert\n")
+
+
 @pytest.mark.platforms("posix")
 def test_v4a_overlay_key_respects_symlink_dotdot_resolution(tmp_path):
     """Replays 5b435020bd9: sub/link/../f.txt resolves through symlink, not lexical collapse."""
@@ -373,6 +524,23 @@ def test_patch_shape_gate_v4a_layer_and_sensitive_header_blocking(tmp_path, monk
 
     ops_del, _ = parse_v4a_patch(f"*** Begin Patch\n*** Delete File: {big}\n*** End Patch\n")
     assert apply_v4a_operations(ops_del, fops).success is True and not big.exists()
+
+
+@pytest.mark.parametrize("hint,original,expected", [
+    ("@@ HEADER @@", b"HEADER\n", b"HEADER\nbar 10%\rbar 100%\ndone\n"),
+    ("@@ HEADER @@", b"first\r\nHEADER", b"first\r\nHEADER\r\nbar 10%\rbar 100%\r\ndone"),
+    ("@@", b"HEADER\r\n", b"HEADER\r\nbar 10%\rbar 100%\r\ndone\r\n"),
+    ("@@", b"HEADER\n\n", b"HEADER\n\nbar 10%\rbar 100%\ndone\n"),
+])
+def test_v4a_addition_keeps_embedded_cr_and_original_bytes(tmp_path, hint, original, expected):
+    target = tmp_path / "progress.txt"
+    target.write_bytes(original)
+    ops, err = parse_v4a_patch(
+        f"*** Begin Patch\n*** Update File: {target}\n{hint}\n+bar 10%\rbar 100%\n+done\n*** End Patch\n")
+    assert err is None
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    assert apply_v4a_operations(ops, fops).success
+    assert target.read_bytes() == expected
 
 
 def test_v4a_addition_only_hunk_with_context_hint_and_disambiguation(tmp_path):

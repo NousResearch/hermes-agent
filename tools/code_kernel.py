@@ -72,7 +72,7 @@ GLOBALS = {"__name__": "__main__", "__builtins__": __builtins__}
 _LAST_TERMINAL_CWD = None
 # Relative PYTHONPATH entries were made absolute against the launch directory at startup; a
 # terminal cd re-roots them so imports resolve where a fresh kernel in that directory would.
-_RELATIVE_PYTHONPATH = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p and not os.path.isabs(p)]
+_PYTHONPATH_ENTRIES = [p for p in os.environ.get("PYTHONPATH", "").split(os.pathsep) if p]
 # The directory those entries are currently rooted at: the launch dir, then each terminal cwd.
 # A cell's own os.chdir() does not move them, so this is tracked apart from os.getcwd().
 try:
@@ -81,13 +81,29 @@ except OSError:  # launch dir already gone: nothing was rooted anywhere reachabl
     _PYTHONPATH_ROOT = ""
 
 
+def _pythonpath_at(root):
+    """The PYTHONPATH search entries as startup builds them in *root*: absolute, deduplicated."""
+    rooted = []
+    for entry in _PYTHONPATH_ENTRIES:
+        entry = os.path.normpath(os.path.join(root, entry))
+        if entry not in rooted:
+            rooted.append(entry)
+    return rooted
+
+
 def _move_to_terminal_cwd(new_cwd):
     global _PYTHONPATH_ROOT
     os.chdir(new_cwd)
     new_root = os.getcwd()
-    moved = {os.path.normpath(os.path.join(_PYTHONPATH_ROOT, rel)): os.path.normpath(os.path.join(new_root, rel))
-             for rel in _RELATIVE_PYTHONPATH} if _PYTHONPATH_ROOT else {}
-    sys.path[:] = [moved.get(entry, entry) for entry in sys.path]  # one pass: no chained rewrites
+    if _PYTHONPATH_ROOT and any(not os.path.isabs(entry) for entry in _PYTHONPATH_ENTRIES):
+        # Rebuild relative AND fixed entries together: a fixed entry equal to an old relative
+        # one was deduplicated into it at startup and must survive the move.
+        # Only the first copy of each is the startup entry; a later copy is a cell's own addition.
+        found = sorted({sys.path.index(entry) for entry in _pythonpath_at(_PYTHONPATH_ROOT) if entry in sys.path})
+        if found:
+            kept = [entry for i, entry in enumerate(sys.path) if i not in found]
+            fresh = [entry for entry in _pythonpath_at(new_root) if entry not in kept]
+            sys.path[:] = kept[:found[0]] + fresh + kept[found[0]:]
     _PYTHONPATH_ROOT = new_root
 
 
@@ -1086,6 +1102,14 @@ def execute_in_session_kernel(
 ) -> str:
     """Run one cell in the (owner, mode, python, tools) session kernel. The owner is the
     session key (``_resolve_owner``), not the per-turn task id, so state survives across turns."""
+    # One physical directory for spawn and every cell: a lexical abspath would collapse ``..``
+    # after a symlink, which the OS does not.
+    child_cwd = os.path.realpath(child_cwd) if child_cwd else ""
+    # A relative interpreter (relative VIRTUAL_ENV) names a different python in each directory:
+    # anchor it where it would launch so the key and the spawn mean the same binary. The final
+    # executable is NOT realpath'd: venv pythons are symlinks to one shared base interpreter.
+    if not os.path.isabs(child_python):
+        child_python = os.path.join(child_cwd or os.getcwd(), child_python)
     key = (_resolve_owner(task_id) or "", mode, child_python, tuple(sorted(sandbox_tools)))
     exec_start = time.monotonic()
     from agent.delegation_context import is_delegated_child_context
@@ -1130,7 +1154,7 @@ def _run_cell(kernel: SessionKernel, key: tuple, code: str, *, task_id: str, chi
             kernel.cell_authority = authority
             # Absolute, and never empty: a relative TERMINAL_CWD must not re-apply inside the kernel,
             # and with no usable rung the cell moves back to the staging dir the kernel launched in.
-            cell_cwd = os.path.abspath(child_cwd) if child_cwd else kernel.tmpdir
+            cell_cwd = child_cwd or kernel.tmpdir  # already physical and absolute
             kernel.proc.stdin.write((json.dumps({"id": uuid.uuid4().hex, "code": code, "cwd": cell_cwd}) + "\n").encode("utf-8"))
             kernel.proc.stdin.flush()
             status, payload = _await_cell(kernel, timeout, is_interrupted)

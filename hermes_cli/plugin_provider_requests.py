@@ -1,9 +1,10 @@
 """Signed-in provider requests that core makes FOR plugins; the token never reaches plugin code.
 
-A plugin that needs the user's subscription sign-in (today: Codex / ChatGPT) must not read, refresh
-or rewrite Hermes's auth store or ``~/.codex/auth.json``. Codex refresh tokens are single-use, so a
+A plugin that needs the user's subscription sign-in (Codex / ChatGPT, or Nous Portal) must not read,
+refresh or rewrite Hermes's auth store or ``~/.codex/auth.json``. Refresh tokens are single-use, so a
 second refresher races Hermes's locked refresh and can sign the user out. Instead the plugin declares
-``requires_auth: [openai-codex]`` in its ``plugin.yaml`` and calls :func:`credentialed_provider_request`.
+``requires_auth: [openai-codex]`` (or ``[nous]``) in its ``plugin.yaml`` and calls
+:func:`credentialed_provider_request`.
 Hermes resolves the credential through its own locked-refresh path, attaches ``Authorization``
 itself, sends only to that provider's origins, never follows a redirect, and hands back
 status, headers and body.
@@ -65,10 +66,41 @@ def _codex_auth(url: str) -> tuple[dict[str, str], str]:
     return headers, str(creds.get("base_url") or "")
 
 
-# provider -> (origins its token may be sent to, auth resolver). chatgpt.com is the Codex backend
-# core itself calls; api.openai.com hosts the Realtime client-secret endpoint Codex clients use.
-_PROVIDERS: dict[str, tuple[frozenset, Callable[[str], tuple[dict[str, str], str]]]] = {
-    "openai-codex": (frozenset({("https", "chatgpt.com", 443), ("https", "api.openai.com", 443)}), _codex_auth),
+def _nous_portal_url() -> str:
+    """The Portal this profile's Nous sign-in belongs to (operator override, else the stored one)."""
+    from hermes_cli.auth import get_provider_auth_state, nous_portal_base_url
+
+    return nous_portal_base_url(get_provider_auth_state("nous") or {})
+
+
+def _nous_auth(url: str) -> tuple[dict[str, str], str]:
+    """``(auth headers, credential base URL)`` from Hermes's own locked-refresh Nous resolver."""
+    from agent.turn_failure_copy import oauth_relogin_command
+    from hermes_cli.auth import resolve_nous_access_token
+    from hermes_cli.auth_constants import AuthError
+
+    try:
+        token = resolve_nous_access_token()
+    except AuthError as exc:
+        if not exc.relogin_required:
+            raise
+        token = ""
+    if not str(token or "").strip():
+        raise ProviderNotSignedIn(
+            f"Not signed in to Nous Portal in Hermes. Run `{oauth_relogin_command('nous')}` "
+            "or sign in to Nous Portal in the Hermes desktop app.")
+    return {"Authorization": f"Bearer {token}"}, _nous_portal_url()
+
+
+_CODEX_ORIGINS = frozenset({("https", "chatgpt.com", 443), ("https", "api.openai.com", 443)})
+
+# provider -> (origins its token may be sent to, auth resolver). The origins are read per call: a
+# Nous token belongs to the one Portal that issued it (production, or an operator's staging
+# override), so it is never sent to any other Portal. chatgpt.com is the Codex backend core itself
+# calls; api.openai.com hosts the Realtime client-secret endpoint Codex clients use.
+_PROVIDERS: dict[str, tuple[Callable[[], frozenset], Callable[[str], tuple[dict[str, str], str]]]] = {
+    "openai-codex": (lambda: _CODEX_ORIGINS, _codex_auth),
+    "nous": (lambda: frozenset({url_origin(_nous_portal_url())}), _nous_auth),
 }
 
 
@@ -152,13 +184,18 @@ def credentialed_provider_request(
     # The plugin's own oauth: entry first, so a core provider added later under the same id cannot take it over.
     spec = _plugin_oauth_spec(plugin_dir, provider)
     if spec is None:
-        spec = _PROVIDERS.get(provider)
-        if spec is None:
+        core = _PROVIDERS.get(provider)
+        if core is None:
             raise ValueError(f"No signed-in requests for provider {provider!r} (supported: {', '.join(_PROVIDERS)}, "
                              "or an id the plugin declares under oauth: in plugin.yaml)")
         if provider not in _declared_providers(plugin_dir):
             raise PermissionError(
                 f"Plugin '{plugin_dir.name}' must declare `requires_auth: [{provider}]` in plugin.yaml")
+        core_origins, core_resolve = core
+        try:  # reads the auth store: its frames hold the stored tokens
+            spec = (core_origins(), core_resolve)
+        except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
+            raise _detached(exc) from None
     origins, resolve = spec
     if url_origin(url) not in origins:
         raise PermissionError(f"Refusing to send the {provider} sign-in to {url_origin(url)[1] or url!r}")

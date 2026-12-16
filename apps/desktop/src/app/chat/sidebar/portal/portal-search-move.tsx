@@ -62,7 +62,16 @@ const WRITER: SearchMoveWriter = {
       return null
     }
 
-    return (await moveSessionToPortalProjectSynced(hit.owner, hit.sessionId, target.project)) ? undo : null
+    let skipped = false
+    const moved = await moveSessionToPortalProjectSynced(hit.owner, hit.sessionId, target.project, {
+      busy: () => {
+        skipped = isBusy(hit)
+
+        return skipped
+      }
+    })
+
+    return skipped ? 'busy' : moved ? undo : null
   }
 }
 

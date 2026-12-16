@@ -14,10 +14,32 @@ import {
   renameSession,
   setSessionArchived,
   setSessionPinnedRemote,
+  setSessionProjectMembershipRemote,
   setSessionUnreadRemote
 } from './sessions'
 
 beforeEach(() => { vi.mocked(hermesApi).mockReset(); setApiRequestConnection('owner'); setApiRequestProfile('work') })
+
+it('rechecks a batch move after the mutation snapshot and before PATCH', async () => {
+  const gate = Promise.withResolvers<void>()
+  let busy = false
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    await gate.promise
+
+    return (request.method === 'PATCH' ? { project_id: 'p' } : { exists: true, runtime_revision: 2, runtime_generation: 1 }) as never
+  })
+  const move = setSessionProjectMembershipRemote('busy-late', { state: 'assigned', project_id: 'p' }, 'work', {
+    beforeSend: () => {
+      if (busy) {
+        throw new Error('started a turn')
+      }
+    }
+  })
+  busy = true
+  gate.resolve()
+  await expect(move).rejects.toThrow('started a turn')
+  expect(vi.mocked(hermesApi).mock.calls.map(([r]) => r.path)).toEqual(['/api/sessions/busy-late/mutation-snapshot?profile=work'])
+})
 
 it.each([null, 'machine-a'])('keeps queued untagged unread writes on the clicked route %s', async connectionId => {
   const { markSessionUnread } = await import('@/store/session-unread-remote')

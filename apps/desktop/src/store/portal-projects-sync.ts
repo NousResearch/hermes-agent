@@ -590,12 +590,15 @@ export async function persistPortalSessionMembership(
  *  lost reply) that may have come after the write committed. */
 type MembershipWriteOutcome = 'landed' | 'refused' | 'unknown'
 
+const busyBeforeMove = new Error('Chat started a turn before the move')
+
 async function writePortalSessionMembership(
   owner: AgentSidebarOwner,
   sessionId: string,
   membership: ProjectMembershipEdit,
   localProjectId?: string,
-  identity?: MembershipWriteIdentity
+  identity?: MembershipWriteIdentity,
+  busy?: () => boolean
 ): Promise<MembershipWriteOutcome> {
   const optimistic = membershipToStoredValue(membership)
   const writeKey = portalOptimisticKey(owner, sessionId)
@@ -611,13 +614,20 @@ async function writePortalSessionMembership(
   }
 
   const carrySource = capturePortalMembershipSource(owner, sessionId)
+  const beforeSend = busy
+    ? () => {
+        if (busy()) {
+          throw busyBeforeMove
+        }
+      }
+    : undefined
 
   try {
     const res = await setSessionProjectMembershipRemote(
       sessionId,
       membership,
       scopeForPortalOwner(owner),
-      ...(identity ? [{ identity }] : [])
+      ...(identity || busy ? [{ identity, beforeSend }] : [])
     )
     recordPortalBackendProjectSupport(owner, true)
     const confirmed = Object.hasOwn(res, 'project_id') ? (res.project_id ?? null) : optimistic
@@ -650,6 +660,10 @@ async function writePortalSessionMembership(
   } catch (err) {
     if (readyToSettle(writes, generation)) {
       settleMembershipWrites(owner, sessionId, writes)
+    }
+
+    if (err === busyBeforeMove) {
+      return 'refused'
     }
 
     if (isUnsupportedProjectMembershipError(err)) {
@@ -1334,14 +1348,16 @@ export async function moveSessionToPortalProjectSynced(
   owner: AgentSidebarOwner,
   sessionId: string,
   project: Pick<PortalProject, 'backend' | 'id' | 'path'> | null,
-  options?: { detach?: boolean; resetToAuto?: boolean }
+  options?: { detach?: boolean; resetToAuto?: boolean; busy?: () => boolean }
 ): Promise<boolean> {
   if (project && !project.backend) {
     return moveSessionToLocalPortalProject(
       owner,
       sessionId,
       project,
-      ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner))
+      ownerSupportsProjectMembership(owner, ownerLoadedSessions(owner)),
+      undefined,
+      options?.busy
     )
   }
 
@@ -1354,7 +1370,10 @@ export async function moveSessionToPortalProjectSynced(
           ? { state: 'detached' }
           : { state: 'auto' }
 
-    return persistPortalSessionMembership(owner, sessionId, membership)
+    return (
+      (await writePortalSessionMembership(owner, sessionId, membership, undefined, undefined, options?.busy)) ===
+      'landed'
+    )
   }
 
   moveSessionToPortalProject(owner, sessionId, project?.id ?? null, options)
@@ -1393,10 +1412,13 @@ async function moveSessionToLocalPortalProject(
   sessionId: string,
   project: Pick<PortalProject, 'id'>,
   backendCapable: boolean,
-  identity?: MembershipWriteIdentity
+  identity?: MembershipWriteIdentity,
+  busy?: () => boolean
 ): Promise<boolean> {
   if (backendCapable) {
-    return persistPortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id, identity)
+    return (
+      (await writePortalSessionMembership(owner, sessionId, { state: 'auto' }, project.id, identity, busy)) === 'landed'
+    )
   }
 
   moveSessionToPortalProject(owner, sessionId, project.id)

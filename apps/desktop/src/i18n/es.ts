@@ -4946,6 +4946,7 @@ export const esOverrides = {
       machineStatus: (machine, status) => `Estado de ${machine}: ${status}`,
 
       address: 'Dirección',
+      cloudMachine: 'Máquina de Hermes Cloud',
       deviceActions: device => `Detalles y acciones del dispositivo: ${device}`,
       expandAgentsFor: device => `Expandir los agentes de ${device}`,
       collapseAgentsFor: device => `Contraer los agentes de ${device}`,

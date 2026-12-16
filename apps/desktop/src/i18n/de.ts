@@ -4961,6 +4961,7 @@ export const deOverrides = {
       machineStatus: (machine, status) => `Status von ${machine}: ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Hermes-Cloud-Maschine',
       deviceActions: device => `Gerätedetails und Aktionen: ${device}`,
       expandAgentsFor: device => `Agenten von ${device} ausklappen`,
       collapseAgentsFor: device => `Agenten von ${device} einklappen`,

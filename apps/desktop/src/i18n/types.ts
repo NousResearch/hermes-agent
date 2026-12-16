@@ -3899,6 +3899,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       messagingPlatforms: string
       machineStatus: (machine: string, status: string) => string
       address: string
+      /** The machine name's tooltip on a Hermes Cloud machine. */
+      cloudMachine: string
       deviceActions: (device: string) => string
       expandAgentsFor: (device: string) => string
       collapseAgentsFor: (device: string) => string

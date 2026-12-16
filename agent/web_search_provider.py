@@ -86,6 +86,19 @@ class WebSearchProvider(ProviderBase):
         the dispatcher awaits coroutine functions)."""
         return False
 
+    def objective_description(self) -> str | None:
+        """Model-facing description of ``web_search``'s ``objective`` argument when this provider accepts it
+        unconditionally, else None (the shared schema text stays as is)."""
+        return None
+
+    def resolve_search_options(self, options: dict[str, str]) -> dict[str, str]:
+        """Validate explicit search options for this route and return accepted search kwargs."""
+        fields = ", ".join(options)
+        raise ValueError(
+            f"{self.display_name} does not support {fields}. "
+            f"Omit {fields} or select a supported backend in `hermes tools`."
+        )
+
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         """Execute a web search. Callers gate on :meth:`supports_search`."""
         raise NotImplementedError(

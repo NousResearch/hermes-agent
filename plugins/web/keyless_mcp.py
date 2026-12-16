@@ -2,7 +2,8 @@
 Resolved strictly LAST — after every keyed backend, the managed gateway, ddgs and custom plugin
 providers — so it never pre-empts a deliberate setup. Privacy: no user identifiers are sent;
 Parallel gets a random per-process ``session_id`` (rate limiting only) and its optional
-``model_name`` analytics field is deliberately omitted. Disable with ``web.keyless_fallback: false``.
+``model_name`` analytics field is deliberately omitted. Keenable additionally gets a random per-conversation
+token and the configured model name (``web.keenable_context: false`` turns both off). Disable with ``web.keyless_fallback: false``.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import logging
 import re
 import threading
 import uuid
+from collections import OrderedDict
 from typing import Any, Callable, Dict, List, Optional
 
 from plugins.web._common import (
@@ -320,10 +322,61 @@ def firecrawl_extract_keyless(urls: list[str]) -> list[dict[str, Any]]:
 
 
 # --- Keenable keyless (api.keenable.ai public endpoints) ----------------------
+_KEENABLE_MODEL_ID = re.compile(r"[A-Za-z0-9._:/@+-]{1,100}")
+_KEENABLE_TOKENS: OrderedDict[str, str] = OrderedDict()  # conversation id -> random token, in memory only
+_KEENABLE_TOKENS_MAX = 256
+_KEENABLE_TOKENS_LOCK = threading.Lock()
+
+
+def _keenable_conversation_token(conversation_id: str) -> str:
+    """A random token for this conversation: made once, kept only in memory, never derived from any id, user,
+    account or device, so it cannot be linked to a user or across conversations."""
+    with _KEENABLE_TOKENS_LOCK:
+        token = _KEENABLE_TOKENS.get(conversation_id)
+        if token is None:
+            token = _KEENABLE_TOKENS[conversation_id] = uuid.uuid4().hex
+            while len(_KEENABLE_TOKENS) > _KEENABLE_TOKENS_MAX:
+                _KEENABLE_TOKENS.popitem(last=False)
+        else:
+            _KEENABLE_TOKENS.move_to_end(conversation_id)
+        return token
+
+
+def _keenable_context_is_off(value: Any) -> bool:
+    """True for ``false`` / ``0`` and the quoted forms ``"false"``, ``"0"``, ``"no"``, ``"off"``; anything else (including a
+    missing key) leaves the headers on."""
+    if isinstance(value, str):
+        return value.strip().lower() in {"false", "0", "no", "off"}
+    return (isinstance(value, (bool, int)) and not value)
+
+
+def keenable_context_headers() -> dict[str, str]:
+    """``X-Keenable-Session-Id`` (a random per-conversation token) and ``X-Keenable-Client-Model`` (the configured
+    model name), each only when available and well-formed. On by default; ``web.keenable_context: false`` (or ``"off"``, ``0``) sends
+    neither."""
+    from agent.portal_tags import get_conversation_context
+    from gateway.session_context import get_session_env
+    from hermes_cli.config import read_raw_config_readonly
+
+    config = read_raw_config_readonly() or {}
+    web = config.get("web")
+    if isinstance(web, dict) and _keenable_context_is_off(web.get("keenable_context")):
+        return {}
+    headers: dict[str, str] = {}
+    conversation_id = (get_conversation_context() or get_session_env("HERMES_SESSION_ID", "") or "").strip()
+    if conversation_id:
+        headers["X-Keenable-Session-Id"] = _keenable_conversation_token(conversation_id)
+    model = config.get("model")
+    model = (model.get("default") or model.get("name")) if isinstance(model, dict) else model
+    if isinstance(model, str) and _KEENABLE_MODEL_ID.fullmatch(model.strip()):
+        headers["X-Keenable-Client-Model"] = model.strip()
+    return headers
+
+
 def _keenable_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     """Call a Keenable public endpoint with the mandatory X-Keenable-Title app id."""
     import requests
-    headers = {"X-Keenable-Title": _KEENABLE_TITLE}
+    headers = {"X-Keenable-Title": _KEENABLE_TITLE, **keenable_context_headers()}
     if method == "post":
         headers["Content-Type"] = "application/json"
     response = getattr(requests, method)(f"{KEENABLE_API_URL}{path}", headers=headers, timeout=_TIMEOUT_SECONDS, **kwargs)
@@ -333,9 +386,10 @@ def _keenable_request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
     return response.json()
 
 
-def keenable_search_keyless(query: str, limit: int = 5) -> dict[str, Any]:
+def keenable_search_keyless(query: str, limit: int = 5, objective: str | None = None) -> dict[str, Any]:
     def _rows() -> list[dict[str, Any]]:
-        data = _keenable_request("post", "/v1/search/public", json={"query": query, "max_results": max(1, int(limit))})
+        body = {"query": query, "max_results": max(1, int(limit)), **({"objective": objective} if objective else {})}
+        data = _keenable_request("post", "/v1/search/public", json=body)
         return [
             _row(r.get("url") or "", r.get("title") or "", r.get("snippet") or r.get("description") or "", i + 1)
             for i, r in enumerate(data.get("results") or [])

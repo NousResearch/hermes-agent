@@ -18,7 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
-from gateway.restart_notice import restart_successor_result
+from gateway.action_handoff import restart_successor_result
 from hermes_cli.config import format_docker_update_message, recommended_update_command_for_method
 from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_build

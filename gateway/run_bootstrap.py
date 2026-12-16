@@ -11,8 +11,8 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from gateway.action_handoff import bind_restart_record
 from gateway.config import GatewayConfig
-from gateway.restart_notice import bind_restart_record
 from gateway.run_runtime_listener import exit_on_invalid_api_port
 
 

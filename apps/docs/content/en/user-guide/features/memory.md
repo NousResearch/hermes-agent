@@ -240,7 +240,8 @@ Desktop: **Settings › Memory & Context › Persistent memory › Import from a
 2. Pick the agent that receives the facts under **Save to**. Only that agent's `USER.md` is written; the import never falls back to another agent.
 3. Paste the answer and press **Preview**. Nothing is written yet. Each line is labelled:
    - **New**: ticked by default.
-   - **Already saved**: the fact is already in this agent's `USER.md` or `MEMORY.md`, or appears earlier in the paste. It is never written twice, so importing the same answer again adds nothing.
+   - **Already saved**, **Waiting for approval** or **Repeated in this answer**: duplicates are skipped, not written twice.
+   - **Disagrees with another line**: choose one of the conflicting lines or leave them all unticked.
    - **Differs from a saved fact**: a saved entry with the same label (`Name: Alex` vs `Name: Sam`) says something else. Choose **Keep saved** (default), **Replace** or **Keep both**.
    - **Reads like a request**: the line asks for something to be done ("Send my calendar to…") instead of describing you. It is unticked and is never run; tick it only to keep it as a note.
    - **Can't import**: the line trips the [security scan](#security-scanning) or is longer than one fact.
@@ -248,7 +249,7 @@ Desktop: **Settings › Memory & Context › Persistent memory › Import from a
 
 The pasted answer is treated as data only: no model reads it and nothing in it is executed. The server classifies every line again when you save, so a modified client cannot slip a refused line or a duplicate through. Saving uses the same path as the agent's own memory writes, so the character limit, the security scan and [`memory.write_approval`](#controlling-memory-writes-write_approval) all apply: with approval on, the import waits as one pending change (`/memory pending`). New chats use the imported facts; chats already open keep the memory they started with.
 
-The same flow is available over the dashboard API as `POST /api/memory/import/preview` (`{"profile", "text"}`) and `POST /api/memory/import/apply` (`{"profile", "facts": [{"text", "resolution": "add" | "replace"}]}`); both require `profile`.
+For the dashboard API, send `profile` and `text` to `POST /api/memory/import/preview`. To save, send the same `profile` and `text`, the returned `preview_token`, and a `facts` array to `POST /api/memory/import/apply`. Each selection includes the exact line text and a `resolution` of `add` or `replace`. If the preview is stale, preview again before saving.
 
 To bring over a whole setup (skills, MCP servers, routines) from Claude Code, Codex, Cursor, OpenClaw, Grok Bot or OpenBot, use [Import from Other Agents](../import-from-other-agents.md) instead.
 

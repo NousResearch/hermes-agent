@@ -98,8 +98,8 @@ _fence_clock: ContextVar[CompressionClock | None] = ContextVar("compression_cloc
 
 
 @contextlib.contextmanager
-def compression_call_clock(client, task, monotonic):
-    if task != "compression" or not is_loopback_host(split_host_port(str(getattr(client, "base_url", "")))[0]):
+def compression_call_clock(base_url: str, task: str | None, monotonic):
+    if task != "compression" or not is_loopback_host(split_host_port(base_url)[0]):
         yield monotonic
         return
     clock = _fence_clock.get() or CompressionClock(monotonic)

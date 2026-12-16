@@ -6802,14 +6802,16 @@ def _create_with_progress(
 _STREAM_REJECTED = object()  # the stream negotiation failed: re-send the request non-streaming
 
 
+def _chat_base_url(client: Any) -> str:
+    return str(getattr(client, "base_url", "") or "")
+
+
 def _stream_request_plan(kwargs: dict[str, Any], client: Any = None) -> tuple[dict[str, Any], str, float]:
-    """(stream kwargs, model name, total ceiling) for a streamed re-aggregation. Requests to the
-    managed llama-server also ask for prompt-reading progress, which keeps the watchdogs fed
-    through a long prefill."""
+    """Stream kwargs, model and ceiling; ask managed llama-server for progress during long prefill."""
     stream_kwargs = dict(kwargs)
     stream_kwargs["stream"] = True
     stream_kwargs["stream_options"] = {"include_usage": True}
-    if _is_managed_local_endpoint(str(getattr(client, "base_url", "") or "")):
+    if _is_managed_local_endpoint(_chat_base_url(client)):
         stream_kwargs = with_prompt_progress(stream_kwargs)
     return (stream_kwargs, str(kwargs.get("model") or ""),
             _aux_stream_total_ceiling(kwargs.get("timeout")))
@@ -6819,7 +6821,7 @@ def _create_with_progress_once(
     client: Any, kwargs: dict[str, Any], task: Optional[str] = None, *, force_stream: bool = False, provider: str = ""
 ) -> Any:
     """Stream when reporting progress or forced; only negotiated streams may fall back to plain create."""
-    with compression_call_clock(client, task, time.monotonic) as clock:
+    with compression_call_clock(_chat_base_url(client), task, time.monotonic) as clock:
         return _dispatch_chat(client, kwargs, task, force_stream, provider, clock)
 
 
@@ -7054,7 +7056,7 @@ async def _acreate_with_progress(
 ) -> Any:
     """Async :func:`_create_with_progress`: stream + re-aggregate (ticking the hook per substantive
     chunk) when a progress hook is active or the provider is stream-only; plain create otherwise."""
-    with compression_call_clock(client, task, time.monotonic) as clock:
+    with compression_call_clock(_chat_base_url(client), task, time.monotonic) as clock:
         return await _adispatch_chat(client, kwargs, task, force_stream, provider, clock)
 
 

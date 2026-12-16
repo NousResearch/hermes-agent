@@ -117,7 +117,9 @@ it("reads the shared gateway owner's process rows: elapsed from started_epoch, l
 it('shows the latest redraw of a carriage-return progress line, not the first', () => {
   const progress = Array.from({ length: 100 }, (_, i) => `progress ${i}%`).join('\r')
   const [row] = buildProcessRows(
-    [{ command: 'download', output_tail: `${progress}\r`, session_id: 'p', started_epoch: NOW - 30, status: 'running' }],
+    [
+      { command: 'download', output_tail: `${progress}\r`, session_id: 'p', started_epoch: NOW - 30, status: 'running' }
+    ],
     NOW * 1000
   )
 

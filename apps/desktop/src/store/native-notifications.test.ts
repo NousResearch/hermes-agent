@@ -131,7 +131,9 @@ describe('dispatchNativeNotification focus gating', () => {
       noteDesktopChatSession(bgSession)
       setWindowState({ focused: false, hidden: false })
 
-      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'Hermes finished' })).toBe(true)
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: bgSession, title: 'Hermes finished' })).toBe(
+        true
+      )
       expect(notify).toHaveBeenCalledWith(
         expect.objectContaining({
           focusSessionId: 'durable-bg',

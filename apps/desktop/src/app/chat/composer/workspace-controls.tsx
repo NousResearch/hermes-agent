@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { approvalOwnerOf, useActiveRouteConnectionId, useApprovalOwnerRequester } from '@/app/shell/approval-owner'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -22,8 +23,14 @@ import { displayPath, pathLeaf } from '@/lib/display-path'
 import { AlertTriangle, Check, ChevronDown, FolderOpen, Pencil, Plus, Shield, ShieldOff } from '@/lib/icons'
 import { isSamePath } from '@/lib/path-compare'
 import { cn } from '@/lib/utils'
-import { requestGatewayForActiveRoute } from '@/store/active-route-request'
-import { $approvalModes, type ApprovalMode, setApprovalModeForProfile } from '@/store/approval-mode'
+import {
+  $approvalModes,
+  type ApprovalMode,
+  approvalModeIn,
+  approvalModeRead,
+  type ApprovalOwner,
+  setApprovalModeForOwner
+} from '@/store/approval-mode'
 import { copyFilePath } from '@/store/file-actions'
 import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -41,6 +48,8 @@ import {
   setActiveProject
 } from '@/store/projects'
 import { $currentCwd, $gatewayState } from '@/store/session'
+
+import { useComposerScope } from './scope'
 
 const PILL = cn(
   'h-(--composer-control-size) min-w-0 shrink gap-1 rounded-md px-2 text-xs font-normal',
@@ -258,6 +267,30 @@ export function ComposerProjectPill({
   )
 }
 
+/** The agent a composer's approval pill describes and writes: the composer scope's owner (a
+ *  tile's agent, or the main chat's owner when it is not the window's active agent), else
+ *  `profile` on the active connection. A bare profile name would read whichever gateway's
+ *  same-named agent was cached (#166589). */
+export function useComposerApprovalOwner(profile?: null | string): ApprovalOwner {
+  const scope = useComposerScope()
+  const activeConnectionId = useActiveRouteConnectionId()
+  const activeProfile = useStore($activeGatewayProfile)
+
+  return scope.profile
+    ? approvalOwnerOf(scope.connectionId, scope.profile, activeConnectionId, activeProfile)
+    : approvalOwnerOf(null, profile, activeConnectionId, activeProfile)
+}
+
+/** The composer's read of its agent's approval mode, or null while unread: never read yet, or
+ *  dropped because that agent's gateway went away. A safety indicator never shows a mode it has
+ *  not read, so callers label null as Unknown rather than as Smart. */
+export function useComposerApprovalMode(profile?: null | string): { mode: ApprovalMode | null; owner: ApprovalOwner } {
+  const owner = useComposerApprovalOwner(profile)
+  const modes = useStore($approvalModes)
+
+  return { mode: approvalModeRead(modes, owner) ? approvalModeIn(modes, owner) : null, owner }
+}
+
 export function ComposerApprovalPill({
   disabled,
   profile,
@@ -271,9 +304,9 @@ export function ComposerApprovalPill({
 }) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
-  const activeProfile = useStore($activeGatewayProfile)
   const gatewayState = useStore($gatewayState)
-  const modes = useStore($approvalModes)
+  const { mode, owner } = useComposerApprovalMode(profile)
+  const requestGateway = useApprovalOwnerRequester(owner)
   const [open, setOpen] = useState(false)
 
   useEffect(() => {
@@ -281,9 +314,6 @@ export function ComposerApprovalPill({
       setOpen(false)
     }
   }, [disabled])
-
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const mode: ApprovalMode = modes[targetProfile] ?? 'smart'
 
   const labels = useMemo<Record<ApprovalMode, string>>(
     () => ({ manual: copy.manual, smart: copy.smart, off: copy.off }),
@@ -307,7 +337,7 @@ export function ComposerApprovalPill({
     }
   }
 
-  const label = labels[mode]
+  const label = mode ? labels[mode] : copy.unread
   const title = `${copy.title}: ${label}`
   const shownLabel = triggerLabel ?? label
 
@@ -329,7 +359,7 @@ export function ComposerApprovalPill({
             ) : mode === 'off' ? (
               <ShieldOff className="size-3 shrink-0" />
             ) : (
-              <Shield className="size-3 shrink-0 opacity-70" />
+              <Shield className={cn('size-3 shrink-0', mode ? 'opacity-70' : 'opacity-40')} />
             )}
             <span>{shownLabel}</span>
             <ChevronDown className="size-2.5 shrink-0 opacity-50" />
@@ -338,16 +368,17 @@ export function ComposerApprovalPill({
       </Tip>
       <DropdownMenuContent align="start" className="w-72 p-1" side="top" sideOffset={8}>
         <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
+        {!mode && (
+          <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+            {copy.unreadDescription}
+          </DropdownMenuLabel>
+        )}
         <DropdownMenuSeparator />
         <DropdownMenuRadioGroup
           onValueChange={value => {
-            void setApprovalModeForProfile(
-              (method, params) => requestGatewayForActiveRoute(targetProfile, method, params),
-              targetProfile,
-              value as ApprovalMode
-            ).catch(() => undefined)
+            void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
           }}
-          value={mode}
+          value={mode ?? ''}
         >
           {(['manual', 'smart', 'off'] as const).map(value => (
             <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>

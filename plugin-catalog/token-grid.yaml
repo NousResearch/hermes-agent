@@ -1,0 +1,22 @@
+name: token-grid
+title: Token Grid
+repo: https://github.com/0xalphaprime/hermes-token-grid
+sha: a80198b4f8ed1f305f9c31131ca8489365c16c46
+version: "0.1.0"
+description: "Token Grid turns your token usage into a growing skyline. Replay model usage by lab, compare periods, and see how cache reads change the rankings. Reads the current profile’s usage records, not messages. Caches samples on the host and sends usage changes to your connected Desktop. No extra AI calls."
+maintainer: 0xalphaprime
+tier: community
+category: desktop
+requires_hermes: ">=1.0.2"
+docs_url: https://github.com/0xalphaprime/hermes-token-grid/blob/a80198b4f8ed1f305f9c31131ca8489365c16c46/README.md
+readme: true
+image: https://raw.githubusercontent.com/0xalphaprime/hermes-token-grid/a80198b4f8ed1f305f9c31131ca8489365c16c46/assets/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/0xalphaprime/hermes-token-grid/a80198b4f8ed1f305f9c31131ca8489365c16c46/assets/city.png
+  - https://raw.githubusercontent.com/0xalphaprime/hermes-token-grid/a80198b4f8ed1f305f9c31131ca8489365c16c46/assets/models.png
+  - https://raw.githubusercontent.com/0xalphaprime/hermes-token-grid/a80198b4f8ed1f305f9c31131ca8489365c16c46/assets/wrapped.png
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

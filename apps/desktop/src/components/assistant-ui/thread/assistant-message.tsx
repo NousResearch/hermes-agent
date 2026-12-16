@@ -24,6 +24,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useBillingApi } from '@/app/settings/billing/api'
 import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
+import { useBranchTip } from '@/components/assistant-ui/thread/branch-tip'
 import { ChangedFilesCard } from '@/components/assistant-ui/thread/changed-files-card'
 import {
   contentHasVisibleText,
@@ -54,6 +55,7 @@ import { CopyButton } from '@/components/ui/copy-button'
 import { SquareAlertIcon } from '@/components/ui/square-alert'
 import { useI18n } from '@/i18n'
 import type { Translations } from '@/i18n/types'
+import { branchableAt } from '@/lib/chat-messages'
 import {
   ERROR_SETUP_GUIDE_URLS,
   type ErrorActionId,
@@ -75,6 +77,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   AudioLines,
+  CheckCircle2,
   GitForkIcon,
   Loader2Icon,
   MoreHorizontal,
@@ -273,6 +276,13 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // tool-heavy turn doesn't grow a copy/refresh bar per paragraph (see
   // ChatMessage.interim).
   const isInterim = useAuiState(s => s.message.metadata?.custom?.interim === true)
+  // A pre-compression reply shown from display history (archived in place, or an ancestor
+  // segment of a rotated chat) has no row the authority can branch through, so it offers no
+  // Branch (it would only be refused).
+  const branchTip = useBranchTip()
+  const branchable = useAuiState(s =>
+    branchableAt((s.message.metadata?.custom?.branchRowSessions as string[] | undefined) ?? null, branchTip)
+  )
 
   // Whole-turn wall-clock seconds (set once at completion — referentially
   // stable across the 30 Hz delta stream, so this adds no per-token renders).
@@ -345,6 +355,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
             <MessagePrimitive.Error>
               <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
+            <ResolvedErrorNote />
           </div>
           <MessageTimelineTimestamp className="px-(--message-text-indent) pt-0.5" suppressIfDuplicatePart />
           {/* Sealed interims skip the footer so a tool-heavy turn doesn't grow a
@@ -361,7 +372,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
                 getFullResponseText={getFullResponseText}
                 getMessageText={getMessageText}
                 messageId={messageId}
-                onBranchInNewChat={onBranchInNewChat}
+                onBranchInNewChat={branchable ? onBranchInNewChat : undefined}
               />
             )}
           {/* Last thing in the turn — under the action bar, the way Cursor ends a
@@ -983,6 +994,32 @@ const ErrorCard: FC<{ onDismiss?: () => void }> = ({ onDismiss }) => {
     <FreePlanLimitCard surface={surface} />
   ) : (
     <TurnErrorCard onDismiss={onDismiss} surface={surface} />
+  )
+}
+
+// A failure a later reply in this chat already got past (lib/chat-messages/error-cards.ts):
+// kept as one muted history line with the card's own title, never the live card's
+// alert role, Retry or dismiss.
+const ResolvedErrorNote: FC = () => {
+  const { t } = useI18n()
+  const resolved = useAuiState(
+    s => s.message.metadata?.custom?.resolvedError as { error: string; surface?: ErrorSurface } | undefined
+  )
+
+  if (!resolved) {
+    return null
+  }
+
+  const { title } = errorCardText(t.assistant.thread, resolveAuthErrorSurface(resolved.surface, resolved.error))
+
+  return (
+    <div
+      className="flex items-center gap-1.5 px-(--message-text-indent) py-1 text-xs text-muted-foreground"
+      data-slot="aui_error-resolved"
+    >
+      <CheckCircle2 aria-hidden className="size-3.5 shrink-0" />
+      <span>{t.assistant.thread.errorResolvedNote(title)}</span>
+    </div>
   )
 }
 

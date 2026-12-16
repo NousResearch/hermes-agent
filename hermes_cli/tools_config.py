@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, List, NoReturn, Optional, Set
 
+from speech.transcription.settings import BUILTIN_STT_LABELS as _STT_LABELS
 from hermes_cli.cli_output import print_info as _print_info
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import cfg_get, load_config, save_config, get_env_value
@@ -29,13 +30,13 @@ from hermes_cli.tools_config_providers import (
     _detect_active_provider_index, IMAGEGEN_BACKENDS, _plugin_image_gen_catalog, _plugin_video_gen_catalog,
     _configure_imagegen_model, _configure_imagegen_model_for_plugin, _configure_videogen_model_for_plugin,
     _select_plugin_image_gen_provider, _select_plugin_video_gen_provider, STT_MODEL_CATALOG, _configure_stt_model,
-    _write_provider_config, apply_provider_selection, _configure_provider, _reconfigure_provider,
+    _write_provider_config, apply_provider_selection, _write_web_tier, _configure_provider, _reconfigure_provider,
     _configure_vision_backend, _configure_vision_provider_model, _configure_simple_requirements)
 from hermes_cli.tools_config_mcp import (
     _configure_mcp_tools_interactive, _apply_toolset_change, _apply_mcp_change, tools_disable_enable_command)
 from tools.toolsets import (
-    CONFIGURABLE_TOOLSETS, PLATFORMS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value, _configurable_keys,
-    _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
+    CONFIGURABLE_TOOLSETS, PLATFORMS, UNLISTED_TOOLSETS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value,
+    _configurable_keys, _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
 # A pinned catalog plugin imports the first name from this file; processes that started on a release up to
 # v0.23.5 import the other two inside functions. Remove at v0.27.0.
 from tools.toolsets import _platform_default_toolset, _xai_credentials_present, enabled_mcp_server_names
@@ -89,9 +90,10 @@ def _toolset_configuration_platform(ts_key: str, default: str = "cli") -> str:
 
 
 def _get_effective_configurable_toolsets():
-    """CONFIGURABLE_TOOLSETS + plugin toolsets (appended after built-ins; a plugin key already built-in is skipped)."""
-    result = list(CONFIGURABLE_TOOLSETS)
-    seen = {ts_key for ts_key, _, _ in result}
+    """The toolsets users can switch: CONFIGURABLE_TOOLSETS minus ``UNLISTED_TOOLSETS``, then plugin toolsets
+    (appended after built-ins; a plugin key already built-in is skipped)."""
+    result = [row for row in CONFIGURABLE_TOOLSETS if row[0] not in UNLISTED_TOOLSETS]
+    seen = {ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS}
     try:
         projected = _projected_plugin_toolsets()
         if projected is None:
@@ -130,7 +132,8 @@ def _is_configurable(ts_key: str) -> bool:
 
 def _toolset_label(ts_key: str) -> str:
     """Display label for a toolset key (built-in or plugin), falling back to the key itself."""
-    return next((l for k, l, _ in _get_effective_configurable_toolsets() if k == ts_key), ts_key)
+    rows = [*CONFIGURABLE_TOOLSETS, *_get_effective_configurable_toolsets()]
+    return next((l for k, l, _ in rows if k == ts_key), ts_key)
 
 
 # --- Tool Categories: toolset key -> provider options shown when newly enabled. Toolsets not in this map
@@ -153,9 +156,13 @@ def _row(name: str, badge: str = "", tag: str = "", env_vars: list = (), **marke
 
 
 _NOUS = {"requires_nous_auth": True}
-_OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys")
+_OPENAI_VOICE_KEY = _key("VOICE_TOOLS_OPENAI_KEY", "OpenAI API key", "https://platform.openai.com/api-keys",
+                         aliases=["OPENAI_API_KEY"])
 _ELEVENLABS_KEY = _key("ELEVENLABS_API_KEY", "ElevenLabs API key", "https://elevenlabs.io/app/settings/api-keys")
 _DEEPINFRA_KEY = _key("DEEPINFRA_API_KEY", "DeepInfra API key", "https://deepinfra.com/dash/api_keys")
+# xAI rows sign in with Grok OAuth (their post_setup); this key is the runtime's other accepted
+# credential, offered beside the sign-in, never required (readiness is the post_setup check).
+_XAI_ALT_KEY = [_key("XAI_API_KEY", "xAI API key", "https://console.x.ai/")]
 
 TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "tts": {
@@ -165,7 +172,8 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
             _row("Nous Subscription", "subscription", "Managed OpenAI TTS billed to your subscription", tts_provider="openai",
                  **_NOUS, managed_nous_feature="tts", override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
             _row("OpenAI TTS", "paid", "High quality voices", [_OPENAI_VOICE_KEY], tts_provider="openai"),
-            _row("xAI TTS", tag="Grok voices — uses xAI Grok OAuth or XAI_API_KEY", tts_provider="xai", post_setup="xai_grok"),
+            _row("xAI TTS", tag="Grok voices — uses xAI Grok OAuth or XAI_API_KEY", tts_provider="xai", post_setup="xai_grok",
+                 alt_env_vars=_XAI_ALT_KEY),
             _row("ElevenLabs", "paid", "Most natural voices", [_ELEVENLABS_KEY], tts_provider="elevenlabs"),
             # Mistral Voxtral TTS — `mistralai` SDK lazy-installs on first use.
             _row("Mistral (Voxtral TTS)", "paid", "Multilingual, native Opus",
@@ -183,20 +191,23 @@ TOOL_CATEGORIES: dict[str, dict[str, Any]] = {
     "stt": {
         "name": "Speech-to-Text", "icon": "🎙️",
         "providers": [
-            _row("Local Whisper", "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
+            _row(_STT_LABELS["local"], "★ recommended · free", "faster-whisper on-device, no API key", stt_provider="local",
                  post_setup="faster_whisper"),
             _row("Nous Subscription", "subscription", "Managed OpenAI transcription billed to your subscription",
                  stt_provider="openai", **_NOUS, managed_nous_feature="stt",
                  override_env_vars=["VOICE_TOOLS_OPENAI_KEY", "OPENAI_API_KEY"]),
-            _row("OpenAI", "paid", "whisper-1, gpt-4o-transcribe, gpt-transcribe", [_OPENAI_VOICE_KEY], stt_provider="openai"),
-            _row("Groq", "free tier", "whisper-large-v3-turbo, whisper-large-v3 — very fast",
+            _row(_STT_LABELS["openai"], "paid", "whisper-1, gpt-4o-transcribe, gpt-transcribe", [_OPENAI_VOICE_KEY], stt_provider="openai"),
+            _row(_STT_LABELS["groq"], "free tier", "whisper-large-v3-turbo, whisper-large-v3 — very fast",
                  [_key("GROQ_API_KEY", "Groq API key", "https://console.groq.com/keys")], stt_provider="groq"),
-            _row("xAI", tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok"),
-            _row("ElevenLabs Scribe", "paid", "scribe_v2 — diarization + audio-event tagging", [_ELEVENLABS_KEY],
+            _row(_STT_LABELS["xai"], tag="Grok Voice Transcribe — uses xAI Grok OAuth or XAI_API_KEY", stt_provider="xai", post_setup="xai_grok",
+                 alt_env_vars=_XAI_ALT_KEY),
+            _row(_STT_LABELS["elevenlabs"], "paid", "scribe_v2 — diarization + audio-event tagging", [_ELEVENLABS_KEY],
                  stt_provider="elevenlabs"),
-            _row("Mistral Voxtral", "paid", "voxtral-mini-latest — multilingual",
+            _row(_STT_LABELS["mistral"], "paid", "voxtral-mini-latest — multilingual",
                  [_key("MISTRAL_API_KEY", "Mistral API key", "https://console.mistral.ai/")], stt_provider="mistral"),
-            _row("DeepInfra", "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
+            _row(_STT_LABELS["deepinfra"], "paid", "Live STT catalog from api.deepinfra.com", [_DEEPINFRA_KEY], stt_provider="deepinfra"),
+            _row(_STT_LABELS["gemini"], "free tier", "gemini-transcribe-1 — 93 languages, smart mode drops filler words",
+                 [_key("GEMINI_API_KEY", "Gemini API key", "https://aistudio.google.com/app/apikey")], stt_provider="gemini"),
         ],
     },
     "web": {
@@ -428,9 +439,36 @@ def _save_platform_tools(config: dict, platform: str, enabled_toolset_keys: set[
     save_config(config)
 
 
-def _provider_env_ready(provider: dict) -> bool:
-    """True when every env var a provider row declares is set (trivially true for no-key rows)."""
-    return all(get_env_value(e["key"]) for e in provider.get("env_vars", []))
+def _optional_key_runs_keyless(provider: dict) -> bool:
+    """Whether a row's ``optional`` credential can be left unset right now: the web tier rows only
+    skip their key when the provider's keyless path is active, so this asks the same runtime
+    chokepoint (``web.keyless_fallback`` / ``web.provider_tier``) instead of assuming one exists."""
+    backend = provider.get("web_backend")
+    if not backend:
+        return True
+    try:
+        from plugins.web.keyless_mcp import use_keyless
+
+        return use_keyless(backend, "")
+    except Exception:  # health: allow BLE001 -- a plugin/import failure must not hide a row's key
+        return True
+
+
+def _provider_env_ready(provider: dict, *, keyless: bool = False) -> bool:
+    """True when every env var a provider row declares is set (trivially true for no-key rows).
+
+    Runtime accepts aliases for some credentials (``OPENAI_API_KEY`` for the voice-tools key,
+    Meta's ``MODEL_API_KEY``/``META_API_KEY``), so every declared name is tried. ``keyless``
+    additionally treats entries flagged ``optional`` as satisfied when the provider really runs
+    without them (a keyless Firecrawl/Tavily tier; with ``web.keyless_fallback: false`` or a
+    forced Paid tier the key is required again), which is what readiness surfaces report. Active-
+    provider detection keeps the strict form so a sibling row's credential still wins."""
+    for entry in provider.get("env_vars", []):
+        if keyless and entry.get("optional") and _optional_key_runs_keyless(provider):
+            continue
+        if not any(get_env_value(name) for name in [entry["key"], *entry.get("aliases", ())]):
+            return False
+    return True
 
 
 def _toolset_has_keys(
@@ -451,10 +489,25 @@ def _toolset_has_keys(
         feature = features.features.get(ts_key)
         if feature and (feature.available or feature.managed_by_nous):
             return True
-    # Provider-aware categories first: a no-key provider (Local Browser, Edge TTS) counts as configured.
     cat = TOOL_CATEGORIES.get(ts_key)
     if cat:
-        return any(_provider_env_ready(p) for p in _visible_providers(cat, config, force_fresh=force_fresh, features=features))
+        # Empty ``env_vars`` is not readiness: keyless rows that authenticate (image gen's
+        # Codex row, x_search's OAuth row) only count once their auth check passes. Rows
+        # that need nothing but an install (Local Browser, Edge TTS) stay configured.
+        from hermes_cli.tools_config_post_setup import _POST_SETUP_AUTH_READY
+        from hermes_cli.tools_config_providers import provider_readiness_status
+
+        for provider in _visible_providers(cat, config, force_fresh=force_fresh, features=features):
+            if provider.get("env_vars"):
+                if _provider_env_ready(provider, keyless=True):
+                    return True
+            elif (provider.get("requires_nous_auth") or provider.get("managed_nous_feature")
+                  or provider.get("post_setup") in _POST_SETUP_AUTH_READY):
+                if provider_readiness_status(provider, config, features=features) == "ready":
+                    return True
+            else:
+                return True
+        return False
     return all(get_env_value(var) for var, _ in TOOLSET_ENV_REQUIREMENTS.get(ts_key, []))
 
 
@@ -531,7 +584,8 @@ def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: 
     chosen = curses_checklist(
         f"Tools for {platform_label}", labels, pre_selected, cancel_returns=pre_selected, status_fn=status_fn,
     )
-    return {effective[i][0] for i in chosen}
+    # Unlisted toolsets get no row, so the save keeps whatever state they already had.
+    return {effective[i][0] for i in chosen} | (enabled & UNLISTED_TOOLSETS)
 
 
 # --- Provider-Aware Configuration ---

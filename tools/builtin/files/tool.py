@@ -327,7 +327,7 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     terminal_env = _create_configured_env(
         config, env_type, image=_select_image(env_type, overrides, config), cwd=cwd,
         timeout=config["timeout"], task_id=task_id,
-        host_cwd=host_cwd,
+        host_cwd=host_cwd, overrides=overrides,
     )
     return env_type, terminal_env
 
@@ -521,10 +521,9 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
     page_text = "\n".join(lines[offset - 1:end_line])
-    max_line_length = get_max_line_length()
-    truncated_lines = any(len(line) > max_line_length for line in page_text.split('\n'))
+    numbered, truncated_lines = ShellFileOperations._numbered_page(page_text, offset) if page_text else ("", False)
     result_dict = {
-        "content": file_ops._add_line_numbers(page_text, offset) if page_text else "",
+        "content": numbered,
         "total_lines": total_lines,
         "file_size": binary.file_size,
         "truncated": total_lines > end_line,

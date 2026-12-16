@@ -58,7 +58,13 @@ def _build_inspection_agent(platform: str) -> Any:
     cfg = load_config()
     model_cfg = cfg.get("model", {}) if isinstance(cfg.get("model"), dict) else {}
     agent_cfg = cfg.get("agent") or {}
-    return AIAgent(
+
+    class InspectionAgent(AIAgent):
+        # Keep normal routing and tool setup without opening an unused SDK transport.
+        def _create_openai_client(self, client_kwargs, *, reason, shared):
+            return None
+
+    return InspectionAgent(
         model=model_cfg.get("default") or model_cfg.get("model") or "",
         api_key="inspect-only", base_url="https://openrouter.ai/api/v1", quiet_mode=True, save_trajectories=False,
         platform=platform, enabled_toolsets=sorted(_get_platform_tools(cfg, platform)),

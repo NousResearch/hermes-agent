@@ -75,6 +75,23 @@ def backends(tmp_path, monkeypatch):
     reset_lease()
 
 
+def test_session_punctuation_does_not_choose_the_idle_policy(tmp_path):
+    from tools.computer_use.cua_backend_device import DeviceCuaBackend
+
+    with _profile(_home(tmp_path / "profile", 1)):
+        local = cu._scoped_sid("case#12")
+        remote = cu._scoped_sid("me@example.org", "task")
+        try:
+            with cu._backend_lock:
+                cu._install_backend(local, cu._new_backend("standard"), "standard", on_user_device=False)
+                device = DeviceCuaBackend(lambda: None, str(tmp_path))
+                cu._install_backend(remote, device, "standard", on_user_device=True)
+            assert cu.release_idle_backends(now=time.monotonic() + 61) == [local]
+            assert cu._backends[remote] is device
+        finally:
+            reset_backend()
+
+
 def test_an_unused_backend_is_released_and_the_next_call_starts_a_new_one(backends):
     assert "error" not in _call()
     first = backends[0]

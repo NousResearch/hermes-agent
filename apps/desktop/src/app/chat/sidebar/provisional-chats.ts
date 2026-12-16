@@ -13,14 +13,17 @@ import { useStoresSelector } from '@/lib/use-session-slice'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import {
   $activeGatewayProfile,
+  $legacyNewChatProfile,
   $newChatConnectionId,
   $newChatProfile,
   $newChatRoute,
-  type AgentProfileRoute,
+  type NewChatOwnerSnapshot,
+  newChatOwnerSnapshot,
   normalizeProfileKey,
-  resolveNewChatOwnerRoute
+  resolveNewChatOwnerRouteFrom
 } from '@/store/profile'
 import { $projectScope } from '@/store/project-scope'
 import {
@@ -79,15 +82,20 @@ interface ProvisionalChatInput {
   untitledLabel: string
 }
 
-/** One owner resolution for every provisional row: the exact registry route
- *  `resolveNewChatOwnerRoute` reports, with the route's backend alias
- *  (`targetProfile`) winning over its display name. A row keyed by the alias
- *  lands under the agent card the backend serves; keying it by the display
- *  name would mint a phantom second card for the same agent. */
-function ownerFromRoute(route: AgentProfileRoute | null, fallbackProfile: null | string): DraftOwner {
+/** One owner for every provisional row, from the canonical new-chat owner
+ *  policy (`resolveNewChatOwnerRouteFrom`) over the given snapshot. The route's
+ *  backend alias (`targetProfile`) wins over its display name: a row keyed by
+ *  the alias lands under the agent card the backend serves, while keying it by
+ *  the display name would mint a phantom second card for the same agent. The
+ *  legacy profile-only door (no route) files under the picked profile. */
+function draftOwnerFrom(snapshot: NewChatOwnerSnapshot): DraftOwner {
+  const route = resolveNewChatOwnerRouteFrom(snapshot)
+
   return {
     connectionId: route?.connectionId ?? null,
-    profile: normalizeProfileKey(route?.targetProfile || route?.profile || fallbackProfile)
+    profile: normalizeProfileKey(
+      route?.targetProfile || route?.profile || snapshot.newChatProfile || snapshot.activeProfile
+    )
   }
 }
 
@@ -166,9 +174,8 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
   return rows
 }
 
-/** The owner a sessionless main draft would send under: its pinned route first,
- *  then the profile pick, then the ambient gateway (matching
- *  `resolveNewChatOwnerRoute`). Null when main is not showing a fresh draft. */
+/** The owner a sessionless main draft would send under (`resolveNewChatOwnerRoute`).
+ *  Null when main is not showing a fresh draft. */
 export function mainDraftOwner(): MainDraft | null {
   if (
     !$freshDraftReady.get() ||
@@ -180,55 +187,9 @@ export function mainDraftOwner(): MainDraft | null {
     return null
   }
 
-  const owner = resolveDraftOwner({
-    activeConnection: $activeConnectionId.get(),
-    activeProfile: $activeGatewayProfile.get(),
-    newChatConnection: $newChatConnectionId.get(),
-    newChatProfile: $newChatProfile.get(),
-    route: $newChatRoute.get()
-  })
+  const owner = draftOwnerFrom(newChatOwnerSnapshot())
 
   return { ...owner, cwd: resolveFreshDraftCwd() }
-}
-
-/** Everything the draft's owner depends on, as values. */
-interface DraftOwnerInputs {
-  /** The machine the user is looking at; the resolver reads its registry twin. */
-  activeConnection: null | string
-  activeProfile: string
-  /** The source captured with the profile pick. */
-  newChatConnection: null | string
-  newChatProfile: null | string
-  /** An explicit agent route. */
-  route: AgentProfileRoute | null
-}
-
-/** The draft's owner from its inputs, in `resolveNewChatOwnerRoute`'s order.
- *
- *  Taking the inputs as arguments is what keeps the hook live: the React
- *  Compiler keys a memo only on values the computation receives, and drops a
- *  bare `void x` read. A machine switch that keeps the profile (`default` on
- *  both) changes only a route or connection, so a parameterless resolver call
- *  stayed cached on the machine the user had left.
- *
- *  The explicit route and a captured pick are decided here from those values,
- *  exactly as the resolver decides them. An uncaptured pick and the ambient
- *  case need the gateway registry's active source, so they go to the resolver
- *  itself; `activeConnection` re-runs that call when the machine changes. */
-function resolveDraftOwner(inputs: DraftOwnerInputs): DraftOwner {
-  const fallbackProfile = inputs.newChatProfile || inputs.activeProfile
-
-  if (inputs.route) {
-    return ownerFromRoute(inputs.route, fallbackProfile)
-  }
-
-  const capturedConnection = inputs.newChatConnection?.trim()
-
-  if (inputs.newChatProfile && capturedConnection) {
-    return ownerFromRoute({ connectionId: capturedConnection, profile: inputs.newChatProfile }, fallbackProfile)
-  }
-
-  return ownerFromRoute(resolveNewChatOwnerRoute(), fallbackProfile)
 }
 
 /** Live store snapshot for non-React callers and tests. */
@@ -246,26 +207,33 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
   })
 }
 
-/** The current draft owner, subscribed to every input `resolveNewChatOwnerRoute`
- *  reads: the explicit agent route, the profile pick, the source captured with
- *  that pick (`$newChatConnectionId`), and the ambient gateway/profile. */
+/** The current draft owner, subscribed to every `NewChatOwnerSnapshot` value.
+ *
+ *  The snapshot is built from the subscribed values, not read inside the memo:
+ *  the React Compiler keys a memo only on values the computation receives, so a
+ *  machine switch that keeps the profile (`default` on both) would otherwise
+ *  stay cached on the machine the user had left. The registry's active source
+ *  is not an atom; it is re-read whenever the connection or the gateway route
+ *  it mirrors into `$activeGatewayProfile` moves. */
 function useDraftOwner(): DraftOwner {
   const route = useStore($newChatRoute)
   const newChatProfile = useStore($newChatProfile)
   const newChatConnection = useStore($newChatConnectionId)
+  const legacyProfile = useStore($legacyNewChatProfile)
   const activeProfile = useStore($activeGatewayProfile)
-  const activeConnection = useStore($activeConnectionId)
+  const activeConnection = useStoresSelector([$activeConnectionId, $activeGatewayProfile], activeGatewayConnectionId)
 
   return useMemo(
     () =>
-      resolveDraftOwner({
+      draftOwnerFrom({
         activeConnection,
         activeProfile,
+        legacyProfile,
         newChatConnection,
         newChatProfile,
         route
       }),
-    [activeConnection, activeProfile, newChatConnection, newChatProfile, route]
+    [activeConnection, activeProfile, legacyProfile, newChatConnection, newChatProfile, route]
   )
 }
 

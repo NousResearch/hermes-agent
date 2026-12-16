@@ -393,7 +393,8 @@ export const $newChatConnectionId = atom<null | string>(null)
 // A saved null default explicitly chooses the legacy profile door even while
 // a remote source is still active. Ordinary profile picks retain their existing
 // source policy; only this pinned intent suppresses the ambient fallback.
-let legacyNewChatProfile: null | string = null
+// An atom (not a module variable) so a subscribed owner snapshot sees the pin.
+export const $legacyNewChatProfile = atom<null | string>(null)
 
 // Bumped by every new-chat owner intent (each one captures its source). Async
 // work that re-homes the draft late compares it to tell a newer intent from
@@ -419,7 +420,7 @@ export function invalidateNewChatIntent(): void {
  *  pick, see profilePickConnectionId) pass the source that door uses. */
 export function captureNewChatSource(connectionId: null | string = activeGatewayConnectionId()): void {
   invalidateNewChatIntent()
-  legacyNewChatProfile = null
+  $legacyNewChatProfile.set(null)
   $newChatConnectionId.set(connectionId)
 }
 
@@ -428,15 +429,19 @@ export function pinLegacyNewChatProfile(profile: string): void {
   $newChatProfile.set(target)
   $newChatRoute.set(null)
   captureNewChatSource(null)
-  legacyNewChatProfile = target
+  $legacyNewChatProfile.set(target)
 }
 
 export function isLegacyNewChatProfile(profile: string): boolean {
+  return legacyPinHolds(newChatOwnerSnapshot(), profile)
+}
+
+function legacyPinHolds(snapshot: NewChatOwnerSnapshot, profile: string): boolean {
   return (
-    legacyNewChatProfile === normalizeProfileKey(profile) &&
-    $newChatProfile.get() === legacyNewChatProfile &&
-    $newChatRoute.get() === null &&
-    $newChatConnectionId.get() === null
+    snapshot.legacyProfile === normalizeProfileKey(profile) &&
+    snapshot.newChatProfile === snapshot.legacyProfile &&
+    snapshot.route === null &&
+    snapshot.newChatConnection === null
   )
 }
 
@@ -453,16 +458,16 @@ export function isLegacyNewChatProfile(profile: string): boolean {
  * Keep Default on `local` so This-device home stays on This device.
  */
 function profilePickConnectionId(profile?: string): null | string {
-  const connectionId = activeGatewayConnectionId()
+  return pickConnectionOn(activeGatewayConnectionId(), profile ?? $newChatProfile.get())
+}
 
+function pickConnectionOn(connectionId: null | string, profile: null | string): null | string {
   if (connectionId && connectionId !== LOCAL_CONNECTION_ID) {
     return connectionId
   }
 
   if (connectionId === LOCAL_CONNECTION_ID) {
-    const key = normalizeProfileKey(profile ?? $newChatProfile.get())
-
-    return key === 'default' ? LOCAL_CONNECTION_ID : null
+    return normalizeProfileKey(profile) === 'default' ? LOCAL_CONNECTION_ID : null
   }
 
   return null
@@ -479,22 +484,58 @@ function profilePickConnectionId(profile?: string): null | string {
  * the same registry entry. A legacy profile-only activation yields null.
  */
 export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute | null {
-  const explicit = $newChatRoute.get()
+  return resolveNewChatOwnerRouteFrom(newChatOwnerSnapshot(), forProfile)
+}
+
+/** Every value `resolveNewChatOwnerRoute` decides from. */
+export interface NewChatOwnerSnapshot {
+  /** The registry source the user is looking at (`activeGatewayConnectionId`). */
+  activeConnection: null | string
+  activeProfile: string
+  /** The profile a saved null default pinned to the legacy door (`pinLegacyNewChatProfile`). */
+  legacyProfile: null | string
+  /** The source captured with the profile pick. */
+  newChatConnection: null | string
+  newChatProfile: null | string
+  /** An explicit agent route. */
+  route: AgentProfileRoute | null
+}
+
+/** The live values the new-chat owner resolves from. */
+export function newChatOwnerSnapshot(): NewChatOwnerSnapshot {
+  return {
+    activeConnection: activeGatewayConnectionId(),
+    activeProfile: $activeGatewayProfile.get(),
+    legacyProfile: $legacyNewChatProfile.get(),
+    newChatConnection: $newChatConnectionId.get(),
+    newChatProfile: $newChatProfile.get(),
+    route: $newChatRoute.get()
+  }
+}
+
+/** The new-chat owner policy over a snapshot: the one home of its rules.
+ *  Pure, so a React caller passing subscribed values recomputes whenever any
+ *  of them moves (a machine switch that keeps the profile included). */
+export function resolveNewChatOwnerRouteFrom(
+  snapshot: NewChatOwnerSnapshot,
+  forProfile?: string
+): AgentProfileRoute | null {
+  const explicit = snapshot.route
 
   if (explicit && (!forProfile || normalizeProfileKey(explicit.profile) === normalizeProfileKey(forProfile))) {
     return explicit
   }
 
-  const intentProfile = forProfile ? normalizeProfileKey(forProfile) : $newChatProfile.get()
+  const intentProfile = forProfile ? normalizeProfileKey(forProfile) : snapshot.newChatProfile
 
-  if (intentProfile && isLegacyNewChatProfile(intentProfile)) {
+  if (intentProfile && legacyPinHolds(snapshot, intentProfile)) {
     return null
   }
 
   const connectionId = (
     (intentProfile
-      ? ($newChatConnectionId.get() ?? profilePickConnectionId(intentProfile))
-      : activeGatewayConnectionId()) ?? ''
+      ? (snapshot.newChatConnection ?? pickConnectionOn(snapshot.activeConnection, intentProfile))
+      : snapshot.activeConnection) ?? ''
   ).trim()
 
   if (!connectionId) {
@@ -503,7 +544,7 @@ export function resolveNewChatOwnerRoute(forProfile?: string): AgentProfileRoute
 
   return {
     connectionId,
-    profile: normalizeProfileKey(intentProfile || $activeGatewayProfile.get())
+    profile: normalizeProfileKey(intentProfile || snapshot.activeProfile)
   }
 }
 

@@ -6,8 +6,10 @@ import { $workspaceIsPage } from '@/app/routes'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $draftTitles } from '@/store/composer'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
+import type * as GatewayStore from '@/store/gateway'
 import { $activeGatewayProfile, $newChatConnectionId, $newChatProfile, $newChatRoute } from '@/store/profile'
 import {
+  $connection,
   $sessions,
   $unlistedSessionOwnerRows,
   rotateFreshDraftKey,
@@ -31,9 +33,19 @@ import {
   useProvisionalChats
 } from './provisional-chats'
 
+// The registry's active source is not an atom; tests move it by hand.
+const registrySource = vi.hoisted(() => ({ current: null as null | string }))
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof GatewayStore>()),
+  activeGatewayConnectionId: () => registrySource.current
+}))
+
 const LABEL = 'Untitled chat'
 
 const reset = () => {
+  registrySource.current = null
+  $connection.set(null)
   setFreshDraftReady(false)
   $workspaceIsPage.set(false)
   $newChatRoute.set(null)
@@ -245,6 +257,27 @@ describe('provisional new-chat rows (HADESK-587)', () => {
 
     act(() => $newChatConnectionId.set('local'))
     expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+  })
+
+  // No pick at all: the ambient owner is the registry's active source, which
+  // is not an atom. Switching machines while both serve `default` must still
+  // refile the row, exactly as the canonical resolver reports it.
+  it('follows the ambient machine switch under the same profile', () => {
+    setFreshDraftReady(true)
+    registrySource.current = 'studio-box'
+    $connection.set({ connectionId: 'studio-box' } as never)
+
+    const { result } = renderHook(() => useProvisionalChats())
+
+    expect(result.current).toMatchObject([{ connection_id: 'studio-box', profile: 'default' }])
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'studio-box' }])
+
+    act(() => {
+      registrySource.current = 'local'
+      $connection.set({ connectionId: 'local' } as never)
+    })
+    expect(result.current).toMatchObject([{ connection_id: 'local', profile: 'default' }])
+    expect(collectCurrentProvisionalChats(LABEL)).toMatchObject([{ connection_id: 'local' }])
   })
 })
 

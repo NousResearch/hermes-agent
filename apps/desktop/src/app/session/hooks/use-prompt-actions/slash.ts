@@ -35,6 +35,7 @@ import { noteCommittedDraftOwner } from '@/store/draft-url-sync'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { applyGoalStatusText } from '@/store/goals'
 import { dismissNotification, notify, notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
+import { notePetAsk } from '@/store/pet-ask'
 import { setPetScale } from '@/store/pet-gallery'
 import { $petGenInput, openPetGenerate } from '@/store/pet-generate'
 import {
@@ -1380,6 +1381,47 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             }
 
             setPetScale(requestGateway, value)
+
+            return
+          }
+
+          // `/pet ask <question>` — the pet answers about this conversation out
+          // loud, in its speech bubble. It rides the same side-question RPC as
+          // /btw (a snapshot of the live session; the conversation itself is
+          // untouched); noting the task id marks the btw.complete answer for
+          // the bubble echo (gateway-event/status.ts). The Q + A still land in
+          // the transcript as a normal btw record.
+          if (lower === 'ask') {
+            const question = ctx.arg.trim().slice(sub.length).trim()
+
+            const resolved = await withSlashOutput(ctx)
+
+            if (!resolved) {
+              return
+            }
+
+            if (!question) {
+              resolved.render('Usage: /pet ask <question> — the pet answers from a snapshot of this conversation.')
+
+              return
+            }
+
+            try {
+              const result = await requestGateway<{ task_id?: string }>('prompt.btw', {
+                session_id: resolved.sessionId,
+                text: question
+              })
+
+              if (result.task_id) {
+                notePetAsk(result.task_id)
+              }
+
+              resolved.render(
+                result.task_id ? `pet ${result.task_id} — the pet is answering…` : 'the pet is answering…'
+              )
+            } catch (err) {
+              resolved.render(`error: ${err instanceof Error ? err.message : String(err)}`)
+            }
 
             return
           }

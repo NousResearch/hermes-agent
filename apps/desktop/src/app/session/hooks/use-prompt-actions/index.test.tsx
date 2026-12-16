@@ -16,6 +16,7 @@ import { requestGatewayForAgent } from '@/store/gateway'
 import { $goalsBySession, setSessionGoal } from '@/store/goals'
 import { $hudMode } from '@/store/hud'
 import { $notifications, clearNotifications } from '@/store/notifications'
+import { resetPetAsks, takePetAsk } from '@/store/pet-ask'
 import { $cronRunReadOnlyVerdicts } from '@/store/read-only-transcript'
 import {
   $busy,
@@ -1320,6 +1321,69 @@ describe('usePromptActions /btw', () => {
 
     expect(requestGateway).toHaveBeenCalledWith('slash.exec', expect.objectContaining({ command: 'btw anything' }))
     expect(renderedSeedTexts(seeds).some(text => text.includes('legacy gateway'))).toBe(true)
+  })
+})
+
+describe('usePromptActions /pet ask', () => {
+  afterEach(() => {
+    resetPetAsks()
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  // The pet's answer rides /btw's side-question RPC; the noted task id is what
+  // routes the btw.complete answer into the pet's speech bubble.
+  it('routes through prompt.btw (not slash.exec) and notes the task id for the bubble echo', async () => {
+    const seeds: Record<string, unknown>[] = []
+
+    const requestGateway = vi.fn(async (method: string) => {
+      if (method === 'prompt.btw') {
+        return { task_id: 'btw_pet01' } as never
+      }
+
+      return {} as never
+    })
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={s => seeds.push(s)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    await handle!.submitText('/pet ask what did we just discuss?')
+
+    expect(requestGateway).toHaveBeenCalledWith('prompt.btw', {
+      session_id: RUNTIME_SESSION_ID,
+      text: 'what did we just discuss?'
+    })
+    expect(requestGateway).not.toHaveBeenCalledWith('slash.exec', expect.anything())
+    expect(takePetAsk('btw_pet01')).toBe(true)
+    expect(renderedSeedTexts(seeds).some(text => text.includes('btw_pet01'))).toBe(true)
+  })
+
+  it('renders usage for a bare /pet ask', async () => {
+    const seeds: Record<string, unknown>[] = []
+
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness
+        onReady={h => (handle = h)}
+        onSeedState={s => seeds.push(s)}
+        refreshSessions={async () => undefined}
+        requestGateway={requestGateway}
+      />
+    )
+
+    await handle!.submitText('/pet ask')
+
+    expect(requestGateway).not.toHaveBeenCalledWith('prompt.btw', expect.anything())
+    expect(renderedSeedTexts(seeds).some(text => text.includes('Usage: /pet ask'))).toBe(true)
   })
 })
 

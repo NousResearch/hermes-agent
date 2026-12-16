@@ -2,6 +2,9 @@ import type { GatewayEvent } from '@hermes/shared'
 import { act, cleanup } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { notePetAsk, resetPetAsks, takePetAsk } from '@/store/pet-ask'
+import { $petPluginMessage, resetPetPluginMessages } from '@/store/pet-plugin-messages'
+
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
 
 const SID = 'session-1'
@@ -23,11 +26,15 @@ function lastMessage(id = SID) {
 
 describe('btw.complete event', () => {
   beforeEach(() => {
+    resetPetAsks()
+    resetPetPluginMessages()
     mountStream()
   })
 
   afterEach(() => {
     cleanup()
+    resetPetAsks()
+    resetPetPluginMessages()
     vi.restoreAllMocks()
   })
 
@@ -54,5 +61,21 @@ describe('btw.complete event', () => {
     emit('btw.complete', { task_id: 'btw_1', question: 'q', text: '   ' })
 
     expect(lastMessage()).toBeUndefined()
+  })
+
+  // `/pet ask` rides prompt.btw; the noted task id is what makes THIS event
+  // speak through the pet's bubble instead of staying transcript-only.
+  it('echoes a /pet ask answer to the pet bubble and consumes the task id', () => {
+    notePetAsk('btw_ab12cd')
+    emit('btw.complete', { task_id: 'btw_ab12cd', question: 'what did we do?', text: 'We refactored the parser.' })
+
+    expect($petPluginMessage.get()?.text).toContain('We refactored the parser.')
+    expect(takePetAsk('btw_ab12cd')).toBe(false)
+  })
+
+  it('leaves a plain /btw answer out of the pet bubble', () => {
+    emit('btw.complete', { task_id: 'btw_plain', text: 'transcript only' })
+
+    expect($petPluginMessage.get()).toBeNull()
   })
 })

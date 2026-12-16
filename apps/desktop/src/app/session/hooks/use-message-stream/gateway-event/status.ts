@@ -23,7 +23,9 @@ import { applyGoalStatusText } from '@/store/goals'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { isDiskFullErrorMessage, notify, notifyError } from '@/store/notifications'
 import { requestDesktopOnboarding } from '@/store/onboarding'
-import { flashPetActivity, setPetActivity } from '@/store/pet'
+import { $petInfo, flashPetActivity, setPetActivity } from '@/store/pet'
+import { PET_ASK_BUBBLE_MAX_CHARS, PET_ASK_BUBBLE_TTL_MS, takePetAsk } from '@/store/pet-ask'
+import { sayPetMessage } from '@/store/pet-plugin-messages'
 import { clearAllPrompts } from '@/store/prompts'
 import { setTurnStartedAt } from '@/store/session'
 import { clearActiveSessionTodos } from '@/store/todos'
@@ -292,6 +294,15 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
       const id = noticeId('btw-complete', event, taskId)
       appendNoticeOnce(deps, sessionId, { at: occurredAt, id, text: `${header}\n${text}` })
+
+      // A `/pet ask` answer also speaks through the pet's bubble — its task id
+      // was noted when the question went out; a plain /btw stays transcript-only.
+      if (taskId && takePetAsk(taskId)) {
+        sayPetMessage('pet', $petInfo.get().displayName?.trim() || 'Pet', text, {
+          maxChars: PET_ASK_BUBBLE_MAX_CHARS,
+          ttlMs: PET_ASK_BUBBLE_TTL_MS
+        })
+      }
     }
 
     return true

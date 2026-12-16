@@ -31,6 +31,9 @@ export interface PetSayOptions {
   tone?: PetMessageTone
   /** How long the line stays up, in ms. Clamped to 1 s – 30 s; default 6 s. */
   ttlMs?: number
+  /** Character cap for this line, clamped to 1 – 500; defaults to
+   *  `PET_MESSAGE_MAX_CHARS` (the plugin-line budget). */
+  maxChars?: number
 }
 
 /** One live plugin line. Plain data so it can cross to the overlay window. */
@@ -54,6 +57,9 @@ export const PET_MESSAGE_MAX_TTL_MS = 30_000
 export const PET_MESSAGE_MAX_PER_PLUGIN = 3
 export const PET_MESSAGE_RATE_LIMIT = 10
 export const PET_MESSAGE_RATE_WINDOW_MS = 10_000
+
+/** Hard ceiling for a per-line `maxChars` override. */
+const PET_MESSAGE_MAX_LINE_CHARS = 500
 
 const TONES: ReadonlySet<PetMessageTone> = new Set(['error', 'info', 'wait'])
 
@@ -131,7 +137,10 @@ export function sayPetMessage(
   text: unknown,
   options: PetSayOptions = {}
 ): () => void {
-  const clean = sanitizePetText(text)
+  const clean = sanitizePetText(
+    text,
+    Math.min(PET_MESSAGE_MAX_LINE_CHARS, Math.max(1, options.maxChars ?? PET_MESSAGE_MAX_CHARS))
+  )
 
   if (!clean) {
     return noop

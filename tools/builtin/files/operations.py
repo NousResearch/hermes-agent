@@ -25,6 +25,7 @@ from terminal_backends.config import _is_container_backend, translate_mounted_ho
 from terminal_backends.environment import FileFetchError, env_uses_host_filesystem
 from terminal_backends.local import _IS_WINDOWS, _bash_safe_path, _cwd_usable, msys_drive_to_windows
 from tools import results as _results
+from tools.user_device.routes import current_machine_shell
 from tools.builtin.files.binary import has_binary_extension
 from agent.file_safety import get_write_denied_error
 from tools.builtin.files.models import (
@@ -243,10 +244,13 @@ class Shell:
     def cwd(self) -> str:
         """Live backend working directory (never cached across commands).
 
-        Every ``run`` prefers the LIVE ``env.cwd`` so a ``cd`` run via the terminal tool is
+        Outside named SSH machines, ``run`` prefers the LIVE ``env.cwd`` so a terminal ``cd`` is
         picked up immediately; ``init_cwd`` is only a fallback for envs that don't track cwd
         (using it for every call once made patches "succeed" with a plausible diff while
         landing in the wrong directory)."""
+        # A shared SSH environment's live cwd may belong to a sibling command.
+        if (shell := current_machine_shell.get()) and getattr(self.env, "env_type", None) == "ssh":
+            return shell.cwd
         return getattr(self.env, "cwd", None) or self.init_cwd
 
     @property

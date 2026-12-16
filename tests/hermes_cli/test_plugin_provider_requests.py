@@ -377,6 +377,41 @@ def test_nous_refresh_inside_the_call_also_bypasses_environment_proxies(monkeypa
     assert result.status == 200
 
 
+def _connectors_jwt() -> str:
+    seg = _seg
+    return f"{seg({'alg': 'none'})}.{seg({'exp': int(time.time()) + 3600, 'scope': 'connectors:invoke'})}.sig"
+
+
+@pytest.mark.parametrize("held", ["none", "expired"])
+def test_nous_guest_mint_inside_the_call_also_bypasses_environment_proxies(monkeypatch, held):
+    """A guest with no live connectors token is minted one by the resolver: that POST carries the
+    guest's ``anon_`` credential, so on a plaintext loopback Portal it must reach the Portal directly."""
+    from hermes_cli import auth
+
+    monkeypatch.setattr(auth, "_RESOLVE_TOKEN_CACHE", {})
+    minted = _connectors_jwt()
+    token_reply = json.dumps({"access_token": minted, "expires_in": 3600})
+    issuer, proxy = _Stub(routes={"/api/anonymous/token": token_reply.encode()}), _Stub()
+    monkeypatch.setenv("HERMES_PORTAL_BASE_URL", issuer.url)
+    _proxy_env(monkeypatch, proxy.url)
+    guest = {"auth_method": "anonymous", "client_id": "nas-anonymous", "anon_token": "anon_synthetic"}
+    if held == "expired":
+        guest["connectors_token"] = {"access_token": "expired-connectors-token",
+                                     "expires_at": "2000-01-01T00:00:00+00:00"}
+    (_home() / "auth.json").write_text(json.dumps({"version": 1, "providers": {"nous": guest}}))
+    try:
+        result = _plugin(declares=True, provider="nous").mint(issuer.url + "/api/home-servers")
+    finally:
+        issuer.close()
+        proxy.close()
+
+    assert proxy.seen == []
+    assert [seen["path"] for seen in issuer.seen] == ["/api/anonymous/token", "/api/home-servers"]
+    assert json.loads(issuer.seen[0]["body"])["token"] == "anon_synthetic"
+    assert issuer.seen[1]["headers"]["Authorization"] == f"Bearer {minted}"
+    assert result.status == 200
+
+
 def test_nous_refresh_over_https_still_honours_environment_proxies(monkeypatch):
     """Positive control: an HTTPS Portal's refresh still goes through the configured proxy (as a tunnel)."""
     import httpx

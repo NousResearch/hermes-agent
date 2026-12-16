@@ -9,6 +9,7 @@ admission's execution only, never for a later turn.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import TypeGuard
 
 from persistence.core.errors import AuthorityRefusal
 
@@ -22,7 +23,7 @@ def submit_cli_turn_fields(params):
     return {key: params[key] for key in _SUBMIT_FIELDS if key in params}
 
 
-def _dollars(value):
+def _dollars(value: object) -> TypeGuard[int | float]:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 

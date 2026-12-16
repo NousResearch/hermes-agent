@@ -180,6 +180,7 @@ def _zai_coded_error(code: str, message: str):
 _ZAI_CODING_URL = "https://api.z.ai/api/coding/paas/v4"
 
 
+@pytest.mark.real_retry_backoff
 @pytest.mark.parametrize("model", ["glm-5.3-flash", "glm-5.3-flashx", "glm-5.4"])
 def test_zai_1302_request_frequency_limit_gets_long_backoff(model):
     from agent.retry_utils import adaptive_rate_limit_backoff, is_zai_coding_overload_error
@@ -216,3 +217,10 @@ def test_zai_1302_without_parsed_body_matches_on_message():
 
     err = _Err("Error code: 429 - {'error': {'code': '1302', 'message': 'Rate limit reached for requests'}}")
     assert is_zai_coding_overload_error(base_url=_ZAI_CODING_URL, model="glm-5.3-flash", error=err)
+
+
+def test_zai_1302_on_china_coding_endpoint_gets_long_backoff():
+    from agent.retry_utils import is_zai_coding_overload_error
+    err = _zai_coded_error("1302", "您的账户已达到速率限制，请您控制请求频率")
+    assert is_zai_coding_overload_error(
+        base_url="https://open.bigmodel.cn/api/coding/paas/v4", model="glm-5.3-flash", error=err)

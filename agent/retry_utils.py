@@ -29,6 +29,8 @@ _jitter_lock = threading.Lock()
 # inside it and a long-running agent dies in under ten seconds. Any Coding Plan model can get it.
 _ZAI_CODING_OVERLOAD_LONG_BACKOFF = (30.0, 60.0, 90.0, 120.0)
 _ZAI_CODING_OVERLOAD_SHORT_ATTEMPTS = 3
+# International and China Coding Plan endpoints; setup auto-detects either one.
+_ZAI_CODING_ENDPOINTS = ("api.z.ai/api/coding/paas/v4", "open.bigmodel.cn/api/coding/paas/v4")
 
 
 def parse_retry_after_seconds(value_or_headers: Any) -> Optional[float]:
@@ -167,7 +169,8 @@ def is_zai_coding_throttle_error(*, base_url: str | None, model: str | None, err
     not refill a quota."""
     if getattr(error, "status_code", None) != 429:
         return False
-    if "api.z.ai/api/coding/paas/v4" not in (base_url or "").lower():
+    url = (base_url or "").lower()
+    if not any(endpoint in url for endpoint in _ZAI_CODING_ENDPOINTS):
         return False
     code = _zai_error_code(error)
     if code == "1302" or (code is None and "rate limit reached for requests" in _error_text(error)):

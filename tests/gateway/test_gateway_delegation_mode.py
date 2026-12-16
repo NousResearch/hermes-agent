@@ -292,6 +292,145 @@ async def test_quiet_chat_stop_reaches_the_detached_child(monkeypatch):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("busy", "voice"), [("interrupt", False), ("steer", False), ("steer", True)])
+async def test_attached_child_survives_follow_up_and_gets_only_steering(monkeypatch, tmp_path, busy, voice):
+    async with _held_billing_audit(monkeypatch, inline=True, busy=busy) as audit:
+        chat, runner, srv, _, send, drain, release = audit
+        follow_up = "What is the payroll cutoff?"
+        if voice:
+            async def transcribe(path, *_):
+                return follow_up, follow_up
+
+            monkeypatch.setattr(runner, "_transcribe_one_clip", transcribe)
+            monkeypatch.setattr(runner, "_should_echo_stt_transcripts", lambda: False)
+            await chat.handle_message(_voice_question(tmp_path, chat))
+        else:
+            await send(follow_up, "2")
+        await async_wait_until(lambda: bool(chat.sent), timeout=10)
+        assert len(chat.sent) == 1
+        receipt = chat.sent[0].lower()
+        if busy == "steer":
+            assert "buffered" in receipt and "checkpoint" in receipt and "queued" not in receipt
+        else:
+            assert "queued" in receipt and "subagent" in receipt and "/busy interrupt" not in receipt
+        release.set()
+        await drain()
+        child_requests = [r["body"]["messages"] for r in srv.requests if r["kind"] == "main" and GOAL in _first_user_text(r)]
+        assert any(follow_up in str(messages[-1]) for messages in child_requests) == (busy == "steer")
+        if busy == "steer":
+            assert any(m["role"] == "tool" and '"todos"' in str(m.get("content")) for m in child_requests[-1])
+        assert chat.sent[1:] == ([ANSWER] if busy == "steer" else [ANSWER, "Payroll closes Friday."])
+
+
+def _voice_question(tmp_path, chat):
+    source = SessionSource(platform=chat.platform, chat_id="c1", chat_type="dm", user_id="u1")
+    voice = tmp_path / "note.ogg"
+    voice.write_bytes(b"OggS")
+    return MessageEvent(text="", source=source, message_id="2", message_type=MessageType.VOICE,
+                        media_urls=[str(voice)], media_types=["audio/ogg"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["runner", "adapter", "durable", "settling", "stop", "new"])
+async def test_voice_steer_outlives_turn(monkeypatch, tmp_path, route):
+    """A settled agent still accepts steer() and would replay it on the next unrelated turn."""
+    from gateway.run_inbound_transcription import transcript_note
+
+    async with _held_billing_audit(monkeypatch, inline=True, busy="steer", durable=route == "durable") as audit:
+        chat, runner, srv, _, send, drain, release = audit
+        event = _voice_question(tmp_path, chat)
+        key = runner._session_key_for_source(event.source)
+        owner = runner._running_agents[key]
+        question = "What is the payroll cutoff?"
+        clips, commands = [], []
+        settled, finish = threading.Event(), threading.Event()
+        if route == "settling":
+            settle = owner._settle_turn_end_steer
+
+            def hold_after_drain():
+                result = settle()
+                settled.set()
+                assert finish.wait(20)
+                return result
+
+            monkeypatch.setattr(owner, "_settle_turn_end_steer", hold_after_drain)
+
+        async def transcribe(path, *_):
+            clips.append(path)
+            release.set()
+            if route == "settling":
+                assert await asyncio.to_thread(settled.wait, 15)
+            else:
+                await async_wait_until(lambda: key not in runner._running_agents, timeout=15)
+            if route in {"stop", "new"}:
+                await drain()
+                await send(f"/{route}", "reset")
+                await drain()
+                commands.extend(chat.sent)
+                chat.sent.clear()
+            return question, transcript_note(question, path)
+
+        monkeypatch.setattr(runner, "_transcribe_one_clip", transcribe)
+        monkeypatch.setattr(runner, "_should_echo_stt_transcripts", lambda: route in {"stop", "new"})
+        deliver = runner._handle_message if route in {"runner", "stop", "new"} else chat.handle_message
+        try:
+            result = await deliver(event)
+        finally:
+            finish.set()
+        await drain()
+        first = chat.sent[:] + ([result] if result else [])
+        chat.sent.clear()
+        boundary = len(srv.requests)
+        await send("What's the weather?", "3")
+        await drain()
+        assert chat.sent == ["Forecast: rain."], (first, chat.sent)
+        weather, = [r for r in srv.requests[boundary:] if r["kind"] == "main"]
+        assert "What's the weather?" in str(weather["body"]["messages"][-1])
+        inputs = [str(r["body"]["messages"][-1]["content"]) for r in srv.requests[:boundary] if r["kind"] == "main"]
+        questions = [text for text in inputs if question in text]
+        assert len(clips) == 1 and runner._queue_depth(key, adapter=chat) == 0
+        if route in {"stop", "new"}:
+            assert len(commands) == 2 and commands[0] == ANSWER, commands
+            assert not questions and not first, (commands, first)
+        else:
+            assert len(questions) == 1 and "[User sent audio:" in questions[0]
+            if route == "settling":
+                assert settled.is_set() and "queued" in first.pop(0).lower()
+            assert first == [ANSWER, "Payroll closes Friday."]
+
+
+@pytest.mark.asyncio
+async def test_voice_steer_after_last_runner_drain(monkeypatch, tmp_path):
+    """A direct caller has no adapter task to drain input received during stream cleanup."""
+    async with _held_billing_audit(monkeypatch, inline=True, busy="steer", direct=True) as audit:
+        chat, runner, _, _, _, drain, release = audit
+        voice = _voice_question(tmp_path, chat)
+        cleanup = runner._run_agent_cleanup_turn_tasks
+        drained, resume = asyncio.Event(), asyncio.Event()
+
+        async def hold_cleanup(*args, **kwargs):
+            drained.set()
+            await resume.wait()
+            await cleanup(*args, **kwargs)
+
+        async def transcribe(*_):
+            release.set()
+            await asyncio.wait_for(drained.wait(), 10)
+            asyncio.get_running_loop().call_soon(resume.set)
+            return "What is the payroll cutoff?", "What is the payroll cutoff?"
+
+        monkeypatch.setattr(runner, "_run_agent_cleanup_turn_tasks", hold_cleanup)
+        monkeypatch.setattr(runner, "_transcribe_one_clip", transcribe)
+        monkeypatch.setattr(runner, "_should_echo_stt_transcripts", lambda: False)
+        try:
+            reply = await asyncio.wait_for(runner._handle_message(voice), 20)
+        finally:
+            resume.set()
+        await drain()
+        assert reply == "Payroll closes Friday." and not chat.sent, chat.sent
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["requested-update", "question", "answer", "failure", "mixed", "with-text"])
 async def test_quiet_dispatch_can_continue_for_real_content(monkeypatch, dispatches, reason):
     answer = {

@@ -3445,14 +3445,6 @@ class GatewayRunner(
     # a stuck agent + rapid-fire user must not grow the overflow list unboundedly.
     _BUSY_QUEUE_MAX_PENDING = 32
 
-    @dataclasses.dataclass
-    class _BusySteerOutcome:
-        effective_mode: str
-        demoted_for_subagents: bool
-        demoted_for_compression: bool
-        steered: bool
-        redirected: bool
-
     # Worker bound for _cleanup_agent_resources: sync, can block long (subprocess teardown, memory IO).
     _CLEANUP_TIMEOUT_S = 30.0
 

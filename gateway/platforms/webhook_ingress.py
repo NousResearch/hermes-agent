@@ -245,6 +245,11 @@ async def _admit_native(authority, event, *, original=None, after_prepare=None):
     from gateway.session_authority import messaging_admission
     event._relay_arrival = original._relay_arrival  # a hook may have rebuilt the event
     _check_arrival(authority, original)
+    if getattr(event, '_gateway_pending_stt_clips', None):
+        # A missed busy steer paid for STT. The FIFO restores a fresh event and
+        # checks the same reader position again after this off-thread handoff.
+        from gateway.run_inbound_transcription import hand_prepared_voice_to_turn
+        await asyncio.to_thread(hand_prepared_voice_to_turn, event)
     token = messaging_admission.set(True)
     try:
         return await authority.admit_native(event, after_prepare=after_prepare)

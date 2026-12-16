@@ -115,6 +115,16 @@ def _ic_lock(agent, attr: str):
     return contextlib.nullcontext() if lock is None else lock
 
 
+def steer_before_settlement(agent, text: str) -> bool:
+    """A busy gateway steer must beat the final drain. Ordinary steer() also accepts
+    between-turn input, which would leave this message on a cached agent until its next use."""
+    with _ic_lock(agent, "_pending_redirect_lock"):
+        turn_id = getattr(agent, "_current_turn_id", None)
+        if turn_id and turn_id == getattr(agent, "_settled_steer_turn_id", None):
+            return False
+        return bool(agent.steer(text))
+
+
 def _ic_slot(agent, lock_attr: str, slot: str):
     """Read the pending-text ``slot`` guarded by ``lock_attr``. An initialized agent always has both
     attributes, so under the lock the slot is read directly and a missing one fails loud (a real bug);
@@ -384,6 +394,7 @@ class InterruptControlMixin:
         the steer already handed back. Any other interrupt hands back the ticketless steers and keeps
         ticketed transfers buffered for their owner's ``withdraw_steer``."""
         with _ic_lock(self, "_pending_redirect_lock"):
+            self._settled_steer_turn_id = getattr(self, "_current_turn_id", None)
             user_stop = is_user_stop(self)
             leftover = None if user_stop else self._drain_leftover_steer()
             _reset_interrupt_flags(self, preserve_redirect=False)

@@ -215,6 +215,70 @@ async def test_relay_message_read_after_stop_survives_fence_during_prepare(tmp_p
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command, later", [("/stop", False), ("/new", False), ("/stop", True), ("/new", True), (None, False)])
+async def test_relay_voice_read_order_during_busy_transcription(tmp_path, monkeypatch, command, later):
+    """Both orders reach STT before the command fences. Only a later voice gets a new turn."""
+    from gateway.relay.ws_transport import _event_from_wire
+    from gateway.run_inbound_transcription import transcript_note
+    from gateway.session_authority import admission_row
+    from gateway.session_envelope import restore_native
+    from tests.gateway.test_authority_busy_preempt_parity import _RunningAgent
+    from tests.waiting import async_wait_until
+
+    clip = tmp_path / 'question.ogg'
+    clip.write_bytes(b'OggS')
+    started, fenced = asyncio.Event(), asyncio.Event()
+    calls = []
+    async with _relay(tmp_path, monkeypatch) as (adapter, ws, outgoing, authority, _tasks):
+        runner = authority.runner
+        stop = runner._hm_stop_owner_turn
+
+        async def hold_stop(key, **kwargs):
+            await asyncio.wait_for(started.wait(), 10)
+            await stop(key, **kwargs)
+            fenced.set()
+
+        async def transcribe(path, *_):
+            calls.append(path)
+            started.set()
+            if command:
+                await asyncio.wait_for(fenced.wait(), 10)
+            return 'payroll', transcript_note('payroll', path)
+
+        async def localize(event):
+            if event.media_urls:
+                event.media_urls = [str(clip)]
+
+        monkeypatch.setattr(adapter, '_localize_inbound_media', localize)
+        monkeypatch.setattr(runner, '_hm_stop_owner_turn', hold_stop)
+        monkeypatch.setattr(runner, '_read_user_config', lambda: {'approvals': {'destructive_slash_confirm': False}})
+        monkeypatch.setattr(runner, '_effective_busy_input_mode', lambda source: 'steer')
+        monkeypatch.setattr(runner, '_transcribe_one_clip', transcribe)
+        monkeypatch.setattr(runner, '_should_echo_stt_transcripts', lambda: True)
+        chat = f'voice-{command}-{later}'
+        voice = _inbound('voice', chat, text='', message_type='voice', media_urls=['clip'],
+                         media=[{'url': 'clip', 'mime': 'audio/ogg'}])
+        key = runner._session_key_for_source(_event_from_wire(voice).source)
+        runner._session_state(key).turn.agent = agent = _RunningAgent()
+        frames = [voice]
+        if command:
+            frames.insert(0 if later else 1, _inbound('control', chat, text=command))
+        for frame in frames:
+            await ws.send(json.dumps({'type': 'inbound', 'event': frame, 'bufferId': frame['message_id']}) + '\n')
+        await async_wait_until(lambda: 'voice' in _acked(outgoing), timeout=15)
+        assert started.is_set() and (not command or fenced.is_set())
+        assert len(agent.steers) == (0 if command else 1)
+        rows = [row for sid in authority.sessions for row in authority.persistence.admissions.list(session_id=sid)]
+        assert [(row.request_id, row.status) for row in rows] == ([('voice', 'queued')] if later else [])
+        if later:
+            restored = restore_native(admission_row(rows[0])['payload'], runner)
+            text = await runner._prepare_inbound_message_text(event=restored, source=restored.source, history=[])
+            assert 'payroll' in text and '[User sent audio:' in text
+        assert len(calls) == 1
+        assert sum('payroll' in str(frame) for frame in outgoing) == (1 if later or not command else 0)
+
+
+@pytest.mark.asyncio
 async def test_rewritten_relay_stop_keeps_its_read_order(tmp_path, monkeypatch):
     from gateway.relay.ws_transport import _event_from_wire
     from gateway.session_ingress_context import relay_callback

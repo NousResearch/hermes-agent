@@ -141,6 +141,11 @@ class TestBusySessionAck:
             "third",
         ]
         agent.interrupt.assert_not_called()
+        from gateway.session_ingress import QUEUE_FULL_REPLY
+        runner._BUSY_QUEUE_MAX_PENDING = len(events)
+        extra = MessageEvent(text="fourth", source=source, message_id="m-4")
+        assert await GatewayRunner._handle_message(runner, extra) == QUEUE_FULL_REPLY
+        assert not extra._gateway_accepted
 
     @pytest.mark.asyncio
     async def test_sends_ack_when_agent_running(self):
@@ -219,11 +224,12 @@ class TestBusySessionAck:
         adapter._send_with_retry.assert_called_once()
         call_kwargs = adapter._send_with_retry.call_args
         content = call_kwargs.kwargs.get("content") or call_kwargs[1].get("content", "")
-        assert "Steered" in content or "steer" in content.lower()
+        assert "buffered" in content.lower() and "checkpoint" in content.lower()
         assert "Interrupting" not in content
 
     @pytest.mark.asyncio
-    async def test_steer_mode_transcribes_voice_before_injection(self, monkeypatch):
+    @pytest.mark.parametrize("priority", [False, True])
+    async def test_steer_mode_transcribes_voice_before_injection(self, monkeypatch, priority):
         """A busy voice follow-up is transcribed and steered, never queued."""
         import gateway.run as _gr
 
@@ -248,7 +254,10 @@ class TestBusySessionAck:
         agent.steer = MagicMock(return_value=True)
         runner._running_agents[sk] = agent
 
-        await runner._handle_active_session_busy_message(event, sk)
+        if priority:
+            await runner._hm_handle_running_session_message(event, event.source, sk)
+        else:
+            await runner._handle_active_session_busy_message(event, sk)
 
         runner._enrich_message_with_transcription.assert_awaited_once_with(
             "", ["/tmp/follow-up.ogg"], ANY
@@ -260,9 +269,25 @@ class TestBusySessionAck:
         agent.interrupt.assert_not_called()
         assert sk not in adapter._pending_messages
         content = adapter._send_with_retry.call_args.kwargs["content"]
-        assert "Steered" in content
+        assert "Steer buffered" in content
         assert "Queued" not in content
 
+
+    @pytest.mark.asyncio
+    async def test_incomplete_voice_steer_queues_the_whole_event_not_just_the_caption(self):
+        runner, _ = _make_runner()
+        runner._busy_input_mode = "steer"
+        event = _make_event(text="Use both notes")
+        event.message_type = MessageType.VOICE
+        event.media_urls, event.media_types = ["first.ogg", "second.ogg"], ["audio/ogg"] * 2
+        sk = build_session_key(event.source)
+        runner._running_agents[sk] = agent = MagicMock()
+        runner.adapters[event.source.platform] = adapter = _make_adapter()
+        runner._transcribe_and_echo_pending_voice = AsyncMock(return_value=("First note. Use both notes", ["First note."]))
+        await runner._handle_active_session_busy_message(event, sk)
+        agent.steer.assert_not_called()
+        assert adapter._pending_messages[sk] is event
+        assert "queued" in adapter._send_with_retry.call_args.kwargs["content"].lower()
 
     @pytest.mark.asyncio
     async def test_steer_mode_falls_back_to_queue_when_agent_rejects(self):
@@ -408,8 +433,102 @@ class TestBusySessionAck:
         assert str(sys.maxsize) not in content
 
 
-class TestBusySessionOnboardingHint:
-    """First-touch hint appended to the busy-ack the first time it fires."""
+class TestBusySessionReceipts:
+    """Receipts describe the actual disposition, not just the selected mode."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("command", ["/queue", "/steer"])
+    @pytest.mark.parametrize("full", [True, False])
+    async def test_explicit_queue_and_refused_steer_report_actual_admission(self, command, full):
+        from gateway.session_ingress import QUEUE_FULL_REPLY
+
+        runner, _ = _make_runner()
+        event = _make_event(f"{command} look at payroll")
+        sk = build_session_key(event.source)
+        runner._running_agents[sk] = agent = MagicMock(_active_children=[])
+        agent.steer.return_value = False
+        runner.adapters[event.source.platform] = adapter = _make_adapter()
+        if full:
+            runner._BUSY_QUEUE_MAX_PENDING = 1
+            adapter._pending_messages[sk] = _make_event("first")
+        handle = runner._busy_steer_command if command == "/steer" else runner._busy_queue_command
+        receipt = await handle(event, sk, event.source)
+        if full:
+            assert receipt == QUEUE_FULL_REPLY and runner._queue_depth(sk, adapter=adapter) == 1
+            return
+        assert "empty" not in receipt.lower() and "queued" in receipt.lower()
+        assert adapter._pending_messages[sk].text == "look at payroll"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("priority_voice", [False, True])
+    async def test_full_queue_does_not_claim_acceptance_or_interrupt(self, priority_voice):
+        from gateway.session_ingress import QUEUE_FULL_REPLY
+
+        runner, _ = _make_runner()
+        runner._busy_input_mode = "interrupt"
+        event = _make_event()
+        sk = build_session_key(event.source)
+        runner._running_agents[sk] = agent = MagicMock()
+        runner.adapters[event.source.platform] = adapter = _make_adapter()
+        runner._BUSY_QUEUE_MAX_PENDING = 1
+        adapter._pending_messages[sk] = first = _make_event("first")
+        if priority_voice:
+            event.message_type = MessageType.VOICE
+            event.media_urls, event.media_types = ["note.ogg"], ["audio/ogg"]
+            reply = await runner._hm_handle_running_session_message(event, event.source, sk)
+        else:
+            await runner._handle_active_session_busy_message(event, sk)
+            reply = adapter._send_with_retry.call_args.kwargs["content"]
+        assert adapter._pending_messages[sk] is first
+        agent.interrupt.assert_not_called()
+        assert reply == QUEUE_FULL_REPLY
+
+    @pytest.mark.asyncio
+    async def test_child_attaching_during_compression_lookup_prevents_interrupt(self):
+        runner, _ = _make_runner()
+        runner._busy_input_mode = "interrupt"
+        event = _make_event()
+        sk = build_session_key(event.source)
+        agent = MagicMock(_active_children=[], _active_children_lock=None)
+        runner._running_agents[sk] = agent
+        runner.adapters[event.source.platform] = adapter = _make_adapter()
+
+        async def lookup(_key):
+            agent._active_children.append(MagicMock())
+            return False
+
+        runner._session_has_compression_in_flight = lookup
+        await runner._handle_active_session_busy_message(event, sk)
+        agent.interrupt.assert_not_called()
+        assert adapter._pending_messages[sk] is event
+        assert "subagent" in adapter._send_with_retry.call_args.kwargs["content"].lower()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("mode", ["interrupt", "steer"])
+    @pytest.mark.parametrize("priority", [False, True])
+    async def test_busy_fallback_explains_the_saved_mode_without_suggesting_it(self, tmp_path, monkeypatch, mode, priority):
+        monkeypatch.setattr("gateway.run._hermes_home", tmp_path)
+        monkeypatch.setattr("gateway.run._load_gateway_config", dict)
+        runner, _ = _make_runner()
+        runner._busy_input_mode = mode
+        event = _make_event(text="another question")
+        sk = build_session_key(event.source)
+        agent = MagicMock(_active_children=[MagicMock()], _active_children_lock=None)
+        agent._active_children[0].steer.return_value = False
+        agent.steer.return_value = False
+        runner._running_agents[sk] = agent
+        runner.adapters[event.source.platform] = adapter = _make_adapter()
+        if priority:
+            await runner._hm_handle_running_session_message(event, event.source, sk)
+        else:
+            await runner._handle_active_session_busy_message(event, sk)
+        agent.interrupt.assert_not_called()
+        assert adapter._pending_messages[sk] is event
+        content = adapter._send_with_retry.call_args.kwargs["content"]
+        assert mode in content.lower() and "queued" in content.lower()
+        assert f"/busy {mode}" not in content
+        if mode == "interrupt":
+            assert "subagent" in content.lower() and "/stop" in content
 
     @pytest.mark.asyncio
     async def test_first_busy_ack_appends_interrupt_hint(self, tmp_path, monkeypatch):

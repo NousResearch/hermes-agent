@@ -31,13 +31,12 @@ PROFILE_BUILD_FLAG = "profile_build_offered"
 # applied so the message matches reality; "interrupt" is the default branch.
 _BUSY_INPUT_HINTS_GATEWAY = {
     "queue": (
-        "💡 First-time tip — I queued your message instead of interrupting. Send `/busy interrupt` to make new messages "
-        "stop the current task immediately, or `/busy status` to check. This notice won't appear again."
+        "💡 First-time tip — Send `/busy interrupt` to redirect work when possible, or `/busy status` "
+        "to check your setting. This notice won't appear again."
     ),
     "steer": (
-        "💡 First-time tip — I steered your message into the current run; it will arrive after the next tool "
-        "call instead of interrupting. Send `/busy interrupt` or `/busy queue` to change this, or `/busy "
-        "status` to check. This notice won't appear again."
+        "💡 First-time tip — Send `/busy queue` for a separate turn, `/busy interrupt` to redirect work "
+        "when possible, or `/busy status` to check. This notice won't appear again."
     ),
     "redirect": (
         "💡 First-time tip — I redirected the current run using your message. Completed work stays in "

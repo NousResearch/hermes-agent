@@ -174,11 +174,14 @@ def test_subdir_pin_records_source_identity_and_installs_requested_tree(
         identifier, force=False, ref=old_sha
     )
 
+    from hermes_cli.plugins_provenance import subdir_tree_digest
+
     assert (target / "value.txt").read_text() == "old"
     assert _metadata(home)["nested-demo"] == {
         "pinned": True,
         "revision": old_sha,
         "source": identifier,
+        "tree": subdir_tree_digest(target),  # the published subdirectory's code, for receipts
     }
 
 

@@ -7,10 +7,11 @@ import json
 import sqlite3
 import time
 from typing import Any, Optional
+from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import (
     _DB_PERSISTED_MARKER as _DB_PERSISTED_MARKER_KEY, MODEL_ONLY_DISPLAY_METADATA_KEY, split_user_originated_turn,
     sanitize_context, MESSAGE_UID, TOOL_CALL_UIDS, index_tool_call_uids, message_uid_or_none, resolve_tool_call_uid,
-    mint_uid, coalesce_tool_call_id, COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
+    COMPRESSED_SUMMARY_METADATA_KEY, INFLIGHT_TASK_RESTATEMENT, _INFLIGHT_TASK_REPLAY_HEADER,
     restates_inflight_request, sidecar_steer_text, STEER_DISPLAY_KIND,
 )
 from persistence.sqlite._state.common import _ended_by_compression, _json_or
@@ -235,11 +236,7 @@ def _stamp_tool_call_uids(msg: dict[str, Any], tool_calls: Any, batch_index: dic
     (``tool_call_uid_from_history``) or, on restore, from the preceding assistant row."""
     role = msg.get("role")
     if role == "assistant" and tool_calls:
-        uids = _tool_call_uid_map(msg)
-        for tc in tool_calls:
-            call_id = coalesce_tool_call_id(tc)
-            if call_id and call_id not in uids:
-                uids[call_id] = mint_uid()  # one per provider id: a repeat in one response shares it
+        uids = tool_call_uid_map(_tool_call_uid_map(msg), tool_calls)
         if uids:
             msg[TOOL_CALL_UIDS] = uids
         index_tool_call_uids(batch_index, msg)  # this row's ids shadow any earlier occurrence's

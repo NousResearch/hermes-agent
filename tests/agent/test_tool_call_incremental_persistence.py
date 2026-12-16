@@ -1033,6 +1033,35 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
 
 
+@pytest.mark.parametrize("extend_retry", [False, True])
+def test_lost_ack_keeps_a_late_result_paired_with_its_request(tmp_path, monkeypatch, extend_retry):
+    agent = _make_agent()
+    sid = "late-result"
+    db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
+    append = type(db.messages).append_batch
+
+    def lose_ack(repo, *args, **kwargs):
+        append(repo, *args, **kwargs)
+        raise sqlite3.OperationalError("database is locked")
+
+    call = {"id": "a", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+    request: dict = {"role": "assistant", "content": None, "tool_calls": [call, dict(call, id="b")]}
+    messages = [request, make_tool_result_message("read_file", "first", "a")]
+    with monkeypatch.context() as scoped:
+        scoped.setattr(type(db.messages), "append_batch", lose_ack)
+        assert agent._flush_messages_to_session_db(messages) is False
+    if not extend_retry:
+        assert agent._flush_messages_to_session_db(messages)
+    messages.append(make_tool_result_message("read_file", "second", "b"))
+    assert agent._flush_messages_to_session_db(messages)
+    saved, first, second = transcript_rows(db, sid)
+    assert saved["role"] == "assistant"
+    ids = request["_tool_call_uids"]
+    assert ids["a"] != ids["b"]
+    assert first["tool_call_uid"] == messages[1]["_tool_call_uid"] == ids["a"]
+    assert second["tool_call_uid"] == messages[2]["_tool_call_uid"] == ids["b"]
+
+
 def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(tmp_path, monkeypatch):
     from agent.turn_context import _stage_turn_user_message
 

@@ -19,8 +19,9 @@ from agent.lazy_forward import forward as _forward, forward_static as _forward_s
 from agent.trajectory import save_trajectory as _save_trajectory_to_file
 from agent.message_metadata import (
     ABSORBED_MESSAGE_UIDS, DB_ROW_SNAPSHOT, MERGED_TURN_PREFIX, MESSAGE_UID, REPAIR_BOOKKEEPING_FIELDS,
-    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields, stamp_message_uid, tool_call_uid_from_history,
+    RESTORED_FROM_STORE, TOOL_CALL_UID, TOOL_CALL_UIDS, copy_identity_fields, message_identity, tool_call_uid_from_history,
 )
+from session_rules.tool_call_uids import tool_call_uid_map
 from session_rules.turns import message_uid_or_none, _durable_content, _is_ephemeral_scaffolding
 from agent.transcript_repair import sync_flushed_message_markers
 from persistence.conversation.messages import NewMessage, RowDisposition
@@ -369,7 +370,10 @@ def _reserve_tool_batch_uids(agent, rows: list[dict], messages: list[dict]) -> N
     issued = _db_flush_store_uids(agent)
     for row, msg in zip(rows, messages):
         if "_row_id" not in row and DB_ROW_SNAPSHOT not in row:
-            row[MESSAGE_UID] = stamp_message_uid(msg)
+            if row["role"] == "assistant" and not row.get(MESSAGE_UID) and row["tool_calls"]:
+                if uids := tool_call_uid_map(msg.get(TOOL_CALL_UIDS), row["tool_calls"]):
+                    msg[TOOL_CALL_UIDS] = uids
+            row.update(message_identity(msg, with_tool_uids=True))
             issued.add(row[MESSAGE_UID])
 
 

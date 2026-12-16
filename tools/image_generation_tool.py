@@ -849,14 +849,9 @@ def _active_image_capabilities() -> dict[str, Any]:
     Fail-closed: an undeclared capability is advertised as absent.
     """
     info: dict[str, Any] = dict(_NO_CAPABILITIES)
-    configured_provider = _read_configured_image_provider()
+    # Same selection as _handle_image_generate: a managed FAL model ("nous" + FAL id) is served by FAL.
     managed = _managed_model_plugin()
-    if managed is not None:
-        plugin_name = managed[0]
-    elif configured_provider and configured_provider != "fal":
-        plugin_name = configured_provider
-    else:
-        plugin_name = None
+    plugin_name = managed[0] if managed is not None else _plugin_provider_name()
     if plugin_name:
         try:
             provider = _get_plugin_provider(plugin_name)

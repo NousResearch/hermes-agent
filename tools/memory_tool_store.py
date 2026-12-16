@@ -174,24 +174,6 @@ def _stale_entry_message(entry: str) -> str:
 # silent about the loss (#117952). Same convention as _error(**extra).
 
 
-def _track_root(roots: dict[str, Optional[str]], working: list[str], act: str, content: str,
-                previous: Optional[str], produced: Optional[str]) -> None:
-    """Follow one applied batch op in *roots* (working entry -> the pre-batch entry it descends
-    from, None when the batch added it), so successive edits of one entry chain to its original
-    and an add is new even when the batch also removed an entry (or that very text)."""
-    if act == "add":  # roots keys == working entries, so a text this batch removed is new again
-        if content in working and content not in roots:
-            roots[content] = None
-        return
-    if previous is None:
-        return
-    root = roots.pop(previous, previous)
-    if act == "patch" and produced is not None:
-        roots[produced] = root
-    elif act == "replace":
-        roots[content] = root
-
-
 class MemoryStore:
     """Bounded curated memory with file persistence; one instance per AIAgent.
     ``_system_prompt_snapshot`` is frozen at load time (prefix-cache stable);
@@ -545,20 +527,24 @@ class MemoryStore:
         return self._mutate(target, _apply)
 
     @staticmethod
-    def _apply_batch_op(working: list[str], act: str, content: str, old_text: str, pos: str,
-                        matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
+    def _apply_batch_op(working: list[str], roots: list[Optional[str]], act: str, content: str, old_text: str,
+                        pos: str, matched_entry: Optional[str] = None) -> tuple[Optional[str], Any, str, Optional[str]]:
         """Apply one batch op to *working*; return ``(error message, previous content, failure class,
         patched entry)`` — on a zero-match error the second value is that op's ``closest_entries``
         instead, and the fourth is the entry a patch produced (None for every other op).
         Previous content is captured before each replace/remove, under the store lock.
         It is published only after the entire batch has been validated and persisted.
         A staged op's *matched_entry* selects exactly that entry, as in ``_locate``.
+        *roots* runs parallel to *working*: the pre-batch entry each slot descends from (None:
+        added by this batch). It moves with the slot, never looked up by text, because a patch
+        can briefly make two entries equal and text would then hand one the other's history.
         """
         if act == "add":
             if not content:
                 return f"{pos}: content is required.", None, "missing_content", None
             if content not in working:  # idempotent -- skip duplicate, don't fail the batch
                 working.append(content)
+                roots.append(None)  # new even if the batch removed this very text
             return None, None, "none", None
         if act not in ("replace", "remove", "patch"):
             return f"{pos}: unknown action. Use add, patch, or remove.", None, "invalid_args", None
@@ -585,6 +571,8 @@ class MemoryStore:
         previous_content = working[idx]
         if act != "patch":
             working[idx:idx + 1] = [content] if act == "replace" else []
+            if act == "remove":
+                del roots[idx]
             return None, previous_content, "none", None
         patched, message, failure_class = _patch_entry(previous_content, old_text, content)
         if patched is None:
@@ -623,21 +611,20 @@ class MemoryStore:
             working = list(entries)  # only committed if the whole batch validates
             matched = []  # per op, the entry a replace/patch/remove selected (None for add)
             produced = {}  # 1-based op index -> the entry a patch produced
-            roots: dict[str, Optional[str]] = {e: e for e in entries}  # working entry -> pre-batch entry (None: added)
+            roots: list[Optional[str]] = list(entries)  # per working slot: its pre-batch entry (None: added)
             for i, op in enumerate(ops):
                 act = str(op.get("action") or "")
                 content, old_text = op.get("content") or op.get("new_text") or "", op.get("old_text") or ""
                 if act != "patch":  # whole-entry actions; a patch span keeps its whitespace
                     content, old_text = content.strip(), old_text.strip()
                 msg, previous_content, failure_class, after = self._apply_batch_op(
-                    working, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
+                    working, roots, act, content, old_text, f"Operation {i + 1} ({act or 'unknown'})",
                     op.get("matched_entry"))
                 if msg:  # a failed op's second value is its closest_entries (or None)
                     return self._batch_failure(target, msg, failure_class, closest_entries=previous_content)
                 matched.append(previous_content)
                 if after is not None:
                     produced[i + 1] = after
-                _track_root(roots, working, act, content, previous_content, after)
             if entries and not working and not (len(ops) == 1 and ops[0].get("action") == "remove"):
                 # #103419: a consolidation batch that removes the last entry would
                 # commit an empty file as a normal successful write. Refuse; a batch of
@@ -678,7 +665,7 @@ class MemoryStore:
                 replaced_fields["patched_entries_after"] = produced
             if removed:
                 replaced_fields["removed_entries"] = removed
-            replaced_fields[LINEAGE_KEY] = {e: r for e in working if (r := roots.get(e, e)) != e}
+            replaced_fields[LINEAGE_KEY] = {e: r for e, r in zip(working, roots) if r != e}
             return working, f"Applied {len(operations)} operation(s).", replaced_fields
         return self._mutate(target, _apply, skip_drift=not commit)
 

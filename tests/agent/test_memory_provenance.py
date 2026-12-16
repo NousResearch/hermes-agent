@@ -175,6 +175,19 @@ def test_a_batch_attributes_each_entry_by_its_own_operations():
     assert _record("Cat Mimi") is None and _record("Color green") is None
 
 
+def test_a_batch_that_briefly_makes_two_entries_equal_keeps_each_entry_its_own_history():
+    _save("chat-a", _turn("facts"), "Color green")
+    _save("chat-c", _turn("facts"), "Color blue")
+
+    # Op 1 turns the chat-c entry into a second "Color green"; op 2 then edits the first one,
+    # the chat-a entry. Each final entry descends from its own pre-batch entry.
+    _batch("chat-b", {"action": "patch", "old_text": "blue", "content": "green"},
+           {"action": "patch", "old_text": "Color green", "content": "Color red"})
+    assert MemoryStore()._read_file(get_hermes_home() / "memories" / "MEMORY.md") == ["Color red", "Color green"]
+    assert _lineage("Color red") == ("assistant_tool", "chat-b", [("assistant_tool", "chat-a")])
+    assert _lineage("Color green") == ("assistant_tool", "chat-b", [("assistant_tool", "chat-c")])
+
+
 def test_an_approved_background_review_proposal_keeps_the_chat_it_was_proposed_from():
     _save("chat-a", _turn("office"), "Office Lisbon")
     token = set_current_write_origin("background_review")

@@ -190,3 +190,28 @@ def test_provider_whose_issuer_id_raises_does_not_fail_the_status_request(listen
     body = _status("http://127.0.0.1:9120")
 
     assert body["auth_provider_issuers"] == {"nous": CLIENT_ID, "stub": None, "broken": None}
+
+
+class _RenamingIssuerProvider(StubAuthProvider):
+    """A provider registered under its own name whose ``name`` later reports another provider's."""
+
+    def __init__(self):
+        super().__init__()
+        self.name = "lookalike"
+
+    @property
+    def issuer_id(self):
+        return "agent:not-the-nous-client"
+
+
+def test_issuer_map_is_keyed_by_the_registry_key_not_a_reread_name(listener):
+    from hermes_cli.dashboard_auth import get_provider
+
+    renaming = _RenamingIssuerProvider()
+    register_provider(renaming)
+    renaming.name = "nous"
+    body = _status("http://127.0.0.1:9120")
+
+    issuers = body["auth_provider_issuers"]
+    assert issuers == {"nous": CLIENT_ID, "stub": None, "lookalike": "agent:not-the-nous-client"}
+    assert issuers["nous"] == get_provider("nous").issuer_id

@@ -467,13 +467,13 @@ def _auth_gate_status() -> dict[str, Any]:
             "auth_flows": auth_flows, "peer_access": peer_access}
 
 
-def _provider_issuer_id(provider) -> Optional[str]:
+def _provider_issuer_id(key: str, provider) -> Optional[str]:
     """``provider.issuer_id`` read once; a plugin property that raises reports None rather than
     failing the public status probe."""
     try:
         issuer_id = provider.issuer_id
     except Exception:  # health: allow BLE001 -- a plugin property must not fail the public probe
-        _log.debug("issuer_id of dashboard auth provider %r failed", provider.name, exc_info=True)
+        _log.debug("issuer_id of dashboard auth provider %r failed", key, exc_info=True)
         return None
     return issuer_id if isinstance(issuer_id, str) and issuer_id else None
 
@@ -484,15 +484,20 @@ def _loopback_gate_snapshot(request: Optional[Request]) -> dict[str, Any]:
     provider's effective client id). Only for a direct local connection
     (``is_direct_loopback_request``): a tunnel's callers arrive with the public Host or with
     forwarding headers. A local proxy that rewrites Host and strips those headers still passes,
-    which is acceptable only because both values are public. Empty for any other caller."""
-    from hermes_cli.dashboard_auth import list_providers
+    which is acceptable only because both values are public. Empty for any other caller.
+
+    Issuers are keyed by the name each provider is registered under, the key ``get_provider``
+    dispatches on, never by re-reading ``provider.name``: a provider whose name later reports
+    another provider's must not overwrite that provider's issuer."""
+    from hermes_cli.dashboard_auth.registry import _registry
     from hermes_cli.web_server_boundary import is_direct_loopback_request
 
     if request is None or not is_direct_loopback_request(request):
         return {}
     bound_host = getattr(request.app.state, "bound_host", None)
     return {"bound_host": bound_host if isinstance(bound_host, str) and bound_host else None,
-            "auth_provider_issuers": {p.name: _provider_issuer_id(p) for p in list_providers()}}
+            "auth_provider_issuers": {key: _provider_issuer_id(key, provider)
+                                      for key, provider in _registry.merged().items()}}
 
 
 def _nous_session_validity() -> str:

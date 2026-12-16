@@ -93,3 +93,16 @@ def test_next_boundary_removes_the_whole_block_and_keeps_the_followup_bytes(task
     content = rows[-1]["content"]
     assert content.startswith(f"first request\n\n{followup}\n\n{TODO_INJECTION_HEADER}\n- [ ] 2. next step")
     assert content.count(TODO_INJECTION_HEADER) == 1 and "STALE" not in content
+
+
+@pytest.mark.parametrize("request_text", ["Explain `{}` and keep this exact ending.", "{} is the string to search"])
+def test_literal_header_before_a_real_snapshot_survives_refresh(request_text):
+    agent = _agent()
+    request = request_text.format(TODO_INJECTION_HEADER)
+    rows = [{"role": "user", "content": request}]
+    _fold_todo_snapshot(agent, rows)
+    assert len(rows) == 1
+    assert rows[0]["content"].startswith(request + "\n\n" + TODO_INJECTION_HEADER)
+    agent._todo_store.write([{"id": "1", "content": "step one", "status": "completed"}])
+    _fold_todo_snapshot(agent, rows)
+    assert rows == [{"role": "user", "content": request}]

@@ -51,8 +51,8 @@ def _read_restart_record(path: Path) -> dict[str, Any] | None:
         return None
     if not (isinstance(record, dict) and _is_identity(record.get("action")) and _is_identity(record.get("spawner"))):
         return None
-    successor, exit_code = record.get("successor"), record.get("exit_code")
-    if not (successor is None or _is_identity(successor)) or not (exit_code is None or type(exit_code) is int):
+    successor = record.get("successor")
+    if successor is not None and not _is_identity(successor):
         return None
     spawned_at = record.get("spawned_at")
     # NaN fails both comparisons; infinities and huge ints fail the bound.
@@ -112,7 +112,7 @@ def track_restart(proc: subprocess.Popen, log_dir: Path, target_home: str | None
             from agent.memory_provider import spawn_context_thread
 
             atomic_json_write(path, {"action": action, "spawner": spawner, "spawned_at": time.time(),
-                                     "successor": None, "exit_code": None})
+                                     "successor": None})
             try:
                 spawn_context_thread(_reap_restart, args=(proc, path, action), name=f"reap-restart-{proc.pid}").start()
             except RuntimeError:
@@ -127,7 +127,7 @@ def track_restart(proc: subprocess.Popen, log_dir: Path, target_home: str | None
 
 def _may_succeed(record: dict[str, Any], me: list[int]) -> bool:
     """The child itself or a gateway started no earlier than the child, inside the polling window."""
-    return (me != record["spawner"] and record.get("exit_code") in (None, 0)
+    return (me != record["spawner"]
             and 0 <= time.time() - record["spawned_at"] <= _RESTART_RECORD_TTL_SECONDS
             and me[1] >= record["action"][1])
 

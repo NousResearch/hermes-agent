@@ -268,7 +268,7 @@ def test_a_separate_dashboard_keeps_its_in_memory_answer(client, restart_child, 
 
 
 @pytest.mark.parametrize("polled", [True, False])
-def test_a_failed_restart_is_never_later_certified(client, old_gateway, restart_child, tmp_path, polled):
+def test_a_failed_restart_is_never_later_certified(client, home, old_gateway, restart_child, tmp_path, polled):
     from hermes_cli import web_server
 
     restart_child["argv"] = ["-c", "raise SystemExit(1)"]
@@ -277,6 +277,7 @@ def test_a_failed_restart_is_never_later_certified(client, old_gateway, restart_
     proc = web_server._LAST_GATEWAY_RESTART[1]
     wait_until(lambda: proc.returncode is not None, what="background reaper to collect the child")
     assert proc.returncode == 1
+    wait_until(lambda: not _record(home).exists(), what="failed restart record to be removed")
     if polled:
         assert _status(client) == {"pid": pid, "running": False, "exit_code": 1}
     old_gateway()
@@ -326,13 +327,12 @@ def _identity(pid: int) -> list[int]:
 @pytest.mark.parametrize("damage", [
     {"spawned_at": 10**400}, {"spawned_at": float("inf")},
     {"action": [10**400, 1]}, {"spawner": [1, 10**400]}, {"successor": [10**400, 1]},
-    {"spawned_at": 0}, {"spawned_at": 2**52}, {"successor": None}, {"exit_code": 1},
-    {"action": [1, 2**62]},
+    {"spawned_at": 0}, {"spawned_at": 2**52}, {"successor": None}, {"action": [1, 2**62]},
 ])
 def test_invalid_or_stale_record_cannot_certify_a_restart(client, home, old_gateway, damage):
     # Prove the undamaged record qualifies before varying just one field.
     me = _identity(os.getpid())
-    fields = {"action": me, "spawner": [1, 1], "spawned_at": time.time(), "exit_code": None, "successor": me}
+    fields = {"action": me, "spawner": [1, 1], "spawned_at": time.time(), "successor": me}
     record = _record(home)
     record.parent.mkdir(parents=True, exist_ok=True)
     record.write_text(json.dumps(fields), encoding="utf-8")
@@ -351,7 +351,7 @@ def test_unreaped_restart_child_is_finished(client, home, old_gateway, tmp_path)
         record = _record(home)
         record.parent.mkdir(parents=True, exist_ok=True)
         fields = {"action": _identity(proc.pid), "spawner": _identity(os.getpid()), "spawned_at": time.time(),
-                  "exit_code": None, "successor": None}
+                  "successor": None}
         record.write_text(json.dumps(fields), encoding="utf-8")
         old_gateway()
         seen = _run_replacement(tmp_path / "replacement.json")
@@ -385,6 +385,7 @@ def test_a_separate_dashboard_never_touches_the_record_at_startup(client, home, 
     old_gateway()
     gw._ACTION_PROCS.pop("gateway-restart")
     before = _record(home).read_bytes()
+    assert "exit_code" not in json.loads(before)
     bind_restart_record()
     assert _status(client) == NEVER_STARTED
     assert _record(home).read_bytes() == before

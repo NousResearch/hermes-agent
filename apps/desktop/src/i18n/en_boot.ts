@@ -129,7 +129,7 @@ export const enBoot = {
       uncleanMessage:
         'Hermes last stopped without a normal quit — for example a crash, a force-quit, the system ending it when memory ran low, or the computer shutting down. Chats saved before then are kept; a reply that was still in progress may be incomplete.',
       nextSteps:
-        'If this keeps happening, open the logs, or run `hermes debug share` in a terminal to make a diagnostics report you can review before sharing it with Hermes support. Nothing was sent automatically.',
+        'If this happens again, open the logs or run hermes debug share --local in a terminal. Review the report and remove private details before sharing it with support. This notice sends nothing.',
       openLogs: 'Open logs',
       getHelp: 'Get help'
     }

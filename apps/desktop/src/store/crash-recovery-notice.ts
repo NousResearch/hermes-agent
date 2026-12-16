@@ -27,6 +27,8 @@ function showNotice(notice: CrashRecoveryNotice) {
     title: translateNow(renderer ? 'boot.crashNotice.rendererTitle' : 'boot.crashNotice.uncleanTitle'),
     message,
     detail: translateNow('boot.crashNotice.nextSteps'),
+    // Restoring the last chat clears transient notifications during startup.
+    persistent: true,
     durationMs: 0,
     action: {
       label: translateNow('boot.crashNotice.openLogs'),

@@ -304,6 +304,30 @@ async def test_restart_between_two_tries_fetches_the_message_again(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_try_refused_by_a_drain_is_answered(monkeypatch):
+    """A try that wakes in a drain, before its task is cancelled, is refused like any input arriving then:
+    the sender is told, so the cursor moves on and the next boot does not run what was refused."""
+    monkeypatch.setattr(ingress_retry, "RETRY_DELAYS", (1.0,))
+    relay, executed, gate, runner, _start = await running(monkeypatch)
+    told = []
+
+    async def send(chat_id, content, reply_to=None, **_kwargs):
+        told.append(reply_to)
+        return SendResult(success=True, message_id="sent")
+    monkeypatch.setattr(buzz_of(runner), "send", send)
+    fault = fault_at(monkeypatch, runner, "admission", 1)
+    relay.post("hop", 1010)
+    await async_wait_until(lambda: fault.calls, timeout=30, what="the first failure")
+    runner._draining = True
+    await async_wait_until(lambda: "hop" in saved_seen(), timeout=30, what="the refusal to free the cursor")
+    assert told == ["hop"]
+    await runner.stop()
+    await asyncio.to_thread(runner.session_store.close_all_db_handles)
+    state = await boot(monkeypatch, relay, executed, gate)
+    assert await finish(relay, executed, gate, *state) == ["later"]
+
+
+@pytest.mark.asyncio
 async def test_stop_command_between_two_tries_does_not_wait_for_them(monkeypatch):
     """The held cursor never holds a command: /stop lands at once, drops the message and frees the cursor."""
     monkeypatch.setattr(ingress_retry, "RETRY_DELAYS", (60.0,))

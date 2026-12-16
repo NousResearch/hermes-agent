@@ -37,6 +37,9 @@ from acp_adapter import modes as _modes
 from acp_adapter.permissions import make_approval_callback
 from acp_adapter.provenance import session_provenance_meta
 from acp_adapter.session import SessionManager, SessionState, _expand_acp_enabled_toolsets
+from acp_adapter.steering import (
+    INITIALIZE_META, idle_answer, is_steering_method, parse_steering, steering_injected,
+)
 from acp_adapter.tools import build_tool_complete, build_tool_start, coerce_tool_args
 from agent.context_compressor import (COMPRESSED_SUMMARY_METADATA_KEY, ContextCompressor)
 from session_rules.turns import _may_carry_paraphrased_handoff
@@ -597,7 +600,37 @@ class HermesACPAgent(SlashCommandsMixin, acp.Agent):
                 ),
             ),
             auth_methods=auth_methods,
+            field_meta=INITIALIZE_META,
         )
+
+    async def ext_method(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        """``_session/steering``: put guidance into the running turn, or say a prompt is required."""
+        if not is_steering_method(method):
+            raise acp.RequestError.method_not_found(method)
+        request = parse_steering(params)
+        state = await asyncio.to_thread(self.session_manager.get_session, request.session_id)
+        if state is None:
+            raise acp.RequestError.resource_not_found(request.session_id)
+        # The turn claim holds ``runtime_lock`` from worker threads; wait for it off the event loop.
+        if await asyncio.to_thread(self._steer_active_turn, state, request.text):
+            return steering_injected()
+        return idle_answer(request)
+
+    def _steer_active_turn(self, state: SessionState, text: str) -> bool:
+        """True when a running turn took ``text``. Takes the turn the way ``_claim_turn_or_queue`` does,
+        but never queues: a queued prompt is not steering, so the client is told to send it itself."""
+        with state.runtime_lock:
+            if not state.is_running:
+                return False
+            agent = state.agent
+            try:
+                if getattr(agent, "_supports_active_turn_redirect", False) is True and hasattr(agent, "redirect"):
+                    return bool(agent.redirect(text))
+                if hasattr(agent, "steer"):
+                    return bool(agent.steer(text))
+            except Exception:
+                logger.debug("ACP steering failed for %s", state.session_id, exc_info=True)
+        return False
 
     async def authenticate(self, method_id: str, **kwargs: Any) -> AuthenticateResponse | None:
         # Only acknowledge the method_id advertised in initialize().

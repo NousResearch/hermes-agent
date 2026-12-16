@@ -51,7 +51,7 @@ it('does not infer absence from a missing activity sample', () => {
 
 beforeEach(() => {
   vi.useFakeTimers()
-  vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+  vi.spyOn(window.document, 'hasFocus').mockReturnValue(true)
   setNativeNotifyEnabled(true)
 })
 
@@ -77,7 +77,7 @@ it('updates the report when preferences or the connection change without sending
   const report = screen.getByRole('status', { name: 'Where alerts land' })
   expect(report.textContent).toContain('notifications are off')
   expect(report.textContent).toContain('You are active')
-  vi.mocked(document.hasFocus).mockReturnValue(false)
+  vi.mocked(window.document.hasFocus).mockReturnValue(false)
   await act(() => vi.advanceTimersByTimeAsync(5000))
   expect(report.textContent).toContain('Phone: unknown.')
   act(() => $gateway.set(null))

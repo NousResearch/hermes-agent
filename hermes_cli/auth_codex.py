@@ -968,7 +968,9 @@ def _refresh_expired_codex_probe_token(
         failure = None
         if isinstance(exc, AuthError) and exc.relogin_required:
             failure = _ProbeAuth.DENIED
-        elif rejected and not (isinstance(exc, AuthError) and exc.code == CODEX_RATE_LIMITED_CODE):
+        elif isinstance(exc, AuthError) and exc.code == CODEX_RATE_LIMITED_CODE:
+            failure = False
+        elif rejected:
             failure = _ProbeAuth.UNAVAILABLE
         with _codex_quota_probe_lock:
             if _codex_quota_probe_cache.get(key) is before:
@@ -977,7 +979,10 @@ def _refresh_expired_codex_probe_token(
     with _codex_quota_probe_lock:
         new_key = _codex_quota_probe_cache_key(fresh["access_token"])
         # Don't replace a newer 429 recorded while the refresh POST was in flight.
-        if _codex_quota_probe_cache.get(new_key) is (before if new_key == key else None):
+        latest = _codex_quota_probe_cache.get(key)
+        if latest is not before and latest and latest[1] is False:
+            _codex_quota_probe_cache[new_key] = latest
+        elif _codex_quota_probe_cache.get(new_key) is (before if new_key == key else None):
             _codex_quota_probe_cache[new_key] = (time.monotonic(), _ProbeAuth.RETRY)
     return fresh
 

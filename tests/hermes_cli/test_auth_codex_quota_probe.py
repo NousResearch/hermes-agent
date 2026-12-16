@@ -387,7 +387,7 @@ def _fake_refresh(monkeypatch, fresh_token, calls):
 
 
 @pytest.mark.parametrize("via_pool", [False, True, "setup"])
-@pytest.mark.parametrize("retry_status", [200, 401, 429])
+@pytest.mark.parametrize("retry_status", [200, 401, 429, "refresh-429"])
 def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch, via_pool, retry_status):
     """The second GET, not token expiry or the old cooldown, decides whether the row can serve."""
     from agent.credential_pool import load_pool
@@ -409,7 +409,14 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
     _write_auth_store(home, store)
     monkeypatch.setenv("HERMES_HOME", str(home))
     rotations = []
-    _fake_refresh(monkeypatch, fresh, rotations)
+    if retry_status == "refresh-429":
+        def throttled(access_token, refresh_token):
+            rotations.append(refresh_token)
+            raise auth_codex._codex_quota_exhausted_error(60)
+
+        monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", throttled)
+    else:
+        _fake_refresh(monkeypatch, fresh, rotations)
     calls = []
     replies = iter([_StubResponse(401, {}), _StubResponse(retry_status, _usage_payload(0, 0))])
     monkeypatch.setattr(auth_mod.httpx, "Client", lambda **kw: _StubClient(calls, next(replies)))
@@ -424,28 +431,30 @@ def test_unexpired_codex_probe_rejection_rotates_only_once(tmp_path, monkeypatch
             with pytest.raises(AuthError) as err:
                 resolve()
             assert err.value.relogin_required == (retry_status == 401)
-            assert ("429" in str(err.value)) == (retry_status == 429)
+            assert ("429" in str(err.value)) == (retry_status in (429, "refresh-429"))
     assert rotations == ["rf-old"]
-    assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {old}", f"Bearer {fresh}"]
+    expected = [old] if retry_status == "refresh-429" else [old, fresh]
+    assert [c["headers"]["Authorization"] for c in calls] == [f"Bearer {token}" for token in expected]
     row = json.loads((home / "auth.json").read_text())["credential_pool"]["openai-codex"][0]
-    assert row["refresh_token"] == "rf-new"
+    assert row["refresh_token"] == ("rf-old" if retry_status == "refresh-429" else "rf-new")
     assert row.get("last_error_code") == (None if retry_status == 200 else 429)
 
 
-@pytest.mark.parametrize("success", [True, False])
-def test_newer_quota_wall_wins_during_probe_rotation(monkeypatch, success):
+@pytest.mark.parametrize("outcome", ["same", "rotated", "failed"])
+def test_newer_quota_wall_wins_during_probe_rotation(monkeypatch, outcome):
     token = _jwt({"exp": time.time() - 7200})
+    current = _jwt({"exp": time.time() + 3600}) if outcome == "rotated" else token
 
     def rotate(access_token, refresh_token):
         auth_codex._record_codex_quota_exhausted(SimpleNamespace(access_token=access_token, last_error_code=429))
-        if not success:
+        if outcome == "failed":
             raise AuthError("sign-in rejected", relogin_required=True)
-        return {"access_token": token, "refresh_token": "rf-new"}
+        return {"access_token": current, "refresh_token": "rf-new"}
 
     monkeypatch.setattr(auth_codex, "refresh_codex_oauth_pure", rotate)
     calls = _patch_httpx(monkeypatch, _StubResponse(200, _usage_payload(0, 0)))
     auth_codex._refresh_expired_codex_probe_token(token, "rf-old")
-    assert _probe_codex_quota_restored(token) is False
+    assert _probe_codex_quota_restored(current) is False
     assert not calls
 
 

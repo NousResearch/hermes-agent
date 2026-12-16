@@ -177,7 +177,7 @@ async def test_streamed_footer_is_sent_when_the_photo_batch_raises(tmp_path, mon
     await _streamed_turn(adapter, f"Here it is\nMEDIA:{photo}", FOOTER)
 
     assert adapter.batches
-    assert adapter.sent.count(FOOTER) == 1 and adapter.sent[-1] == FOOTER
+    assert len(adapter.sent) == 2 and "chart.png" in adapter.sent[0] and adapter.sent[1] == FOOTER
 
 
 @pytest.mark.asyncio
@@ -220,4 +220,4 @@ async def test_no_separate_footer_when_the_captioned_photo_is_queued_for_a_reupl
     await _streamed_turn(adapter, f"Here it is\nMEDIA:{photo}", FOOTER)
 
     assert [batch[-1][1] for batch in adapter.batches] == [FOOTER, FOOTER]
-    assert FOOTER not in adapter.sent
+    assert adapter.sent == []

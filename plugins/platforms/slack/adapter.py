@@ -2949,9 +2949,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception:
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
         thread_ts = self._resolve_thread_ts(None, metadata)
-        CHUNK = 10
-        chunks = [images[i : i + CHUNK] for i in range(0, len(images), CHUNK)]
-        delivered = False
+        chunks = [images[i : i + 10] for i in range(0, len(images), 10)]
+        outcome = self._image_batch_outcome(len(images))
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -2960,27 +2959,25 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 file_uploads, initial_comment_parts, refused = await collect_image_uploads(
                     chunk, _unquote, _is_safe_url, create_ssrf_safe_async_client, safe_url_for_log)
                 for image_url, alt_text in refused:  # already left the reply text: keep the link
-                    await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                    metadata=metadata)
+                    sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url, metadata=metadata)
+                    outcome.record_link_send(image_url, sent)
                     retry.remove((image_url, alt_text))
                 if not file_uploads:
+                    outcome.record_missing(len(retry))
                     continue
                 initial_comment = "\n".join(initial_comment_parts) if initial_comment_parts else ""
-                logger.info(
-                    "[Slack] Sending %d image(s) in single files_upload_v2 (chunk %d/%d)",
-                    len(file_uploads), chunk_idx + 1, len(chunks))
+                logger.info("[Slack] Sending %d image(s) in single files_upload_v2 (chunk %d/%d)",
+                            len(file_uploads), chunk_idx + 1, len(chunks))
                 await self._client_for(chat_id, metadata).files_upload_v2(
-                    channel=chat_id, file_uploads=file_uploads, initial_comment=initial_comment,
-                    thread_ts=thread_ts)
+                    channel=chat_id, file_uploads=file_uploads, initial_comment=initial_comment, thread_ts=thread_ts)
                 self._record_uploaded_file_thread(chat_id, thread_ts, metadata)
-                delivered = True
+                outcome.delivered = True
             except Exception as e:
-                logger.warning(
-                    "[Slack] Multi-image files_upload_v2 failed (chunk %d/%d), falling back to per-image: %s",
-                    chunk_idx + 1, len(chunks), e, exc_info=True)
+                logger.warning("[Slack] Multi-image files_upload_v2 failed (chunk %d/%d), falling back to per-image: %s",
+                               chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+                outcome.merge_fallback(fallback, len(retry))
+        return outcome.to_result()
 
     def _record_uploaded_file_thread(
         self, chat_id: str, thread_ts: Optional[str], metadata: Optional[dict[str, Any]] = None

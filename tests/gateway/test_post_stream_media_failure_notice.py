@@ -170,3 +170,167 @@ async def test_successful_uploads_stay_silent(tmp_path, monkeypatch):
     adapter.send_multiple_images.assert_awaited_once()
     adapter.send_document.assert_awaited_once()
     adapter._notify_media_delivery_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_url_image_fragment_is_stripped_from_failure_notice():
+    adapter = _adapter(send_multiple_images=AsyncMock(return_value=SendResult(success=False, error="too large")))
+
+    await GatewayRunner._deliver_media_from_response(
+        _fake_runner({}),
+        "![chart](https://example.com/images/chart.png#fig1)", _event(), adapter,
+    )
+
+    adapter._notify_media_delivery_failure.assert_awaited_once_with(
+        "C123CHAN", "chart.png", is_voice=False, metadata={},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raw_response", [
+    {"failure_notice_sent": True},
+    {"failure_notice_sent": True, "deferred_upload": True},
+    {"delivery_uncertain": True},
+    {"delivery_uncertain": True, "failure_notice_sent": True},
+])
+async def test_adapter_handled_or_uncertain_single_media_suppresses_notice(tmp_path, monkeypatch, raw_response):
+    media_file = _allowed_media_path(tmp_path, monkeypatch, "report.pdf")
+    adapter = _adapter(
+        send_document=AsyncMock(return_value=SendResult(success=False, error="deferred", raw_response=raw_response)),
+    )
+
+    await GatewayRunner._deliver_media_from_response(
+        _fake_runner({}), f"Here is the report.\nMEDIA:{media_file}", _event(), adapter,
+    )
+
+    adapter.send_document.assert_awaited_once()
+    adapter._notify_media_delivery_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_flood_deferred_photo_batch_suppresses_false_notice(tmp_path, monkeypatch):
+    photo = _allowed_media_path(tmp_path, monkeypatch, "chart.png")
+    adapter = _adapter(
+        send_multiple_images=AsyncMock(return_value=SendResult(
+            success=False,
+            error="all images failed to send: flood_control:30",
+            raw_response={"failed": [(str(photo), "flood_control:30")], "deferred": [photo.as_uri()], "linked": []},
+        )),
+    )
+
+    await GatewayRunner._deliver_media_from_response(
+        _fake_runner({}), f"Here is the chart.\nMEDIA:{photo}", _event(), adapter,
+    )
+
+    adapter.send_multiple_images.assert_awaited_once()
+    adapter._notify_media_delivery_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("batch_result", [
+    SendResult(
+        success=False, error="all images failed to send",
+        raw_response={"failed": [], "deferred": [], "linked": ["https://example.com/chart.png"]},
+    ),
+    SendResult(success=False, error="all images failed to send", link_fallback=True),
+    SendResult(success=False, error="lost", raw_response={"delivery_uncertain": True}),
+    SendResult(success=False, error="oversized", raw_response={"failure_notice_sent": True}),
+])
+async def test_handled_image_batch_suppresses_duplicate_or_false_notice(batch_result):
+    adapter = _adapter(send_multiple_images=AsyncMock(return_value=batch_result))
+
+    await GatewayRunner._deliver_media_from_response(
+        _fake_runner({}), "![chart](https://example.com/chart.png)", _event(), adapter,
+    )
+
+    adapter.send_multiple_images.assert_awaited_once()
+    adapter._notify_media_delivery_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_partial_deferred_batch_still_notifies_for_uncovered_image(tmp_path, monkeypatch):
+    first = _allowed_media_path(tmp_path, monkeypatch, "deferred.png")
+    second = _allowed_media_path(tmp_path, monkeypatch, "broken.png")
+    adapter = _adapter(
+        send_multiple_images=AsyncMock(return_value=SendResult(
+            success=False,
+            error="all images failed to send",
+            raw_response={
+                "failed": [(str(first), "flood_control:30"), (str(second), "bad image")],
+                "deferred": [first.as_uri()],
+                "linked": [],
+            },
+        )),
+    )
+
+    await GatewayRunner._deliver_media_from_response(
+        _fake_runner({}), f"MEDIA:{first}\nMEDIA:{second}", _event(), adapter,
+    )
+
+    adapter._notify_media_delivery_failure.assert_awaited_once_with(
+        "C123CHAN", str(second), is_voice=False, metadata={},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["link_fallback", "failure_notice_sent"])
+async def test_base_send_multiple_images_propagates_handled_failure_to_post_stream(tmp_path, monkeypatch, mode):
+    from gateway.config import PlatformConfig
+
+    class _BaseBatchAdapter(BasePlatformAdapter):
+        async def connect(self, *, is_reconnect: bool = False) -> bool:
+            return True
+
+        async def disconnect(self) -> None:
+            return None
+
+        async def get_chat_info(self, chat_id):
+            return {"id": chat_id}
+
+        async def send(self, chat_id, content, reply_to=None, metadata=None) -> SendResult:
+            return SendResult(success=True, message_id="m1")
+
+        async def send_image(self, chat_id, image_url, caption=None, reply_to=None, metadata=None) -> SendResult:
+            return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
+
+        async def send_image_file(self, chat_id, image_path, caption=None, reply_to=None, metadata=None) -> SendResult:
+            return SendResult(
+                success=False, error="attachment not delivered",
+                raw_response={"failure_notice_sent": True},
+            )
+
+    adapter = _BaseBatchAdapter(PlatformConfig(enabled=True, token="t"), Platform.SIGNAL)
+    adapter._notify_media_delivery_failure = AsyncMock()
+    if mode == "link_fallback":
+        response = "![cat](https://example.com/cat.png)"
+    else:
+        photo = _allowed_media_path(tmp_path, monkeypatch, "cat.png")
+        response = f"MEDIA:{photo}"
+
+    await GatewayRunner._deliver_media_from_response(_fake_runner({}), response, _event(), adapter)
+
+    adapter._notify_media_delivery_failure.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_discord_oversized_batch_marks_failure_notice_sent(tmp_path, monkeypatch):
+    from plugins.platforms.discord.adapter_media import _DISCORD_DEFAULT_UPLOAD_LIMIT_BYTES
+    from tests.gateway.test_discord_send import _fake_getsize, _preflight_adapter
+
+    big = _allowed_media_path(tmp_path, monkeypatch, "huge.png")
+    _fake_getsize(monkeypatch, big, _DISCORD_DEFAULT_UPLOAD_LIMIT_BYTES + 1)
+    channel_send = AsyncMock(return_value=SimpleNamespace(id=7))
+    adapter = _preflight_adapter(SimpleNamespace(id=9, guild=None, send=channel_send))
+    adapter._notify_media_delivery_failure = AsyncMock()
+    discord_event = MessageEvent(
+        text="hi", message_type=MessageType.TEXT,
+        source=SessionSource(platform=Platform.DISCORD, chat_id="9", chat_type="group", thread_id=None),
+        message_id="1",
+    )
+
+    await GatewayRunner._deliver_media_from_response(
+        _fake_runner({}), f"MEDIA:{big}", discord_event, adapter,
+    )
+
+    channel_send.assert_awaited_once()
+    adapter._notify_media_delivery_failure.assert_not_awaited()

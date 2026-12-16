@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.i18n import t
-from gateway.platforms.base import SendResult
+from gateway.platforms.base import BasePlatformAdapter, SendResult
 
 logger = logging.getLogger("plugins.platforms.discord.adapter")
 
@@ -245,7 +245,7 @@ class DiscordMediaMixin:
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
         CHUNK = 10
         chunks = [images[i:i + CHUNK] for i in range(0, len(images), CHUNK)]
-        delivered = False
+        outcome = BasePlatformAdapter._image_batch_outcome(len(images))
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -323,14 +323,19 @@ class DiscordMediaMixin:
                             await self._send_to_forum(channel, captions[0])
                         else:
                             await channel.send(content=captions[0])
+                    sent_notice = False
                     if skip_notices and shown and not self._is_forum_parent(channel):
                         try:
                             await channel.send(content="\n".join(skip_notices))
+                            sent_notice = True
                         except Exception:
                             logger.debug(
                                 "[%s] Failed to send oversized-image notices",
                                 self.name, exc_info=True,
                             )
+                    outcome.record_notice_chunk(
+                        sent_notice=sent_notice, notices=len(skip_notices), chunk_size=len(chunk),
+                    )
                     continue
                 # Use the first caption if any (Discord only has one message body for the group)
                 content = captions[0] if captions else None
@@ -346,21 +351,21 @@ class DiscordMediaMixin:
                     )
                 else:
                     await channel.send(content=content, files=files)
-                delivered = True
+                outcome.delivered = True
             except Exception as e:
                 logger.warning(
                     "[%s] Multi-image Discord send failed (chunk %d/%d), falling back to per-image: %s",
                     self.name, chunk_idx + 1, len(chunks), e, exc_info=True,
                 )
                 fallback = await super().send_multiple_images(chat_id, chunk, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
+                outcome.merge_fallback(fallback, len(chunk))
             finally:
                 if aiohttp_session is not None:
                     try:
                         await aiohttp_session.close()
                     except Exception:
                         pass
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+        return outcome.to_result()
 
 
     async def send_voice(

@@ -451,7 +451,7 @@ class MattermostAdapter(BasePlatformAdapter):
         if not images:
             return SendResult(success=False, error="no images to send")
         chunks = [images[i:i + 5] for i in range(0, len(images), 5)]  # Mattermost post file_ids cap
-        delivered = False
+        outcome = self._image_batch_outcome(len(images))
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
@@ -461,8 +461,9 @@ class MattermostAdapter(BasePlatformAdapter):
                     loaded = await self._load_batch_image(image_url, len(file_ids))
                     if loaded is None and not image_url.startswith("file://"):
                         # Refused/failed remote image already left the reply text: keep the link.
-                        await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                        metadata=metadata)
+                        sent = await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                               metadata=metadata)
+                        outcome.record_link_send(image_url, sent)
                         retry.remove((image_url, alt_text))
                         continue
                     if alt_text:
@@ -470,22 +471,23 @@ class MattermostAdapter(BasePlatformAdapter):
                     if loaded is not None and (fid := await self._upload_file(chat_id, *loaded)):
                         file_ids.append(fid)
                 if not file_ids:
+                    outcome.record_missing(len(retry))
                     continue
                 logger.info("Mattermost: sending %d image(s) as single post (chunk %d/%d)",
                             len(file_ids), chunk_idx + 1, len(chunks))
                 data = await self._post_message(chat_id, "\n".join(caption_parts), None, metadata, file_ids)
                 if data and "id" in data:
-                    delivered = True
+                    outcome.delivered = True
                 else:
                     logger.warning("Mattermost: multi-image post failed, falling back")
                     fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                    delivered = delivered or fallback.success
+                    outcome.merge_fallback(fallback, len(retry))
             except Exception as e:
                 logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
                                chunk_idx + 1, len(chunks), e, exc_info=True)
                 fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+                outcome.merge_fallback(fallback, len(retry))
+        return outcome.to_result()
 
     # --- WebSocket ---
 

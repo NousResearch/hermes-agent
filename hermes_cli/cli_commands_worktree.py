@@ -42,8 +42,9 @@ def start_lane_setup(cli, wt_info) -> threading.Thread | None:
     wt_info["setup"] = "running"
     _cli._cprint(f"  {_t('worktree.setup_running')}")  # the channel the setup outcome uses: stays above it
     interactive = getattr(cli, "_app", None) is not None
-    thread = threading.Thread(target=_bootstrap_lane if interactive else _quiet_lane_setup, args=(wt_info,),
-                              name="worktree-lane-setup", daemon=True)
+    from agent.memory_provider import spawn_context_thread
+    thread = spawn_context_thread(_bootstrap_lane if interactive else _quiet_lane_setup,
+                                  args=(wt_info,), name="worktree-lane-setup")
     thread.start()
     return thread
 

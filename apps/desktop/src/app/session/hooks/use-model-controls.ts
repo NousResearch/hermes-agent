@@ -16,9 +16,10 @@ import {
   requestModelOptions,
   withoutRouteUsage
 } from '@/lib/model-options'
+import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { isTimeoutError } from '@/lib/with-timeout'
 import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
-import { notify, notifyError } from '@/store/notifications'
+import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $activeSessionId,
@@ -61,6 +62,8 @@ import { monotonicRevision } from './use-message-stream/utils'
 
 interface ModelControlsOptions {
   cacheOwnerConnectionId?: string
+  /** Desktop route alias for provider setup; cacheProfile may be a backend target. */
+  setupProfile?: string
   cacheProfile?: string
   queryClient: QueryClient
   requestGateway: <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>
@@ -259,6 +262,7 @@ function shouldDiscardModelRefresh(opts: {
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
+  setupProfile,
   queryClient,
   requestGateway
 }: ModelControlsOptions) {
@@ -474,6 +478,7 @@ export function useModelControls({
       const baseRevision = liveSessionId ? $sessionStates.get()[liveSessionId]?.revision : undefined
       const composerScope = getComposerSelectionScope()
       const liveGatewayProfile = cacheProfile || $activeGatewayProfile.get()
+      const owner = { connectionId: cacheOwnerConnectionId, profile: setupProfile ?? liveGatewayProfile }
 
       const paintSelection = () => {
         if (touchesPrimary) {
@@ -749,6 +754,7 @@ export function useModelControls({
           // and that answer only exists once the user answers the dialog.
           void surfaceModelSwitchConfirm({
             confirmMessage: result.confirm_message,
+            owner,
             failureMessage: copy.modelSwitchFailed,
             // Staleness guard — the session or model can move on while the
             // dialog is open. Answering it must not clobber the newer choice:
@@ -836,13 +842,13 @@ export function useModelControls({
         }
 
         if (!abandoned && !isConfirmedRouteTimeout(confirmedSameRoute, err)) {
-          notifyError(err, copy.modelSwitchFailed)
+          notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
         }
 
         return false
       }
     },
-    [cacheOwnerConnectionId, cacheProfile, copy, queryClient, requestGateway, t, updateModelOptionsCache]
+    [cacheOwnerConnectionId, cacheProfile, copy, queryClient, requestGateway, setupProfile, t, updateModelOptionsCache]
   )
 
   return { applySavedMainModel, followDefaultModel, refreshCurrentModel, selectModel }

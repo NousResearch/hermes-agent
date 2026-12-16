@@ -249,8 +249,8 @@ export function modelOptionsQueryKey(
   return ['model-options', profileKey, sessionId || 'global', ...(ownerKey ? ['owner', ownerKey] : [])] as const
 }
 
-function hasSelectableModels(options: ModelOptionsResult | null | undefined): boolean {
-  return options?.providers?.some(provider => (provider.models?.length ?? 0) > 0) ?? false
+function hasPickerRows(options: ModelOptionsResult | null | undefined): boolean {
+  return options?.providers?.some(provider => provider.reauth_required === true || (provider.models?.length ?? 0) > 0) ?? false
 }
 
 function restModelOptions(
@@ -332,7 +332,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && (pickerUsage || hasSelectableModels(gatewayOptions))) {
+    if (gatewayOptions && (pickerUsage || hasPickerRows(gatewayOptions))) {
       return gatewayOptions
     }
 
@@ -345,7 +345,7 @@ export async function requestModelOptions({
       try {
         const restOptions = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 
-        if (hasSelectableModels(restOptions)) {
+        if (hasPickerRows(restOptions)) {
           return {
             ...restOptions,
             ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),

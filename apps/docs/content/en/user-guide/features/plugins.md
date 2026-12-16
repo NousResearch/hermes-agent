@@ -450,6 +450,8 @@ hermes plugins adopt my-plugin               # track a self-cloned plugin dir (r
 hermes plugins trust-update-url my-plugin    # confirm a changed update_url after review
 ```
 
+`hermes plugins show <name>` prints the resolved issue tracker, `hermes plugins list --json` includes `issues_url`, and `hermes dump` lists enabled plugins with their issue trackers.
+
 ### Update checks and provenance
 
 Hermes records Git install source and revision in `.install-metadata.json`.
@@ -984,8 +986,6 @@ reach the operator's files.
 `hermes plugins validate <dir>` and `hermes plugins show <name>` report whether a plugin runs in the host
 and, if not, why. Across the plugin catalog at the time of writing, 299 of 348 entries run in the host
 unchanged.
-
-`hermes plugins show <name>` prints the resolved issue tracker, `hermes plugins list --json` includes `issues_url`, and `hermes dump` lists enabled plugins with their issue trackers.
 
 ### Interactive UI
 

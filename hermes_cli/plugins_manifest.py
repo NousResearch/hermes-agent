@@ -141,8 +141,15 @@ def _manifest_int(raw: object, key: str, warn: str, fallback: Optional[int]) -> 
 
 
 def _http_url(value: object) -> str:
-    """Only HTTP(S) strings are report destinations; other manifest values are ignored."""
-    return value if isinstance(value, str) and value.startswith(("https://", "http://")) else ""
+    """Only single-line HTTP(S) strings without whitespace/control chars are report destinations."""
+    if not isinstance(value, str):
+        return ""
+    cleaned = value.strip()
+    if not cleaned.startswith(("https://", "http://")):
+        return ""
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in cleaned):
+        return ""
+    return cleaned
 
 
 def _github_issues_url(repo: str) -> str:
@@ -184,8 +191,10 @@ def resolve_plugin_issues_url(name: str, manifest: Mapping | PluginManifest, plu
         return explicit
     if url := _github_issues_url(_catalog_repo(name)):
         return url
-    if plugin_dir and (url := _github_issues_url(_git_origin_url(Path(plugin_dir)) or "")):
-        return url
+    if plugin_dir:
+        plugin_path = Path(plugin_dir)
+        if (plugin_path / ".git").exists() and (url := _github_issues_url(_git_origin_url(plugin_path) or "")):
+            return url
     return _github_issues_url(_http_url(data.get("homepage")))
 
 

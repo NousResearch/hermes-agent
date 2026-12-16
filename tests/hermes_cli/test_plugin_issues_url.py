@@ -2,6 +2,7 @@
 
 import json
 import logging
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -62,6 +63,7 @@ def test_catalog_fallback_precedes_origin(tmp_path, monkeypatch):
     "ssh://git@github.com/owner/repo", "ssh://git@github.com/owner/repo.git",
 ])
 def test_origin_fallback_precedes_homepage(origin, tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
     monkeypatch.setattr(plugins_manifest, "_catalog_repo", lambda name: "https://gitlab.com/catalog/repo")
     monkeypatch.setattr(plugins_provenance, "_git_origin_url", lambda path: origin)
     manifest = {"homepage": "https://github.com/home/repo"}
@@ -168,3 +170,123 @@ def test_catalog_index_parsed_once_per_mtime(tmp_path, monkeypatch):
     assert [plugins_manifest._catalog_repo(n) for n in ("a", "b", "a", "missing")] == [
         "https://github.com/o/a", "https://github.com/o/b", "https://github.com/o/a", ""]
     assert calls == [tmp_path]
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("  https://example.com/bugs  ", "https://example.com/bugs"),
+    ("https://example.com/bugs\ninjected", ""),
+    ("https://example.com/bugs\rinjected", ""),
+    ("https://example.com/bugs extra", ""),
+    ("https://example.com/bugs\x00", ""),
+    ("https://example.com/bugs\x7f", ""),
+])
+def test_http_url_trims_and_rejects_whitespace_or_control_chars(raw, expected):
+    assert plugins_manifest._http_url(raw) == expected
+
+
+def test_show_escapes_rich_markup_in_issues_url(tmp_path, monkeypatch, capsys):
+    home = tmp_path / "home"
+    plugin = home / "plugins" / "markup"
+    plugin.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(tmp_path / "bundled"))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [markup]\n")
+    (plugin / "plugin.yaml").write_text("name: markup\nversion: 1.0\nissues_url: 'https://example.com/bugs/[bold]x'\n")
+    plugins_cmd.cmd_show("markup")
+    output = capsys.readouterr().out
+    assert "Report issues: https://example.com/bugs/[bold]x" in output
+
+
+def test_git_origin_bounded_to_plugin_dir_inside_enclosing_repo(tmp_path, monkeypatch):
+    from hermes_cli._subprocess_compat import noninteractive_git_env
+
+    git = plugins_cmd._resolve_git_executable()
+    if git is None:
+        pytest.skip("git executable unavailable")
+
+    # Restore real _git_origin_url while keeping catalog resolution offline.
+    monkeypatch.undo()
+    monkeypatch.setattr(plugin_catalog, "load_catalog_live", lambda *a, **k: pytest.fail("must stay offline"))
+    monkeypatch.setattr(plugins_manifest, "_catalog_repo", lambda name: "")
+
+    clean_env = noninteractive_git_env()
+    enclosing = tmp_path / "private-dotfiles"
+    enclosing.mkdir()
+    subprocess.run([git, "init", str(enclosing)], check=True, capture_output=True, env=clean_env)
+    subprocess.run(
+        [git, "-C", str(enclosing), "remote", "add", "origin", "https://github.com/private-user/private-dotfiles.git"],
+        check=True,
+        capture_output=True,
+        env=clean_env,
+    )
+
+    real_plugin = enclosing / ".hermes" / "plugins" / "real-plugin"
+    real_plugin.mkdir(parents=True)
+    subprocess.run([git, "init", str(real_plugin)], check=True, capture_output=True, env=clean_env)
+    subprocess.run(
+        [git, "-C", str(real_plugin), "remote", "add", "origin", "https://github.com/plugin-owner/real-plugin.git"],
+        check=True,
+        capture_output=True,
+        env=clean_env,
+    )
+
+    manifest = {"homepage": "https://github.com/home/repo"}
+
+    # Non-git plugin directory inside the enclosing repo must not leak enclosing origin.
+    manual_plugin = enclosing / ".hermes" / "plugins" / "manual"
+    manual_plugin.mkdir(parents=True)
+    assert plugins_provenance._git_origin_url(manual_plugin) is None
+    assert plugins_manifest.resolve_plugin_issues_url("manual", manifest, manual_plugin) == "https://github.com/home/repo/issues"
+
+    # Broken .git directory (empty) inside the enclosing repo must not walk up.
+    broken_dir_plugin = enclosing / ".hermes" / "plugins" / "broken-dir"
+    (broken_dir_plugin / ".git").mkdir(parents=True)
+    assert plugins_provenance._git_origin_url(broken_dir_plugin) is None
+    assert plugins_manifest.resolve_plugin_issues_url("broken-dir", manifest, broken_dir_plugin) == "https://github.com/home/repo/issues"
+
+    # Broken .git file (invalid gitdir pointer) must not walk up.
+    broken_file_plugin = enclosing / ".hermes" / "plugins" / "broken-file"
+    broken_file_plugin.mkdir(parents=True)
+    (broken_file_plugin / ".git").write_text("gitdir: /nonexistent/path\n", encoding="utf-8")
+    assert plugins_provenance._git_origin_url(broken_file_plugin) is None
+    assert plugins_manifest.resolve_plugin_issues_url("broken-file", manifest, broken_file_plugin) == "https://github.com/home/repo/issues"
+
+    # Inherited GIT_DIR/GIT_WORK_TREE targeting the enclosing repo must be scrubbed.
+    monkeypatch.setenv("GIT_DIR", str(enclosing / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(enclosing))
+    assert plugins_provenance._git_origin_url(broken_dir_plugin) is None
+    assert plugins_manifest.resolve_plugin_issues_url("broken-dir", manifest, broken_dir_plugin) == "https://github.com/home/repo/issues"
+
+    # A plugin with its own real git repo still resolves its own origin (even with inherited GIT_DIR).
+    assert plugins_manifest.resolve_plugin_issues_url("real-plugin", manifest, real_plugin) == "https://github.com/plugin-owner/real-plugin/issues"
+
+
+def test_dump_plugin_lines_discovers_once_and_formats_nested_keys_cleanly(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    bundled = tmp_path / "bundled"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_BUNDLED_PLUGINS", str(bundled))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [image_gen/shared, video_gen/shared]\n")
+
+    for category, version in (("image_gen", "1.0"), ("video_gen", "")):
+        pdir = bundled / category / "shared"
+        pdir.mkdir(parents=True)
+        ver_line = f"version: '{version}'\n" if version else ""
+        (pdir / "plugin.yaml").write_text(f"name: shared\n{ver_line}kind: backend\n")
+
+    real_discover = plugins_cmd._discover_all_plugins
+    calls = 0
+
+    def counted_discover(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_discover(*args, **kwargs)
+
+    monkeypatch.setattr(plugins_cmd, "_discover_all_plugins", counted_discover)
+    lines = dump._plugin_lines()
+
+    assert calls == 1
+    assert f"  image_gen/shared 1.0 bundled {UPSTREAM_ISSUES}" in lines
+    assert f"  video_gen/shared bundled {UPSTREAM_ISSUES}" in lines
+    assert all("  " not in line[2:] for line in lines)

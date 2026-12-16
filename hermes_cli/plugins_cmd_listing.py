@@ -150,7 +150,8 @@ def cmd_show(name: str) -> None:
     console.print(f"[dim]Source:[/dim] {source}")
     console.print(f"[dim]Key:[/dim] {key}")
     if issues_url := _entry_issues_url(match):
-        console.print(f"[dim]Report issues:[/dim] {issues_url}")
+        from rich.markup import escape as _escape_markup
+        console.print(f"[dim]Report issues:[/dim] {_escape_markup(issues_url)}")
     if dir_path and source != "bundled":
         from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
         from hermes_cli.plugin_isolation_audit import audit_plugin_dir

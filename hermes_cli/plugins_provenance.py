@@ -59,16 +59,24 @@ def _git_origin_url(plugin_dir: Path) -> Optional[str]:
     """origin's URL from the installed .git — remote get-url on a real
     repo, config-file parse as the fallback (works for partial/copy
     installs where git refuses)."""
+    if not (plugin_dir / ".git").exists():
+        return None
     # fast path: real git repo. Same resolver as install/update: PATH may be minimal
     # (gateway service, Windows without Git on PATH); no git → straight to the config parse.
+    from hermes_cli._subprocess_compat import noninteractive_git_env
     from hermes_cli.plugins_cmd import _resolve_git_executable
 
     git = _resolve_git_executable()
     if git is not None:
         try:
+            resolved = plugin_dir.resolve()
+            env = noninteractive_git_env()
+            env["GIT_CEILING_DIRECTORIES"] = str(resolved.parent)
             proc = subprocess.run(
-                [git, "-C", str(plugin_dir), "remote", "get-url", "origin"],
+                [git, "-C", str(resolved), "remote", "get-url", "origin"],
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
+                env=env,
                 text=True, encoding="utf-8", errors="replace",
                 timeout=10,
                 check=False,

@@ -301,10 +301,12 @@ def _plugin_lines() -> list[str]:
 
         enabled, disabled = plugins_cmd._get_enabled_set(), plugins_cmd._get_disabled_set()
         active = plugins_cmd._category_active_names()
+        entries = plugins_cmd._discover_all_plugins()
+        keys = {entry[5] for entry in entries}
         return [
-            f"  {entry[0]} {entry[1]} {entry[3]} {_entry_issues_url(entry) or '-'}"
-            for entry in plugins_cmd._discover_all_plugins()
-            if _entry_status(entry, enabled, disabled, active) == "enabled"
+            "  " + " ".join(part for part in (entry[5], entry[1], entry[3], _entry_issues_url(entry) or "-") if part)
+            for entry in entries
+            if _entry_status(entry, enabled, disabled, active, keys) == "enabled"
         ]
     except Exception:  # health: allow BLE001 -- support dumps must survive any plugin metadata error without leaking paths
         return ["  (unavailable)"]

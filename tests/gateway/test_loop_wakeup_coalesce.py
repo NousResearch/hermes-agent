@@ -67,6 +67,19 @@ class _Adapter:
             raise RuntimeError("injection boom (post-persist)")
 
 
+class _LabelingAdapter(_Adapter):
+    """A shared-thread relay's shape: the persisted turn carries the sender label AHEAD of the
+    payload ('[Alice] [/loop wakeup #1, ...]'), so the landed probe's digest must tolerate it
+    or every post-persist raise duplicates (review on sys-8xces5)."""
+
+    async def handle_message(self, event):
+        if self.fail == "before":
+            raise RuntimeError("injection boom (pre-persist)")
+        self.store.turns.append({"role": "user", "content": f"[Alice] {event.text}"})
+        if self.fail == "after":
+            raise RuntimeError("injection boom (post-persist)")
+
+
 def _make_runner(store, adapter):
     runner = object.__new__(GatewayRunner)
     runner.config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token="t")})
@@ -183,6 +196,25 @@ async def test_pre_persist_failure_still_rolls_back_and_recovers_the_tick(loop_e
     assert len(_wakeup_turns(store, 1)) == 1
     state = loops.load_loop(SID)
     assert state.ticks_fired == 1 and state.awaiting_response is True
+
+
+@pytest.mark.asyncio
+async def test_relay_labelled_persist_lands_once_across_five_watcher_passes(loop_env):
+    """Review fix (sys-8xces5): a shared-thread relay stores '[Alice] <payload>'. The landed
+    probe digests the raw payload, so the label must be stripped before comparing — otherwise a
+    post-persist raise in a shared thread lands UNPROVED, rolls back, and re-duplicates the
+    exact '#N' turn this PR exists to prevent (five identical turns, the incident shape)."""
+    store = _FakeStore()
+    runner = _make_runner(store, _LabelingAdapter(store, fail="after"))
+    _set_loop()
+
+    for _ in range(5):
+        await _watcher_pass(runner)
+
+    assert len(_wakeup_turns(store, 1)) == 1  # the labelled turn is the one that landed
+    state = loops.load_loop(SID)
+    assert state.ticks_fired == 0 and state.awaiting_response is False
+    assert state.landed_tick == 1  # proven landed THROUGH the label — stamped, not blind-rolled-back
 
 
 @pytest.mark.asyncio

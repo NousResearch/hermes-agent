@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import functools
 import logging
+import re
 import time
 import uuid
 from contextlib import nullcontext, suppress
@@ -56,6 +57,9 @@ def _loop_wakeup_transcript_len(runner, session_key) -> int:
         return -1
 
 
+_LOOP_RELAY_LABEL = re.compile(r"^\[[^\]\[]{1,64}\]\s+")  # a shared-thread relay's '[sender] ' prefix
+
+
 def _loop_wakeup_prompt_landed(runner, session_key, text: str, since: int) -> bool:
     """True when THIS attempt persisted the wakeup prompt as this route's role=user turn (sys-8xces5).
 
@@ -82,7 +86,17 @@ def _loop_wakeup_prompt_landed(runner, session_key, text: str, since: int) -> bo
         if not isinstance(turn, dict) or turn.get("role") != "user":
             continue
         content = turn.get("content")
-        if isinstance(content, str) and wakeup_payload_digest(content) == want:
+        if not isinstance(content, str):
+            continue
+        if wakeup_payload_digest(content) == want:
+            return True
+        # Shared-thread relays persist the sender label ahead of the payload
+        # ('[Alice] [/loop wakeup #1, ...]'): the digest ledger must still see the landed
+        # turn or every post-persist raise duplicates (sys-8xces5 review). Only ONE leading
+        # '[label] ' is stripped, and only turns appended after `since` are compared, so a
+        # label-stripped match stays attempt-scoped.
+        stripped = _LOOP_RELAY_LABEL.sub("", content, count=1)
+        if stripped != content and wakeup_payload_digest(stripped) == want:
             return True
     return False
 

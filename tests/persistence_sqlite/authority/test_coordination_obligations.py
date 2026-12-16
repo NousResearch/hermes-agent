@@ -205,10 +205,10 @@ def test_a_new_writer_connection_runs_the_table_step_again(backend, scope_a):
     with sqlite3.connect(store_for(scope_a)) as conn:
         conn.execute("DROP TABLE delivery_obligations")
     conn.close()
-    holder = store.holder()
-    with holder._lock:
-        holder._close_connection_quietly(holder._conn)
-        holder._conn = None
+    # The real close, as a teardown racing a worker does (#94736): the next write reopens a new writer connection.
+    # Dropping ``_conn`` by hand skipped close()'s WAL lock-guard release, and the reopen's fresh hold() then left a
+    # second process-wide count in lockguard._HANDLES that no close ever drops.
+    store.holder().close()
     store.coordination.record_delivery_obligation(obligation_id="b", session_key="k", platform="telegram", chat_id="1",
                                                   thread_id=None, content="y", owner=LIVE)
     assert store.coordination.list_obligation_owners() == {RecordedOwner(pid=LIVE.pid, started_at=LIVE.started_at)}

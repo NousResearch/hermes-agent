@@ -2717,10 +2717,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Register every PTB handler on ``app`` (initial connect and the transient-init rebuild)."""
         table = getattr(app, "handlers", None)
         prior = {id(h) for hs in table.values() for h in hs} if isinstance(table, dict) else set()
-        app.add_handler(TelegramMessageHandler(
-            (filters.StatusUpdate.FORUM_TOPIC_CREATED | filters.StatusUpdate.FORUM_TOPIC_EDITED)
-            & filters.ChatType.GROUPS,
-            self._handle_forum_topic_status_update))
+        status_updates = getattr(filters, "StatusUpdate", None)
+        created_filter = getattr(status_updates, "FORUM_TOPIC_CREATED", None)
+        edited_filter = getattr(status_updates, "FORUM_TOPIC_EDITED", None)
+        groups_filter = getattr(getattr(filters, "ChatType", None), "GROUPS", None)
+        forum_status_filters = [f for f in (created_filter, edited_filter) if f is not None]
+        if forum_status_filters and groups_filter is not None:
+            forum_filter = forum_status_filters[0]
+            for flt in forum_status_filters[1:]:
+                forum_filter = forum_filter | flt
+            app.add_handler(TelegramMessageHandler(
+                forum_filter & groups_filter,
+                self._handle_forum_topic_status_update))
         app.add_handler(TelegramMessageHandler((filters.TEXT | rich_message_filter(filters)) & ~filters.COMMAND, self._handle_text_message))
         app.add_handler(TelegramMessageHandler(filters.COMMAND, self._handle_command))
         app.add_handler(TelegramMessageHandler(filters.LOCATION | getattr(filters, "VENUE", filters.LOCATION), self._handle_location_message))
@@ -2730,7 +2738,6 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         media = filters.PHOTO | filters.VIDEO | filters.VIDEO_NOTE | filters.AUDIO | filters.VOICE | filters.Document.ALL | filters.Sticker.ALL
         app.add_handler(TelegramMessageHandler(media, self._handle_media_message))
         # Topic-creation service messages (no text; a routing signal, never a turn): _handle_forum_topic_created.
-        created_filter = getattr(getattr(filters, "StatusUpdate", None), "FORUM_TOPIC_CREATED", None)
         if created_filter is not None:
             app.add_handler(TelegramMessageHandler(created_filter, self._handle_forum_topic_created))
         app.add_handler(CallbackQueryHandler(self._handle_callback_query))

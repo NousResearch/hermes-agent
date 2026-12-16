@@ -290,22 +290,28 @@ async def test_real_missing_named_profile_guard_is_not_optional(tmp_path):
 
 @pytest.mark.asyncio
 async def test_cache_table_failure_preserves_dm_nonforum_and_configured_directory():
-    owner = adapter(topics={"-100123": [{"thread_id": 42, "name": "Pinned"}]})
+    owner = adapter(topics={"-100123": [{"thread_id": 42, "name": "Pinned"}, {"thread_id": 43, "name": "Active"}]})
     store = SessionStore(get_hermes_home() / "sessions", GatewayConfig())
     try:
         for source in (
             SessionSource(Platform.TELEGRAM, "321", chat_name="Reader", chat_type="dm"),
             SessionSource(Platform.TELEGRAM, "-100999", chat_name="Basic group", chat_type="group"),
+            SessionSource(Platform.TELEGRAM, "-100123", chat_name="Configured forum", chat_type="group", thread_id="43"),
             SessionSource(Platform.TELEGRAM, "-100123", chat_name="Unowned forum", chat_type="group", thread_id="99"),
         ):
             store.get_or_create_session(source)
         cache_store = owner._get_telegram_group_topic_cache_db()
         cache_store._bound_store().holder()._execute_write(lambda conn: conn.execute("DROP TABLE telegram_group_topic_cache"))
-        channels = {row["id"]: row for row in await owner.list_channels()}
-        assert set(channels) == {"321", "-100999", "-100123:42"}
-        assert channels["321"]["name"] == "Reader"
-        assert channels["-100999"]["name"] == "Basic group"
-        assert channels["-100123:42"]["name"].endswith(" / Pinned")
+        listed = {row["id"]: row for row in await owner.list_channels()}
+        assert set(listed) == {"321", "-100999", "-100123:43"}
+        assert listed["321"]["name"] == "Reader"
+        assert listed["-100999"]["name"] == "Basic group"
+        assert listed["-100123:43"]["name"] == "Configured forum / Active"
+        directory = await build_channel_directory({Platform.TELEGRAM: owner})
+        channels = {row["id"]: row for row in directory["platforms"]["telegram"]}
+        assert set(channels) == {"321", "-100999", "-100123:42", "-100123:43"}
+        assert channels["-100123:42"]["name"] == "Pinned"
+        assert channels["-100123:43"]["name"] == "Configured forum / Active"
     finally:
         await owner.disconnect()
         store.close_all_db_handles()

@@ -9,9 +9,23 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from plugins.platforms.telegram.telegram_group_topic_cache import TelegramGroupTopicCacheMixin, optional_cache_action
+
+
+def _session_entry_id(origin: dict[str, Any]) -> str | None:
+    chat_id = origin.get("chat_id")
+    if not chat_id:
+        return None
+    return f"{chat_id}:{thread_id}" if (thread_id := origin.get("thread_id")) else str(chat_id)
+
+
+def _session_entry_name(origin: dict[str, Any]) -> str:
+    base_name = origin.get("chat_name") or origin.get("user_name") or str(origin.get("chat_id"))
+    if not (thread_id := origin.get("thread_id")):
+        return base_name
+    return f"{base_name} / {origin.get('chat_topic') or f'topic {thread_id}'}"
 
 
 def configured_group_topics(value):
@@ -26,14 +40,15 @@ def configured_group_topics(value):
         chat_id, topics = entry.get("chat_id"), entry.get("topics")
         if not isinstance(chat_id, (str, int)) or not str(chat_id).strip() or not isinstance(topics, list):
             continue
-        chat_name = entry.get("chat_name") or entry.get("name") or str(chat_id)
+        raw_chat_name = entry.get("chat_name") or entry.get("name")
+        chat_name = str(raw_chat_name).strip() if isinstance(raw_chat_name, str) and raw_chat_name.strip() else None
         for topic in topics:
             if not isinstance(topic, dict) or not isinstance(topic.get("thread_id"), (str, int)):
                 continue
             clean = {key: value for key, value in topic.items() if key in {"name", "skill"} and isinstance(value, str)}
             clean["thread_id"] = str(topic["thread_id"])
             if clean["thread_id"].strip():
-                yield str(chat_id), str(chat_name), clean
+                yield str(chat_id), chat_name, clean
 
 
 def _session_origins(store, home, profile_name):
@@ -78,6 +93,15 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
     """Persistent cache owned by the receiving adapter, never the routed runtime profile."""
 
     config: Any
+    if TYPE_CHECKING:
+        _effective_update_message: Any
+        _telegram_allowed_chats: Any
+        _chat_id_str: Any
+        _log_blocked_user: Any
+        _accept_update: Any
+        _is_user_authorized_from_message: Any
+        _effective_message_thread_id: Any
+        _build_message_event: Any
 
     def _group_topic_namespace(self) -> dict[str, str]:
         token = self.config.token or ""
@@ -173,13 +197,13 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
         return self._optional_group_topic_cache(discover, fallback=fallback)
 
     def _merge_group_topic_channels(self, sessions, topics) -> list[dict]:
-        from gateway.channel_directory import _session_entry_id, _session_entry_name
         configured = list(configured_group_topics(self.config.extra.get("group_topics")))
         owned = {(topic["chat_id"], topic["thread_id"]) for topic in topics}
         explicit = {(chat_id, str(topic["thread_id"])) for chat_id, _, topic in configured}
         origins: dict[str, tuple[dict[str, Any], str]] = {}
         for origin, kind in sessions:
-            if not _session_entry_id(origin):
+            entry_id = _session_entry_id(origin)
+            if not entry_id:
                 continue
             # Persisted group labels may belong to a prior bot. Only this bot's scoped cache or
             # explicit config can name them; DM topic behavior stays untouched.
@@ -188,17 +212,24 @@ class TelegramGroupTopicsMixin(TelegramGroupTopicCacheMixin):
                 if key not in owned and key not in explicit:
                     continue
                 origin["chat_topic"] = None
-            origins.setdefault(_session_entry_id(origin), (origin, kind))
-        chat_names = {str(origin["chat_id"]): origin.get("chat_name") for origin, _ in origins.values()}
+            origins.setdefault(entry_id, (origin, kind))
+        chat_names = {str(origin["chat_id"]): origin["chat_name"] for origin, _ in origins.values() if origin.get("chat_name")}
         for topic in topics:
             entry_id = f"{topic['chat_id']}:{topic['thread_id']}"
             origin, kind = origins.get(entry_id, ({"chat_id": topic["chat_id"], "thread_id": topic["thread_id"]}, "group"))
             origin.update(chat_topic=topic["name"], chat_name=chat_names.get(topic["chat_id"]) or origin.get("chat_name"))
             origins[entry_id] = (origin, kind)
+        # Override labels on discovered/observed entries only; unseen configured topics are merged
+        # by build_channel_directory via configured_channels() so bare names and clash qualification hold.
         for chat_id, chat_name, topic in configured:
             entry_id = f"{chat_id}:{topic['thread_id']}"
-            origin, kind = origins.get(entry_id, ({"chat_id": chat_id, "thread_id": str(topic["thread_id"])}, "group"))
-            origin["chat_name"] = chat_names.get(chat_id) if chat_name == chat_id and chat_names.get(chat_id) else chat_name
+            if entry_id not in origins:
+                continue
+            origin, kind = origins[entry_id]
+            if chat_name:
+                origin["chat_name"] = chat_name
+            elif not origin.get("chat_name") and chat_names.get(chat_id):
+                origin["chat_name"] = chat_names[chat_id]
             if topic.get("name"):
                 origin["chat_topic"] = topic["name"]
             origins[entry_id] = (origin, kind)

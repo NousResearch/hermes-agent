@@ -434,3 +434,38 @@ def test_disable_clears_bindings_by_default_and_keeps_them_on_request(backend, s
     store_a.routing.disable_topic_mode(chat_id="c2", clear_bindings=False)
     assert store_a.routing.is_topic_mode_enabled(chat_id="c2", user_id="u") is False
     assert [b.session_id for b in store_a.routing.list_topic_bindings_for_chat(chat_id="c2")] == ["s2"]
+
+
+# ── Telegram group topic cache ────────────────────────────────────────────────
+
+
+def test_telegram_group_topic_cache_observation_precedence_and_isolation(backend, scope_a, scope_b):
+    store_a = backend.open(scope_a)
+    store_b = backend.open(scope_b)
+    ns = dict(profile_name="receiver", bot_id="123456")
+    key = dict(**ns, chat_id="-100123", thread_id="42")
+
+    with pytest.raises(ValueError, match="namespace"):
+        store_a.routing.record_telegram_group_topic_observation(profile_name="", bot_id="123456", chat_id="-100123", thread_id="42")
+    with pytest.raises(ValueError, match="namespace"):
+        store_a.routing.set_telegram_group_topic_name(profile_name="receiver", bot_id=" ", chat_id="-100123", thread_id="42", name="Ops")
+
+    store_a.routing.record_telegram_group_topic_observation(**key)
+    assert store_a.routing.get_telegram_group_topic_name(**key) is None
+    assert store_a.routing.list_telegram_group_topic_names(**ns) == [{"chat_id": "-100123", "thread_id": "42", "name": ""}]
+
+    store_a.routing.set_telegram_group_topic_name(**key, name="  Creation  ", source="creation_reply", only_if_unknown=True)
+    assert store_a.routing.get_telegram_group_topic_name(**key) == "Creation"
+    store_a.routing.set_telegram_group_topic_name(**key, name="Renamed", source="forum_topic_edited")
+    assert store_a.routing.get_telegram_group_topic_name(**key) == "Renamed"
+    store_a.routing.set_telegram_group_topic_name(**key, name="Stale", source="creation_reply", only_if_unknown=True)
+    store_a.routing.set_telegram_group_topic_name(**key, name="   ", source="forum_topic_edited")
+    store_a.routing.record_telegram_group_topic_observation(**key)
+    assert store_a.routing.get_telegram_group_topic_name(**key) == "Renamed"
+    assert store_a.routing.list_telegram_group_topic_names(**ns) == [{"chat_id": "-100123", "thread_id": "42", "name": "Renamed"}]
+
+    for other in ({"profile_name": "other"}, {"bot_id": "654321"}, {"chat_id": "-100999"}, {"thread_id": "99"}):
+        assert store_a.routing.get_telegram_group_topic_name(**{**key, **other}) is None
+    assert store_a.routing.list_telegram_group_topic_names(profile_name="other", bot_id="123456") == []
+    assert store_b.routing.get_telegram_group_topic_name(**key) is None
+    assert store_b.routing.list_telegram_group_topic_names(**ns) == []

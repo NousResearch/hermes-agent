@@ -11,7 +11,7 @@ slot, so a photo sent just before ``/stop`` flushed right after it and started a
 had just cancelled.
 """
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from gateway.platforms.event import MessageEvent, MessageType
 from agent.context_references import inert_references
@@ -48,6 +48,9 @@ def contact_text(contact) -> str:
 class TelegramContactMixin:
     """``filters.CONTACT`` handler for ``TelegramAdapter``."""
 
+    if TYPE_CHECKING:
+        _build_observed_message_event: Any
+
     async def _handle_contact_message(self, update, context) -> None:
         msg = self._effective_update_message(update)
         contact = getattr(msg, "contact", None) if msg else None
@@ -59,7 +62,7 @@ class TelegramContactMixin:
         proceed = self._should_process_message(msg)
         if not proceed and not self._should_observe_unmentioned_group_message(msg):
             return
-        event = self._build_message_event(msg, MessageType.TEXT, update_id=update.update_id)
+        event = self._build_observed_message_event(msg, MessageType.TEXT, update_id=update.update_id)
         event.text = contact_text(contact)
         if not proceed:  # observed chatter keeps the card, so a later mention can use it
             self._observe_unmentioned_group_message(msg, MessageType.TEXT, update_id=update.update_id, event=event)

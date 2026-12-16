@@ -10,7 +10,7 @@ from telegram import Chat, ForumTopicCreated, ForumTopicEdited, Message, Update,
 from telegram.ext import Application
 from telegram.request import BaseRequest
 
-from gateway.channel_directory import build_channel_directory, load_directory
+from gateway.channel_directory import build_channel_directory, load_directory, resolve_channel_name
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import MessageType
 from gateway.session import SessionStore
@@ -225,7 +225,8 @@ async def test_config_precedence_directory_and_send_list(mapping, capsys, monkey
         directory = await build_channel_directory({Platform.TELEGRAM: owner})
         by_id = {r["id"]: r for r in directory["platforms"]["telegram"]}
         assert by_id["-100123:42"]["name"].endswith(" / Pinned")
-        assert by_id["-100123:88"]["name"].endswith(" / Unseen")
+        assert by_id["-100123:88"]["name"] == ("Unseen" if mapping else "Workshop / Unseen")
+        assert resolve_channel_name("telegram", by_id["-100123:88"]["name"]) == "-100123:88"
         assert load_directory() == directory
         from hermes_cli.send_cmd import cmd_send
         monkeypatch.setattr("hermes_cli.send_cmd._load_hermes_env", lambda: None)
@@ -350,5 +351,40 @@ async def test_legacy_session_directory_refresh_and_dm_unchanged():
         channels = {row["id"]: row for row in await owner.list_channels()}
         assert channels["-100123:42"]["name"] == "Workshop / Learned"
         assert channels["321:8"]["name"] == "Reader / Private topic"
+    finally:
+        await owner.disconnect()
+
+
+@pytest.mark.asyncio
+async def test_contact_and_dice_ingress_observe_group_forum_topics():
+    from plugins.platforms.telegram.telegram_dice import handle_dice_message
+
+    owner = adapter()
+    owner._is_user_authorized_from_message = lambda msg, **_: True
+    owner._should_process_message = lambda msg: True
+    forum_chat = Chat(-100123, "supergroup", title="Workshop", is_forum=True)
+    sender = User(7, "Reader", False)
+    try:
+        contact_msg = SimpleNamespace(
+            message_id=201, date=datetime.now(UTC), chat=forum_chat, from_user=sender,
+            message_thread_id=61, is_topic_message=True, text=None, caption=None,
+            contact=SimpleNamespace(first_name="Ada", last_name=None, phone_number="+15550001", user_id=None, vcard=None),
+            reply_to_message=message(created="Contacts", thread=61),
+        )
+        await owner._handle_contact_message(SimpleNamespace(update_id=10, message=contact_msg, effective_message=contact_msg), None)
+
+        dice_msg = SimpleNamespace(
+            message_id=202, date=datetime.now(UTC), chat=forum_chat, from_user=sender,
+            message_thread_id=62, is_topic_message=True, text=None, caption=None,
+            dice=SimpleNamespace(emoji="\U0001F3B2", value=6),
+            reply_to_message=message(created="Games", thread=62),
+        )
+        await handle_dice_message(owner, SimpleNamespace(update_id=11, message=dice_msg, effective_message=dice_msg), None)
+
+        assert label(owner, message(thread=61)) == "Contacts"
+        assert label(owner, message(thread=62)) == "Games"
+        ids = {row["id"]: row["name"] for row in await owner.list_channels()}
+        assert ids["-100123:61"].endswith(" / Contacts")
+        assert ids["-100123:62"].endswith(" / Games")
     finally:
         await owner.disconnect()

@@ -49,7 +49,6 @@ LISTED_RETRY_SECONDS = 210.0
 EMPTY_RETRY_SECONDS = 30.0
 LAST_ANSWER_MAX_AGE_SECONDS = 300.0
 
-_SESSION_SKILL_TOOLS = frozenset({"skills_list", "skill_view", "skill_manage"})
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _VERSION_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$")
 _TOOLKIT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
@@ -367,13 +366,9 @@ def _check_in_background(scope: GatewayScope) -> None:
         logger.debug("Gateway skills turn-start check failed", exc_info=True)
 
 
-def refresh_gateway_skills_for_turn(tool_names: Iterable[str]) -> None:
-    """Turn-start revalidation for a session whose ``tool_names`` can load skills and reach the connector
-    bridge. The turn waits at most ``TURN_START_TIMEOUT_SECONDS`` (a token refresh can run first); a later
-    answer is stored for the next turn. Never raises into the turn."""
-    names = set(tool_names or ())
-    if "manage_connections" not in names or not names & _SESSION_SKILL_TOOLS:
-        return
+def refresh_gateway_skills_for_turn() -> None:
+    """Turn-start revalidation. The turn waits at most ``TURN_START_TIMEOUT_SECONDS`` (a token refresh can
+    run first); a later answer is stored for the next turn. Never raises into the turn."""
     try:
         if (scope := _resolve_scope()) is None:
             return

@@ -28,6 +28,7 @@ from agent.prompt_builder import (
 )
 from agent import prompt_builder as _pb
 from agent.runtime_cwd import resolve_agent_cwd, resolve_context_cwd
+from tools.toolsets import _select_tool_names
 from hermes_constants import get_default_hermes_root, get_hermes_home
 from utils import is_truthy_value
 
@@ -313,13 +314,15 @@ def _tool_guidance_block(agent: Any) -> Optional[str]:
     return " ".join(g for g in tool_guidance if g) or None
 
 
-def session_tool_names(agent: Any) -> frozenset[str]:
-    """Tools this session can call: its ``tools[]`` and, behind the ``tool_call`` bridge, the deferred ones."""
-    names = frozenset(agent.valid_tool_names or ())
-    if "tool_call" not in names:
-        return names
-    from agent.tool_executor import _tool_search_scoped_names  # health: allow PLC0415 -- its tools.schemas import adds about 1.2 s to importing this module
-    return names | _tool_search_scoped_names(agent)
+def gateway_guides_in_reach(agent: Any) -> bool:
+    """Whether this session lists managed gateway guides: it can load skills and call ``manage_connections``,
+    in ``tools[]`` or deferred behind ``tool_call``. The second test is the one ``tools.calls`` applies to every
+    connector call, so a guide is listed exactly where the tools it names can be reached."""
+    names = set(agent.valid_tool_names or ())
+    if not names & {"skills_list", "skill_view", "skill_manage"}:
+        return False
+    return "manage_connections" in names or ("tool_call" in names and "manage_connections" in _select_tool_names(
+        getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
 
 
 def _skills_prompt(agent: Any) -> str:
@@ -336,7 +339,7 @@ def _skills_prompt(agent: Any) -> str:
         _compact_cats = frozenset()
     return _pb.build_skills_system_prompt(available_tools=agent.valid_tool_names, available_toolsets=avail_toolsets,
                                          compact_categories=_compact_cats or None, skills_dir_override=_agent_skills_dir(agent),
-                                         include_gateway_guides="manage_connections" in session_tool_names(agent))
+                                         include_gateway_guides=gateway_guides_in_reach(agent))
 
 
 def _auto_load_parts(agent: Any) -> list[str]:

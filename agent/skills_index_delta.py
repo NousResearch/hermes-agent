@@ -19,7 +19,6 @@ import logging
 import re
 from typing import Any
 
-from agent.prompt_builder import HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS
 from session_rules.turns import flatten_message_text
 
 logger = logging.getLogger("run_agent")
@@ -111,6 +110,7 @@ def stage_skills_index_note(agent: Any, prompt: Any, conversation_history: Any) 
     back from the transcript; those modes skip it, like the surface-switch note."""
     if getattr(agent, "provider", None) == "moa" or getattr(agent, "api_mode", None) == "codex_app_server":
         return False
+    from agent.prompt_builder import HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS  # health: allow PLC0415 -- gateway.session imports this module, and prompt_builder at module top pulls the approval package into that import
     stored = index_entries(prompt)
     if not stored and not (isinstance(prompt, str) and HERMES_AGENT_HELP_GUIDANCE_NO_SKILLS in prompt):
         return False

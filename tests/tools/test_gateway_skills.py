@@ -108,7 +108,7 @@ def _session():
 
 def _turn(agent, prompt: str, history: list, gateway, at: float) -> str:
     gateway.clock.now = at
-    gs.refresh_gateway_skills_for_turn(agent.valid_tool_names)
+    gs.refresh_gateway_skills_for_turn()
     stage_skills_index_note(agent, prompt, history)
     note = consume_skills_index_note(agent)
     history.append({"role": "user", "content": "hi", **({"api_content": f"hi\n\n{note}"} if note else {})})
@@ -117,7 +117,7 @@ def _turn(agent, prompt: str, history: list, gateway, at: float) -> str:
 
 def test_running_session_is_told_when_the_gateway_grants_changes_and_revokes_a_guide(gateway):
     agent, history, server = _session(), [], gateway.server
-    gs.refresh_gateway_skills_for_turn(agent.valid_tool_names)
+    gs.refresh_gateway_skills_for_turn()
     prompt = _skills_prompt(agent)
     assert "- notes: Keep notes." in prompt and "gateway:" not in prompt
 
@@ -149,7 +149,7 @@ def test_outage_keeps_guides_listed_for_five_minutes_after_the_last_answer(gatew
 
     def listed_at(at: float) -> bool:
         gateway.clock.now = at
-        gs.refresh_gateway_skills_for_turn(agent.valid_tool_names)
+        gs.refresh_gateway_skills_for_turn()
         return "gateway:hosted-artifacts" in _skills_prompt(agent)
 
     assert listed_at(1000.0)
@@ -173,7 +173,7 @@ def test_outage_keeps_guides_listed_for_five_minutes_after_the_last_answer(gatew
     other_token = _sign_in(other, "other-maker")
     scope = set_hermes_home_override(other)
     try:
-        gs.refresh_gateway_skills_for_turn(agent.valid_tool_names)
+        gs.refresh_gateway_skills_for_turn()
     finally:
         reset_hermes_home_override(scope)
     assert server.bearers[-1] == f"Bearer {other_token}"

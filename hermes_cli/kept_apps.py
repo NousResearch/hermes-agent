@@ -26,6 +26,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Literal, get_args
 
@@ -288,10 +289,39 @@ _SNAPSHOT_STYLE = (
 
 
 # Resource hints (preconnect, dns-prefetch, prerender) reach the network outside the policy
-# above, so the page's markup carries no <link> at all: the "<" opening one becomes text. The
-# parser cannot build a link element without those literal characters, and a stylesheet or icon
-# link loads nothing under that policy anyway.
+# above. Remove whole tags so the preview doesn't print their URLs. Keep the literal
+# guard as a backstop when the browser and HTMLParser disagree on malformed markup.
 _LINK_TAG = re.compile(r"<(?=link(?:[\t\n\f\r />]|$))", re.IGNORECASE)
+
+
+class _SnapshotLinks(HTMLParser):
+    """Cut only link start tags, leaving other markup (including raw text) as written."""
+
+    def __init__(self, source: str):
+        super().__init__(convert_charrefs=False)
+        self.starts = [0, *(m.end() for m in re.finditer("\n", source))]
+        self.spans: list[tuple[int, int]] = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "link":
+            line, column = self.getpos()
+            start = self.starts[line - 1] + column
+            self.spans.append((start, start + len(self.get_starttag_text() or "")))
+
+
+def _snapshot_page(source: str) -> str:
+    if not _LINK_TAG.search(source):
+        return source
+    parser = _SnapshotLinks(source)
+    parser.feed(source)
+    parser.close()
+    pieces = []
+    cursor = 0
+    for start, end in parser.spans:
+        pieces.append(source[cursor:start])
+        cursor = end
+    pieces.append(source[cursor:])
+    return _LINK_TAG.sub("&lt;", "".join(pieces))
 
 
 def _entry_text(value: str) -> str:
@@ -328,14 +358,12 @@ def export_snapshot(app_id: str) -> dict:
     header = (f'<header data-hermes-snapshot><h1>Snapshot of {title}</h1>'
               f'<p>Revision {app.get("revision")} from Hermes profile {_html.escape(identity)}, '
               f'taken <time datetime="{when.isoformat()}">{when:%Y-%m-%d %H:%M} UTC</time>. '
-              f'Read-only copy with {count}: no live data or live actions (any controls shown do '
-              f'nothing), nothing in this file runs '
-              f'or connects anywhere.</p></header>')
+              f'Read-only copy with {count}. Changes aren’t saved and app actions can’t run.</p></header>')
     page = (f'<section><h2>The page, as kept</h2><p>Shown with its layout and styles. Scripts do not '
             f'run, so anything the app draws or fills in while running (including from '
             f'its saved entries) is missing here; the entries are listed in full below.</p>'
             f'<div class="frame"><iframe sandbox title="{title}" referrerpolicy="no-referrer" '
-            f'srcdoc="{_html.escape(_LINK_TAG.sub("&lt;", got["html"]))}"></iframe></div></section>')
+            f'srcdoc="{_html.escape(_snapshot_page(got["html"]))}"></iframe></div></section>')
     data = f'<section><h2>Saved entries ({count})</h2>{_entries_section(entries)}</section>'
     doc = (f'<!doctype html><html><head><meta charset="utf-8"><meta http-equiv='
            f'"Content-Security-Policy" content="{_SNAPSHOT_POLICY}">'

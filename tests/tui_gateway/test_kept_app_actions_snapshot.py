@@ -128,7 +128,7 @@ def test_snapshot_is_inert_whatever_the_page_runs_and_shows_entries_as_text():
 
 def test_snapshot_page_carries_no_link_element_so_resource_hints_cannot_reach_the_network():
     # Preconnect/dns-prefetch/prerender links connect outside the snapshot's content policy.
-    page = ('<LINK rel=preconnect href="http://127.0.0.1:9/"><link\nrel="prerender" href="/p">'
+    page = ('<LINK title="a > b" rel=preconnect href="http://127.0.0.1:9/"><link\nrel="prerender" href="/p">'
             '<link-card>kept</link-card><p>a <linkx> b</p>')
     app = _call("apps.keep", {"title": "Hints", "html": page, "upkeep": "stateful", "network": False,
                               "source": "s:html:hints"})["app"]
@@ -137,4 +137,5 @@ def test_snapshot_page_carries_no_link_element_so_resource_hints_cannot_reach_th
     framed = _Outer()
     framed.feed(outer.frames[0]["srcdoc"])
     assert [t for t, _ in framed.tags] == ["link-card", "p", "linkx"]
-    assert "live actions (any controls shown do nothing)" in "".join(outer.text)
+    assert "".join(framed.text).strip() == "kepta  b"
+    assert "Changes aren’t saved and app actions can’t run" in "".join(outer.text)

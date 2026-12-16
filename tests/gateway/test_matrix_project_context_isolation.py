@@ -254,6 +254,7 @@ def _make_runner(current_source: SessionSource, entries: list[SessionEntry]):
     runner.adapters = {Platform.MATRIX: adapter}
     runner.session_store = MagicMock()
     runner.session_store._entries = {entry.session_key: entry for entry in entries}
+    runner.session_store.lookup_by_session_key.side_effect = runner.session_store._entries.get
     current = next((e for e in entries if e.origin and e.origin.chat_id == current_source.chat_id), entries[0])
     runner.session_store.get_or_create_session.return_value = current
     runner.session_store.switch_session.return_value = current

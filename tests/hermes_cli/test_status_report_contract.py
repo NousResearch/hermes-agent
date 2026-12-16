@@ -11,13 +11,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+from collections import OrderedDict
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
-from gateway.session import SessionEntry, SessionSource
+from gateway.session import SessionEntry, SessionSource, build_session_key
 from hermes_cli.cli_session_mixin import CLISessionMixin
 
 SESSION_ID = "status-contract-7f3a"
@@ -57,19 +58,23 @@ def _render_cli() -> str:
     return "\n".join(rendered)
 
 
-def _render_gateway() -> str:
+def _render_gateway(*, running=True) -> str:
     from gateway.run import GatewayRunner
 
     source = SessionSource(platform=Platform.TELEGRAM, user_id="u1", chat_id="c1", user_name="t", chat_type="dm")
-    entry = SessionEntry(session_key="telegram:c1", session_id=SESSION_ID, created_at=CREATED, updated_at=UPDATED,
+    entry = SessionEntry(session_key=build_session_key(source), session_id=SESSION_ID, created_at=CREATED, updated_at=UPDATED,
                          platform=Platform.TELEGRAM, chat_type="dm", total_tokens=0)
     runner = object.__new__(GatewayRunner)
     runner.adapters = {}
-    runner._running_agents = {"telegram:c1": _agent()}
+    runner._running_agents = {entry.session_key: _agent()} if running else {}
+    runner._agent_cache = OrderedDict([(entry.session_key, (_agent(), "sig"))])
+    runner._agent_cache_lock = threading.Lock()
+    runner._resolve_route_context = AsyncMock(return_value=None)
     runner._queue_depth = lambda *_a, **_k: 0
     runner._run_in_executor_with_context = AsyncMock(return_value=False)
     runner.session_store = MagicMock()
-    runner.session_store.get_or_create_session.return_value = entry
+    runner.session_store.lookup_by_session_key.return_value = entry
+    runner.session_store.get_model_override.return_value = None
     runner._session_db = None
     # Token totals come from the SQLite row (never from SessionEntry); model route from the live agent.
     runner._status_session_db_facts = AsyncMock(return_value=(TITLE, {}, TOKENS, {}))
@@ -122,11 +127,14 @@ def test_policy_usage_section_on_every_status_surface(monkeypatch):
     from agent import account_usage
     from providers.base import ProviderProfile
 
+    fetches = []
+
     class Pooled(ProviderProfile):
         def account_usage_policy(self):
             return {"display_mode": "persistent", "show_in_status": True, "summary_label": "Pooled plan"}
 
         def fetch_account_usage(self, *, base_url=None, api_key=None):
+            fetches.append(PROVIDER)
             return account_usage.AccountUsageSnapshot(
                 PROVIDER, "test", datetime.now(UTC),
                 windows=(account_usage.AccountUsageWindow("Monthly", 25.4, datetime.now(UTC) + timedelta(days=3)),),
@@ -138,7 +146,10 @@ def test_policy_usage_section_on_every_status_surface(monkeypatch):
     providers.register_provider(Pooled(name=PROVIDER))
     with patch("hermes_constants.display_hermes_home", return_value=HOME), \
          patch("approval.context._get_approval_mode", side_effect=RuntimeError("n/a")):
-        for render in (_render_cli, _render_tui, _render_gateway):
+        # A live gateway turn must not wait for a provider request. Idle status retains the policy.
+        assert "Pooled plan" not in _render_gateway()
+        assert not fetches
+        for render in (_render_cli, _render_tui, lambda: _render_gateway(running=False)):
             text = render()
             assert "Pooled plan: 25.4% used (74.6% remaining)" in text, text
             assert text.count("model-x: 100.0%") == 1

@@ -71,6 +71,7 @@ def _make_runner(session_entry: SessionEntry, *, platform: Platform = Platform.T
     runner.hooks = SimpleNamespace(emit=AsyncMock(), loaded_hooks=False)
     runner.session_store = MagicMock()
     runner.session_store.get_or_create_session.return_value = session_entry
+    runner.session_store.lookup_by_session_key.return_value = session_entry
     runner.session_store.load_transcript.return_value = []
     runner.session_store.has_any_sessions.return_value = True
     runner.session_store.append_to_transcript = MagicMock()
@@ -255,6 +256,7 @@ async def test_status_command_prefers_rehydrated_session_model_override(tmp_path
 
         assert "**Model:** `model-b` (provider-b)" in status
         assert "**Model:** `model-a` (provider-a)" not in status
+        assert runner._session_model_override(session_entry.session_key) is None
     finally:
         db.close()
 
@@ -286,6 +288,7 @@ async def test_status_reads_policy_usage_under_the_source_profile_off_the_loop(m
         {"model": "pooled-test", "provider": "acme-pooled"}, last_prompt_tokens=0,
     )
     runner.config.multiplex_profiles = True
+    runner.session_store._generate_session_key.return_value = build_session_key(_make_source())
     runner._resolve_route_context = AsyncMock(return_value=None)
     runner._status_egress_lines = lambda source: []
     event = _make_event("/status")
@@ -424,38 +427,44 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
     )
     runner = _make_runner(session_entry)
     running_agent = SimpleNamespace(
-        session_id="sess-running",
+        session_id="sess-1",
         model="openrouter/test-model",
+        provider="openrouter",
         interrupt=MagicMock(),
-        get_activity_summary=lambda: {"seconds_since_activity": 0},
+        get_activity_summary=lambda: {"seconds_since_activity": 0, "current_tool": "run(private)",
+                                      "description": "private thoughts", "last_activity_desc": "private goal"},
     )
     runner._running_agents[session_key] = running_agent
     runner._session_state(session_key).turn.started_ts = time.time() - 8
     runner._background_tasks = set()
 
-    class _FakeRegistry:
-        def list_sessions(self):
-            return [
-                {
-                    "session_id": "proc-1",
-                    "status": "running",
-                    "uptime_seconds": 17,
-                    "command": "sleep 30",
-                }
-            ]
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
+    from terminal_backends.process_registry import ProcessRegistry, ProcessSession
+    registry = ProcessRegistry()
+    for pid, key, owner in (("proc-1", session_key, "sess-1"), ("proc-2", session_key, "previous"),
+                            ("proc-3", "foreign", "sess-1")):
+        registry._running[pid] = ProcessSession(id=pid, session_key=key, owner_task_id=owner,
+                                                started_at=time.time() - 17, command="sleep 30")
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
 
     result = await runner._handle_message(_make_event("/agents"))
 
     assert "**Active agents:** 1" in result
     assert "**Running background processes:** 1" in result
-    assert "proc-1" in result
+    assert "proc-1" in result and "sleep 30" not in result
+    assert "proc-2" not in result and "proc-3" not in result
+    assert "private" not in result
+    runner._agent_cache[session_key] = (running_agent, "sig")
+    session_entry.session_id = "new-session"
+    refreshed = await runner._handle_message(_make_event("/agents"))
+    assert "**Active agents:** 0" in refreshed and "proc-1" not in refreshed
+    runner._status_next_turn_route = lambda *_: ("next", "provider")
+    runner._resolve_route_context = AsyncMock(return_value=None)
+    assert running_agent.model not in await runner._handle_message(_make_event("/status"))
     running_agent.interrupt.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_tasks_alias_routes_to_agents_command(monkeypatch):
+async def test_tasks_alias_routes_to_agents_command():
     session_entry = SessionEntry(
         session_key=build_session_key(_make_source()),
         session_id="sess-1",
@@ -467,12 +476,6 @@ async def test_tasks_alias_routes_to_agents_command(monkeypatch):
     )
     runner = _make_runner(session_entry)
     runner._background_tasks = set()
-
-    class _FakeRegistry:
-        def list_sessions(self):
-            return []
-
-    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _FakeRegistry())
 
     result = await runner._handle_message(_make_event("/tasks"))
 

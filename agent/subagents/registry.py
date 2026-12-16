@@ -6,6 +6,7 @@ import logging
 import json
 import threading
 import time
+from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional
 from agent.interrupt_compat import request_hard_interrupt
 from tools.registry import tool_error
@@ -231,6 +232,39 @@ def list_active_subagents() -> list[dict[str, Any]]:
     started_at, tool_count, status, ...}); safe from any thread."""
     with _active_subagents_lock:
         return [{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS} for r in _active_subagents.values()]
+
+
+@dataclass(frozen=True)
+class LiveWorker:
+    subagent_id: str
+    agent: Any
+    started_at: Optional[float]
+    unit_id: Optional[str]
+
+
+def live_workers(parent: Any, *, home_key: str, unit_ids: set[str]) -> list[LiveWorker]:
+    """Running workers owned by the live parent or its scoped background units, never retained children.
+
+    Snapshot references under the lock, not activity. A detached worker can outlive its parent's turn;
+    its unit id (not the call-wide delegation id) also identifies workers of split batches.
+    """
+    if parent is None and not unit_ids:
+        return []
+    with _active_subagents_lock:
+        workers = [(sid, r["agent"], r.get("started_at")) for sid, r in _active_subagents.items()
+                   if r.get("agent") is not None and r.get("owner_profile_home") in (None, home_key)]
+    result = []
+    for sid, child, started in workers:
+        for agent in (child, *ancestors(child)):
+            unit = getattr(agent, "_delegation_unit_id", None)
+            if unit in unit_ids:
+                result.append(LiveWorker(sid, child, started, unit))
+                break
+            if agent is parent:
+                result.append(LiveWorker(sid, child, started, None))
+                break
+    return result
+
 
 def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
     """True when *child_agent* sits below *parent_agent* in the spawn tree (:func:`ancestors`). Identity only — a

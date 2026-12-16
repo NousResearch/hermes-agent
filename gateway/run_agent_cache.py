@@ -150,17 +150,30 @@ class GatewayAgentCacheMixin:
         """Lazily restore a persisted /model override after a gateway restart: non-secret parts
         (model/provider/base_url) are written through on /model and read back on first use; api_key
         is never persisted and is re-resolved. No-op when an in-memory override or nothing exists."""
+        if self._session_model_override(session_key) is not None:
+            return
+        override = self._load_session_model_override(session_key)
+        if override is None:
+            return
+        self._session_state(session_key).conversation.model_override = override
+        logger.info(
+            "Rehydrated persisted /model override for session=%s: model=%s provider=%s",
+            session_key, override.get("model"), override.get("provider") or "",
+        )
+
+    def _load_session_model_override(self, session_key: str) -> Optional[dict]:
+        """Resolve a stored pin without installing it into the conversation (also used by idle /status)."""
         from gateway.run_turn_prepare import resolve_override_runtime_kwargs
         store = getattr(self, "session_store", None)
-        if self._session_model_override(session_key) is not None or store is None:
-            return
+        if store is None:
+            return None
         try:
             persisted = store.get_model_override(session_key)
         except Exception:
             logger.debug("Failed to read persisted session model override", exc_info=True)
-            return
+            return None
         if not persisted:
-            return
+            return None
         override: dict[str, Any] = {k: persisted.get(k) for k in ("model", "provider", "base_url")}
         provider = persisted.get("provider")
         from hermes_cli.runtime_provider import is_foreign_provider_endpoint
@@ -190,11 +203,7 @@ class GatewayAgentCacheMixin:
                     "Credential re-resolution failed for persisted override "
                     "(provider=%s); using credential-less override", provider, exc_info=True,
                 )
-        self._session_state(session_key).conversation.model_override = override
-        logger.info(
-            "Rehydrated persisted /model override for session=%s: model=%s provider=%s",
-            session_key, override.get("model"), provider or "",
-        )
+        return override
 
     def _apply_session_model_override(self, session_key: str, model: str, runtime_kwargs: dict) -> tuple:
         """Apply /model session overrides (precedence over config.yaml defaults; ``None`` fields skipped

@@ -181,6 +181,17 @@ def project(
     )
 
 
+# A32 (credentials.md, PASSES.md audit table): v2026.9.7 G:186-221 matches a row whose ID and
+# token material differ from the root row's by account identity alone; that joins two sign-ins.
+# Original: classify a 0.21.1 identity match as a same-account fold for the A32 report.
+def _same_account_only(row: dict, root: dict) -> bool:
+    if row.get("id") and root.get("id") == row["id"]:
+        return False
+    if any(text(row.get(key)) and row[key] == root.get(key) for key in ("refresh_token", "access_token")):
+        return False
+    return bool(identity(row)) and identity(row) == identity(root)
+
+
 # Copied from hermes-agent v2026.9.21 hermes_cli/auth_oauth_grants.py:608-635; changes: in-memory visit.
 def visit(
     local: dict, root: dict, provider: str, state: State,
@@ -210,6 +221,7 @@ def visit(
             fork.protected_rows.append(row)
         elif index is not None:
             lineage = True
+            fork.account_fold |= not strict and _same_account_only(row, r_rows[index])
             merged = adopt(r_rows[index], row, state)
             fork.root_changed |= merged is not r_rows[index]
             r_rows[index] = merged

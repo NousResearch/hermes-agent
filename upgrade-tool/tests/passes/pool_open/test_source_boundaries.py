@@ -57,37 +57,30 @@ def test_unknown_source_on_known_provider_is_preserved_in_disk_safe_form(tmp_pat
     assert row["id"] == "future" and "access_token" not in row
 
 
-@pytest.mark.parametrize("oauth_lines", [b"", b"ANTHROPIC_TOKEN=\nCLAUDE_CODE_OAUTH_TOKEN=\n"])
-def test_ant_api_key_selection_prunes_autodiscovered_oauth(tmp_path, oauth_lines):
-    auth = tmp_path / "auth.json"
-    put(
-        auth,
-        {
-            "providers": {},
-            "credential_pool": {
-                "anthropic": [
-                    {"id": "pkce", "source": "hermes_pkce", "auth_type": "oauth"},
-                    {"id": "ext", "source": "claude_code", "auth_type": "oauth"},
-                ]
-            },
-        },
-    )
-    (tmp_path / ".env").write_bytes(b"ANTHROPIC_API_KEY=fixture only\n" + oauth_lines)
-    result, _ = execute(tmp_path)
-    assert not result.owed
-    assert [row["source"] for row in view(auth)["credential_pool"]["anthropic"]] == ["env:ANTHROPIC_API_KEY"]
+PAIRS = [("0.20.0", "0.20.1"), ("0.20.5", "0.20.6"), ("0.20.6", "0.21.0"), ("0.21.0", "0.21.1"),
+         ("0.21.2", "0.21.3"), ("0.21.3", "0.21.4"), ("0.21.4", "0.21.5")]
 
 
-@pytest.mark.parametrize("oauth", [b"", b"ANTHROPIC_TOKEN=${MISSING_FIXTURE}\n"])
-def test_undeclared_scoped_oauth_does_not_prune_sign_in_references(tmp_path, oauth):
-    # v2026.9.21:agent/credential_pool.py:2529-2539 consults scoped fallback for both
-    # OAuth names; an absent/unresolved local binding doesn't prove the fallback empty.
+@pytest.mark.parametrize("pair", PAIRS, ids="-".join)
+@pytest.mark.parametrize(
+    "oauth", [b"", b"ANTHROPIC_TOKEN=\nCLAUDE_CODE_OAUTH_TOKEN=\n", b"ANTHROPIC_TOKEN=${MISSING_FIXTURE}\n"],
+    ids=["absent", "empty", "unresolved"],
+)
+def test_dotenv_oauth_miss_is_unknown_at_every_target(tmp_path, pair, oauth):
+    # PC-4 (review 3 F3): every tag reads `_env_file.get(key) or _get_secret(key, "")`
+    # (v2026.8.13 P:2527-2534, v2026.8.27 P:2607-2612, v2026.9.7 P:2318-2321,
+    # v2026.9.14 P:2292-2295, v2026.9.21 P:2531-2534) and agent/secret_scope.get_secret
+    # falls through to the process environment at each of them. A dotenv miss does
+    # not prove the API-key-only path, so neither sign-in row may be pruned.
     auth = tmp_path / "auth.json"
     put(auth, {"providers": {}, "credential_pool": {"anthropic": [
         {"id": "pkce", "source": "hermes_pkce", "auth_type": "oauth", "priority": 0},
         {"id": "external", "source": "claude_code", "auth_type": "oauth", "priority": 1},
     ]}})
     (tmp_path / ".env").write_bytes(b"ANTHROPIC_API_KEY=PLACEHOLDER-A\n" + oauth)
-    result, _ = execute(tmp_path, "0.21.3", "0.21.4")
+    result, _ = execute(tmp_path, *pair)
     assert not result.owed
-    assert {row["id"] for row in view(auth)["credential_pool"]["anthropic"]} >= {"pkce", "external"}
+    rows = view(auth)["credential_pool"]["anthropic"]
+    assert {row["id"] for row in rows} >= {"pkce", "external"}
+    assert all("PLACEHOLDER" not in str(row.get(key)) for row in rows if row["id"] in ("pkce", "external")
+               for key in ("access_token", "refresh_token"))

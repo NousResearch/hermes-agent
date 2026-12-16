@@ -93,6 +93,7 @@ from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
     AUTH,
     SINGLETONS,
+    Fork,
     Memory,
     Work,
     auth_document,
@@ -193,6 +194,38 @@ def _writes(ctx: StepContext, member: Member) -> Iterator[Member]:
         yield Member(member.home, "auth.json.corrupt")
 
 
+# PC-6: a stored value of an unexpected JSON type. The tagged typed opener has no
+# handler for these inside load_pool: PooledCredential.from_dict/__post_init__
+# (v2026.9.21 P:242-273, called at :2997), the seeders and the priority sort
+# (:3043-3051) raise out of load_pool AFTER the raw heal has committed
+# (G:608-635). If the raw heal itself raises, nothing of that visit is written.
+# The tool mirrors that boundary: one A03 report for the store, its committed raw
+# prefix published, other stores and the release pair proceed. Where the tool
+# raises on a value the tag would tolerate, the result is this conservative stop
+# (declared in the PC-8 list), never a rollback of the pair.
+_HOSTILE = (TypeError, ValueError, AttributeError, KeyError, IndexError, OverflowError)
+_UNREADABLE = "Credential store could not be opened safely; pool changes withheld."
+_ACCOUNT_FOLD = (
+    "Two sign-ins of one account were joined into the main profile's sign-in, as Hermes 0.21.1 does."
+)
+
+
+def _guarded(action):
+    def pending(work, state) -> bool:
+        try:
+            return action.pending(work, state)
+        except _HOSTILE:
+            return True  # Not provably settled; the run reports the stop.
+
+    def run(work, state) -> None:
+        try:
+            action.run(work, state)
+        except _HOSTILE:
+            state.stop("A03", _UNREADABLE)
+
+    return replace(action, pending=pending, run=run)
+
+
 def _row_supported(row: object) -> bool:
     if not isinstance(row, dict):
         return False
@@ -251,7 +284,10 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     state = PassState(ctx.target, home, member.key, memory, ctx, machine)
     borrowed_rows = None
     if ctx.target in FORK_TARGETS:
-        fork = fork_0211.project(work, state, withheld=held.rows, withheld_aux=held.aux)
+        try:
+            fork = fork_0211.project(work, state, withheld=held.rows, withheld_aux=held.aux)
+        except _HOSTILE:
+            fork = Fork(work.doc, {}, damaged=True)  # The heal raised: nothing of it is committed.
         memory.fork = fork
         if fork is not None and not fork.damaged:
             doc = work.doc = fork.local
@@ -271,10 +307,14 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     # The raw healer commits before from_dict consumes the surviving rows.
     typed_input = work.raw_rows if borrowed_rows is None else borrowed_rows
     memory.damage = not all(map(_row_supported, typed_input))
+    if not memory.damage:
+        try:
+            work.rows = [typed(row, provider, machine, ctx.target) for row in typed_input]
+        except _HOSTILE:
+            memory.damage = True
     if memory.damage:
+        work.rows = []
         work.raw_rows = []  # Only the raw fork snapshot may be used after the typed opener stops.
-    else:
-        work.rows = [typed(row, provider, machine, ctx.target) for row in typed_input]
     memory.defer_creation = (
         memory.modeled_start is not True and not home.exists(AUTH) and not memory.fallback_update_only
     )
@@ -284,15 +324,28 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
 def _save(work: Work, state: PassState[Memory], stopped: bool) -> None:
     if state.held and not stopped:
         return
-    ctx, home, machine, memory = state.ctx, state.home, state.machine, state.extra
+    home, memory = state.home, state.extra
     provider, doc, raw = work.provider, work.doc, work.raw_rows
     pool = mapping(doc.get("credential_pool"))
     if memory.fork is not None and not memory.fork.damaged:
         raw = fork_0211.rows(memory.fork.root if memory.fallback_update_only else doc, provider)
     if memory.fork is not None and not memory.fork.damaged:
         fork_0211.publish(state)
+        if memory.fork.account_fold:
+            # A32: reported with the committed result (owed items of a rolled-back pair are dropped).
+            state.ctx.owe("pool-open", f"{AUTH}#{provider}: {_ACCOUNT_FOLD}")
     if stopped:
         return
+    try:
+        _save_typed(work, state, raw, pool, doc, home)
+    except _HOSTILE:
+        state.hold("A03", _UNREADABLE)
+
+
+def _save_typed(
+    work: Work, state: PassState[Memory], raw: list, pool: dict, doc: dict, home: HomeView,
+) -> None:
+    ctx, machine, memory, provider = state.ctx, state.machine, state.extra, work.provider
     if not work.dirty:
         return
     disk = {row["id"]: row for row in raw if row.get("id")}
@@ -621,7 +674,7 @@ def _order_ambiguous(ctx, provider, inputs, component, machine, actions) -> bool
             member = Member(cast(HomeView, view), f"{AUTH}#{provider}")
             try:
                 _apply_member(trial, member, trial_machine, actions, slots)
-            except (TypeError, ValueError, OverflowError):
+            except _HOSTILE:
                 return True  # A hostile shape is not a proof of commutation.
             if explore(tuple(j for j in left if j != i), next_images):
                 return True
@@ -642,11 +695,22 @@ def _fork_holds(ctx: StepContext, machine: Machine, actions) -> dict[tuple[str, 
             continue
         single = fork_0211.singleton_row(ctx.root) if provider == "anthropic" else None
         inputs = [_ForkInput(ctx.root, doc, single), *_graph_inputs(ctx, provider)]
-        for component in _components(provider, inputs, ctx.target == "0.21.1"):
-            if _clone_witness(ctx, provider, inputs, component, machine, actions):
-                continue
-            if not _order_ambiguous(ctx, provider, inputs, component, machine, actions):
-                continue
+        try:
+            ambiguous = [
+                component
+                for component in _components(provider, inputs, ctx.target == "0.21.1")
+                if not _clone_witness(ctx, provider, inputs, component, machine, actions)
+                and _order_ambiguous(ctx, provider, inputs, component, machine, actions)
+            ]
+        except _HOSTILE:
+            # A stored shape the analysis cannot read proves nothing about order:
+            # withhold every cross-home change of this provider (PC-2 (d), PC-6).
+            ambiguous = [[(0, -1)] + [
+                (home, slot)
+                for home, item in enumerate(inputs[1:], 1)
+                for slot in (-1, *range(len(fork_0211.rows(item.doc, provider))))
+            ]]
+        for component in ambiguous:
             aux = any(slot == -1 for _, slot in component)
             for home, slot in component:
                 if home:
@@ -673,7 +737,11 @@ def _deferred_creations(ctx: StepContext, machine: Machine) -> dict[str, list[st
             continue
         with _open(ctx, member, False, machine) as (work, memory):
             state = PassState(ctx.target, member.home, member.key, memory, ctx, machine)
-            if memory.defer_creation and reconcile(work, state, apply=False):
+            try:
+                deferred = memory.defer_creation and reconcile(work, state, apply=False)
+            except _HOSTILE:
+                deferred = False  # No creation is claimed from content the opener cannot read.
+            if deferred:
                 owed.setdefault(member.home.id, []).append(provider)
     return owed
 
@@ -683,6 +751,7 @@ class _PoolBinding(Binding):
     modeled_start: bool | None = None
 
     def step(self, target, spec, actions) -> Step:
+        actions = tuple(map(_guarded, actions))
         bound = super().step(target, spec, actions)
 
         def needed(ctx: StepContext) -> bool:

@@ -245,6 +245,7 @@ class Fork:
     protected_rows: list[dict] = field(default_factory=list)
     damaged: bool = False
     block_adopted: bool = False
+    account_fold: bool = False  # A32: 0.21.1 joined two sign-ins of one account
 
     @property
     def pending(self) -> bool:
@@ -809,16 +810,16 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
             return [], {"hermes_pkce", "claude_code"}, set()
         oauth_names = ANTHROPIC_ENV[:2]
         api_key = env_value(memory.env, "ANTHROPIC_API_KEY")
-        scoped_unknown = index_of(state.target) >= index_of("0.21.4") and not any(
-            env_value(memory.env, name) for name in oauth_names
-        )
+        scoped_unknown = not any(env_value(memory.env, name) for name in oauth_names)
         if api_key and scoped_unknown:
-            # v2026.9.21:agent/credential_pool.py:2529-2539 uses scoped fallback
-            # even for an empty dotenv assignment. Until it is known, neither
-            # dropping these references nor replacing their material is justified.
+            # Every tag reads `_env_file.get(key) or _get_secret(key, "")`, and
+            # get_secret falls through to the process environment:
+            # v2026.8.13 P:2527-2534 + agent/secret_scope.py; v2026.8.27 P:2607-2612;
+            # v2026.9.7 P:2318-2321, secret_scope.py:106-116; v2026.9.14 P:2292-2295;
+            # v2026.9.21 P:2531-2534. A dotenv miss (or empty assignment) is
+            # therefore unknown, never an opt-out: no prune and no material
+            # replacement on it, at any target (PC-4).
             return [], {"hermes_pkce", "claude_code"}, set()
-        if api_key and all(not text(memory.env.get(name)) for name in oauth_names):
-            return [], set(), {"hermes_pkce", "claude_code"}
         external_disabled = index_of(state.target) >= index_of("0.21.4") and not bool(
             mapping(mapping(memory.cfg).get("auth")).get("adopt_external_logins", True)
         )

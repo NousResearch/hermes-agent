@@ -28,11 +28,15 @@ def test_same_account_does_not_prove_strict_lineage(tmp_path, target):
     root, local = tmp_path / "auth.json", profile / "auth.json"
     before = (root.read_bytes(), local.read_bytes())
     result, skipped = execute(tmp_path, RELEASES[RELEASES.index(target) - 1], target)
-    assert not result.owed
     if target == "0.21.1":
+        # A32: the committed same-account fold is named by provider only.
+        (owed,) = result.owed
+        assert owed.message.startswith("auth.json#xai-oauth: Two sign-ins of one account were joined")
+        assert "same account" not in owed.message and "fixture" not in owed.message
         assert view(root)["credential_pool"]["xai-oauth"][0]["expires_at"] == 11
         assert "xai-oauth" not in view(local)["credential_pool"]
     else:
+        assert not result.owed
         assert skipped == [True] and (root.read_bytes(), local.read_bytes()) == before
 
 

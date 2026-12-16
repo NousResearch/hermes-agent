@@ -17,6 +17,13 @@ VARIANTS = (
                 "An empty fallback does not authorize replacing an existing credential store.",
                 "docs/catalogue/credentials.md#auth-normalize-envelope",
             ),
+            Deviation(
+                "A03",
+                "Stop a member on a stored value of an unsupported type; keep its committed raw heal.",
+                "Where the tagged opener raises it stops the same way; where it would tolerate the value,"
+                " a stop is conservative and a rollback of the release pair is never acceptable.",
+                "docs/catalogue/credentials.md#auth-normalize-envelope",
+            ),
         ),
     ),
 )

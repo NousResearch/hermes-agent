@@ -1,5 +1,6 @@
 """Tagged raw adoption and typed ownership regressions."""
 
+import base64
 import json
 from dataclasses import replace
 from itertools import permutations
@@ -93,6 +94,74 @@ def test_round_two_strips_then_reseeds_owned_device_row(tmp_path, peer_type):
         assert [row["id"] for row in view(root)["credential_pool"][CODEX]] == ["root"]
 
 
+@pytest.mark.parametrize("pair", [("0.21.1", "0.21.2"), ("0.21.3", "0.21.4"), ("0.21.4", "0.21.5")])
+@pytest.mark.parametrize("root_suppressed", [True, False])
+def test_row_lineage_joins_blocks_without_shared_block_material(tmp_path, pair, root_suppressed):
+    # PC-5 (review 3 F4): v2026.9.11 G:439-447 (= v2026.9.21 G:441-449) sets
+    # lineage_proven for ANY pool-row match and strips the row; G:345-382 then
+    # joins the blocks on that lineage although they share no token: the profile
+    # block is dropped and adopted only if fresher. The profile still owns its
+    # peer, so its typed open seeds device_code from the now-effective root block
+    # (v2026.9.21 P:831-842,2719-2744) with a generated id.
+    root = tmp_path / "auth.json"
+    profile = tmp_path / "profiles/named/auth.json"
+    shared = grant("r", "PLACEHOLDER-AP", "PLACEHOLDER-BP", 20, source="manual")
+    put(root, {
+        "providers": {CODEX: {"tokens": {"access_token": "PLACEHOLDER-AR", "refresh_token": "PLACEHOLDER-BR"},
+                              "last_refresh": 30}},
+        "credential_pool": {CODEX: [shared]},
+        "suppressed_sources": {CODEX: ["device_code"] if root_suppressed else []},
+    })
+    seed = {**grant("p1", "PLACEHOLDER-AP", "PLACEHOLDER-BP", 20), "priority": 1}
+    peer = {"id": "k", "source": "manual", "auth_type": "api_key", "priority": 0,
+            "access_token": "PLACEHOLDER-K"}
+    put(profile, {
+        "providers": {CODEX: {"tokens": {"access_token": "PLACEHOLDER-AP", "refresh_token": "PLACEHOLDER-BP"},
+                              "last_refresh": 20}},
+        "credential_pool": {CODEX: [peer, seed]},
+    })
+    ids = iter(["c" * 32, "d" * 32])
+    result, _ = execute(tmp_path, *pair, machine=replace(Machine.current(), new_uuid_hex=lambda: next(ids)))
+    assert not result.owed
+    local = view(profile)
+    assert CODEX not in local["providers"]
+    kept, reseeded = local["credential_pool"][CODEX]
+    assert kept["id"] == "k"
+    assert reseeded["id"] not in ("p1", "r", "k") and reseeded["source"] == "device_code"
+    assert (reseeded["access_token"], reseeded["refresh_token"]) == ("PLACEHOLDER-AR", "PLACEHOLDER-BR")
+    owner = view(root)
+    assert owner["providers"][CODEX]["last_refresh"] == 30  # equal/older block is not adopted
+    assert owner["credential_pool"][CODEX][0]["id"] == "r"
+
+
+def jwt(subject: str) -> str:
+    body = base64.urlsafe_b64encode(json.dumps({"sub": subject}).encode()).decode().rstrip("=")
+    return f"PLACEHOLDER.{body}.PLACEHOLDER"
+
+
+@pytest.mark.parametrize("same_id", [False, True])
+def test_same_account_fold_at_0211_is_reported_by_provider(tmp_path, same_id):
+    # A32: v2026.9.7 G:186-221 matches by account identity when ID and material
+    # differ; G:441-466 strips the profile row and adopts the fresher material.
+    # The committed fold names the provider only; a plain copy (same ID) is no fold.
+    root = tmp_path / "auth.json"
+    profile = tmp_path / "profiles/named/auth.json"
+    owner = {**grant("r", jwt("PLACEHOLDER-S1"), "PLACEHOLDER-B", 10, source="manual")}
+    other = {**grant("r" if same_id else "p", jwt("PLACEHOLDER-S1") + "X", "PLACEHOLDER-D", 20,
+                     source="manual")}
+    put(root, {"providers": {}, "credential_pool": {CODEX: [owner]}})
+    put(profile, {"providers": {}, "credential_pool": {CODEX: [other]}})
+    result, _ = execute(tmp_path, "0.21.0", "0.21.1")
+    folds = [item.message for item in result.owed if "one account" in item.message]
+    expected = f"auth.json#{CODEX}: Two sign-ins of one account were joined into the main profile's sign-in, "
+    assert folds == ([] if same_id else [expected + "as Hermes 0.21.1 does."])
+    assert CODEX not in view(profile)["credential_pool"]
+    assert view(root)["credential_pool"][CODEX][0]["refresh_token"] == "PLACEHOLDER-D"
+    execute(tmp_path, "0.21.0", "0.21.1")  # nothing left to fold
+    again, _ = execute(tmp_path, "0.21.0", "0.21.1")
+    assert not [item for item in again.owed if "one account" in item.message]
+
+
 def stage_graph(tmp_path, provider, successors):
     paths = [tmp_path / "auth.json"]
     for i in range(len(successors)):
@@ -127,8 +196,11 @@ def test_disjoint_grant_proceeds_with_ambiguous_grant_in_same_provider(tmp_path)
         doc = view(path)
         rows = doc["credential_pool"][CODEX]
         if index in (0, 3):
+            # Manual rows: a device_code row without a block is pruned by the
+            # typed opener (P:3027-3035), which couples it to the other visits.
             rows[:] = ([] if index else rows) + [
-                grant("independent", "PLACEHOLDER-G", f"PLACEHOLDER-H-{index}", 10 + index)
+                grant("independent", "PLACEHOLDER-G", f"PLACEHOLDER-H-{index}", 10 + index,
+                      source="manual"),
             ]
         if index in (1, 2):
             rows[0]["id"] = "row-0"

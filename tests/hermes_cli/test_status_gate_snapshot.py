@@ -97,9 +97,17 @@ def test_signed_out_webapp_caller_on_loopback_keeps_the_snapshot(listener):
 # plus the relay markers it adds. Each marker alone is enough to withhold the snapshot.
 _RELAY_HEADERS = [
     {"X-Forwarded-For": "203.0.113.8"}, {"X-Forwarded-Host": "public.example"},
-    {"X-Forwarded-Proto": "https"}, {"Forwarded": "for=203.0.113.8;proto=https"},
-    {"X-Real-IP": "203.0.113.8"}, {"CF-Connecting-IP": "203.0.113.8"}, {"CF-Ray": "8a1b2c3d4e5f-SYD"},
-    {"True-Client-IP": "203.0.113.8"}]
+    {"X-Forwarded-Proto": "https"}, {"X-Forwarded-Port": "443"}, {"X-Forwarded-Server": "edge-1"},
+    {"Forwarded": "for=203.0.113.8;proto=https"}, {"X-Real-IP": "203.0.113.8"},
+    {"CF-Connecting-IP": "203.0.113.8"}, {"CF-Ray": "8a1b2c3d4e5f-SYD"},
+    {"True-Client-IP": "203.0.113.8"}, {"Via": "1.1 proxy.example"}]
+
+
+def test_every_relay_marker_the_check_knows_is_exercised_here():
+    """A marker added to the check gets a case in ``_RELAY_HEADERS`` too."""
+    from hermes_cli.web_server_boundary import _RELAY_HEADERS as known
+
+    assert known <= {next(iter(h)).lower() for h in _RELAY_HEADERS}
 
 
 @pytest.mark.parametrize("relay", _RELAY_HEADERS, ids=lambda h: next(iter(h)))
@@ -108,6 +116,31 @@ def test_host_rewriting_proxy_with_relay_headers_gets_no_snapshot(listener, rela
 
     assert body["auth_required"] is True
     assert not _SNAPSHOT_KEYS & body.keys()
+
+
+@pytest.mark.parametrize("relay", _RELAY_HEADERS, ids=lambda h: next(iter(h)))
+def test_signed_out_webapp_caller_through_a_proxy_with_one_relay_header_gets_no_snapshot(listener, relay):
+    listener.ui_surface = "webapp"
+    body = _status("http://localhost:9120", headers=relay)
+
+    assert body["auth_required"] is True
+    assert not _SNAPSHOT_KEYS & body.keys()
+    assert "hermes_home" not in body
+
+
+@pytest.mark.parametrize("relay", _RELAY_HEADERS, ids=lambda h: next(iter(h)))
+def test_relay_header_names_are_matched_whatever_their_case(relay):
+    """An ASGI server is meant to lowercase header names; the check does not rely on it."""
+    from starlette.requests import Request
+
+    from hermes_cli.web_server_boundary import is_direct_loopback_request
+
+    (name, value), = relay.items()
+    scope = {"type": "http", "client": ("127.0.0.1", 51000),
+             "headers": [(b"host", b"localhost:9120"), (name.encode(), value.encode())]}
+    assert is_direct_loopback_request(Request(scope)) is False
+    scope["headers"] = [(b"host", b"localhost:9120")]
+    assert is_direct_loopback_request(Request(scope)) is True
 
 
 def test_signed_out_webapp_caller_through_host_rewriting_proxy_gets_no_snapshot(listener):

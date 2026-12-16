@@ -788,6 +788,36 @@ describe('recoverInFlightTurnJournal', () => {
 
   const SUBMISSION = '5e0c1a2b-7d3f-4c8e-9a1b-2c3d4e5f6a7b'
 
+  it('keeps the stored image when a live preview and the saved prompt share a submission', () => {
+    const stored = {
+      ...user('db-u1', 'describe it'),
+      rowId: 1,
+      submissionId: SUBMISSION,
+      attachmentRefs: ['@image:/native-inputs/retained.png']
+    }
+    journalEntry([
+      { ...user(`user-${SUBMISSION}`, 'describe it'), attachmentRefs: ['![image.png](blob:null/preview)'] },
+      assistant('assistant-stream-1', 'checking', { pending: true })
+    ])
+
+    const result = recoverInFlightTurnJournal('stored-1', [stored], { keepPending: true })
+
+    expect(result.messages).toEqual([stored, expect.objectContaining({ id: 'assistant-stream-1', pending: true })])
+    expect(result.streamId).toBe('assistant-stream-1')
+  })
+
+  it('does not retire a repeated send against an identical prompt with another submission', () => {
+    const base = [
+      { ...user('db-u1', 'again'), rowId: 1, submissionId: 'a1ae35d2-1d86-4cf4-87c2-f1cda3461b23' },
+      assistant('db-a1', 'done', { rowId: 2 })
+    ]
+    journalEntry([user(`user-${SUBMISSION}`, 'again'), assistant('assistant-stream-1', 'checking', { pending: true })])
+
+    const result = recoverInFlightTurnJournal('stored-1', base, { keepPending: true })
+
+    expect(result.messages.map(m => m.id)).toEqual(['db-u1', 'db-a1', `user-${SUBMISSION}`, 'assistant-stream-1'])
+  })
+
   /** The dead tab's journal as a live send leaves it: the prompt under its
    *  submission id, the reply up to the moment the socket dropped. */
   function journalSentTurn(promptId = `user-${SUBMISSION}`) {

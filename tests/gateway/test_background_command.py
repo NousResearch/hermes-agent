@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from gateway.config import Platform, PlatformConfig
+from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
@@ -264,6 +264,67 @@ class TestRunBackgroundTask:
         with approval._lock:
             assert chat_session not in approval._gateway_notify_cbs
             assert not [lease for lease in approval_notify_lease._leases if lease.session_key == chat_session]
+
+    @pytest.mark.asyncio
+    async def test_secondary_profile_approval_stays_on_its_own_bot(self, monkeypatch, tmp_path):
+        """Multiplexed gateway: a secondary profile's /bg approval card never leaves through the default bot."""
+        from gateway import run as gateway_run
+        from approval import gate as approval
+
+        runner = _make_runner()
+        runner.config = GatewayConfig(multiplex_profiles=True)
+        runner._resolve_profile_home_for_source = MagicMock(return_value=tmp_path)
+        runner._resolve_session_agent_runtime = MagicMock(return_value=("test-model", {"api_key": "test-key"}))
+        runner._resolve_session_reasoning_config = MagicMock(return_value=None)
+        runner._load_service_tier = MagicMock(return_value=None)
+        runner._resolve_turn_agent_config = MagicMock(return_value={
+            "model": "test-model", "runtime": {"api_key": "test-key"}, "request_overrides": None})
+        monkeypatch.setattr(gateway_run, "_load_gateway_config", dict)
+        source = SessionSource(platform=Platform.MATRIX, user_id="@user:example.org", chat_id="!room:example.org",
+                               chat_type="group", profile="work")
+        chat_session = runner._session_key_for_source(source)
+        sent_by = []
+
+        class Bot(BasePlatformAdapter):
+            def __init__(self, name):
+                super().__init__(PlatformConfig(enabled=True), Platform.MATRIX)
+                self.bot_name = name
+
+            async def _send_exec_approval_prompt(self, prompt):
+                sent_by.append(self.bot_name)
+                approval.resolve_gateway_approval(chat_session, "once")
+                return SendResult(success=True, message_id="$card")
+
+            async def connect(self):
+                return True
+
+            async def disconnect(self):
+                return None
+
+            async def send(self, *_args, **_kwargs):
+                return SendResult(success=True)
+
+            async def get_chat_info(self, _chat_id):
+                return {}
+
+        runner.adapters[Platform.MATRIX] = Bot("default")
+        runner._profile_adapters = {"work": {Platform.MATRIX: Bot("work")}}
+        monkeypatch.setattr(approval, "is_approved", lambda *_args: False)
+        monkeypatch.setattr(approval, "_is_gateway_approval_context", lambda: True)
+        agent = MagicMock()
+
+        def run_conversation(**_kwargs):
+            approval.check_dangerous_command("rm -rf -- /tmp/probe", env_type="local", has_host_access=True)
+            return {"final_response": "done", "messages": []}
+
+        agent.run_conversation.side_effect = run_conversation
+        try:
+            with patch("run_agent.AIAgent", return_value=agent):
+                await runner._run_background_task("delete the probe", source, "bg_profile")
+        finally:
+            approval.clear_session(chat_session)
+
+        assert sent_by == ["work"]
 
     @pytest.mark.asyncio
     async def test_timed_out_background_card_is_edited_to_the_timeout_notice(self, monkeypatch):

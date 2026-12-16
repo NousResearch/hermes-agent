@@ -124,7 +124,7 @@ class GatewayBackgroundMixin:
             with background_approval_scope(
                 adapter=adapter, source=source, chat_session_key=self._session_key_for_source(source),  # ty: ignore[missing-attribute]
                 metadata=_thread_metadata, loop=asyncio.get_running_loop(),
-                adapter_resolver=lambda: self.adapters.get(source.platform),  # ty: ignore[missing-attribute]
+                adapter_resolver=lambda: self._delivery_adapter_for(source),  # ty: ignore[missing-attribute]
             ) as with_approvals:
                 result = await self._run_in_executor_with_context(with_approvals(run_sync))
 

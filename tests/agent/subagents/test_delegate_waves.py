@@ -113,6 +113,28 @@ def test_manifest_refuses_duplicate_keys_and_lists_past_the_ceiling(monkeypatch)
     assert calls == []  # nothing was launched for either refused call
 
 
+@pytest.mark.parametrize("startup", [False, True], ids=["paid-timeout", "startup-exception"])
+def test_failure_is_settled_before_next_admission(monkeypatch, startup):
+    launched = []
+
+    def run(task_index, child, **kw):
+        launched.append(task_index)
+        if startup:
+            raise RuntimeError("could not start")
+        child.session_estimated_cost_usd = 2.0
+        return dt._fabricated_entry(task_index, "timeout", "time limit", child)
+
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3, "max_cost_usd_per_call": 1}, run)
+    result = json.loads(dt.delegate_task(tasks=_tasks(3), parent_agent=_parent(), fail_fast=startup))
+    assert launched == [0]
+    first, *rest = result["results"]
+    assert all(entry["not_started"] for entry in rest)
+    if startup:
+        assert first["status"] == "error" and result["fail_fast"]["trigger_task_index"] == 0
+    else:
+        assert first["cost_usd"] == 2.0
+
+
 def test_spend_ceiling_stops_launching_queued_items_with_a_receipt_each(monkeypatch):
     launched = []
 

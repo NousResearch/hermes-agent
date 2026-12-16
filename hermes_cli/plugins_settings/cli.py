@@ -283,8 +283,9 @@ def cmd_config(name: str) -> None:
     match = pc._find_plugin_entry(name)
     if match is None:
         pc._fail(console, f"[red]Plugin '{name}' not found.[/red]\n[dim]List installed plugins:[/dim] hermes plugins list")
-    pname, _version, _desc, _source, dir_path, key = match
-    plugin_dir = Path(str(dir_path)) if dir_path else None
+    pname, _version, _desc, source, dir_path, key = match
+    # An entry point's ``module:attr`` is not a directory: probing it is WinError 123 on Windows (#170767).
+    plugin_dir = Path(str(dir_path)) if dir_path and source != "entrypoint" else None
     manifest = pc._read_manifest(plugin_dir) if plugin_dir else {}
     fields = collect_fields(key, plugin_dir, manifest)
     if not fields:

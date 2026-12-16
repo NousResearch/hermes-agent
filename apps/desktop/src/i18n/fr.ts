@@ -28,6 +28,7 @@ import { frPluginUpdate } from './fr_plugin_update'
 import { frPluginUpdateAll } from './fr_plugin_update_all'
 import { frPreviewWeb } from './fr_preview_web'
 import { frProjects } from './fr_projects'
+import { frReportExport } from './fr_report_export'
 import { frSharedMetrics } from './fr_shared_metrics'
 import { frThemePicker } from './fr_theme_picker'
 import { frUpdateChannel } from './fr_update_channel'
@@ -1169,6 +1170,8 @@ export const frOverrides = {
       },
       backdropTitle: 'Arrière-plan de la conversation',
       backdropDesc: "L'image de statue discrète derrière la conversation.",
+      edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
+      edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
       userBubbleTitle: 'Bulle des messages',
       userBubbleDesc: 'Transparence de vos messages : fond opaque à 0 ; seul le contour reste visible à 100.',
       textDirectionTitle: 'Sens du texte',
@@ -1775,7 +1778,29 @@ export const frOverrides = {
       shortcutDesc: 'Nécessite au moins un modificateur, par ex. CommandOrControl+Shift+Espace.',
       active: 'Le raccourci est actif.',
       takenBy: 'Une autre application utilise déjà ce raccourci — choisissez-en un autre.',
-      invalidShortcut: 'Raccourci invalide. Incluez au moins une touche modificateur.'
+      invalidShortcut: 'Raccourci invalide. Incluez au moins une touche modificateur.',
+      ask: 'Demander à Hermes…',
+      disconnected: 'Hors ligne — ouvrez Hermes pour vous reconnecter',
+      sendTo: 'Envoyer à',
+      targetSession: 'Session cible',
+      currentChat: 'Discussion actuelle',
+      newSession: 'Nouvelle session',
+      captureExpired: 'Cette capture de fenêtre a expiré.',
+      unconfirmed: 'Envoi non confirmé. Vérifiez la discussion avant de renvoyer. Échap pour fermer.',
+      sendFailed: 'Impossible d’envoyer le message.',
+      wrongChat: 'Le message a peut-être été envoyé dans une autre discussion. Vérifiez avant de le renvoyer.',
+      attachWindow: 'Fenêtre…',
+      windowSearch: 'Chercher une fenêtre par nom',
+      windowNone: 'Aucune fenêtre ouverte ne correspond.',
+      windowRemove: 'Retirer la fenêtre',
+      windowCaptureFailed: 'Cette fenêtre est fermée ou n’a pas pu être capturée. Rien n’a été joint.',
+      windowExpired: 'Cette liste de fenêtres est périmée. Relancez la recherche.',
+      windowPermission: 'Autorisez l’enregistrement de l’écran pour Hermes afin de capturer la fenêtre d’une autre app.',
+      windowOwnerUnavailable: 'Impossible de vérifier à quelle application appartiennent ces fenêtres. Essayez une fenêtre d’une autre application.',
+      windowX11FrameUnavailable: 'Impossible de vérifier les cadres X11. Utilisez un gestionnaire qui attribue un cadre à chaque fenêtre ou envoyez seulement le texte.',
+      windowX11Unavailable: 'Liste des fenêtres indisponible. Vérifiez que X11 ou XWayland fonctionne et que xprop et xwininfo sont installés.',
+      windowListFailed: 'Impossible de lister les fenêtres ouvertes.',
+      windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.'
     },
     credentials: {
       pasteKey: 'Coller la clé',
@@ -2467,6 +2492,9 @@ export const frOverrides = {
       clearDirFailed: 'Impossible de vider le répertoire par défaut'
     },
     backup: {
+      restoreUnknown:
+        'Impossible de savoir si la restauration est terminée. L’agent reste réservé. « Vérifier à nouveau » consulte l’état sans relancer la restauration.',
+      sourceChanged: 'L’adresse source a changé ou n’a pas pu être vérifiée. Recommencez pour confirmer la source avant le transfert.',
       unavailableHere:
         'Indisponible pour cet agent : ses réglages sont stockés dans une configuration distante plutôt que dans un fichier de réglages sur sa machine, et la sauvegarde comme le transfert copient ce fichier.'
     },
@@ -2885,7 +2913,7 @@ export const frOverrides = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} actifs`,
     failedCount: count => `${count} échoués`,
-    toolsCount: count => `${count} outils`,
+    toolsCount: count => `${count} outil${count > 1 ? 's' : ''}`,
     filesCount: count => `${count} fichiers`,
     updatedAgo: age => `mis à jour il y a ${age}`,
     ageNow: 'maintenant',
@@ -4914,6 +4942,7 @@ export const frOverrides = {
       xhigh: 'Très élevé',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Persistant',
       sendsOnRoute: (level: string) => `envoie ${level} sur cette route`,
       updateFailed: "Échec de la mise à jour de l'option du modèle",
       fastFailed: 'Échec de la mise à jour du mode rapide',
@@ -4941,6 +4970,7 @@ export const frOverrides = {
       machineStatus: (machine, status) => `État de ${machine} : ${status}`,
 
       address: 'Adresse',
+      cloudMachine: 'Machine Hermes Cloud',
       deviceActions: device => `Détails et actions de l’appareil : ${device}`,
       expandAgentsFor: device => `Développer les agents de ${device}`,
       collapseAgentsFor: device => `Réduire les agents de ${device}`,
@@ -5050,6 +5080,16 @@ export const frOverrides = {
         toggle: 'Ressources système'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `L’usage n’a pas pu être actualisé (prochain essai ${when})`,
+          freshChat: 'Tous les chats de ce forfait le partagent. Un nouveau chat libère du contexte, pas du quota.',
+          lastRead: ago => `Dernière lecture ${ago}, pas en direct.`,
+          resetsIn: when => `réinitialisé dans ${when}`,
+          throttled: when => `Les lectures d’usage sont limitées (prochain essai ${when})`,
+          title: 'Quota du forfait',
+          unavailable: 'Utilisation indisponible pour le moment',
+          used: percent => `${percent} utilisé`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -5167,9 +5207,9 @@ export const frOverrides = {
     binaryTitle: 'Cela ressemble à un fichier binaire',
     binaryBody: label => `L'aperçu de ${label} peut afficher du texte illisible.`,
     largeTitle: 'Ce fichier est volumineux',
-    largeBody: (label, size) => `${label} fait ${size}. Hermes n'affichera que les 512 Ko premiers.`,
+    largeBody: (label, size) => `${label} fait ${size}. Les fichiers volumineux peuvent mettre un instant à charger.`,
     previewAnyway: 'Aperçu quand même',
-    truncated: 'Affichage des 512 Ko premiers.',
+    truncated: 'Aperçu tronqué à la limite de taille.',
     noInlineTitle: 'Aucun aperçu en ligne',
     noInlineBody: mimeType => `${mimeType || 'Ce type de fichier'} peut tout de même être joint en tant que contexte.`,
     edit: 'Modifier',
@@ -5202,7 +5242,8 @@ export const frOverrides = {
       sentTitle: 'Envoyé à la conversation',
       sentMessage: count => `Ajout au compositeur : ${count} message${count === 1 ? '' : 's'} de console`
     },
-    web: frPreviewWeb
+    web: frPreviewWeb,
+    reportExport: frReportExport
   },
   interfaceMode: {
     title: 'Mode d’interface',
@@ -5513,6 +5554,10 @@ export const frOverrides = {
       errorRetryAtResetShort: time => `Réessayer à ${time}`,
       errorRateLimitResetBody: (provider, time) =>
         `Vous avez atteint la limite de requêtes de ${provider}. Elle se réinitialise à ${time}.`,
+      errorRateLimitQuotaTitle: provider => `Limite d'utilisation de ${provider} atteinte`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Votre limite d'utilisation de ${provider} a été réinitialisée. Réessayez pour l'envoyer à nouveau.`,
+      errorResolvedNote: title => `${title} · Résolu, une réponse suivante est arrivée.`,
       errorGenericProvider: "Le service d'IA",
       errorToastTitle: "Hermes n'a pas pu terminer la réponse",
       errorRetry: 'Réessayer',
@@ -5901,6 +5946,7 @@ export const frOverrides = {
     newChatsProfile: name => `Les nouvelles conversations utiliseront le profil ${name}.`,
     setProfileFailed: 'Échec de la définition du profil',
     sttDisabled: 'La reconnaissance vocale est désactivée dans les paramètres.',
+    sttCheckFailed: 'Impossible de vérifier si la reconnaissance vocale est activée pour cet agent. Réessayez.',
     stopFailed: "Échec de l'arrêt",
     stopRetry: 'Réessayer',
     regenerateFailed: 'Échec de la régénération',

@@ -27,6 +27,7 @@ import { ruPluginSettings, ruPluginsTab } from './ru_plugins'
 import { RU_NOUN, RU_PLURAL } from './ru_plural'
 import { ruPreviewWeb } from './ru_preview_web'
 import { ruProjects } from './ru_projects'
+import { ruReportExport } from './ru_report_export'
 import { ruSharedMetrics } from './ru_shared_metrics'
 import { ruThemePicker } from './ru_theme_picker'
 import { ruUpdateChannel } from './ru_update_channel'
@@ -649,6 +650,8 @@ export const ruOverrides = {
       },
       backdropTitle: 'Фон чата',
       backdropDesc: 'Блёклый силуэт позади диалога.',
+      edgeHoverRevealTitle: 'Показывать скрытые боковые панели при наведении на край',
+      edgeHoverRevealDesc: 'Наведение на край окна выдвигает скрытую боковую панель или панель файлов. Если выключено, они остаются закрытыми до нажатия кнопки или сочетания клавиш.',
       userBubbleTitle: 'Пузырь сообщения',
       userBubbleDesc: 'Насколько прозрачны ваши сообщения. 0 — сплошная заливка, 100 — остаётся только контур.',
       textDirectionTitle: 'Направление текста',
@@ -1157,7 +1160,29 @@ export const ruOverrides = {
       shortcutDesc: 'Нужен хотя бы один модификатор, например CommandOrControl+Shift+Space.',
       active: 'Горячий ключ активен.',
       takenBy: 'Это сочетание уже занято другим приложением — выберите другое.',
-      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.'
+      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.',
+      ask: 'Спросите Hermes…',
+      disconnected: 'Нет подключения. Откройте Hermes, чтобы подключиться снова.',
+      sendTo: 'Куда отправить',
+      targetSession: 'Целевой сеанс',
+      currentChat: 'Текущий чат',
+      newSession: 'Новый сеанс',
+      captureExpired: 'Срок действия снимка окна истёк.',
+      unconfirmed: 'Отправка не подтверждена. Проверьте чат перед повторной отправкой. Esc — закрыть.',
+      sendFailed: 'Не удалось отправить запрос.',
+      wrongChat: 'Запрос мог попасть в другой чат. Проверьте перед повторной отправкой.',
+      attachWindow: 'Окно…',
+      windowSearch: 'Найти окно по названию',
+      windowNone: 'Нет подходящих открытых окон.',
+      windowRemove: 'Убрать окно',
+      windowCaptureFailed: 'Это окно закрыто или его не удалось снять. Ничего не прикреплено.',
+      windowExpired: 'Список окон устарел. Повторите поиск.',
+      windowPermission: 'Разрешите Hermes запись экрана, чтобы снимать окно другого приложения.',
+      windowOwnerUnavailable: 'Не удалось определить, какому приложению принадлежат окна. Попробуйте окно другого приложения.',
+      windowX11FrameUnavailable: 'Не удалось проверить рамки окон X11. Используйте оконный менеджер с отдельной рамкой для каждого окна или отправьте только текст.',
+      windowX11Unavailable: 'Не удалось получить список окон. Проверьте, что запущен X11 или XWayland и установлены xprop и xwininfo.',
+      windowListFailed: 'Не удалось получить список открытых окон.',
+      windowReattach: 'Изображение окна не отправлено. Прикрепите окно снова, чтобы включить его.'
     },
     credentials: {
       pasteKey: 'Вставить ключ',
@@ -1527,6 +1552,9 @@ export const ruOverrides = {
       clearDirFailed: 'Не удалось очистить папку по умолчанию'
     },
     backup: {
+      restoreUnknown:
+        'Не удалось выяснить, завершилось ли восстановление. Агент остаётся зарезервированным. «Проверить снова» запрашивает статус, не запуская восстановление заново.',
+      sourceChanged: 'Адрес источника изменился или его не удалось проверить. Начните заново, чтобы подтвердить источник перед переносом.',
       unavailableHere:
         'Недоступно для этого агента: его настройки хранятся в удалённой конфигурации, а не в файле настроек на его машине, а резервная копия и перенос копируют этот файл.'
     },
@@ -3579,6 +3607,7 @@ export const ruOverrides = {
       xhigh: 'Очень высокое',
       max: 'Максимум',
       ultra: 'Ультра',
+      persistent: 'Постоянный',
       sendsOnRoute: (level: string) => `на этом маршруте отправляется ${level}`,
       updateFailed: 'Не удалось обновить опцию модели',
       fastFailed: 'Не удалось обновить быстрый режим',
@@ -3606,6 +3635,7 @@ export const ruOverrides = {
       machineStatus: (machine, status) => `Состояние ${machine}: ${status}`,
 
       address: 'Адрес',
+      cloudMachine: 'Машина Hermes Cloud',
       deviceActions: device => `Действия и сведения об устройстве: ${device}`,
       expandAgentsFor: device => `Развернуть агентов устройства ${device}`,
       collapseAgentsFor: device => `Свернуть агентов устройства ${device}`,
@@ -3707,6 +3737,16 @@ export const ruOverrides = {
       contextUsage: 'Использование контекста',
       compressions: count => `Сжатий: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Не удалось обновить расход (следующая попытка ${when})`,
+          freshChat: 'Общий для всех чатов этого тарифа. Новый чат освобождает контекст, а не лимит.',
+          lastRead: ago => `Последнее чтение ${ago}, не в реальном времени.`,
+          resetsIn: when => `сброс через ${when}`,
+          throttled: when => `Запросы расхода ограничены (следующая попытка ${when})`,
+          title: 'Лимит тарифа',
+          unavailable: 'Данные об использовании сейчас недоступны',
+          used: percent => `использовано ${percent}`
+        },
         categories: {
           conversation: 'Диалог',
           mcp: 'MCP',
@@ -3823,9 +3863,9 @@ export const ruOverrides = {
     binaryTitle: 'Похоже на бинарный файл',
     binaryBody: label => `Предпросмотр ${label} может показать нечитаемый текст.`,
     largeTitle: 'Этот файл большой',
-    largeBody: (label, size) => `${label} — ${size}. Hermes покажет только первые 512 КБ.`,
+    largeBody: (label, size) => `${label} — ${size}. Загрузка больших файлов может занять некоторое время.`,
     previewAnyway: 'Предпросмотр всё равно',
-    truncated: 'Показаны первые 512 КБ.',
+    truncated: 'Предпросмотр обрезан по лимиту размера.',
     noInlineTitle: 'Нет inline-предпросмотра',
     noInlineBody: mimeType => `${mimeType || 'Этот тип файла'} всё равно можно прикрепить как контекст.`,
     edit: 'Изменить',
@@ -3859,7 +3899,8 @@ export const ruOverrides = {
       sentMessage: count =>
         `${count} ${RU_NOUN(count, 'запись лога', 'записи лога', 'записей лога')} добавлено в композер`
     },
-    web: ruPreviewWeb
+    web: ruPreviewWeb,
+    reportExport: ruReportExport
   },
   interfaceMode: {
     title: 'Режим интерфейса',
@@ -3977,6 +4018,10 @@ export const ruOverrides = {
       errorChooseModelLink: 'Выбрать другую модель',
       errorRetryAtResetShort: time => `Повторить в ${time}`,
       errorRateLimitResetBody: (provider, time) => `Вы достигли лимита запросов ${provider}. Он сбросится в ${time}.`,
+      errorRateLimitQuotaTitle: provider => `Лимит использования ${provider} исчерпан`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Лимит использования ${provider} сброшен. Повторите, чтобы отправить сообщение снова.`,
+      errorResolvedNote: title => `${title} · Решено: следующий ответ прошёл.`,
       loadingSession: 'Загрузка сеанса',
       showEarlier: 'Показать ранние сообщения',
       showNewer: 'Показать более новые сообщения',
@@ -4267,6 +4312,7 @@ export const ruOverrides = {
     newChatsProfile: name => `Новые чаты будут использовать профиль ${name}.`,
     setProfileFailed: 'Не удалось установить профиль',
     sttDisabled: 'Распознавание речи отключено в настройках.',
+    sttCheckFailed: 'Не удалось проверить, включено ли распознавание речи для этого агента. Попробуйте ещё раз.',
     stopFailed: 'Остановка не удалась',
     stopRetry: 'Повторить',
     regenerateFailed: 'Повторная генерация не удалась',

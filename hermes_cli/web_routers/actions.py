@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import time
 import weakref
+from functools import partial
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -23,6 +24,7 @@ from hermes_cli.update_contract import COMMIT_BUILD_UPDATE_MESSAGE, is_commit_bu
 from hermes_cli.version_info import get_version_info
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_gateway import _ACTION_LOG_FILES
+from hermes_cli.web_routers import import_ops
 from hermes_cli.web_routers._common import config_scoped_to_thread, http_failure
 
 _log = logging.getLogger("hermes_cli.web_server")
@@ -80,8 +82,8 @@ _UPDATE_REFUSAL_ERROR_CODES = {
 
 
 def _finish_action(name: str, exit_code: Optional[int], pid: Optional[int]) -> None:
-    """Record a terminal result and drop the live-process registries for ``name``."""
-    _ACTION_RESULTS[name] = {"exit_code": exit_code, "pid": pid}
+    """Record a terminal result (with the action's id) and drop the live-process registries for ``name``."""
+    _ACTION_RESULTS[name] = {"exit_code": exit_code, "pid": pid, "action_id": _ACTION_IDS.get(name)}
     for registry in (_ACTION_PROCS, _ACTION_COMMANDS, _ACTION_IDS):
         registry.pop(name, None)
 
@@ -691,26 +693,52 @@ def _completed_exit_code(
     return None
 
 
-def _import_report(log_path: Path, pid: Optional[int]) -> dict[str, Any]:
+def _import_section_start(log_path: Path, pid: Optional[int], action_id: Optional[str]) -> Optional[int]:
+    """Where the import this dashboard spawned as *pid* starts in the action log, else (after a
+    restart) the one whose started-header carries *action_id*, within the bounded tail."""
+    from hermes_cli.web_server_gateway import _ACTION_LOG_STARTS
+    start = _ACTION_LOG_STARTS.get("import")
+    current_id = _ACTION_IDS.get("import") or (_ACTION_RESULTS.get("import") or {}).get("action_id")
+    if start is not None and start[0] == pid and (not action_id or action_id == current_id):
+        return start[1]
+    if not action_id:
+        return None
+    try:
+        with log_path.open("rb") as log:
+            size = log.seek(0, 2)
+            log.seek(max(size - _ACTION_LOG_TAIL_MAX_BYTES, 0))
+            window_start = log.tell()
+            window = log.read()
+    except OSError:
+        return None
+    header = re.search(rb"\n=== import started [^\n]* " + re.escape(action_id.encode()) + rb" ===\n", window)
+    return None if header is None else window_start + header.start()
+
+
+def _import_report(log_path: Path, pid: Optional[int], action_id: Optional[str] = None, *,
+                   limit: int = 200) -> dict[str, Any]:
     """What a keep-host import reported in its own section of the action log (the one this dashboard
-    spawned as *pid*): its undo point as soon as it exists (also when the import fails), the
-    messaging platforms ``--messaging-off`` switched off, how many scheduled jobs ``--routines-paused``
-    paused, and a gateway that did not start again."""
+    spawned as *pid*, else the one *action_id* names): its undo point as soon as it exists (also when
+    the import fails), the messaging platforms ``--messaging-off`` switched off, how many scheduled
+    jobs ``--routines-paused`` paused, and a gateway that did not start again."""
     from hermes_cli.backup_keep_host import (
         GATEWAY_DOWN_LINE, MESSAGING_OFF_LINE, ROUTINES_PAUSED_LINE, UNDO_POINT_LINE,
     )
-    from hermes_cli.web_server_gateway import _ACTION_LOG_STARTS
     report: dict[str, Any] = {"undo_archive": None}
-    start = _ACTION_LOG_STARTS.get("import")
-    if start is None or start[0] != pid:
+    if action_id:
+        report["lines"] = []
+    start = _import_section_start(log_path, pid, action_id)
+    if start is None:
         return report
     try:
         with log_path.open("rb") as log:
-            log.seek(start[1])
+            log.seek(start)
             section = log.read(_ACTION_LOG_TAIL_MAX_BYTES).decode("utf-8", errors="replace")
     except OSError:
         return report
     lines = section.lstrip("\n").split("\n=== import started", 1)[0].splitlines()
+    if action_id:
+        report["lines"] = lines[-limit:]
     report["undo_archive"] = next((line[len(UNDO_POINT_LINE):].strip() for line in lines
                                    if line.startswith(UNDO_POINT_LINE)), None)
     off = next((line[len(MESSAGING_OFF_LINE):] for line in lines if line.startswith(MESSAGING_OFF_LINE)), None)
@@ -727,8 +755,10 @@ def _import_report(log_path: Path, pid: Optional[int]) -> dict[str, Any]:
 
 
 @status_router.get("/api/actions/{name}/status")
-async def get_action_status(name: str, lines: int = 200, action_id: Optional[str] = None):
-    """Tail an action log and report whether the process is still running."""
+async def get_action_status(name: str, lines: int = 200, action_id: Optional[str] = None,
+                            profile: Optional[str] = None):
+    """Tail an action log and report whether the process is still running. For ``import``,
+    *action_id* (with the *profile* it ran in) asks about that one import (``import_ops``)."""
     log_file_name = _ACTION_LOG_FILES.get(name)
     if log_file_name is None:
         raise HTTPException(status_code=404, detail=f"Unknown action: {name}")
@@ -787,6 +817,9 @@ async def get_action_status(name: str, lines: int = 200, action_id: Optional[str
 
     response: dict[str, Any] = {"name": name, "running": running, "exit_code": exit_code, "pid": pid, "lines": tail}
     if name == "import":
+        if action_id:
+            return import_ops.operation_status(
+                response, action_id, profile, partial(_import_report, log_dir / log_file_name, limit=requested_lines))
         response.update(_import_report(log_dir / log_file_name, pid))
     if name == "hermes-update":
         from hermes_cli.web_routers.update_wait import (

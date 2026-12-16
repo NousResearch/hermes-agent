@@ -37,6 +37,7 @@ import { enPluginUpdate } from './en_plugin_update'
 import { enPluginUpdateAll } from './en_plugin_update_all'
 import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enReportExport } from './en_report_export'
 import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
@@ -206,7 +207,7 @@ export const en: Translations = {
       rulesReadOnly: 'Rules cannot be changed right now.',
       rulesAppOff: (name: string) => `Turn ${name} on to change its tools.`,
       rulesSignIn: 'Sign in to change what Hermes may do here.',
-      orgNote: (count: number) => `Your organisation turned ${count} tools off.`,
+      orgNote: (count: number) => `Your organisation turned ${count} ${count === 1 ? 'tool' : 'tools'} off.`,
       orgLink: 'Open the connectors admin',
       connectEnded: 'The sign-in did not finish.',
       connectOpenAgain: 'Open the link again',
@@ -234,7 +235,7 @@ export const en: Translations = {
       facetSwitch: (facet: string) => `Turn ${facet} tools on or off`,
       moreHints: (count: number) => `+${count}`,
       staleSignIn: 'Sign in to read the latest tool list.',
-      searchCountPlaceholder: (count: number) => `Search ${count} tools`,
+      searchCountPlaceholder: (count: number) => `Search ${count} ${count === 1 ? 'tool' : 'tools'}`,
       toolList: (name: string) => `${name} tools`,
       categorySelect: (count: number) => `${count} categories`,
       showDeprecated: (count: number) => `Show ${count} deprecated`,
@@ -1101,6 +1102,8 @@ export const en: Translations = {
       },
       backdropTitle: 'Chat Backdrop',
       backdropDesc: 'The faint statue image behind the conversation.',
+      edgeHoverRevealTitle: 'Reveal Hidden Sidebars on Edge Hover',
+      edgeHoverRevealDesc: 'Pressing the pointer against a window edge slides in a hidden sidebar or files pane. Off keeps them closed until you use its toggle or shortcut.',
       userBubbleTitle: 'Message Bubble',
       userBubbleDesc: 'How see-through your own messages are. Solid at 0; only the outline remains at 100.',
       textDirectionTitle: 'Text direction',
@@ -1345,7 +1348,29 @@ export const en: Translations = {
       shortcutDesc: 'Needs at least one modifier, e.g. CommandOrControl+Shift+Space.',
       active: 'Shortcut is active.',
       takenBy: 'Another app already uses this shortcut — pick a different one.',
-      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.'
+      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.',
+      ask: 'Ask Hermes…',
+      disconnected: 'Not connected — open Hermes to reconnect',
+      sendTo: 'Send to',
+      targetSession: 'Target chat',
+      currentChat: 'Current chat',
+      newSession: 'New chat',
+      captureExpired: 'This window capture has expired.',
+      unconfirmed: 'Delivery unconfirmed. Check the chat before sending again. Press Esc to dismiss.',
+      sendFailed: 'The prompt could not be sent.',
+      wrongChat: 'The prompt may have reached another chat. Check before sending again.',
+      attachWindow: 'Window…',
+      windowSearch: 'Find a window by name',
+      windowNone: 'No open window matches.',
+      windowRemove: 'Remove window',
+      windowCaptureFailed: 'That window is closed or could not be captured. Nothing was attached.',
+      windowExpired: 'That window list is out of date. Search again.',
+      windowPermission: 'Allow Screen Recording for Hermes to capture another app’s window.',
+      windowOwnerUnavailable: 'Hermes can’t verify which app owns these windows. Try a window from another app.',
+      windowX11FrameUnavailable: 'Cannot verify X11 window frames. Use a window manager that gives each window its own frame, or send text only.',
+      windowX11Unavailable: 'Cannot list windows. Check that X11 or XWayland is running and xprop and xwininfo are installed.',
+      windowListFailed: 'Could not list open windows.',
+      windowReattach: 'The window image was not sent. Attach the window again to include it.'
     },
     credentials: {
       pasteKey: 'Paste key',
@@ -1618,7 +1643,7 @@ export const en: Translations = {
       remove: 'Remove',
       test: 'Test connection',
       capabilitySummary: (tools, prompts, resources) =>
-        `${[`${tools} tools`, ...(prompts ? [`${prompts} prompts`] : []), ...(resources ? [`${resources} resources`] : [])].join(', ')} enabled`,
+        `${[`${tools} ${tools === 1 ? 'tool' : 'tools'}`, ...(prompts ? [`${prompts} ${prompts === 1 ? 'prompt' : 'prompts'}`] : []), ...(resources ? [`${resources} ${resources === 1 ? 'resource' : 'resources'}`] : [])].join(', ')} enabled`,
       costTokens: tokens => `~${tokens} tok/call`,
       usage30d: uses => `${uses} uses/30d`,
       statusConnecting: 'Connecting…',
@@ -1627,7 +1652,7 @@ export const en: Translations = {
       statusOff: 'Off',
       allServers: 'All servers',
       authenticatedTitle: 'Authenticated',
-      authenticatedMessage: (server, count) => `${server}: ${count} tools`,
+      authenticatedMessage: (server, count) => `${server}: ${count} ${count === 1 ? 'tool' : 'tools'}`,
       authenticate: 'Authenticate',
       noOutput: 'No output yet.',
       deepLinkTitle: 'Add MCP server?',
@@ -2437,7 +2462,7 @@ export const en: Translations = {
     agentsCount: count => `${count} ${count === 1 ? 'agent' : 'agents'}`,
     activeCount: count => `${count} active`,
     failedCount: count => `${count} failed`,
-    toolsCount: count => `${count} tools`,
+    toolsCount: count => `${count} ${count === 1 ? 'tool' : 'tools'}`,
     filesCount: count => `${count} files`,
     updatedAgo: age => `updated ${age}`,
     ageNow: 'now',
@@ -4414,6 +4439,7 @@ export const en: Translations = {
       xhigh: 'Extra High',
       max: 'Max',
       ultra: 'Ultra',
+      persistent: 'Persistent',
       sendsOnRoute: (level: string) => `sends ${level} on this route`,
       updateFailed: 'Model option update failed',
       fastFailed: 'Fast mode update failed',
@@ -4441,6 +4467,7 @@ export const en: Translations = {
       machineStatus: (machine, status) => `${machine} status: ${status}`,
 
       address: 'Address',
+      cloudMachine: 'Hermes Cloud Machine',
       deviceActions: device => `Device details and actions: ${device}`,
       expandAgentsFor: device => `Expand agents for ${device}`,
       collapseAgentsFor: device => `Collapse agents for ${device}`,
@@ -4556,6 +4583,16 @@ export const en: Translations = {
         toggle: 'System resources'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `Usage could not be refreshed (next try ${when})`,
+          freshChat: 'Every chat on this plan shares it. A new chat frees context, not allowance.',
+          lastRead: ago => `Last read ${ago}, not live.`,
+          resetsIn: when => `resets in ${when}`,
+          throttled: when => `Usage reads are rate limited (next try ${when})`,
+          title: 'Plan allowance',
+          unavailable: 'Usage is not available right now',
+          used: percent => `${percent} used`
+        },
         categories: {
           conversation: 'Conversation',
           mcp: 'MCP',
@@ -4683,9 +4720,9 @@ export const en: Translations = {
     binaryTitle: 'This looks like a binary file',
     binaryBody: label => `Previewing ${label} may show unreadable text.`,
     largeTitle: 'This file is large',
-    largeBody: (label, size) => `${label} is ${size}. Hermes will only show the first 512 KB.`,
+    largeBody: (label, size) => `${label} is ${size}. Large files may take a moment to load.`,
     previewAnyway: 'Preview anyway',
-    truncated: 'Showing first 512 KB.',
+    truncated: 'Preview truncated at the size limit.',
     noInlineTitle: 'No inline preview',
     noInlineBody: mimeType => `${mimeType || 'This file type'} can still be attached as context.`,
     edit: 'Edit',
@@ -4718,7 +4755,8 @@ export const en: Translations = {
       sentTitle: 'Sent to chat',
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
-    web: enPreviewWeb
+    web: enPreviewWeb,
+    reportExport: enReportExport
   },
 
   interfaceMode: {
@@ -4885,6 +4923,10 @@ export const en: Translations = {
       errorChooseModelLink: 'Choose another model',
       errorRetryAtResetShort: time => `Retry at ${time}`,
       errorRateLimitResetBody: (provider, time) => `You've hit ${provider}'s rate limit. It resets at ${time}.`,
+      errorRateLimitQuotaTitle: provider => `${provider} usage limit reached`,
+      errorRateLimitQuotaResetBody: provider =>
+        `Your ${provider} usage limit has reset. Retry to send it again.`,
+      errorResolvedNote: title => `${title} · Resolved, a later reply went through.`,
       errorGenericProvider: 'The AI service',
       errorToastTitle: "Hermes couldn't finish the reply",
       errorRetry: 'Retry',
@@ -5160,6 +5202,7 @@ export const en: Translations = {
     newChatsProfile: name => `New chats will use profile ${name}.`,
     setProfileFailed: 'Failed to set profile',
     sttDisabled: 'Speech-to-text is disabled in settings.',
+    sttCheckFailed: "Couldn't check whether speech-to-text is on for this agent. Try again.",
     stopFailed: 'Stop failed',
     stopRetry: 'Retry',
     regenerateFailed: 'Regenerate failed',

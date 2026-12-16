@@ -516,6 +516,7 @@
     "plugins/video_gen/fal/__init__.py tools.fal_common.import_fal_client": 1,
     "plugins/video_gen/fal/__init__.py tools.fal_common.submit_managed_fal_with_rate_limit_retry": 1,
     "plugins/video_gen/fal/__init__.py tools.fal_common.wait_fal_queue_result": 2,
+    "plugins/video_gen/fal/__init__.py tools.fal_media_inputs.prepare_media_inputs": 1,
     "plugins/video_gen/fal/__init__.py tools.managed_tool_gateway.resolve_managed_tool_gateway": 1,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.NOUS_MANAGED_PROVIDER": 1,
     "plugins/video_gen/fal/__init__.py tools.tool_backend_helpers.fal_key_is_configured": 2,
@@ -752,7 +753,7 @@
   "test_double_guard": {
     "agent/client_lifecycle.py isinstance Mock": 2,
     "agent/client_lifecycle.py unittest.mock import": 2,
-    "agent/credential_pool.py PYTEST_CURRENT_TEST": 1,
+    "agent/credential_pool/pool.py PYTEST_CURRENT_TEST": 1,
     "agent/turn_api_call.py isinstance Mock": 1,
     "agent/turn_api_call.py unittest.mock import": 1,
     "gateway/run_shutdown.py PYTEST_CURRENT_TEST": 1,

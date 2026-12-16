@@ -327,7 +327,7 @@ def _create_terminal_env_for_file_ops(raw_task_id: str, task_id: str):
     terminal_env = _create_configured_env(
         config, env_type, image=_select_image(env_type, overrides, config), cwd=cwd,
         timeout=config["timeout"], task_id=task_id,
-        host_cwd=host_cwd,
+        host_cwd=host_cwd, overrides=overrides,
     )
     return env_type, terminal_env
 
@@ -520,15 +520,16 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
     total_lines = len(lines)
     offset = tail_start(total_lines, tail, offset)
     end_line = offset + limit - 1
-    page_text = "\n".join(lines[offset - 1:end_line])
-    max_line_length = get_max_line_length()
-    truncated_lines = any(len(line) > max_line_length for line in page_text.split('\n'))
+    # A blank final row is part of the page, not a string terminator.
+    numbered, truncated_lines = ShellFileOperations._number_lines(lines[offset - 1:end_line], offset)
     result_dict = {
-        "content": file_ops._add_line_numbers(page_text, offset) if page_text else "",
+        "content": numbered,
         "total_lines": total_lines,
         "file_size": binary.file_size,
         "truncated": total_lines > end_line,
         "extracted_document": True}
+    if truncated_lines:  # clipped rows are not recoverable by paging; say so like the plain read path
+        result_dict["truncated_lines"] = True
     if wrapped:  # the archive file itself is byte-exact; only this view splits its long lines
         result_dict["long_lines_wrapped_at"] = wrap_width
     if result_dict["truncated"]:
@@ -546,7 +547,8 @@ def _read_extracted_document(path: str, _resolved, offset: int, limit: int, task
         redacted = result_dict["content"] != rendered
     else:
         redacted = False
-    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read()))
+    result_dict.update(cell_read_fields(result_dict["content"], is_programmatic_read(),
+                                       offset=offset, limit=limit, total_lines=total_lines))
     if (offset == 1 and not result_dict["truncated"] and not redacted
             and not truncated_lines and not result_dict.get("truncated_lines")):
         # SQLite gets UNKNOWN: hashing opens and closes a descriptor, which drops this
@@ -773,7 +775,8 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
                 unredacted, file_read=True, secret_file=_is_secret_file_arg(resolved_str))
             redacted = result.content != unredacted
             result_dict["content"] = result.content
-        result_dict.update(cell_read_fields(result.content, is_programmatic_read()))
+        result_dict.update(cell_read_fields(result.content, is_programmatic_read(),
+                                           offset=offset, limit=limit, total_lines=result.total_lines))
 
         if result.content:
             conflicts = count_conflict_blocks(result.content)
@@ -1209,10 +1212,13 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
     """Search for content or files."""
     try:
         offset, limit = normalize_search_pagination(offset, limit)
+        # Negative context searches like 0; normalize so the repeat key agrees.
+        if isinstance(context, int) and context < 0:
+            context = 0
 
-        # Pagination args (and order) are part of the key so paging through truncated
-        # results doesn't trip the repeated-search guard.
-        search_key = ("search", pattern, target, str(path), file_glob or "", limit, offset, order)
+        # Only include options that affect the result for this search mode.
+        shape = (output_mode, context if output_mode == "content" else 0) if target == "content" else None
+        search_key = ("search", pattern, target, str(path), file_glob or "", limit, offset, order, shape)
         with _read_tracker_lock:
             task_data = _read_tracker.setdefault(task_id, {
                 "last_key": None, "consecutive": 0, "read_history": set()})

@@ -1,4 +1,4 @@
-"""The owner's client stamp (``surface_v1.client``) is not part of a turn's exact-retry identity.
+"""Neither the client stamp nor the negotiated reply format changes a turn's exact-retry identity.
 
 An app updated between a send and its retry announces another version, and a reconnect may not
 have said hello yet: the retry of the same request id is still the same request and gets the first
@@ -75,8 +75,21 @@ async def test_a_retry_from_another_or_no_label_is_the_same_request(tmp_path, mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('changed', [{'text': 'other words'}, {'text': 'same words', 'surface': 'hud'}],
-                         ids=['text', 'surface'])
+@pytest.mark.parametrize('first, retry', [({}, {'surface': 'desktop'}), ({'surface': 'tui'}, {}),
+                                         ({'surface': 'desktop'}, {'surface': 'cli'})])
+async def test_retry_keeps_the_first_reply_format_across_a_reconnect(tmp_path, monkeypatch, first, retry):
+    authority = await _owner(tmp_path, monkeypatch)
+    sent = await _submit(authority, None, text='same words', **first)
+    again = await _submit(authority, UPDATED, text='same words', **retry)
+    assert 'result' in again, again
+    assert again['result']['admission_id'] == sent['result']['admission_id']
+    assert _rows(authority)['one'].get('surface_v1', {}) == first
+    assert _digest(authority, 'one') == UNSTAMPED_DIGEST
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('changed', [{'text': 'other words'}, {'text': 'same words', 'surface': 'hud'},
+                                     {'text': 'same words', 'surface': 'voice-live'}], ids=['text', 'hud', 'live'])
 async def test_a_retry_that_changes_anything_else_is_still_a_conflict(tmp_path, monkeypatch, changed):
     authority = await _owner(tmp_path, monkeypatch)
     assert 'result' in await _submit(authority, DESKTOP, text='same words')

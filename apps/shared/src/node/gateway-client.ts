@@ -16,6 +16,7 @@ import {
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   JsonRpcGatewayError,
   JsonRpcRequestChannel,
+  type JsonRpcRequestChannelOptions,
   type ServerRequest,
   wireFrameText
 } from '../json-rpc-channel.js'
@@ -78,6 +79,7 @@ export interface GatewayClientOptions {
    *  `session_create.parameters` (never to a non-canonical `attachUrl` listener). A label for
    *  attribution: the gateway never grants anything on it. */
   client?: ClientIdentity
+  replySurface?: JsonRpcRequestChannelOptions['replySurface']
 }
 
 const truncateLine = (line: string) =>
@@ -174,6 +176,7 @@ export class GatewayClient extends EventEmitter {
     this.options = options
     this.text = options.text ?? gatewayText
     this.channel = new JsonRpcRequestChannel({
+      replySurface: options.replySurface,
       // A mid-turn socket streams deltas every second; killing the only
       // transport that carried live traffic split sessions that completed
       // server-side (#115251). Count any inbound frame as liveness, exactly

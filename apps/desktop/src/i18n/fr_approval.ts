@@ -38,5 +38,9 @@ export const frApproval: Partial<ApprovalCopy> = {
       `Le délai de la demande a expiré — l'accès à ${site} n'a pas été accordé. Demandez à Hermes de réessayer.`,
     alwaysTitle: 'Toujours autoriser ce site ?',
     alwaysDescription: 'Le site est ajouté aux sites autorisés de ce profil. Hermes ne le redemandera dans aucun chat.'
+  },
+  device: {
+    badge: 'Votre ordinateur',
+    badgeHint: 'Exécuté sur votre ordinateur, pas sur la machine de l’agent.'
   }
 }

@@ -196,7 +196,7 @@ def host_args(endpoint: SshEndpoint) -> list[str]:
         args += ["-p", str(endpoint.port)]
     if endpoint.key_path:
         validate_key_path(endpoint.key_path)
-        args += ["-i", endpoint.key_path]
+        args += ["-o", "IdentitiesOnly=yes", "-i", endpoint.key_path]
     return args
 
 
@@ -504,8 +504,8 @@ def pick_local_port() -> int:
         return sock.getsockname()[1]
 
 
-def resolve_ssh_binary() -> str:
-    if sys.platform == "win32":
+def resolve_ssh_binary(*, require_mux: bool = True) -> str:
+    if require_mux and sys.platform == "win32":
         raise SshReachError("unsupported-platform",
                             "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support.")
     from hermes_platform.resolver import locate_command

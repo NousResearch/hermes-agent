@@ -29,6 +29,19 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** The source row is compaction-archived: shown from display history, but no longer in the
+   *  active transcript, so nothing can be branched through it. */
+  sourceRowArchived?: true
+  /** Physical session the source row belongs to; a rotated compression lineage spans several. */
+  sourceSessionId?: string
+  /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
+  resultRowId?: number
+  /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
+  resultTruncated?: boolean
+  /** Full UTF-8 byte length of the stored tool result before preview truncation. */
+  resultBytes?: number
+  /** Full character length of the stored tool result before preview truncation. */
+  resultChars?: number
   /** A clarify row's tie to the session's live request, set by the transcript re-arm
    *  (`restorePendingClarifyToolCall`): the id of the request it bound to this row, or `''` on every
    *  other open clarify row it saw. Only the row carrying the live request's id renders it. */
@@ -37,6 +50,25 @@ export interface TimelinePartMetadata {
 
 export type ChatMessagePart = Exclude<ThreadMessageLike['content'], string>[number] & TimelinePartMetadata
 
+/** A card a plugin posted into the conversation (display kind `plugin_card`).
+ *  `directive` names a transcript directive the plugin's Desktop half claims;
+ *  its attrs are untrusted strings. Without a claim the row is its text. */
+export interface PluginCard {
+  pluginId: string
+  cardId: string
+  directive?: { name: string; attrs: Record<string, string> }
+}
+
+/** The original prompt a failed-turn notice offers to resend. Captured when the
+ *  boundary row is hydrated, before the notice is rendered, so the inline retry
+ *  never has to reconstruct it from the composer or a newer turn. */
+export interface FailedTurnRetry {
+  /** Visible prompt text (attachment refs lifted out). */
+  prompt: string
+  /** The original `@file:` / `@image:` refs, resent with the prompt. */
+  attachmentRefs?: string[]
+}
+
 export type ChatMessage = {
   id: string
   role: SessionMessage['role']
@@ -44,6 +76,8 @@ export type ChatMessage = {
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
   asyncResultKind?: 'process'
+  /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
+  pluginCard?: PluginCard
   timestamp?: number
   completedAt?: number
   pending?: boolean
@@ -52,6 +86,9 @@ export type ChatMessage = {
    *  Drives the error card's layer label + actions; absent on older
    *  backends, where the card falls back to generic copy. */
   errorSurface?: ErrorSurface
+  /** Paint-only (lib/chat-messages/error-cards.ts): an error a later reply in this chat
+   *  already got past. Rendered as one muted history line, never as a live card. */
+  resolvedError?: { error: string; surface?: ErrorSurface }
   branchGroupId?: string
   hidden?: boolean
   /** Sealed mid-turn commentary (`message.interim`) — rendered without the
@@ -63,6 +100,9 @@ export type ChatMessage = {
   /** A stopped reply that the next turn went on with (a hidden prompt, no visible row between): it
    *  did not end there, so its stopped mark is not drawn (use-message-stream/interrupted-reply.ts). */
   continued?: boolean
+  /** The first reply of a turn whose prompt no client paints (a hidden prompt: a muted notice's
+   *  wake, a goal control, a widget intent). It starts new work: the answer before it never folds into it. */
+  afterHiddenPrompt?: true
   /** A projected queued prompt (`user-queued-…`) whose own turn has started:
    *  `message.start` arrived after it was drawn. It is now that turn's user
    *  row, not a prompt still waiting for a later turn. */
@@ -83,6 +123,9 @@ export type ChatMessage = {
   rowId?: number
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
+  /** Something said to Voice Chat while a task ran (`display_metadata.voice_aside`): the mid-turn
+   *  steer row, or the turn its leftover became. It continues that voice turn; it is not a new prompt. */
+  voiceAside?: true
   /** Backend transcript rows this message represents — the hydration fold
    *  merges a turn's tool rows into the assistant message they belong to, so a
    *  message is not one backend row. The older-page offset (transcript-tail) is
@@ -98,6 +141,8 @@ export type ChatMessage = {
    *  bubble and never the model's reply. `notice` is absent on older backends;
    *  the renderer falls back to an i18n string. */
   contentRefused?: { notice?: string }
+  /** The original prompt behind a failed-turn notice, offered for inline resend. */
+  failedTurnRetry?: FailedTurnRetry
 }
 
 export type GatewayEventPayload = {

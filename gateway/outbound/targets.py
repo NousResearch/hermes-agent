@@ -3,7 +3,7 @@
 import logging
 import re
 
-logger = logging.getLogger("tools.send_message_tool")
+logger = logging.getLogger("gateway.outbound.send")
 
 # E.164 phone recipients ("+1555..."): the '+' fails the isdigit() rule and the channel directory
 # cannot resolve a raw number, so keep the '+' and treat it as explicit.
@@ -50,6 +50,41 @@ def unknown_platform_error(platform_name: str) -> str:
     return f"Unknown or unregistered plugin platform: {platform_name}{platform_install_hint(platform_name)}"
 
 
+def validated_target(entry, platform_name: str, target_ref: str, chat_id, thread_id) -> tuple:
+    """``(chat_id, thread_id, None)`` when *entry*'s ``validate_target_ref_fn`` (if any) accepts *chat_id*,
+    else ``(None, None, error)``: the validator has the final say over every id a resolver returns."""
+    if entry is None or entry.validate_target_ref_fn is None:
+        return chat_id, thread_id, None
+    try:
+        verdict = entry.validate_target_ref_fn(chat_id)
+    except Exception:
+        logger.debug("Plugin target validator failed for %s", platform_name, exc_info=True)
+        return None, None, f"Target validator failed for platform '{platform_name}'"
+    if verdict is True:
+        return chat_id, thread_id, None
+    detail = f": {verdict}" if isinstance(verdict, str) and verdict else ""
+    return None, None, f"Invalid target '{target_ref}' on {platform_name}{detail}"
+
+
+def entry_parsed_target(entry, platform_name: str, target_ref: str) -> tuple | None:
+    """*entry*'s ``parse_target_ref_fn`` verdict on *target_ref* as ``(chat_id, thread_id, error)``
+    (validated), or None when the entry has no parser or its parser does not claim the ref. A parser
+    that raises or returns a malformed result is an error, never a fallback to another reading."""
+    if entry is None or entry.parse_target_ref_fn is None:
+        return None
+    try:
+        parsed = entry.parse_target_ref_fn(target_ref)
+    except Exception:
+        logger.debug("Plugin target parser failed for %s", platform_name, exc_info=True)
+        return None, None, f"Target parser failed for platform '{platform_name}'"
+    if parsed is None:
+        return None
+    if (not isinstance(parsed, tuple) or len(parsed) != 2 or not isinstance(parsed[0], str)
+            or not parsed[0] or (parsed[1] is not None and not isinstance(parsed[1], str))):
+        return None, None, f"Target parser for platform '{platform_name}' returned an invalid result"
+    return validated_target(entry, platform_name, target_ref, *parsed)
+
+
 def resolve_send_target(
     platform_name: str, target_ref: str, *, pass_unresolved_references: bool = False
 ) -> tuple[str | None, str | None, str | None]:
@@ -64,29 +99,9 @@ def resolve_send_target(
     entry = platform_registry.get(platform_name)
 
     def _validated(chat_id, thread_id):
-        """``(chat_id, thread_id, None)`` when the plugin validator (if any) accepts, else an error."""
-        if entry is None or entry.validate_target_ref_fn is None:
-            return chat_id, thread_id, None
-        try:
-            verdict = entry.validate_target_ref_fn(chat_id)
-        except Exception:
-            logger.debug("Plugin target validator failed for %s", platform_name, exc_info=True)
-            return None, None, f"Target validator failed for platform '{platform_name}'"
-        if verdict is True:
-            return chat_id, thread_id, None
-        detail = f": {verdict}" if isinstance(verdict, str) and verdict else ""
-        return None, None, f"Invalid target '{target_ref}' on {platform_name}{detail}"
-    if entry is not None and entry.parse_target_ref_fn is not None:
-        try:
-            parsed = entry.parse_target_ref_fn(target_ref)
-        except Exception:
-            logger.debug("Plugin target parser failed for %s", platform_name, exc_info=True)
-            return None, None, f"Target parser failed for platform '{platform_name}'"
-        if parsed is not None:
-            if (not isinstance(parsed, tuple) or len(parsed) != 2 or not isinstance(parsed[0], str)
-                    or not parsed[0] or (parsed[1] is not None and not isinstance(parsed[1], str))):
-                return None, None, f"Target parser for platform '{platform_name}' returned an invalid result"
-            return _validated(*parsed)
+        return validated_target(entry, platform_name, target_ref, chat_id, thread_id)
+    if (claimed := entry_parsed_target(entry, platform_name, target_ref)) is not None:
+        return claimed
     parsed_chat_id, parsed_thread_id, explicit = _parse_target_ref(platform_name, target_ref)
     if explicit and parsed_chat_id is not None:
         return _validated(parsed_chat_id, parsed_thread_id)

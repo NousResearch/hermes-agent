@@ -363,7 +363,7 @@ def _install_memory_provider_external_dependencies(dependencies: list[dict[str, 
             continue
         if not install_cmd:
             continue
-        rc = _run_setup_step(
+        rc = _run_setup_step(  # noqa: S604 -- install step the provider's setup manifest declares, run on the user's setup request
             results, "external_install", name, install_cmd, lambda ok: "installed" if ok else "failed",
             shell=True, timeout=300,
         )

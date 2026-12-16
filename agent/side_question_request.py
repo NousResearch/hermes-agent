@@ -92,7 +92,8 @@ def has_server_side_tools(api_kwargs: dict[str, Any]) -> bool:
     with a non-client ``type`` (transports rewrite client tools, e.g. Codex/xAI swap a client
     ``web_search`` for ``{"type": "web_search"}``), OpenAI ``web_search_options``, or an
     OpenRouter plugin other than a routing-only one."""
-    extra_body = api_kwargs.get("extra_body") if isinstance(api_kwargs.get("extra_body"), dict) else {}
+    raw_extra = api_kwargs.get("extra_body")
+    extra_body: dict[str, Any] = raw_extra if isinstance(raw_extra, dict) else {}
     # ``request_overrides`` land in extra_body, whose ``tools`` the SDK merge sends over the top level.
     for tool in [*(api_kwargs.get("tools") or ()), *(extra_body.get("tools") or ())]:
         tool_type = tool.get("type") if isinstance(tool, dict) else None
@@ -151,8 +152,8 @@ def _send(fork: Any, capture: SideQuestionCapture, prompt: str, audit: _Audit) -
     messages = trim_snapshot_for_fork(capture.messages) + [{"role": "user", "content": prompt}]
     assembled = assemble_api_request(
         fork, messages=messages, current_turn_user_idx=len(messages) - 1, _ext_prefetch_cache=None,
-        _plugin_user_context=None, moa_config=None, active_system_prompt=fork._cached_system_prompt,
-        original_user_message=prompt, pending_moa_prepared_request=None, request_logger=logger,
+        _plugin_user_context=None, active_system_prompt=fork._cached_system_prompt,
+        pending_moa_prepared_request=None, request_logger=logger,
     )
     built = build_request_payload(
         fork, api_messages=assembled.api_messages, _moa_prepared_request=None,

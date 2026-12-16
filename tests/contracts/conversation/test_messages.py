@@ -1,6 +1,6 @@
 """Contract suite for the transcript reads of ``MessageRepository``.
 
-Backend-parametrized cases exercise the ten transcript read verbs (``read_conversation``, ``read_resume_conversations``, ``assert_resume_safe``, ``read_around``, ``read_anchored_view``, ``find_pr_url_hits``, ``latest_conversation_role``, ``has_platform_message_id``, ``has_gateway_input_owner``, ``latest_conversation_boundary``). Record checks, reference refusal injection, and SQLite read-only paging also have backend-independent or backend-specific cases.
+Backend-parametrized cases exercise the eleven transcript read verbs (``read_conversation``, ``read_resume_conversations``, ``assert_resume_safe``, ``read_around``, ``read_anchored_view``, ``find_pr_url_hits``, ``latest_conversation_role``, ``has_platform_message_id``, ``has_gateway_input_owner``, ``gateway_input_owner_row``, ``latest_conversation_boundary``). Record checks, reference refusal injection, and SQLite read-only paging also have backend-independent or backend-specific cases.
 
 The common scripts seed through public protocol operations (``append``, ``deactivate_message``, ``compact``, ``SessionRepository.create``/``end``); the counter-read case calls a reference-only helper and the reference refusal case replaces methods. Whole-projection checks use exact sequence equality.
 """
@@ -359,6 +359,24 @@ def test_has_gateway_input_owner_predicate(backend, scope_a):
     rewound = repo.append(SESSION, new("user", "d", 3, display_metadata={"gateway_input_owner": "peer-D"}))
     rewind_from(repo, SESSION, rewound)
     assert repo.has_gateway_input_owner(SESSION, "peer-D") is False
+
+
+def test_gateway_input_owner_row_is_the_newest_active_marked_user_row(backend, scope_a):
+    """CONTRACT: the id of the newest active, unobserved user row whose display_metadata.gateway_input_owner equals the owner; None once that row is compaction-archived or rewound, or when no row carries it."""
+    store_a = backend.open(scope_a)
+    repo = backend.open(scope_a).messages
+    store_a.sessions.create(NewSession(session_id=SESSION, source="cli"))
+    first = repo.append(SESSION, new("user", "a", 0, display_metadata={"gateway_input_owner": "peer-A"}))
+    repo.append(SESSION, new("user", "b", 1, observed=True, display_metadata={"gateway_input_owner": "peer-A"}))
+    repo.append(SESSION, new("assistant", "c", 2, display_metadata={"gateway_input_owner": "peer-A"}))
+    assert repo.gateway_input_owner_row(SESSION, "peer-A") == first
+    assert repo.gateway_input_owner_row(SESSION, "peer-B") is None
+    repo.compact(SESSION, [new("user", "S", 9, compressed_summary=True)])
+    assert repo.gateway_input_owner_row(SESSION, "peer-A") is None
+    rewound = repo.append(SESSION, new("user", "d", 3, display_metadata={"gateway_input_owner": "peer-D"}))
+    assert repo.gateway_input_owner_row(SESSION, "peer-D") == rewound
+    rewind_from(repo, SESSION, rewound)
+    assert repo.gateway_input_owner_row(SESSION, "peer-D") is None
 
 
 def test_latest_conversation_boundary_is_the_peer_generation(backend, backend_name, scope_a, scope_b, request):

@@ -98,7 +98,7 @@ def _gh_env(profile_home: str | None) -> dict[str, str] | None:
     if not profile_home:
         return None
     from agent.secret_scope import build_profile_secret_scope
-    from tools.environments.local import _is_routed_home, hermes_subprocess_env, served_profile_child_env
+    from terminal_backends.local import _is_routed_home, hermes_subprocess_env, served_profile_child_env
     base = hermes_subprocess_env(inherit_credentials=False)
     routed = _is_routed_home(profile_home)
     if routed:

@@ -45,8 +45,30 @@ const HTTPS_JSON_AGENT = new https.Agent({ keepAlive: true, maxSockets: 50 })
 const HTTP_DOWNLOAD_AGENT = new http.Agent({ keepAlive: true, maxSockets: 8 })
 const HTTPS_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8 })
 
-function jsonAgentFor(protocol) {
+// A keep-alive pool can hold a socket whose peer (an SSH forward channel)
+// stalled mid-session: it stays open locally but never delivers, so the next
+// reuse dies with 'socket hang up' or times out while the backend is healthy
+// (#131765). A liveness confirmation asks for `freshSocket`: a one-shot,
+// un-pooled agent, so the answer cannot come from a stale pool entry and the
+// probe never queues behind bulk JSON traffic. Never use it for bulk calls.
+function jsonAgentFor(protocol, freshSocket = false) {
+  if (freshSocket) {
+    return protocol === 'https:'
+      ? new https.Agent({ keepAlive: false, maxSockets: 1 })
+      : new http.Agent({ keepAlive: false, maxSockets: 1 })
+  }
+
   return protocol === 'https:' ? HTTPS_JSON_AGENT : HTTP_JSON_AGENT
+}
+
+/** Per-call options of main.ts's fetchJsonForBackend. */
+interface BackendFetchOptions {
+  body?: unknown
+  freshSocket?: boolean
+  method?: string
+  profileScoped?: boolean
+  timeoutMs?: number
+  upload?: unknown
 }
 
 function downloadAgentFor(protocol) {
@@ -267,6 +289,8 @@ function isSchemeOrSlashRedirect(requestUrl: string, location: null | string): b
     return false
   }
 }
+
+export type { BackendFetchOptions }
 
 export {
   destroyKeepaliveAgents,

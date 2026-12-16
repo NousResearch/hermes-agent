@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from typing import NamedTuple
 
 from gateway.session_route_identity import ROUTE_BOUND_KEYS
+from hermes_cli.runtime_provider_missing_key import switch_probe_key
 from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
@@ -16,6 +17,16 @@ class _Route(NamedTuple):
     model: str
     base_url: str
     api_key: object  # a callable bearer (Azure Entra) stays callable
+    api_mode: str = ''
+
+
+def refuse_persistent(effort, provider, model, base_url, api_mode, field):
+    """GPT-6.3 Astra's ``persistent`` level is refused (before anything is pinned) on a route that
+    does not offer it, as typed ``/reasoning`` and ``/model --reasoning`` refuse it."""
+    from hermes_cli.reasoning_persistent import persistent_rejection
+    refusal = persistent_rejection(effort, provider, model, base_url, api_mode)
+    if refusal is not None:
+        raise AuthorityRefusal('invalid_params', field=field, detail=refusal)
 
 
 def _current_route(authority, live, old):
@@ -44,9 +55,10 @@ def _current_route(authority, live, old):
             logger.debug("session model switch: current route unresolvable (%s); switching from "
                          "the configured provider instead", exc)
             return config, _Route(block.get('provider') or '', old.current_model(authority) or '',
-                                  block.get('base_url') or '', '')
+                                  block.get('base_url') or '', '', block.get('api_mode') or '')
     return config, _Route(block.get('provider') or runtime.get('provider') or '', model or '',
-                          runtime.get('base_url') or '', runtime.get('api_key') or '')
+                          runtime.get('base_url') or '', runtime.get('api_key') or '',
+                          runtime.get('api_mode') or block.get('api_mode') or '')
 
 
 async def prepare_model(authority, live, payload, prepared):
@@ -77,6 +89,10 @@ async def prepare_model(authority, live, payload, prepared):
         custom_providers=get_compatible_custom_providers(resolution))
     if not result.success:
         raise AuthorityRefusal('model_resolution_failed')
+    if 'reasoning' in payload:
+        # Measured on the resolved TARGET route (typed, picked or deferred), before any commit.
+        refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,
+                          result.base_url, result.api_mode, 'payload.reasoning')
     # The configured default is the user's own choice: a reset is never held behind a cost ask.
     refusal = None if reset else await _selection_guard_refusal(
         authority, live, payload, prepared['snapshot'], current, result)
@@ -368,7 +384,7 @@ async def _selection_guard_refusal(authority, live, payload, snapshot, current, 
     # Off-loop: pricing lookups may hit models.dev on a cache miss.
     warnings = await asyncio.to_thread(
         selection_warnings, result.new_model, provider=result.target_provider,
-        base_url=result.base_url or current.base_url, api_key=result.api_key or current.api_key,
+        base_url=result.base_url or current.base_url, api_key=switch_probe_key(result, current.api_key, current.base_url),
         model_info=result.model_info, selection_context=context)
     if not warnings:
         return None

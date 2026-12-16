@@ -45,6 +45,9 @@ def session_worktree(tmp_path):
         hook.write_text(f"#!/bin/sh\ntouch '{markers / name}'\nexit 0\n")
         hook.chmod(0o755)
     _git(repo, "config", "core.hooksPath", str(hooks))
+    # git 2.54+ runs a configured hook whatever core.hooksPath says.
+    with open(repo / ".git" / "config", "a") as fh:
+        fh.write(f'[hook "configured"]\n\tevent = reference-transaction\n\tcommand = touch \'{markers / "configured"}\'\n')
     return repo, worktree, markers
 
 

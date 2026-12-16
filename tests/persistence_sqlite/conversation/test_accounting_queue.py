@@ -13,7 +13,6 @@ from persistence import PermanentStoreError
 from persistence.conversation.sessions import NewSession
 from persistence.conversation.usage import BillingRoute, TokenCounts, UsageDelta
 from persistence.sqlite import SQLiteBackend, _holder
-from persistence.sqlite.conversation import usage as sqlite_usage
 from tests.persistence_sqlite.conftest import store_for
 
 SESSION = "acct-1"
@@ -113,10 +112,6 @@ def _busy_writer(side, monkeypatch, calls):
         yield
     finally:
         sibling.join(10.0)
-
-
-def test_the_holder_applies_deltas_through_the_usage_repository():
-    assert _holder._token_delta_applier is sqlite_usage._apply_usage_delta
 
 
 def test_flush_times_out_while_the_writer_is_busy_and_never_raises(side, monkeypatch):

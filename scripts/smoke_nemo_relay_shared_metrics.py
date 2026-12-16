@@ -319,7 +319,7 @@ UPDATE_RECEIPT: dict[str, Any] = {
 # update run (UPDATE_RECEIPT), identical in SQLite and in the export.
 FAILURE_EXPECTED_DIMENSIONS = {
     "hermes.extension.install.count": {
-        "failure_class": "clone_failed", "kind": "plugin", "name": "custom", "outcome": "failed",
+        "failure_class": "clone_failed", "kind": "plugin", "name": "custom", "origin": "unknown", "outcome": "failed",
         "registry": "none", "source": "local",
     },
     "hermes.update.run": {
@@ -403,12 +403,14 @@ def _validate_gateway_turn_rows(rows: dict[str, list[dict[str, Any]]]) -> None:
 # The metric names the scenario must produce, exactly, in SQLite and in the export.
 EXPECTED_METRIC_NAMES = frozenset({
     "hermes.client.active",
+    "hermes.config.off_default",  # the smoke config changes several shipped settings
     "hermes.context_peak.count",
     "hermes.extension.install.count",  # iuf c1
     "hermes.gateway.reply_latency",
     "hermes.install.milestone",
     "hermes.install.snapshot",
     "hermes.model_reply_issue.count",
+    "hermes.model_attempt.count",
     "hermes.model_route.count",
     "hermes.model_tokens.sum",
     "hermes.model_tool_quality.count",
@@ -479,6 +481,27 @@ def _wait_for_gateway_turn_rows(database_path: Path, timeout: float = 30.0) -> b
         time.sleep(0.25)
 
 
+def _validate_model_rows(by_name: dict[str, list[dict[str, Any]]]) -> None:
+    # Two primary calls; each lands in whatever TTFT bucket the host's load put it in.
+    models = by_name["hermes.model_route.count"]
+    expected_model = {
+        "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
+        "provider": "custom", "route_class": "other",
+    }
+    [attempt] = by_name["hermes.model_attempt.count"]
+    if (attempt["dimensions"] != {**expected_model, "provider_kind": "local"}
+            or attempt["value"] != 2 or attempt["packaged_value"] != 2):
+        raise AssertionError(f"Unexpected model attempts: {attempt}")
+    if (
+        any({k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != expected_model for m in models)
+        or sum(m["value"] for m in models) != 2
+        or sum(m["packaged_value"] for m in models) != 2
+    ):
+        raise AssertionError(
+            f"Unexpected model counter: {by_name['hermes.model_route.count']}"
+        )
+
+
 def _validate_store(database_path: Path) -> list[dict[str, Any]]:
     if not database_path.is_file():
         raise AssertionError(f"Metrics database was not created: {database_path}")
@@ -499,20 +522,8 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
         raise AssertionError(
             f"Unexpected client-active counter: {by_name['hermes.client.active']}"
         )
-    # Two primary calls; each lands in whatever TTFT bucket the host's load put it in.
-    models = by_name["hermes.model_route.count"]
-    expected_model = {
-        "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
-        "provider": "custom",
-    }
-    if (
-        any({k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != expected_model for m in models)
-        or sum(m["value"] for m in models) != 2
-        or sum(m["packaged_value"] for m in models) != 2
-    ):
-        raise AssertionError(
-            f"Unexpected model counter: {by_name['hermes.model_route.count']}"
-        )
+    _validate_model_rows(by_name)
+
     expected_start = {
         "name": "hermes.task_run.started",
         "dimensions": {
@@ -560,7 +571,7 @@ def _validate_store(database_path: Path) -> list[dict[str, Any]]:
     if (
         snapshot["value"] != 1 or snapshot["dimensions"]["memory_provider"] != "builtin"
         # The smoke config leaves compression.prepare_ahead at its default.
-        or snapshot["dimensions"]["compression_prepare_ahead"] != "off"
+        or snapshot["dimensions"]["compression_prepare_ahead"] != "on"
         # The smoke home is a root profile with no group chats yet.
         or snapshot["dimensions"]["group_chat_count_bucket"] != "0"
     ):
@@ -709,7 +720,7 @@ def _validate_packages(
     if any(
         {k: v for k, v in m["dimensions"].items() if k != "ttft_bucket"} != {
             "call_role": "primary", "error_class": "none", "model": "custom", "outcome": "success",
-            "provider": "custom",
+            "provider": "custom", "route_class": "other",
         }
         for m in models
     ) or sum(m["value"] for m in models) != 2:
@@ -826,6 +837,8 @@ def main() -> int:
         _write_config(home, server.server_port)
         env = os.environ.copy()
         env["HERMES_HOME"] = str(home)
+        # Default catalog installs would race this scenario's single deliberate install failure.
+        env["HERMES_DISABLE_LAZY_INSTALLS"] = "1"
         python_paths = [str(hermes_repo)]
         if relay_python is not None:
             python_paths.append(str(relay_python))

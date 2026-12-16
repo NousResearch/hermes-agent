@@ -21,7 +21,8 @@ from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.repetition_guard import is_repetition_dominated
 from agent.turn_api_call import stop_thinking_spinner
 from agent.turn_failure_copy import content_policy_copy, provider_label_for, site_copy, stamp_failure
-from agent.turn_retry_state import TurnRetryState
+from agent.route_verdicts import count_failed_route_attempt
+from agent.turn_retry_state import RouteAttemptTally, TurnRetryState
 from agent.usage_pricing import normalize_usage
 from hermes_constants import PARTIAL_STREAM_STUB_ID
 
@@ -163,7 +164,8 @@ def normalize_response_for_agent(agent: Any, response: Any) -> Any:
     """One OpenAI-style message from any transport; Anthropic strips the OAuth tool prefix."""
     if agent.api_mode == "anthropic_messages":
         return agent._get_transport().normalize_response(
-            response, strip_tool_prefix=agent._is_anthropic_oauth
+            response, strip_tool_prefix=agent._is_anthropic_oauth,
+            tool_names=getattr(agent, "valid_tool_names", None),
         )
     return agent._get_transport().normalize_response(response)
 
@@ -379,12 +381,18 @@ def _continue_text(st: _Trunc, _retry: TurnRetryState, assistant_message: Any) -
 
 
 def _model_output_limit(agent: Any) -> Optional[int]:
-    """The model's real max output tokens when Hermes knows it, else None."""
-    if getattr(agent, "api_mode", None) != "anthropic_messages":
-        return None
-    # Local: only Anthropic-Messages turns need the adapter module.
-    from agent.anthropic_adapter import _get_anthropic_max_output
-    return _get_anthropic_max_output(getattr(agent, "model", None) or "")
+    """The model's real max output tokens when Hermes knows it, else None: Claude on the Messages wire
+    and on Bedrock Converse (the Converse builder sends that same ceiling when no cap is configured)."""
+    model = getattr(agent, "model", None) or ""
+    api_mode = getattr(agent, "api_mode", None)
+    # Local: only these wires need the adapter modules.
+    if api_mode == "anthropic_messages":
+        from agent.anthropic_adapter import _get_anthropic_max_output
+        return _get_anthropic_max_output(model)
+    if api_mode == "bedrock_converse":
+        from agent.bedrock_adapter import claude_output_ceiling
+        return claude_output_ceiling(model)
+    return None
 
 
 def boosted_output_cap(agent: Any, requested_cap: Optional[int], n: int, base: Optional[int] = None) -> int:
@@ -491,6 +499,12 @@ def recover_from_truncation(
     else:
         _banner = "Response truncated (finish_reason='length') - model hit max output tokens"
     agent._vprint(f"{agent.log_prefix}⚠️  {_banner}", force=True, diagnostic=True)
+    logger.info(
+        "%sAPI call #%s truncated: finish_reason=%s out=%s cap=%s model=%s",
+        agent.log_prefix, api_call_count, finish_reason,
+        normalize_usage(getattr(response, "usage", None), provider=agent.provider, api_mode=agent.api_mode).output_tokens,
+        agent._requested_output_cap_from_api_kwargs(api_kwargs), agent.model,
+    )
 
     # #106260: a context-overflow error after partial delivery must not seed a
     # continuation. _partial_stream_stub marks such stubs _overflow_terminal and
@@ -740,12 +754,15 @@ def handle_content_policy_refusal(
     messages: list[dict[str, Any]], api_messages: Any, api_kwargs: Any, active_system_prompt: Any,
     conversation_history: Any, api_call_count: int, effective_task_id: Any, turn_id: Any,
     api_request_id: Any, api_start_time: float, retry_count: int, max_retries: int,
-    current_turn_user_idx: Any = None,
+    current_turn_user_idx: Any = None, route_attempts: Optional[RouteAttemptTally] = None,
 ) -> RefusalVerdict:
     """HTTP-200 refusal (``finish_reason`` ``content_filter`` / ``guardrail_intervened``).
     Deterministic for the unchanged prompt — never retried: one configured-fallback try,
     else surface the refusal (explanation may live only in the reasoning channel)."""
     from agent.conversation_loop import _arm_fallback_restart, _content_policy_blocked_result
+
+    # The refused request is a failed request on this route, counted before any fallback moves on.
+    failed_on_route = count_failed_route_attempt(agent, route_attempts)
 
     _refusal_result = normalize_response_for_agent(agent, response)
     _refusal_text = (getattr(_refusal_result, "content", None) or "").strip()
@@ -828,4 +845,4 @@ def handle_content_policy_refusal(
         clean_history, api_call_count, final_response=_refusal_response,
         error_detail=_refusal_text or "model declined (content_filter)",
         boundary_row_id=_boundary_row_id,
-    ), active_system_prompt)
+    ) | {"failure_attempts": failed_on_route}, active_system_prompt)

@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional
 
 from agent.i18n import t
+from agent.stream_diag import turn_trace_begin, turn_trace_mark
 
 logger = logging.getLogger("gateway.run")
 
@@ -121,12 +122,14 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
     (channel_prompt, turn_source))``, hook_ctx None for a heartbeat whose owner moved meanwhile;
     ``(None, reply)`` when the turn ends here. A deadline ends it with a visible resend notice, so
     a person's message is never dropped silently; a /stop or /new answers for itself."""
+    turn_trace_begin("inbound")  # the turn's own task: the trace rides into the agent run
     try:
         async with preagent_setup_guard(runner, quick_key):
             resolved = await runner._hmwa_resolve_session(event, source)
             if resolved is None:
                 return None, None
             source, session_entry, session_key = resolved
+            turn_trace_mark("resolved")
             prepared, env_tokens = await runner._hmwa_prepare_turn(
                 event, source, session_entry, session_key, quick_key, run_generation,
             )
@@ -145,6 +148,9 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
             from gateway.run_heartbeat_acceptance import heartbeat_owner_is_current
             if not heartbeat_owner_is_current(runner, event, session_key):
                 return (source, session_entry, session_key, prepared, env_tokens, None, None), None
+            from gateway.run_loop_acceptance import loop_tick_is_current
+            if not await loop_tick_is_current(runner, event, session_entry.session_id):
+                return (source, session_entry, session_key, prepared, env_tokens, None, None), None
             channel = runner._pinned_channel_inputs(  # internal/synthetic reuse pins
                 session_key, event.channel_prompt, source,
                 internal=event.internal or getattr(event, "inherit_channel_pin", False))
@@ -152,6 +158,7 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 # Persist the coherent context+channel pair before execution: a crash during the
                 # human turn may be followed by an internal startup-resume on the next process.
                 await runner._persist_prompt_pins(session_key, session_entry.session_id)
+            turn_trace_mark("prepared")
     except (PreagentSetupTimeout, PreagentSetupStopped) as ended:
         runner._clear_session_env([])  # prepare may have bound them before the hang
         from gateway.session_results import execution_result, record_unexecuted_failure

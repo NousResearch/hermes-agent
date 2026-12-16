@@ -27,6 +27,24 @@ _DISCORD_DEFAULT_UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 _DISCORD_REPLY_FILE_MAX_BYTES = 7 * 1024 * 1024
 
 
+def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, replied_files: list) -> list:
+    """Attachments that are not the sender's text: a file on someone else's replied-to message, or on a
+    forwarded one (a snapshot names no author). They are cached with a path note, never inlined."""
+    replied_author_id = getattr(getattr(replied_to, "author", None), "id", None)
+    return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
+
+
+def replied_files_for_turn(client: Any, replied_to: Any) -> tuple[list, bool]:
+    """The replied-to message's files this turn takes in, and whether this bot sent that message.
+    The bot's own audio (its voice note) is what it already said: never the user's speech and never
+    the reply's type, or a typed reply to it is transcribed back as the user's words (#150824)."""
+    files = list(getattr(replied_to, "attachments", None) or [])
+    own_id = getattr(getattr(client, "user", None), "id", None)
+    if own_id is None or getattr(getattr(replied_to, "author", None), "id", None) != own_id:
+        return files, False
+    return [f for f in files if not (f.content_type or "").startswith("audio/")], True
+
+
 _OPUS_GRANULE_RATE = 48000  # Ogg/Opus granule positions always count 48 kHz samples (RFC 7845 §4)
 
 

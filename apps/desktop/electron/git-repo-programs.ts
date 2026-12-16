@@ -8,6 +8,7 @@
 import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 import { execGit } from './no-console-git'
 
@@ -126,6 +127,85 @@ function honoursNoLazyFetch(version: Version): boolean {
   const backport = NO_LAZY_FETCH_BACKPORTS[minor]
 
   return atLeast(version, [2, 45, 1, 1]) || (major === 2 && backport !== undefined && atLeast(version, [2, minor, backport, 1]))
+}
+
+const lazyFetchProbes = new Map<string, Promise<boolean>>()
+
+// Whether *gitBin* honours GIT_NO_LAZY_FETCH. An upstream release with the fix is trusted by its
+// version; any other git is measured once, because distributions backport the fix without changing
+// `git --version` (Ubuntu 24.04's 2.43.0 carries it). Port of
+// hermes_cli/_subprocess_compat.py::_lazy_fetch_honoured.
+function lazyFetchHonoured(gitBin: string, version: Version, env: NodeJS.ProcessEnv): Promise<boolean> {
+  if (honoursNoLazyFetch(version)) {
+    return Promise.resolve(true)
+  }
+
+  const key = `${gitBin}\0${version.join('.')}`
+  let pending = lazyFetchProbes.get(key)
+
+  if (!pending) {
+    pending = probeNoLazyFetch(gitBin, env).catch(() => false)
+    lazyFetchProbes.set(key, pending)
+  }
+
+  return pending
+}
+
+// Clone a one-file local repository with --filter=blob:none and read the missing blob with
+// GIT_NO_LAZY_FETCH set: a git that honours it fails the read and the blob stays missing. Any other
+// outcome (a step failing, the blob fetched) reads as not honoured.
+async function probeNoLazyFetch(gitBin: string, base: NodeJS.ProcessEnv): Promise<boolean> {
+  const env: NodeJS.ProcessEnv = {
+    ...base,
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_CONFIG_SYSTEM: os.devNull,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_TERMINAL_PROMPT: '0'
+  }
+
+  for (const name of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY']) {
+    delete env[name]
+  }
+
+  const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'hermes-lazy-fetch-'))
+  const src = path.join(tmp, 'src')
+  const dst = path.join(tmp, 'dst')
+  const git = (args: string[]) => execGit(gitBin, args, { env, timeoutMs: 10_000 })
+  const ok = async (args: string[]) => (await git(args)).code === 0
+
+  try {
+    if (!(await ok(['init', '-q', src]))) {
+      return false
+    }
+
+    await fs.writeFile(path.join(src, 'f'), 'probe\n')
+
+    const ident = ['-c', 'user.name=hermes', '-c', 'user.email=hermes@localhost', '-c', 'commit.gpgsign=false']
+
+    if (
+      !(await ok(['-C', src, 'add', 'f'])) ||
+      !(await ok(['-C', src, ...ident, 'commit', '-q', '-m', 'probe'])) ||
+      !(await ok(['-C', src, 'config', 'uploadpack.allowFilter', 'true']))
+    ) {
+      return false
+    }
+
+    const blob = await git(['-C', src, 'rev-parse', 'HEAD:f'])
+    const sha = blob.stdout.trim()
+    const cloneArgs = ['-c', 'protocol.file.allow=always', 'clone', '-q', '--bare', '--filter=blob:none']
+
+    if (blob.code !== 0 || !sha || !(await ok([...cloneArgs, pathToFileURL(src).href, dst]))) {
+      return false
+    }
+
+    const read = await git(['-C', dst, 'cat-file', '-p', sha])
+    const listed = await git(['-C', dst, 'rev-list', '--objects', '--missing=print', '--all'])
+
+    return read.code !== 0 && listed.code === 0 && listed.stdout.split(/\s+/).includes(`?${sha}`)
+  } finally {
+    await fs.rm(tmp, { recursive: true, force: true }).catch(() => undefined)
+  }
 }
 
 // `git --version` of *gitBin*, once per binary. Null when it cannot be read.
@@ -530,6 +610,9 @@ export async function repoProgramEnv(
       return null
     }
 
+    // Measured before discovery's clock starts: a backport probe is not discovery time.
+    const lazyFetchOff = await lazyFetchHonoured(gitBin, version, env)
+
     // A partial clone's missing object would otherwise be fetched through the repository's
     // transport; discovery's own commands carry this and the read's `-c` pins too.
     const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
@@ -541,7 +624,7 @@ export async function repoProgramEnv(
       config: { bytes: 0 },
       repos: 1,
       gitlinks: 0,
-      lazyFetchOff: honoursNoLazyFetch(version),
+      lazyFetchOff,
       home: base.HOME
     })
 

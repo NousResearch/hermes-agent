@@ -28,6 +28,7 @@ import { $queuedPromptsBySession, clearQueuedPrompts } from '@/store/composer-qu
 import { $pinnedSessionIds, unpinSession } from '@/store/layout'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $sessions } from '@/store/session'
+import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { forgetPinSyncState } from './session-pin-sync'
 
@@ -59,10 +60,6 @@ let sweepTimer: ReturnType<typeof setTimeout> | undefined
 
 type Verdict = 'alive' | 'dead' | 'unknown'
 
-function isNotFoundError(error: unknown): boolean {
-  return /session not found/i.test(error instanceof Error ? error.message : String(error))
-}
-
 /**
  * A stored id is dead only if a by-id lookup 404s on the active profile AND on
  * every named profile. The active-scope probe covers single-profile installs;
@@ -89,7 +86,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
     return 'alive'
   } catch (error) {
-    if (!isNotFoundError(error)) {
+    if (!isSessionNotFoundError(error)) {
       return 'unknown'
     }
   }
@@ -110,7 +107,7 @@ async function sessionVerdict(id: string): Promise<Verdict> {
 
       return 'alive'
     } catch (error) {
-      if (!isNotFoundError(error)) {
+      if (!isSessionNotFoundError(error)) {
         return 'unknown'
       }
     }

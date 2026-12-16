@@ -38,6 +38,11 @@ class TTSProvider(CatalogProviderBase):
     :meth:`synthesize`, ``stream()`` may run concurrently for consecutive
     sentences of one reply (the speaker prefetches up to 3), so it must be
     thread-safe.
+
+    ``is_available()`` answers both the picker's readiness (``hermes tools``, the desktop Voice
+    settings) and the dispatcher's gate, each inside the target profile's secret scope. Read
+    credentials with :func:`agent.secret_scope.get_secret`, never ``os.environ``: one process serves
+    several profiles and ``os.environ`` holds the launch profile's values.
     """
 
     streams_pcm: bool = False

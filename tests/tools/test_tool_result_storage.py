@@ -362,6 +362,21 @@ class TestEnforceTurnBudget:
         assert sum(PERSISTED_OUTPUT_TAG in m["content"][0]["text"] for m in msgs) >= 2
         assert all(m["content"][1]["text"] == "scale note" and m["content"][2] == img for m in msgs)
 
+    def test_a_whole_skill_over_the_budget_spills_only_what_the_rest_of_the_batch_exceeds(self):
+        """skill_view loads whole and sits outside the turn budget: a skill bigger than the budget neither
+        spills itself nor forces every small sibling result out to make room it can't free."""
+        env = MagicMock()
+        env.execute.return_value = {"output": "", "returncode": 0}
+        skill = "s" * 250_000
+        msgs = [{"role": "tool", "tool_call_id": "sk", "name": "skill_view", "content": skill},
+                {"role": "tool", "tool_call_id": "ok", "name": "terminal", "content": "done"},
+                {"role": "tool", "tool_call_id": "b1", "name": "terminal", "content": "x" * 120_000},
+                {"role": "tool", "tool_call_id": "b2", "name": "terminal", "content": "y" * 110_000}]
+        enforce_turn_budget(msgs, env=env, config=BudgetConfig(turn_budget=200_000))
+        assert msgs[0]["content"] == skill and msgs[1]["content"] == "done"
+        assert PERSISTED_OUTPUT_TAG in msgs[2]["content"]
+        assert msgs[3]["content"] == "y" * 110_000
+
 # ── Per-tool threshold integration ────────────────────────────────────
 
 class TestPerToolThresholds:

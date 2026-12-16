@@ -9,11 +9,11 @@ Also regenerates:
 - apps/docs/content/en/reference/optional-skills-catalog.md
 (so their table rows link to the new dedicated pages)
 
-The Skills subtree of apps/docs/src/lib/navigation-data.ts is updated to nest
-all per-skill pages under Skills → Bundled / Optional.
+Each generated skill category gets a Fumadocs meta.json with its sidebar order.
 """
 
 from __future__ import annotations
+import json
 import re
 import sys
 from collections import defaultdict
@@ -31,24 +31,11 @@ from normalize_content_syntax import normalize_fumadocs_syntax
 DOCS = REPO / "apps" / "docs" / "content" / "en"
 SKILLS_PAGES = DOCS / "user-guide" / "skills"
 ZH_HANS_DOCS = REPO / "apps" / "docs" / "content" / "zh-Hans"
-NAVIGATION_DATA = REPO / "apps" / "docs" / "src" / "lib" / "navigation-data.ts"
-
-# Explicit markers around the generated Skills subtree in navigation-data.ts:
-# everything between them is owned by this generator; the curated tree around
-# them is hand-authored. Missing markers fail loudly instead of silently
-# skipping the update.
-SKILLS_TREE_START = "// <skills-tree-generated>"
-SKILLS_TREE_END = "// </skills-tree-generated>"
 
 SKILL_SOURCES = [
     ("bundled", REPO / "skills"),
     ("optional", REPO / "optional-skills"),
 ]
-
-# Pages the user had previously hand-written in user-guide/skills/.
-# We leave these alone (they get first-class sidebar treatment separately).
-HAND_WRITTEN = {"google-workspace.md"}
-
 
 _FENCE_RE = re.compile(r"^(?P<indent>\s*)(?P<fence>```+|~~~+)", re.MULTILINE)
 
@@ -336,11 +323,6 @@ def page_output_path(meta: dict[str, Any]) -> Path:
     )
 
 
-def sidebar_doc_id(meta: dict[str, Any]) -> str:
-    """Navigation item id, relative to the content root."""
-    return f"user-guide/skills/{meta['source_kind']}/{meta['category']}/{page_id(meta)}"
-
-
 # Marketing comparison pages that exist for a skill's product, keyed by the
 # skill's source slug. These render as a cross-link on the generated doc page.
 COMPARE_LINKS = {
@@ -622,132 +604,21 @@ def build_catalog_md_optional(entries: list[tuple[dict[str, Any], dict[str, Any]
     return "\n".join(lines).rstrip() + "\n"
 
 
-def build_sidebar_items(entries: list[tuple[dict[str, Any], dict[str, Any]]]) -> dict:
-    """Build a dict representing the Skills sidebar tree.
-
-    Structure:
-    Skills
-    ├── (hand-written pages first: google-workspace)
-    ├── Bundled
-    │   ├── apple
-    │   │   ├── apple-apple-notes
-    │   │   └── ...
-    │   └── ...
-    └── Optional
-        └── ...
-    """
-    bundled = defaultdict(list)
-    optional = defaultdict(list)
+def write_sidebar(entries: list[tuple[dict[str, Any], dict[str, Any]]]) -> None:
+    # Nested skills sort by slug, not the category/subcategory prefix in the filename.
+    categories: dict[Path, list[dict[str, Any]]] = defaultdict(list)
     for meta, _ in entries:
-        if meta["source_kind"] == "bundled":
-            bundled[meta["category"]].append(meta)
-        else:
-            optional[meta["category"]].append(meta)
+        categories[page_output_path(meta).parent].append(meta)
 
-    def cat_section(bucket: dict[str, list[dict[str, Any]]], source: str) -> list[dict]:
-        result = []
-        for category in sorted(bucket):
-            items = sorted(bucket[category], key=lambda m: m["slug"])
-            result.append(
-                {
-                    "type": "category",
-                    "label": category,
-                    # Scope each category by source: the same category name
-                    # (e.g. "productivity") appears under both Bundled and
-                    # Optional, and the key keeps the two subtrees
-                    # distinguishable for readers of the generated block.
-                    "key": f"skills-{source}-{category}",
-                    "collapsed": True,
-                    "items": [sidebar_doc_id(m) for m in items],
-                }
-            )
-        return result
+    for folder, skills in categories.items():
+        pages = [page_id(skill) for skill in sorted(skills, key=lambda skill: skill["slug"])]
+        data = {"title": folder.name, "pages": pages}
+        (folder / "meta.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    return {
-        "bundled_categories": cat_section(bundled, "bundled"),
-        "optional_categories": cat_section(optional, "optional"),
-    }
-
-
-def _render_sidebar_item(item: Any, indent: int) -> list[str]:
-    """Render one sidebar item (string doc id, or category dict) as ts lines."""
-    pad = " " * indent
-    lines: list[str] = []
-    if isinstance(item, str):
-        lines.append(f"{pad}'{item}',")
-        return lines
-    # category dict
-    lines.append(f"{pad}{{")
-    lines.append(f"{pad}  type: 'category',")
-    lines.append(f"{pad}  label: '{item['label']}',")
-    if item.get("key"):
-        lines.append(f"{pad}  key: '{item['key']}',")
-    if item.get("collapsed", True):
-        lines.append(f"{pad}  collapsed: true,")
-    lines.append(f"{pad}  items: [")
-    for child in item.get("items", []):
-        lines.extend(_render_sidebar_item(child, indent + 4))
-    lines.append(f"{pad}  ],")
-    lines.append(f"{pad}}},")
-    return lines
-
-
-def write_sidebar(entries, navigation_path: Path | None = None):
-    """Replace the generated Skills subtree in navigation-data.ts.
-
-    The subtree sits between the SKILLS_TREE_* markers; everything between
-    them is regenerated from `entries`, and the curated tree around the
-    markers is left untouched. Missing markers fail loudly: silently skipping
-    the update would let navigation drift from the shipped skills.
-    """
-    path = navigation_path or NAVIGATION_DATA
-    text = path.read_text(encoding="utf-8")
-    start_idx = text.find(SKILLS_TREE_START)
-    end_idx = text.find(SKILLS_TREE_END)
-    if start_idx == -1 or end_idx == -1 or end_idx < start_idx:
-        raise RuntimeError(
-            f"Could not find the {SKILLS_TREE_START} / {SKILLS_TREE_END} markers in {path}; "
-            "the generated Skills subtree must stay fenced by them"
-        )
-
-    tree = build_sidebar_items(entries)
-
-    skills_block: list[dict[str, Any]] = [
-        {
-            "label": "Bundled",
-            "collapsed": True,
-            "items": tree["bundled_categories"],
-        },
-        {
-            "label": "Optional",
-            "collapsed": True,
-            "items": tree["optional_categories"],
-        },
-    ]
-    skills_items: list[Any] = [
-        "reference/skills-catalog",
-        "reference/optional-skills-catalog",
-        *skills_block,
-    ]
-
-    skills_top = {
-        "label": "Skills",
-        "collapsed": True,
-        "items": skills_items,
-    }
-    # The rendered block lives at the markers' indentation (the Skills category
-    # sits inside a parent category's items), with a provenance notice that
-    # regenerates with it.
-    indent = " " * 8
-    lines = [f"{indent}// Generated by apps/docs/scripts/generate-skill-docs.py — edit the generator, not this block."]
-    lines.extend(_render_sidebar_item(skills_top, 8))
-    skills_subtree = "\n".join(lines) + "\n"
-
-    after_start = text.index("\n", start_idx) + 1
-    before_end = text.rfind("\n", 0, end_idx) + 1
-    new_text = text[:after_start] + skills_subtree + text[before_end:]
-    path.write_text(new_text, encoding="utf-8")
-    print(f"Updated navigation data: {path}")
+    for kind, _ in SKILL_SOURCES:
+        for path in (SKILLS_PAGES / kind).glob("*/meta.json"):
+            if path.parent not in categories:
+                path.unlink()
 
 
 def prune_stale_pages(written: set[Path]) -> int:
@@ -815,7 +686,6 @@ def main():
     (DOCS / "reference" / "optional-skills-catalog.md").write_text(optional_catalog, encoding="utf-8")
     print("Updated reference/optional-skills-catalog.md")
 
-    # Update sidebar
     write_sidebar(entries)
 
 

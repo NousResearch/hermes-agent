@@ -271,7 +271,8 @@ const CLASSIC_KEEPS: Record<string, string> = {
   ...keep(
     'a Hermes Cloud machine, the product noun',
     'settings.connections.kindCloudDesc',
-    'settings.connections.cloudAddHint'
+    'settings.connections.cloudAddHint',
+    'shell.gatewayMenu.cloudMachine'
   ),
   // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
   'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'

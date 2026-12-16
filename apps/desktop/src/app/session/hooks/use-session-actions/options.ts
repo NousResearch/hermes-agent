@@ -40,6 +40,9 @@ export interface BranchLoadedSessionOptions {
   busy: boolean
   contextDrift?: () => null | string
   cwd?: string
+  /** Set when the clicked bubble is on a history page (a timeline-rail jump), so it
+   *  is not in `messages`: its durable row, or null when it has none. */
+  historyRowId?: null | number
   messageId?: string
   messages: ChatMessage[]
   /** The machine/profile the initiating pane captured. A stored id is not

@@ -64,7 +64,7 @@ export function OverlaySplitLayout({ children, className }: OverlaySplitLayoutPr
       className={cn(
         // Full-width single column when no OverlayNav is mounted (HADESK-265 Settings);
         // two columns on wide viewports when Classic/CommandCenter mounts [data-tour="overlay-nav"].
-        'grid h-full min-h-0 flex-1 grid-cols-[minmax(0,1fr)] min-[47.5rem]:has-[>[data-tour="overlay-nav"]]:grid-cols-[var(--portal-panel-width,13rem)_minmax(0,1fr)] overflow-hidden bg-transparent max-[47.5rem]:grid-rows-[auto_minmax(0,1fr)]',
+        'grid h-full min-h-0 flex-1 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] min-[47.5rem]:has-[>[data-tour="overlay-nav"]]:grid-cols-[var(--portal-panel-width,13rem)_minmax(0,1fr)] overflow-hidden bg-transparent max-[47.5rem]:has-[>[data-slot="overlay-nav-bar"]]:grid-rows-[auto_minmax(0,1fr)]',
         className
       )}
       data-slot="overlay-split"

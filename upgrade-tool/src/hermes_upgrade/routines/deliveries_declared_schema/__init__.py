@@ -4,8 +4,8 @@ import sqlite3
 
 from hermes_upgrade.lib import sqlitex
 from hermes_upgrade.passes.api import Variant
-from hermes_upgrade.passes.deliveries_open_memory import WIDE, State, attempted
-from hermes_upgrade.passes.executions_open_memory import READONLY_COPY
+from hermes_upgrade.passes.deliveries_open_memory import WIDE, State, attempted, stop_on_input_error
+from hermes_upgrade.passes.executions_open_memory import PREEXISTING_DAMAGE, READONLY_COPY
 
 # Copied from hermes-agent v2026.9.7 cron/delivery_queue.py:98-124; changes: extracted SQL.
 DDL = (
@@ -35,10 +35,13 @@ DDL = (
 # Original: probe for the exact target declarations and mode updates.
 def pending(db: sqlite3.Connection, state: State) -> bool:
     return (
-        (state.extra.private and "mode-not-decided" not in attempted(state))
+        bool(state.extra.damage)
+        or (state.extra.private and "mode-not-decided" not in attempted(state))
         or state.extra.journal.enable_wal
         or not sqlitex.has_column(db, "deliveries", "for_failure")
-        or not sqlitex.table_exists(db, "delivery_tombstones")
+        or not (
+            sqlitex.table_exists(db, "delivery_tombstones") or sqlitex.view_exists(db, "delivery_tombstones")
+        )
     )
 
 
@@ -69,11 +72,20 @@ def declare(db: sqlite3.Connection, target: str) -> None:
 
 # Copied from hermes-agent v2026.9.21 cron/delivery_queue.py:107-134; changes: select release CHECK by target.
 def run(db: sqlite3.Connection, state: State) -> None:
-    declare(db, state.target)
+    if state.extra.damage:
+        state.stop("deliveries-open", f"{state.key}: {state.extra.damage}")
+    try:
+        declare(db, state.target)
+    except sqlite3.DatabaseError as exc:
+        stop_on_input_error(db, state, exc, "declare the queue schema")
 
 
 VARIANTS = (
-    Variant("deliveries-declared-schema", "0.21.1", pending, run, deviations=(READONLY_COPY,)),
-    Variant("deliveries-declared-schema", "0.21.4", pending, run, deviations=(READONLY_COPY,)),
+    Variant(
+        "deliveries-declared-schema", "0.21.1", pending, run, deviations=(READONLY_COPY, PREEXISTING_DAMAGE)
+    ),
+    Variant(
+        "deliveries-declared-schema", "0.21.4", pending, run, deviations=(READONLY_COPY, PREEXISTING_DAMAGE)
+    ),
 )
 __all__ = ["VARIANTS", "declare"]

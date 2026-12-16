@@ -1,6 +1,6 @@
 """Open existing execution ledgers without running live recovery.
 
-Incident DDL is class (c), not scheduled recovery: its CREATE/indexes and
+Incident DDL is already eager (c), not scheduled recovery: its CREATE/indexes and
 nullable ALTER depend only on the ledger (v2026.8.27:cron/incidents.py:81-110;
 v1.0.2:cron/incidents.py:75-103). All incident readers initialize first
 (v2026.8.27:114-128,262-301; v0.22.6:107-111,264-293;
@@ -20,7 +20,14 @@ from dataclasses import replace
 from hermes_upgrade import RELEASES
 from hermes_upgrade.engine.api import HomeView, StepContext
 from hermes_upgrade.passes.api import Binding, Group, Member, Settings
-from hermes_upgrade.passes.executions_open_memory import Memory, configure, inspect, network_default
+from hermes_upgrade.passes.executions_open_memory import (
+    Memory,
+    configure,
+    inspect,
+    integrity_failed,
+    network_default,
+    schema_probe,
+)
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.routines import (
     executions_declared_schema,
@@ -132,14 +139,25 @@ def open_work(
         with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
             yield empty, memory
         return
+    probe = schema_probe(home, key) if exists else None
+    if exists and (probe is None or (write and integrity_failed(probe))):
+        damage = (
+            "SQLite could not read the execution schema" if probe is None else "SQLite integrity check failed"
+        )
+        with closing(sqlite3.connect(":memory:", autocommit=True)) as empty:
+            yield empty, replace(memory, damage=damage)
+        return
     if write and not exists and home.info("cron") is None:
         home.mkdir("cron", mode=machine.created_mode(0o777))
-    db = home.store(key) if write else home.store_reader(key)
     if write:
+        db = home.store(key)
         if not exists and machine.platform.posix_modes:
             home.chmod(key, machine.created_mode())
         configure(db, memory, machine)
-    yield db, memory
+        yield db, memory
+    else:
+        assert probe is not None
+        yield probe, memory
 
 
 def _groups(target: str, source: str) -> tuple[Group, ...]:

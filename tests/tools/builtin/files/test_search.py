@@ -247,6 +247,15 @@ def test_repeat_guard_distinguishes_search_result_shapes(tmp_path, monkeypatch, 
     assert search(**change)["already_searched"] == 4
 
 
+def test_negative_context_values_share_one_repeat_key(tmp_path, monkeypatch):
+    _bind_local(monkeypatch, tmp_path)
+    path = tmp_path / "sample.txt"
+    path.write_text("before\nhit\nafter\n", encoding="utf-8")
+    seq = [_j(search_tool("hit", path=str(path), context=c, task_id="neg-ctx")) for c in (-1, -2, -3, -4)]
+    assert [m["content"] for m in seq[0]["matches"]] == ["hit"]
+    assert "_warning" in seq[2] and seq[3]["already_searched"] == 4
+
+
 def test_later_pages_and_context_rows_never_feed_the_claim(tmp_path, monkeypatch):
     proj = _completeness_proj(tmp_path, monkeypatch)
     task = "t-complete-pages"

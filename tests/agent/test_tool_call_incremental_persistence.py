@@ -989,8 +989,8 @@ def test_flush_archived_same_session_row_id_fills_active_clone(tmp_path):
 
 
 @pytest.mark.parametrize("committed", [False, True])
-@pytest.mark.parametrize("projected", [False, True])
-def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, projected):
+@pytest.mark.parametrize("batch", ["result", "projected", "pending_user"])
+def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeypatch, committed, batch):
     agent = _make_agent()
     sid = "result-retry"
     db = _attach_real_session_db(agent, tmp_path / "state.db", sid)
@@ -1005,24 +1005,46 @@ def test_result_flush_retries_one_logical_write_after_lost_ack(tmp_path, monkeyp
         return make_tool_result_message("read_file", "same bytes", "call")
 
     messages = [result()]
-    if projected:
+    if batch != "result":
         call = {"id": "call", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
         messages.insert(0, {"role": "assistant", "content": None, "tool_calls": [call]})
         messages.append({"role": "assistant", "content": "done"})
+    if batch == "pending_user":
+        from agent.turn_context import _stage_turn_user_message
+
+        user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+        with monkeypatch.context() as scoped:
+            scoped.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
+            assert agent._flush_messages_to_session_db([user]) is False
+        messages.insert(0, user)
     with monkeypatch.context() as scoped:
         scoped.setattr(type(db.messages), "append_batch", lose_ack)
         assert agent._flush_messages_to_session_db(messages) is False
     assert len(transcript_rows(db, sid)) == (len(messages) if committed else 0)
     assert agent._flush_messages_to_session_db(messages)
     assert [row["role"] for row in transcript_rows(db, sid)] == [msg["role"] for msg in messages]
-    if projected:
+    if batch != "result":
         saved = _durable_messages(tmp_path / "state.db", sid)
-        assert saved[0]["_tool_call_uids"]["call"] == saved[1]["_tool_call_uid"]
+        assert saved[-3]["_tool_call_uids"]["call"] == saved[-2]["_tool_call_uid"]
     messages.append(result())
     assert agent._flush_messages_to_session_db(messages)
     rows = [row for row in transcript_rows(db, sid) if row["role"] == "tool"]
     assert [row["content"] for row in rows] == ["same bytes", "same bytes"]
     assert rows[0]["message_uid"] != rows[1]["message_uid"]
+
+
+def test_tool_batch_does_not_reserve_only_part_of_a_caller_identified_exchange(tmp_path, monkeypatch):
+    from agent.turn_context import _stage_turn_user_message
+
+    agent = _make_agent()
+    db = _attach_real_session_db(agent, tmp_path / "state.db", "caller-id")
+    agent._pending_cli_user_message = {"role": "user", "content": "read", "message_uid": "external"}
+    user, _ = _stage_turn_user_message(agent, "read", None, None, None, None, None)
+    result = make_tool_result_message("read_file", "ok", "call")
+    monkeypatch.setattr(type(db.messages), "append_batch", MagicMock(side_effect=sqlite3.OperationalError("busy")))
+    assert agent._flush_messages_to_session_db([user, result]) is False
+    assert user["message_uid"] == "external"
+    assert "message_uid" not in result
 
 
 def test_flush_atomic_mixed_repair_and_append_rollback_on_failure(tmp_path, monkeypatch):

@@ -418,6 +418,7 @@ def _run_single_child(
     * ``"completed"``       — normal finish. See #97655.
     """
     child_progress_cb = getattr(child, "tool_progress_callback", None)
+    child_pool = leased_cred_id = None
     try:
         child_pool, leased_cred_id = _lease_child_credential(child)
         # Heartbeat keeps the parent's _last_activity_ts moving so the gateway inactivity timeout doesn't fire while
@@ -432,7 +433,12 @@ def _run_single_child(
     except BaseException:
         # Nothing below runs, so a continued child's durable claim is handed back here.
         from agent.subagents.resumable import release_unstarted
+        if child_pool is not None and leased_cred_id is not None:
+            with _quiet("Failed to release credential lease: %s"):
+                child_pool.release_lease(leased_cred_id)
         release_unstarted(child)
+        _detach_child(parent_agent, child)
+        _close_child(child, "Failed to close a child after startup failed")
         raise
     run = _ChildRun(child, parent_agent, task_index, goal, _subagent_id, child_progress_cb, heartbeat=heartbeat)
     # Set when a timed-out Future still owns the child: closing it from this

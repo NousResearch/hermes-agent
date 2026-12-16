@@ -7,12 +7,14 @@
 
 #![forbid(unsafe_code)]
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::io::Read;
 use std::ops::ControlFlow;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use hermes_core::{HermesError, HermesResult};
+use hermes_security::PathPolicy;
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -29,6 +31,18 @@ const SEARCH_MAX_HITS: usize = 100;
 
 /// Maximum size of one file inspected by `search_files`.
 const SEARCH_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum number of bytes returned for one matching `search_files` line.
+const SEARCH_MAX_LINE_BYTES: usize = 2_048;
+
+/// Maximum rendered output bytes returned by `search_files`.
+const SEARCH_MAX_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Maximum number of files visited by `search_files`.
+const SEARCH_MAX_FILES: usize = 10_000;
+
+/// Maximum total file bytes inspected by `search_files`.
+const SEARCH_MAX_SCANNED_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Maximum size of one file replaced by `patch_file`.
 const PATCH_FILE_MAX_BYTES: u64 = 4 * 1024 * 1024;
@@ -369,66 +383,14 @@ impl Tool for SearchFilesTool {
         let regex = Regex::new(&pattern).map_err(|error| {
             ToolError::InvalidArguments(format!("invalid search regex '{pattern}': {error}"))
         })?;
-        let mut hits: Vec<String> = Vec::new();
-        let mut truncated = false;
-        let root = ctx.path_policy.walk_files_read(
-            Path::new(&requested_path),
-            is_skipped_directory_name,
-            |display_path, file| {
-                let metadata = match file.metadata() {
-                    Ok(metadata) => metadata,
-                    Err(error) => {
-                        tracing::warn!(
-                            path = %display_path.display(),
-                            %error,
-                            "skipping search file with unreadable metadata"
-                        );
-                        return Ok(ControlFlow::Continue(()));
-                    }
-                };
-                if metadata.len() > SEARCH_MAX_FILE_BYTES {
-                    tracing::warn!(
-                        path = %display_path.display(),
-                        bytes = metadata.len(),
-                        "skipping oversized search file"
-                    );
-                    return Ok(ControlFlow::Continue(()));
-                }
-                let mut bytes = Vec::new();
-                let read_limit = SEARCH_MAX_FILE_BYTES.saturating_add(1);
-                if let Err(error) = file.take(read_limit).read_to_end(&mut bytes) {
-                    tracing::warn!(
-                        path = %display_path.display(),
-                        %error,
-                        "skipping unreadable search file"
-                    );
-                    return Ok(ControlFlow::Continue(()));
-                }
-                if (bytes.len() as u64) > SEARCH_MAX_FILE_BYTES {
-                    tracing::warn!(
-                        path = %display_path.display(),
-                        bytes = bytes.len(),
-                        "skipping search file that grew past size limit"
-                    );
-                    return Ok(ControlFlow::Continue(()));
-                }
-                let text = String::from_utf8_lossy(&bytes);
-                for (line_index, line) in text.lines().enumerate() {
-                    if regex.is_match(line) {
-                        hits.push(format!(
-                            "{}:{}:{line}",
-                            display_path.display(),
-                            line_index + 1
-                        ));
-                        if hits.len() >= SEARCH_MAX_HITS {
-                            truncated = true;
-                            return Ok(ControlFlow::Break(()));
-                        }
-                    }
-                }
-                Ok(ControlFlow::Continue(()))
-            },
-        )?;
+        let path_policy = ctx.path_policy.clone();
+        let (root, hits, truncated) = tokio::task::spawn_blocking(move || -> HermesResult<_> {
+            search_files_blocking(&path_policy, &requested_path, &regex)
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Tool(format!("search_files worker task failed: {error}"))
+        })??;
 
         Ok(ToolResult {
             output: hits.join("\n"),
@@ -441,6 +403,104 @@ impl Tool for SearchFilesTool {
             }),
         })
     }
+}
+
+/// Search files synchronously while enforcing visit, read, and output bounds.
+fn search_files_blocking(
+    path_policy: &PathPolicy,
+    requested_path: &str,
+    regex: &Regex,
+) -> HermesResult<(PathBuf, Vec<String>, bool)> {
+    let mut hits: Vec<String> = Vec::new();
+    let mut truncated = false;
+    let mut files_scanned: usize = 0;
+    let mut bytes_scanned: u64 = 0;
+    let mut output_bytes: usize = 0;
+    let root = path_policy.walk_files_read(
+        Path::new(requested_path),
+        is_skipped_directory_name,
+        |display_path, file| {
+            files_scanned += 1;
+            if files_scanned > SEARCH_MAX_FILES {
+                truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            let metadata = match file.metadata() {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    tracing::warn!(
+                        path = %display_path.display(),
+                        %error,
+                        "skipping search file with unreadable metadata"
+                    );
+                    return Ok(ControlFlow::Continue(()));
+                }
+            };
+            if metadata.len() > SEARCH_MAX_FILE_BYTES {
+                tracing::warn!(
+                    path = %display_path.display(),
+                    bytes = metadata.len(),
+                    "skipping oversized search file"
+                );
+                return Ok(ControlFlow::Continue(()));
+            }
+            if bytes_scanned.saturating_add(metadata.len()) > SEARCH_MAX_SCANNED_BYTES {
+                truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            let mut bytes = Vec::new();
+            let read_limit = SEARCH_MAX_FILE_BYTES.saturating_add(1);
+            if let Err(error) = file.take(read_limit).read_to_end(&mut bytes) {
+                tracing::warn!(
+                    path = %display_path.display(),
+                    %error,
+                    "skipping unreadable search file"
+                );
+                return Ok(ControlFlow::Continue(()));
+            }
+            if (bytes.len() as u64) > SEARCH_MAX_FILE_BYTES {
+                tracing::warn!(
+                    path = %display_path.display(),
+                    bytes = bytes.len(),
+                    "skipping search file that grew past size limit"
+                );
+                return Ok(ControlFlow::Continue(()));
+            }
+            bytes_scanned = bytes_scanned.saturating_add(bytes.len() as u64);
+            if bytes_scanned > SEARCH_MAX_SCANNED_BYTES {
+                truncated = true;
+                return Ok(ControlFlow::Break(()));
+            }
+            let text = String::from_utf8_lossy(&bytes);
+            for (line_index, line) in text.lines().enumerate() {
+                if regex.is_match(line) {
+                    let snippet = if line.len() > SEARCH_MAX_LINE_BYTES {
+                        truncated = true;
+                        Cow::Owned(format!(
+                            "{}...",
+                            &line[..line.floor_char_boundary(SEARCH_MAX_LINE_BYTES)]
+                        ))
+                    } else {
+                        Cow::Borrowed(line)
+                    };
+                    let entry = format!("{}:{}:{snippet}", display_path.display(), line_index + 1);
+                    let added = entry.len() + usize::from(!hits.is_empty());
+                    if output_bytes.saturating_add(added) > SEARCH_MAX_OUTPUT_BYTES {
+                        truncated = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                    output_bytes += added;
+                    hits.push(entry);
+                    if hits.len() >= SEARCH_MAX_HITS {
+                        truncated = true;
+                        return Ok(ControlFlow::Break(()));
+                    }
+                }
+            }
+            Ok(ControlFlow::Continue(()))
+        },
+    )?;
+    Ok((root, hits, truncated))
 }
 
 /// Extract the required string field `key`.
@@ -519,4 +579,96 @@ fn truncate_to_char_boundary(value: &str, max_len: usize) -> &str {
         end -= 1;
     }
     &value[..end]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use hermes_core::SessionId;
+    use hermes_skills::SkillManager;
+    use hermes_storage::StateStore;
+    use hermes_terminal::{LocalTerminal, TerminalBackend};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn context(root: &Path) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: SessionId::generate(),
+            secrets: Arc::new(hermes_core::SecretScope::default()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn search_files_truncates_long_lines_on_utf8_boundaries() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let mut line = String::from("needle ");
+        while line.len() < SEARCH_MAX_LINE_BYTES - 1 {
+            line.push('a');
+        }
+        line.push('é');
+        while line.len() < 10_000 {
+            line.push('b');
+        }
+        assert_eq!(line.len(), 10_000);
+        std::fs::write(directory.path().join("long.txt"), line).unwrap();
+
+        let result = SearchFilesTool::new()
+            .execute(json!({"pattern": "needle"}), &ctx)
+            .await
+            .unwrap();
+
+        let prefix = "long.txt:1:";
+        assert_eq!(result.metadata["hits"], 1);
+        assert_eq!(result.metadata["truncated"], true);
+        assert!(result.output.starts_with(prefix));
+        assert!(result.output.ends_with("..."));
+        assert!(result.output.len() >= SEARCH_MAX_LINE_BYTES);
+        assert!(result.output.len() <= SEARCH_MAX_LINE_BYTES + prefix.len() + 3);
+    }
+
+    #[tokio::test]
+    async fn search_files_bounds_total_output_bytes() {
+        let directory = TempDir::new().unwrap();
+        let ctx = context(directory.path());
+        let line = format!("needle {}", "x".repeat(1_993));
+        assert_eq!(line.len(), 2_000);
+        for index in 0..60 {
+            std::fs::write(
+                directory.path().join(format!("match-{index:02}.txt")),
+                &line,
+            )
+            .unwrap();
+        }
+
+        let result = SearchFilesTool::new()
+            .execute(json!({"pattern": "needle"}), &ctx)
+            .await
+            .unwrap();
+
+        assert_eq!(result.metadata["truncated"], true);
+        assert!(result.output.len() <= SEARCH_MAX_OUTPUT_BYTES);
+    }
 }

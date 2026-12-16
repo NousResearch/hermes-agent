@@ -621,10 +621,9 @@ def _find_corrupt_members(zf: zipfile.ZipFile, members: list[str]) -> list[str]:
     return bad
 
 
-def _import_skipped(rel: str) -> bool:
-    """True for a HERMES_HOME-relative member the import deliberately does not restore: runtime
-    state (``_IMPORT_SKIP_NAMES``, the proxy token and its staging file, a home's import record), the host's own root trees (``HOST_MANAGED_ROOT_DIRS``), PM-local
-    interpreter/dependency roots, or an archived SQLite WAL/SHM/journal. A ``.db`` member is
+def _import_skipped(rel: str, root: Path = Path()) -> bool:
+    """Skip runtime and host-managed state, PM roots and SQLite sidecars. At publication,
+    *root* also lets us check the actual destination of import state. A ``.db`` member is
     page-restored into the live file, and a sidecar from a different image would replay a foreign
     WAL on next open (older archives may ship these)."""
     try:
@@ -633,7 +632,7 @@ def _import_skipped(rel: str) -> bool:
         return False  # A rejected traversal is still reported by the import itself.
     return (parts[-1] in _IMPORT_SKIP_NAMES or parts[0] in HOST_MANAGED_ROOT_DIRS or
             profile_root_entry(parts) in PM_RUNTIME_ROOT_DIRS or is_proxy_token_path(parts) or
-            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(Path(*parts)))
+            rel.endswith(_SQLITE_SIDECAR_SUFFIXES) or is_profile_staging(parts) or protected_destination(root.joinpath(*parts)))
 
 
 def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
@@ -919,7 +918,7 @@ def _import_members_exclusive(
 
         # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
         # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
-        if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
+        if _import_skipped(rel, hermes_root) or (keep_host is not None and keep_host.skips(parts)) or (
                 archived_tombstone_name(parts) in live_here):
             skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
             continue
@@ -929,9 +928,6 @@ def _import_members_exclusive(
         # Security: reject absolute paths and traversals
         try:
             target.resolve().relative_to(hermes_root.resolve())
-            if protected_destination(target):
-                skipped_runtime.append(rel)
-                continue
         except ValueError:
             errors.append(f"  {rel}: path traversal blocked")
             continue

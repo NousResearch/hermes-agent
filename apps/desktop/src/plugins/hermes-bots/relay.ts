@@ -104,11 +104,9 @@ const pendingRelays = new Map<string, Map<string, RelayPin>>()
 
 /** One claimed envelope held until its reply is posted to the sender. */
 interface RelayPin {
-  /** A recovered claim or a confirmed admission may already have an answer on the target. */
-  mayBeAdmitted: boolean
+  state: 'fresh' | 'uncertain' | 'canonical' | 'legacy'
   envelope: RelayEnvelope
-  /** When this Desktop first held it. Past the sender's reply wait nobody is waiting. */
-  pinnedAt: number
+  expiresAt: number
 }
 
 function pendingRelaysFor(sender: RelayConnection): Map<string, RelayPin> {
@@ -232,6 +230,8 @@ function relayEligibleRoutes(routes: ProfileRoute[]): ProfileRoute[] {
 
 /** A queued cross-connection message drained from a gateway's outbox. */
 interface RelayEnvelope {
+  created_at?: number
+  canonical_delivery_v1?: boolean
   id?: string
   message?: string
   from_profile?: string
@@ -572,7 +572,12 @@ function pinRelayEnvelopes(pending: Map<string, RelayPin>, envelopes: RelayEnvel
 
   for (const envelope of Array.isArray(envelopes) ? envelopes : []) {
     if (envelope.id && !pending.has(envelope.id)) {
-      pending.set(envelope.id, { mayBeAdmitted: recovering, envelope: structuredClone(envelope), pinnedAt: Date.now() })
+      const sentAt = typeof envelope.created_at === 'number' ? envelope.created_at * 1000 : Date.now()
+
+      pending.set(envelope.id, {
+        state: recovering ? 'uncertain' : 'fresh', envelope: structuredClone(envelope),
+        expiresAt: Math.min(sentAt, Date.now()) + RELAY_REPLY_WAIT_MS
+      })
     }
   }
 
@@ -748,10 +753,10 @@ async function recheckPinnedRelays() {
     const pending = pendingRelaysFor(sender)
 
     for (const [id, pin] of [...pending]) {
-      if (Date.now() - pin.pinnedAt > RELAY_REPLY_WAIT_MS) {
+      if (Date.now() >= pin.expiresAt) {
         // The sender's waiter has stopped watching: nobody is owed this reply.
         pending.delete(id)
-      } else if (relaying) {
+      } else if (relaying && pin.state !== 'legacy') {
         enqueueRelayDelivery(sender, pin.envelope, byId)
       }
     }
@@ -855,6 +860,16 @@ async function settleRelayDelivery(
   })
 }
 
+async function supportsRelayReceipts(route: ProfileRoute) {
+  try {
+    const result = await host.requestProfile<{ deliveries?: unknown[] }>(route, 'bot_delivery.list', {})
+
+    return Array.isArray(result?.deliveries)
+  } catch {
+    return false
+  }
+}
+
 /** Deliver one claimed envelope on the target connection's own socket and post
  *  the reply (or the error) back to the sender gateway for its waiter. */
 async function deliverRelayEnvelope(
@@ -869,7 +884,7 @@ async function deliverRelayEnvelope(
 
   // A later drain re-queues every pinned envelope; the lane serialises them, so
   // one already ACKed by an earlier delivery in this lane must not ride twice.
-  if (!envelopeId || !pin) {
+  if (!envelopeId || !pin || pin.state === 'legacy' || Date.now() >= pin.expiresAt) {
     return
   }
 
@@ -891,7 +906,7 @@ async function deliverRelayEnvelope(
   if (!target) {
     // The first reply written for an id is final, so "not connected" must not
     // beat the answer of a turn the target already admitted: wait for it.
-    if (pin.mayBeAdmitted) {
+    if (pin.state !== 'fresh' || envelope.canonical_delivery_v1) {
       return
     }
 
@@ -902,21 +917,43 @@ async function deliverRelayEnvelope(
     return
   }
 
+  await requestRelayReceipt(sender, target, pin, envelopeId, postReply, generation)
+}
+
+async function requestRelayReceipt(
+  sender: RelayConnection,
+  target: RelayConnection,
+  pin: RelayPin,
+  envelopeId: string,
+  postReply: (payload: { error?: string; reason?: string; reply?: string }) => Promise<void>,
+  generation: number
+) {
+  const { envelope } = pin
+
   // Needs-attention hook (#93091 item 3): a delivered background DM is
   // this bot's "good turn"; a classified delivery failure badges it.
   const attentionKey = `${target.id}::${String(envelope?.target_profile || '')}`
 
+  const profile = String(envelope.target_profile)
+  const route = { ...target.route, profile, targetProfile: profile }
+
+  // A lost first response or a recovered claim isn't proof of idempotence.
+  // The read-only delivery list shipped after the gateway adopted receipt IDs.
+  if (pin.state === 'uncertain' && !await supportsRelayReceipts(route)) {return}
+  if (generation !== relay.rosterGeneration || Date.now() >= pin.expiresAt) {return}
+
+  if (pin.state === 'fresh') {pin.state = 'uncertain'}
+
   try {
     const res = await host.requestProfile<RelayDeliverResult>(
-      { ...target.route, profile: String(envelope.target_profile), targetProfile: String(envelope.target_profile) },
+      route,
       'bot_relay.deliver',
       relayDeliverParams(sender, envelope, envelopeId),
       RELAY_DELIVER_TIMEOUT_MS
     )
 
-    if (res.delivery_id === envelopeId && res.admission_id) {
-      pin.mayBeAdmitted = true
-    }
+    // Old targets execute on every call and return only {reply}. Never poll them.
+    pin.state = res.delivery_id === envelopeId && (res.admission_id || res.refused) ? 'canonical' : 'legacy'
 
     await settleRelayDelivery(res, envelopeId, attentionKey, postReply)
   } catch (error: any) {

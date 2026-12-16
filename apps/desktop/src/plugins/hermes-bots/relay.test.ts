@@ -926,6 +926,8 @@ describe('the drain loop wires drain → deliver → reply', () => {
         return { envelopes: [envelope] }
       }
 
+      if (call.method === 'bot_delivery.list') {return { sender: 'ops', deliveries: [] }}
+
       if (call.method === 'bot_relay.deliver') {
         attempts += 1
 
@@ -972,6 +974,23 @@ describe('the drain loop wires drain → deliver → reply', () => {
     expect(calls.find(call => call.method === 'bot_relay.reply')?.params).toEqual({
       id: envelope.id, error: 'Bot Chat delivery refused', reason: 'agent_blocked'
     })
+    stopBotRelay()
+  })
+
+  it('does not replay an identity-less legacy turn on the timer or a later push', async () => {
+    const calls = respondWith(call => {
+      if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {return { envelopes: [envelope] }}
+      if (call.method === 'bot_relay.deliver') {return { reply: 'legacy' }}
+
+      return {}
+    })
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    await pushAndSettle()
+    await vi.advanceTimersByTimeAsync(RELAY_DRAIN_INTERVAL_MS)
+    await pushAndSettle()
+    expect(calls.filter(call => call.method === 'bot_relay.deliver')).toHaveLength(1)
     stopBotRelay()
   })
 
@@ -1456,6 +1475,8 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     }
 
     const calls = respondWith(call => {
+      if (call.method === 'bot_delivery.list') {return { sender: 'default', deliveries: [] }}
+
       if (call.method === 'bot_relay.outbox.drain' && call.connectionId === 'a') {
         const answered = new Set(state.replies.map(reply => reply.id))
         const offered = [...state.claimed.filter(row => !answered.has(row.id)), ...state.outbox]
@@ -1579,6 +1600,27 @@ describe('a reply that settles after admission reaches the sender on its own (#1
     await vi.advanceTimersByTimeAsync(10 * MINUTE)
     expect(state.deliveries()).toBe(asked)
     expect(state.replies).toEqual([])
+    stopBotRelay()
+  })
+
+  it('keeps the original deadline after a lost first answer and a disconnect', async () => {
+    const state = gateways()
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+    const old = { ...first, created_at: (Date.now() - RELAY_REPLY_WAIT_MS + 25_000) / 1000 }
+
+    startBotRelay()
+    state.dropNextDeliver = true
+    await send(state, old)
+    ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockResolvedValue([route('a'), route('c')])
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(state.replies).toEqual([])
+    ;(hostMock.profileRoutes as ReturnType<typeof vi.fn>).mockResolvedValue([route('a'), route('b')])
+    await vi.advanceTimersByTimeAsync(25_000)
+    const asked = state.deliveries()
+
+    expect(asked).toBeGreaterThan(1)
+    await vi.advanceTimersByTimeAsync(MINUTE)
+    expect(state.deliveries()).toBe(asked)
     stopBotRelay()
   })
 

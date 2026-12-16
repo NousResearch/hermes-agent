@@ -104,6 +104,18 @@ def test_cancelled_retry_exits_130_and_hint_names_the_profile(tmp_path, monkeypa
     assert f"Retry: hermes -p work hooks setup --phase worktree --project {lane}" in capsys.readouterr().out
 
 
+def test_retry_distinguishes_named_custom_from_an_unrelated_home(tmp_path, monkeypatch):
+    from hermes_cli.worktree_ops import _profile_flag
+    root = tmp_path / ".hermes"
+    named = root / "profiles" / "custom"
+    named.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(named))
+    assert _profile_flag() == " -p custom"
+    monkeypatch.setenv("HERMES_HOME", str(root / "profiles" / "not-a-profile" / "extra"))
+    assert _profile_flag() != " -p custom"
+
+
 def test_default_profile_retry_pins_default_over_a_sticky_profile(tmp_path, monkeypatch, capsys):
     """A lane made under ``-p default`` while ``hermes profile use work`` is sticky: a bare
     ``hermes hooks setup`` would read work's config, so the retry must name default."""

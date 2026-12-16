@@ -42,6 +42,7 @@ import {
   setLiveEngineAuth,
   signInForLiveEngine
 } from '@/store/voice-live'
+import { $voiceOwner } from '@/store/voice-owner'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
@@ -96,6 +97,7 @@ interface UseComposerVoiceArgs {
  * consumes the draft/submit primitives passed in but nothing depends back on it,
  * so it lifts cleanly out of ChatBar.
  */
+// health: allow FUNC_LINES -- #170929: voice ownership is part of this lifecycle; splitting the existing wake/TTS/session-switch wiring is separate work
 export function useComposerVoice({
   busy,
   clearDraft,
@@ -185,6 +187,35 @@ export function useComposerVoice({
 
   const surfaceId = useComposerSurfaceId()
   const capturing = voiceConversationActive || voiceStatus !== 'idle'
+
+  const voiceTokenRef = useRef(Symbol('voice-owner'))
+
+  // Another chat's conversation is live: the wake word and warm voice are now its to release.
+  const conversationElsewhere = () => {
+    const owner = $voiceOwner.get()
+
+    return Boolean(owner?.conversation && owner.token !== voiceTokenRef.current)
+  }
+
+  useLayoutEffect(() => {
+    const token = voiceTokenRef.current
+
+    if (capturing) {
+      $voiceOwner.set({ conversation: voiceConversationActive, token })
+    } else if ($voiceOwner.get()?.token === token) {
+      $voiceOwner.set(null)
+    }
+  }, [capturing, voiceConversationActive])
+
+  useLayoutEffect(() => {
+    const token = voiceTokenRef.current
+
+    return () => {
+      if ($voiceOwner.get()?.token === token) {
+        $voiceOwner.set(null)
+      }
+    }
+  }, [])
 
   useLayoutEffect(() => {
     if (surfaceId && capturing) {
@@ -664,7 +695,9 @@ export function useComposerVoice({
     // Reconcile, don't just resume: the wake word is a persistent setting, so
     // ending a voice chat must re-arm the listener whenever config says
     // enabled — including when the raw resume loses the mic-release race.
-    void resumeWakeAfterVoice()
+    if (!conversationElsewhere()) {
+      void resumeWakeAfterVoice()
+    }
   }, [])
 
   // The ref is a request token (did WE issue wake.pause?), not an atom mirror —
@@ -721,10 +754,21 @@ export function useComposerVoice({
   // lease, and the backend unloads resident local models once no surface holds
   // one. Fire-and-forget — the toggle never waits on or fails from this.
   useEffect(() => {
-    void syncTtsLease(CONVERSATION_LEASE, voiceConversationActive && !liveEngineActive)
+    const wanted = voiceConversationActive && !liveEngineActive
+
+    if (wanted || !conversationElsewhere()) {
+      void syncTtsLease(CONVERSATION_LEASE, wanted)
+    }
   }, [liveEngineActive, voiceConversationActive])
 
-  useEffect(() => () => void syncTtsLease(CONVERSATION_LEASE, false), [])
+  useEffect(
+    () => () => {
+      if (!conversationElsewhere()) {
+        void syncTtsLease(CONVERSATION_LEASE, false)
+      }
+    },
+    []
+  )
 
   // "Read replies aloud" is the same signal, held for as long as the toggle is
   // on (it mirrors voice.auto_tts, so this also warms at startup when the
@@ -777,6 +821,25 @@ export function useComposerVoice({
       void conversationEndRef.current()
     }
   }, [sessionHandoff, sessionKey])
+
+  // Another chat started voice input: this one lets go of the mic. Dictated words stay in its draft.
+  useEffect(
+    () =>
+      $voiceOwner.listen(owner => {
+        if (!owner || owner.token === voiceTokenRef.current) {
+          return
+        }
+
+        handoffRef.current = null
+        void finishDictationRef.current()
+
+        if (voiceActiveRef.current) {
+          setVoiceConversationActive(false)
+          void conversationEndRef.current()
+        }
+      }),
+    []
+  )
 
   const handleToggleAutoSpeak = useCallback(() => {
     void setAutoSpeakReplies(!$autoSpeakReplies.get()).catch(error =>

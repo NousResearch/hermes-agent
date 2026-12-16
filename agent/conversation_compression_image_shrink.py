@@ -410,7 +410,9 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     uploads = _turn_uploads(api_messages, latched_digests)
     if not uploads:
         return None
-    before = serialized_messages_bytes(api_messages)
+    # The provider's cap covers the whole request: tool definitions take their bytes off the top.
+    fixed = serialized_messages_bytes(agent.tools or [])
+    before = serialized_messages_bytes(api_messages) + fixed
     limit = parse_byte_limit(error_msg)
     plan = plan_fit(before, [len(url) for *_, url in uploads], limit)
     if not plan.caps:
@@ -456,7 +458,7 @@ def fit_turn_uploads(agent: Any, api_messages: list, error_msg: str) -> Optional
     for msg_idx, replacements in by_message.items():
         _replace_parts(api_messages[msg_idx], replacements)
     count = len(latched_pairs)
-    after = serialized_messages_bytes(api_messages)
+    after = serialized_messages_bytes(api_messages) + fixed
     verdict = settle_fit(plan, request_bytes=after, upload_bytes=upload_bytes, changed=count > 0)
     if verdict is not Fit.TURN_TOO_LARGE and latched_pairs:
         for url, new_url in latched_pairs:

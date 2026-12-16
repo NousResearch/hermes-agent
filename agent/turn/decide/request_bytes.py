@@ -38,10 +38,12 @@ class Fit(str, Enum):
 class FitPlan:
     """``budget``: bytes the resend may carry. ``caps``: per-upload byte cap, in the order the
     sizes were given; an upload whose cap is below its size must be re-encoded. Empty when
-    re-encoding uploads cannot fit the request (``Fit.TEXT_BOUND``)."""
+    re-encoding uploads cannot fit the request (``Fit.TEXT_BOUND``). ``confirmed``: the budget
+    comes from a limit the provider quoted, not the half-size guess."""
 
     budget: int
     caps: tuple[int, ...]
+    confirmed: bool = False
 
 
 def parse_byte_limit(error_msg: str) -> Optional[int]:
@@ -76,15 +78,19 @@ def water_fill(sizes: Sequence[int], room: int) -> list[int]:
 def plan_fit(rejected_bytes: int, upload_sizes: Sequence[int], limit: Optional[int]) -> FitPlan:
     """Caps for this turn's uploads so the whole request fits ``byte_budget``."""
     budget = byte_budget(rejected_bytes, limit)
+    confirmed = bool(limit and limit < rejected_bytes)
     room = budget - (rejected_bytes - sum(upload_sizes))
     if not upload_sizes or room <= 0:
-        return FitPlan(budget, ())
-    return FitPlan(budget, tuple(water_fill(upload_sizes, room)))
+        return FitPlan(budget, (), confirmed)
+    return FitPlan(budget, tuple(water_fill(upload_sizes, room)), confirmed)
 
 
 def settle_fit(plan: FitPlan, *, request_bytes: int, upload_bytes: int, changed: bool) -> Fit:
     """Verdict once the caller re-encoded what ``plan`` asked for. ``request_bytes`` and
-    ``upload_bytes`` are measured after the re-encode."""
+    ``upload_bytes`` are measured after the re-encode. Only a quoted limit proves the uploads
+    cannot fit: against the half-size guess any shrink is resent and the provider decides."""
+    if not plan.confirmed:
+        return Fit.SHRUNK if changed else Fit.TEXT_BOUND
     if upload_bytes > plan.budget:
         return Fit.TURN_TOO_LARGE
     if changed and request_bytes <= plan.budget:

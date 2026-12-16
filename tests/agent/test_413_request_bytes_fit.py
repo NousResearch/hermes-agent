@@ -141,12 +141,29 @@ def test_six_screenshots_fit_locally_with_one_resend(shots):
     assert all(u.startswith("data:image/jpeg;base64,") for u in _image_urls(calls[0], "user"))
 
 
+def test_fit_leaves_room_for_tool_definitions(shots):
+    """Greptile #167701: the provider's cap covers the whole request, so the fit subtracts the tool
+    definitions before sharing room among uploads; the request it reports as SHRUNK fits with them."""
+    from agent.conversation_compression_image_shrink import fit_turn_uploads
+    from agent.message_sanitization import serialized_messages_bytes
+    from agent.turn.decide.request_bytes import Fit
+
+    agent = _make_agent()
+    agent.tools = [{"type": "function", "function": {"name": "big", "description": "x" * 3_000_000, "parameters": {}}}]
+    msgs = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": u}} for u in shots]}]
+    fit = fit_turn_uploads(agent, msgs, f"limit is {_LIMIT} bytes")
+    assert fit is not None and fit.verdict is Fit.SHRUNK
+    assert serialized_messages_bytes(msgs) + serialized_messages_bytes(agent.tools) == fit.after <= _LIMIT
+
+
 def test_uploads_that_cannot_shrink_end_the_turn_with_the_session_intact(shots):
     agent, calls = _make_agent(), []
     upload = [{"type": "text", "text": "compare"}] + [{"type": "image_url", "image_url": {"url": u}} for u in shots]
+    # Only a limit the provider quotes proves the uploads cannot fit (a guessed one falls back to compaction).
+    quoting = _capped_provider(calls, error=lambda: _err_413(f"Request size exceeds the limit of {_LIMIT} bytes"))
 
     with patch("tools.vision_tools._resize_image_for_vision", side_effect=lambda *a, **k: ""):
-        result, compress = _run(agent, upload, [], _capped_provider(calls), [])
+        result, compress = _run(agent, upload, [], quoting, [])
 
     assert len(calls) == 1
     compress.assert_not_called()

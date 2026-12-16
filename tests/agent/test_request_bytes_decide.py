@@ -60,5 +60,20 @@ def test_plan_is_empty_when_uploads_cannot_explain_the_excess():
     (9_500_000, 9_200_000, False, Fit.TURN_TOO_LARGE),
 ])
 def test_settle(request_bytes, upload_bytes, changed, verdict):
-    plan = FitPlan(budget=9_000_000, caps=(1,))
+    plan = FitPlan(budget=9_000_000, caps=(1,), confirmed=True)
     assert settle_fit(plan, request_bytes=request_bytes, upload_bytes=upload_bytes, changed=changed) is verdict
+
+
+def test_only_a_quoted_limit_confirms_the_budget():
+    assert plan_fit(14_000_000, [2_300_000] * 6, 10_000_000).confirmed
+    assert not plan_fit(14_000_000, [2_300_000] * 6, None).confirmed
+    assert not plan_fit(14_000_000, [2_300_000] * 6, 20_000_000).confirmed  # a quote above the rejected size
+
+
+@pytest.mark.parametrize("changed,verdict", [(True, Fit.SHRUNK), (False, Fit.TEXT_BOUND)])
+def test_a_guessed_budget_never_ends_the_turn(changed, verdict):
+    # Greptile #167701: a 12 MB request rejected by an unquoted 10 MB cap shrinks to 6 MB; the half-size
+    # guess (5.4 MB) must not strip the uploads: resend the shrink and let the provider decide.
+    plan = plan_fit(12_000_000, [11_000_000], None)
+    assert plan.budget == 5_400_000 and not plan.confirmed
+    assert settle_fit(plan, request_bytes=6_000_000, upload_bytes=5_900_000, changed=changed) is verdict

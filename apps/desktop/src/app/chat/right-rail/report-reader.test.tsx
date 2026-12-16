@@ -200,7 +200,7 @@ describe('ReportReader', () => {
     // Parent ¶1 cites [1]; Child ¶2 and Leaf ¶4 cite [2]; ¶5 follows code; ¶6 is an authored link.
     // ¶7 and ¶8 cite only [2] after a link; ¶9 cites it after emphasis.
     expect(jumps).toEqual([1, 2, 4, 7, 8, 9].map(n => `Go to paragraph ${n}`))
-    fireEvent.keyDown(document, { key: 'Tab' })
+    fireEvent.keyDown(evidence, { key: 'Tab' })
     act(() => within(evidence).getByRole('button', { name: 'Go to paragraph 9' }).focus())
     expect((await screen.findByRole('tooltip')).textContent).toBe('Claim')
   })

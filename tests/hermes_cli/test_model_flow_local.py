@@ -18,7 +18,7 @@ def test_local_models_row_follows_the_engine_pin_and_exclusions():
     assert "llamacpp" not in _picker_keys({"model_catalog": {"excluded_providers": ["llama.cpp"]}})
 
 
-@pytest.mark.parametrize("active", ["my-quant", "sideloaded"])
+@pytest.mark.parametrize("active", ["my-quant", "sideloaded", "without-projector"])
 @pytest.mark.parametrize("enabled, stopped", [
     (True, None), (True, "current"), (False, None), (True, "other"), (False, "other"),
 ])
@@ -40,10 +40,14 @@ def test_local_model_recovery_installs_only_the_engine_for_the_downloaded_varian
     monkeypatch.setattr(lm, "local_models_hardware", dict)
     monkeypatch.setattr(lm, "local_models_status", lambda: {
         "runtime_installed": False, "configured_tag": "b1", "active_model_id": active, "enabled": enabled,
-        "models": [{"id": "my-quant"}, {"id": "sideloaded", "size_label": "2 GB"}]})
+        "models": [{"id": "my-quant"}, {"id": "sideloaded", "size_label": "2 GB"},
+                   {"id": "without-projector", "size_label": "3 GB"}]})
     monkeypatch.setattr(lm, "local_models_catalog", lambda: {"models": [{
         "id": "family", "display_name": "Model", "size_label": "4 GB", "fits": True,
-        "downloaded": True, "downloaded_model_id": "my-quant", "model_id": "another-quant"}]})
+        "downloaded": True, "downloaded_model_id": "my-quant", "model_id": "another-quant"}, {
+        # The GGUF can run even when the catalog is missing its vision projector.
+        "id": "vision", "display_name": "Vision", "size_label": "4 GB", "fits": True,
+        "downloaded": False, "downloaded_model_id": None, "model_id": "without-projector"}]})
     monkeypatch.setattr(main_provider_setup, "_prompt_provider_choice", lambda labels, default, title: default)
     monkeypatch.setattr(setup, "prompt_yes_no", lambda *args: True)
     monkeypatch.setattr(lm, "local_models_quickstart", lambda body: pytest.fail("would reselect the quant"))

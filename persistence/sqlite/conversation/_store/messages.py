@@ -1210,6 +1210,27 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     return [seen[key] for key in keys]
 
 
+def _is_archived_assistant_join(conn, session_id: str, row) -> bool:
+    """Only hide a turn repair if its entire text is already visible in archived originals."""
+    if (row["role"] != "assistant" or not row["absorbed_message_uids"] or not row["message_uid"]
+            or row["_compressed_summary"] or row["tool_calls"]):
+        return False
+    absorbed = _uid_list(row["absorbed_message_uids"])
+    if not absorbed or row["message_uid"] in absorbed:
+        return False
+    uids = [row["message_uid"], *absorbed]
+    originals = conn.execute(
+        "SELECT message_uid, content FROM messages WHERE session_id = ? AND id < ? "
+        "AND compacted = 1 AND role = 'assistant' AND _compressed_summary = 0 AND tool_calls IS NULL "
+        f"AND message_uid IN ({_placeholders(uids)}){DISPLAY_VISIBLE_SQL} ORDER BY id",
+        (session_id, row["id"], *uids))
+    parts = {}
+    for uid, content in originals:
+        parts.setdefault(uid, _decode_content(content))
+    return (list(parts) == uids and all(isinstance(text, str) for text in parts.values())
+            and "\n".join(parts.values()) == _decode_content(row["content"]))
+
+
 def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> None:
     """Re-fold split display generations by the recomputed display key.
 
@@ -1243,6 +1264,12 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
                 if identity != row["display_identity"]:
                     updates.append((row["display_order"], identity, last_id))
                 continue
+            if (row["absorbed_message_uids"] and not _is_model_only_row(holder, row)
+                    and _is_archived_assistant_join(conn, session_id, row)):
+                # Both indexed pages and lineage reads keep the originals in their own slots.
+                metadata = _decode_display_metadata(row["display_metadata"]) or {}
+                metadata[MODEL_ONLY_DISPLAY_METADATA_KEY] = True
+                conn.execute(_SET_DISPLAY_META_SQL, (_encode_display_metadata(metadata), last_id))
             identity = _fold_summary_carrier(
                 row, _display_identity(_display_dedupe_key(holder, row)), uid_identity)
             # A row already holding this identity keeps its stored slot (an in-place prune changes a

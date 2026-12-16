@@ -1,8 +1,8 @@
 name: cairn
 repo: https://github.com/Cairn-ink/cairn-memory
-sha: 9f35464274139cc3d41a644eedf8272bd1a33d65
+sha: 1868ce862e1836065d567c43578efeca224f9233
 subdir: integrations/hermes/cairn
-version: "0.4.0"
+version: "0.5.0"
 description: Cairn memory provider — recalls your own saved notes before each reply, and saves, finds
   or forgets a note when you ask. Hosted mode uses your Cairn account over HTTPS with a memory-only
   token; a local mode uses a Cairn you installed on the same machine. Maintained by Cairn.

@@ -312,6 +312,60 @@ async def test_telegram_gate_transcribes_in_the_routed_profile(tmp_path, monkeyp
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["events", "bytes"])
+async def test_photon_voice_backlog_rejects_newest_and_recovers_on_cancel(tmp_path, monkeypatch, caplog, limit):
+    import asyncio
+    import json
+    from plugins.platforms.photon import adapter as photon
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("PHOTON_PROJECT_ID", "p")
+    monkeypatch.setenv("PHOTON_PROJECT_SECRET", "s")
+    adapter = photon.PhotonAdapter(PlatformConfig(enabled=True, token="", extra={
+        "require_mention": True, "mention_patterns": PATTERNS, "voice_mention_patterns": True}))
+    adapter.set_authorization_check(lambda user, *_: user == "alice")
+    adapter.send = AsyncMock()
+    adapter._dispatch_inbound = AsyncMock()
+
+    def line(mid, content, user="alice"):
+        return json.dumps({"messageId": mid, "space": {"type": "group", "id": "room"},
+                           "sender": {"id": user}, "content": content}, ensure_ascii=False)
+
+    voice = {"type": "voice", "data": "YQ=="}
+    first = line("1", voice)
+    payload = {"type": "group", "items": [
+        {"content": {"type": "text", "text": "hermes"}},
+        {"content": {"type": "attachment", "name": "📷", "data": "Yg=="}}]}
+    attachment = line("2", payload)
+    if limit == "bytes":
+        monkeypatch.setattr(photon, "_MAX_ORDERED_BYTES", len((first + attachment).encode()) - 1, raising=False)
+    else:
+        monkeypatch.setattr(photon, "_MAX_ORDERED_EVENTS", 1, raising=False)
+    await adapter._on_inbound_line(first)
+    await adapter._on_inbound_line(attachment)
+    await adapter._on_inbound_line(attachment)  # replay must not send a second notice
+    await adapter._on_inbound_line(line("3", payload, "other"))
+    await adapter._on_inbound_line(line("4", {"type": "text", "text": "Hermes, /stop"}))
+    if limit == "events":
+        await adapter._on_inbound_line(line("6", {"type": "poll_option", "title": "yes"}))
+        await adapter._on_inbound_line(line("7", {"type": "reaction", "targetDirection": "outbound"}))
+        await adapter._on_inbound_line(line("8", {"type": "text", "text": "unrelated"}))
+    assert len(adapter._background_tasks) == 1
+    await adapter.cancel_background_tasks()  # even before the first task starts
+    expected = ["2", "6", "7"] if limit == "events" else ["2"]
+    assert [call.kwargs["reply_to"] for call in adapter.send.await_args_list] == expected
+    assert all(call.args[0] == "room" and "resend" in call.args[1] for call in adapter.send.await_args_list)
+    assert "backlog" in caplog.text
+    assert [call.args[0]["messageId"] for call in adapter._dispatch_inbound.await_args_list] == ["4"]
+
+    await adapter._on_inbound_line(line("5", {"type": "voice", "data": "A" * 128}))
+    await asyncio.gather(*adapter._background_tasks)
+    assert adapter._dispatch_inbound.await_args is not None
+    assert adapter._dispatch_inbound.await_args.args[0]["messageId"] == "5"
+    assert adapter.send.await_count == len(expected)
+
+
+@pytest.mark.asyncio
 async def test_photon_gate_stt_never_holds_the_inbound_reader(tmp_path, monkeypatch):
     """A slow group voice note delays only its own chat: another chat's message (a /stop) is
     dispatched meanwhile, and a later message in the SAME chat still arrives after the note."""

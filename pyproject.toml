@@ -67,7 +67,7 @@ dependencies = [
   # arrangement dated to the package's uv exclude-newer quarantine, which
   # has long expired). PM's doc-extract extra repairs lean/broken installs
   # from this same dependency declaration.
-  "firecrawl-anydoc==0.2.4; python_version >= '3.14'",
+  "firecrawl-anydoc==0.2.5; python_version >= '3.14'",
   # Bumped from 2.12.5 to 2.13.4 to pull in pydantic-core 2.46.4.
   # pydantic-core 2.41.5 (pulled by 2.12.5) segfaults when the OpenAI SDK's
   # Responses API resource is exercised from a non-main thread, which is the
@@ -247,7 +247,7 @@ anthropic = ["anthropic==0.125.0"] # CVE-2026-34450, CVE-2026-34452
 # Web search backends — each only loaded when the user picks it as their
 # search provider (configured via `hermes tools` or config.yaml).
 exa = ["exa-py==2.26.0"]
-firecrawl = ["firecrawl-py==4.53.2"]
+firecrawl = ["firecrawl-py==4.62.0"]
 parallel-web = ["parallel-web==0.6.0"]
 ddgs = ["ddgs==9.16.0"]
 # Image generation backends
@@ -398,9 +398,9 @@ google-chat = [
   "google-cloud-pubsub==2.43.0; platform_machine != 'ARM64' or sys_platform != 'win32'",
 ]
 # Document extraction (read_file anydoc converter self-heal) — core already
-# bundles firecrawl-anydoc==0.2.4; the extra exists so a lean/broken install
+# bundles firecrawl-anydoc==0.2.5; the extra exists so a lean/broken install
 # can re-sync exactly the pin from core.
-doc-extract = ["firecrawl-anydoc==0.2.4"]
+doc-extract = ["firecrawl-anydoc==0.2.5"]
 # Office/PDF authoring libraries for skills/productivity/{docx,xlsx,powerpoint,pdf}.
 # Baked into the Docker image (Dockerfile `--extra documents`), whose sealed
 # venv has no pip and whose root fs resets on restart; ~25 MB there. Not in

@@ -173,3 +173,38 @@ def test_exhausted_transport_outage_reports_network_not_auth(monkeypatch, tmp_pa
 
     result = op.OnePasswordSource().fetch({"env": {"K": "op://v/i/f"}}, tmp_path)
     assert result.error_kind is op.ErrorKind.NETWORK
+
+
+def test_hanging_retry_reads_are_clamped_to_the_retry_budget(monkeypatch):
+    """A fast transient burst must not let hanging retry reads exceed the budget."""
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(op.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(op.time, "sleep", lambda seconds: clock.__setitem__("now", clock["now"] + seconds))
+    monkeypatch.setattr(op, "_OP_PULL_RETRY_BUDGET_SECONDS", 45.0)
+    monkeypatch.setattr(op, "_OP_READ_RETRY_BACKOFF_SECONDS", 0.01)
+
+    calls = {"n": 0}
+    retry_timeouts: list[float] = []
+
+    def fake_run(argv, **kwargs):
+        calls["n"] += 1
+        if calls["n"] <= len(REFS):
+            return _err(1, TRANSIENT_ERR)
+        timeout = kwargs["timeout"]
+        retry_timeouts.append(timeout)
+        clock["now"] += timeout
+        raise op.subprocess.TimeoutExpired(argv, timeout)
+
+    monkeypatch.setattr(op.subprocess, "run", fake_run)
+
+    secrets, warnings = op.fetch_onepassword_secrets(
+        references=REFS, binary=Path("/usr/local/bin/op"), use_cache=False
+    )
+    assert secrets == {}
+    assert len(warnings) == len(REFS)
+    # The first pull is 8 fast failures. The retry must stop at the deadline
+    # instead of issuing 8 more 30s reads.
+    assert calls["n"] < 2 * len(REFS)
+    assert max(retry_timeouts) <= op._OP_RUN_TIMEOUT
+    assert sum(retry_timeouts) <= 45.01
+    assert clock["now"] - 1000.0 <= 45.01

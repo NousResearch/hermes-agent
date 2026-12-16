@@ -9,6 +9,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Optional
 
@@ -43,7 +44,8 @@ def _resolve_peer(agent: str) -> Optional[dict]:
     if agent.startswith(("http://", "https://")):
         return {"url": agent, "auth": {}, "timeout": _DEFAULT_TIMEOUT, "capabilities": []}
     entry = _configured_peers().get(agent)
-    return _peer_from_entry(entry, capabilities=entry.get("capabilities", []) or [], tenant=entry.get("tenant", "")) if entry else None
+    return _peer_from_entry(entry, capabilities=entry.get("capabilities", []) or [], tenant=entry.get("tenant", ""),
+                            configured=True) if entry else None
 
 
 def _auth_header(auth: dict) -> dict:
@@ -84,13 +86,35 @@ def _select_jsonrpc_interface(card: Optional[dict]) -> Optional[dict]:
     return None
 
 
-def _rpc_url(base_url: str, card: Optional[dict]) -> str:
-    """Card's JSONRPC interface (v1.0 supportedInterfaces) > card's legacy top-level url > base."""
+def _origin(url: str) -> tuple:
+    """(scheme, host, port) with scheme-default ports filled in, for same-origin checks."""
+    try:
+        u = urlsplit(str(url))
+        port = u.port or {"http": 80, "https": 443}.get(u.scheme)
+        return (u.scheme.lower(), (u.hostname or "").lower(), port)
+    except ValueError:
+        return ("", "", None)
+
+
+def _rpc_url(base_url: str, card: Optional[dict], *, configured: bool = False) -> str:
+    """Where to POST. A peer from config (``configured``) always gets its operator-set URL: the card
+    is never allowed to redirect our bearer token. For ad-hoc raw-URL peers the card's JSONRPC
+    interface (v1.0) > legacy top-level url is followed only when it shares scheme/host/port with
+    the URL that served the card; otherwise the base URL is used and a warning logged."""
+    base = base_url.rstrip("/")
+    if configured:
+        return base
+    candidate = ""
     if iface := _select_jsonrpc_interface(card):
-        return str(iface["url"])
-    if isinstance(card, dict) and isinstance(card.get("url"), str) and card["url"]:
-        return card["url"]
-    return base_url.rstrip("/")
+        candidate = str(iface["url"])
+    elif isinstance(card, dict) and isinstance(card.get("url"), str):
+        candidate = card["url"]
+    if not candidate:
+        return base
+    if _origin(candidate) != _origin(base_url):
+        logger.warning("a2a: card at %s advertises cross-origin RPC URL %s; using base URL instead", base, candidate)
+        return base
+    return candidate
 
 
 def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> tuple[str, str, str]:
@@ -120,7 +144,7 @@ def _send_task(agent_label: str, peer: dict, message: str, context_id: str) -> t
     security.audit("outbound", agent_label, rpc_body["id"], safe_message)
     protocol.persist_message(ctx, "user", safe_message, rpc_body["id"])
     protocol.metrics.outbound_total += 1
-    resp = _http_post_json(_rpc_url(base_url, card), rpc_body, headers, timeout)
+    resp = _http_post_json(_rpc_url(base_url, card, configured=bool(peer.get("configured"))), rpc_body, headers, timeout)
     if "error" in resp:
         raise ValueError(f"Peer '{agent_label}' returned an error: {resp['error'].get('message', resp['error'])}")
     payload = protocol.unwrap_send_message_response(resp.get("result", {}))

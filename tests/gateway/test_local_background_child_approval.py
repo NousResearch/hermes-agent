@@ -18,6 +18,7 @@ from gateway.config import GatewayConfig
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.run_turn_runner import TurnRunner
+from gateway.session_active_list import active_list
 from gateway.session_ancillary import approvals
 from gateway.session_authority import initialize_session_authority
 from gateway.session_bot_state import bot_chat_state
@@ -117,6 +118,11 @@ async def test_local_viewer_can_answer_child_after_parent_settles(local_viewer, 
 
         (after,) = await async_wait_until(prompt_or_child_result, what="late approval or denial")
         assert "prompt_id" in after and not decisions, after
+        phone = SimpleNamespace(authority=authority, actor=SessionActor(
+            viewer.subject, viewer.profile_id, frozenset({'session:read'}), 'phone'))
+        (row,) = (await active_list(phone, None, {}))['sessions']
+        assert (row['id'], row['status']) == (ref.session_id, 'idle')
+        assert row.get('pending_dispatch_approval') is True
         snapshot = await authority.attach(viewer, ref, history=False)
         (prompt,) = snapshot.prompts
         prompt_id, generation = prompt['prompt_id'], prompt['execution_generation']
@@ -135,6 +141,8 @@ async def test_local_viewer_can_answer_child_after_parent_settles(local_viewer, 
                 assert exc.value.reason == 'stale_generation'
         response = await authority.respond(viewer, ref, generation, prompt_id, {'choice': 'once'})
         assert response['status'] == 'resolved'
+        (row,) = (await active_list(phone, None, {}))['sessions']
+        assert row['status'] == 'idle' and not row.get('pending_dispatch_approval')
         await async_wait_until(lambda: decisions, what="the child's approval decision")
         assert decisions[0]['approved']
         if not ask_during_parent:

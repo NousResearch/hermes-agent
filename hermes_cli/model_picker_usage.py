@@ -17,6 +17,7 @@ import math
 import time
 from dataclasses import dataclass
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, Optional
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,11 @@ def _finite_float(value: Any) -> Optional[float]:
     return numeric if math.isfinite(numeric) else None
 
 
+def _aware(value: datetime) -> datetime:
+    """Provider plugins may omit the UTC offset. Never interpret those times in the client's zone."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
 def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
     """Every window of *snapshot* with a finite percent, in order, as ``usage.windows`` wire rows
     (catalog and explicit reads alike). Only a persistent heading picks the primary (``[0]``)."""
@@ -53,9 +59,29 @@ def wire_usage_windows(snapshot: Any) -> list[dict[str, Any]]:
         if used is not None:
             rows.append({
                 "label": w.label, "used_percent": used,
-                "resets_at": w.reset_at.isoformat() if w.reset_at else None, "scope": w.scope,
+                "resets_at": _aware(w.reset_at).isoformat() if w.reset_at else None, "scope": w.scope,
             })
     return rows
+
+
+def wire_last_known(last_known: Any) -> Optional[dict[str, Any]]:
+    """``usage.last_known`` for an ``account_usage_cache.LastKnownUsage``: its windows whose reset
+    has not passed, when it was read, why the refresh after it failed, when it may retry and when
+    the reading stops being shown at all (``expires_at``: clients drop it then without waiting for
+    a new catalog). None when there is nothing current left to show."""
+    from agent.account_usage_cache import LAST_KNOWN_MAX_AGE_S
+
+    if last_known is None:
+        return None
+    now = datetime.now(UTC)
+    windows = [row for row in wire_usage_windows(last_known.snapshot)
+               if not row["resets_at"] or datetime.fromisoformat(row["resets_at"]) > now]
+    if not windows:
+        return None
+    fetched_at = _aware(last_known.snapshot.fetched_at)
+    return {"windows": windows, "as_of": fetched_at.isoformat(),
+            "expires_at": (fetched_at + timedelta(seconds=LAST_KNOWN_MAX_AGE_S)).isoformat(),
+            "reason": last_known.reason, "retry_at": last_known.retry_at.isoformat()}
 
 
 def wire_model_shares(snapshot: Any) -> list[dict[str, Any]]:
@@ -71,8 +97,8 @@ def persistent_background_usage(policy: dict[str, Any], snapshot: Any, *, fresh:
     usage: dict[str, Any] = usage_display_config(policy)
     available = bool(snapshot and getattr(snapshot, "available", True))
     windows = wire_usage_windows(snapshot) if available else []
-    if policy.get("show_unavailable") and (refresh_failed or (fresh and not windows)):
-        return {**usage, "unavailable": True}
+    if refresh_failed or (fresh and not windows):
+        return {**usage, "unavailable": True} if policy.get("show_unavailable") else None
     if not (windows and fresh):
         return None
     return {**usage, "windows": windows, "model_shares": wire_model_shares(snapshot)}
@@ -124,7 +150,7 @@ def _signed_in_for_usage(profile: Any, slug: str, has_credentials: Any) -> bool:
     return bool(has_credentials(slug))
 
 
-def on_demand_usage_payload() -> dict:
+def on_demand_usage_payload(*, exclude: Optional[str] = None) -> dict:
     """``model.options`` with ``picker_usage``: only the open picker's explicit usage read for
     on-demand providers. Never rebuilds or refreshes any catalog, and never serves a cached
     provider-wide gauge (it may belong to a previous login). Only normalized fields ride the wire."""
@@ -132,6 +158,8 @@ def on_demand_usage_payload() -> dict:
 
     providers: list[dict[str, Any]] = []
     for slug, name in on_demand_usage_providers().items():
+        if exclude in ("", slug):
+            continue
         policy = account_usage_policy(slug)
         snapshot = fetch_account_usage(slug)
         usage: dict[str, Any] = {"on_demand": True, **usage_display_config(policy), "unavailable": True}

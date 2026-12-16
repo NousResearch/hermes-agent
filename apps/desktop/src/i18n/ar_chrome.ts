@@ -425,6 +425,7 @@ export const arChrome = {
       allowanceRemaining: (percent: string) => `${percent}٪ متبقٍ`,
       modelShares: 'نسبة الاستخدام حسب النموذج',
       usageUnavailable: 'الاستخدام غير متاح مؤقتًا',
+      usageLastKnown: (percent: number, ago: string) => `متبقٍ ${percent}% حسب قراءة ${ago}`,
       usageLeft: (percent: number, time: null | string) =>
         time ? `متبقٍ ${percent}% · يُعاد الضبط ${time}` : `متبقٍ ${percent}%`,
       poolAccounts: (count: number) => `عدد الحسابات: ${count}`,
@@ -544,6 +545,16 @@ export const arChrome = {
       contextUsage: 'استخدام السياق',
       compressions: count => `مرات الضغط: ${count}`,
       contextUsagePanel: {
+        allowance: {
+          failed: when => `تعذر تحديث الاستخدام (المحاولة التالية ${when})`,
+          freshChat: 'تشترك فيها كل المحادثات على هذه الخطة. المحادثة الجديدة تُفرغ السياق، لا الحصة.',
+          lastRead: ago => `آخر قراءة ${ago}، ليست مباشرة.`,
+          resetsIn: when => `تُعاد بعد ${when}`,
+          throttled: when => `قراءات الاستخدام محدودة المعدل (المحاولة التالية ${when})`,
+          title: 'حصة الخطة',
+          unavailable: 'الاستخدام غير متاح حاليًا',
+          used: percent => `${percent} مستخدم`
+        },
         compact: {
           action: 'ضغط المحادثة',
           busyHint: 'أكمل الرد الحالي أو أوقفه أولًا',

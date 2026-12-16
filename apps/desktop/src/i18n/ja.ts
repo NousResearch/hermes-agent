@@ -693,6 +693,8 @@ export const jaOverrides = {
       },
       backdropTitle: 'チャット背景',
       backdropDesc: '会話の背後に表示される淡い彫像の画像。',
+      edgeHoverRevealTitle: 'ウィンドウ端のホバーで隠れたサイドバーを表示',
+      edgeHoverRevealDesc: 'ウィンドウの端にポインターを合わせると、非表示のサイドバーやファイルペインがスライド表示されます。オフにすると、切り替えボタンやショートカットを使うまで開きません。',
       userBubbleTitle: 'メッセージの吹き出し',
       userBubbleDesc: '自分のメッセージの透け具合。0 で不透明、100 で枠線だけが残ります。',
       textDirectionTitle: 'テキストの方向',
@@ -3521,6 +3523,16 @@ export const jaOverrides = {
         toggle: 'システムリソース'
       },
       contextUsagePanel: {
+        allowance: {
+          failed: when => `使用量を更新できませんでした（次回の試行 ${when}）`,
+          freshChat: 'このプランのすべてのチャットで共有されます。新しいチャットで空くのはコンテキストで、利用枠ではありません。',
+          lastRead: ago => `最終取得 ${ago}（ライブではありません）。`,
+          resetsIn: when => `${when}後にリセット`,
+          throttled: when => `使用量の取得が制限されています（次回の試行 ${when}）`,
+          title: 'プランの利用枠',
+          unavailable: '現在、利用状況を取得できません',
+          used: percent => `${percent} 使用`
+        },
         categories: {
           conversation: '会話',
           mcp: 'MCP',
@@ -3645,9 +3657,9 @@ export const jaOverrides = {
     binaryTitle: 'これはバイナリファイルのようです',
     binaryBody: label => `${label} をプレビューすると読み取り不能なテキストが表示される場合があります。`,
     largeTitle: 'このファイルは大きいです',
-    largeBody: (label, size) => `${label} は ${size} です。Hermes は最初の 512 KB のみを表示します。`,
+    largeBody: (label, size) => `${label} は ${size} です。大きなファイルの読み込みには少し時間がかかる場合があります。`,
     previewAnyway: 'とにかくプレビュー',
-    truncated: '最初の 512 KB を表示しています。',
+    truncated: 'サイズ上限でプレビューを省略しています。',
     noInlineTitle: 'インラインプレビューなし',
     noInlineBody: mimeType => `${mimeType || 'このファイルタイプ'} はコンテキストとして添付できます。`,
     edit: '編集',

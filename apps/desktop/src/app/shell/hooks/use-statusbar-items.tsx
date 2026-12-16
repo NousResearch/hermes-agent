@@ -4,6 +4,7 @@ import { useMemo, useSyncExternalStore } from 'react'
 import { useNavigate } from 'react-router'
 
 import { $apiRequestScope } from '@/api/client'
+import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
@@ -48,7 +49,7 @@ import { resolveSessionTimerSince } from '@/lib/session-timer-since'
 import { cacheHitLabel, contextBarLabel, LiveDuration, sessionCostLabel, sessionTokensLabel, tokensPerSecondLabel, usageContextLabel } from '@/lib/statusbar'
 import { rollbackSentence } from '@/lib/update-copy'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
-import { useStoreSelector } from '@/lib/use-session-slice'
+import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { buildStampLabel } from '@/lib/version-label'
 import { resolveVersionStatus } from '@/lib/version-status'
@@ -64,8 +65,10 @@ import {
   $activeSessionId,
   $busy,
   $connection,
+  $cronSessions,
   $currentCwd,
   $currentUsage,
+  $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
   $sessionStartedAt,
@@ -468,8 +471,33 @@ export function useStatusbarItems({
   // gauges on a Nous usage-window plan — so read that cache (never fetch) and
   // fall back to it; the right-click menu's Plan usage row follows the same
   // gauge, so it does not silently disappear while the chat sits idle.
-  const cachedModelOptions = useSyncExternalStore(subscribeQueryCache, () =>
-    queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey(activeGatewayProfile, activeSessionId))
+  // Read the exact entry the focused chat's composer fills: a tile's catalog lives under its own
+  // owner route (profile + connection), the primary's under the window's connection. Never
+  // substitute a different owner's bare catalog while the focused route is loading.
+  const focusedCatalogKey = useStoresSelector(
+    [$sessionTiles, $sessions, $cronSessions, $messagingSessions, $connection],
+    () => {
+      const route =
+        !primaryFocused && focusedStoredSessionId
+          ? tileOwnerRoute(
+              $sessionTiles.get(),
+              [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()],
+              focusedStoredSessionId
+            )
+          : undefined
+
+      const profile = route ? route.targetProfile || route.profile || activeGatewayProfile : activeGatewayProfile
+      const owner = route ? route.connectionId : $connection.get()?.connectionId
+
+      return JSON.stringify(modelOptionsQueryKey(profile, activeSessionId, owner))
+    }
+  )
+  const cachedModelOptions = useSyncExternalStore(
+    subscribeQueryCache,
+    () =>
+      focusedStoredSessionId && !activeSessionId
+        ? undefined
+        : queryClient.getQueryData<ModelOptionsResult>(JSON.parse(focusedCatalogKey) as unknown[])
   )
   const accountPlanGauge = useMemo(
     () => planGaugeFromPlanUsage(cachedModelOptions?.providers.find(provider => provider.slug === 'nous')?.plan_usage),
@@ -794,6 +822,7 @@ export function useStatusbarItems({
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
+            routeCatalog={cachedModelOptions}
             usage={gaugeUsage}
           />
         ),
@@ -902,6 +931,7 @@ export function useStatusbarItems({
       backendVersionItem,
       busy,
       cacheHit,
+      cachedModelOptions,
       chatOpen,
       clientVersionItem,
       compactConversation,

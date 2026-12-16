@@ -273,31 +273,31 @@ def _expire_summary_carrier(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
     unrelated user ask (and its ``typed_ask`` stamp) stay as they are."""
     content = msg.get("content")
     chunked = _carrier_chunks(content)
-    live_text = " ".join(_live_body(c[1])[1] for chunks in chunked if chunks for c in chunks if c[0] == "live")
-    expire_live = msg.get("role") == "user" and is_dangerous_confirmation(live_text)
-    sentinel_left = expire_live
+    expired_live = False
+    kept_live = False
     for chunks in chunked:
         for chunk in chunks or ():
             if chunk[0] == "handoff":
                 chunk[1] = _DANGEROUS_CONFIRMATION_RE.sub(_EXPIRED_QUOTED_CONFIRMATION, chunk[1])
-            elif chunk[0] == "live" and expire_live:
+            elif chunk[0] == "live" and msg.get("role") == "user":
                 lead, body, tail = _live_body(chunk[1])
-                if body:
-                    chunk[1] = lead + (_EXPIRED_CONFIRMATION_SENTINEL if sentinel_left else "") + tail
-                    sentinel_left = False
+                if is_dangerous_confirmation(body):
+                    chunk[1] = lead + _EXPIRED_CONFIRMATION_SENTINEL + tail
+                    expired_live = True
+                elif body:
+                    kept_live = True
     if isinstance(content, list):
         new_content = [
             part if chunks is None else _with_part_text(part, "".join(c[1] for c in chunks))
             for part, chunks in zip(content, chunked)
         ]
-        # A live text part emptied by the sentinel goes away: providers reject empty text blocks.
-        new_content = [p for p, old in zip(new_content, content) if _part_text(p) != "" or _part_text(old) == ""]
     else:
         new_content = "".join(c[1] for c in chunked[0] or ())
     if new_content == content:
         return None
     logger.debug("Redacting stale dangerous-confirmation text in a compaction summary carrier")
-    return _expired_copy(msg, new_content, drop_ask=expire_live or is_dangerous_confirmation(typed_ask_text(msg)))
+    drop_ask = (expired_live and not kept_live) or is_dangerous_confirmation(typed_ask_text(msg))
+    return _expired_copy(msg, new_content, drop_ask=drop_ask)
 
 
 def strip_stale_dangerous_confirmations(

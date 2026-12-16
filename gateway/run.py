@@ -41,6 +41,7 @@ from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_templ
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
+from session_rules.turns import is_compaction_summary_message
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
@@ -1266,7 +1267,8 @@ def _build_gateway_agent_history(
 
         # Rich tool_calls/tool-result rows pass through intact (valid assistant→tool sequences); a summary carrier keeps its stamp.
         if "tool_calls" in msg or "tool_call_id" in msg or role == "tool":
-            dropped = {"observed"} if role == "assistant" and is_compaction_scaffolding(msg) else {"timestamp", "observed"}
+            carrier = role == "assistant" and (is_compaction_scaffolding(msg) or is_compaction_summary_message(msg))
+            dropped = {"observed"} if carrier else {"timestamp", "observed"}
             agent_history.append({k: v for k, v in msg.items() if k not in dropped})
         elif content or _has_replayable_sidecar(role, content, msg):
             replay_timestamp = msg.get("timestamp")
@@ -1283,7 +1285,8 @@ def _build_gateway_agent_history(
                 if not content:
                     continue
             # Stale-confirmation expiry (agent/replay_cleanup.py) needs user AND summary stamps: summaries quote them.
-            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user" or is_compaction_scaffolding(msg)))
+            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(
+                role == "user" or is_compaction_scaffolding(msg) or is_compaction_summary_message(msg)))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
                 # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.

@@ -197,6 +197,11 @@ def test_stale_carrier_expires_only_its_handoff_and_keeps_the_carried_turn():
         {"role": "user", "content": "hi", "timestamp": old - 9}, tool_carrier,
         {"role": "tool", "tool_call_id": "c1", "content": "ok", "timestamp": old}])
     replayed_tool_carrier = history[1]
+    legacy, _ = _build_gateway_agent_history([
+        {"role": "user", "content": "hi", "timestamp": old - 9},
+        {"role": "assistant", "content": tool_carrier["content"], "tool_calls": call, "timestamp": old},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok", "timestamp": old}])
+    assert "expired high-risk confirmation" in legacy[1]["content"]
     replayed_image, _, replayed_own = canonicalize_replay_history(
         [image_carrier, {"role": "assistant", "content": "ok", "timestamp": old}, own_confirmation], now=now)
 
@@ -215,6 +220,21 @@ def test_stale_carrier_expires_only_its_handoff_and_keeps_the_carried_turn():
     assert tool_carrier["content"].count("Confirm Forced Restart") == 1  # the caller's (stored) row is untouched
 
 
+@pytest.mark.parametrize("leading", [True, False])
+def test_mixed_carrier_keeps_the_separate_question(leading):
+    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+    live = [{"type": "text", "text": "confirm reboot"}, image, {"type": "text", "text": "Project Iris"}]
+    row = _merged_carrier("user", live, f"{SUMMARY_PREFIX}\nKeep the notes.", user_leading=leading)
+    row.update(timestamp=100, display_metadata={"typed_ask": "Project Iris"})
+    expired, = canonicalize_replay_history([row], now=200)
+    assert image in expired["content"] and "EXPIRED" in str(expired["content"])
+    assert "Project Iris" in str(expired["content"]) and "confirm reboot" not in str(expired["content"])
+    assert expired["display_metadata"]["typed_ask"] == "Project Iris"
+
+
 def test_adjacent_user_rows_keep_their_own_expiry_on_resume():
     from agent.replay_cleanup import canonicalize_replay_history
     from session_rules.turns import repair_message_sequence
@@ -223,6 +243,9 @@ def test_adjacent_user_rows_keep_their_own_expiry_on_resume():
         turns = [dict(role="user", content="confirm reboot", timestamp=100),
                  dict(role="user", content="Remember the project name is Iris.", timestamp=200)]
         rows = [turns[i] for i in order] + [dict(role="assistant", content="Noted.")]
+        from agent.micro_compaction import MicroCompactionMixin
+
+        rows = MicroCompactionMixin()._merge_adjacent_user_turns(rows)
         repair_message_sequence(None, rows)
         replay = canonicalize_replay_history(rows, now=201)
         text = " ".join(m["content"] for m in replay)

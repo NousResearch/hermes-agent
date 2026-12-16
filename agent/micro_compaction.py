@@ -14,6 +14,7 @@ from typing import Any, Dict, List, Optional
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
+from session_rules.confirmations import is_dangerous_confirmation
 from session_rules.turns import _content_text_for_contains, record_absorbed_message
 from agent.message_metadata import data_use_requirement, stamp_data_use, typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
@@ -555,6 +556,8 @@ class MicroCompactionMixin:
             return (
                 isinstance(m, dict) and m.get("role") == "user" and not _is_summary_marker(m)
                 and isinstance(m.get("content"), str)
+                # Keep each confirmation's timestamp until replay applies expiry.
+                and not is_dangerous_confirmation(m["content"])
             )
 
         merged: list[dict[str, Any]] = []

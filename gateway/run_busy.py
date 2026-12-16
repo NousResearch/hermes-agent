@@ -864,17 +864,14 @@ class GatewayBusySessionMixin:
             metadata=self._thread_metadata_for_source(event.source, reply_anchor),
         )
 
-    async def _send_busy_drain_notice(self, event: MessageEvent, session_key: str, effective_mode: str) -> None:
-        """Busy path while the gateway is restarting/stopping: queue (if allowed) and tell the user."""
-        adapter = self._delivery_adapter_for(event.source)
-        if not adapter:
-            return
-        if self._queue_during_drain_enabled(effective_mode):
-            self._queue_or_replace_pending_event(session_key, event)
-            message = t("gateway.busy.drain_queued", action=self._status_action_gerund())
-        else:
-            message = t("gateway.busy.drain_rejected", action=self._status_action_gerund())
-        await self._send_busy_reply(event, adapter, message)
+    def _busy_drain_notice(self, event: MessageEvent, session_key: str, effective_mode: str) -> str:
+        if TYPE_CHECKING:
+            assert isinstance(self, GatewayRunner)
+        if not self._queue_during_drain_enabled(effective_mode):
+            return t("gateway.busy.drain_rejected", action=self._status_action_gerund())
+        if not self._queue_or_replace_pending_event(session_key, event):
+            return QUEUE_FULL_REPLY
+        return t("gateway.busy.drain_queued", action=self._status_action_gerund())
 
     # Bare-word approval replies → (verb, args) for the synthesized slash command. English words
     # (and the thumbs) always match; ``approval.inputs.*`` adds the active language's synonyms.
@@ -983,8 +980,8 @@ class GatewayBusySessionMixin:
             return self._BusySteerOutcome("steer", steered=True)
         return self._BusySteerOutcome("queue", steer_fallback=True)
 
-    async def _steer_busy_media(self, event, key, agent) -> _BusySteerOutcome | None:
-        """STT and its echo may outlive the caller. Never steer a successor, even if it
+    async def _resolve_after_busy_wait(self, event, key, agent, *, steer: bool) -> _BusySteerOutcome | None:
+        """Neither STT nor a compression lookup grants access to a successor, even if it
         reuses the agent (or a recursive drain shares the same slot and generation)."""
         state = self._session_state(key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         turn = state.turn
@@ -994,17 +991,22 @@ class GatewayBusySessionMixin:
         epoch = self._route_stop_epoch(key)
 
         def still_allowed():
-            return epoch == self._route_stop_epoch(key)
+            return not state.persistent.relay_stops and epoch == self._route_stop_epoch(key)
 
-        transcript = await self._prepare_busy_steer_text(event, still_allowed)
+        if steer:
+            transcript = await self._prepare_busy_steer_text(event, still_allowed)
+        else:
+            protected = await self._protected_interrupt(key, agent)
         if not still_allowed():
             return None
         if (self._peek_session_state(key) is not state or state.persistent.run_generation != generation  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 or turn.agent is not agent or turn.running_event() is not opening or turn.ctx is not ctx
                 or getattr(agent, "_current_turn_id", None) != turn_id
                 or (ctx is not None and ctx.result_holder[0] is not None)):
-            return self._BusySteerOutcome("queue", steer_fallback=True)
-        return self._hm_busy_steer(event, agent, key, transcript=transcript)
+            return self._BusySteerOutcome("queue", steer_fallback=steer)
+        if steer:
+            return self._hm_busy_steer(event, agent, key, transcript=transcript)
+        return protected or self._BusySteerOutcome("interrupt")
 
     async def _resolve_busy_steer_or_redirect(
         self, event: MessageEvent, session_key: str, effective_mode: str, running_agent: Any
@@ -1012,9 +1014,9 @@ class GatewayBusySessionMixin:
         """Resolve the busy input. None means /stop or /new fenced the turn during preparation."""
         from gateway.run import _AGENT_PENDING_SENTINEL
         if effective_mode == "interrupt":
-            protected = await self._protected_interrupt(session_key, running_agent)
-            if protected is not None:
-                return protected
+            outcome = await self._resolve_after_busy_wait(event, session_key, running_agent, steer=False)
+            if outcome is None or outcome.effective_mode != "interrupt":
+                return outcome
         redirected = False
         agent_live = running_agent is not None and running_agent is not _AGENT_PENDING_SENTINEL
         plain_text = self._hm_text_only(event)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -1022,7 +1024,7 @@ class GatewayBusySessionMixin:
             if not agent_live:
                 return self._BusySteerOutcome("queue", steer_fallback=True)
             if not plain_text:
-                return await self._steer_busy_media(event, session_key, running_agent)
+                return await self._resolve_after_busy_wait(event, session_key, running_agent, steer=True)
             return self._hm_busy_steer(event, running_agent, session_key)
         if effective_mode == "interrupt" and plain_text and agent_live:
             redirected = self._redirect_active_turn(
@@ -1200,6 +1202,8 @@ class GatewayBusySessionMixin:
             logger.debug("Failed to send busy-ack: %s", e)
 
     async def _handle_active_session_busy_message(self, event: MessageEvent, session_key: str) -> bool:
+        if TYPE_CHECKING:
+            assert isinstance(self, GatewayRunner)
         # Gateway wakes have no external user identity. Admit them before auth/drain/approval
         # handling, without merging their text into an already queued human message.
         if event.internal and event.allow_gateway_control:
@@ -1231,7 +1235,8 @@ class GatewayBusySessionMixin:
 
         effective_mode = self._effective_busy_input_mode(event.source)
         if self._draining:  # gateway restarting/stopping
-            await self._send_busy_drain_notice(event, session_key, effective_mode)
+            if adapter := self._delivery_adapter_for(event.source):
+                await self._send_busy_reply(event, adapter, self._busy_drain_notice(event, session_key, effective_mode))
             return True
         if await self._route_plaintext_approval_while_busy(event, session_key):
             return True
@@ -1432,16 +1437,8 @@ class GatewayBusySessionMixin:
         return stopped_reply("gateway.stop.stopped", await stop_chat_processes(processes))
 
     async def _busy_new_command(self, event: MessageEvent, quick_key: str, source):
-        # /reset and /new bypass the running-agent guard (else they'd queue as user text and replay
-        # into the same broken history); clear pending messages so the old text doesn't replay.
-        from gateway.run import _INTERRUPT_REASON_RESET
         await _busy_accepted()
-        # Interrupt the agent first, then clear the adapter's pending queue so the stale "/reset" text
-        # doesn't get re-processed as a user message after the interrupt completes. See #2170.
-        await self._interrupt_and_clear_session(
-            quick_key, source, interrupt_reason=_INTERRUPT_REASON_RESET, invalidation_reason="new_command",
-        )
-        return await self._handle_reset_command(event)
+        return await self._handle_reset_command(event, busy_key=quick_key)
 
     async def _busy_queue_command(self, event: MessageEvent, quick_key: str, source):
         # Each /queue is its own full agent turn, run FIFO after the current run; never merged.

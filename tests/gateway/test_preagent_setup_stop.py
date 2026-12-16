@@ -161,11 +161,14 @@ async def test_ended_setup_never_reenters_stalled_session_lookup(monkeypatch, st
 
 
 @pytest.mark.asyncio
-async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch):
+@pytest.mark.parametrize('stop', [False, True])
+async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch, stop):
     import time
     from unittest.mock import AsyncMock
 
     from gateway.session_authority import initialize_session_authority
+    from gateway.session_ingress import QUEUE_FULL_REPLY
+    from persistence.core.errors import AuthorityRefusal
 
     monkeypatch.setenv("HERMES_SESSION_STALL_TIMEOUT", "60")
     monkeypatch.setenv("HERMES_GATEWAY_BUSY_ACK_ENABLED", "true")
@@ -180,7 +183,7 @@ async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch):
     runner._route_plaintext_approval_while_busy = AsyncMock(return_value=False)
     runner._hm_busy_preempt = AsyncMock(return_value=False)
     runner._hm_post_admission_consume = AsyncMock(return_value=(False, None))
-    sending, release = asyncio.Event(), asyncio.Event()
+    capturing, sending, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
     committed = []
 
     async def slow_send(*args):
@@ -188,16 +191,21 @@ async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch):
         await release.wait()
 
     async def capture(event, fence, after_prepare=None):
+        capturing.set()
         await release.wait()
         fence()
+        if not stop:
+            raise AuthorityRefusal('queue_full')
         committed.append(event.text)
         return SimpleNamespace(status="terminal")
 
     monkeypatch.setattr(authority, "_admit_native", capture)
     monkeypatch.setattr(runner, "_send_busy_ack_reply", slow_send)
     task = asyncio.create_task(runner._hm_admit_to_fifo(authority, event, source, key, True))
-    await asyncio.wait_for(sending.wait(), 5)
-    authority.fence_route(key)
+    await asyncio.wait_for(capturing.wait(), 5)
+    if stop:
+        authority.fence_route(key)
     release.set()
-    assert await asyncio.wait_for(task, 5) == (True, None)
+    assert await asyncio.wait_for(task, 5) == (True, None if stop else QUEUE_FULL_REPLY)
     assert committed == []
+    assert not sending.is_set() and not turn.busy_ack_ts

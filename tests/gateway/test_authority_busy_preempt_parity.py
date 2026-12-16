@@ -176,6 +176,76 @@ async def test_voice_admission_across_media_handoff(tmp_path, monkeypatch, comma
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('during', ['lookup', 'consumer', 'no_stop'])
+async def test_busy_text_interrupt_fenced_until_durable_admission(tmp_path, monkeypatch, during):
+    from tests.waiting import async_wait_until
+
+    runner, authority, source, agent, _, _ = await _setup(tmp_path, monkeypatch, 'interrupt')
+    monkeypatch.setattr(runner, '_effective_busy_text_mode', lambda source: 'interrupt')
+    key = runner._session_key_for_source(source)
+
+    async def lookup(_key):
+        if during == 'lookup':
+            await runner._hm_stop_owner_turn(key)
+        return False
+
+    async def consumer(*_args):
+        if during == 'consumer':
+            await runner._hm_stop_owner_turn(key)
+        return False, None
+
+    monkeypatch.setattr(runner, '_session_has_compression_in_flight', lookup)
+    monkeypatch.setattr(runner, '_hm_post_admission_consume', consumer)
+    event = MessageEvent(text='follow-up', source=source, message_id='next')
+    task = asyncio.create_task(runner._hm_admit_to_fifo(authority, event, source, key, True))
+    try:
+        await async_wait_until(lambda: task.done() or _admitted(authority), timeout=10)
+        if task.done():
+            assert await task == (True, None)
+        assert bool(agent.interrupts) == (during != 'lookup')
+        assert [row.request_id for row in _admitted(authority)] == (['next'] if during == 'no_stop' else [])
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_committed_setup_ack_is_cancelled_with_the_waiter(tmp_path, monkeypatch):
+    import time
+    from gateway.run import _AGENT_PENDING_SENTINEL
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setenv('HERMES_SESSION_STALL_TIMEOUT', '60')
+    monkeypatch.setenv('HERMES_GATEWAY_BUSY_ACK_ENABLED', 'true')
+    runner, authority, source, _, _, turn = await _setup(tmp_path, monkeypatch, 'queue')
+    turn.agent = _AGENT_PENDING_SENTINEL
+    turn.started_ts = time.time() - 400
+    observed = []
+    cancelled = asyncio.Event()
+
+    async def slow_send(*args):
+        observed.append([row.request_id for row in _admitted(authority)])
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    monkeypatch.setattr(runner, '_send_busy_ack_reply', slow_send)
+    event = MessageEvent(text='follow-up', source=source, message_id='next')
+    key = runner._session_key_for_source(source)
+    task = asyncio.create_task(runner._hm_admit_to_fifo(authority, event, source, key, True))
+    try:
+        await async_wait_until(lambda: observed or task.done(), timeout=10)
+        assert observed == [['next']] and turn.busy_ack_ts
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+        runner.session_store.close_all_db_handles()
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
 async def test_protected_interrupt_receipt_waits_for_admission(tmp_path, monkeypatch):
     runner, authority, source, agent, sent, _turn = await _setup(tmp_path, monkeypatch, 'interrupt')
     agent._active_children = [object()]

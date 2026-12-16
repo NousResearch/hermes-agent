@@ -773,6 +773,37 @@ _ROUTE_WAKE_PRODUCERS = frozenset({'kanban-wake', 'loop-tick'})
 
 
 @asynccontextmanager
+async def relay_stop_gate(runner, session_key, event):
+    """Keep later deliveries out of the dying turn, even before the FIFO fence.
+    They can commit, but cannot steer the old agent or start until cleanup ends."""
+    from gateway.session_authorities import active_authority
+    if getattr(event, '_relay_arrival', None) is None or (authority := active_authority(runner)) is None:
+        yield
+        return
+    state = runner._session_state(session_key).persistent
+    state.relay_stops += 1
+    try:
+        async with _relay_claim_gate(authority, runner, session_key, event):
+            yield
+    finally:
+        state.relay_stops -= 1
+
+
+def _relay_claim_gate(authority, runner, session_key, event):
+    from gateway.session_authority import LiveSession
+    sid = authority.logical_owner(runner.session_store.peek_session_id(session_key))
+    if not sid:
+        return nullcontext()
+    live = authority.sessions.get(sid)
+    if live is None:
+        # A cold route's first admission will publish this owner during cleanup.
+        if authority_persistence(authority).sessions.get(sid) is None:
+            return nullcontext()
+        live = authority.sessions[sid] = LiveSession(event.source, session_key)
+    return live.claim_gate
+
+
+@asynccontextmanager
 async def reset_chat_route(runner, session_key, session_id, event):
     """Hold the old owner's drain across rotation and the caller's move of parked wakes."""
     from gateway.session_authorities import active_authority

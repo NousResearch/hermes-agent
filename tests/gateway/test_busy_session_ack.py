@@ -95,7 +95,8 @@ class TestBusySessionAck:
 
 
     @pytest.mark.asyncio
-    async def test_telegram_grace_followups_respect_queue_fifo(self, monkeypatch):
+    @pytest.mark.parametrize("pending", [False, True])
+    async def test_telegram_grace_followups_respect_queue_fifo(self, monkeypatch, pending):
         """Rapid Telegram text follow-ups in queue mode must not merge."""
         from gateway.run import GatewayRunner
 
@@ -118,7 +119,7 @@ class TestBusySessionAck:
         agent.get_activity_summary.return_value = {
             "seconds_since_activity": 0.0,
         }
-        runner._running_agents[sk] = agent
+        runner._running_agents[sk] = _sentinel if pending else agent
         runner._session_state(sk).turn.started_ts = time.time()
 
         events = [
@@ -461,11 +462,13 @@ class TestBusySessionReceipts:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("priority_voice", [False, True])
-    async def test_full_queue_does_not_claim_acceptance_or_interrupt(self, priority_voice):
+    @pytest.mark.parametrize("draining", [False, True])
+    async def test_full_queue_does_not_claim_acceptance_or_interrupt(self, priority_voice, draining):
         from gateway.session_ingress import QUEUE_FULL_REPLY
 
         runner, _ = _make_runner()
-        runner._busy_input_mode = "interrupt"
+        runner._draining = runner._restart_requested = draining
+        runner._busy_input_mode = "queue" if draining else "interrupt"
         event = _make_event()
         sk = build_session_key(event.source)
         runner._running_agents[sk] = agent = MagicMock()
@@ -482,6 +485,33 @@ class TestBusySessionReceipts:
         assert adapter._pending_messages[sk] is first
         agent.interrupt.assert_not_called()
         assert reply == QUEUE_FULL_REPLY
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("priority", [False, True])
+    @pytest.mark.parametrize("stop", [False, True])
+    async def test_interrupt_lookup_outlives_turn(self, priority, stop):
+        runner, _ = _make_runner()
+        runner._busy_input_mode = "interrupt"
+        event = _make_event()
+        sk = build_session_key(event.source)
+        agent = MagicMock(_supports_active_turn_redirect=True)
+        runner._running_agents[sk] = agent
+        runner.adapters[event.source.platform] = adapter = _make_adapter()
+
+        async def lookup(key):
+            if stop:
+                await runner._hm_stop_owner_turn(key)
+            runner._session_state(key).turn.event = _make_event("replacement on the same agent")
+            return False
+
+        runner._session_has_compression_in_flight = lookup
+        if priority:
+            await runner._hm_handle_running_session_message(event, event.source, sk)
+        else:
+            await runner._handle_active_session_busy_message(event, sk)
+        agent.redirect.assert_not_called()
+        agent.interrupt.assert_not_called()
+        assert adapter._pending_messages.get(sk) is (None if stop else event)
 
     @pytest.mark.asyncio
     async def test_child_attaching_during_compression_lookup_prevents_interrupt(self):

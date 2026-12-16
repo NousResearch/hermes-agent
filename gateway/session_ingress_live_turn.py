@@ -78,6 +78,11 @@ def was_consumed(event) -> bool:
 async def _route(runner, event) -> bool:
     source = event.source
     key = runner._session_key_for_source(source)
+    state = runner._peek_session_state(key)
+    if state is not None and state.persistent.relay_stops:
+        # Don't let a stopping turn consume later input. Keep mute inside
+        # answers_live_turn so a lost ACK can't revive a dropped message.
+        return runner._mute_drops(event)
     reply = await runner._hm_pending_reply_intercepts(event, source, key)
     if reply is not None:
         event._consumer_reply = reply or None

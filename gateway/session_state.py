@@ -109,6 +109,7 @@ class PersistentState:
     pending_command_text: Optional[str] = None
     run_generation: int = 0  # monotonic; NEVER reset (stale-run detection depends on it)
     stop_epoch: int = 0  # non-authority /stop and /new also fence input still transcribing
+    relay_stops: int = 0  # accepted commands still clearing this route's old turn
     # Consecutive hygiene compression failures (the in-agent ladder is unreachable: hygiene builds
     # a FRESH AIAgent per run).  Reset on success; process-local, mirrored to the DB by run.py.
     # Monotonic run-generation counter (#28686). NEVER reset: clearing it would break stale-run detection.

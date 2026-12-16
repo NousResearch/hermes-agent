@@ -10,7 +10,14 @@ import type {
   ProfilesResponse
 } from '@/types/hermes'
 
-import { $apiRequestScope, capabilityScoped, hermesApi, type ProfileScope, STARTUP_REQUEST_TIMEOUT_MS } from './client'
+import {
+  $apiRequestLocalMode,
+  $apiRequestScope,
+  capabilityScoped,
+  hermesApi,
+  type ProfileScope,
+  STARTUP_REQUEST_TIMEOUT_MS
+} from './client'
 
 export function getProfiles(scope?: ProfileScope): Promise<ProfilesResponse> {
   return hermesApi<ProfilesResponse>({
@@ -72,7 +79,7 @@ function profileOwnerScoped(scope?: ProfileScope): { connectionId?: string; prof
  *  same concrete owner the instructions dialog pinned. An unpinned request travels the legacy route
  *  of the profile it names (else the active one), which may be a remote override, never assumed local. */
 function draftOwner(owner: { connectionId: null | string | undefined }, scope?: ProfileScope): null | string {
-  const routed = typeof scope === 'string' && scope.trim() ? scope : $apiRequestScope.get().profile
+  const routed = profileOwnerScoped(scope).profile ?? $apiRequestScope.get().profile
 
   return concreteInstructionsConnection(owner.connectionId, routed)
 }
@@ -125,7 +132,9 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   }
 
   const owner = deviceAgent(normalized, scope)
-  const drafts = draftOwner(owner, scope)
+  // Electron tears down the named backend first and sends untagged deletes to the primary.
+  // Registry-pinned requests instead go straight to dispatchRegistryApiRequest.
+  const drafts = owner.connectionId ? draftOwner(owner, scope) : $apiRequestLocalMode.get() ? 'local' : null
   const transfer = transferOwner(owner)
   const deleted = await hermesApi<{ ok: boolean; path: string }>({
     ...profileOwnerScoped(scope),

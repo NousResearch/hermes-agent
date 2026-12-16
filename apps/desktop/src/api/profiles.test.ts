@@ -224,11 +224,12 @@ describe('profile lifecycle and unsaved project instructions', () => {
       keepInstructionDraft(slot('local', 'work'), { ...draft, content: 'this device' })
       await deleteProfile('work', 'work')
       expect(readInstructionDraft(slot('local', 'work'))).toEqual(
-        same ? undefined : { ...draft, content: 'this device' }
+        localMode ? undefined : { ...draft, content: 'this device' }
       )
-      expect(readInstructionDraft(slot(owner.connectionId, 'work'))).toBeUndefined()
+      // Untagged deletes go through the primary after teardown, not the target profile's override.
+      expect(readInstructionDraft(windowSlot)).toEqual(override ? draft : undefined)
 
-      if (!same) {
+      if (!same && !override) {
         // That other machine's agent of the same name is untouched by a change on this one.
         keepInstructionDraft(slot(null, 'work'), draft)
         await deleteProfile('work', { connectionId: 'local', profile: 'work' })

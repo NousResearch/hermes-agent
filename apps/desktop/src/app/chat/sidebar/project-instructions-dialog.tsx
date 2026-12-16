@@ -1,6 +1,6 @@
 import type { ProjectInstructionFolder, ProjectInstructionSource, ProjectInstructionsResult } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -31,8 +31,13 @@ export function ProjectInstructionsDialog() {
   const state = useStore($projectInstructionsDialog)
   const [data, setData] = useState<null | ProjectInstructionsResult>(null)
   const [failed, setFailed] = useState(false)
+  // Each load takes a ticket; only the newest may write. Closing or switching projects while a read
+  // is in flight would otherwise let the old answer render under the new project's title and save target.
+  const loadTicket = useRef(0)
 
   const reload = useCallback(async () => {
+    const ticket = ++loadTicket.current
+
     if (!state) {
       return
     }
@@ -40,10 +45,16 @@ export function ProjectInstructionsDialog() {
     setFailed(false)
 
     try {
-      setData(await loadProjectInstructions(state.projectId, state.owner))
+      const result = await loadProjectInstructions(state.projectId, state.owner)
+
+      if (ticket === loadTicket.current) {
+        setData(result)
+      }
     } catch (err) {
-      setFailed(true)
-      notifyError(err, copy.loadFailed)
+      if (ticket === loadTicket.current) {
+        setFailed(true)
+        notifyError(err, copy.loadFailed)
+      }
     }
   }, [state, copy.loadFailed])
 
@@ -175,21 +186,36 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
   const { t } = useI18n()
   const file = folder.editable!
   const [draft, setDraft] = useState(file.content)
-  const [revision, setRevision] = useState(file.revision)
+  // The disk text and revision the draft was edited from. A refresh (another folder's save, a reload)
+  // only replaces a draft that still equals it; unsaved work is kept and its save stays checked
+  // against the revision it was based on, so an outside change surfaces as the stale notice.
+  const [base, setBase] = useState({ content: file.content, revision: file.revision })
   const [outcome, setOutcome] = useState<SaveOutcome>('idle')
   const [saving, setSaving] = useState(false)
+  const [adoptRequest, setAdoptRequest] = useState(0)
+  const [seen, setSeen] = useState({ adoptRequest, content: file.content, revision: file.revision })
+  const dirty = draft !== base.content
 
-  useEffect(() => {
-    setDraft(file.content)
-    setRevision(file.revision)
-  }, [file.content, file.revision])
+  // A new read of this folder (or an explicit reload) arrived: adjust during render, React's
+  // pattern for state derived from a changed prop.
+  if (seen.content !== file.content || seen.revision !== file.revision || seen.adoptRequest !== adoptRequest) {
+    setSeen({ adoptRequest, content: file.content, revision: file.revision })
+
+    if (seen.adoptRequest !== adoptRequest || !dirty) {
+      setDraft(file.content)
+      setBase({ content: file.content, revision: file.revision })
+    } else if (base.revision !== file.revision) {
+      setOutcome('stale')
+    }
+  }
 
   const save = async () => {
     setSaving(true)
 
     try {
-      const saved = await saveProjectInstructions(projectId, folder.path, draft, revision, owner)
-      setRevision(saved.revision)
+      const saved = await saveProjectInstructions(projectId, folder.path, draft, base.revision, owner)
+      setDraft(saved.content)
+      setBase({ content: saved.content, revision: saved.revision })
       setOutcome('saved')
       await onReload()
     } catch (err) {
@@ -203,9 +229,11 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
     }
   }
 
+  // The user asked for the disk version: replace the draft even though it has unsaved edits.
   const reloadFromDisk = async () => {
     setOutcome('idle')
     await onReload()
+    setAdoptRequest(n => n + 1)
   }
 
   return (
@@ -244,7 +272,7 @@ function InstructionEditor({ copy, folder, projectId, owner, onReload }: FolderC
               </span>
             )}
             <Button
-              disabled={saving || draft === file.content || outcome === 'stale'}
+              disabled={saving || !dirty || outcome === 'stale'}
               onClick={() => void save()}
               size="sm"
               type="button"

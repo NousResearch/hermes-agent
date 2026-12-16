@@ -34,6 +34,7 @@ export const dePersonalities: PersonalitiesTranslations = {
     scope: p => `Gilt für ${p} · nur neue Chats`,
     reset: 'Zurücksetzen',
     resetLabel: 'Antwortstil auf Standard zurücksetzen',
+    updateRequired: 'Aktualisiere Hermes, um Antwortstile zu nutzen. Diese Version speichert sie, wendet sie aber nicht auf Chats an.',
     levels: { less: 'Weniger', default: 'Standard', more: 'Mehr' },
     traits: {
       warmth: { label: 'Wärme', hint: 'Wie freundlich und persönlich Antworten klingen' },

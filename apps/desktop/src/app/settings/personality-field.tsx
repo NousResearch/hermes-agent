@@ -108,7 +108,12 @@ export function PersonalityField({ config, onConfigChange, profile, profileName,
         }}
         optionLabels={{ ...props.optionLabels, [CUSTOM_OPTION]: p.custom }}
       />
-      <ResponseStyleField config={config} onConfigChange={onConfigChange} profileName={profileName} />
+      <ResponseStyleField
+        config={config}
+        onConfigChange={onConfigChange}
+        profile={profile}
+        profileName={profileName}
+      />
       {dialog && (
         <PersonalityDialog
           config={config}

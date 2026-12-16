@@ -33,6 +33,7 @@ export const enPersonalities: PersonalitiesTranslations = {
     scope: p => `Applies to ${p} · new chats only`,
     reset: 'Reset',
     resetLabel: 'Reset response style to default',
+    updateRequired: 'Update Hermes to use response styles. This version saves them but does not apply them to chats.',
     levels: { less: 'Less', default: 'Default', more: 'More' },
     traits: {
       warmth: { label: 'Warmth', hint: 'How friendly and personal replies sound' },

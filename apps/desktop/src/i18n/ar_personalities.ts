@@ -33,6 +33,7 @@ export const arPersonalities: PersonalitiesTranslations = {
     scope: p => `ينطبق على ${p} · المحادثات الجديدة فقط`,
     reset: 'إعادة تعيين',
     resetLabel: 'إعادة أسلوب الرد إلى الافتراضي',
+    updateRequired: 'حدّث Hermes لاستخدام أساليب الرد. هذا الإصدار يحفظها لكنه لا يطبقها على المحادثات.',
     levels: { less: 'أقل', default: 'افتراضي', more: 'أكثر' },
     traits: {
       warmth: { label: 'الدفء', hint: 'مدى ودّية الردود وطابعها الشخصي' },

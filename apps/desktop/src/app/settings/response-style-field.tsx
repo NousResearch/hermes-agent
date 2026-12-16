@@ -3,9 +3,12 @@ import { useId } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $activeProfile } from '@/store/profile'
 import type { HermesConfigRecord } from '@/types/hermes'
+
+import { useHostSupport } from '../hooks/use-host-support'
 
 import { ListRow } from './primitives'
 import {
@@ -21,18 +24,39 @@ import {
 interface ResponseStyleFieldProps {
   config: HermesConfigRecord
   onConfigChange: (next: HermesConfigRecord) => void
+  /** The agent whose backend saves the edit: it decides which traits a new chat applies. */
+  profile?: ProfileScope
   /** The profile the page's "Applies to" names; unset follows the active profile. */
   profileName?: null | string
 }
 
-/** `display.response_style.*`: four independent Less / Default / More controls beside the
- *  personality picker. Every write goes through the page draft, so it lands on the selected
- *  profile and reaches new chats only; the personality text, SOUL and model stay as they are. */
-export function ResponseStyleField({ config, onConfigChange, profileName }: ResponseStyleFieldProps) {
+/** `display.response_style.*`: independent Less / Default / More controls beside the personality
+ *  picker, one per trait the runtime says it applies (`/api/status` `response_style_traits`). An
+ *  older runtime would save the keys and ignore them, so there the row only says to update. Every
+ *  write goes through the page draft, so it lands on the selected profile and reaches new chats
+ *  only; the personality text, SOUL and model stay as they are. */
+export function ResponseStyleField({ config, onConfigChange, profile, profileName }: ResponseStyleFieldProps) {
   const { t } = useI18n()
   const r = t.settings.personalities.responseStyle
   const activeProfile = useStore($activeProfile)
+  const support = useHostSupport(profile)
+  const traits = RESPONSE_STYLE_TRAITS.filter(trait => support.responseStyleTraits.includes(trait))
   const customized = isResponseStyleCustomized(config)
+
+  if (support.pending) {
+    return null
+  }
+
+  if (traits.length === 0) {
+    return (
+      <ListRow
+        description={<span data-slot="response-style-unsupported">{r.updateRequired}</span>}
+        id="setting-field-display.response_style"
+        title={r.title}
+        wide
+      />
+    )
+  }
 
   return (
     <ListRow
@@ -49,7 +73,7 @@ export function ResponseStyleField({ config, onConfigChange, profileName }: Resp
       }
       below={
         <div className="mt-3 grid gap-3" data-slot="response-style-traits">
-          {RESPONSE_STYLE_TRAITS.map(trait => (
+          {traits.map(trait => (
             <TraitRow config={config} key={trait} onConfigChange={onConfigChange} trait={trait} />
           ))}
         </div>

@@ -33,6 +33,7 @@ export const jaPersonalities: PersonalitiesTranslations = {
     scope: p => `${p} に適用 · 新しいチャットのみ`,
     reset: 'リセット',
     resetLabel: '応答スタイルを既定に戻す',
+    updateRequired: '応答スタイルを使うには Hermes を更新してください。このバージョンは保存しますが、チャットには適用しません。',
     levels: { less: '少なめ', default: '既定', more: '多め' },
     traits: {
       warmth: { label: '温かさ', hint: '応答の親しみやすさと個人的な雰囲気' },

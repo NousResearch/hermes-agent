@@ -34,6 +34,7 @@ export const frPersonalities: PersonalitiesTranslations = {
     scope: p => `S’applique à ${p} · nouvelles discussions uniquement`,
     reset: 'Réinitialiser',
     resetLabel: 'Rétablir le style de réponse par défaut',
+    updateRequired: 'Mettez à jour Hermes pour utiliser les styles de réponse. Cette version les enregistre sans les appliquer aux discussions.',
     levels: { less: 'Moins', default: 'Par défaut', more: 'Plus' },
     traits: {
       warmth: { label: 'Chaleur', hint: 'Le ton amical et personnel des réponses' },

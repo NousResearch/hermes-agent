@@ -33,6 +33,7 @@ export const zhHantPersonalities: PersonalitiesTranslations = {
     scope: p => `套用至 ${p} · 僅限新對話`,
     reset: '重設',
     resetLabel: '將回覆風格重設為預設',
+    updateRequired: '請更新 Hermes 以使用回覆風格。此版本會儲存設定，但不會套用到對話。',
     levels: { less: '較少', default: '預設', more: '較多' },
     traits: {
       warmth: { label: '親和力', hint: '回覆聽起來有多友善、多親切' },

@@ -34,6 +34,7 @@ export const esPersonalities: PersonalitiesTranslations = {
     scope: p => `Se aplica a ${p} · solo chats nuevos`,
     reset: 'Restablecer',
     resetLabel: 'Restablecer el estilo de respuesta al predeterminado',
+    updateRequired: 'Actualiza Hermes para usar estilos de respuesta. Esta versión los guarda, pero no los aplica a los chats.',
     levels: { less: 'Menos', default: 'Predeterminado', more: 'Más' },
     traits: {
       warmth: { label: 'Calidez', hint: 'Qué tan amables y personales suenan las respuestas' },

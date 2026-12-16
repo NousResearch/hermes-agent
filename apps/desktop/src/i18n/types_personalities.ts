@@ -40,6 +40,8 @@ export interface ResponseStyleTranslations {
   reset: string
   /** Accessible name of the reset button (its visible text is just `reset`). */
   resetLabel: string
+  /** Shown instead of the controls when the runtime does not apply response styles. */
+  updateRequired: string
   levels: { less: string; default: string; more: string }
   traits: Record<'warmth' | 'enthusiasm' | 'formatting' | 'emoji', { label: string; hint: string }>
 }

@@ -34,6 +34,7 @@ export const ruPersonalities: PersonalitiesTranslations = {
     scope: p => `Применяется к ${p} · только новые чаты`,
     reset: 'Сбросить',
     resetLabel: 'Сбросить стиль ответов по умолчанию',
+    updateRequired: 'Обновите Hermes, чтобы использовать стили ответов. Эта версия сохраняет их, но не применяет к чатам.',
     levels: { less: 'Меньше', default: 'По умолчанию', more: 'Больше' },
     traits: {
       warmth: { label: 'Теплота', hint: 'Насколько дружелюбно и лично звучат ответы' },

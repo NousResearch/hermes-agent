@@ -5917,6 +5917,7 @@
     "settings.personalities.responseStyle.traits.formatting.label",
     "settings.personalities.responseStyle.traits.warmth.hint",
     "settings.personalities.responseStyle.traits.warmth.label",
+    "settings.personalities.responseStyle.updateRequired",
     "settings.personalities.save",
     "settings.personalities.systemPrompt",
     "settings.personalities.systemPromptPlaceholder",

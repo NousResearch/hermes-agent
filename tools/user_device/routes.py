@@ -106,7 +106,10 @@ class CallGrant:
     work runs on the route's standing grant instead."""
 
     def __init__(self, grant: str,
-                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None) -> None:
+                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None,
+                 *, owner_task_id: Optional[str] = None) -> None:
+        self.owner_task_id = owner_task_id
+        self.background_id: Optional[str] = None
         self.grant = grant
         self.active = True
         self._reauthorize = reauthorize

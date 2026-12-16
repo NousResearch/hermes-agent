@@ -156,7 +156,7 @@ def test_fetch_account_usage_reports_the_failure_without_its_opaque_text(monkeyp
     neither surface (review on #154173)."""
     from agent import account_usage
 
-    def raising(_base_url, _api_key):
+    def raising(_base_url, _api_key, _attempt):
         raise error_type("opaque-SECRET-marker")
 
     monkeypatch.setitem(account_usage._USAGE_FETCHERS, "openrouter", raising)
@@ -176,7 +176,7 @@ def test_fetch_account_usage_prefers_builtin_fetcher_over_profile(monkeypatch):
         AccountUsageSnapshot(provider="openrouter", source="plugin", fetched_at=datetime.now(UTC)),
         name="openrouter",
     )
-    monkeypatch.setattr("agent.account_usage._USAGE_FETCHERS", {"openrouter": lambda base_url, api_key: builtin})
+    monkeypatch.setattr("agent.account_usage._USAGE_FETCHERS", {"openrouter": lambda base_url, api_key, _attempt: builtin})
     _register_profile(monkeypatch, profile)
 
     assert fetch_account_usage("openrouter") is builtin
@@ -288,7 +288,7 @@ def test_plugin_usage_hook_is_bounded_and_fails_open(monkeypatch):
     monkeypatch.setattr(account_usage, "PLUGIN_USAGE_HOOK_DEADLINE_S", 0.3)
     builtin_calls = []
     monkeypatch.setattr(account_usage, "_USAGE_FETCHERS",
-                        {"openrouter": lambda base_url, api_key: builtin_calls.append(1)})
+                        {"openrouter": lambda base_url, api_key, _attempt: builtin_calls.append(1)})
 
     t0 = time.monotonic()
     assert account_usage.fetch_account_usage("plugin-hang") is None
@@ -374,3 +374,78 @@ def test_fetch_error_cause_carries_no_free_text_from_a_non_status_httpx_error(ex
 
     opaque = "opaque-credential-7f3a9c"
     assert describe_fetch_error(getattr(httpx, exc_type)(f"proxy said {opaque}")) == exc_type
+
+
+@pytest.mark.parametrize("provider", ["plugin-usage", "openrouter", "openai-codex", "anthropic"])
+def test_session_account_usage_callable_is_opaque_and_never_ambient(monkeypatch, provider):
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent import account_usage_cache as cache
+    from agent.command_token_source import CommandTokenSource
+    from gateway.session_usage import account_usage
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("usage must not mint, look up ambient auth, or send an opaque key")
+
+    key = CommandTokenSource("synthetic-never-run")
+    monkeypatch.setattr("agent.command_token_source._mint", forbidden)
+    monkeypatch.setattr(cache, "_login_id", forbidden)
+    monkeypatch.setattr("agent.account_usage.httpx.Client.get", forbidden)
+    monkeypatch.setattr("agent.account_usage.resolve_runtime_provider", forbidden)
+    monkeypatch.setattr("agent.account_usage.resolve_anthropic_token", forbidden)
+    monkeypatch.setattr("agent.account_usage._resolve_codex_usage_credentials", forbidden)
+    monkeypatch.setattr("agent.account_usage_nous.nous_usage_view", lambda **kw: ([], None))
+    seen = []
+
+    class Owner(_UsageProfile):
+        supports_callable_usage_key = True
+
+        def fetch_account_usage(self, *, base_url=None, api_key=None):
+            seen.append(api_key)
+            return AccountUsageSnapshot(provider=self.name, source="hook", fetched_at=datetime.now(UTC),
+                                        windows=(AccountUsageWindow("fixture quota", 31),))
+
+    _register_profile(monkeypatch, Owner())
+    agent = SimpleNamespace(provider=provider, base_url="https://offline.invalid/v1", api_key=key)
+    connection = SimpleNamespace(actor=None, authority=SimpleNamespace(resolve=AsyncMock(), agent=lambda ref: agent))
+    before = dict(cache._snapshots)
+    result = asyncio.run(account_usage(connection, SimpleNamespace(session_id="offline"), {}))
+    assert seen == ([key] if provider == "plugin-usage" else [])
+    assert ("fixture quota" in str(result["lines"])) == (provider == "plugin-usage")
+    assert "synthetic-never-run" not in str(result)
+    assert cache._snapshots == before
+
+
+@pytest.mark.parametrize("read_only", [False, True])
+def test_registered_fetcher_receives_the_callers_attempt(monkeypatch, read_only):
+    from agent import account_usage as usage
+
+    attempt = usage._UsageAttempt()
+    calls = []
+    table = usage._READ_ONLY_USAGE_FETCHERS if read_only else usage._USAGE_FETCHERS
+    monkeypatch.setitem(table, "fixture", lambda url, key, attempt: calls.append((url, key, attempt)))
+    fetch_account_usage("fixture", api_key="fixture-key", read_only=read_only, _attempt=attempt)
+    assert len(calls) == 1 and calls[0][2] is attempt
+
+
+def test_callable_hook_throttle_does_not_bench_an_ambient_login(monkeypatch):
+    from agent.account_usage import AccountUsageRateLimited
+
+    class Owner(_UsageProfile):
+        supports_callable_usage_key = True
+
+    profile = Owner(error=AccountUsageRateLimited(600))
+    _register_profile(monkeypatch, profile)
+    monkeypatch.setattr("agent.account_usage_cache.note_rate_limited",
+                        lambda *a, **kw: pytest.fail("unbound cooldown"))
+    result = fetch_account_usage(profile.name, api_key=lambda: pytest.fail("unexpected mint"))
+    assert profile.calls == 1 and "Rate limited" in result.unavailable_reason
+
+
+def test_string_only_usage_hook_never_receives_an_opaque_key(monkeypatch):
+    profile = _UsageProfile()
+    _register_profile(monkeypatch, profile)
+    assert fetch_account_usage(profile.name, api_key=lambda: pytest.fail("unexpected mint")) is None
+    assert profile.calls == 0

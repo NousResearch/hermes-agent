@@ -46,6 +46,7 @@ def _mounted_dist(tmp_path, monkeypatch):
     return dist, app
 
 
+@pytest.mark.platforms("any")
 def test_css_refuses_escaping_name_before_touching_the_filesystem(tmp_path, monkeypatch):
     # Called past the router: on Windows the route itself admits ``\``, a separator there.
     dist, app = _mounted_dist(tmp_path, monkeypatch)

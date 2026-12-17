@@ -239,6 +239,9 @@ def reset_file_dedup(task_id: str | None = None):
         else:
             targets = list(_read_tracker.values())
         for task_data in targets:
+            # Reads and searches may need to recover results removed by compaction.
+            task_data["last_key"] = None
+            task_data["consecutive"] = 0
             if "dedup_hits" in task_data:
                 task_data["dedup_hits"].clear()
             task_data.setdefault("dedup_generation_reads", set()).clear()

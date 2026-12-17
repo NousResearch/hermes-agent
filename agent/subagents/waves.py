@@ -108,6 +108,28 @@ class WaveGate:
                 self._waiting.discard(i)
                 self._cond.notify_all()
 
+    def _trigger(self, i: int, status: Any) -> dict[str, Any]:
+        task = self.task_list[i] if i < len(self.task_list) else {}
+        return {
+            "trigger_task_index": i, "trigger_status": status,
+            **({"trigger_key": task["key"]} if task.get("key") else {}),
+            "trigger_goal": str(task.get("goal", ""))[:120],
+        }
+
+    def seed_refused(self, unit: Hashable, refused: list[dict[str, Any]]) -> None:
+        """Before any of ``unit``'s children is admitted: a task its backend refused (no child) failed in this
+        delivery group, so under fail_fast the group's children never start. ``refused`` lists only the refused
+        entries that share the unit's group."""
+        if not self.fail_fast:
+            return
+        failed = [e for e in refused if e.get("status") in SUBAGENT_FAILURE_STATUSES]
+        if not failed:
+            return
+        first = min(failed, key=lambda e: e["task_index"])
+        with self._cond:
+            self._triggers.setdefault(unit, self._trigger(first["task_index"], first["status"]))
+            self._cond.notify_all()
+
     def _reap_held(self) -> None:
         """Free held slots whose worker exited (charging what it spent after its entry) or whose hold expired."""
         now = time.monotonic()
@@ -142,12 +164,7 @@ class WaveGate:
             elif (self.fail_fast and unit not in self._triggers
                   and entry.get("status") in SUBAGENT_FAILURE_STATUSES and not waiting_on_resume(entry)):
                 # A child promised an automatic resume has not failed yet: it reports once, later.
-                task = self.task_list[i] if i < len(self.task_list) else {}
-                self._triggers[unit] = {
-                    "trigger_task_index": i, "trigger_status": entry.get("status"),
-                    **({"trigger_key": task["key"]} if task.get("key") else {}),
-                    "trigger_goal": str(task.get("goal", ""))[:120],
-                }
+                self._triggers[unit] = self._trigger(i, entry.get("status"))
                 for j, sibling in running.items():
                     self._stop_requested_by[j] = i
                     to_stop.append(sibling)

@@ -123,6 +123,47 @@ it('all sidebar mutations use real counters and surface conflicts without a blin
   expect(hermesApi).toHaveBeenCalledTimes(1)
 })
 
+// The pin write is the one mutation whose failure nobody can show the user: the sidebar
+// repaints the row and pin-sync swallows the rejection, so a fence that moved between the
+// snapshot and the PATCH silently reverted the toggle and the next list page re-adopted the
+// server's stale flag. It therefore re-reads the snapshot and re-fences; every other edit
+// still surfaces its conflict after the single attempt above.
+it('pin writes re-fence after a revision conflict; other edits still surface theirs', async () => {
+  const snapshots = [
+    { exists: true, runtime_revision: 12, runtime_generation: 8 },
+    { exists: true, runtime_revision: 13, runtime_generation: 8 }
+  ]
+  const pins: unknown[] = []
+  let reads = 0
+  vi.mocked(hermesApi).mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return snapshots[Math.min(reads, snapshots.length - 1)] as never
+    }
+    reads += 1
+    pins.push(request.body)
+    if (pins.length === 1) { throw new Error('revision_conflict') }
+    return { ok: true } as never
+  })
+
+  await expect(setSessionPinnedRemote('pinned-race', false, 'work')).resolves.toEqual({ ok: true })
+  expect(pins).toHaveLength(2)
+  expect(pins[0]).toMatchObject({ pinned: false, expected_revision: 12, expected_generation: 8 })
+  expect(pins[1]).toMatchObject({ pinned: false, expected_revision: 13, expected_generation: 8 })
+
+  // A non-pin edit keeps one attempt: snapshot, one write, the conflict.
+  reads = 0
+  pins.length = 0
+  vi.mocked(hermesApi).mockClear().mockImplementation(async request => {
+    if (!request.method || request.method === 'GET') {
+      return snapshots[0] as never
+    }
+    pins.push(request.body)
+    throw new Error('revision_conflict')
+  })
+  await expect(renameSession('conflict-surface', 'name', 'work')).rejects.toThrow('revision_conflict')
+  expect(pins).toHaveLength(1)
+})
+
 // R12: an older standalone runtime has no fencing route (its SPA catch-all answers the exact
 // marker below); sidebar edits there keep the base write. Any other refusal of the snapshot read
 // (a profile 404, permission, timeout, an unavailable authority) is never a downgrade.

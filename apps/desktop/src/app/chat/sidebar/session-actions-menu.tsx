@@ -42,7 +42,6 @@ import {
   $portalProjectBackendSupport,
   $portalProjectSessions,
   agentPortalProjectsFor,
-  DETACHED_PORTAL_PROJECT,
   openPortalCreateProjectDialog,
   ownerSupportsProjectMembership,
   portalOptimisticKey,
@@ -54,6 +53,7 @@ import {
   portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
+import { portalSessionMoveState } from '@/store/portal-session-move'
 import { normalizeProfileKey } from '@/store/profile'
 import {
   $projectTree,
@@ -369,17 +369,7 @@ function PortalMoveToProjectItems({
               }
 
               triggerHaptic('selection')
-              const previousProject = currentProjectId
-                ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
-                : null
-              const prior = {
-                backendSupported: backendSupportsProjectId,
-                fallbackProject: previousProject,
-                movedTo: project.backend
-                  ? { storedProjectId: project.id }
-                  : { localProjectId: project.id, storedProjectId: null },
-                storedProjectId: session?.project_id
-              }
+              const prior = portalSessionMoveState(owner, sessionId, { unrouted: !ownerRoute }).undoTarget(project)
               void moveSessionToPortalProjectSynced(owner, sessionId, project).then(ok => {
                 if (!ok) {
                   return
@@ -412,15 +402,7 @@ function PortalMoveToProjectItems({
         <kit.Item
           onSelect={() => {
             triggerHaptic('selection')
-            const previousProject = currentProjectId
-              ? (entry.projects.find(item => item.id === currentProjectId) ?? null)
-              : null
-            const prior = {
-              backendSupported: backendSupportsProjectId,
-              fallbackProject: previousProject,
-              movedTo: { storedProjectId: DETACHED_PORTAL_PROJECT },
-              storedProjectId: session?.project_id
-            }
+            const prior = portalSessionMoveState(owner, sessionId, { unrouted: !ownerRoute }).undoTarget(null)
             void moveSessionToPortalProjectSynced(owner, sessionId, null, { detach: true }).then(ok => {
               if (!ok) {
                 return

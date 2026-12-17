@@ -6,6 +6,7 @@ path, message count and last role so a scenario can assert a turn reached the mo
 """
 
 import json
+import re
 import sys
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +14,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 PORT = int(sys.argv[1])
 LOG = sys.argv[2]
 MODEL = "fake-model"
+
+
+def _text(content) -> str:
+    if isinstance(content, list):
+        return " ".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return content if isinstance(content, str) else ""
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -33,6 +40,11 @@ class Handler(BaseHTTPRequestHandler):
         with open(LOG, "a", encoding="utf-8") as log:
             log.write(json.dumps({"t": time.time(), "path": self.path, "messages": len(msgs),
                                   "last_role": msgs[-1].get("role")}) + "\n")
+        # A user message carrying `[slow:N]` keeps its turn running for N seconds, so a scenario can
+        # show a chat that is really mid-turn.
+        slow = re.search(r"\[slow:(\d+)\]", _text(msgs[-1].get("content")))
+        if slow:
+            time.sleep(min(int(slow.group(1)), 600))
         usage = {"prompt_tokens": 10, "completion_tokens": 1, "total_tokens": 11}
         if req.get("stream"):
             base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": MODEL}

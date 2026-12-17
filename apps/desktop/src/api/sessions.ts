@@ -617,13 +617,14 @@ export async function setSessionProjectMembershipRemote(
   id: string,
   membership: ProjectMembershipEdit,
   profile?: ProfileScope,
-  options?: { identity?: SessionMutationIdentity }
+  options?: { identity?: SessionMutationIdentity; beforeSend?: () => void }
 ): Promise<SessionProjectMembershipResult> {
   const resolvedProfile = profile && typeof profile === 'object' ? profile : sessionWriteProfile(profile)
   let response: SessionProjectMembershipResult
 
   if (options?.identity) {
     const scope = { connectionId: getApiRequestConnection(), ...sessionScoped(resolvedProfile) }
+    options.beforeSend?.()
     response = await hermesApi<SessionProjectMembershipResult>({
       ...scope,
       path: `/api/sessions/${encodeURIComponent(id)}`,
@@ -639,7 +640,8 @@ export async function setSessionProjectMembershipRemote(
       id,
       'PATCH',
       { project_membership: membership },
-      resolvedProfile
+      resolvedProfile,
+      options?.beforeSend
     )
   }
 

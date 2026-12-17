@@ -28,5 +28,22 @@ export const esSharedMetrics = {
   stripReaskBody:
     'Te lo preguntamos de nuevo: una versión anterior podía guardar «No, gracias» antes de que vieras esta pregunta.',
   stripChoices: { share: 'Compartir con Nous', off: 'No, gracias' },
-  stripDetails: 'Detalles'
+  stripDetails: 'Detalles',
+  dataUse: {
+    title: 'Uso de datos del proveedor del modelo',
+    intro: 'Las estadísticas de uso solo cubren Hermes. Desactivarlas no cambia lo que tu proveedor de modelos hace con tus chats.',
+    chats: 'Chats y archivos en las estadísticas',
+    chatsValue: 'Nunca se incluyen',
+    training: 'Entrenamiento de modelos',
+    retention: 'Retención',
+    notByDefault: 'No se usa para entrenar por defecto',
+    trains: 'Se usa para entrenar los modelos del proveedor',
+    depends: 'Depende del proveedor final y de la configuración de tu cuenta',
+    unknown: 'Desconocido: no verificado para esta ruta',
+    days: (days: number) => `Se conserva hasta ${days} días por defecto`,
+    source: 'Política del proveedor',
+    controls: 'Privacidad de la cuenta',
+    noRoute: 'No hay ningún modelo configurado para este agente.',
+    unverified: 'No hay una política verificada para este endpoint.'
+  }
 }

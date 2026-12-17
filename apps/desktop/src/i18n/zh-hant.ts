@@ -182,7 +182,24 @@ export const zhHantOverrides = {
     stripBody: '僅限計數，絕不包含你的訊息或檔案。',
     stripReaskBody: '再次詢問：舊版本可能在你看到此問題之前就已儲存了「不用了」。',
     stripChoices: { share: '與 Nous 分享', off: '不用了' },
-    stripDetails: '詳細資訊'
+    stripDetails: '詳細資訊',
+    dataUse: {
+      title: '模型供應商的資料使用',
+      intro: '使用統計只涉及 Hermes 本身。關閉它不會改變模型供應商對你的對話的處理方式。',
+      chats: '使用統計中的對話和檔案',
+      chatsValue: '從不包含',
+      training: '模型訓練',
+      retention: '保留',
+      notByDefault: '預設不用於訓練',
+      trains: '用於訓練供應商的模型',
+      depends: '取決於上游供應商和你的帳戶設定',
+      unknown: '未知：此路由未經核實',
+      days: (days: number) => `預設最多保留 ${days} 天`,
+      source: '供應商政策',
+      controls: '帳戶隱私設定',
+      noRoute: '此代理未設定模型。',
+      unverified: '此端點沒有經核實的政策。'
+    }
   },
   firstRun: zhHantFirstRun,
   inbox: zhHantInbox,

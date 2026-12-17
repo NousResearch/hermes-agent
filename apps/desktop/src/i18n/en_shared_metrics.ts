@@ -26,5 +26,23 @@ export const enSharedMetrics: Translations['sharedMetrics'] = {
   stripBody: 'Counts only. Never your messages or files.',
   stripReaskBody: 'Asking once more: an earlier version could save “No thanks” before you saw this.',
   stripChoices: { share: 'Share with Nous', off: 'No thanks' },
-  stripDetails: 'Details'
+  stripDetails: 'Details',
+  dataUse: {
+    title: 'Model provider data use',
+    intro:
+      'Usage stats cover Hermes only. Turning them off does not change what your model provider does with your chats.',
+    chats: 'Chats and files in usage stats',
+    chatsValue: 'Never included',
+    training: 'Model training',
+    retention: 'Retention',
+    notByDefault: 'Not used for training by default',
+    trains: 'Used to train the provider’s models',
+    depends: 'Depends on the upstream provider and your account settings',
+    unknown: 'Unknown: not verified for this route',
+    days: (days: number) => `Kept up to ${days} days by default`,
+    source: 'Provider policy',
+    controls: 'Account privacy settings',
+    noRoute: 'No model is set up for this agent.',
+    unverified: 'No verified policy for this endpoint.'
+  }
 }

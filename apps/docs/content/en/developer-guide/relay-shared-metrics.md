@@ -27,6 +27,21 @@ as a no-op compatibility alias for existing installation commands.
 On supported platforms, Hermes requires NeMo Relay 0.11 for managed provider
 and tool calls.
 
+## Usage Stats Versus Model Provider Data Use
+
+Shared metrics cover Hermes only. Turning them off does not change what the
+model provider behind a configured route does with your prompts. Desktop's
+privacy settings show that separately, read through the `privacy.data_use`
+gateway method: for the profile's main model route, the model training and
+retention terms its vendor documents, each linked to the vendor page it came
+from. A row appears only when the route reaches that vendor's own API host
+(`api.anthropic.com`, `api.openai.com`, `api.meta.ai`, `openrouter.ai`).
+Custom endpoints, proxies and every other provider show **Unknown**. OpenRouter
+shows **Depends**, because the policy follows the upstream provider and the
+account's own privacy settings, which it links to. The data-training warning
+shown when you pick a model such as a Meta `-contributor` model stays in place
+on every route.
+
 ## Runtime Dependency and Data Boundary
 
 Hermes installs the platform-specific `nemo-relay` native wheel from the

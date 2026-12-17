@@ -94,6 +94,19 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, _shared_metrics_consent(cfg))
 
 
+@method("privacy.data_use")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """``{routes}``: what each configured route's vendor documents about training on and retaining
+    prompts, beside (and independent of) the usage-stats answer above. A pure read of config.yaml."""
+    from hermes_cli.model_data_policy_guard import configured_routes_data_use
+
+    try:
+        return _ok(rid, {"routes": configured_routes_data_use(_load_cfg())})
+    except Exception as e:
+        return _err(rid, 5099, str(e))
+
+
 @method("shared_metrics.slash_command")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

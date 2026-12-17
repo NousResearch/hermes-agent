@@ -25,5 +25,22 @@ export const jaSharedMetrics = {
   stripReaskBody:
     '改めてお尋ねします：以前のバージョンでは、この質問が表示される前に「今はしない」が保存されることがありました。',
   stripChoices: { share: 'Nous と共有', off: '今はしない' },
-  stripDetails: '詳細'
+  stripDetails: '詳細',
+  dataUse: {
+    title: 'モデルプロバイダーによるデータ利用',
+    intro: '利用統計は Hermes 自体のみが対象です。オフにしても、モデルプロバイダーによるチャットの扱いは変わりません。',
+    chats: '利用統計に含まれるチャットとファイル',
+    chatsValue: '一切含まれません',
+    training: 'モデルの学習',
+    retention: '保持',
+    notByDefault: '既定では学習に使われません',
+    trains: 'プロバイダーのモデル学習に使われます',
+    depends: '上流のプロバイダーとアカウント設定によります',
+    unknown: '不明: このルートでは未確認',
+    days: (days: number) => `既定で最大 ${days} 日間保持`,
+    source: 'プロバイダーのポリシー',
+    controls: 'アカウントのプライバシー設定',
+    noRoute: 'このエージェントにはモデルが設定されていません。',
+    unverified: 'このエンドポイントには確認済みのポリシーがありません。'
+  }
 }

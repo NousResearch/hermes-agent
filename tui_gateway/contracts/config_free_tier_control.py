@@ -296,6 +296,40 @@ method("shared_metrics.set", params=SharedMetricsSetParams, result=SharedMetrics
        doc="Write both shared-metrics opt-ins at once (send requires collection) and reconcile consent windows.")
 
 
+# ── provider data use (Settings › Privacy) ───────────────────────────────────────────────────
+
+
+class DataUseFact(Result):
+    """One documented vendor fact. ``state`` is ``unknown`` whenever no vendor page states it for
+    this route; ``source`` is the vendor page it was read from; ``days`` only for a retention period."""
+
+    state: Literal["not_by_default", "trains", "depends", "days", "unknown"]
+    source: str | None = None
+    days: int | None = None
+
+
+class RouteDataUse(Result):
+    """What the vendor behind one configured route documents. ``verified`` = the route reaches that
+    vendor's own documented API host (a custom endpoint or proxy never is); ``warning`` is the
+    model-selection data-training warning, kept on every route."""
+
+    provider: str
+    model: str
+    verified: bool
+    training: DataUseFact
+    retention: DataUseFact
+    controls_url: str | None = None
+    warning: str | None = None
+
+
+class PrivacyDataUseResult(Result):
+    routes: list[RouteDataUse]
+
+
+method("privacy.data_use", params=ProfileParams, result=PrivacyDataUseResult,
+       doc="Pure read: vendor-documented training/retention for the focused profile's configured model route.")
+
+
 class SharedMetricsSlashCommandParams(ProfileParams):
     """``command`` is the raw typed name (no leading ``/``, no args); the backend canonicalizes it
     against the published registry. ``session_id`` scopes the count to that session's profile."""

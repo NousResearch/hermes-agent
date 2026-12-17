@@ -29,5 +29,22 @@ export const frSharedMetrics = {
   stripReaskBody:
     'Nouvelle demande : une version précédente pouvait enregistrer « Non merci » avant que vous ne voyiez cette question.',
   stripChoices: { share: 'Partager avec Nous', off: 'Non merci' },
-  stripDetails: 'Détails'
+  stripDetails: 'Détails',
+  dataUse: {
+    title: 'Utilisation des données par le fournisseur de modèle',
+    intro: 'Les statistiques d’utilisation ne concernent que Hermes. Les désactiver ne change pas ce que votre fournisseur de modèle fait de vos discussions.',
+    chats: 'Discussions et fichiers dans les statistiques',
+    chatsValue: 'Jamais inclus',
+    training: 'Entraînement des modèles',
+    retention: 'Conservation',
+    notByDefault: 'Non utilisé pour l’entraînement par défaut',
+    trains: 'Utilisé pour entraîner les modèles du fournisseur',
+    depends: 'Dépend du fournisseur en amont et des réglages de votre compte',
+    unknown: 'Inconnu : non vérifié pour cette route',
+    days: (days: number) => `Conservé jusqu’à ${days} jours par défaut`,
+    source: 'Politique du fournisseur',
+    controls: 'Réglages de confidentialité du compte',
+    noRoute: 'Aucun modèle n’est configuré pour cet agent.',
+    unverified: 'Aucune politique vérifiée pour ce point de terminaison.'
+  }
 }

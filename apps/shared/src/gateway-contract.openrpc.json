@@ -2653,6 +2653,24 @@
       }
     },
     {
+      "name": "privacy.data_use",
+      "summary": "Pure read: vendor-documented training/retention for the focused profile's configured model route.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PrivacyDataUseResult"
+        }
+      }
+    },
+    {
       "name": "process.kill",
       "summary": "Kill one background process the caller's session owns and return its output snapshot.",
       "params": [
@@ -18115,6 +18133,52 @@
         "title": "CurrentSubscription",
         "type": "object"
       },
+      "DataUseFact": {
+        "additionalProperties": false,
+        "description": "One documented vendor fact. ``state`` is ``unknown`` whenever no vendor page states it for\nthis route; ``source`` is the vendor page it was read from; ``days`` only for a retention period.",
+        "properties": {
+          "state": {
+            "enum": [
+              "not_by_default",
+              "trains",
+              "depends",
+              "days",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
+          },
+          "days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Days"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "DataUseFact",
+        "type": "object"
+      },
       "DelegationPauseParams": {
         "additionalProperties": false,
         "properties": {
@@ -32720,6 +32784,23 @@
         "title": "PreviewVaultOperation",
         "type": "object"
       },
+      "PrivacyDataUseResult": {
+        "additionalProperties": false,
+        "properties": {
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/RouteDataUse"
+            },
+            "title": "Routes",
+            "type": "array"
+          }
+        },
+        "required": [
+          "routes"
+        ],
+        "title": "PrivacyDataUseResult",
+        "type": "object"
+      },
       "ProcessEntry": {
         "additionalProperties": true,
         "description": "``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``.",
@@ -39756,6 +39837,63 @@
           "idempotent"
         ],
         "title": "RoomTombstone",
+        "type": "object"
+      },
+      "RouteDataUse": {
+        "additionalProperties": false,
+        "description": "What the vendor behind one configured route documents. ``verified`` = the route reaches that\nvendor's own documented API host (a custom endpoint or proxy never is); ``warning`` is the\nmodel-selection data-training warning, kept on every route.",
+        "properties": {
+          "provider": {
+            "title": "Provider",
+            "type": "string"
+          },
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "verified": {
+            "title": "Verified",
+            "type": "boolean"
+          },
+          "training": {
+            "$ref": "#/components/schemas/DataUseFact"
+          },
+          "retention": {
+            "$ref": "#/components/schemas/DataUseFact"
+          },
+          "controls_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Controls Url"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "provider",
+          "model",
+          "verified",
+          "training",
+          "retention"
+        ],
+        "title": "RouteDataUse",
         "type": "object"
       },
       "RuntimeDescribeParams": {

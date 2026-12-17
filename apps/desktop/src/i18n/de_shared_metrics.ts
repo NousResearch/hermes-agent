@@ -28,5 +28,22 @@ export const deSharedMetrics = {
   stripReaskBody:
     'Wir fragen noch einmal: Eine frühere Version konnte „Nein danke“ speichern, bevor Sie diese Frage gesehen haben.',
   stripChoices: { share: 'Mit Nous teilen', off: 'Nein danke' },
-  stripDetails: 'Details'
+  stripDetails: 'Details',
+  dataUse: {
+    title: 'Datennutzung durch den Modellanbieter',
+    intro: 'Nutzungsstatistiken betreffen nur Hermes. Sie abzuschalten ändert nicht, was Ihr Modellanbieter mit Ihren Chats macht.',
+    chats: 'Chats und Dateien in Nutzungsstatistiken',
+    chatsValue: 'Nie enthalten',
+    training: 'Modelltraining',
+    retention: 'Aufbewahrung',
+    notByDefault: 'Standardmäßig nicht für Training verwendet',
+    trains: 'Wird zum Training der Modelle des Anbieters verwendet',
+    depends: 'Hängt vom vorgelagerten Anbieter und Ihren Kontoeinstellungen ab',
+    unknown: 'Unbekannt: für diese Route nicht geprüft',
+    days: (days: number) => `Standardmäßig bis zu ${days} Tage aufbewahrt`,
+    source: 'Richtlinie des Anbieters',
+    controls: 'Datenschutzeinstellungen des Kontos',
+    noRoute: 'Für diesen Agenten ist kein Modell eingerichtet.',
+    unverified: 'Keine geprüfte Richtlinie für diesen Endpunkt.'
+  }
 }

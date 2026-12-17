@@ -734,6 +734,25 @@ export interface SharedMetricsSetParams {
   send?: boolean
   first_run?: boolean
 }
+export interface PrivacyDataUseResult {
+  routes: RouteDataUse[]
+}
+/** What the vendor behind one configured route documents. ``verified`` = the route reaches that vendor's own documented API host (a custom endpoint or proxy never is); ``warning`` is the model-selection data-training warning, kept on every route. */
+export interface RouteDataUse {
+  provider: string
+  model: string
+  verified: boolean
+  training: DataUseFact
+  retention: DataUseFact
+  controls_url?: string | null
+  warning?: string | null
+}
+/** One documented vendor fact. ``state`` is ``unknown`` whenever no vendor page states it for this route; ``source`` is the vendor page it was read from; ``days`` only for a retention period. */
+export interface DataUseFact {
+  state: 'not_by_default' | 'trains' | 'depends' | 'days' | 'unknown'
+  source?: string | null
+  days?: number | null
+}
 /** ``command`` is the raw typed name (no leading ``/``, no args); the backend canonicalizes it against the published registry. ``session_id`` scopes the count to that session's profile. */
 export interface SharedMetricsSlashCommandParams {
   profile?: string | null
@@ -7211,6 +7230,8 @@ export interface RpcMethods {
   'plugins.manage': { params: PluginsManageParams; result: PluginsManageResult }
   /** Spawn a hidden agent that brings the desktop preview's dev server back up. */
   'preview.restart': { params: PreviewRestartParams; result: TaskIdResult }
+  /** Pure read: vendor-documented training/retention for the focused profile's configured model route. */
+  'privacy.data_use': { params: ProfileParams; result: PrivacyDataUseResult }
   /** Kill one background process the caller's session owns and return its output snapshot. */
   'process.kill': { params: ProcessKillParams; result: ProcessKillResult }
   /** Background processes owned by the caller's session (desktop status stack poll). */
@@ -7609,6 +7630,7 @@ export const RPC_METHODS = [
   'plugins.list',
   'plugins.manage',
   'preview.restart',
+  'privacy.data_use',
   'process.kill',
   'process.list',
   'process.stop',

@@ -23,5 +23,22 @@ export const zhSharedMetrics = {
   stripBody: '仅包含计数，绝不包含你的消息或文件。',
   stripReaskBody: '再次询问：旧版本可能在你看到此问题之前就已保存了“不用了”。',
   stripChoices: { share: '分享给 Nous', off: '不用了' },
-  stripDetails: '详情'
+  stripDetails: '详情',
+  dataUse: {
+    title: '模型提供商的数据使用',
+    intro: '使用统计只涉及 Hermes 本身。关闭它不会改变模型提供商对你的对话的处理方式。',
+    chats: '使用统计中的对话和文件',
+    chatsValue: '从不包含',
+    training: '模型训练',
+    retention: '保留',
+    notByDefault: '默认不用于训练',
+    trains: '用于训练提供商的模型',
+    depends: '取决于上游提供商和你的账户设置',
+    unknown: '未知：此路由未经核实',
+    days: (days: number) => `默认最多保留 ${days} 天`,
+    source: '提供商政策',
+    controls: '账户隐私设置',
+    noRoute: '此智能体未设置模型。',
+    unverified: '此端点没有经核实的政策。'
+  }
 }

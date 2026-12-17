@@ -9,9 +9,10 @@ Hermes resolves the credential through its own locked-refresh path, attaches ``A
 itself, sends only to that provider's origins, never follows a redirect, and hands back
 status, headers and body. A plaintext ``http`` request (loopback only) ignores environment proxies, so
 the bearer cannot reach a proxy in clear text; the Nous resolver's own token refresh and guest mint dial a
-plaintext Portal on ``localhost``/``127.0.0.1``/``[::1]`` directly too (``auth_nous._nous_http_client``). Hermes never hands the plugin its auth objects, and the
-exact credential it attached is replaced with ``[REDACTED]`` wherever the response or a request error
-echoes it; encoded or derived forms of the credential are not detected.
+plaintext loopback Portal directly too (``auth_nous._nous_http_client``).
+Hermes never hands the plugin its auth objects, and replaces the exact credential it attached with
+``[REDACTED]`` wherever the response or a request error echoes it; encoded or derived forms of the
+credential are not detected.
 
 The caller is identified by file location: the nearest stack frame inside an installed plugin
 directory. Like capabilities this is consent and visibility, not a sandbox. In-process plugin code
@@ -79,18 +80,18 @@ def _nous_portal_url() -> str:
     made against a staging override that has since been removed). For a plugin request that fallback
     would send the staging-issued token to production, so this refuses instead and asks for a new
     sign-in."""
-    from hermes_cli.auth import _nous_portal_env_override, get_provider_auth_state, nous_portal_base_url
+    from hermes_cli.auth import get_provider_auth_state, nous_portal_base_url
 
     state = get_provider_auth_state("nous") or {}
     portal = nous_portal_base_url(state)
     stored = str(state.get("portal_base_url") or "").strip()
-    if stored and not _nous_portal_env_override() and url_origin(stored) != url_origin(portal):
+    if stored and url_origin(stored) != url_origin(portal):
         from agent.turn_failure_copy import oauth_relogin_command
 
         raise ProviderNotSignedIn(
-            f"This profile's Nous sign-in was issued by {url_origin(stored)[1] or 'another Portal'}, which "
-            "Hermes does not trust without the HERMES_PORTAL_BASE_URL override that was set at sign-in. "
-            f"Run `{oauth_relogin_command('nous')}` to sign in again, or restore that override.")
+            "This profile's Nous sign-in belongs to a different Portal. "
+            f"Run `{oauth_relogin_command('nous')}` to sign in again, or restore the original "
+            "HERMES_PORTAL_BASE_URL setting.")
     return portal
 
 
@@ -101,16 +102,30 @@ def _nous_auth(url: str) -> tuple[dict[str, str], str]:
     from hermes_cli.auth_constants import AuthError
 
     try:
-        token = resolve_nous_access_token()
+        token = resolve_nous_access_token(expected_portal_origin=url_origin(url))
     except AuthError as exc:
         if not exc.relogin_required:
-            raise
+            from hermes_cli.anon_auth import ANON_FAILURE_COPY, anon_failure_copy
+            from hermes_cli.auth_constants import MODEL_RATE_LIMITED_CODE
+
+            # The message and even an unknown OAuth error code can be supplied by the server.
+            code = exc.code or "refresh_failed"
+            if code in ANON_FAILURE_COPY:
+                message = anon_failure_copy(code, retry_after=exc.retry_after)
+            else:
+                if code not in {"invalid_request", "invalid_scope", "invalid_client", "unauthorized_client",
+                                "temporarily_unavailable", "upstream_blocked", MODEL_RATE_LIMITED_CODE}:
+                    code = "refresh_failed"
+                message = f"Refreshing the Nous sign-in failed ({code})"
+            raise AuthError(message, provider="nous", code=code, retryable=exc.retryable,
+                            retry_after=exc.retry_after) from None
         token = ""
     if not str(token or "").strip():
         raise ProviderNotSignedIn(
             f"Not signed in to Nous Portal in Hermes. Run `{oauth_relogin_command('nous')}` "
             "or sign in to Nous Portal in the Hermes desktop app.")
-    return {"Authorization": f"Bearer {token}"}, _nous_portal_url()
+    # The resolver checked this origin under lock; do not pair the token with another store read.
+    return {"Authorization": f"Bearer {token}"}, url
 
 
 _CODEX_ORIGINS = frozenset({("https", "chatgpt.com", 443), ("https", "api.openai.com", 443)})
@@ -210,12 +225,14 @@ def _redacted(response: Any, secrets: list[str]) -> ProviderResponse:
     return ProviderResponse(response.status_code, headers, body)
 
 
-def _scrubbed_error(exc: Exception, secrets: list[str]) -> Exception:
-    """A fresh *exc* of the same type whose message has every known credential string replaced.
+def _http_error(exc: Exception, message: str) -> Exception:
+    """Rebuild without a request, response, traceback or chain, retaining transport error types."""
+    import httpx
 
-    Fresh, so no request object (which holds the attached headers), traceback or chain comes along;
-    scrubbed, because parser errors quote upstream bytes verbatim."""
-    return type(exc)(_scrub(str(exc), secrets))
+    # HTTPStatusError requires both credential-bearing objects, unlike transport exceptions.
+    if isinstance(exc, httpx.HTTPStatusError):
+        return httpx.HTTPError(message)
+    return type(exc)(message)
 
 
 def declared_auth_providers(manifest: Mapping[str, Any]) -> list[str]:
@@ -254,7 +271,7 @@ def credentialed_provider_request(
     allowlist; raises :class:`ProviderNotSignedIn` when this profile has no sign-in. Redirects are
     returned as-is, never followed; a plaintext loopback request ignores environment proxies. The
     exact credential Hermes attached is redacted from the returned headers and body and from the
-    message of a request error. A failed refresh inside the resolver is reported by type only.
+    message of a request error. A failed Nous refresh is reported by type or known code.
     Hermes's own resolver errors (not signed in, re-login required) are its own text.
     """
     from hermes_cli.plugin_oauth import _plugin_oauth_spec
@@ -296,7 +313,7 @@ def credentialed_provider_request(
         except httpx.HTTPError as exc:
             # A resolver's own refresh POST failed. Its request holds the refresh token and its text may
             # quote the token endpoint's reply, before Hermes knows what to redact: keep only the type.
-            refusal = type(exc)(f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
+            refusal = _http_error(exc, f"Refreshing the {provider} sign-in failed ({type(exc).__name__})")
         except (RuntimeError, OSError, ValueError, LookupError, TypeError) as exc:
             refusal = _detached(exc)
         else:
@@ -311,7 +328,7 @@ def credentialed_provider_request(
                 try:
                     response = client.send(request)
                 except httpx.HTTPError as exc:
-                    refusal = _scrubbed_error(exc, _credential_strings(auth_headers))
+                    refusal = _http_error(exc, _scrub(str(exc), _credential_strings(auth_headers)))
                 else:
                     result = _redacted(response, _credential_strings(auth_headers))
             auth_headers = request = None

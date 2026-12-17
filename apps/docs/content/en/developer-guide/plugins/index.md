@@ -630,9 +630,10 @@ Ask Hermes to make the request instead. Hermes resolves the credential through
 its own refresh path, attaches `Authorization` itself and returns only the
 response. Hermes never hands your code its auth objects, and replaces the
 exact token it attached with `[REDACTED]` wherever the response headers, body
-or a request error's message echo it. A failed sign-in refresh is reported by
-its error type only. Encoded or derived forms of the token (base64 of it, for
-example) are not detected.
+or a request error's message echo it. For a failed Nous refresh or guest
+mint, Hermes reports the error type or a known code and its own instructions,
+not the server's message. Encoded or derived forms of the token (base64 of it,
+for example) are not detected.
 
 Declare the sign-in in `plugin.yaml`:
 
@@ -684,12 +685,10 @@ The rules:
   localhost request ignores `HTTP_PROXY`/`ALL_PROXY`, so the token is never sent
   to a proxy in clear text; HTTPS requests still use your proxy settings. The
   same holds for the Nous token refresh or free-tier token mint Hermes may run
-  first, inside the same call: against a plaintext Portal on `localhost`,
-  `127.0.0.1` or `[::1]` that request (it carries the refresh token or the
-  free-tier credential) goes straight to the Portal too. Hermes's other Nous
-  requests to any other plaintext or HTTPS origin keep your proxy settings. An agent whose Codex credential
-  routes to a custom gateway is refused too, because that key belongs to the
-  gateway.
+  first: plaintext requests to `localhost` or any loopback IP address go
+  straight to the Portal. Other Nous requests keep your proxy settings.
+  An agent whose Codex credential routes to a custom gateway is refused too,
+  because that key belongs to the gateway.
 - **No redirects.** A 3xx response comes back as-is and is never followed, so
   the header cannot reach a third host.
 - **Agent-scoped.** The credential is the active agent's Codex sign-in, the
@@ -706,10 +705,9 @@ token goes only to the origin of the Portal that issued it:
 (`HERMES_PORTAL_BASE_URL`) or by the stored sign-in. Any other URL, including
 production while the agent is signed in to another Portal, raises
 `PermissionError`. With no sign-in you get `ProviderNotSignedIn`, which names
-`hermes portal`. You get the same error when the stored sign-in came from a
-Portal Hermes only trusts through the override (a staging sign-in) and the
-override is no longer set: Hermes asks for a new sign-in rather than sending that
-token to production.
+`hermes portal`. You get the same error if changing or removing the override
+would route the stored sign-in to a different Portal. Restore the original
+override or sign in to the new Portal.
 
 `requires_auth` appears in `hermes plugins show <name>` and at install time, and
 a catalog re-pin that adds it asks the user before updating. Like capabilities,

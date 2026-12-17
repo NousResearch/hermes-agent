@@ -83,7 +83,7 @@ it('explains a control the owning gateway predates and disables only that action
   })
   openOwnedWorker()
   fireEvent.click(screen.getByRole('button', { name: 'Steer' }))
-  await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/too old to steer subagents/))
+  await waitFor(() => expect(screen.getByRole('alert').textContent).toMatch(/cannot steer subagents/))
   expect((screen.getByRole('button', { name: 'Steer' }) as HTMLButtonElement).disabled).toBe(true)
   expect((screen.getByRole('button', { name: 'Stop' }) as HTMLButtonElement).disabled).toBe(false)
   expect((screen.getByRole('textbox') as HTMLInputElement).value).toBe('Narrow the search')

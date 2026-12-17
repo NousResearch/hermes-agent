@@ -20,7 +20,7 @@ export function SubagentControls({ sessionId, subagentId, text, setText }: Subag
   const [pending, setPending] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [failed, setFailed] = useState(false)
-  // Only a backend that predates the method (-32601) proves an action is unavailable. A refusal,
+  // A missing method (-32601) makes that action unavailable. A refusal,
   // timeout or unresolved owner is per-request: the control stays usable so the user can retry.
   const [unsupported, setUnsupported] = useState<Partial<Record<SubagentAction, true>>>({})
 

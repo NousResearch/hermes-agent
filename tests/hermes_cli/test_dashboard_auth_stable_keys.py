@@ -14,6 +14,7 @@ import base64
 import hashlib
 import logging
 import time
+from enum import Enum
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
@@ -226,6 +227,20 @@ def test_browser_sign_in_returns_to_the_selected_key_and_records_it(renamed):
     me = renamed.get("/api/auth/me", cookies={name: value for name, value in done.cookies.items()})
     assert me.status_code == 200, me.text
     assert me.json()["provider"] == "renamer"
+
+
+def test_browser_provider_hint_uses_plain_registry_key_for_string_enum(renamed):
+    # A string enum compares equal to its value, but the cookie writer calls str() on it.
+    class Name(str, Enum):
+        SSO = "team-sso"
+
+    provider = StubAuthProvider()
+    provider.name = Name.SSO
+    register_global_provider(provider)
+    start = renamed.get("/auth/login", params={"provider": "team-sso"})
+    done = renamed.get(start.headers["location"])
+    assert done.status_code == 302, done.text
+    assert _cookie(done, "hermes_session_provider") == "team-sso"
 
 
 def _pkce_pair() -> tuple[str, str]:

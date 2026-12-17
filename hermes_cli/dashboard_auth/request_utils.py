@@ -141,7 +141,9 @@ def keyed_identity(identity: _Identity, name: str) -> _Identity:
     and every later dispatch use Hermes's key instead. The copy is ``dataclasses.replace``, which
     calls the concrete class's constructor: the supported returns are ``Session``/``TokenPrincipal``
     themselves, or subclasses whose constructor takes every field as a keyword."""
-    if isinstance(identity, (Session, TokenPrincipal)) and identity.provider != name:
+    # A str subclass can compare equal but serialize differently (e.g. a string enum in a cookie).
+    if isinstance(identity, (Session, TokenPrincipal)) and (
+            type(identity.provider) is not str or identity.provider != name):
         return cast(_Identity, dataclasses.replace(identity, provider=name))
     return identity
 

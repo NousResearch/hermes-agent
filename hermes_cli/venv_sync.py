@@ -528,8 +528,14 @@ def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
 
 # install root -> the currency verdict this launch computed before activation. check_runtime consumes
 # it instead of recomputing the same stamp a second later in the same process; a launch that then
-# runs the owed update tail drops it, since the tail's maintenance may change what is current.
+# runs maintenance (the owed update tail, boot bootstrap's steps) drops it, since that maintenance
+# may change what is current.
 _LAUNCH_CURRENCY: dict[Path, bool] = {}
+
+
+def forget_launch_currency() -> None:
+    """Maintenance ran after this launch's verdict: :func:`check_runtime` judges currency again."""
+    _LAUNCH_CURRENCY.clear()
 
 
 def _launch_venv_is_current(root: Path) -> bool:

@@ -304,6 +304,33 @@ def test_a_launch_that_ran_the_update_tail_leaves_startup_to_judge_currency_agai
 
 
 @pytest.mark.platforms("posix")
+@pytest.mark.parametrize("owed", [False, True], ids=["new-revision", "owed-step-retry"])
+def test_boot_maintenance_after_a_current_launch_leaves_startup_to_judge_currency_again(
+        source_launch, monkeypatch, owed):
+    """The CLI runs boot maintenance (config migration, default plugins) between the launch's
+    verdict and ``check_runtime``; a step that changes a selection must still get its warning."""
+    from hermes_cli import boot_bootstrap, post_update
+
+    root, store_python, _ = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    assert venv_sync.prepare_launch(root, []) == store_python  # current: its verdict is kept
+    ran = []
+    monkeypatch.setattr(post_update, "BOOT_HOME_STEPS", (("install_default_plugins", lambda: ran.append(1) or {"ok": True}),))
+    monkeypatch.setattr(boot_bootstrap, "current_install_identity", lambda _root: "revision-2")
+    monkeypatch.setattr(sys, "argv", ["hermes"])
+    if owed:
+        boot_bootstrap._write_record(boot_bootstrap.record_path(root), "revision-2",
+                                     {"install_default_plugins": {"ok": False, "owed": True}})
+
+    boot_bootstrap.maybe_run_boot_bootstrap(root)
+    assert ran, "boot maintenance ran its step"
+    monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
+    monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current", lambda **k: False)
+    assert "out of sync" in (venv_sync.check_runtime(root) or "")
+
+
+@pytest.mark.platforms("posix")
 def test_process_spawned_by_the_update_commits_dependencies_but_not_the_tail(source_launch, tmp_path):
     """A process an update spawns before its dependencies are current (its restarted gateway)
     must not boot on a tree built for another interpreter; it syncs, but leaves the tail alone."""

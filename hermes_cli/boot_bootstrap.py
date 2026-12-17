@@ -297,11 +297,21 @@ def run_boot_bootstrap(project_root: Path) -> dict:
         if read_last_known(record).get("identity") == identity:
             return {"home": "done-by-other"}
         logger.info("home maintenance: code changed to %s, running steps", identity[:12])
-        results = post_update.run_steps(post_update.BOOT_HOME_STEPS)
+        results = _run_home_steps(post_update.BOOT_HOME_STEPS)
         _write_record(record, identity, results)
         return {"home": results}
     finally:
         lock.release()
+
+
+def _run_home_steps(steps) -> dict:
+    """Run maintenance *steps*. They can change a profile's selection (a migrated config, an installed
+    default plugin), so the launch's currency verdict, taken before them, is not reused afterwards."""
+    from hermes_cli import post_update
+    from hermes_cli.venv_sync import forget_launch_currency
+
+    forget_launch_currency()
+    return post_update.run_steps(steps)
 
 
 def _recheck_default_plugins(post_update) -> None:
@@ -346,7 +356,7 @@ def _retry_owed_migration(record: Path, identity: str, known: dict):
         if not names or known.get("identity") != identity:
             return "skipped"
         owed = owed_config_migration(known)
-        retried = post_update.run_steps([step for step in post_update.BOOT_HOME_STEPS if step[0] in names])
+        retried = _run_home_steps([step for step in post_update.BOOT_HOME_STEPS if step[0] in names])
         outcome = retried.get("migrate_config") or {}
         if owed is not None and not outcome.get("ok") and not outcome.get("failed_step"):
             # The retry raised (a full disk, a lock): the step is still owed, so the next start

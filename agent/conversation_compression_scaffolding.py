@@ -13,12 +13,13 @@ import re
 from typing import Any
 
 from agent.message_metadata import MERGED_TURN_PREFIX
+from session_rules.turns import HOOK_WAKE_PREFIX
 from tools.todo_tool import TODO_INJECTION_FOOTER, TODO_INJECTION_HEADER
 
 _SYNTHETIC_USER_PREFIXES = (
     "[System: Your previous response was truncated", "[System: The previous response was cut off",
     "[System: Your previous tool call", "[Your active task list was preserved across context compression]",
-    "[IMPORTANT: Background process ",
+    "[IMPORTANT: Background process ", HOOK_WAKE_PREFIX,
 )
 
 

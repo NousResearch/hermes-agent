@@ -282,7 +282,12 @@ class TestDisabledSkillsJsonArrayString:
         assert get_disabled_skill_names() == {"skill-a", "skill-b"}
 
 
-def test_managed_scope_disabled_skills_apply_when_the_profile_sets_none(tmp_path, monkeypatch):
+@pytest.mark.parametrize("platform_value, expected", [
+    ("{telegram: [skill-b]}", {"skill-a", "skill-b"}),
+    ("[skill-b]", {"skill-a"}),
+    ("skill-b", {"skill-a"}),
+])
+def test_managed_scope_disabled_skills_apply_when_the_profile_sets_none(tmp_path, monkeypatch, platform_value, expected):
     """A skill the managed config disables stays disabled in the skill index, as load_config()
     and the skill_view gate report it, while the profile's own config.yaml sets no skills."""
     from hermes_cli import managed_scope
@@ -292,7 +297,7 @@ def test_managed_scope_disabled_skills_apply_when_the_profile_sets_none(tmp_path
     managed = tmp_path / "managed"
     managed.mkdir()
     (managed / "config.yaml").write_text(
-        "skills:\n  disabled: [skill-a]\n  platform_disabled:\n    telegram: [skill-b]\n", encoding="utf-8")
+        f"skills:\n  disabled: [skill-a]\n  platform_disabled: {platform_value}\n", encoding="utf-8")
     hermes_home = tmp_path / ".hermes"
     hermes_home.mkdir()
     (hermes_home / "config.yaml").write_text("skills: {}\n", encoding="utf-8")
@@ -303,7 +308,9 @@ def test_managed_scope_disabled_skills_apply_when_the_profile_sets_none(tmp_path
         assert load_config()["skills"]["disabled"] == ["skill-a"]
         assert _is_skill_disabled("skill-a")
         assert get_disabled_skill_names() == {"skill-a"}
-        assert get_disabled_skill_names("telegram") == {"skill-a", "skill-b"}
+        monkeypatch.setenv("HERMES_PLATFORM", "telegram")
+        assert get_disabled_skill_names() == expected
+        assert get_disabled_skill_names("telegram") == expected
     finally:
         managed_scope.invalidate_managed_cache()
 

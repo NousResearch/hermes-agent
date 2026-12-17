@@ -620,6 +620,11 @@ export function useSessionActions({
         // A confirmed submit refuses a chat not starting on the model it showed (before activation).
         const unconfirmed = !confirmCreatedModel(createOverrides?.confirmed, created, pendingProject)
 
+        // The backend minted a session for this intent: spent even if we reject it, or the next create replays it.
+        if (createIntentRef.current === createIntent) {
+          createIntentRef.current = null
+        }
+
         if (drift || unconfirmed) {
           if (drift) {
             console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })
@@ -638,11 +643,6 @@ export function useSessionActions({
         }
 
         resetViewSync()
-
-        if (createIntentRef.current === createIntent) {
-          createIntentRef.current = null
-        }
-
         activeSessionIdRef.current = created.session_id
         selectedStoredSessionIdRef.current = stored
         ensureSessionState(created.session_id, stored)

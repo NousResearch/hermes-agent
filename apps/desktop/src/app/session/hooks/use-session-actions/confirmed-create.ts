@@ -96,17 +96,22 @@ export function confirmCreatedModel(
   )
 }
 
-/** Close a minted session nobody will use, on the backend that minted it. */
+/** Release a minted session nobody will use, on the backend that minted it. A canonical owner
+ *  serves no `session.close`: hand its subscription back with a plain `session.detach` (the
+ *  idle, never-admitted session ends; its row is never deleted). Legacy backends keep `session.close`. */
 export function closeCreatedSession(
   created: SessionCreateResponse,
   route: AgentProfileRoute | null,
   requestGateway: RequestGateway
 ): Promise<unknown> {
-  const params = { session_id: created.session_id }
+  const raw = (created as { subscription_id?: unknown }).subscription_id
+  const subscription = typeof raw === 'string' && raw ? raw : null
+  const method = subscription ? 'session.detach' : 'session.close'
+  const params = subscription
+    ? { session_id: created.session_id, subscription_id: subscription }
+    : { session_id: created.session_id }
 
   return (
-    route
-      ? requestGatewayForAgent(route.connectionId, route.profile, 'session.close', params)
-      : requestGateway('session.close', params)
+    route ? requestGatewayForAgent(route.connectionId, route.profile, method, params) : requestGateway(method, params)
   ).catch(() => undefined)
 }

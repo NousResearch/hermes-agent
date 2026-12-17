@@ -86,7 +86,7 @@ function Harness({
 }
 
 /** Ambient agent Bob, fresh draft pinned to Alice: the window has not moved off Bob. */
-async function mountAliceDraftOverBob(createdModel: string | undefined) {
+async function mountAliceDraftOverBob(createdModel: string | undefined, subscriptionId?: string) {
   $activeGatewayProfile.set('bob')
   $newChatProfile.set('alice')
   $newChatRoute.set(ALICE)
@@ -96,7 +96,8 @@ async function mountAliceDraftOverBob(createdModel: string | undefined) {
       ? {
           info: createdModel === undefined ? {} : { model: createdModel },
           session_id: 'rt-1',
-          stored_session_id: 's-1'
+          stored_session_id: 's-1',
+          ...(subscriptionId ? { subscription_id: subscriptionId } : {})
         }
       : {}
   )
@@ -171,6 +172,44 @@ describe('confirmed submit create barrier', () => {
     expect(methods()).toEqual([['alice', 'session.create'], ['alice', 'session.close']])
     expect(navigate).not.toHaveBeenCalled()
     expect(settled).toEqual([])
+  })
+
+  it.each([
+    ['a model mismatch', (guard: ConfirmedSubmitGuard) => void guard],
+    ['a timeout settled during create', (guard: ConfirmedSubmitGuard) => (guard.isSettled = () => true)]
+  ])('spends the minted request id after %s, so the next ordinary create is a new chat', async (_, arm) => {
+    const { run } = await mountAliceDraftOverBob('m-other')
+    const { guard } = guardFor({ ...ALICE, model: 'm-alice' })
+    const createIds = () =>
+      vi
+        .mocked(requestGatewayForAgent)
+        .mock.calls.filter(call => call[2] === 'session.create')
+        .map(call => (call[3] as { request_id?: string }).request_id)
+
+    vi.mocked(requestGatewayForAgent).mockImplementationOnce(async () => {
+      arm(guard)
+
+      return { info: { model: 'm-other' }, session_id: 'rt-1', stored_session_id: 's-1' }
+    })
+    await expect(run({ confirmed: guard })).resolves.toBeNull()
+    await expect(run()).resolves.toBe('rt-1')
+
+    const [rejected, next] = createIds()
+    expect(rejected).toBeTruthy()
+    expect(next).toBeTruthy()
+    expect(next).not.toBe(rejected)
+  })
+
+  it('releases a refused canonical chat by session.detach, never session.close or delete', async () => {
+    const { methods, run } = await mountAliceDraftOverBob('m-other', 'sub-1')
+    const { guard } = guardFor({ ...ALICE, model: 'm-alice' })
+
+    await expect(run({ confirmed: guard })).resolves.toBeNull()
+    expect(methods()).toEqual([
+      ['alice', 'session.create'],
+      ['alice', 'session.detach']
+    ])
+    expect(vi.mocked(requestGatewayForAgent).mock.calls[1][3]).toEqual({ session_id: 'rt-1', subscription_id: 'sub-1' })
   })
 
   it('leaves an ordinary send unchanged when the backend reports no model', async () => {

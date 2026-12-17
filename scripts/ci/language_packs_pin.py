@@ -26,7 +26,7 @@ def gh_cli(method: str, path: str, **fields) -> Any:
             cmd += ["-F", f"{key}={str(value).lower()}"]
         else:
             cmd += ["-f", f"{key}={value}"]
-    out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True).stdout
+    out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, encoding="utf-8", timeout=60).stdout
     return json.loads(out) if out.strip() else {}
 
 
@@ -47,7 +47,7 @@ def open_pin_pr(gh: Gh, sha: str, version: str, summary: str, dry_run: bool = Fa
     if not _SHA.fullmatch(sha):
         raise ValueError("sha must be a full 40-character lowercase hex commit")
     if dry_run:
-        current = Path(ENTRY).read_text(encoding="utf-8")
+        current = Path(ENTRY).read_text(encoding="utf-8-sig")
     else:
         main = gh("GET", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
         entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=main)

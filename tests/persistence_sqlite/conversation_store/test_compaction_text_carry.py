@@ -2,6 +2,7 @@
 
 import pytest
 
+from persistence.conversation.messages import TranscriptView
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.compression import publish_compression_child
 from persistence.sqlite.conversation._store.messages import (
@@ -14,6 +15,7 @@ from persistence.sqlite.conversation._store.messages import (
 )
 from persistence.sqlite.conversation._store.sessions import create_session
 from persistence.sqlite.conversation._store.timeline import get_session_timeline
+from persistence.sqlite.conversation._store.transcript_paging import get_messages_page
 
 
 @pytest.mark.parametrize("mode", ["watermark", "covered", "rotation"])
@@ -60,3 +62,38 @@ def test_existing_split_is_folded_before_paging_but_repeats_and_edits_survive(tm
     assert [m["content"] for m in model] == ["check", "done", "check"]
     archive_and_compact(db, "s", [{"role": "user", "content": "edited", "timestamp": 1, "message_uid": "a" * 32}])
     assert [m["content"].strip() for m in get_messages(db, "s", include_compacted=True)] == [*expected, "edited"]
+
+def test_read_only_history_with_unindexed_slots_pages_the_original_once(tmp_path):
+    path = tmp_path / "state.db"
+    db = StoreHolder(path)
+    create_session(db, "s", source="cli")
+    append_message(db, "s", "user", "ask\n", timestamp=1, message_uid="a" * 32)
+    append_message(db, "s", "assistant", "working", timestamp=2)
+    archive_and_compact(db, "s", [])
+    append_message(db, "s", "user", "ask", timestamp=1, message_uid="a" * 32)
+    append_message(db, "s", "assistant", "done", timestamp=3)
+    db._execute_write(lambda conn: conn.execute("UPDATE messages SET display_order = NULL, display_identity = NULL"))
+    reader = StoreHolder(path, read_only=True)
+    last, more, cursor = get_messages_page(reader, "s", view=TranscriptView.DISPLAY, latest=True, limit=2)
+    assert more and cursor
+    first, more, _ = get_messages_page(reader, "s", view=TranscriptView.DISPLAY, latest=True, limit=2,
+                                      before_cursor=cursor)
+    assert not more
+    assert [m["content"] for m in first + last] == ["ask\n", "working", "done"]
+    assert [e["timestamp"] for e in get_session_timeline(reader, "s")["entries"]] == [1]
+
+
+def test_rotation_only_folds_old_stripped_copies_for_display(tmp_path):
+    db = StoreHolder(tmp_path / "state.db")
+    create_session(db, "s", source="cli")
+    append_message(db, "s", "user", "ask\n", timestamp=1, message_uid="a" * 32)
+    publish_compression_child(db, parent_session_id="s", child_session_id="child", source="cli",
+                              messages=[{"role": "assistant", "content": "working", "timestamp": 2}],
+                              require_compression_lease=False)
+    append_message(db, "child", "user", "ask", timestamp=1, message_uid="a" * 32)
+    for view in (TranscriptView.ACTIVE, TranscriptView.ALL, TranscriptView.DISPLAY):
+        rows, _, _ = get_messages_page(db, "child", view=view, include_ancestors=True)
+        expected = ["ask\n", "working"]
+        if view != TranscriptView.DISPLAY:
+            expected.append("ask")
+        assert [m["content"] for m in rows] == expected

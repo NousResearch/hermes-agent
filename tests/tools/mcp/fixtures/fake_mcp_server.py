@@ -167,6 +167,9 @@ class HttpFaultConfig:
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
     events_subscribe_error_code: int | None = None
+    # events/poll answers by the request's cursor (None for the first poll); any other cursor gets an empty
+    # page that keeps it. Keyed by cursor, so the refresh loop and a test polling at once see the same pages.
+    events_poll_pages: dict[Any, dict[str, Any]] = field(default_factory=dict)
     hold_stale_401_count: int = 0
     stale_401_rejected: int = 0
     _stale_401_all_arrived: threading.Event | None = None
@@ -256,7 +259,7 @@ class _FaultASGIWrapper:
                 return False
             return False
 
-        if self._state.handle_events_rpc and rpc_method in ("events/list", "events/subscribe", "events/unsubscribe"):
+        if self._state.handle_events_rpc and rpc_method in ("events/list", "events/subscribe", "events/unsubscribe", "events/poll"):
             payload = json.loads(raw_body.decode("utf-8"))
             req_id = payload.get("id", 1)
             params = payload.get("params") or {}
@@ -266,6 +269,11 @@ class _FaultASGIWrapper:
                     res = {"events": [{"name": "pr.merged", "description": "PR merged"}]}
                 else:
                     res = {"events": [{"name": "issue.opened", "description": "Issue opened"}], "nextCursor": "page-2"}
+                await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "result": res})
+                return True
+            if rpc_method == "events/poll":
+                res = self._state.events_poll_pages.get(
+                    params.get("cursor"), {"events": [], "cursor": params.get("cursor"), "hasMore": False})
                 await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "result": res})
                 return True
             if rpc_method == "events/subscribe":

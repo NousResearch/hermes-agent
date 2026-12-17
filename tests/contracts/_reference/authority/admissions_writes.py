@@ -240,6 +240,9 @@ class AdmissionWritesMixin:
                 return rows.record(row)
             if type(generation) is not int or row["status"] != "unknown" or row["generation"] != generation:
                 raise rows.stale("admission", admission_id)
+            worker = authority["workers"].get("admission-worker:" + str(admission_id))
+            if worker is not None and worker.get("detached_hold") is not None:
+                raise AuthorityRefusal("unknown_execution", detail="detached_worker_unverified")
             outcome = "interrupted"
             committed = captured is not None and row["owner_epoch"] == epoch
             if committed:

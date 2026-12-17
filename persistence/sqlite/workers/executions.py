@@ -28,7 +28,8 @@ from persistence.workers.delegations import (
     WorkerDelegationPayload, WorkerDelegationView, delegation_payload,
 )
 from persistence.workers.executions import (
-    AdmissionWorkerScope, ChildExecution, ChildReservation, DetachedWorkerReservation, WorkerAuxiliaryUsage, WorkerExecutionId,
+    AdmissionWorkerScope, ChildExecution, ChildReservation, DetachedHoldVerdict, DetachedWorkerHold,
+    DetachedWorkerReservation, WorkerAuxiliaryUsage, WorkerExecutionId,
     WorkerExecutionRecord, WorkerKind, WorkerMainUsage, WorkerStatus, WorkerTurnLease,
 )
 from persistence.workers.sessions import (
@@ -111,6 +112,21 @@ class SQLiteWorkerExecutionRepository:
             if not consistent():
                 raise AuthorityRefusal('storage_unavailable')
         return reservations
+
+    def detached_holds(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerHold, ...]:
+        from ._runtime_workers import read_detached_holds
+        holder = self._store.holder()
+        with refused(), holder.transcript_read_snapshot() as consistent:
+            with holder._read_ctx() as conn:
+                holds = read_detached_holds(conn, epoch)
+            if not consistent():
+                raise AuthorityRefusal('storage_unavailable')
+        return holds
+
+    def recheck_detached_hold(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId) -> DetachedHoldVerdict:
+        from ._runtime_workers import recheck_detached_hold as _recheck_detached_hold
+        with refused():
+            return _recheck_detached_hold(self._store.holder(), epoch=epoch, execution_id=execution_id)
 
     def register(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, kind: WorkerKind, adoption_secret: str, require_idle: bool = False) -> WorkerExecutionRecord:
         from ._executions import register_worker_execution

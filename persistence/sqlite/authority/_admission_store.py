@@ -433,6 +433,9 @@ def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, gene
             return _row(row)
         if type(generation) is not int or row['status'] != 'unknown' or row['generation'] != generation:
             raise AuthorityRefusal('stale_generation')
+        from ..workers._runtime_workers import detached_hold_for_admission
+        if detached_hold_for_admission(conn, admission_id) is not None:
+            raise AuthorityRefusal('unknown_execution', detail='detached_worker_unverified')
         outcome = 'interrupted'
         if _captured is not None and row['owner_epoch'] == epoch:
             outcome, stored = _captured

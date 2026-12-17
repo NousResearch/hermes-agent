@@ -728,17 +728,20 @@ async def recover_profile_native_sessions(runner, authority):
 
 
 def _start_detached_resumes(runner, authority):
-    if not getattr(authority, 'detached_resume_slots', None):
+    if not getattr(authority, 'detached_resume_slots', None) and not getattr(authority, 'detached_hold_slots', None):
         return
     from gateway.session_authorities import owner_scope
-    from gateway.session_detached_workers import start_reserved_resume_slots
+    from gateway.session_detached_workers import schedule_unverified_checks, start_reserved_resume_slots
     if (runner.session_runtime_descriptor['state'] == 'ready'
             and runner._running and not runner._draining
             and not runner.session_api.task.done() and not authority.retiring
             and any(candidate is authority for candidate in _authorities(runner))
             and authority.profile_id in runner.session_ticket_store.profile_ids):
         with owner_scope(authority):
-            start_reserved_resume_slots(authority)
+            if getattr(authority, 'detached_resume_slots', None):
+                start_reserved_resume_slots(authority)
+            if getattr(authority, 'detached_hold_slots', None):
+                schedule_unverified_checks(authority)
 
 
 def publish_gateway_runtime_ready(runner):

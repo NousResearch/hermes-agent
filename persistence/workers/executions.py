@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
-from typing import Mapping, NewType, Protocol, TypedDict, Unpack, runtime_checkable
+from typing import Literal, Mapping, NewType, Protocol, TypedDict, Unpack, runtime_checkable
 
 from ..authority.admissions import AdmissionId
 from ..authority.vocabulary import OwnerRule
@@ -29,6 +29,8 @@ __all__ = [
     "AdmissionWorkerScope",
     "ChildExecution",
     "ChildReservation",
+    "DetachedHoldVerdict",
+    "DetachedWorkerHold",
     "DetachedWorkerReservation",
     "WorkerAuxiliaryUsage",
     "WorkerExecutionId",
@@ -122,6 +124,31 @@ class DetachedWorkerReservation(TypedDict):
     socket: str
 
 
+class DetachedWorkerHold(TypedDict):
+    """Durable hold for a linked detached worker whose liveness check was inconclusive at boot."""
+
+    admission_id: AdmissionId
+    execution_id: WorkerExecutionId
+    session_id: SessionId
+    target_session_id: SessionId
+    generation: ExecutionGeneration
+    pid: int
+    birth: float
+    socket: str
+    first_detected_at: float
+    check_deadline_at: float
+
+
+@dataclass(frozen=True, slots=True)
+class DetachedHoldVerdict:
+    """Result of re-checking one durable unverified detached-worker hold."""
+
+    status: Literal["alive", "dead", "unverified", "missing"]
+    hold: DetachedWorkerHold | None = None
+    reservation: DetachedWorkerReservation | None = None
+    check_window_expired: bool = False
+
+
 class WorkerMainUsage(TypedDict, total=False):
     """A ``usage.main`` payload as the worker sends it (agent/turn_usage.py:264, agent/codex_runtime.py:144): any subset of these keys, each absent key absent from the digest."""
 
@@ -175,6 +202,14 @@ class WorkerExecutionRepository(WorkerSessionVerbs, WorkerCompressionRepository,
 
     def detached_reservations(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerReservation, ...]:
         """Read this profile's active detached reservations under the current epoch. No claims or secrets."""
+        ...
+
+    def detached_holds(self, *, epoch: AuthorityEpoch) -> tuple[DetachedWorkerHold, ...]:
+        """Read this profile's active durable holds for detached workers whose liveness was inconclusive."""
+        ...
+
+    def recheck_detached_hold(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId) -> DetachedHoldVerdict:
+        """Re-verify one held detached worker without releasing the hold on inconclusive checks or timeout."""
         ...
 
     def register(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, kind: WorkerKind, adoption_secret: str, require_idle: bool = False) -> WorkerExecutionRecord:

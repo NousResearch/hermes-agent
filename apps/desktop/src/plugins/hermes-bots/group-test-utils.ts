@@ -493,7 +493,6 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
   const { cn } = await import('@/lib/utils')
   const { randomUuid } = await import('@hermes/shared')
   const { LruCache } = await import('@/lib/lru-cache')
-  const { isImeComposing, isSubmitEnter } = await import('@/lib/ime')
 
   // The gateway Group Chat row's right-click menu (#143571) renders the real one.
   const { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuTrigger } =
@@ -512,6 +511,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     haptic: () => undefined,
     isEditableTarget: combo.isEditableTarget,
     isImeComposing: ime.isImeComposing,
+    isSubmitEnter: ime.isSubmitEnter,
     OVERLAY_SURFACE_SELECTOR: combo.OVERLAY_SURFACE,
     DictationStrip: PortalDictationStrip,
     useActiveComposerClaim,
@@ -550,8 +550,6 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
     Tip: ({ children }: { children: unknown }) => children,
     useGatewayActivationEpoch: () => 0,
     host,
-    isImeComposing,
-    isSubmitEnter,
     LruCache,
     randomUuid,
     CapabilitiesView: undefined,

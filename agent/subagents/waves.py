@@ -6,7 +6,7 @@ it. Every child is built up front, but it only starts once the call has a free s
 (units run on their own executors, so the bound has to live here, not in an executor). Waiting children are granted
 slots lowest waiting index first. Worker scheduling can reorder requests; only result order is guaranteed. A slot is
 freed when the child's worker has really exited (a timed-out child reports at once but keeps its slot while its
-abandoned worker unwinds and tears down, at most ``_ABANDONED_SLOT_HOLD_S``).
+abandoned worker unwinds and tears down). If every slot stays wedged, cancel queued work rather than oversubscribe.
 
 Two things can stop a waiting child from ever starting, and its result entry then says so (``status: cancelled``,
 ``not_started: true``):
@@ -32,7 +32,7 @@ from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 logger = logging.getLogger(__name__)
 _POLL_S = 0.5  # re-check a waiting child's own stop and the parent's at least this often
 # A timed-out child's entry lands while its abandoned worker still unwinds; its slot stays taken until the worker and
-# its deferred teardown finish, but never longer than this, so one wedged worker cannot starve the queue forever.
+# its deferred teardown finish. Bound the wait, not the lifetime of an occupied slot.
 _ABANDONED_SLOT_HOLD_S = 120.0
 
 
@@ -102,6 +102,8 @@ class WaveGate:
                     if busy < self.limit and i == min(self._waiting):
                         self._running.setdefault(unit, {})[i] = child
                         return None
+                    if len(self._held) >= self.limit and time.monotonic() >= max(h[1] for h in self._held.values()):
+                        return "Not started: timed-out workers still occupy every slot in this call."
                     self._cond.wait(_POLL_S)
             finally:
                 self._decided.add(i)
@@ -131,18 +133,13 @@ class WaveGate:
             self._cond.notify_all()
 
     def _reap_held(self) -> None:
-        """Free held slots whose worker exited (charging what it spent after its entry) or whose hold expired."""
-        now = time.monotonic()
-        for i, (exited, deadline, child, paid) in list(self._held.items()):
-            if exited.is_set():
-                accrued = getattr(child, "session_estimated_cost_usd", None)
-                if isinstance(accrued, (int, float)) and accrued > paid:
-                    self._spent += float(accrued) - paid
-            elif now < deadline:
+        """Only a worker's exit frees its slot. Account for late spend before admitting another child."""
+        for i, (exited, _, child, paid) in list(self._held.items()):
+            if not exited.is_set():
                 continue
-            else:
-                logger.warning("Delegated task %d: its timed-out worker is still running after %.0fs; freeing its "
-                               "slot anyway", i, _ABANDONED_SLOT_HOLD_S)
+            accrued = getattr(child, "session_estimated_cost_usd", None)
+            if isinstance(accrued, (int, float)) and accrued > paid:
+                self._spent += float(accrued) - paid
             del self._held[i]
 
     def _finish(self, unit: Hashable, i: int, entry: dict[str, Any], child: Any = None) -> list[Any]:

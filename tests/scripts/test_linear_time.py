@@ -11,7 +11,7 @@ def test_growth_with_coarse_clock(monkeypatch, power, should_pass):
 
     def scan(n):
         nonlocal elapsed
-        elapsed += (n ** power) * 0.0000001
+        elapsed += (n ** power) * 0.00004
         return n
 
     monkeypatch.setattr(linear_time.time, "thread_time", lambda: (elapsed // 0.015625) * 0.015625)

@@ -129,6 +129,17 @@ def test_groq_413_tpm_limit_is_not_parsed_as_context_window():
     assert get_context_length_from_provider_error(msg, 128_000) is None
 
 
+@pytest.mark.parametrize("unit", ["tokens per minute", "(TPM)", "tokens/min", "output tokens"])
+def test_quota_with_context_advice_is_not_a_window(unit):
+    from agent.model_metadata import get_context_length_from_provider_error as reported
+
+    quota = f"Request too large on {unit}: Limit 6000, Requested 36000."
+    window = "Maximum context length is 65536 tokens."
+    assert reported(f"{quota} Reduce context and retry.", 128_000) is None
+    assert reported(f"{quota} {window}", 128_000) == 65_536
+    assert reported(f"{window} {quota}", 128_000) == 65_536
+
+
 def test_rate_limit_words_beside_a_real_context_limit_keep_the_parse():
     from agent.model_metadata import parse_context_limit_from_error
 

@@ -1190,11 +1190,8 @@ def get_next_probe_tier(current_length: int) -> Optional[int]:
 
 
 def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
-    """Context limit quoted in a provider error ("maximum context length is 32768 tokens"), if any.
-    Bails out on output-cap or TPM wording without "context" so neither is cached as the window."""
+    """Parse a reported context window, never a separate TPM or output quota."""
     error_lower = error_msg.lower()
-    if any(p in error_lower for p in ("output limit", "output tokens", "output token", "tokens per minute", "(tpm)", "tokens/min")) and "context" not in error_lower:
-        return None
     patterns = (
         r'max_model_len\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM: "max_model_len 32768", "=32768", ": 32768", "(32768)", "is 32768"
         r'maximum model length\s*(?:is\s*)?[:=(]?\s*(\d{4,})',  # vLLM alt: "maximum model length 131072", "... is 131072"
@@ -1207,6 +1204,9 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
         # 32768" — anchor on the phrase so the input count isn't captured.
         r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
     )
+    if any(p in error_lower for p in ("output limit", "output token", "tokens per minute", "(tpm)", "tokens/min")):
+        # "Limit 6000 ... reduce context" is not a window. Require an explicit label.
+        patterns = (r"\bcontext\s*(?:length|size|window|limit)\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b",)
     for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
         limit = int(match.group(1))
         if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window

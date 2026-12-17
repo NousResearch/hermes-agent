@@ -28,13 +28,13 @@ interface Turn {
 
 const unchanged: TurnActivity = new Map()
 
-function initialRank(row: SessionInfo, listed: ReadonlySet<SessionInfo>, serverStartedAt: number | null): TurnRank {
+function initialRank(row: SessionInfo, listed: ReadonlySet<SessionInfo>, sendActivity: number | null): TurnRank {
   const activity = row.last_active ?? row.started_at
 
-  // Queue drains have no optimistic send. Their start can beat the persisted list delta.
-  return serverStartedAt === null
+  // Both local sends and queue drains can start before their list delta arrives.
+  return sendActivity === null
     ? { activity, projectPage: !listed.has(row) }
-    : { activity: Math.max(activity, serverStartedAt), projectPage: false }
+    : { activity: Math.max(activity, sendActivity), projectPage: false }
 }
 
 function needsOverride(row: SessionInfo, rank: TurnRank, listed: ReadonlySet<SessionInfo>) {
@@ -128,7 +128,7 @@ function sidebarTurnActivity(owner: string | null) {
         const prior = previous.get(chat)
         const continuing = prior && sameTurn(prior, admissionId, startedAt)
         const row = match ?? listedRow(chat)
-        const rank = continuing ? prior.rank : match && initialRank(match, listed, signal.serverStartedAt)
+        const rank = continuing ? prior.rank : match && initialRank(match, listed, signal.sendActivity)
 
         if (!rank) {
           continue

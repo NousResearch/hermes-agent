@@ -1,6 +1,10 @@
 import { atom } from 'nanostores'
 
+import { renderedRowIds } from '@/components/assistant-ui/thread/row-keys'
 import type { HermesReviewSnapshot, HermesReviewTargetMode } from '@/global'
+import { storedRendererRow } from '@/lib/chat-messages/stored-ids'
+import type { ChatMessage } from '@/lib/chat-messages/types'
+import { renderedReplyId, toRuntimeMessage } from '@/lib/chat-runtime'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 
 import type { SessionOwnerScope } from './session-request-router'
@@ -71,7 +75,13 @@ const PROMPT_LABEL_CHARS = 80
 
 export interface ReviewTurnRecord {
   runtimeId: string
+  /** The stored chat the turn settled in (null while a new chat had none yet). */
+  conversation?: null | string
+  /** The reply's renderer id when it settled: a live id, matched only while that bubble is on screen. */
   replyId?: string
+  /** The durable rows the settled reply stands for (its tool-only tail included). They survive the
+   *  live → stored re-key, a remount and a settle that happened off screen; the renderer id does not. */
+  replyRows?: readonly number[]
   id: string
   cwd: string
   /** The machine the turn ran on, bound when it started. */
@@ -158,8 +168,52 @@ export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string, 
   )
 }
 
+/** A message as the transcript renders it (assistant-ui's shape). */
+export interface ReplyMessage {
+  id: string
+  role?: string
+  content?: unknown
+  metadata?: { custom?: Record<string, unknown> }
+}
+
+const rowList = (value: unknown): number[] =>
+  Array.isArray(value) ? value.filter((row): row is number => typeof row === 'number' && Number.isInteger(row)) : []
+
+/** The durable rows one rendered message stands for: its own and its parts' source rows, the stored
+ *  row its renderer id was made from (a tool-only bubble has no other), and the non-prompt rows of a
+ *  turn receipt it carries. Row ids only: never its text, position or time. */
+export function replyRowsOf(message: ReplyMessage): number[] {
+  const custom = message.metadata?.custom
+  const prompts = new Set(rowList(custom?.turnUserRowIds))
+  const named = storedRendererRow(message.id)
+
+  const rows = [
+    ...renderedRowIds(message),
+    ...(named === undefined ? [] : [named]),
+    ...rowList(custom?.turnRowIds).filter(row => !prompts.has(row))
+  ]
+
+  return [...new Set(rows)]
+}
+
+/** What a settled turn's reply is: the bubble the transcript renders it as (a tool-only tail folds
+ *  into the bubble before it) and every durable row that bubble and its tail stand for. */
+export function settledReply(
+  messages: readonly ChatMessage[],
+  conversation: null | string
+): { conversation: null | string; id?: string; rows: number[] } {
+  const id = renderedReplyId(messages)
+  const start = id === undefined ? -1 : messages.findLastIndex(message => message.id === id)
+  const group = start < 0 ? [] : messages.slice(start)
+
+  return { conversation, id, rows: [...new Set(group.flatMap(message => replyRowsOf(toRuntimeMessage(message))))] }
+}
+
 /** The runtime's turn settled: snapshot where it ended (after its start snapshot, never before). */
-export function endReviewTurn(runtimeId: string, replyId?: string): Promise<void> {
+export function endReviewTurn(
+  runtimeId: string,
+  reply: { conversation?: null | string; id?: string; rows?: readonly number[] } = {}
+): Promise<void> {
   const id = openTurnByRuntime.get(runtimeId)
   const record = id ? $reviewTurnRecords.get().find(candidate => candidate.id === id) : undefined
 
@@ -173,18 +227,106 @@ export function endReviewTurn(runtimeId: string, replyId?: string): Promise<void
 
   startByTurn.delete(id)
 
-  return started.then(async () => patchTurn(id, { replyId, end: await snapshotOf(record.owner, record.cwd) }))
+  return started.then(async () =>
+    patchTurn(id, {
+      conversation: reply.conversation ?? null,
+      replyId: reply.id,
+      replyRows: reply.rows ?? [],
+      end: await snapshotOf(record.owner, record.cwd)
+    })
+  )
 }
 
-/** Old transcript actions must never fall back to the current working tree. */
+/** The transcript a reply link is drawn in: its chat, the machine running it, and its folder. */
+export interface ReplyScope {
+  conversation: null | string
+  cwd: null | string
+  owner: ReviewGitOwner
+  runtimeId: null | string
+}
+
+const inScope = (record: ReviewTurnRecord, scope: ReplyScope): boolean =>
+  record.cwd === scope.cwd &&
+  sameGitOwner(record.owner, scope.owner) &&
+  (record.conversation ? record.conversation === scope.conversation : record.runtimeId === scope.runtimeId)
+
+const replyIndexCache = new WeakMap<
+  readonly ReplyMessage[],
+  WeakMap<readonly ReviewTurnRecord[], Map<string, Map<string, ReviewTurnRecord>>>
+>()
+
+/** Each in-scope record's reply bubble: the LAST assistant message carrying any of its durable rows
+ *  (one reply per turn, however hydration splits it), else, while its live bubble is still on screen,
+ *  that renderer id. A message two records claim is nobody's. Cached per transcript and record list. */
+function replyIndex(
+  records: readonly ReviewTurnRecord[],
+  scope: ReplyScope,
+  messages: readonly ReplyMessage[]
+): Map<string, ReviewTurnRecord> {
+  const byRecords = replyIndexCache.get(messages) ?? new WeakMap()
+  replyIndexCache.set(messages, byRecords)
+  const byScope = byRecords.get(records) ?? new Map<string, Map<string, ReviewTurnRecord>>()
+  byRecords.set(records, byScope)
+  const scopeKey = JSON.stringify([scope.conversation, scope.cwd, scope.owner, scope.runtimeId])
+  const cached = byScope.get(scopeKey)
+
+  if (cached) {
+    return cached
+  }
+
+  const lastByRow = new Map<number, number>()
+
+  messages.forEach((message, index) => {
+    if (message.role === 'assistant') {
+      for (const row of replyRowsOf(message)) {
+        lastByRow.set(row, index)
+      }
+    }
+  })
+
+  const index = new Map<string, ReviewTurnRecord>()
+  const claimed = new Set<string>()
+
+  for (const record of records) {
+    if (!inScope(record, scope)) {
+      continue
+    }
+
+    const at = Math.max(-1, ...(record.replyRows ?? []).map(row => lastByRow.get(row) ?? -1))
+
+    const id =
+      at >= 0
+        ? messages[at]!.id
+        : record.replyId && messages.some(message => message.id === record.replyId)
+          ? record.replyId
+          : undefined
+
+    if (id === undefined) {
+      continue
+    }
+
+    if (claimed.has(id)) {
+      index.delete(id)
+    } else {
+      claimed.add(id)
+      index.set(id, record)
+    }
+  }
+
+  byScope.set(scopeKey, index)
+
+  return index
+}
+
+/** The recorded turn whose reply is `messageId` in this transcript. Old transcript actions must never
+ *  fall back to the current working tree. */
 export function recordedTurnForMessage(
   records: readonly ReviewTurnRecord[],
-  runtimeId: null | string,
-  cwd: null | string,
-  replyId: string
+  scope: ReplyScope,
+  messages: readonly ReplyMessage[],
+  messageId: string
 ): ReviewTurnPin | null {
-  const matches = records.filter(r => r.runtimeId === runtimeId && r.cwd === cwd && r.replyId === replyId)
-  const record = matches.length === 1 ? matches[0] : null
+  const record = replyIndex(records, scope, messages).get(messageId)
 
   return record && record.start?.tree !== record.end?.tree ? turnPin(record, records) : null
 }

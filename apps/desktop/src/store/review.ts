@@ -5,7 +5,6 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo, HermesReviewTargetMode } from '@/global'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
-import { renderedReplyId } from '@/lib/chat-runtime'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -26,6 +25,7 @@ import {
   reviewPinSpec,
   reviewRepoKey,
   runtimeGitOwner,
+  settledReply,
   turnGitOwner
 } from './review-range'
 import { $activeSessionId, $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
@@ -1123,7 +1123,7 @@ $sessionStates.subscribe(states => {
       }
     } else if (!state.busy && wasBusy) {
       awaitingTurnCwd.delete(runtimeId)
-      void endReviewTurn(runtimeId, renderedReplyId(state.messages ?? []))
+      void endReviewTurn(runtimeId, settledReply(state.messages ?? [], state.storedSessionId ?? null))
     }
   }
 

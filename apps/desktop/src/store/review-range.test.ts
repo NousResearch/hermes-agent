@@ -92,10 +92,14 @@ describe('a past turn', () => {
       await flush()
     }
     const records = $reviewTurnRecords.get()
-    expect(recordedTurnForMessage(records, 'rt', '/repo', 'first')).toMatchObject({ base: tree(1), head: tree(2) })
-    expect(recordedTurnForMessage(records, 'other', '/repo', 'first')).toBeNull()
-    expect(recordedTurnForMessage(records, 'rt', '/other', 'first')).toBeNull()
-    expect(recordedTurnForMessage(records, 'rt', '/repo', 'missing')).toBeNull()
+    const shown = [{ id: 'first', role: 'assistant' }, { id: 'missing', role: 'assistant' }]
+    const scope = (runtimeId: string, cwd: string) => ({ conversation: null, cwd, owner: null, runtimeId })
+    const linked = (runtimeId: string, cwd: string, id: string) =>
+      recordedTurnForMessage(records, scope(runtimeId, cwd), shown, id)
+    expect(linked('rt', '/repo', 'first')).toMatchObject({ base: tree(1), head: tree(2) })
+    expect(linked('other', '/repo', 'first')).toBeNull()
+    expect(linked('rt', '/other', 'first')).toBeNull()
+    expect(linked('rt', '/repo', 'missing')).toBeNull()
   })
 
   it('pins exactly that turn after later turns ran, and says so when its snapshot is gone', async () => {

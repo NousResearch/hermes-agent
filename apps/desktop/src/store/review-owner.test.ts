@@ -140,7 +140,10 @@ describe('turn review on two machines with the same checkout path', () => {
     expect(pin).toMatchObject({ base: tree('east', 2), changedBefore: false, head: tree('east', 3), owner: east })
 
     // Transcript link: the reply's recorded turn, bound to its owner.
-    expect(recordedTurnForMessage(records, 'rt-east', '/repo', 'reply-east two')).toEqual(pin)
+    const eastScope = { conversation: null, cwd: '/repo', owner: east, runtimeId: 'rt-east' }
+    const shown = [{ id: 'reply-east two', role: 'assistant' }]
+    expect(recordedTurnForMessage(records, eastScope, shown, 'reply-east two')).toEqual(pin)
+    expect(recordedTurnForMessage(records, { ...eastScope, owner: west }, shown, 'reply-east two')).toBeNull()
 
     pinReviewRange(pin)
     await flush()
@@ -216,8 +219,10 @@ describe('turn review on two machines with the same checkout path', () => {
     await flush()
     await flush()
     const records = $reviewTurnRecords.get()
-    expect(recordedTurnForMessage(records, 'rt-east', '/repo', 'sealed')).toMatchObject({ owner: east })
-    expect(recordedTurnForMessage(records, 'rt-east', '/repo', 'tools')).toBeNull()
+    const eastScope = { conversation: null, cwd: '/repo', owner: east, runtimeId: 'rt-east' }
+    const shown = [{ id: 'sealed', role: 'assistant' }, { id: 'tools', role: 'assistant' }]
+    expect(recordedTurnForMessage(records, eastScope, shown, 'sealed')).toMatchObject({ owner: east })
+    expect(recordedTurnForMessage(records, eastScope, shown, 'tools')).toBeNull()
     pinReviewRange(turnPin(records[0], records)!)
     await openReviewForPath('/repo/new.ts')
     expect($reviewPin.get()).toBeNull()

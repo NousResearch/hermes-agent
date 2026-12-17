@@ -18,3 +18,10 @@ export function storedRendererId(message: SessionMessage, kind: string): string 
 
   return typeof uid === 'string' && uid ? `history-synthetic-${kind}-uid-${encodeURIComponent(uid)}` : undefined
 }
+
+/** The stored row a `storedRendererId` was made from (a tool-only bubble's only durable identity). */
+export function storedRendererRow(id: string): number | undefined {
+  const row = /^history-synthetic-[a-z]+-row-(\d+)$/.exec(id)?.[1]
+
+  return row === undefined ? undefined : Number(row)
+}

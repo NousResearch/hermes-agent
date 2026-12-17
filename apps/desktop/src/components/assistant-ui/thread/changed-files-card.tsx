@@ -1,3 +1,4 @@
+import { useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
 import { type FC, useMemo } from 'react'
 
@@ -13,17 +14,28 @@ import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
 import { openReviewForPath, pinReviewRange, revealCurrentChanges, revealReview } from '@/store/review'
-import { $reviewTurnRecords, recordedTurnForMessage } from '@/store/review-range'
+import { $reviewTurnRecords, recordedTurnForMessage, runtimeGitOwner, turnPin } from '@/store/review-range'
+import { $runtimeSessionOwnersVersion } from '@/store/session-runtime-owners'
 
-/** Leave just a link on earlier replies, not another expanded list of files. */
-export const PastTurnReview: FC<{ replyId: string }> = ({ replyId }) => {
+/** Leave just a link on earlier replies, not another expanded list of files. The reply is found by the
+ *  durable rows its turn recorded, in this chat on this machine, so the link survives the live reply
+ *  becoming its stored rows, a remount, and a turn that settled while another chat was on screen. */
+export const PastTurnReview: FC<{ messageId: string }> = ({ messageId }) => {
   const view = useSessionView()
   const target = useComposerScope().target
   const { t } = useI18n()
   const runtimeId = useStore(view.$runtimeId)
+  const conversation = useStore(view.$transcriptStoredId)
   const cwd = useStore(view.$cwd)?.trim() || null
   const records = useStore($reviewTurnRecords)
-  const pin = recordedTurnForMessage(records, runtimeId, cwd, replyId)
+  useStore($runtimeSessionOwnersVersion)
+  const scope = { conversation, cwd, owner: runtimeGitOwner(runtimeId), runtimeId }
+  // A primitive per transcript change: the streaming tail never re-renders the links above it.
+  const turnId = useAuiState(
+    s => recordedTurnForMessage(records, scope, s.thread.messages, messageId)?.turnId ?? null
+  )
+  const record = turnId ? records.find(candidate => candidate.id === turnId) : undefined
+  const pin = record ? turnPin(record, records) : null
 
   if (!pin) {
     return null

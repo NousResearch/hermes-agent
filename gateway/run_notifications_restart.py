@@ -25,13 +25,25 @@ from typing import Optional
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.run_shutdown import _send_error, _send_failed
+from gateway.run_shutdown import _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown_home_notice import lifecycle_metadata
 
 logger = logging.getLogger("gateway.run")
 
 # Long enough for a slow drain plus a platform's reconnect ladder; short enough that a requester
 # whose platform never comes back is not answered hours later.
 _RESTART_NOTICE_TTL_SECONDS = 30 * 60
+
+
+def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_id, thread_id) -> tuple:
+    """Notice-dedupe key for one SERVED profile's home channel.
+
+    A secondary uses the ``<profile>:<platform>`` key convention the runtime status already
+    stamps in ``gateway_state.json``; the launch profile keeps the bare platform value so a
+    marker written before this change still matches its delivered targets.
+    """
+    return _notice_target_key(
+        platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
 
 
 def _notice_expired(path) -> bool:
@@ -122,7 +134,8 @@ class GatewayRestartNoticeMixin:
                     metadata[field] = str(data[field])
         result = await transport.send(
             platform, str(chat_id), t("gateway.startup.restarted"),
-            metadata=_non_conversational_metadata(metadata, platform=platform),
+            metadata=_non_conversational_metadata(
+                lifecycle_metadata(platform.value, metadata), platform=platform),
         )
         # adapter.send() catches provider errors (e.g. "Chat not found") and returns
         # SendResult(success=False) rather than raising, so inspect the result before claiming success.

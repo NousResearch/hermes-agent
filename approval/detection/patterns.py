@@ -77,6 +77,47 @@ _CREDENTIAL_UPLOAD_DESCRIPTION = "upload a secret or credential file via curl/wg
 # flag, so a long run that never reaches the subcommand fails in linear time instead of holding the
 # GIL for minutes (#129281). Whole groups still backtrack to expose the target flag or verb.
 _GLOBAL_FLAGS = r'(?:-\S++(?:\s++(?!-\S)\S++)?\s++)*'
+def _quoted_word(word: str) -> str:
+    """Match *word* with shell quote characters allowed anywhere inside or around it."""
+    q = r'["\']*+'
+    return q + q.join(re.escape(ch) for ch in word) + q
+
+
+def _quoted_flag_prefix(prefix: str, rest: str) -> str:
+    """Match *prefix* plus any prefix of *rest* (argparse long-option abbreviation), quotes allowed anywhere."""
+    q = r'["\']*+'
+    tail = ""
+    for ch in reversed(rest):
+        tail = f"(?:{q}{re.escape(ch)}{tail})?+"
+    return q + q.join(re.escape(ch) for ch in prefix) + tail + q
+
+
+# `hermes gateway setup` path. Anchored at `_CMDPOS` with the same program forms as
+# `approval.detection.config_set` (`hermes`/`ai.hermes`/path-qualified binaries and `python -m hermes_cli.main`),
+# so quoted prose (`grep "hermes gateway setup"`, `git commit -m "..."`) stays ungated. Before `gateway`:
+# global flags, one shell word each (quoted values may hold spaces: `-p " work "`). Between `gateway` and
+# `setup`: `-p`/`--profile` (stripped by `_parser.scan_profile_flag` anywhere before `--`) and `--accept-hooks`
+# (attached to `gateway_parser`, including argparse prefix abbreviations down to `--a`) in any order, then
+# optional `--`; both the option run and `--` are possessive so the scan stays linear.
+_SHELL_WORD = r'(?:[^\s"\']++|"[^"]*+"|\'[^\']*+\')++'
+_HERMES_ASSIGN_WORD = r'''(?:[^\s'"]++|'[^']*+'|"[^"]*+")*+'''
+_HERMES_PROGRAM = (
+    r'(?>(?:\w++=' + _HERMES_ASSIGN_WORD + r'[ \t]++)*)'
+    r'(?:(?:(?:[a-z]:)?[^\s:]*?/)?(?:ai\.)?hermes(?:\.exe)?\b'
+    r'|(?:(?:[a-z]:)?[^\s:]*?/)?python[0-9.]*(?:\.exe)?\b[ \t]++'
+    r'(?:-[^\s]++[ \t]++)*?' + _quoted_word("-m") + r'[ \t]*+' + _quoted_word("hermes_cli.main") + r'(?![\w.-]))'
+)
+_HERMES_FLAGS = r'(?:(?=["\']*+-)' + _SHELL_WORD + r'(?:[ \t]++(?!["\']*+-)' + _SHELL_WORD + r')?[ \t]++)*'
+_PROFILE_FLAG_NAME = r'(?:' + _quoted_word("-p") + r'|' + _quoted_word("--profile") + r')'
+_GATEWAY_PROFILE_OPT = (
+    r'(?:(?=' + _PROFILE_FLAG_NAME + r'=)' + _SHELL_WORD
+    + r'|(?=' + _PROFILE_FLAG_NAME + r'[ \t])' + _SHELL_WORD + r'[ \t]++' + _SHELL_WORD + r')'
+)
+_ACCEPT_HOOKS_OPT = _quoted_flag_prefix("--a", "ccept-hooks") + r'(?=[ \t])'
+_HERMES_GATEWAY_FLAGS = (
+    r'(?:(?:' + _GATEWAY_PROFILE_OPT + r'|' + _ACCEPT_HOOKS_OPT + r')[ \t]++)*+'
+    r'(?:' + _quoted_word("--") + r'[ \t]++)?+'
+)
 # macOS: /etc, /var, /tmp, /home are symlinks to /private/*, so /private/etc/sudoers would bypass a plain
 # "/etc/" check. Match both forms.
 _MACOS_PRIVATE_SYSTEM_PATH = r'/private/(?:etc|var|tmp|home)/'
@@ -899,6 +940,16 @@ DANGEROUS_PATTERNS = [
     (r'ssh host poweroff', _SSH_REMOTE_POWER_DESCRIPTION),
 ]
 
+# Rules for hermes's own setup commands. Detection checks them after every other rule, check and command variant
+# (_last_pattern_descriptions), so a command that anything else flags keeps that finding's key: approval keys on the
+# first finding, and approving a setup command for the session must not cover anything else in the same command.
+_LAST_PATTERNS = [
+    # Messaging setup changes who can reach the agent.
+    (_CMDPOS + _HERMES_PROGRAM + r'[ \t]++' + _HERMES_FLAGS
+     + _quoted_word("gateway") + r'[ \t]++' + _HERMES_GATEWAY_FLAGS + _quoted_word("setup") + r'(?![\w-])',
+     "configure a messaging platform (changes who can reach the agent)"),
+]
+
 
 _PIPE_REMOTE_TO_SHELL_DESCRIPTION = "pipe remote content to shell"
 _CUSTOM_MATCHERS = {
@@ -912,6 +963,7 @@ DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
     for p, d in DANGEROUS_PATTERNS
 ]
+_LAST_PATTERNS_COMPILED = [(re.compile(p, _RE_FLAGS), d) for p, d in _LAST_PATTERNS]
 # Dynamic-word rules look for glob/brace characters, which are ordinary data inside quotes
 # (`find . -name 'log-del*'`), so they scan the quote-masked variant like the positionless hardline rules.
 _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS = frozenset({
@@ -1833,8 +1885,8 @@ def _quoted_text_is_executed(variant: str, pattern_re: "re.Pattern[str] | _PipeR
 
 def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = None):
     """Yield the description (= pattern key) of every dangerous match, in detection order; may repeat.
-    *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag and
-    gateway-splice checks, which no content rule is."""
+    *only* restricts the scan to those pattern rules and skips the parser-limit, execution-flag,
+    gateway-splice and _LAST_PATTERNS checks, which no content rule is."""
     if _command_parser_limit_exceeded(command):
         if only is None:
             yield _PARSER_LIMIT_DESCRIPTION
@@ -1848,9 +1900,11 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
     patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
         (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
     ]
+    lowered_variants: list[str] = []
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
         command_lower = _lower_preserving_flags(command_variant)
+        lowered_variants.append(command_lower)
         masked_lower: str | None = None
         for pattern_re, description in patterns:
             if description in _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS or description == _PS_PIPE_ALIAS_DESCRIPTION:
@@ -1884,6 +1938,15 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         yield _GATEWAY_LIFECYCLE_SPLICE_DESCRIPTION
     if _HIDDEN_VARIATION_SELECTOR_RE.search(command):
         yield _INVISIBLE_UNICODE_DESCRIPTION
+    yield from _last_pattern_descriptions(lowered_variants)
+
+
+def _last_pattern_descriptions(lowered_variants: list[str]):
+    """Yield the description of every _LAST_PATTERNS rule that a lowered command variant matches."""
+    for command_lower in lowered_variants:
+        for pattern_re, description in _LAST_PATTERNS_COMPILED:
+            if pattern_re.search(command_lower):
+                yield description
 
 
 def detect_dangerous_command(command: str) -> tuple:

@@ -589,11 +589,14 @@ def _wizard_post_setup() -> None:
 # A system unit's start/install adopts its HERMES_HOME; the platform loop and post-setup checks after
 # it must run for this home, so each service call restores it on return, not at the dispatcher's end.
 @separate_service_operations()
-def gateway_setup():
+def gateway_setup(args=None):
     """Interactive setup for messaging platforms + gateway service."""
     if _gw().is_managed():
         _gw().managed_error("run gateway setup")
         return
+    if getattr(args, "platform", None):
+        from hermes_cli.gateway_setup_direct import run_platform_setup
+        sys.exit(run_platform_setup(args))
 
     print()
     for banner_line in _WIZARD_BANNER:

@@ -1,0 +1,11 @@
+{
+  "jobs": [
+    {
+      "id": "topicdigest01",
+      "name": "Weekday topic digest",
+      "schedule": "0 8 * * 1-5",
+      "deliver": "local",
+      "prompt": "Write today's digest for these topics: AI agent tooling, local inference runtimes. Search for developments from the last 24 hours, skip anything already covered in earlier digests, and give at most five numbered items with one source link each. End with the topics that had nothing material. Edit this task to change the topics."
+    }
+  ]
+}

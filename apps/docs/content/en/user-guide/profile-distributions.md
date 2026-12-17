@@ -293,6 +293,18 @@ When omitted, the defaults above apply — which is what most distributions want
 
 ## For installers: using a distribution
 
+### Start from a bundled starter agent
+
+Hermes ships a few reviewed starter agents as distributions. Browse and preview them offline:
+
+```bash
+hermes profile starters                 # list them
+hermes profile starters topic-digest    # example result, needs, model cost, every scheduled task
+hermes profile install starter:topic-digest
+```
+
+The preview runs nothing. Installing creates a new `topic-digest` agent; its scheduled tasks arrive paused until you resume them with `hermes -p topic-digest cron resume <id>`, and your current agent is left as it was.
+
 ### Install
 
 ```bash

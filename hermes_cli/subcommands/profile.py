@@ -141,9 +141,11 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
     profile_install = profile_subparsers.add_parser(
         "install", help="Install a profile distribution from a git URL or local directory",
         description="Install a Hermes profile distribution. SOURCE can be a git URL "
-            "(github.com/user/repo, https://..., git@...) or a local "
-            "directory containing distribution.yaml at its root.")
-    profile_install.add_argument("source", help="Distribution source (git URL or local directory)")
+            "(github.com/user/repo, https://..., git@...), a local "
+            "directory containing distribution.yaml at its root, or starter:<name> "
+            "for a starter agent bundled with Hermes (see `hermes profile starters`).")
+    profile_install.add_argument(
+        "source", help="Distribution source (git URL, local directory, or starter:<name>)")
     profile_install.add_argument(
         "--name", dest="install_name", metavar="NAME",
         help="Override profile name (default: read from manifest)")
@@ -155,6 +157,13 @@ def build_profile_parser(subparsers, *, cmd_profile: Callable) -> None:
         help="Overwrite an existing profile of the same name (user data preserved)")
     profile_install.add_argument(
         "-y", "--yes", action="store_true", help="Skip manifest preview confirmation")
+
+    profile_starters = profile_subparsers.add_parser(
+        "starters", help="Browse starter agents bundled with Hermes and preview one before adopting it",
+        description="Without NAME, list the bundled starter agents. With NAME, show its example "
+            "result, the accounts it needs, its model cost and the full text and schedule of each "
+            "task. Previewing installs, schedules and runs nothing.")
+    profile_starters.add_argument("starter", nargs="?", metavar="NAME", help="Starter agent to preview")
 
     profile_update = profile_subparsers.add_parser(
         "update", help="Re-pull a distribution and apply updates (user data preserved)",

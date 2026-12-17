@@ -296,7 +296,8 @@ def _refresh_runtime(skip_msg: str, profile: Optional[str] = None) -> None:
     Never raises — the file operation already succeeded."""
     def refresh() -> None:
         # A resumed download may finish on a different request's worker.
-        with _config_profile_scope(profile):
+        # Stop must not land between the refresh's shutdown and forced restart.
+        with _config_profile_scope(profile), _server_control():
             bootstrap.refresh_local_runtime()
 
     _quiet(refresh, None, debug=skip_msg)
@@ -1177,5 +1178,5 @@ async def local_models_sideload(body: SideloadBody):
             os.symlink(src, dest)   # cross-volume fallback
         except OSError:
             await run_in_threadpool(shutil.copyfile, src, dest)
-    _refresh_runtime("post-sideload runtime refresh skipped")
+    await run_in_threadpool(_refresh_runtime, "post-sideload runtime refresh skipped")
     return {"ok": True, "model_id": dest.stem}

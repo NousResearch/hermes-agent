@@ -1572,6 +1572,15 @@ button,
   user-select: text;
 }
 
+/* The thinking / tool-group disclosure header is a <button> too, so the
+   kill rule above made a reply's first line unselectable while later prose
+   lines selected fine. Header text joins the selectable set; real controls
+   elsewhere keep user-select: none. */
+[data-slot='disclosure-row-toggle'] {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-edit'],
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-expand'],
 [data-slot='aui_user-message-root'] [data-slot='aui_user-touch-pin'] {

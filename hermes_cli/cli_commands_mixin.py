@@ -1554,6 +1554,30 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         if self._apply_tui_skin_style():
             print(f"  {_t('skin.colors_updated')}")
 
+    def _handle_language_command(self, cmd: str):
+        """Handle /language [id|auto] — list languages (no install) or switch, installing the pack first."""
+        from agent.i18n import get_language, language_options
+        from hermes_cli.config_language import (DISPLAY_LANGUAGE_KEY, LanguageSelectionError,
+                                                resolve_display_language, select_display_language)
+        choice = _command_arg(cmd).strip()
+        if not choice:
+            resolve_display_language("en")  # discovery only, so installed packs are listed
+            current = get_language()
+            print(f"\n  Display language: {current}\n  Available:")
+            for opt in language_options():
+                marker = " ●" if opt["id"] == current else "  "
+                origin = "" if opt["source"] == "bundled" else f" ({opt['source']})"
+                print(f"   {marker} {opt['id']} — {opt['endonym']}{origin}")
+            return print("\n  Usage: /language <id>  (auto = follow the system language)\n")
+        try:
+            lang = select_display_language("" if choice.lower() == "auto" else choice)
+        except LanguageSelectionError as exc:
+            return print(f"  {exc}")
+        saved = _save(DISPLAY_LANGUAGE_KEY, lang)
+        from agent.i18n import reset_language_cache
+        reset_language_cache()
+        print(f"  Display language set to {lang or 'auto'}" + (" (saved)" if saved else ""))
+
     def _compose_in_editor(self, initial_text: str = "") -> str:
         """Open ``$VISUAL``/``$EDITOR`` on a temp markdown file and return the saved buffer with
         ``#!`` comment lines stripped; "" if the editor failed or the buffer was left empty.

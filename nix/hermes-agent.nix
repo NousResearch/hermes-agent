@@ -299,6 +299,9 @@ stdenv.mkDerivation (finalAttrs: {
     PYTHONPATH=${agentBuilderSrc} ${python}/bin/python3 -m scripts.build.agent \
       --inputs ${agentInputsFile} --out "$out"
 
+    # Picker discovery must work offline, before any plugin has been installed.
+    ln -s ${lib.cleanSource ../plugin-catalog} "$out/share/hermes-agent/plugin-catalog"
+
     # Native wrappers retain Nix's PATH policy. Names, executable
     # sources and resource bindings come from the builder, not another table.
     makeAgentWrapper() {

@@ -19,6 +19,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -28,18 +29,18 @@ from agent.i18n_languages import language_options
 
 logger = logging.getLogger(__name__)
 
-# Bundled catalogs (compat: tests and the parity check iterate this). ``supported_languages()`` is the
-# live set including overlay and pack languages.
-SUPPORTED_LANGUAGES: tuple[str, ...] = (
-    "en", "zh", "zh-hant", "ja", "de", "es", "fr", "tr", "uk",
-    "af", "ko", "it", "ga", "pt", "ru", "hu", "ar",
-)
+# Bundled catalogs: English only. Every other first-party language ships as an official catalog pack
+# installed on demand; ``supported_languages()`` is the live set (bundled ∪ overlay ∪ packs ∪ offered).
+SUPPORTED_LANGUAGES: tuple[str, ...] = ("en",)
 DEFAULT_LANGUAGE = "en"
+# Catalog tiers that may offer a language pack, preferred first when several entries offer one language.
+_OFFERING_TIERS: tuple[str, ...] = ("official", "community")
 
 # Natural aliases so "chinese" / "zh-CN" / "jp" hit the right catalog instead of
 # silently falling back to English. Bare "chinese" defaults to Simplified;
 # Taiwan/HK/Macau tags route to the distinct Traditional catalog. pt-br shares
-# the pt catalog unless a pack supplies a real pt-br one (a supplied id always wins over an alias).
+# the pt catalog unless a pack supplies a real pt-br one (a supplied id always wins over an alias; an
+# alias whose target is not supplied falls back to the target's base).
 _LANGUAGE_ALIASES: dict[str, str] = {
     "english": "en", "en-us": "en", "en-gb": "en",
     "chinese": "zh", "mandarin": "zh", "zh-cn": "zh", "zh-hans": "zh", "zh-sg": "zh",
@@ -56,11 +57,21 @@ _LANGUAGE_ALIASES: dict[str, str] = {
     "italian": "it", "italiano": "it", "it-it": "it", "it-ch": "it",
     "irish": "ga", "gaeilge": "ga", "ga-ie": "ga",
     "portuguese": "pt", "português": "pt", "portugues": "pt",
-    "pt-pt": "pt", "pt-br": "pt", "brazilian": "pt", "brasileiro": "pt",
+    "pt-pt": "pt", "brazilian": "pt-br", "brasileiro": "pt-br", "português brasileiro": "pt-br",
     "russian": "ru", "русский": "ru", "ru-ru": "ru",
     "hungarian": "hu", "magyar": "hu", "hu-hu": "hu",
     "arabic": "ar", "العربية": "ar",
     "ar-sa": "ar", "ar-eg": "ar", "ar-ae": "ar", "ar-ma": "ar", "ar-dz": "ar",
+    "norwegian": "nb", "no": "nb", "nb-no": "nb", "no-no": "nb", "bokmål": "nb", "bokmal": "nb", "norsk": "nb",
+    "nynorsk": "nn", "nn-no": "nn",
+    "czech": "cs", "čeština": "cs", "cestina": "cs", "cs-cz": "cs",
+    "catalan": "ca", "català": "ca", "catala": "ca", "ca-es": "ca",
+    "greek": "el", "ελληνικά": "el", "el-gr": "el",
+    "hebrew": "he", "עברית": "he", "iw": "he", "he-il": "he",
+    "vietnamese": "vi", "tiếng việt": "vi", "tieng viet": "vi", "vi-vn": "vi",
+    "polish": "pl", "polski": "pl", "pl-pl": "pl",
+    "swedish": "sv", "svenska": "sv", "sv-se": "sv",
+    "thai": "th", "ไทย": "th", "th-th": "th",
 }
 
 # (home, lang) -> merged catalog (packs over overlay over bundled). home -> supported tuple.
@@ -92,9 +103,9 @@ def _current_home() -> str:
     return str(get_hermes_home())
 
 
-def supported_languages(home: str | None = None) -> tuple[str, ...]:
-    """Every language some layer supplies for the current profile home: bundled ∪ user overlay ∪ plugin
-    packs, ``en`` first then sorted. Cached until :func:`reset_language_cache`."""
+def installed_languages(home: str | None = None) -> tuple[str, ...]:
+    """Languages some local layer supplies for the profile home (bundled ∪ user overlay ∪ plugin packs),
+    ``en`` first then sorted — what ``t()`` can render. Cached until :func:`reset_language_cache`."""
     home = home or _current_home()
     with _catalog_lock:
         cached = _supported_cache.get(home)
@@ -107,6 +118,50 @@ def supported_languages(home: str | None = None) -> tuple[str, ...]:
     return result
 
 
+@dataclass(frozen=True)
+class OfferedPack:
+    """The catalog entry that offers one language: its name, tier and declared surfaces."""
+    entry: str
+    tier: str
+    surfaces: tuple[str, ...]
+
+
+@lru_cache(maxsize=1)
+def offered_language_packs() -> dict[str, OfferedPack]:
+    """Per language, the pinned, non-default in-tree catalog entry that explicitly declares it
+    (``provides_locales`` / ``locale_surfaces``) — languages installable on demand. When entries overlap
+    the better tier wins (official > verified > community), then the first by file name. English is
+    never offered: it is bundled and never downloads. The in-tree catalog only changes with the checkout,
+    so this is read once per process, lazily (never at import, never from ``t()``)."""
+    offered: dict[str, OfferedPack] = {}
+    entries = [e for e in _language_pack_entries() if e.tier in _OFFERING_TIERS and not e.default and e.sha]
+    for entry in sorted(entries, key=lambda e: _OFFERING_TIERS.index(e.tier)):  # stable: file order within a tier
+        surfaces = tuple(s for s in i18n_layers.SURFACES if s in entry.locale_surfaces)
+        for raw in entry.provides_locales:
+            lang = i18n_layers.normalize_language_id(raw)
+            if lang != DEFAULT_LANGUAGE and i18n_layers.is_language_id(lang):
+                offered.setdefault(lang, OfferedPack(entry.name, entry.tier, surfaces))
+    return dict(sorted(offered.items()))
+
+
+def offered_language_surfaces() -> dict[str, tuple[str, ...]]:
+    """``{lang: surfaces}`` view of :func:`offered_language_packs`."""
+    return {lang: pack.surfaces for lang, pack in offered_language_packs().items()}
+
+
+def _language_pack_entries() -> list[Any]:
+    # Catalog CI reserves this prefix for picker discovery so startup need not parse every plugin.
+    from hermes_cli.plugin_catalog import load_catalog
+    return load_catalog(pattern="hermes-lang*.yaml")
+
+
+def supported_languages(home: str | None = None) -> tuple[str, ...]:
+    """Every language a user may pick for the profile home: :func:`installed_languages` ∪ the languages
+    official catalog packs offer, ``en`` first then sorted."""
+    langs = set(installed_languages(home)) | offered_language_surfaces().keys()
+    return (DEFAULT_LANGUAGE, *sorted(langs - {DEFAULT_LANGUAGE}))
+
+
 @lru_cache(maxsize=4)
 def _bundled_surfaces(locales_dir: str) -> frozenset[tuple[str, str]]:
     """``(lang, surface)`` for every bundled ``locales/<lang>[.<surface>].yaml``. Keyed by directory so a
@@ -115,14 +170,24 @@ def _bundled_surfaces(locales_dir: str) -> frozenset[tuple[str, str]]:
     return frozenset((lang, surface) for lang, surface, _path in i18n_layers.scan_locale_dir(Path(locales_dir)))
 
 
-def language_surfaces(home: str | None = None) -> dict[str, tuple[str, ...]]:
+def language_surfaces(home: str | None = None, *, for_picker: bool = False) -> dict[str, tuple[str, ...]]:
     """Per language, the surfaces some layer has strings for (bundled ∪ user overlay ∪ plugin packs), in
     ``SURFACES`` order. An overlay file or pack that loaded no strings (empty, comment-only, unparseable)
     does not count. A renderer that bundles its own catalog for a language does not need this; for any
     other language a missing surface means that renderer would show English."""
     home = home or _current_home()
+    # The picker already advertises the reviewed pack's declared surfaces before install.
+    # Don't parse every file just to rediscover those same rows after install.
+    declared: set[tuple[str, str]] = set()
+    if for_picker:
+        offers = offered_language_packs()
+        declared = {(p.lang, p.surface) for p in i18n_layers.registered_packs()
+                    if (offer := offers.get(p.lang)) and offer.tier == "official"
+                    and p.source == f"plugin:{offer.entry}" and p.surface in offer.surfaces
+                    and isinstance(p.messages, i18n_layers.DirectoryCatalog)}
     layered = {(lang, surface) for lang, surface in i18n_layers.overlay_surfaces(home) | i18n_layers.pack_surfaces()
-               if i18n_layers.overlay_layer(home, lang, surface) or i18n_layers.pack_layer(lang, surface)}
+               if (lang, surface) in declared or i18n_layers.overlay_layer(home, lang, surface)
+               or i18n_layers.pack_layer(lang, surface)}
     pairs = _bundled_surfaces(str(_locales_dir())) | layered
     found: dict[str, set[str]] = {}
     for lang, surface in pairs:
@@ -132,23 +197,26 @@ def language_surfaces(home: str | None = None) -> dict[str, tuple[str, ...]]:
 
 def resolve_language_id(value: Any, home: str | None = None) -> str | None:
     """Canonical supported id for a user-supplied value (code, alias, regional tag), or ``None`` when no
-    layer supplies it — the validation ``hermes config set display.language`` runs."""
+    layer supplies or offers it — the validation ``hermes config set display.language`` runs. An offered
+    id is returned before its pack is installed; the caller installs it before switching."""
+    return _match_language_id(value, supported_languages(home))
+
+
+def _match_language_id(value: Any, supported: tuple[str, ...]) -> str | None:
     key = i18n_layers.normalize_language_id(value)
     if not key:
         return None
-    supported = supported_languages(home)
     if key in supported:
         return key
-    alias = _LANGUAGE_ALIASES.get(key)
-    if alias in supported:
-        return alias
-    base = key.split("-", 1)[0]  # strip region suffix
-    return base if base in supported else None
+    alias = _LANGUAGE_ALIASES.get(key, key)
+    # alias, then its base (``brazilian`` -> pt-br -> pt), then the typed id's base (region suffix stripped)
+    return next((c for c in (alias, alias.split("-", 1)[0], key.split("-", 1)[0]) if c in supported), None)
 
 
 def _normalize_lang(value: Any, home: str | None = None) -> str:
-    """Map a user-supplied value to a supported code (any layer), else the default."""
-    return resolve_language_id(value, home) or DEFAULT_LANGUAGE
+    """Map a user-supplied value to an installed code (any local layer), else the default. Offered but
+    uninstalled languages render English anyway, so the hot path never reads the catalog."""
+    return _match_language_id(value, installed_languages(home)) or DEFAULT_LANGUAGE
 
 
 def _load_bundled(lang: str) -> dict[str, str]:
@@ -267,9 +335,13 @@ def t(key: str, lang: str | None = None, **format_kwargs: Any) -> str:
 __all__ = [
     "DEFAULT_LANGUAGE",
     "SUPPORTED_LANGUAGES",
+    "OfferedPack",
     "get_language",
+    "installed_languages",
     "language_options",
     "language_surfaces",
+    "offered_language_packs",
+    "offered_language_surfaces",
     "reset_language_cache",
     "resolve_language_id",
     "supported_languages",

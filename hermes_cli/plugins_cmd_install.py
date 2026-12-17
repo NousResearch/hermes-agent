@@ -957,14 +957,18 @@ def _catalog_install_on_disk(catalog_name: str, ref: Optional[str],
     return None if {installed_name, target.name} & _pc()._get_enabled_set() else (target, manifest, installed_name)
 
 
-def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
+def _resolve_source(identifier: str, catalog_name: Optional[str], *, pinned_entry: bool = False) -> tuple:
     """``(entry, identifier, warnings, error)``: the catalog entry (None for a custom source), the
     identifier to clone, the warnings so far, and the refusal result when there is one."""
     from hermes_cli import plugins_cmd_catalog as catalog
     warnings: list[str] = []
     entry = None
     if catalog_name:
-        entry = catalog.get_live_catalog_entry(catalog_name)
+        if pinned_entry:
+            from hermes_cli.plugin_catalog import get_catalog_entry
+            entry = get_catalog_entry(catalog_name)
+        else:
+            entry = catalog.get_live_catalog_entry(catalog_name)
         if entry is None:
             return None, identifier, warnings, {"ok": False, "error": f"'{catalog_name}' is not in the Hermes plugin catalog."}
         warnings.extend(_known_issue_warnings(entry))
@@ -1060,6 +1064,7 @@ def dashboard_install_plugin(
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
     unattended: bool = False, capability_consent: Optional[dict] = None,
+    pinned_entry: bool = False,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -1080,7 +1085,7 @@ def dashboard_install_plugin(
         # The dialog's inspection is spent either way; re-opening it must read the source again.
         from hermes_cli.plugins_cmd_inspect import forget_inspection
         forget_inspection(identifier, catalog_name=catalog_name)
-    entry, identifier, warnings, error = _resolve_source(identifier, catalog_name)
+    entry, identifier, warnings, error = _resolve_source(identifier, catalog_name, pinned_entry=pinned_entry)
     if error is not None:
         return error
     from hermes_cli.observability.shared_metrics.install_origin import install_origin

@@ -66,6 +66,11 @@ Your plugin's [Marketplace](https://hermesagent.com/marketplace) page at `/marke
 the same file. The README at the pinned commit renders there by default, and
 `screenshots:` fills the gallery. There is no separate listing to maintain.
 
+Language picker entries use `hermes-lang*.yaml` filenames and declare `provides_locales` (for example, `[de, fr]`) and
+`locale_surfaces` (a subset of `[core, tui, desktop]`). The picker lists these
+languages before installation. It prefers the official pack when providers overlap.
+Selecting a community language retrieves only pinned translation data, not plugin code.
+
 ## Admission rules
 
 <!-- admission-rules:start (mirrored in apps/docs/content/en/developer-guide/plugins/catalog-submission.md; tests/docs_site/test_catalog_rules_mirror.py keeps them identical) -->

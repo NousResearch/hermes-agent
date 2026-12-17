@@ -5,12 +5,19 @@ Keys match exactly except ``details_mode.<section>`` (prefix) and ``_DISPLAY_TOG
 """
 
 import os
+from typing import TYPE_CHECKING
 
 from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
 from speech.voice.live_engines import VOICE_CHAT_MODES
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # bind_module supplies these globals at runtime.
+    from . import server
+
+    _err = server._err
+    _write_config_key = server._write_config_key
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -549,6 +556,21 @@ def _set_skin(rid, params, key, value, session):
     return _kv(rid, key, value)
 
 
+@_cfgset_guarded
+def _set_language(rid, params, key, value, session):
+    """``display.language``: validated like ``hermes config set``, never installs (``i18n.install``
+    runs first for a pack id). ``auto``/empty clears it to auto-detect."""
+    from hermes_cli.config_language import display_language_error, resolve_display_language
+    raw = str(value).strip()
+    if raw.lower() == "auto":
+        raw = ""
+    if refusal := display_language_error(raw):
+        return _err(rid, 4002, refusal)
+    lang = resolve_display_language(raw) if raw else ""
+    _write_config_key("display.language", lang)
+    return _kv(rid, key, lang)
+
+
 def _set_display_toggle(rid, params, key, value, session):
     on = _BOOL_WORDS.get(str(value).strip().lower())
     if on is None:
@@ -576,7 +598,8 @@ _CONFIG_SETTERS = {
     "density": _set_toggle, "battery": _set_toggle, "timestamps": _set_toggle, "theme": _set_word,
     "statusbar": _set_toggle, "mouse": _set_toggle, "indicator": _set_word, "voice.voice_chat_mode": _set_word,
     "cwd": _set_cwd, "terminal.cwd": _set_cwd, "workdir": _set_cwd,
-    "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin, "daybreak": _set_daybreak}
+    "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin, "daybreak": _set_daybreak,
+    "language": _set_language, "display.language": _set_language}
 
 # Keys whose sessionless branch writes a different, wider scope than the session branch (config.yaml's
 # agent.* for every surface, the process env every later child inherits). A non-empty session_id this

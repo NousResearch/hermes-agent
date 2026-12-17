@@ -30,12 +30,15 @@ from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
+from hermes_cli.web_routers.language_packs import router as _language_packs_router
 from hermes_cli.web_models import ConfigUpdate, EnvVarUpdate, EnvVarDelete, EnvVarReveal, CustomEndpointUpdate
 from typing import Any, Dict, List, Optional, Tuple
 
 _log = logging.getLogger("hermes_cli.web_server")
 config_router = APIRouter()
 router = APIRouter()
+# The dashboard language-pack routes ride this router's mount (same session-token gate).
+router.include_router(_language_packs_router)
 
 # Late-bound so a test's monkeypatch on the owning module wins at call time.
 _channel_managed_env_keys = late("_channel_managed_env_keys", "hermes_cli.web_server_messaging")

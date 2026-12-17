@@ -11,6 +11,7 @@ export const PROFILE_SCOPED_PREFIXES = [
   "/api/skills",
   "/api/tools/toolsets",
   "/api/config",
+  "/api/i18n",
   "/api/env",
   "/api/mcp",
   "/api/messaging/platforms",

@@ -1,5 +1,6 @@
 import { stripAnsi } from '@hermes/shared/ansi'
 import { compactNumber } from '@hermes/shared/format'
+import type { I18nInstallResult, I18nLanguagesResult } from '@hermes/shared/gateway-events'
 import type {
   BackgroundStartResponse,
   ConfigGetValueResponse,
@@ -14,7 +15,8 @@ import { sessionScopedModelArg, TUI_SESSION_MODEL_FLAG } from '@hermes/shared/sl
 
 import { usageBarsText } from '../../../components/overlayPrimitives.js'
 import { introMsg, toTranscriptMessages } from '../../../domain/messages.js'
-import { t } from '../../../i18n/runtime.js'
+import { syncTuiLocale } from '../../../i18n/loader.js'
+import { getLocale, t } from '../../../i18n/runtime.js'
 import { formatVoiceRecordKey, parseVoiceRecordKey } from '../../../lib/platform.js'
 import type { PanelSection } from '../../../types.js'
 import { applyConfiguredTuiTheme } from '../../createGatewayEventHandler.js'
@@ -518,6 +520,78 @@ export const sessionCommands: SlashCommand[] = [
             ctx.transcript.sys(t('slashCmd.session.theme.switched', value))
           })
         )
+        .catch(ctx.guardedErr)
+    }
+  },
+
+  {
+    help: 'show or change the display language (installs its pack)',
+    name: 'language',
+    usage: '/language [id|auto]',
+    run: (arg, ctx) => {
+      const value = arg.trim()
+
+      // Listing never downloads: i18n.languages reports installed layers plus the languages a catalog
+      // pack offers (source 'catalog'), which install only when picked. Only English is bundled, so a
+      // language without TUI strings would render English here: leave it out (bundled English is in-tree).
+      if (!value) {
+        return ctx.gateway
+          .rpc<I18nLanguagesResult>('i18n.languages', {})
+          .then(
+            ctx.guarded<I18nLanguagesResult>(r => {
+              const current = getLocale()
+
+              const rows = (r.languages ?? [])
+                .filter(l => l.id === current || l.source === 'bundled' || l.surfaces.includes('tui'))
+                .map(l => {
+                  const offered = l.source === 'catalog' ? ` ${t('slashCmd.session.language.offered')}` : ''
+
+                  return `${l.id === current ? '*' : ' '} ${l.id.padEnd(8)} ${l.endonym}${offered}`
+                })
+                .join('\n')
+
+              ctx.transcript.page(
+                t('slashCmd.session.language.list', rows),
+                t('slashCmd.session.language.current', current)
+              )
+            })
+          )
+          .catch(ctx.guardedErr)
+      }
+
+      if (/\s/.test(value)) {
+        return ctx.transcript.sys(t('slashCmd.session.language.usage'))
+      }
+
+      // Apply only after the write is confirmed (mirrors /theme): a refused display.language
+      // write must not leave the UI rendering a language that reverts on restart.
+      const persist = (lang: string) =>
+        ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'language', value: lang }).then(
+          ctx.guarded<ConfigSetResponse>(r => {
+            if (r.value === undefined) {
+              return
+            }
+
+            // The backend answers '' for auto-detect; sync that, never the literal 'auto'.
+            const applied = String(r.value)
+
+            if (ctx.gateway.gw) {
+              void syncTuiLocale(ctx.gateway.gw, applied)
+            }
+
+            ctx.transcript.sys(t('slashCmd.session.language.switched', applied || 'auto'))
+          })
+        )
+
+      // `auto` names no pack; every other id installs its pack first so the write is accepted.
+      if (value.toLowerCase() === 'auto') {
+        return persist('auto').catch(ctx.guardedErr)
+      }
+
+      ctx.transcript.sys(t('slashCmd.session.language.installing', value))
+      ctx.gateway
+        .rpc<I18nInstallResult>('i18n.install', { lang: value })
+        .then(r => (ctx.stale() || !r?.lang ? undefined : persist(r.lang)))
         .catch(ctx.guardedErr)
     }
   },

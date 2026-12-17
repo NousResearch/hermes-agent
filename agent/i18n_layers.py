@@ -21,9 +21,10 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
+from functools import cached_property
 from itertools import count
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Iterator, Mapping
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +75,11 @@ def parse_locale_file(path: Path) -> dict[str, str]:
     """Parse one locale YAML into a flat catalog. Raises on unreadable/unparseable input or a non-mapping
     document — the strict form for registration and validation."""
     import hermes_yaml as yaml
-    with Path(path).open("r", encoding="utf-8-sig") as handle:
-        data = yaml.safe_load(handle)
+    data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    return _catalog_mapping(path, data)
+
+
+def _catalog_mapping(path: Path, data: Any) -> dict[str, str]:
     if data is None:
         return {}
     if not isinstance(data, Mapping):
@@ -116,6 +120,37 @@ def scan_locale_dir(directory: Path) -> list[tuple[str, str, Path]]:
 # ── plugin packs ──────────────────────────────────────────────────────────────────────────────
 
 
+class DirectoryCatalog(Mapping[str, str]):
+    """Snapshot a pack file at registration, but parse only surfaces actually used.
+
+    Parsing every language during discovery can exhaust the plugin load deadline.
+    Keeping the bytes also prevents a later plugin update mixing two versions.
+    """
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self._data = path.read_bytes()
+
+    @cached_property
+    def _messages(self) -> dict[str, str]:
+        import hermes_yaml
+
+        try:
+            return _catalog_mapping(self.path, hermes_yaml.safe_load(self._data.decode("utf-8-sig")))
+        except Exception as exc:
+            logger.warning("Skipping broken locale file %s: %s", self.path, exc)
+            return {}
+
+    def __getitem__(self, key: str) -> str:
+        return self._messages[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._messages)
+
+    def __len__(self) -> int:
+        return len(self._messages)
+
+
 @dataclass(frozen=True)
 class PackEntry:
     """One registered pack layer. ``token`` orders registrations; the last one registered wins."""
@@ -150,11 +185,12 @@ def register_pack(lang: str, surface: str, messages: Mapping[str, str], *, sourc
         raise ValueError(f"invalid language id {lang!r} (expected e.g. 'pl', 'pt-br', 'zh-hant')")
     if surface not in SURFACES:
         raise ValueError(f"unknown locale surface {surface!r} (expected one of {', '.join(SURFACES)})")
-    entry = PackEntry(lang_id, surface, dict(messages), source, endonym or None, bool(rtl), next(_tokens))
+    snapshot = messages if isinstance(messages, DirectoryCatalog) else dict(messages)
+    entry = PackEntry(lang_id, surface, snapshot, source, endonym or None, bool(rtl), next(_tokens))
     with _lock:
         _packs.append(entry)
     _reset_facade()
-    logger.debug("i18n pack registered: %s/%s from %s (%d keys)", lang_id, surface, source, len(entry.messages))
+    logger.debug("i18n pack registered: %s/%s from %s", lang_id, surface, source)
     return entry
 
 
@@ -213,9 +249,35 @@ def overlay_dir(home: Path | str) -> Path:
     return Path(home) / "locales"
 
 
+def community_cache_dir(home: Path | str) -> Path:
+    """Downloaded community locale data of *home*: ``<lang>.json`` = ``{"surfaces": {surface: {key: text}}}``,
+    written only by ``hermes_cli.community_locales``. Read as the bottom of that home's overlay."""
+    return Path(home) / "cache" / "community-locales"
+
+
+def _community_surfaces(home: Path | str, lang: str) -> dict[str, dict[str, str]]:
+    """Validated ``{surface: flat catalog}`` from *home*'s community cache for *lang*; ``{}`` when absent or
+    malformed (logged). Only text-to-text mappings under known surfaces survive."""
+    path = community_cache_dir(home) / f"{lang}.json"
+    if not is_language_id(lang) or not path.is_file():
+        return {}
+    import json
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        surfaces = data["surfaces"] if isinstance(data, dict) and data.get("lang") == lang else None
+        if not isinstance(surfaces, dict):
+            raise ValueError("missing 'surfaces' mapping for this language")
+    except (OSError, ValueError, KeyError) as exc:
+        logger.warning("Ignoring community locale cache %s: %s", path, exc)
+        return {}
+    return {s: {k: v for k, v in m.items() if isinstance(k, str) and isinstance(v, str)}
+            for s, m in surfaces.items() if s in SURFACES and isinstance(m, dict)}
+
+
 def overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE) -> dict[str, str]:
-    """``<home>/locales/<lang>[.<surface>].yaml`` flattened; ``{}`` (logged) when missing or broken. Cached
-    per home so a multiplexed process serving profile A then B then A never mixes overlays."""
+    """``<home>/locales/<lang>[.<surface>].yaml`` flattened over *home*'s community cache for the same
+    ``(lang, surface)``; ``{}`` (logged) when missing or broken. Cached per home so a multiplexed process
+    serving profile A then B then A never mixes overlays."""
     key = (str(home), lang, surface)
     with _lock:
         cached = _overlay_cache.get(key)
@@ -223,6 +285,7 @@ def overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE) -> d
             return cached
     name = f"{lang}.yaml" if surface == CORE_SURFACE else f"{lang}.{surface}.yaml"
     path = overlay_dir(home) / name
+    community = _community_surfaces(home, lang).get(surface, {})
     flat: dict[str, str] = {}
     if path.is_file():
         try:
@@ -230,19 +293,24 @@ def overlay_layer(home: Path | str, lang: str, surface: str = CORE_SURFACE) -> d
         except Exception as exc:
             logger.warning("Failed to load i18n overlay %s: %s", path, exc)
             flat = {}
+    flat = {**community, **flat}
     with _lock:
         _overlay_cache[key] = flat
     return flat
 
 
 def overlay_surfaces(home: Path | str) -> frozenset[tuple[str, str]]:
-    """``(lang, surface)`` for every overlay file under *home*."""
+    """``(lang, surface)`` for every overlay file and community-cache surface under *home*."""
     key = str(home)
     with _lock:
         cached = _overlay_files_cache.get(key)
         if cached is not None:
             return cached
-    found = frozenset((lang, surface) for lang, surface, _path in scan_locale_dir(overlay_dir(home)))
+    files = {(lang, surface) for lang, surface, _path in scan_locale_dir(overlay_dir(home))}
+    cache = community_cache_dir(home)
+    langs = sorted(p.stem for p in cache.glob("*.json")) if cache.is_dir() else []
+    files.update((lang, s) for lang in langs for s, m in _community_surfaces(home, lang).items() if m)
+    found = frozenset(files)
     with _lock:
         _overlay_files_cache[key] = found
     return found
@@ -288,8 +356,10 @@ def registered_packs() -> tuple[PackEntry, ...]:
 __all__ = [
     "CORE_SURFACE",
     "SURFACES",
+    "DirectoryCatalog",
     "PackEntry",
     "clear_cache",
+    "community_cache_dir",
     "flatten",
     "is_language_id",
     "layered_languages",

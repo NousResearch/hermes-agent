@@ -1227,13 +1227,11 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           test -d ${hermes-agent}/share/hermes-agent/locales || (echo "FAIL: locales directory missing"; exit 1)
           echo "PASS: locales directory exists"
 
-          # -L: locales/ is a symlink to the source store path
-          LOC_COUNT=$(find -L ${hermes-agent}/share/hermes-agent/locales -name "*.yaml" | wc -l)
-          test "$LOC_COUNT" -ge 16 || (echo "FAIL: expected >=16 catalogs, found $LOC_COUNT"; exit 1)
-          echo "PASS: $LOC_COUNT locale catalogs found"
-
-          test -f ${hermes-agent}/share/hermes-agent/locales/en.yaml || (echo "FAIL: en.yaml missing"; exit 1)
-          echo "PASS: en.yaml present"
+          for catalog in en.yaml _keys.desktop.json _keys.tui.json; do
+            test -s "${hermes-agent}/share/hermes-agent/locales/$catalog" || \
+              (echo "FAIL: $catalog missing or empty"; exit 1)
+            echo "PASS: $catalog present"
+          done
 
           grep -q "HERMES_BUNDLED_LOCALES" ${hermes-agent}/bin/hermes || \
             (echo "FAIL: HERMES_BUNDLED_LOCALES not in wrapper"; exit 1)
@@ -1249,6 +1247,9 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           test "$RENDERED" != "gateway.reset.header_default" || (echo "FAIL: i18n returned the raw key with HERMES_BUNDLED_LOCALES set"; exit 1)
           echo "PASS: i18n renders a human string via the wrapper override"
 
+          # A wheel without the separately shipped pins would offer only English.
+          (cd "$HOME" && HERMES_INSTALL_ROOT=${hermes-agent}/share/hermes-agent \
+            ${hermesVenv}/bin/python3 -c "from agent.i18n import language_options; ids = {row['id'] for row in language_options()}; assert {'en', 'de', 'ca'} <= ids, ids")
           echo "=== All bundled locales checks passed ==="
           mkdir -p $out
           echo "ok" > $out/result

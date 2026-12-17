@@ -1,5 +1,5 @@
 """Pluggable languages (``methods_i18n.py``): the language list and the pack/overlay catalog layer a
-renderer merges over its own bundled English. Both ride ``profile`` so a multiplexed backend answers
+renderer merges over its own bundled English. These and installation use ``profile`` so a multiplexed backend answers
 for the profile whose overlay dir and ``display.language`` the client is showing.
 """
 
@@ -19,7 +19,7 @@ class LocaleSurface(WireEnum):
 
 
 class LanguageOption(Result):
-    """``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``overlay`` or
+    """``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``catalog`` (downloadable), ``overlay`` or
     ``plugin:<name>`` — the highest layer that supplies the language. ``surfaces`` are the surfaces some
     layer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface,
     since picking it would only show English."""
@@ -50,9 +50,21 @@ class I18nCatalogResult(Result):
     messages: dict[str, str]
 
 
+class I18nInstallParams(ProfileParams):
+    lang: str
+
+
+class I18nInstallResult(Result):
+    """``lang`` is the canonical id now installed (``en`` installs nothing)."""
+
+    lang: str
+
+
 # ── methods ───────────────────────────────────────────────────────────────────────────────────
 
 method("i18n.languages", params=ProfileParams, result=I18nLanguagesResult,
-       doc="Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first.")
+       doc="Available and downloadable languages, English first. Listing does not install packs.")
 method("i18n.catalog", params=I18nCatalogParams, result=I18nCatalogResult,
        doc="Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog.")
+method("i18n.install", params=I18nInstallParams, result=I18nInstallResult,
+       doc="Install pinned official or community language data (no-op for en); the client then persists display.language.")

@@ -1627,8 +1627,26 @@
       }
     },
     {
+      "name": "i18n.install",
+      "summary": "Install pinned official or community language data (no-op for en); the client then persists display.language.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/I18nInstallParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/I18nInstallResult"
+        }
+      }
+    },
+    {
       "name": "i18n.languages",
-      "summary": "Every language some layer supplies (bundled \u222a user overlay \u222a plugin packs), en first.",
+      "summary": "Available and downloadable languages, English first. Listing does not install packs.",
       "params": [
         {
           "name": "params",
@@ -23065,6 +23083,47 @@
         "title": "I18nCatalogResult",
         "type": "object"
       },
+      "I18nInstallParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "lang": {
+            "title": "Lang",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang"
+        ],
+        "title": "I18nInstallParams",
+        "type": "object"
+      },
+      "I18nInstallResult": {
+        "additionalProperties": false,
+        "description": "``lang`` is the canonical id now installed (``en`` installs nothing).",
+        "properties": {
+          "lang": {
+            "title": "Lang",
+            "type": "string"
+          }
+        },
+        "required": [
+          "lang"
+        ],
+        "title": "I18nInstallResult",
+        "type": "object"
+      },
       "I18nLanguagesResult": {
         "additionalProperties": false,
         "properties": {
@@ -24047,7 +24106,7 @@
       },
       "LanguageOption": {
         "additionalProperties": false,
-        "description": "``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``overlay`` or\n``plugin:<name>`` \u2014 the highest layer that supplies the language. ``surfaces`` are the surfaces some\nlayer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface,\nsince picking it would only show English.",
+        "description": "``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``catalog`` (downloadable), ``overlay`` or\n``plugin:<name>`` \u2014 the highest layer that supplies the language. ``surfaces`` are the surfaces some\nlayer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface,\nsince picking it would only show English.",
         "properties": {
           "id": {
             "title": "Id",

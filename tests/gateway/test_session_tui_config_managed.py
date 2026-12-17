@@ -34,6 +34,17 @@ def _owner_write(home, key, value, calls=None):
     return _write_profile_config(connection, edit)
 
 
+def test_language_selection_on_shared_owner(home):
+    path = home / "config.yaml"
+    _owner_write(home, "language", "ja")
+    assert yaml.safe_load(path.read_text())["display"]["language"] == "ja"
+    with pytest.raises(AuthorityRefusal):
+        _owner_write(home, "language", "not-a-real-language")
+    assert yaml.safe_load(path.read_text())["display"]["language"] == "ja"
+    _owner_write(home, "language", "auto")
+    assert yaml.safe_load(path.read_text())["display"]["language"] == ""
+
+
 @pytest.mark.parametrize("raw", [None, "display:\n  skin: mono\n"], ids=["unset", "stale-raw-equal"])
 def test_owner_config_set_refuses_a_managed_key_and_writes_nothing(home, raw):
     if raw:  # the raw file already holds the requested value: no change there, the managed one still wins

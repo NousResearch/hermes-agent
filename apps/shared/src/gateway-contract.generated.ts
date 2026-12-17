@@ -2099,7 +2099,7 @@ export type BotDeliveryState = 'queued' | 'claimed' | 'working' | 'waiting_on_yo
 export interface I18nLanguagesResult {
   languages: LanguageOption[]
 }
-/** ``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``overlay`` or ``plugin:<name>`` — the highest layer that supplies the language. ``surfaces`` are the surfaces some layer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface, since picking it would only show English. */
+/** ``agent.i18n_languages.language_options`` row. ``source`` is ``bundled``, ``catalog`` (downloadable), ``overlay`` or ``plugin:<name>`` — the highest layer that supplies the language. ``surfaces`` are the surfaces some layer has strings for; a renderer leaves out a language it does not bundle and that lacks its surface, since picking it would only show English. */
 export interface LanguageOption {
   id: string
   endonym: string
@@ -2118,6 +2118,14 @@ export interface I18nCatalogResult {
   lang: string
   surface: LocaleSurface
   messages: Record<string, string>
+}
+export interface I18nInstallParams {
+  profile?: string | null
+  lang: string
+}
+/** ``lang`` is the canonical id now installed (``en`` installs nothing). */
+export interface I18nInstallResult {
+  lang: string
 }
 export type PingParams = Record<string, never>
 export interface PingResult {
@@ -7086,7 +7094,9 @@ export interface RpcMethods {
   'handoff.state': { params: SessionParams; result: HandoffStateResult }
   /** Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog. */
   'i18n.catalog': { params: I18nCatalogParams; result: I18nCatalogResult }
-  /** Every language some layer supplies (bundled ∪ user overlay ∪ plugin packs), en first. */
+  /** Install pinned official or community language data (no-op for en); the client then persists display.language. */
+  'i18n.install': { params: I18nInstallParams; result: I18nInstallResult }
+  /** Available and downloadable languages, English first. Listing does not install packs. */
   'i18n.languages': { params: ProfileParams; result: I18nLanguagesResult }
   /** Queue a gateway-visible image file for the next turn. */
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
@@ -7541,6 +7551,7 @@ export const RPC_METHODS = [
   'handoff.request',
   'handoff.state',
   'i18n.catalog',
+  'i18n.install',
   'i18n.languages',
   'image.attach',
   'image.attach_bytes',

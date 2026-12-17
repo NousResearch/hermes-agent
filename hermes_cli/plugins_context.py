@@ -825,14 +825,19 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Register every ``<lang>[.tui|.desktop].yaml`` under ``path`` (a pack's ``locales/`` dir). The
         loader calls this for plugins declaring ``provides_locales``; ``metadata`` maps ids to
         ``{endonym, rtl}``. A broken file is skipped with a warning so one typo never disables the pack."""
-        from agent.i18n_layers import scan_locale_dir
+        from agent.i18n_layers import DirectoryCatalog, register_pack, scan_locale_dir, unregister_pack
         handles: list[PluginRegistration] = []
         for lang_id, surface, file in scan_locale_dir(_facade().Path(path)):
             meta = dict((metadata or {}).get(lang_id) or {})
             try:
-                handles.append(self.register_locale(
-                    lang_id, file, surface=surface, endonym=meta.get("endonym"), rtl=bool(meta.get("rtl", False)),
-                ))
+                entry = register_pack(
+                    lang_id, surface, DirectoryCatalog(file), source=f"plugin:{self.manifest.name}",
+                    endonym=meta.get("endonym"), rtl=bool(meta.get("rtl", False)),
+                )
+                def release(e=entry) -> None:
+                    unregister_pack(e)
+
+                handles.append(self._track("locale", f"{lang_id}.{surface}", release))
             except Exception as exc:
                 _facade().logger.warning("Plugin '%s' locale file %s skipped: %s", self.manifest.name, file, exc)
         return handles

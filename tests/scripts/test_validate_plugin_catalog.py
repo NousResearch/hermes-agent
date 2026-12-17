@@ -66,6 +66,15 @@ def test_valid_entry_passes(tmp_path, bom):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_picker_metadata_must_be_discoverable_and_complete(tmp_path):
+    entry = {**VALID_ENTRY, "name": "hermes-lang-ca", "provides_locales": ["ca"], "locale_surfaces": ["core"]}
+    path = write_entry(tmp_path, entry)
+    assert run_validator(str(path)).returncode == 0
+    assert load_catalog(tmp_path, pattern="hermes-lang*.yaml")[0].provides_locales == ["ca"]
+    for invalid in ({"name": "unlisted"}, {"locale_surfaces": []}, {"provides_locales": ["../ca"]}):
+        assert run_validator(str(write_entry(tmp_path, {**entry, **invalid}))).returncode == 1
+
+
 def test_valid_entry_without_optional_fields_passes(tmp_path):
     entry = {
         "name": "minimal-plugin",

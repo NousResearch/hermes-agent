@@ -1,6 +1,6 @@
-"""Pluggable-language JSON-RPC handlers: ``i18n.languages`` and ``i18n.catalog``.
+"""Pluggable-language JSON-RPC handlers: ``i18n.languages``, ``i18n.catalog`` and ``i18n.install``.
 
-Both are profile-scoped: the user overlay dir (``<home>/locales``) and ``display.language`` belong
+All three are profile-scoped: the user overlay dir (``<home>/locales``) and ``display.language`` belong
 to the profile the client is looking at. Plugin packs are process-wide (one PluginManager per home
 registers them under the same registry), so a pack installed in profile A is visible to every
 profile — a language switcher lists it everywhere, exactly like a bundled locale.
@@ -11,8 +11,15 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:  # bind_module supplies these globals at runtime.
+    from . import server
+
+    _err = server._err
+    _ok = server._ok
 
 _registry = HandlerRegistry()
 method = _registry.method
@@ -56,6 +63,30 @@ def _(rid, params: dict) -> dict:
         _load_language_packs()
         lang = resolve_language_id(params.get("lang", "")) or "en"
         return _ok(rid, {"lang": lang, "surface": surface, "messages": surface_catalog(lang, surface)})
+    except Exception as e:
+        return _err(rid, _I18N_ERR, str(e))
+
+
+@method("i18n.install")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Install the pack that supplies ``lang`` so the client's next ``display.language`` write is accepted.
+    Install only: the client persists the choice through its existing config write. English never
+    downloads; the installer owns the catalog pin and consent rules."""
+    from agent.i18n import reset_language_cache, resolve_language_id
+    raw = str(params.get("lang") or "").strip()
+    if not raw:
+        return _err(rid, 4002, "i18n.install requires 'lang'")
+    try:
+        _load_language_packs()
+        lang = resolve_language_id(raw)
+        if lang is None:
+            return _err(rid, 4002, f"no language pack offers {raw!r}")
+        if lang != "en":
+            from hermes_cli.language_packs import ensure_language_pack
+            ensure_language_pack(lang)
+            reset_language_cache()
+        return _ok(rid, {"lang": lang})
     except Exception as e:
         return _err(rid, _I18N_ERR, str(e))
 

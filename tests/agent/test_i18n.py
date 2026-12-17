@@ -1,10 +1,9 @@
-"""Tests for agent.i18n -- catalog parity, fallback, language resolution."""
+"""Tests for agent.i18n -- English-only bundled catalog, fallback, language resolution."""
 
 from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
 import hermes_yaml as yaml
 
 from agent import i18n
@@ -30,52 +29,23 @@ def _flatten(d, prefix="") -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Catalog completeness -- this is the key invariant test.  If someone adds a
-# new key to en.yaml they MUST add it to every other locale, else runtime
-# falls back to English for those users and defeats the feature.
+# The bundled catalog is English only: every other language is an on-demand pack (official catalog
+# entry ``hermes-language-packs`` or a community entry), whose own repo guards key/placeholder parity.
 # ---------------------------------------------------------------------------
 
 
-
-@pytest.mark.parametrize("lang", [l for l in i18n.SUPPORTED_LANGUAGES if l != "en"])
-def test_catalog_keys_match_english(lang: str):
-    """Every non-English catalog must have exactly the same key set as English."""
-    en_keys = set(_flatten(_load_raw("en")).keys())
-    lang_keys = set(_flatten(_load_raw(lang)).keys())
-    missing = en_keys - lang_keys
-    extra = lang_keys - en_keys
-    assert not missing, f"{lang}.yaml missing keys: {sorted(missing)}"
-    assert not extra, f"{lang}.yaml has keys not in en.yaml: {sorted(extra)}"
+def test_bundled_locales_are_english_core_only():
+    """``locales/`` ships ``en.yaml`` plus the generated key exports, no file per language or surface:
+    a translation left here would drift from the pack that now owns it."""
+    assert i18n.SUPPORTED_LANGUAGES == ("en",)
+    assert sorted(p.name for p in LOCALES_DIR.glob("*.yaml")) == ["en.yaml"]
 
 
-@pytest.mark.parametrize("lang", list(i18n.SUPPORTED_LANGUAGES))
-def test_catalog_placeholders_match_english(lang: str):
-    """Every translated value must use the same {placeholder} tokens as English.
-
-    A mistranslated placeholder (e.g. ``{description}`` typoed as ``{descricao}``)
-    would either raise KeyError at runtime or silently drop the interpolated
-    value.  Pin parity at the test layer.
-    """
-    import re
-    placeholder_re = re.compile(r"\{([a-zA-Z_][a-zA-Z0-9_]*)\}")
-    en_flat = _flatten(_load_raw("en"))
-    lang_flat = _flatten(_load_raw(lang))
-    for key, en_value in en_flat.items():
-        en_placeholders = set(placeholder_re.findall(en_value))
-        lang_value = lang_flat.get(key, "")
-        lang_placeholders = set(placeholder_re.findall(lang_value))
-        assert en_placeholders == lang_placeholders, (
-            f"{lang}.yaml key={key!r}: placeholders {lang_placeholders} "
-            f"don't match English {en_placeholders}"
-        )
-
-
-@pytest.mark.parametrize("lang", list(i18n.SUPPORTED_LANGUAGES))
-def test_catalog_values_have_no_escaped_newlines(lang: str):
+def test_english_catalog_values_have_no_escaped_newlines():
     """A double-escaped ``\\\\n`` in YAML loads as a visible backslash-n, so
     pickers render ``\\n`` text instead of line breaks (e.g. /reasoning, /fast)."""
-    escaped = [key for key, value in _flatten(_load_raw(lang)).items() if "\\n" in value]
-    assert not escaped, f"{lang}.yaml has literal \\n in: {escaped}"
+    escaped = [key for key, value in _flatten(_load_raw("en")).items() if "\\n" in value]
+    assert not escaped, f"en.yaml has literal \\n in: {escaped}"
 
 
 # ---------------------------------------------------------------------------
@@ -109,10 +79,13 @@ def test_language_is_per_profile_under_multiplex(monkeypatch, tmp_path):
     from agent import secret_scope
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
-    default_home = tmp_path / "default"; default_home.mkdir()
-    prof_b = tmp_path / "b"; prof_b.mkdir()
-    (default_home / "config.yaml").write_text("display:\n  language: fr\n")
-    (prof_b / "config.yaml").write_text("display:\n  language: de\n")
+    default_home = tmp_path / "default"
+    prof_b = tmp_path / "b"
+    # Only English is bundled: each profile renders its language from its own overlay.
+    for home, lang in ((default_home, "fr"), (prof_b, "de")):
+        (home / "locales").mkdir(parents=True)
+        (home / "locales" / f"{lang}.yaml").write_text("approval:\n  denied: x\n", encoding="utf-8")
+        (home / "config.yaml").write_text(f"display:\n  language: {lang}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_LANGUAGE", "zh")  # default profile's .env, bridged into environ
     monkeypatch.setenv("HERMES_HOME", str(default_home))
     i18n.reset_language_cache()

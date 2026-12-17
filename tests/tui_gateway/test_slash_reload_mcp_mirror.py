@@ -123,9 +123,15 @@ def test_reload_mcp_cancel_reloads_nothing(reload_session, confirm):
 
 
 def test_reload_mcp_reads_a_several_word_answer_whole(reload_session):
-    """A locale's confirm word may be several words: Afrikaans "laat maar" is a cancel, "laat" alone is nothing."""
+    """A locale's confirm word may be several words: Afrikaans "laat maar" is a cancel, "laat" alone is nothing.
+    Only English is bundled, so the Afrikaans words come from the profile's overlay (a pack would do the same)."""
     from agent.i18n import t
+    from hermes_constants import get_hermes_home
 
+    overlay = get_hermes_home() / "locales"
+    overlay.mkdir(parents=True, exist_ok=True)
+    (overlay / "af.yaml").write_text('approval:\n  inputs:\n    confirm_cancel: "cancel,kanselleer,laat maar"\n',
+                                     encoding="utf-8")
     _write_config(servers=reload_session.servers, confirm=False, language="af")
 
     output = _slash(reload_session.sid, "/reload mcp laat maar")["result"]["output"]

@@ -68,6 +68,14 @@ export const slashCmdSessionEn = {
     sessions: {
       busyGuardAction: 'switch sessions'
     },
+    language: {
+      current: (lang: string) => `language: ${lang}`,
+      installing: (lang: string) => `installing language pack: ${lang}…`,
+      list: (rows: string) => `available languages:\n${rows}`,
+      offered: '(installs when picked)',
+      switched: (lang: string) => `language → ${lang}`,
+      usage: 'usage: /language [id|auto]'
+    },
     skin: {
       current: (skin: string) => `skin: ${skin}`,
       defaultValue: 'default',

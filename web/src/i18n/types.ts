@@ -659,6 +659,9 @@ export interface Translations {
   // ── Language switcher ──
   language: {
     switchTo: string;
+    /** Optional — English fallback until translated. "{name}" = the language's endonym. */
+    installing?: string;
+    installFailed?: string;
   };
 
   // ── Theme switcher ──

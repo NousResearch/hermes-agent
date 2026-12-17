@@ -1,5 +1,7 @@
-"""``i18n.languages`` lists bundled + pack languages; ``i18n.catalog`` returns the pack/overlay layer per
-surface and nothing bundled; both answer for the requested profile's home."""
+"""``i18n.languages`` lists bundled English, installed layers and catalog-offered languages;
+``i18n.catalog`` returns the pack/overlay layer per surface and nothing bundled; ``i18n.install`` installs
+the offering pack and never writes ``display.language`` (``config.set language`` does, validated). All
+answer for the requested profile's home."""
 
 from __future__ import annotations
 
@@ -44,7 +46,9 @@ def test_languages_and_catalog_serve_pack_layers_per_surface(tmp_path, monkeypat
     assert ids == ["en", *sorted(ids[1:])]
     assert {"id": "pl", "endonym": "Polski", "rtl": False, "source": "plugin:hermes-lang-pl",
             "surfaces": ["core", "tui", "desktop"]} in languages
-    assert {"id": "ar", "endonym": "العربية", "rtl": True, "source": "bundled", "surfaces": ["core", "tui"]} in languages
+    # Offered by the official catalog pack, not installed: listed with the pack's declared surfaces.
+    assert {"id": "ar", "endonym": "العربية", "rtl": True, "source": "catalog",
+            "surfaces": ["core", "tui", "desktop"]} in languages
 
     core = _call(server, "i18n.catalog", {"lang": "pl"})["result"]
     assert core == {"lang": "pl", "surface": "core", "messages": {"approval.denied": "Odrzucono"}}
@@ -52,7 +56,7 @@ def test_languages_and_catalog_serve_pack_layers_per_surface(tmp_path, monkeypat
     assert tui == {"lang": "pl", "surface": "tui", "messages": {"status.ready": "Gotowy"}}
     desktop = _call(server, "i18n.catalog", {"lang": "pl", "surface": "desktop"})["result"]
     assert desktop["messages"] == {"settings.title": "Ustawienia"}
-    # The overlay layer is served too; bundled German stays out of the wire payload.
+    # The overlay layer is served too (it is the only German there is: nothing non-English is bundled).
     de = _call(server, "i18n.catalog", {"lang": "de"})["result"]
     assert de["messages"] == {"approval.denied": "Overlay-DE"}
     # Unknown ids resolve to en with an empty layer; a bad surface is a client error.
@@ -113,7 +117,7 @@ def test_cold_gateway_serves_an_installed_pack_before_any_agent_exists(tmp_path,
         manager.unload()
 
 
-def test_failed_plugin_discovery_still_answers_with_bundled_languages(tmp_path, monkeypatch, clean_layers):
+def test_failed_plugin_discovery_still_answers_with_offered_languages(tmp_path, monkeypatch, clean_layers):
     from tui_gateway import server
     from hermes_cli import plugins as plugins_mod
 
@@ -126,7 +130,8 @@ def test_failed_plugin_discovery_still_answers_with_bundled_languages(tmp_path, 
     i18n.reset_language_cache()
 
     languages = _call(server, "i18n.languages", {})["result"]["languages"]
-    assert {"id": "ko", "endonym": "한국어", "rtl": False, "source": "bundled", "surfaces": ["core", "tui"]} in languages
+    assert {"id": "ko", "endonym": "한국어", "rtl": False, "source": "catalog",
+            "surfaces": ["core", "tui", "desktop"]} in languages
     assert _call(server, "i18n.catalog", {"lang": "ko", "surface": "desktop"})["result"]["messages"] == {}
 
 
@@ -167,3 +172,75 @@ def test_slow_plugin_discovery_does_not_hold_up_other_requests(method, tmp_path,
         release.set()
     reply = transport.frames.get(timeout=10)
     assert reply["id"] == "slow" and "result" in reply
+
+
+@pytest.fixture
+def config_home(tmp_path, monkeypatch, clean_layers):
+    """One temp profile home for both the i18n layers (``HERMES_HOME``) and ``config.set``'s writes."""
+    from hermes_cli import plugins as plugins_mod
+    from tui_gateway import server
+
+    empty_bundled = tmp_path / "bundled-plugins"
+    empty_bundled.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setattr(plugins_mod, "get_bundled_plugins_dir", lambda: empty_bundled)
+    server._cfg_cache = server._cfg_sig = server._cfg_path = None
+    yield tmp_path
+    server._cfg_cache = server._cfg_sig = server._cfg_path = None
+
+
+def _saved_language(home):
+    path = home / "config.yaml"
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}).get("display", {}).get("language") \
+        if path.exists() else None
+
+
+def test_install_resolves_the_offered_id_and_leaves_the_saved_language_alone(config_home, monkeypatch):
+    """The TUI's ``/language german`` path: install answers the canonical id; only the follow-up
+    ``config.set`` persists it. The installer itself (catalog pin, clone) is the boundary stood in for."""
+    from hermes_cli import language_packs
+    from tui_gateway import server
+
+    installed = []
+    monkeypatch.setattr(language_packs, "ensure_language_pack", installed.append)
+
+    assert _call(server, "i18n.install", {"lang": "German"})["result"] == {"lang": "de"}
+    assert _call(server, "i18n.install", {"lang": "en"})["result"] == {"lang": "en"}
+    assert installed == ["de"]  # English never downloads
+    assert _saved_language(config_home) is None
+
+    assert _call(server, "i18n.install", {"lang": "xx-nope"})["error"]["code"] == 4002
+    assert _call(server, "i18n.install", {})["error"]["code"] == 4002
+    assert installed == ["de"]
+
+
+def test_failed_install_is_an_error_and_saves_nothing(config_home, monkeypatch):
+    from hermes_cli import language_packs
+    from tui_gateway import server
+
+    def refuse(lang):
+        raise language_packs.LanguagePackError("clone refused")
+
+    monkeypatch.setattr(language_packs, "ensure_language_pack", refuse)
+    reply = _call(server, "i18n.install", {"lang": "de"})
+    assert "clone refused" in reply["error"]["message"]
+    assert _saved_language(config_home) is None
+
+
+def test_config_set_language_saves_the_canonical_id_and_refuses_unknown_ones(config_home):
+    """``/language`` persists through ``config.set language``: validated like ``hermes config set``,
+    canonicalized, ``auto`` clears to auto-detect, an unknown id writes nothing."""
+    from tui_gateway import server
+
+    def config_set(value):
+        return server._methods["config.set"](1, {"key": "language", "value": value})
+
+    assert config_set("xx-nope")["error"]["code"] == 4002
+    assert _saved_language(config_home) is None
+
+    assert config_set("pt_BR")["result"] == {"key": "language", "value": "pt-br"}
+    assert _saved_language(config_home) == "pt-br"
+    assert config_set("auto")["result"] == {"key": "language", "value": ""}
+    assert _saved_language(config_home) == ""

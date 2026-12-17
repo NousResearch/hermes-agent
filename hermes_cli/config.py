@@ -3003,10 +3003,11 @@ def set_config_value(key: str, value: str, force: bool = False):
         _exit_invalid(unknown_subkey_refusal(key, suggestion))
 
     if key == "display.language":
-        from hermes_cli.config_language import display_language_error
-        language_error = display_language_error(value)
-        if language_error:
-            _exit_invalid(language_error)
+        from hermes_cli.config_language import LanguageSelectionError, select_display_language
+        try:
+            value = select_display_language(value)  # installs the pack before the write, never after
+        except LanguageSelectionError as exc:  # unknown id or a failed download: config.yaml untouched
+            _exit_invalid(str(exc))
 
     from hermes_cli.config_secret_refs import masked_display_value
     config_path = get_config_path()

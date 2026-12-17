@@ -34,6 +34,7 @@ from typing import Any, Dict, List, Optional
 import hermes_yaml as yaml
 from datetime import UTC
 from hermes_cli._startup_fast import project_root_str
+from pm.paths import install_root
 
 logger = logging.getLogger(__name__)
 
@@ -156,6 +157,8 @@ class PluginCatalogEntry:
     screenshots: list[str] = field(default_factory=list)  # GitHub-hosted https URLs; gallery on /marketplace/<name>
     readme: bool = False         # the Marketplace renders the README from the pinned commit on the entry's page
     platforms: list[str] = field(default_factory=list)  # empty = all OSes
+    provides_locales: list[str] = field(default_factory=list)
+    locale_surfaces: list[str] = field(default_factory=list)
     title: str = ""              # human name ("NVIDIA App"); empty = derived from ``name``
     onboarding: bool = False     # curated: offered on the desktop onboarding card
     default: bool = False        # installed and enabled once in every home (official/verified only); a
@@ -183,6 +186,8 @@ class PluginCatalogEntry:
             "screenshots": list(self.screenshots), "readme": self.readme,
             "platforms": list(self.platforms), "title": self.title, "onboarding": self.onboarding,
             "default": self.default,
+            "provides_locales": list(self.provides_locales),
+            "locale_surfaces": list(self.locale_surfaces),
             "capabilities": {
                 "provides_tools": list(caps.provides_tools), "provides_hooks": list(caps.provides_hooks),
                 "provides_middleware": list(caps.provides_middleware), "requires_env": list(caps.requires_env),
@@ -193,7 +198,9 @@ class PluginCatalogEntry:
 
 def get_catalog_dir() -> Path:
     """The ``plugin-catalog/`` directory shipped with this checkout."""
-    return Path(project_root_str()) / "plugin-catalog"
+    # Nix keeps data in the sealed install tree, separate from the Python wheel.
+    local = Path(project_root_str()) / "plugin-catalog"
+    return local if local.is_dir() else install_root() / "plugin-catalog"
 
 
 # ── Parsing ──────────────────────────────────────────────────────────────────
@@ -288,6 +295,8 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         subdir=str(data.get("subdir") or "").strip(), docs_url=docs_url,
         version=version, image=image, screenshots=screenshots, readme=data.get("readme") is not False,
         platforms=_str_list(data.get("platforms")),
+        provides_locales=_str_list(data.get("provides_locales")),
+        locale_surfaces=_str_list(data.get("locale_surfaces")),
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         known_issues=_str_list(data.get("known_issues")),
         reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
@@ -340,14 +349,14 @@ def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
 
 # ── In-tree catalog ──────────────────────────────────────────────────────────
 
-def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
-    """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
+def load_catalog(catalog_dir: Optional[Path] = None, *, pattern: str = "*.yaml") -> list[PluginCatalogEntry]:
+    """Valid matching entries in the catalog dir (``removed.yaml`` excluded), sorted by file name.
     Malformed entries are skipped with a warning — never raises."""
     root = catalog_dir or get_catalog_dir()
     if not root.is_dir():
         return []
     entries = []
-    for path in sorted(root.glob("*.yaml")):
+    for path in sorted(root.glob(pattern)):
         if path.name == "removed.yaml":
             continue
         data = _read_yaml(path)
@@ -365,6 +374,13 @@ def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
 
 
 def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional[PluginCatalogEntry]:
+    # Language picks should not parse every unrelated plugin manifest on first install.
+    if _NAME_RE.fullmatch(name) and name != "removed":
+        path = (catalog_dir or get_catalog_dir()) / f"{name}.yaml"
+        data = _read_yaml(path) if path.is_file() else None
+        entry = entry_from_mapping(data, str(path)) if data is not None else None
+        if entry is not None and entry.name == name:
+            return entry
     return next((e for e in load_catalog(catalog_dir) if e.name == name), None)
 
 

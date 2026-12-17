@@ -45,6 +45,10 @@ const MAX_PLUGIN_WALK_DEPTH: usize = 16;
 /// Maximum number of regular files allowed inside a plugin bundle.
 const MAX_PLUGIN_FILES: usize = 256;
 
+/// Maximum total number of directory entries (files, directories, and symlinks) traversed or
+/// created inside a plugin bundle.
+const MAX_PLUGIN_ENTRIES: usize = MAX_PLUGIN_FILES.saturating_mul(4);
+
 /// Maximum cumulative byte size across all files in a plugin bundle (32 MiB).
 const MAX_PLUGIN_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -245,24 +249,41 @@ impl PluginGuard {
     }
 
     /// Verify a plugin directory on disk: validates the manifest, forbids symlinks anywhere
-    /// inside `plugin_dir`, confines `entry`, and checks its SHA-256 digest in constant time.
+    /// inside `plugin_dir`, enforces entry-count/depth/file/size caps, confines `entry`, and
+    /// checks its SHA-256 digest in constant time.
     pub fn verify_plugin_dir(
         &self,
         plugin_dir: &Path,
         manifest: &PluginManifest,
+    ) -> HermesResult<PathBuf> {
+        self.verify_plugin_dir_with_limits(
+            plugin_dir,
+            manifest,
+            MAX_PLUGIN_ENTRIES,
+            MAX_PLUGIN_WALK_DEPTH,
+        )
+    }
+
+    fn verify_plugin_dir_with_limits(
+        &self,
+        plugin_dir: &Path,
+        manifest: &PluginManifest,
+        max_entries: usize,
+        max_depth: usize,
     ) -> HermesResult<PathBuf> {
         self.validate_manifest(manifest)?;
         reject_symlink(plugin_dir)?;
         let policy = PathPolicy::new(plugin_dir)?;
 
         // Reject any symlink or special file hiding inside the plugin directory tree and enforce
-        // nesting depth, file-count, cumulative-byte, and manifest size caps even when
-        // `verify_plugin_dir` is invoked directly.
+        // entry-count, nesting-depth, file-count, cumulative-byte, and manifest size caps even
+        // when `verify_plugin_dir` is invoked directly.
+        let mut entry_count: usize = 0;
         let mut file_count: usize = 0;
         let mut total_bytes: u64 = 0;
         for walk_entry in WalkDir::new(plugin_dir)
             .follow_links(false)
-            .max_depth(MAX_PLUGIN_WALK_DEPTH + 1)
+            .max_depth(max_depth.saturating_add(1))
         {
             let item = walk_entry.map_err(|err| {
                 HermesError::Io(std::io::Error::other(format!(
@@ -270,9 +291,18 @@ impl PluginGuard {
                     plugin_dir.display()
                 )))
             })?;
-            if item.depth() > MAX_PLUGIN_WALK_DEPTH {
+            if item.depth() > 0 {
+                entry_count = entry_count.saturating_add(1);
+                if entry_count > max_entries {
+                    return Err(HermesError::Security(format!(
+                        "plugin '{}' exceeds maximum entry count ({max_entries})",
+                        manifest.name
+                    )));
+                }
+            }
+            if item.depth() > max_depth {
                 return Err(HermesError::Security(format!(
-                    "plugin '{}' exceeds maximum directory depth ({MAX_PLUGIN_WALK_DEPTH})",
+                    "plugin '{}' exceeds maximum directory depth ({max_depth})",
                     manifest.name
                 )));
             }
@@ -860,14 +890,24 @@ fn load_manifest_from_dir(dir: &Path) -> HermesResult<PluginManifest> {
 }
 
 fn copy_directory_confined(src_dir: &Path, dst_dir: &Path) -> HermesResult<()> {
+    copy_directory_confined_with_limits(src_dir, dst_dir, MAX_PLUGIN_ENTRIES, MAX_PLUGIN_WALK_DEPTH)
+}
+
+fn copy_directory_confined_with_limits(
+    src_dir: &Path,
+    dst_dir: &Path,
+    max_entries: usize,
+    max_depth: usize,
+) -> HermesResult<()> {
     let src_policy = PathPolicy::new(src_dir)?;
     let dst_policy = PathPolicy::new(dst_dir)?;
+    let mut entry_count: usize = 0;
     let mut file_count: usize = 0;
     let mut total_bytes: u64 = 0;
 
     for item_res in WalkDir::new(src_dir)
         .follow_links(false)
-        .max_depth(MAX_PLUGIN_WALK_DEPTH + 1)
+        .max_depth(max_depth.saturating_add(1))
     {
         let item = item_res.map_err(|err| {
             HermesError::Io(std::io::Error::other(format!(
@@ -875,21 +915,30 @@ fn copy_directory_confined(src_dir: &Path, dst_dir: &Path) -> HermesResult<()> {
                 src_dir.display()
             )))
         })?;
-        if item.depth() > MAX_PLUGIN_WALK_DEPTH {
+        if item.depth() > 0 {
+            entry_count = entry_count.saturating_add(1);
+            if entry_count > max_entries {
+                return Err(HermesError::Security(format!(
+                    "plugin source '{}' exceeds maximum entry count ({max_entries})",
+                    src_dir.display()
+                )));
+            }
+        }
+        if item.depth() > max_depth {
             return Err(HermesError::Security(format!(
-                "plugin source '{}' exceeds maximum directory depth ({MAX_PLUGIN_WALK_DEPTH})",
+                "plugin source '{}' exceeds maximum directory depth ({max_depth})",
                 src_dir.display()
             )));
         }
         let path = item.path();
-        if path == src_dir {
-            continue;
-        }
         if item.path_is_symlink() {
             return Err(HermesError::Security(format!(
                 "refusing to copy symlink '{}' during plugin install",
                 path.display()
             )));
+        }
+        if item.depth() == 0 {
+            continue;
         }
         let rel = path.strip_prefix(src_dir).map_err(|err| {
             HermesError::Security(format!("failed computing relative plugin path: {err}"))
@@ -934,8 +983,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        MAX_PLUGIN_FILES, MAX_PLUGIN_WALK_DEPTH, PLUGIN_STAGING_PREFIX, PluginCapability,
-        PluginGuard, PluginManager, PluginManifest, load_manifest_from_dir,
+        MAX_PLUGIN_ENTRIES, MAX_PLUGIN_FILES, MAX_PLUGIN_WALK_DEPTH, PLUGIN_STAGING_PREFIX,
+        PluginCapability, PluginGuard, PluginManager, PluginManifest,
+        copy_directory_confined_with_limits, load_manifest_from_dir,
     };
 
     fn write_valid_plugin(dir: &Path, name: &str, version: &str, payload: &[u8]) {
@@ -1107,5 +1157,93 @@ mod tests {
             Err(HermesError::Security(_))
         ));
         assert!(outside.join("keep").exists());
+    }
+
+    #[test]
+    fn verify_and_copy_enforce_empty_directory_entry_and_depth_caps() {
+        let dir = tempdir().unwrap();
+        let guard = PluginGuard::strict_default();
+        let max_entries = 10;
+
+        // 2 files (`entry.wasm`, `plugin.json`) + 8 empty subdirs == `max_entries`.
+        let src = dir.path().join("empty-dirs");
+        write_valid_plugin(&src, "empty-dirs", "1.0.0", b"v1");
+        for i in 0..8 {
+            std::fs::create_dir(src.join(format!("d{i}"))).unwrap();
+        }
+        let manifest = load_manifest_from_dir(&src).unwrap();
+        guard
+            .verify_plugin_dir_with_limits(&src, &manifest, max_entries, MAX_PLUGIN_WALK_DEPTH)
+            .unwrap();
+        let dst_ok = dir.path().join("dst-ok");
+        std::fs::create_dir_all(&dst_ok).unwrap();
+        copy_directory_confined_with_limits(&src, &dst_ok, max_entries, MAX_PLUGIN_WALK_DEPTH)
+            .unwrap();
+        assert_eq!(std::fs::read_dir(&dst_ok).unwrap().count(), max_entries);
+
+        // One additional empty subdir exceeds `max_entries` (11 > 10).
+        std::fs::create_dir(src.join("d8")).unwrap();
+        let verify_err = guard
+            .verify_plugin_dir_with_limits(&src, &manifest, max_entries, MAX_PLUGIN_WALK_DEPTH)
+            .unwrap_err();
+        assert!(
+            matches!(&verify_err, HermesError::Security(msg) if msg.contains("entry count")),
+            "unexpected verify error: {verify_err}"
+        );
+
+        // Many extra empty subdirs fail closed without creating more than `max_entries` entries.
+        for i in 9..24 {
+            std::fs::create_dir(src.join(format!("d{i}"))).unwrap();
+        }
+        let dst_err = dir.path().join("dst-err");
+        std::fs::create_dir_all(&dst_err).unwrap();
+        let copy_err =
+            copy_directory_confined_with_limits(&src, &dst_err, max_entries, MAX_PLUGIN_WALK_DEPTH)
+                .unwrap_err();
+        assert!(
+            matches!(&copy_err, HermesError::Security(msg) if msg.contains("entry count")),
+            "unexpected copy error: {copy_err}"
+        );
+        let created = std::fs::read_dir(&dst_err).unwrap().count();
+        assert!(
+            created <= max_entries,
+            "expected at most {max_entries} created entries, got {created}"
+        );
+
+        // Empty-directory depth cap is enforced by both verify and copy before creating deeper dirs.
+        let deep_src = dir.path().join("deep-empty");
+        write_valid_plugin(&deep_src, "deep-empty", "1.0.0", b"v1");
+        let mut chain = deep_src.clone();
+        for i in 0..3 {
+            chain.push(format!("n{i}"));
+        }
+        std::fs::create_dir_all(&chain).unwrap();
+        let deep_manifest = load_manifest_from_dir(&deep_src).unwrap();
+        guard
+            .verify_plugin_dir_with_limits(&deep_src, &deep_manifest, MAX_PLUGIN_ENTRIES, 3)
+            .unwrap();
+        let deep_dst_ok = dir.path().join("deep-dst-ok");
+        std::fs::create_dir_all(&deep_dst_ok).unwrap();
+        copy_directory_confined_with_limits(&deep_src, &deep_dst_ok, MAX_PLUGIN_ENTRIES, 3)
+            .unwrap();
+
+        std::fs::create_dir(chain.join("n3")).unwrap();
+        let deep_verify_err = guard
+            .verify_plugin_dir_with_limits(&deep_src, &deep_manifest, MAX_PLUGIN_ENTRIES, 3)
+            .unwrap_err();
+        assert!(
+            matches!(&deep_verify_err, HermesError::Security(msg) if msg.contains("directory depth")),
+            "unexpected deep verify error: {deep_verify_err}"
+        );
+        let deep_dst_err = dir.path().join("deep-dst-err");
+        std::fs::create_dir_all(&deep_dst_err).unwrap();
+        let deep_copy_err =
+            copy_directory_confined_with_limits(&deep_src, &deep_dst_err, MAX_PLUGIN_ENTRIES, 3)
+                .unwrap_err();
+        assert!(
+            matches!(&deep_copy_err, HermesError::Security(msg) if msg.contains("directory depth")),
+            "unexpected deep copy error: {deep_copy_err}"
+        );
+        assert!(!deep_dst_err.join("n0/n1/n2/n3").exists());
     }
 }

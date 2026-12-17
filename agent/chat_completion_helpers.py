@@ -56,7 +56,7 @@ from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
-from agent.codex_persistent_turn import apply_codex_persistent_turn
+from agent.codex_persistent_turn import apply_codex_persistent_turn, iteration_summary_request, request_reasoning
 from agent.codex_responses_adapter import classify_responses_route, downgrade_persistent_reasoning_for_toolless_request
 from agent.stream_diag import api_timed_open, api_timing_mark, note_first_output, note_refusal
 from terminal_backends.lifecycle import is_persistent_env
@@ -1289,7 +1289,7 @@ def _reasoning_config_for_wire(agent):
     changes: the request goes out without a reasoning config and the route
     applies its own default.
     """
-    cfg = agent.reasoning_config
+    cfg, agent._persistent_set_aside = request_reasoning(agent)  # a side request never runs Persistent
     ephemeral_off = _consume_ephemeral_reasoning_off(agent)
     if getattr(agent, "_reasoning_effort_rejected", False):
         # The route rejected the configured LEVEL itself (#100536: ``reasoning.effort: max``). Omit the
@@ -2129,7 +2129,7 @@ def _summary_text(agent, response, **normalize_kwargs) -> str:
 def _codex_summary_attempt(agent, api_messages: list, api_request_id: str):
     def _attempt(retry_count: int) -> str:
         from agent.transports.video_read import frames_only
-        with frames_only():  # no tools below, so no video_read: videos go as their frames groups
+        with frames_only(), iteration_summary_request(agent):  # no tools below: videos go as frames; a side request
             codex_kwargs = agent._build_api_kwargs(api_messages)
         # One block in transports/codex.py build_kwargs; strict backends 400 on tool_choice without tools.
         for key in ("tools", "tool_choice", "parallel_tool_calls"):

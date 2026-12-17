@@ -115,7 +115,8 @@ def _route_report(child: Any) -> Optional[dict[str, Any]]:
     if not isinstance(route, dict):
         return None
     from agent.fast_mode import service_tier_word
-    reasoning = getattr(child, "reasoning_config", None)
+    from agent.codex_persistent_turn import request_reasoning
+    reasoning, _set_aside = request_reasoning(child)  # what it was sent, not an inherited Persistent level
     effort = None
     if isinstance(reasoning, dict):
         effort = reasoning.get("effort") if reasoning.get("enabled", True) else "none"

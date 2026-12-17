@@ -1976,7 +1976,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # release. The default URL mirrors the docs-site deploy; the docs and raw GitHub copies follow it.
     "model_catalog": {
         "enabled": True,
-        "url": "https://hermes-assets.nousresearch.com/catalogs/model-catalog.json",
+        "url": "https://hermes-assets.nousresearch.com/api/model-catalog.json",
         # Disk cache TTL in minutes. A /model open on an older cache sends one conditional request
         # (If-None-Match); nothing refreshes on a timer. Network failures silently use the stale
         # cache. Legacy `ttl_hours` is honoured if set.

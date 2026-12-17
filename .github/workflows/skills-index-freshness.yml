@@ -40,7 +40,7 @@ jobs:
         id: probe
         run: |
           set -e
-          URL="https://hermes-assets.nousresearch.com/catalogs/skills-index.json"
+          URL="https://hermes-assets.nousresearch.com/api/skills-index.json"
           echo "Probing $URL"
           # -L follows redirects; -f fails on HTTP errors; -s suppresses progress
           if ! curl -fsSL --retry 3 --retry-delay 10 -o /tmp/skills-index.json "$URL"; then

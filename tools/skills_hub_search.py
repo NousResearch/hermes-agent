@@ -26,7 +26,7 @@ logger = logging.getLogger("tools.skills_hub")
 
 # Tried in order. deploy-site.yml mirrors the docs feed to hermes-assets after every Pages deploy.
 HERMES_INDEX_URLS = (
-    "https://hermes-assets.nousresearch.com/catalogs/skills-index.json",
+    "https://hermes-assets.nousresearch.com/api/skills-index.json",
     "https://hermes-agent.nousresearch.com/docs/api/skills-index.json",
 )
 HERMES_INDEX_TTL = 6 * 3600  # 6 hours

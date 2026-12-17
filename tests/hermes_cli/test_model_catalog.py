@@ -261,7 +261,7 @@ class TestFallbackChain:
     web redirect cannot repair a GitHub raw path.
     """
 
-    PRIMARY = "https://hermes-assets.nousresearch.com/catalogs/model-catalog.json"
+    PRIMARY = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
     DOCS = "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json"
     NEW_RAW = (
         "https://raw.githubusercontent.com/NousResearch/hermes-agent"

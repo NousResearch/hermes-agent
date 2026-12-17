@@ -26,7 +26,7 @@ import urllib.request
 from email.message import Message
 from urllib.parse import urljoin
 
-DEFAULT_URL = "https://hermes-assets.nousresearch.com/catalogs/plugins.json"
+DEFAULT_URL = "https://hermes-assets.nousresearch.com/api/plugins.json"
 ORIGIN = "null"
 MAX_HOPS = 5
 TIMEOUT_SECONDS = 20

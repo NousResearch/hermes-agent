@@ -40,7 +40,7 @@ import hermes_yaml as yaml
 
 DEFAULT_CATALOG_DIR = REPO_ROOT / "plugin-catalog"
 DEFAULT_OUTPUT = REPO_ROOT / "apps" / "docs" / "public" / "api" / "plugin-stars.json"
-LIVE_URL = "https://hermes-assets.nousresearch.com/catalogs/plugin-stars.json"
+LIVE_URL = "https://hermes-assets.nousresearch.com/api/plugin-stars.json"
 _GITHUB_REPO_RE = re.compile(r"^https://github\.com/([^/\s]+)/([^/\s#?]+?)(?:\.git)?/?$")
 
 

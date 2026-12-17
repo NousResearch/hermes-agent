@@ -45,7 +45,7 @@ DEFAULT_TIERS = frozenset({"official", "verified"})
 CATALOG_CATEGORIES = ("desktop", "memory", "platform", "web", "tools", "voice", "automation", "models", "general")
 # Tried in order. deploy-site.yml mirrors the docs feed to hermes-assets after every Pages deploy.
 LIVE_CATALOG_URLS = (
-    "https://hermes-assets.nousresearch.com/catalogs/plugin-catalog.json",
+    "https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
     "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json",
 )
 LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60

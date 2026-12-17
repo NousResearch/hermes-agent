@@ -27,7 +27,7 @@ from utils import atomic_json_write
 logger = logging.getLogger(__name__)
 
 # deploy-site.yml mirrors the docs feed here (CDN77 over R2) after every Pages deploy.
-DEFAULT_CATALOG_URL = "https://hermes-assets.nousresearch.com/catalogs/model-catalog.json"
+DEFAULT_CATALOG_URL = "https://hermes-assets.nousresearch.com/api/model-catalog.json"
 # The docs URL is the same bytes; the docs site sits behind Vercel, which occasionally 403s
 # non-browser clients (bot challenge), and the raw GitHub copies are not bot-gated.
 # Order matters: the manifest lives in the docs app's public tree, so its raw

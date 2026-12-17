@@ -206,7 +206,7 @@ jobs:
             echo "::warning::Could not use skills-index artifact from run $SKILLS_INDEX_RUN_ID; trying live index"
           fi
 
-          for live in https://hermes-assets.nousresearch.com/catalogs/skills-index.json \
+          for live in https://hermes-assets.nousresearch.com/api/skills-index.json \
               https://hermes-agent.nousresearch.com/docs/api/skills-index.json; do
             echo "Downloading currently live skills index from $live"
             if curl -fsSL --retry 3 --retry-delay 5 "$live" -o "$INDEX_PATH" && validate_index; then

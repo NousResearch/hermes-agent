@@ -26,6 +26,7 @@ from agent.subagents.registry import (
 )
 from agent.subagents.results import (
     _extract_output_tail, _looks_like_error_output, _stringify_tool_content, _summarize_tool_arguments,
+    settle_child_cost,
 )
 from tools.terminal_tool import set_approval_callback
 
@@ -1337,6 +1338,9 @@ class _ChildRun:
                     release_unstarted(child)  # a continue that failed before record_start: its claim goes back
                 if self.subagent_id:
                     _mark_subagent_resumable(self.subagent_id, retained)
+                # Spend made after an abandoned join (interrupt, timeout) reaches the parent once.
+                with _quiet("Late subagent cost settlement failed", exc_info=True):
+                    settle_child_cost(child)
             finally:
                 exited.set()
 

@@ -13,7 +13,9 @@ leave no new chat. ``<fx>`` is ``$RIG_FX`` (default: a per-run dir under the sys
         --expect "head.refused_no_chat=True"
 
 Folder selection is setup (store setters), and the action bar's hover reveal is forced with a
-style (the rig has no mouse); the fork itself is a real click.
+style (the rig has no mouse); the fork itself is a real click. ``git worktree list`` after the fork
+is recorded (``worktree_list``, paths relative to the fixture) beside the fork chat's stored folder
+(``child_cwd_in_worktree_list``). ``RIG_VIDEO=<dir>`` records the page (``Leg.stop_video``).
 """
 
 import json
@@ -78,6 +80,17 @@ def click_first_fork(leg) -> None:
 
 
 def run(leg) -> None:
+    video = os.environ.get("RIG_VIDEO")
+    if video:
+        leg.start_video(Path(video) / leg.name)
+    try:
+        _drive(leg)
+    finally:
+        if video:
+            leg.record("video_frames", str(leg.stop_video()))
+
+
+def _drive(leg) -> None:
     token = f"r{int(time.time())}"
     fx = Path(os.environ.get("RIG_FX") or tempfile.mkdtemp(prefix="rig-fork-worktree-")) / leg.name / token
     repo, plain = fx / "repo", fx / "plain"
@@ -87,6 +100,7 @@ def run(leg) -> None:
     (repo / "pkg" / "app.txt").write_text("v1\n", encoding="utf-8")
     git(repo, "add", ".")
     git(repo, "commit", "-qm", "first")
+    leg.record("fixture", "<fx>/" + leg.name)
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
     leg.wait_for("(async () => (await import('/src/store/session.ts')).$gatewayState.get() === 'open')()", 90,
                  "the gateway connection")
@@ -118,7 +132,14 @@ def run(leg) -> None:
     leg.record("fork_at_current_commit", git(cwd, "rev-parse", "HEAD") == current)
     leg.record("parent_still_on_main", git(repo, "rev-parse", "--abbrev-ref", "HEAD") == "main")
     leg.record("fork_is_new_chat", fork != chat)
-    time.sleep(1)
+    stored = next((row[2] for row in leg.eval(SESSIONS) if row[0] == fork), None)
+    trees = [line.split(" ", 1)[1] for line in git(repo, "worktree", "list", "--porcelain").splitlines()
+             if line.startswith("worktree ")]
+    leg.record("worktree_list", [os.path.relpath(t, fx) for t in trees])
+    leg.record("child_stored_cwd", stored and os.path.relpath(stored, fx))
+    leg.record("child_cwd_in_worktree_list",
+               bool(stored) and any(t != str(repo) and stored.startswith(t + "/") for t in trees))
+    leg.hold(1)
     leg.record("notice", next((f"{t}: {m}" for k, t, m in leg.eval(NOTICES) if "worktree" in t.lower()), None))
     leg.shot("forked")
 
@@ -126,7 +147,7 @@ def run(leg) -> None:
     before = {row[0] for row in leg.eval(SESSIONS)}
     click_first_fork(leg)
     leg.wait_for(f"{NOTICES}.then(n => n.some(([k]) => k === 'error'))", 30, "the refusal")
-    time.sleep(2)
+    leg.hold(2)
     leg.record("refused_no_chat", {row[0] for row in leg.eval(SESSIONS)} == before and leg.eval(SELECTED) == plain_chat)
     leg.record("refusal", next((m for k, _t, m in leg.eval(NOTICES) if k == "error"), None))
     leg.shot("refused")

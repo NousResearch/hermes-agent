@@ -86,7 +86,13 @@ def _child_policy(policy, child, prepared):
     A branch starts at Default (``ask``), as main's ACP ``fork_session`` did."""
     if 'edit_approval_policy' in policy:
         policy = {**policy, 'edit_approval_policy': 'ask'}
-    if prepared is None:
+    fork = (prepared or {}).get('worktree')
+    if fork is not None:
+        # The fork's own checkout: execution cwd and TERMINAL_CWD move together (restore_policy's invariant).
+        terminal = json.loads(policy['terminal_json'])
+        terminal['TERMINAL_CWD'] = fork['cwd']
+        policy = {**policy, 'cwd': fork['cwd'], 'terminal_json': _json(terminal)}
+    if prepared is None or 'child' not in prepared:
         if policy.get('editor_mcp_json'):
             raise AuthorityRefusal('runtime_coordination_required')
         return policy
@@ -107,7 +113,14 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     saved = json.loads(row[0])
     target = validate_local_lineage(conn, saved)
     require_idle(holder, conn, list({session_id, target}))
-    request_id = prepared['request_id'] if prepared else 'branch:' + uuid.uuid4().hex
+    request_id = (prepared or {}).get('request_id') or 'branch:' + uuid.uuid4().hex
+    fork = (prepared or {}).get('worktree')
+    if payload.get('worktree') and fork is None:
+        # Only the owner creates the checkout (outside this transaction); a fork never writes in the parent's.
+        raise AuthorityRefusal('runtime_coordination_required')
+    if prepared is not None and fork is not None and saved != prepared['snapshot']['receipt']:
+        # The checkout was made from the folder the prepared receipt named; a moved parent invalidates it.
+        raise AuthorityRefusal('revision_conflict')
     child = local_session_id(saved['profile_id'], saved['principal_id'], request_id)
     policy = _child_policy(saved['policy'], child, prepared)
     # The child keeps the parent's owning profile: a served secondary's origin names it
@@ -125,6 +138,9 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         cwd=policy['cwd'], profile_name=parent['profile_name'])
     conn.execute('UPDATE sessions SET session_key=?,chat_id=?,origin_json=?,system_prompt_hash=? WHERE id=?',
                  (route, child, _json(source.to_dict()), parent['system_prompt_hash'], child))
+    if fork is not None:
+        conn.execute('UPDATE sessions SET git_branch=?, git_repo_root=? WHERE id=?',
+                     (fork['branch'], fork['repo_root'], child))
     from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
     ids, tools = _tail_rows_after_watermark(holder, conn,
         'SELECT id,tool_calls FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id',
@@ -152,7 +168,10 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                  (route, _json(entry.to_dict()), now.timestamp()))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _json(receipt)))
-    return {session_id}, {'branched_session_id': child, 'copied_messages': len(ids)}
+    result = {'branched_session_id': child, 'copied_messages': len(ids)}
+    if fork is not None:
+        result['worktree'] = {key: fork[key] for key in ('path', 'cwd', 'branch', 'base_sha', 'source_branch', 'dirty')}
+    return {session_id}, result
 
 
 def reset_in_transaction(holder, conn, session_id, payload):

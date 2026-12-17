@@ -146,11 +146,13 @@ class ModelPick(_Command):
 
 @dataclass(frozen=True, slots=True)
 class Branch(_Command):
-    """``branch``: an independent local route copying the active transcript through ``through_message_id``."""
+    """``branch``: an independent local route copying the active transcript through ``through_message_id``.
+    ``worktree``: the child works in its own new git worktree of the parent folder's checked-out commit."""
 
     title: str | None = None
     through_message_id: int | None = None
     mcp_servers_fingerprint: str | None = None
+    worktree: bool = False
     operation: ClassVar[str] = "branch"
 
     def payload(self) -> dict[str, Any]:
@@ -161,6 +163,8 @@ class Branch(_Command):
             out["through_message_id"] = self.through_message_id
         if self.mcp_servers_fingerprint is not None:
             out["mcp_servers"] = {"fingerprint": self.mcp_servers_fingerprint}
+        if self.worktree:
+            out["worktree"] = True
         return out
 
 
@@ -364,7 +368,9 @@ def _parse_model(operation: str, payload: dict[str, Any]) -> MutationCommand | N
 
 
 def _parse_branch(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if set(payload) - {"title", "through_message_id", "mcp_servers"}:
+    if set(payload) - {"title", "through_message_id", "mcp_servers", "worktree"}:
+        return None
+    if "worktree" in payload and type(payload["worktree"]) is not bool:
         return None
     fingerprint = _editor_fingerprint(payload["mcp_servers"]) if "mcp_servers" in payload else None
     if "mcp_servers" in payload and fingerprint is None:
@@ -374,7 +380,8 @@ def _parse_branch(operation: str, payload: dict[str, Any]) -> MutationCommand | 
     through = payload.get("through_message_id")
     if "through_message_id" in payload and not (type(through) is int and through > 0):
         return None
-    return Branch(title=payload.get("title"), through_message_id=through, mcp_servers_fingerprint=fingerprint)
+    return Branch(title=payload.get("title"), through_message_id=through, mcp_servers_fingerprint=fingerprint,
+                  worktree=payload.get("worktree", False))
 
 
 def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand | None:

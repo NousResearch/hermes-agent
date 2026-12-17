@@ -264,6 +264,17 @@ test('a message-level branch carries its durable boundary row; a whole-chat bran
   expect(protocol.prepare('session.branch', { session_id: 's' })).toMatchObject({ payload: {} })
 })
 
+test('a fork into a new worktree asks the authority for the checkout and returns it', () => {
+  const protocol = new CanonicalDesktopProtocol()
+  protocol.result('session.resume', { session_id: 's' }, { session_id: 's', revision: 3, execution_generation: 1 })
+  const forked = protocol.prepare('session.branch', { session_id: 's', count: 2, through_message_id: 41, worktree: true })
+  expect(forked).toMatchObject({ operation: 'branch', payload: { through_message_id: 41, worktree: true } })
+  expect(protocol.prepare('session.branch', { session_id: 's', worktree: true })).toMatchObject({ payload: { worktree: true } })
+  const tree = { path: '/r/.worktrees/fork-1', cwd: '/r/.worktrees/fork-1', branch: 'hermes/fork-1', base_sha: 'abc', source_branch: 'main', dirty: false }
+  const result = protocol.result('session.branch', forked, { session_id: 's', operation: 'branch', revision: 4, branched_session_id: 'c', copied_messages: 2, worktree: tree })
+  expect(result).toMatchObject({ session_id: 'c', worktree: tree })
+})
+
 test('mints v4 create, submit and mutation ids where crypto.randomUUID is absent (plain-HTTP LAN origin)', () => {
   const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
   vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) })

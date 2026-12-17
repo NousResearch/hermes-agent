@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.retry_utils import reset_delay_from_message
 
 logger = logging.getLogger(__name__)
@@ -369,8 +370,6 @@ def _error_info_reasons(c: _Ctx) -> set[str]:
     parsed = getattr(c.error, "details", None)
     return reasons | {str(parsed["reason"])} if isinstance(parsed, dict) and parsed.get("reason") else reasons
 
-# Last entry: OpenRouter 404 when no endpoint supports tool calling —
-# model_not_found triggers fallback instead of burning retries.
 # Codex ChatGPT-account entitlement 400 — the account can never use the named slug (#71970, #106475).
 CODEX_ACCOUNT_MODEL_ENTITLEMENT_MARKER = "model is not supported when using codex with a chatgpt account"
 
@@ -385,25 +384,6 @@ _ROUTE_MODEL_REJECTION_PATTERNS = (
     "model is not supported", "model_not_supported", "does not support this model",
     "is not supported when using", "not supported with this", "not supported for this account",
 )
-
-_MODEL_NOT_FOUND_PATTERNS = (
-    "is not a valid model", "invalid model", "model not found", "model_not_found", "does not exist",
-    "no such model", "unknown model", "unsupported model", "no endpoints found that support tool use",
-    "openrouter catalog",
-    # Nous 404 when the provider retires a :free route — the slug is dead for every
-    # credential, so fall back instead of burning retries (#123180). Unlike the free-tier
-    # billing wording, the account's balance/tier is not what rejected the call.
-    "is no longer free",
-)
-# llama.cpp's router (and several OpenAI-compatible servers) put the requested id between "model"
-# and "not found" — ``model 'Foo-Q4_K_M' not found`` — which no plain substring above matches, so
-# the 400 fell through to format_error ("rejected as malformed") for a model that simply isn't
-# served. Anchored on a quoted id after the word "model" so ``tool 'x' not found`` stays a
-# request-shape error. A regex entry in a rule's pattern list is honoured by ``_first_match``;
-# ``_MODEL_NOT_FOUND_PATTERNS`` itself stays plain strings (``tools.process_registry_notifications``
-# reads it as such).
-_QUOTED_MODEL_NOT_FOUND = re.compile(r"\bmodel\s+['\"`][^'\"`]+['\"`]\s+(?:was\s+)?not\s+found")
-_MODEL_NOT_FOUND_MATCHERS = _MODEL_NOT_FOUND_PATTERNS + (_QUOTED_MODEL_NOT_FOUND,)
 
 # Qwen/vLLM chat-template "No user query found". Shared by the invalid-body
 # table (→ format_error) and the llama.cpp grammar guard so they cannot drift.

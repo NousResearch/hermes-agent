@@ -9,6 +9,7 @@ import time
 
 import pytest
 
+from persistence.authority import coordination as coordination_spec
 from persistence.authority.coordination import DELEGATION_CLAIM_STALE_SECONDS, DELEGATION_MAX_DELIVERY_ATTEMPTS, DELEGATION_ROUTE_KEYS, DelegationState, DeliveryState
 from persistence.conversation.sessions import NewSession
 from persistence.workers.delegations import WorkerDelegationChild, WorkerDelegationClaim, WorkerDelegationCompletion, WorkerDelegationDispatch, WorkerDelegationView
@@ -449,6 +450,25 @@ def test_drop_ends_delivery(backend, scope_a):
     assert worker.deliver("drop", "t") is True
     assert worker.pending_event() is None
     assert (worker.read().delivery_state, worker.row().delivery_state) == ("dropped", DeliveryState.DROPPED)
+
+
+def test_dispatch_reserves_a_report_slot_on_the_shared_ledger(backend, scope_a, monkeypatch):
+    # The cap is read at call time from the spec module, so shrinking it there reaches both backends.
+    monkeypatch.setattr(coordination_spec, "DELEGATION_MAX_DURABLE_PENDING", 1)
+    worker = LedgerWorker(backend, scope_a, seed_delegations(backend, scope_a))
+    worker.dispatch(sequence=1)
+    # CONTRACT: past the cap a dispatch inserts nothing and its refusal is the committed receipt of its sequence, as a
+    # ``child.reserve`` refusal is: the worker's journal moves on instead of failing on a raised error.
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=2) == "delegation_capacity"
+    assert worker.row("deleg-2") is None
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=2) == "delegation_capacity"  # exact replay
+    worker.complete(sequence=3)
+    assert worker.deliver("claim", "t", sequence=4) is True
+    # CONTRACT: a claim frees no slot; the acknowledged delivery does.
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=5) == "delegation_capacity"
+    assert worker.deliver("ack", "t", sequence=6) is True
+    assert worker.dispatch(dispatch_record("deleg-2"), sequence=7) is None
+    assert worker.row("deleg-2").state == DelegationState.RUNNING
 
 
 # ── crash window and isolation ────────────────────────────────────────────────

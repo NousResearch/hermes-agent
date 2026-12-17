@@ -42,28 +42,74 @@ export const $profileRouteFacts = atom<ProfileRouteFacts>({ routes: {} })
 // Refreshes overlap (a route-change push, then the apply's own): only the newest one publishes.
 let refreshGeneration = 0
 let requestedProfiles: string[] = []
+// The newest refresh still reading, so a single-profile read can wait for its answer.
+let pendingRefresh: null | { done: Promise<void>; names: Set<string> } = null
+// Bumped when a route moves: any answer read before it may name the previous machine.
+let routeMoveEpoch = 0
+// Profiles whose route only a single-profile read supplied since the last move.
+const singleReads = new Set<string>()
 
-// The classic sidebar need not mount the profile rail. Read just this route without replacing
-// other profiles' badges or letting an older IPC answer overwrite a newer refresh.
-export async function ensureInstructionsRoute(profile: string): Promise<void> {
-  const generation = refreshGeneration
-  const before = $profileRouteFacts.get()
-
-  if (before.routes[profile] && !before.unknown?.[profile]) {
-    return
-  }
-
-  const config = await window.hermesDesktop?.getConnectionConfig?.(profile)
+function knownRoute(profile: string): boolean {
   const facts = $profileRouteFacts.get()
 
-  if (!config?.instructionsRoute || generation !== refreshGeneration || facts !== before) {
+  return Boolean(facts.routes[profile]) && !facts.unknown?.[profile]
+}
+
+/** Waits out every refresh that reads *profile*, following newer ones that supersede it. */
+async function settleRefreshFor(profile: string): Promise<void> {
+  for (let refresh = pendingRefresh; refresh?.names.has(profile); refresh = pendingRefresh) {
+    await refresh.done
+
+    if (pendingRefresh === refresh) {
+      return
+    }
+  }
+}
+
+// The classic sidebar need not mount the profile rail. Read just this route without replacing
+// other profiles' facts. Only this profile's own state invalidates the answer: another profile's
+// read landing first keeps it, and a route move re-reads it rather than publish the old machine.
+export async function ensureInstructionsRoute(profile: string): Promise<void> {
+  // Each retry follows one route move; past a few, the next open reads again.
+  for (let attempt = 0; attempt < 4; attempt++) {
+    // Read at once unless a refresh already reads it: the dialog asks Electron synchronously.
+    if (pendingRefresh?.names.has(profile)) {
+      await settleRefreshFor(profile)
+    }
+
+    if (knownRoute(profile)) {
+      return
+    }
+
+    const epoch = routeMoveEpoch
+    const config = await window.hermesDesktop?.getConnectionConfig?.(profile)
+
+    if (!config?.instructionsRoute) {
+      return
+    }
+
+    if (epoch !== routeMoveEpoch) {
+      continue
+    }
+
+    // A newer answer for this profile (a refresh that read it) already landed: keep that one.
+    if (knownRoute(profile)) {
+      return
+    }
+
+    const { unknown: was, ...facts } = $profileRouteFacts.get()
+    const unknown = { ...was }
+
+    delete unknown[profile]
+    singleReads.add(profile)
+    $profileRouteFacts.set({
+      ...facts,
+      routes: { ...facts.routes, [profile]: config.instructionsRoute },
+      ...(Object.keys(unknown).length ? { unknown } : {})
+    })
+
     return
   }
-
-  const unknown = { ...facts.unknown }
-
-  delete unknown[profile]
-  $profileRouteFacts.set({ ...facts, routes: { ...facts.routes, [profile]: config.instructionsRoute }, unknown })
 }
 
 // The profile whose "Connect to a remote host" dialog is open, or null. An
@@ -96,10 +142,55 @@ export function remoteHostLabel(url: string): string {
   }
 }
 
+interface ProfileReads {
+  overrides: Record<string, ProfileRemoteOverride>
+  routes: Record<string, DesktopInstructionsRoute>
+  unprofiledLocal?: DesktopInstructionsRouteTarget
+  unread: Record<string, true>
+}
+
+async function readProfiles(
+  keys: Set<string>,
+  getConnectionConfig: NonNullable<NonNullable<typeof window.hermesDesktop>['getConnectionConfig']>
+): Promise<ProfileReads> {
+  const reads: ProfileReads = { overrides: {}, routes: {}, unread: {} }
+
+  await Promise.all(
+    [...keys].map(async key => {
+      try {
+        const config = await getConnectionConfig(key)
+
+        if (config.instructionsRoute) {
+          reads.routes[key] = config.instructionsRoute
+          reads.unprofiledLocal ??= config.instructionsRoute.unprofiledLocal
+        } else {
+          reads.unread[key] = true
+        }
+
+        if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
+          reads.overrides[key] = {
+            host: remoteHostLabel(config.remoteUrl) || config.remoteUrl,
+            ...(config.launcher ? { launcher: config.launcher } : {}),
+            url: config.remoteUrl
+          }
+        }
+      } catch {
+        // Backend bridge hiccup: leave this profile unbadged until the next refresh, and its route
+        // unknown rather than local (an override saved meanwhile would be missed).
+        reads.unread[key] = true
+      }
+    })
+  )
+
+  return reads
+}
+
 /**
  * Re-pull each named profile's connection scope from Electron and publish the
  * ones that resolve to a remote/cloud override. Best-effort per profile: a
  * single failed read keeps that profile unbadged rather than failing the lot.
+ * Profiles this refresh did not read keep the route a single-profile read gave
+ * them since the last route move.
  */
 export async function refreshProfileRemoteOverrides(names: string[]): Promise<void> {
   const getConnectionConfig = window.hermesDesktop?.getConnectionConfig
@@ -110,54 +201,47 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
 
   requestedProfiles = names
   const generation = ++refreshGeneration
-  const next: Record<string, ProfileRemoteOverride> = {}
-  const routes: Record<string, DesktopInstructionsRoute> = {}
-  const unread: Record<string, true> = {}
-  let unprofiledLocal: DesktopInstructionsRouteTarget | undefined
+  const keys = new Set(names.map(name => String(name || '').trim()).filter(Boolean))
+  const done = Promise.withResolvers<void>()
+  const refresh = { done: done.promise, names: keys }
 
-  await Promise.all(
-    names.map(async name => {
-      const key = String(name || '').trim()
+  pendingRefresh = refresh
 
-      if (!key) {
-        return
+  try {
+    const reads = await readProfiles(keys, getConnectionConfig)
+
+    if (generation !== refreshGeneration) {
+      return
+    }
+
+    // A route a single-profile read added (never cleared by a move since) outlives a refresh
+    // that did not read it: a hidden or partial rail must not take an open dialog's machine away.
+    const kept = $profileRouteFacts.get().routes
+    const routes: Record<string, DesktopInstructionsRoute> = {}
+
+    for (const key of singleReads) {
+      if (keys.has(key)) {
+        singleReads.delete(key)
+      } else if (kept[key]) {
+        routes[key] = kept[key]
       }
+    }
 
-      try {
-        const config = await getConnectionConfig(key)
-
-        if (config.instructionsRoute) {
-          routes[key] = config.instructionsRoute
-          unprofiledLocal ??= config.instructionsRoute.unprofiledLocal
-        } else {
-          unread[key] = true
-        }
-
-        if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
-          next[key] = {
-            host: remoteHostLabel(config.remoteUrl) || config.remoteUrl,
-            ...(config.launcher ? { launcher: config.launcher } : {}),
-            url: config.remoteUrl
-          }
-        }
-      } catch {
-        // Backend bridge hiccup: leave this profile unbadged until the next refresh, and its route
-        // unknown rather than local (an override saved meanwhile would be missed).
-        unread[key] = true
-      }
+    Object.assign(routes, reads.routes)
+    $profileRemoteOverrides.set(reads.overrides)
+    $profileRouteFacts.set({
+      routes,
+      ...(reads.unprofiledLocal ? { unprofiledLocal: reads.unprofiledLocal } : {}),
+      ...(Object.keys(reads.unread).length ? { unknown: reads.unread } : {})
     })
-  )
+  } finally {
+    // Settle waiters only after publishing, so they read this refresh's answer.
+    if (pendingRefresh === refresh) {
+      pendingRefresh = null
+    }
 
-  if (generation !== refreshGeneration) {
-    return
+    done.resolve()
   }
-
-  $profileRemoteOverrides.set(next)
-  $profileRouteFacts.set({
-    routes,
-    ...(unprofiledLocal ? { unprofiledLocal } : {}),
-    ...(Object.keys(unread).length ? { unknown: unread } : {})
-  })
 }
 
 /** Called by the window's gateway listeners, even without a profile rail. Invalidate synchronously:
@@ -166,6 +250,8 @@ export function refreshMovedProfileRoutes(): void {
   const facts = $profileRouteFacts.get()
   const names = new Set([...requestedProfiles, ...Object.keys(facts.routes), ...Object.keys(facts.unknown ?? {})])
 
+  routeMoveEpoch++
+  singleReads.clear()
   $profileRouteFacts.set({ routes: {} })
   void refreshProfileRemoteOverrides([...names])
 }

@@ -6,6 +6,7 @@ import {
   $profileRemoteOverrides,
   $profileRouteFacts,
   $remoteOverrideDialogProfile,
+  ensureInstructionsRoute,
   notifyRemoteOverrideAuthFailure,
   refreshMovedProfileRoutes,
   refreshProfileRemoteOverrides,
@@ -200,6 +201,65 @@ describe('refreshProfileRemoteOverrides', () => {
     await refreshProfileRemoteOverrides(['broken', 'work'])
 
     expect(Object.keys($profileRemoteOverrides.get())).toEqual(['work'])
+  })
+})
+
+describe('ensureInstructionsRoute', () => {
+  type Read = PromiseWithResolvers<{ instructionsRoute?: typeof LOCAL_ROUTE }>
+
+  // Holds each read of a *held* profile until the test answers it; the rest answer local at once.
+  const hold = (...held: string[]) => {
+    const reads = new Map<string, Read[]>()
+    getConnectionConfig.mockImplementation((profile: string) => {
+      if (!held.includes(profile)) {
+        return Promise.resolve({ instructionsRoute: LOCAL_ROUTE })
+      }
+      const read: Read = Promise.withResolvers()
+      reads.set(profile, [...(reads.get(profile) ?? []), read])
+
+      return read.promise
+    })
+
+    return (profile: string, index = 0) => reads.get(profile)?.[index]
+  }
+
+  afterEach(() => $profileRouteFacts.set({ routes: {} }))
+
+  it("keeps each cold profile's answer when another profile's lands first", async () => {
+    $profileRouteFacts.set({ routes: {} })
+    const read = hold('a', 'b')
+    // Open A, close it, open B: both reads are in flight and A answers first.
+    const a = ensureInstructionsRoute('a')
+    const b = ensureInstructionsRoute('b')
+
+    read('a')?.resolve({ instructionsRoute: LOCAL_ROUTE })
+    await a
+    read('b')?.resolve({ instructionsRoute: OVERRIDE_ROUTE })
+    await b
+
+    expect($profileRouteFacts.get().routes).toMatchObject({ a: LOCAL_ROUTE, b: OVERRIDE_ROUTE })
+  })
+
+  it('keeps a profile opened mid-refresh, and re-reads one the route move outdated', async () => {
+    $profileRouteFacts.set({ routes: { rail: LOCAL_ROUTE } })
+    const read = hold('rail', 'stale', 'c')
+    // A read begun before the move answers with the old machine after it.
+    const stale = ensureInstructionsRoute('stale')
+
+    refreshMovedProfileRoutes()
+    const c = ensureInstructionsRoute('c')
+
+    read('c')?.resolve({ instructionsRoute: OVERRIDE_ROUTE })
+    await c
+    read('stale')?.resolve({ instructionsRoute: LOCAL_ROUTE })
+    read('rail')?.resolve({ instructionsRoute: LOCAL_ROUTE })
+    await vi.waitFor(() => expect(read('stale', 1)).toBeTruthy())
+    expect($profileRouteFacts.get().routes.stale).toBeUndefined()
+
+    read('stale', 1)?.resolve({ instructionsRoute: OVERRIDE_ROUTE })
+    await stale
+
+    expect($profileRouteFacts.get().routes).toMatchObject({ c: OVERRIDE_ROUTE, rail: LOCAL_ROUTE, stale: OVERRIDE_ROUTE })
   })
 })
 

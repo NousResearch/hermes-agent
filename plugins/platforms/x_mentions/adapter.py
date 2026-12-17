@@ -241,6 +241,14 @@ def validate_config(config) -> bool:
         ("token", "X_MENTIONS_BEARER_TOKEN"), ("user_id", "X_MENTIONS_USER_ID"), ("handle", "X_MENTIONS_HANDLE")))
 
 
+def is_connected(config) -> bool:
+    """Enablement gate: only a profile that configured the token, user id and handle gets the platform.
+
+    Without it the gateway falls back to ``check_fn`` (always True: httpx is core) and enables, lists
+    and tries to start x_mentions on every profile that never opted in."""
+    return validate_config(config)
+
+
 class XMentionsAdapter(BasePlatformAdapter):
     """Polls addressed mentions into the agent; replies become drafts for the owner to publish."""
 
@@ -381,7 +389,7 @@ def register(ctx) -> None:
         name=PLATFORM_NAME, label="X mentions", adapter_factory=lambda cfg: XMentionsAdapter(cfg),
         dashboard_description="Turn approved X mentions into reply drafts you publish yourself.",
         docs_url="https://hermes-agent.nousresearch.com/docs/user-guide/messaging/x-mentions",
-        check_fn=check_requirements, validate_config=validate_config,
+        check_fn=check_requirements, validate_config=validate_config, is_connected=is_connected,
         required_env=["X_MENTIONS_BEARER_TOKEN", "X_MENTIONS_USER_ID", "X_MENTIONS_HANDLE"],
         install_hint="pip install httpx   # already a Hermes dependency",
         env_enablement_fn=_env_enablement,

@@ -49,7 +49,9 @@ class _TerminalSlot:
         try:
             # Read policy only. _plan_execution/_acquire_env resolve cwd and
             # shell state later, after the previous result has been persisted.
-            config = tt._get_env_config()
+            # Mirror device_dispatch before preparing consent. A user-device call uses
+            # its own terminal environment, not the agent's backend or bind mounts.
+            config = {"env_type": "device"} if ref.args.get("device") == "user" else tt._get_env_config()
             if isinstance(ref.args.get("command"), str):
                 from approval.context import set_current_observability_context, reset_current_observability_context
                 tokens = set_current_observability_context(

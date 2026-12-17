@@ -36,6 +36,20 @@ export interface ApprovalCopy {
   }
   /** On a tool row whose call ran on the user's computer (`device: "user"`). */
   device: UserDeviceBadgeCopy
+  /** On a command card: the machine the command will run on (`runs_on`). */
+  runsOn: ApprovalRunsOnCopy
+}
+
+export interface ApprovalRunsOnCopy {
+  /** `device`: the user's own computer, through this app. */
+  device: string
+  deviceHint: string
+  /** Any other backend that is not the agent's own machine. */
+  ssh: string
+  docker: string
+  sandbox: string
+  other: (name: string) => string
+  agentHint: string
 }
 
 export interface UserDeviceBadgeCopy {

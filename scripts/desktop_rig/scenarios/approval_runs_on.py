@@ -1,0 +1,98 @@
+"""Approval cards say where a command runs: the remote agent's machine vs this computer.
+
+One chat with an agent on another machine. Turn 1 asks the agent to run a flagged command on its
+own machine, turn 2 the same command on this computer (``device: "user"``, Execution on this
+computer is On by default). Each turn's approval card is shot and Rejected, so nothing runs.
+The rig's fake model makes the calls (``rig-tool-call:`` lines, scripts/desktop_rig/fake_provider.py).
+
+Each leg requires ``RIG_MACHINE_<LEG>``: pair each app leg
+with a machine running the same code, e.g.
+
+    just desktop-rig up --leg l38base=origin/main --leg l38head=$PWD \\
+        --machine "Main box=origin/main" --machine "Head box=HEAD"
+    RIG_MACHINE_L38BASE="Main box" RIG_MACHINE_L38HEAD="Head box" just desktop-rig shoot \\
+        scripts/desktop_rig/scenarios/approval_runs_on.py --expect "l38head.device_runs_on=device"
+"""
+
+import json
+import os
+import time
+from pathlib import Path
+
+CARD = '[data-slot="tool-approval-card"]'
+LINE = '[data-slot="tool-approval-runs-on"]'
+EDITOR = '[data-slot="composer-rich-input"]'
+VISIBLE = f"[...document.querySelectorAll('{EDITOR}')].find(e => e.getBoundingClientRect().width > 0)"
+
+
+def _machine_homes(leg) -> list[Path]:
+    return sorted((leg.out_dir.parent / "legs" / leg.name / "machines").glob("*/home/.hermes"))
+
+
+def _manual_approvals(leg) -> None:
+    """Every machine asks before a flagged command (the rig's fake model cannot be the smart judge)."""
+    for home in _machine_homes(leg):
+        config = home / "config.yaml"
+        text = config.read_text(encoding="utf-8-sig")
+        if "\napprovals:" not in text:
+            config.write_text(text + "approvals:\n  mode: manual\n", encoding="utf-8")
+
+
+def _key(leg, key, code, vk):
+    for kind in ("keyDown", "keyUp"):
+        leg.cdp("Input.dispatchKeyEvent", type=kind, key=key, code=code, windowsVirtualKeyCode=vk)
+
+
+def _send(leg, text):
+    leg.wait_for(f"!!{VISIBLE}", 60, "the composer")
+    leg.eval(f"{VISIBLE}.focus()")
+    leg.eval("document.execCommand('selectAll'); document.execCommand('delete')")
+    leg.cdp("Input.insertText", text=text)
+    time.sleep(0.5)
+    _key(leg, "Enter", "Enter", 13)
+
+
+def _card(leg, timeout=90):
+    leg.wait_for(f"""(() => {{ const c = [...document.querySelectorAll('{CARD}')]
+        .find(e => e.getBoundingClientRect().width > 0); return !!c }})()""", timeout, "an approval card")
+    time.sleep(1.0)
+    return leg.eval(f"""(() => {{ const c = [...document.querySelectorAll('{CARD}')]
+        .find(e => e.getBoundingClientRect().width > 0); const l = c.querySelector('{LINE}');
+        return {{ text: c.innerText, runs_on: l ? l.getAttribute('data-runs-on') : null,
+                  line: l ? l.innerText : null }} }})()""")
+
+
+def _reject(leg):
+    leg.click(selector=f"{CARD} [data-approval-deny]")
+    leg.wait_for(f"!document.querySelector('{CARD}')", 30, "the card to leave")
+    time.sleep(1.5)
+
+
+def run(leg):
+    key = f"RIG_MACHINE_{leg.name.upper()}"
+    machine = os.environ.get(key)
+    if not machine:
+        raise ValueError(f"Set {key} to the remote machine for this leg before shooting")
+    _manual_approvals(leg)
+    leg.switch_machine(machine)
+    leg.goto("/")
+    time.sleep(1.5)
+    leg.dismiss_first_run()
+    token = f"r{int(time.time())}"
+
+    agent_cmd = {"name": "terminal", "arguments": {"command": f"rm -rf ./rig-{token}-scratch"}}
+    _send(leg, f"{token} clean up the scratch folder on your machine\nrig-tool-call: {json.dumps(agent_cmd)}")
+    agent = _card(leg)
+    leg.record("agent_runs_on", agent["runs_on"])
+    leg.record("agent_line", agent["line"])
+    leg.shot("1-agent-machine-card")
+    _reject(leg)
+
+    device_cmd = {"name": "terminal", "arguments": {"command": f"rm -rf ./rig-{token}-scratch", "device": "user"}}
+    _send(leg, f"{token} now the same on my computer\nrig-tool-call: {json.dumps(device_cmd)}")
+    device = _card(leg)
+    leg.record("device_runs_on", device["runs_on"])
+    leg.record("device_line", device["line"])
+    leg.shot("2-your-computer-card")
+    _reject(leg)
+    leg.shot("3-after-reject")

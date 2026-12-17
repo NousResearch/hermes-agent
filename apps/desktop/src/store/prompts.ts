@@ -93,6 +93,9 @@ export interface ApprovalRequest extends KeyedPrompt {
   requestId?: string
   /** One short line under the folder or site. */
   risk?: string
+  /** The terminal backend a command runs under (`ApprovalRequestParams.runs_on`); `device` is the
+   *  user's own computer, outside wherever the agent runs. Absent from older backends. */
+  runsOn?: string
   serverRequestId?: string
   smartDenied?: boolean
   /** The folder (`access`) or site (`network`) the card names. */
@@ -118,7 +121,7 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'runsOn' | 'target'>
 
 // Code points that draw nothing, end the line or reorder the text around them: controls, format
 // characters (zero-width, bidirectional marks, overrides and isolates), unassigned and private-use
@@ -162,12 +165,17 @@ const nameText = (value: unknown): string | undefined =>
 export const withSpaceRuns = (name: string): string =>
   name.replace(/ {2,}/g, spaces => ` ${'\u00a0'.repeat(spaces.length - 1)}`)
 
-/** The kind, target and risk an approval payload carries (live request params,
- *  `approval.pending` entries, resume snapshots). Missing or unknown kinds read
- *  as a command, so an older or newer backend never gets a blank card. */
+const BACKEND_NAME = /^[A-Za-z0-9_.-]{1,64}$/
+
+/** The kind, target and risk an approval payload carries, and for a command the machine it
+ *  runs on (live request params, `approval.pending` entries, resume snapshots). Missing or
+ *  unknown kinds read as a command, so an older or newer backend never gets a blank card. */
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
-    return {}
+    // A backend's name, never free text: anything else is dropped rather than drawn on the card.
+    const runsOn = typeof raw?.runs_on === 'string' && BACKEND_NAME.test(raw.runs_on) ? raw.runs_on : undefined
+
+    return runsOn ? { runsOn } : {}
   }
 
   const risk = wireText(raw.risk)

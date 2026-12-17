@@ -1096,11 +1096,33 @@ def _human_decision(spec: _GateSpec, *, description: str, pattern_key: str, **as
     return _ask_human(spec, description=description, pattern_key=pattern_key, **ask)
 
 
+def _gateway_command_prompt(command: str, description: str, pattern_key: str, pattern_keys: list[str],
+                            *, one_shot: bool, runs_on: str | None, smart_denied: bool) -> dict:
+    """Build display fields from already-redacted command and description."""
+    # Smart DENY overrides are one-operation decisions, so the UI must not offer a
+    # permanent or session scope.
+    data = {
+        "command": command, "pattern_key": pattern_key,
+        "pattern_keys": pattern_keys, "description": description,
+        "allow_permanent": not one_shot,
+        "allow_session": not one_shot,
+    }
+    if runs_on:
+        data["runs_on"] = runs_on
+    if smart_denied:
+        data["smart_denied"] = True
+    return data
+
+
 def _ask_human(spec: _GateSpec, *, command: str, description: str,
                pattern_key: str, pattern_keys: list[str],
                session_key: str, approval_callback, is_cli: bool, is_gateway: bool,
-               is_ask: bool, smart: bool = False, pending_body=None) -> dict:
+               is_ask: bool, smart: bool = False, pending_body=None, runs_on: str | None = None) -> dict:
     """Ask a human (after the optional guardian-LLM step) and turn the answer into the gate result.
+
+    ``runs_on`` is the terminal backend the command will execute under (``device`` = the user's own
+    computer through the Desktop app); the card names it so an approval never reads as covering the
+    agent's sandbox when it acts outside it.
 
     ``pattern_keys`` are what :func:`_persist_choice` stores on session/always; a smart-DENY
     owner override reduces every surface to once/deny and persists nothing. ``pending_body`` is a thunk, built only once a human is
@@ -1179,16 +1201,10 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
         display_description = redact_approval_display(description)
         notify_cb = _gateway_notify_cb(session_key)
         if notify_cb is not None:
-            # Smart DENY overrides are one-operation decisions, so the UI must not offer a
-            # permanent or session scope.
-            data = {
-                "command": display_command, "pattern_key": pattern_key,
-                "pattern_keys": pattern_keys, "description": display_description,
-                "allow_permanent": not one_shot,
-                "allow_session": not one_shot,
-            }
-            if smart_denied:
-                data["smart_denied"] = True
+            data = _gateway_command_prompt(
+                display_command, display_description, pattern_key, pattern_keys,
+                one_shot=one_shot, runs_on=runs_on, smart_denied=smart_denied,
+            )
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
             if decision.get("notify_failed"):
                 return _denied(spec.notify_failed, pattern_key=pattern_key,
@@ -1557,6 +1573,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
+        runs_on=env_type,
     )
 
 
@@ -1650,6 +1667,7 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
         approval_callback=approval_callback, is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart",
         pending_body=lambda: f"**Code:**\n```python\n{redact_approval_display(code)}\n```",
+        runs_on=env_type,
     )
 
 

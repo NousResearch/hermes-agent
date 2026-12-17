@@ -30,6 +30,8 @@ class PendingControls:
                       'command': _redact_approval_command(data.get('command', '')),
                       'description': _redact_approval_command(data.get('description', '')),
                       'choices': choices}
+            if isinstance(data.get('runs_on'), str):  # the machine the command runs on (approval/gate.py)
+                prompt['runs_on'] = data['runs_on']
             if 'edit' in data:
                 prompt['edit'] = deepcopy(data['edit'])
                 prompt['choices'] = ['once', 'deny']

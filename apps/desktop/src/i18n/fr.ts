@@ -502,13 +502,20 @@ export const frOverrides = {
       codeSkewRestartRequired:
         "Ce backend exécute encore l'ancien code après une mise à jour. Redémarrez-le pour charger le nouveau code.",
       rpcOutOfSync: "L'application et le backend ne sont pas sur la même version. Mettez-les tous les deux à jour.",
-      restartHermesFailed: 'Impossible de redémarrer Hermes'
+      restartHermesFailed: 'Impossible de redémarrer Hermes',
+      gatewayNoReply: 'Hermes met trop de temps à répondre. Il est peut-être occupé ; réessayez dans un instant.',
+      gatewayDisconnected: "La connexion à Hermes a été perdue. Elle se rétablit d'elle-même ; réessayez dans un instant.",
+      gatewayConnectionChanged: "Hermes s'est reconnecté pendant l'opération. Réessayez.",
+      gatewayNotConnected: "Hermes n'est pas encore connecté. Réessayez dans un instant.",
+      gatewayUnreachable: "Hermes est injoignable. Vérifiez qu'il est lancé, puis réessayez.",
+      gatewayRestarting: 'Hermes redémarre. Réessayez dans un instant.'
     },
     actions: {
       restartHermes: 'Redémarrer Hermes',
       openKeys: 'Ouvrir les clés',
       openGateways: 'Ouvrir les gateways',
-      openMaintenance: 'Ouvrir Maintenance'
+      openMaintenance: 'Ouvrir Maintenance',
+      undoArchive: 'Annuler'
     },
     voice: {
       configureSpeechToText: 'Configurez la reconnaissance vocale pour utiliser le mode vocal.',
@@ -680,6 +687,7 @@ export const frOverrides = {
       'session.focusSearch': 'Rechercher des sessions',
       'session.togglePin': 'Épingler / désépingler la session actuelle',
       'session.archive': 'Archiver la session actuelle',
+      'session.undoArchive': "Annuler l'archivage",
       'workspace.newWorktree': 'Nouveau worktree',
       'workspace.openFolder': 'Ouvrir le dossier comme projet',
       'composer.focus': 'Mettre le focus sur le compositeur',
@@ -1172,6 +1180,9 @@ export const frOverrides = {
       backdropDesc: "L'image de statue discrète derrière la conversation.",
       edgeHoverRevealTitle: 'Afficher les barres latérales masquées au survol du bord',
       edgeHoverRevealDesc: "Survoler le bord de la fenêtre fait glisser la barre latérale ou le panneau de fichiers masqué. Désactivé, ils restent fermés jusqu'au bouton ou au raccourci.",
+      composerAutopredictTitle: 'Suggestions du champ de saisie',
+      composerAutopredictDesc:
+        "Affiche pendant la saisie des complétions en texte fantôme issues de prompts précédents et des suggestions de prochain message.",
       userBubbleTitle: 'Bulle des messages',
       userBubbleDesc: 'Transparence de vos messages : fond opaque à 0 ; seul le contour reste visible à 100.',
       textDirectionTitle: 'Sens du texte',
@@ -4095,6 +4106,7 @@ export const frOverrides = {
     placeholderStarting: 'Démarrage de Hermes…',
     placeholderReconnecting: 'Reconnexion à Hermes…',
     placeholderFollowUp: 'Envoyer un suivi',
+    useSuggestion: 'Utiliser la suggestion',
     browseAllSessions: 'Parcourir toutes les sessions…',
     newSessionPlaceholders: [
       'Sur quoi travaillons-nous ?',
@@ -5929,8 +5941,8 @@ export const frOverrides = {
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",
     emptySlashCommand: 'commande slash vide',
-    steerAttachmentsIgnoredBody:
-      'Le pilotage ne peut pas transporter de pièces jointes ; utilisez /queue ou envoyez-le après le tour.',
+    slashCommandIgnoredTitle: 'Pièces jointes non envoyées',
+    slashCommandIgnoredBody: 'Cette commande n’a pas envoyé vos pièces jointes. Elles restent dans le brouillon.',
     desktopCommands: 'Commandes Desktop',
     skillCommandsAvailable: count => `${count} commandes de skill disponibles.`,
     warningLine: message => `avertissement : ${message}`,

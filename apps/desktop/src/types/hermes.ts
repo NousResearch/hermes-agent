@@ -84,6 +84,7 @@ export interface OAuthProviderStatus {
   account_tier?: null | string
   email?: null | string
   error?: string
+  expired?: boolean
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
    *  rather than a signed-in account. `logged_in` stays true either way — a

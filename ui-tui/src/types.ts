@@ -157,6 +157,8 @@ export interface Msg {
   /** The durable message row of a resumed user prompt (backtrack browsing finds its prompt by it). */
   rowId?: number
   text: string
+  /** User bubbles that do not start a conversation turn. */
+  userSource?: 'clarify' | 'shell'
   // Unix seconds the message was authored (persisted transcript timestamp on
   // rehydrate, wall clock at append time for live rows). Rendered as a dim
   // [HH:MM] label when `display.timestamps` is on (#41531).

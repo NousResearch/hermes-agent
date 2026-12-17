@@ -20,10 +20,11 @@ from terminal_backends.process_registry import process_registry
 from tools.context import is_interrupted
 from tools.builtin.files.v4a import PatchShape, patch_shape
 from tools.registry import registry, tool_error
-from tools.terminal_tool import record_session_cwd, register_task_env_overrides, resolve_task_overrides
+from tools.terminal_tool import clear_session_cwd, record_session_cwd, register_task_env_overrides, resolve_task_overrides
 from tools.user_device.descriptor import DEVICE_TOOL_NAMES, device_tool_names
 from tools.user_device.binding import (
-    bind_process_owner, device_env_key, register_env_route, route_for_task, ssh_machine_env_key)
+    bind_machine_shell, bind_process_owner, device_env_key, register_env_route, route_for_task,
+    ssh_machine_env_key, ssh_machine_shell_chain)
 from tools.user_device.machines import list_agent_machines, ssh_machine_overrides
 from tools.user_device.routes import CallGrant, DeviceRequestError, current_call
 
@@ -155,16 +156,31 @@ def _dispatch_ssh_machine(name: str, device: str, args: dict, kwargs: dict, call
         return tool_error(f"Unknown or disabled device {device!r}. Valid choices: {', '.join(choices)}.")
     if name not in DEVICE_TOOL_NAMES:
         return tool_error(f'device="{device}" is not supported for {name}.')
-    env_task = ssh_machine_env_key(machine["id"], str(task_id or "default"))
+    owner = str(task_id or "default")
+    env_task = ssh_machine_env_key(machine["id"], owner)
     desired = ssh_machine_overrides(machine)
     with _ssh_bind_lock_for(env_task):
         current = resolve_task_overrides(env_task)
         if any(current.get(k) != v for k, v in desired.items()):
             if current:
                 cleanup_vm(env_task)
+                for key in current.get("ssh_child_cwds", ()):
+                    clear_session_cwd(key)
             register_task_env_overrides(env_task, desired)
             record_session_cwd(env_task, "~")
-    with bind_process_owner(str(task_id) if task_id else None, machine_id=machine["id"]):
+            current = desired
+        chain = ssh_machine_shell_chain(env_task, owner, current)
+
+    def record_cwd(key: str, cwd: str) -> None:
+        # A late result must not recreate a directory cleared by a host change.
+        with _ssh_bind_lock_for(env_task):
+            if resolve_task_overrides(env_task) is current:
+                record_session_cwd(key, cwd)
+
+    with (
+        bind_machine_shell(env_task, chain, record_cwd),
+        bind_process_owner(owner if task_id else None, machine_id=machine["id"]),
+    ):
         return call(args, {**kwargs, "task_id": env_task})
 
 

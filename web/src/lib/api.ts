@@ -18,6 +18,7 @@ export type { SessionQueryOptions };
 const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
+import type { MoaConfigResponse } from "./api-moa";
 import type { StatusResponse } from "./api-status";
 import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
@@ -2287,38 +2288,7 @@ export type {
   PluginProvidersPutRequest,
 } from "./api-plugins";
 
-export interface MoaModelSlot {
-  provider: string;
-  model: string;
-  /** Optional per-slot reasoning effort — round-tripped, not edited here. */
-  reasoning_effort?: string;
-  enabled?: boolean;
-}
-
-export interface MoaConfigResponse {
-  default_preset: string;
-  active_preset: string;
-  presets: Record<string, {
-    reference_models: MoaModelSlot[];
-    aggregator: MoaModelSlot;
-    reference_temperature: number;
-    aggregator_temperature: number;
-    reference_timeout: number | null;
-    degraded_reference_policy: "loud" | "silent";
-
-    /** Fan-out cadence (user_turn default | per_iteration | every_n:N) — round-tripped. */
-    fanout?: string;
-    enabled: boolean;
-  }>;
-  reference_models: MoaModelSlot[];
-  aggregator: MoaModelSlot;
-  reference_temperature: number;
-  aggregator_temperature: number;
-  reference_timeout: number | null;
-  degraded_reference_policy: "loud" | "silent";
-
-  enabled: boolean;
-}
+export type { MoaConfigResponse, MoaModelSlot, MoaTriageSlot } from "./api-moa";
 
 export interface ModelAssignmentRequest {
   confirm_expensive_model?: boolean;

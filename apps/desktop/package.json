@@ -104,7 +104,7 @@
     "@novnc/novnc": "1.7.0",
     "@pierre/highlights": "0.2.0",
     "@simple-git/argv-parser": "2.0.1",
-    "@streamdown/math": "1.0.3",
+    "@streamdown/math": "1.0.4",
     "@tabler/icons-react": "3.49.0",
     "@tailwindcss/typography": "0.5.20",
     "@tailwindcss/vite": "4.3.3",

@@ -20,6 +20,7 @@ Type `@` followed by a reference to inject content directly into your message. H
 | `@staged` | Inject `git diff --staged` (staged changes) |
 | `@git:5` | Inject last N commits with patches (max 10) |
 | `@url:https://example.com` | Fetch and inject web page content |
+| `@app:googledrive/work` | Use only this connected app account for the rest of the conversation |
 
 ## Usage Examples
 
@@ -50,6 +51,10 @@ In the interactive CLI, typing `@` triggers autocomplete:
 - `@` shows all reference types (`@diff`, `@staged`, `@file:`, `@folder:`, `@git:`, `@url:`)
 - `@file:` and `@folder:` trigger filesystem path completion with file size metadata
 - Bare `@` followed by partial text shows matching files and folders from the current directory
+
+## Choosing an App Account
+
+When you have connected more than one account for the same hosted app, `@app:<app>/<account>` names the one to use. Hermes checks the name against your connected accounts (accounts the current profile has turned off are not offered), then holds every call to that app to that account: a call naming a different account is refused, and nothing falls back to your newest account. If the account is reconnected, renamed or removed after you chose it, the next call is refused and Hermes asks you to choose it again. In Desktop, typing `@app:` lists your named accounts; a pick made before a reconnect is refused when you send.
 
 ## Line Ranges
 

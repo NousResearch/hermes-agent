@@ -5,6 +5,7 @@ import { atom } from 'nanostores'
 import type * as React from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type * as ProfileTagModule from '@/app/chat/profile-tag'
 import { registry } from '@/contrib/registry'
 import type { SessionInfo } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -57,7 +58,10 @@ vi.mock('@/i18n', () => ({
   })
 }))
 
-vi.mock('@/app/chat/profile-tag', () => ({ ProfileTag: () => null }))
+vi.mock('@/app/chat/profile-tag', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileTagModule>()),
+  ProfileTag: () => null
+}))
 vi.mock('@/app/chat/session-drag', () => ({ startSessionDrag: vi.fn() }))
 // PlatformAvatar is intentionally NOT mocked (do not reintroduce this — see
 // #67500, Gille's third pass): it's a forwardRef component that spreads its
@@ -178,11 +182,8 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
     />
   )
 
-// The row no longer takes its running state as a prop, so this drives the real
-// store the way the app does. $workingSessionIds is the actual computed here
-// (the mock above only overrides its siblings), which is what makes this cover
-// the wiring rather than the predicate — the arc has gone missing before.
-describe('SidebarSessionRow running arc', () => {
+// HADESK-284 removes the `.arc-border.arc-row` border sweep from sidebar rows everywhere.
+describe('SidebarSessionRow running indicator', () => {
   afterEach(() => {
     clearAllSessionStates()
   })
@@ -195,12 +196,12 @@ describe('SidebarSessionRow running arc', () => {
     expect(arc(container)).toBeNull()
   })
 
-  it('paints the arc while the session is running', () => {
+  it('paints no arc even while the session is running', () => {
     publishSessionState('rt1', { ...createClientSessionState('s1'), busy: true })
 
     const { container } = renderRow(makeSession({ title: 'Running' }))
 
-    expect(arc(container)).toBeTruthy()
+    expect(arc(container)).toBeNull()
   })
 })
 

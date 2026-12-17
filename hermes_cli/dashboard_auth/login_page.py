@@ -14,7 +14,7 @@ from __future__ import annotations
 import html
 from urllib.parse import quote, urlencode
 
-from hermes_cli.dashboard_auth import list_interactive_providers, list_session_providers
+from hermes_cli.dashboard_auth.registry import list_interactive_entries, list_session_providers
 
 # Single curly braces are ``str.format`` placeholders; CSS curlies are doubled.
 _LOGIN_HTML_TEMPLATE = """\
@@ -277,13 +277,13 @@ _LOGIN_HTML_TEMPLATE = """\
 </html>
 """
 
-_EMPTY_HTML = """\
+_NOTICE_HTML_TEMPLATE = """\
 <!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Sign-in unavailable — Hermes Agent</title>
+<title>{title}</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
@@ -337,89 +337,101 @@ _EMPTY_HTML = """\
 </head>
 <body>
 <main>
-<h1>Sign-in unavailable</h1>
-<p>This dashboard is bound to a non-loopback host but no authentication
-providers are available.</p>
-<p>Configure the bundled username/password provider or an OAuth provider.
-See the <a href="https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard#authentication-gated-mode">dashboard
-authentication documentation</a> for setup instructions.</p>
-<p>For auth-free local use, bind to <code>127.0.0.1</code> and connect through
-an SSH tunnel or Tailscale.</p>
+<h1>{heading}</h1>
+{body}
 </main>
 </body>
 </html>
 """
 
+
+def _render_notice_html(*, title: str, heading: str, body: str) -> str:
+    """Render a notice-only page in the login design system (literal CSS braces, no ``str.format``)."""
+    return (
+        _NOTICE_HTML_TEMPLATE
+        .replace("{title}", title)
+        .replace("{heading}", heading)
+        .replace("{body}", body)
+    )
+
+
+_EMPTY_HTML = _render_notice_html(
+    title="Sign-in unavailable — Hermes Agent",
+    heading="Sign-in unavailable",
+    body=(
+        "<p>This dashboard is bound to a non-loopback host but no authentication\n"
+        "providers are available.</p>\n"
+        "<p>Configure the bundled username/password provider or an OAuth provider.\n"
+        'See the <a href="https://hermes-agent.nousresearch.com/docs/user-guide/features/web-dashboard#authentication-gated-mode">dashboard\n'
+        "authentication documentation</a> for setup instructions.</p>\n"
+        "<p>For auth-free local use, bind to <code>127.0.0.1</code> and connect through\n"
+        "an SSH tunnel or Tailscale.</p>"
+    ),
+)
+
 # Token-gated deployment (every registered provider is provisioned-credential-only):
 # there is nothing to click, so the page explains the credential channel instead of
 # rendering an empty options list. {provider_names} / {note} are pre-escaped HTML.
-_TOKEN_MODE_HTML = """\
-<!doctype html>
-<html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token-gated dashboard — Hermes Agent</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Mona+Sans:wght@200..900&amp;family=Oswald:wght@200..700&amp;display=swap">
-<style>
-  :root {
-    --background-base: #170d02;
-    --midground: #ffac02;
-    --foreground: #ffffff;
-    --hairline: color-mix(in srgb, #ffac02 18%, transparent);
-  }
-  *, *::before, *::after { box-sizing: border-box; }
-  html, body {
-    margin: 0; padding: 0; min-height: 100%;
-    background: var(--background-base);
-    color: var(--foreground);
-    font-family: 'Mona Sans', system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-    font-size: 16px; line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-  }
-  body {
-    display: grid; place-items: center;
-    padding: clamp(1.5rem, 6vh, 6rem) 1.25rem;
-  }
-  main {
-    width: 100%; max-width: 32rem;
-    padding: 2.25rem 2rem;
-    background: color-mix(in srgb, #ffffff 2%, var(--background-base));
-    border: 1px solid var(--hairline);
-    box-shadow:
-      inset 1px 1px 0 0 color-mix(in srgb, #ffffff 5%, transparent),
-      inset -1px -1px 0 0 rgba(0, 0, 0, 0.4),
-      0 24px 60px -20px rgba(0, 0, 0, 0.6);
-  }
-  h1 {
-    margin: 0 0 1rem;
-    font-family: 'Oswald', system-ui, sans-serif;
-    font-weight: 600; font-size: 1.5rem;
-    letter-spacing: 0.05em; text-transform: uppercase;
-    color: var(--midground);
-  }
-  p { margin: 0 0 1rem; }
-  code {
-    background: var(--midground);
-    color: var(--background-base);
-    padding: 0.1em 0.35em;
-    font-family: 'Courier New', monospace;
-    font-size: 0.9em;
-  }
-</style>
-</head>
-<body>
-<main>
-<h1>Token-gated dashboard</h1>
-<p>This deployment authenticates with a provisioned credential
-({provider_names}), not a browser sign-in.</p>
-<p>{note}</p>
-</main>
-</body>
-</html>
-"""
+_TOKEN_MODE_HTML = _render_notice_html(
+    title="Token-gated dashboard — Hermes Agent",
+    heading="Token-gated dashboard",
+    body=(
+        "<p>This deployment authenticates with a provisioned credential\n"
+        "({provider_names}), not a browser sign-in.</p>\n"
+        "<p>{note}</p>"
+    ),
+)
+
+# Loopback gateway-hosted Webapp (``private_launch(app.state)``): browser login cookies on
+# 127.0.0.1 are shared across ports (RFC 6265 §8.5), so the loopback Webapp opens strictly
+# via a ``hermes webapp`` private launch link rather than browser sign-in cookies.
+_PRIVATE_LAUNCH_HTML = _render_notice_html(
+    title="Launch-link sign-in — Hermes Agent",
+    heading="Open with hermes webapp",
+    body=(
+        "<p>This local loopback Webapp opens through a private launch link,\n"
+        "not browser sign-in cookies.</p>\n"
+        "<p>Run <code>hermes webapp</code> on this computer to open and sign\n"
+        "this browser in.</p>\n"
+        "<p>To use browser sign-in over the network, bind the Webapp to a\n"
+        "non-loopback address or set <code>webapp.public_url</code>.</p>"
+    ),
+)
+
+# The same rule on the standalone loopback dashboard, whose links come from ``hermes dashboard``.
+_PRIVATE_DASHBOARD_LAUNCH_HTML = _render_notice_html(
+    title="Launch-link sign-in — Hermes Agent",
+    heading="Open with hermes dashboard",
+    body=(
+        "<p>This local dashboard opens through a one-use launch link,\n"
+        "not browser sign-in cookies.</p>\n"
+        "<p>Run <code>hermes dashboard</code> in a terminal on this computer\n"
+        "for a link that signs this browser in.</p>"
+    ),
+)
+
+
+def render_private_launch_html(surface: str = "webapp") -> str:
+    """Return the notice-only HTML for ``GET /login`` on a loopback Webapp or dashboard."""
+    return _PRIVATE_DASHBOARD_LAUNCH_HTML if surface == "dashboard" else _PRIVATE_LAUNCH_HTML
+
+
+# A repeat of a native sign-in's completed ``/auth/callback`` (``completed_callbacks``): the browser
+# step is done, so the tab points back to the app instead of the provider's invalid_grant error. It
+# claims no sign-in: the app has yet to redeem its one-time code at ``/auth/native/token``.
+_NATIVE_SIGN_IN_DONE_HTML = _render_notice_html(
+    title="Return to the app — Hermes Agent",
+    heading="You can return to the app",
+    body=(
+        "<p>This browser step is already done.</p>\n"
+        "<p>You can close this tab and return to the app.</p>"
+    ),
+)
+
+
+def render_native_sign_in_done_html() -> str:
+    """Return the notice-only HTML for a repeated native sign-in callback."""
+    return _NATIVE_SIGN_IN_DONE_HTML
 
 
 # Emitted ONLY when a ``supports_password`` provider is listed, so OAuth-only
@@ -498,7 +510,7 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
     # URL-encode then HTML-escape, matching the gate's ``_safe_next_target``
     # shape so a round-tripped value is byte-identical.
     next_qs = f"&next={html.escape(quote(next_path, safe=''), quote=True)}" if next_path else ""
-    interactive = list_interactive_providers()
+    interactive = list_interactive_entries()  # named by registry key, never a re-read of ``p.name``
     if not interactive:
         # A deployment authenticated by a provisioned credential (e.g. the
         # session-token provider): there is nothing to click. Say so instead of
@@ -514,14 +526,14 @@ def render_login_html(*, next_path: str = "", prefix: str = "") -> str:
                          "Desktop&rsquo;s &ldquo;Session token&rdquo; remote-gateway field. "
                          "There is no browser sign-in flow."))
     buttons = [
-        _render_password_form(p, next_path, prefix=prefix)
+        _render_password_form(name, p, next_path, prefix=prefix)
         if getattr(p, "supports_password", False) else
         f'      <a class="provider-btn" '
-        f'href="{prefix}/auth/login?provider={html.escape(p.name, quote=True)}{next_qs}">'
+        f'href="{prefix}/auth/login?provider={html.escape(name, quote=True)}{next_qs}">'
         f'Sign in with {html.escape(p.display_name)}</a>'
-        for p in interactive
+        for name, p in interactive
     ]
-    needs_password_script = any(getattr(p, "supports_password", False) for p in interactive)
+    needs_password_script = any(getattr(p, "supports_password", False) for _, p in interactive)
     html_out = _LOGIN_HTML_TEMPLATE.format(
         provider_buttons="\n".join(buttons),
         password_script=_PASSWORD_FORM_SCRIPT if needs_password_script else "",
@@ -553,15 +565,17 @@ def render_native_provider_choice_html(
     """Provider picker for a native authorize request with more than one interactive provider.
 
     Every link re-enters ``/auth/native/authorize`` with the SAME desktop PKCE inputs plus an
-    explicit ``provider``, so the choice never leaves the validated native flow. ``prefix``
+    explicit ``provider`` (``providers`` are ``(registry key, provider)`` entries from
+    :func:`~hermes_cli.dashboard_auth.registry.list_interactive_entries`), so the choice never leaves
+    the validated native flow. ``prefix``
     (from ``X-Forwarded-Prefix``) marks the page so it works behind
     a reverse-proxy sub-path; the buttons' ``authorize_path`` is already prefixed by the caller.
     """
     common = {"code_challenge": code_challenge, "code_challenge_method": code_challenge_method,
               "redirect_uri": redirect_uri, "state": state}
     buttons = []
-    for p in providers:
-        href = html.escape(f"{authorize_path}?{urlencode({**common, 'provider': p.name})}",
+    for name, p in providers:
+        href = html.escape(f"{authorize_path}?{urlencode({**common, 'provider': name})}",
                            quote=True)
         buttons.append(f'      <a class="provider-btn" href="{href}">'
                        f'Sign in with {html.escape(p.display_name)}</a>')
@@ -573,18 +587,18 @@ def render_native_provider_choice_html(
         prefix)
 
 
-def _render_password_form(provider, next_path: str, *, prefix: str = "") -> str:
+def _render_password_form(name: str, provider, next_path: str, *, prefix: str = "") -> str:
     """Username/password form for a ``supports_password`` provider.
 
     ``next_path`` rides in a hidden field (already validated by the caller,
-    HTML-escaped here). The provider name is a ``data-`` attribute so the
-    script does not depend on field ordering.
+    HTML-escaped here). The provider's registry key *name* is a ``data-``
+    attribute so the script does not depend on field ordering.
 
     ``prefix`` — reverse-proxy path prefix (e.g. ``"/hermes"``); kept for
     interface parity with the other renderers (the submit handler reads
     the prefix from ``<main data-prefix>``).
     """
-    pname = html.escape(provider.name, quote=True)
+    pname = html.escape(name, quote=True)
     plabel = html.escape(provider.display_name)
     safe_next = html.escape(next_path, quote=True) if next_path else ""
     return (

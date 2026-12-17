@@ -209,7 +209,26 @@ describe('toRuntimeMessage timeline metadata', () => {
       role: 'assistant'
     })
 
-    expect((runtime.metadata?.custom as { timelineTimestamp?: number }).timelineTimestamp).toBeUndefined()
+    expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
+  })
+})
+
+describe('toRuntimeMessage text parts', () => {
+  it('turns non-string text into a string and leaves well-formed parts untouched', () => {
+    const healthy: ChatMessagePart[] = [
+      { text: 'thinking', type: 'reasoning' },
+      { text: 'reply', type: 'text' }
+    ]
+
+    // Same array back: a healthy row costs no copy and no re-render downstream.
+    expect(toRuntimeMessage({ id: 'ok', parts: healthy, role: 'assistant' }).content).toBe(healthy)
+
+    // A row put in the store without passing hydration can still hold a non-string part.
+    const stray = [{ text: { summary: 'why' }, type: 'reasoning' } as unknown as ChatMessagePart, healthy[1]]
+    const content = toRuntimeMessage({ id: 'stray', parts: stray, role: 'assistant' }).content as ChatMessagePart[]
+
+    expect(content.map(part => (part as { text: unknown }).text)).toEqual(['{"summary":"why"}', 'reply'])
+    expect(content[1]).toBe(healthy[1])
   })
 })
 

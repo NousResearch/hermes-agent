@@ -45,6 +45,11 @@ def _admission_row(receipt):
     return (rows[0].status, rows[0].outcome) if rows else None
 
 
+def _has_worker_pid(conn, task_id) -> bool:
+    row = conn.execute("SELECT worker_pid FROM tasks WHERE id=?", (task_id,)).fetchone()
+    return row is not None and row['worker_pid'] is not None
+
+
 def owner_reclaim_paused(conn, task_id):
     """Missing/ambiguous owner receipts never authorize another attempt."""
     receipt = _owner_receipt(conn, task_id)
@@ -57,6 +62,10 @@ def owner_reclaim_paused(conn, task_id):
             # when nothing can still be running it.
             return row[1] == 'interrupted'
         if row is None or row[0] in {'queued', 'unknown'}:
+            return True
+        if not _has_worker_pid(conn, task_id):
+            # Without a submitter pid to extend or signal, release_stale_claims cannot tell a live
+            # started admission from a stranded claim; hold until adopted or settled.
             return True
         from hermes_cli.process_identity import worker_birth
         return worker_birth(psutil.Process(receipt['pid'])) != receipt['birth']

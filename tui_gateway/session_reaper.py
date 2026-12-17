@@ -144,7 +144,7 @@ def _stop_turns_before_exit(budget_s: float | None = None) -> None:
             t.join(max(0.0, until - time.monotonic()))
 
     _join(deadline - budget / 2)
-    from tools.environments.base import kill_live_foreground_processes
+    from terminal_backends.environment_foreground import kill_live_foreground_processes
     kill_live_foreground_processes(now=True)
     _join(deadline)
 
@@ -261,11 +261,11 @@ def _queued_prompt_is_fresh(session: dict) -> bool:
     if not session.get("queued_prompt"):
         return False
     idle_s = time.time() - float(session.get("last_active") or 0.0)
-    if idle_s <= _QUEUED_PROMPT_SPARE_S:
+    if idle_s <= _QUEUED_PROMPT_SPARE_S:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         return True
     if not session.get("_queued_prompt_stale_logged"):
         session["_queued_prompt_stale_logged"] = True
-        logger.warning("reaper: session %s still holds a queued prompt after %.0fs idle; it is reapable",
+        logger.warning("reaper: session %s still holds a queued prompt after %.0fs idle; it is reapable",  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                        session.get("session_key") or "?", idle_s)
     return False
 

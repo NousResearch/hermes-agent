@@ -5,9 +5,9 @@ Tolerate added gateway fields; callers receive plain dictionaries. Correlate res
 
 from __future__ import annotations
 
-from typing import Any, Literal, Optional
+from typing import Annotated, Any, Literal, Mapping, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationInfo, ValidatorFunctionWrapHandler, field_validator
 
 CONNECTORS_PATH = "v1/connectors"
 CONNECTOR_SEARCH_PATH = f"{CONNECTORS_PATH}/search"
@@ -16,8 +16,10 @@ CONNECTOR_EXECUTE_PATH = f"{CONNECTORS_PATH}/execute"
 CONNECTOR_CONNECTIONS_PATH = f"{CONNECTORS_PATH}/connections"
 CONNECTOR_ACCOUNTS_PATH = f"{CONNECTORS_PATH}/accounts"
 CONNECTOR_FILE_UPLOAD_PATH = f"{CONNECTORS_PATH}/files/upload"
-# The gateway's cap on a staged file's declared size.
-CONNECTOR_FILE_MAX_BYTES = 20 * 1024 * 1024
+CONNECTOR_FILE_STAGE_PATH = f"{CONNECTORS_PATH}/files/stage"
+CONNECTOR_FILE_MAX_BYTES = 100 * 1024 * 1024
+TREE_MAX_BYTES = 1024 ** 3
+TREE_MAX_FILES = 5000
 
 # The gateway's six-state account status (contract `CONNECTOR_CONNECTION_STATUSES`; the vendor's
 # INITIALIZING and INITIATED both arrive as `pending`). Present only once the session binds an
@@ -29,8 +31,6 @@ ConnectorReturnTarget = Literal["hermes-desktop", "hermes-desktop-dev", "portal"
 # ``execute_link`` and ``portal`` itself; an older gateway ignores the field.
 ConnectorInitiator = Literal["agent_tool", "desktop_page", "card_retry"]
 
-# Any string: a gateway newer than this client may add codes, and an unknown code still renders.
-ConnectorErrorCode = str
 # `product`: the request or the user's setup is the cause. `backend`: the gateway or the vendor failed.
 ErrorFamily = Literal["product", "backend"]
 
@@ -58,6 +58,15 @@ FILE_ERROR_FAMILIES: dict[str, ErrorFamily] = {
     "FILE_NOT_FOUND": "product",
     "FILE_TOO_LARGE": "product",
     "FILE_UPLOAD_FAILED": "backend",
+    "FILE_EMPTY": "product",
+    "FILE_CHANGED": "product",
+    "FILE_TYPE_NOT_ALLOWED": "product",
+    "TREE_TOO_LARGE": "product",
+    "FILE_SECRET_DETECTED": "product",
+    "FILE_CHECKSUM_MISMATCH": "backend",
+    "PULL_TARGET_NOT_EMPTY": "product",
+    "PULL_TARGET_NOT_ALLOWED": "product",
+    "DOWNLOAD_FAILED": "backend",
 }
 
 
@@ -70,7 +79,6 @@ def execute_error_family(code: str, family: Optional[str] = None) -> Optional[st
 
 
 class _Wire(BaseModel):
-
     model_config = ConfigDict(extra="ignore", populate_by_name=True)
 
 
@@ -88,10 +96,18 @@ class ConnectorToolSchema(_Wire):
     tool: str
     description: str = ""
     input_schema: dict[str, Any] = Field(default_factory=dict, alias="inputSchema")
+    file_downloadable: bool | None = Field(default=None, alias="fileDownloadable")
+
+
+class SearchToolSchema(ConnectorToolSchema):
+    source: Literal["native", "composio"] = "composio"
+    search_hint: str | None = Field(default=None, alias="searchHint")
+    display_name: str | None = Field(default=None, alias="displayName")
+    skill: str | None = None
+    toolkit_complete: bool = Field(default=False, alias="toolkitComplete")
 
 
 class ConnectorSearchResult(_Wire):
-    # Vendor passthrough; result correlation uses array position.
     index: int
     use_case: str = Field(default="", alias="useCase")
     tools: list[str] = Field(default_factory=list)
@@ -105,13 +121,21 @@ class ConnectorSearchResult(_Wire):
 
 class ConnectorConnectionStatus(_Wire):
     connector: str
-    connected: bool = False
+    connected: bool | None = None
     description: str = ""
+    display_name: str | None = Field(default=None, alias="displayName")
+
+
+class SearchSourceStatus(_Wire):
+    status: str
+    code: str | None = None
 
 
 class ConnectorSearchResponse(_Wire):
     results: list[ConnectorSearchResult] = Field(default_factory=list)
-    schemas: dict[str, ConnectorToolSchema] = Field(default_factory=dict)
+    schemas: dict[str, SearchToolSchema] = Field(default_factory=dict)
+    sources: dict[str, SearchSourceStatus] = Field(default_factory=dict)
+    known_connectors: list[str | ConnectorConnectionStatus] = Field(default_factory=list, alias="knownConnectors")
     connections: list[ConnectorConnectionStatus] = Field(default_factory=list)
     next_steps: list[str] = Field(default_factory=list, alias="nextSteps")
 
@@ -149,8 +173,64 @@ class ConnectorFileUploadResponse(_Wire):
     expires_at: str = Field(alias="expiresAt")
 
 
+class _FileWire(_Wire):
+    model_config = ConfigDict(frozen=True)
+
+
+Sha256 = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+FileMode = Literal["file", "directory"]
+
+
+class StageEntry(_FileWire):
+    path: str
+    size: int = Field(ge=0, le=CONNECTOR_FILE_MAX_BYTES, strict=True)
+    sha256: Sha256
+    mimetype: str = Field(min_length=1, max_length=255)
+
+
+class ConnectorFileStageRequest(_FileWire):
+    toolkit: str
+    tool: str
+    input: str = Field(pattern="^/")
+    mode: FileMode
+    files: list[StageEntry] = Field(min_length=1, max_length=TREE_MAX_FILES)
+    total_bytes: int = Field(alias="totalBytes", ge=0, le=TREE_MAX_BYTES)
+
+
+class StageUpload(_FileWire):
+    path: str
+    sha256: Sha256
+    upload_url: str = Field(alias="uploadUrl", repr=False)
+    headers: dict[str, str] = Field(repr=False)
+
+
+class StagedTree(_FileWire):
+    kind: Literal["staged_tree"]
+    stage_id: str = Field(alias="stageId")
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class ConnectorFileStageResponse(_FileWire):
+    stage_id: str = Field(alias="stageId")
+    expires_at: str = Field(alias="expiresAt")
+    uploads: list[StageUpload] = Field(max_length=TREE_MAX_FILES)
+    present: list[Sha256] = Field(max_length=TREE_MAX_FILES)
+    descriptor: ConnectorFileDescriptor | list[ConnectorFileDescriptor] | StagedTree
+    manifest_sha256: Sha256 = Field(alias="manifestSha256")
+
+
+class DeliveredFile(_FileWire):
+    name: str = Field(min_length=1)
+    path: str | None = None
+    mimetype: str
+    size: int | None = Field(default=None, ge=0, strict=True)
+    sha256: Sha256 | None = None
+    url: str = Field(repr=False)
+    expires_at: str | None = Field(default=None, alias="expiresAt")
+
+
 class ConnectorToolError(_Wire):
-    code: ConnectorErrorCode
+    code: str  # Any string: a gateway newer than this client may add codes, and an unknown code still renders.
     message: str
     connector: Optional[str] = None
     connect_url: Optional[str] = Field(default=None, alias="connectUrl")
@@ -160,19 +240,52 @@ class ConnectorToolError(_Wire):
     family: Optional[str] = None
 
 
+class AccountChoiceDetails(_Wire):
+    kind: Literal["account_choice"]
+    accounts: list[Annotated[str, Field(min_length=1)]] = Field(min_length=1)
+
+    def fits(self, code: str) -> bool:
+        return code in ("ALIAS_REQUIRED", "ALIAS_UNKNOWN")
+
+
+class ArtifactDetails(_Wire):
+    """``pre_commit`` drives the gateway's own retry and is dropped."""
+
+    kind: Literal["artifact"]
+    head_version: Optional[int] = Field(default=None, ge=1)
+    limit: Optional[str] = None
+    retryable: Optional[bool] = None
+    agent_fixable: Optional[bool] = None
+
+    def fits(self, code: str) -> bool:
+        return (self.head_version is None or code == "STALE_BASE") and (self.limit is None or code == "QUOTA_EXCEEDED")
+
+
+ConnectorFailureDetails = Annotated[AccountChoiceDetails | ArtifactDetails, Field(discriminator="kind")]
+_FAILURE_DETAILS_KINDS = frozenset({"account_choice", "artifact"})
+
+
 class ConnectorExecuteFailure(ConnectorToolError):
     """The body of a non-2xx single-call execute answer."""
 
+    details: Optional[ConnectorFailureDetails] = None
     request_id: Optional[str] = Field(default=None, alias="requestId")
+
+    @field_validator("details", mode="wrap")
+    @classmethod
+    def _details_for_code(cls, value: Any, handler: ValidatorFunctionWrapHandler,
+                          info: ValidationInfo) -> Optional[ConnectorFailureDetails]:
+        if isinstance(value, Mapping) and isinstance(value.get("kind"), str) and value["kind"] not in _FAILURE_DETAILS_KINDS:
+            return None
+        details = handler(value)
+        # ``code`` is declared on the parent class, so it is validated before ``details``.
+        return details if details is None or details.fits(info.data.get("code", "")) else None
 
 
 class ConnectorExecuteCall(_Wire):
     connector: str
     tool: str
     arguments: dict[str, Any] = Field(default_factory=dict)
-    # Never sent by hermes: the model picks an account with the ``connector_alias`` argument, which
-    # the gateway strips and resolves itself.
-    account: Optional[str] = None
 
 
 class ConnectorExecuteRequest(_Wire):
@@ -200,24 +313,19 @@ class ConnectorExecuteSingleResult(_Wire):
     connector: str = ""
     tool: str = ""
     data: Any = None
+    # The alias of the account the call ran under; null when that account has no alias.
     account: Optional[str] = None
     data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
+    files: list[DeliveredFile] | None = Field(default=None, max_length=TREE_MAX_FILES)
 
 
 class ConnectorExecuteSingleResponse(_Wire):
     result: ConnectorExecuteSingleResult
 
 
-class ConnectorExecuteResult(_Wire):
-    # Never correlate results by wire index.
+class ConnectorExecuteResult(ConnectorExecuteSingleResult):
     index: int = 0
-    connector: str = ""
-    tool: str = ""
-    data: Any = None
     error: Optional[ConnectorToolError] = None
-    # The alias of the account the call ran under; null when that account has no alias.
-    account: Optional[str] = None
-    data_use: Optional[ConnectorDataUse] = Field(default=None, alias="dataUse")
 
 
 class ConnectorExecuteResponse(_Wire):

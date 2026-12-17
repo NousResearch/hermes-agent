@@ -13,6 +13,7 @@ function Textarea({ className, size, ...props }: React.ComponentProps<'textarea'
       autoComplete="off"
       autoCorrect="off"
       className={cn(controlVariants({ size }), 'min-h-16', className)}
+      data-field-size={size ?? 'default'}
       data-slot="textarea"
       spellCheck={false}
       {...props}

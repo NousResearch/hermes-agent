@@ -41,5 +41,9 @@ export const esApproval: Partial<ApprovalCopy> = {
     alwaysTitle: '¿Permitir siempre este sitio?',
     alwaysDescription:
       'El sitio se añade a los sitios permitidos de este perfil. Hermes no volverá a preguntar por él en ningún chat.'
+  },
+  device: {
+    badge: 'Tu ordenador',
+    badgeHint: 'Se ejecutó en tu ordenador, no en la máquina del agente.'
   }
 }

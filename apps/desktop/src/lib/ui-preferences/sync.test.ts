@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { persistentAtom } from '../persisted'
@@ -57,6 +58,7 @@ function memoryStore(initial: null | Record<string, string>) {
 const DENSITY = 'hermes.desktop.sessionListDensity'
 const MODE = 'hermes-desktop-mode-v1'
 const DRAFT = 'hermes.desktop.composerQueue.v1'
+const EDGE_HOVER = 'hermes.desktop.edgeHoverReveal.v1'
 
 describe('machine UI preferences sync', () => {
   let stop: () => void = () => undefined
@@ -116,6 +118,28 @@ describe('machine UI preferences sync', () => {
 
     expect($density.get()).toBe('comfortable')
     expect(store.writes).toHaveLength(1)
+  })
+
+  it('shares the edge-hover reveal switch with every open window', async () => {
+    const store = memoryStore(null)
+
+    stop = startUiPreferencesSync(store.bridge)
+    await vi.runAllTimersAsync()
+
+    // Loaded here, not statically: the store persists its default as its module
+    // evaluates, which must happen after this test's storage is set up.
+    const { $edgeHoverReveal, setEdgeHoverReveal } = await import('@/store/edge-hover-reveal')
+
+    setEdgeHoverReveal(false)
+    await vi.runAllTimersAsync()
+    expect(store.snapshot().values).toEqual({ [EDGE_HOVER]: 'false' })
+    expect(window.localStorage.getItem(EDGE_HOVER)).toBe('false')
+
+    // Another window turns it back on: this one follows without a reload.
+    store.external({ [EDGE_HOVER]: 'true' })
+    await vi.runAllTimersAsync()
+    expect($edgeHoverReveal.get()).toBe(true)
+    expect(window.localStorage.getItem(EDGE_HOVER)).toBe('true')
   })
 
   it('keeps a change made right before a reload and writes it on the next load', async () => {
@@ -189,5 +213,132 @@ describe('machine UI preferences sync', () => {
 
     expect(store.snapshot().values).toEqual({ [DENSITY]: 'detailed' })
     expect(window.localStorage.getItem(MODE)).toBe('x'.repeat(10))
+  })
+
+  it('reads the store before the first write made on a host snapshot, retrying while it is unreachable', async () => {
+    const store = memoryStore({ [DENSITY]: 'compact' })
+    window.localStorage.setItem('hermes:ui-preferences:generation', 'g1')
+    window.localStorage.setItem(DENSITY, 'compact')
+    const read = vi.fn(store.bridge.read).mockRejectedValueOnce(new Error('offline'))
+
+    stop = startUiPreferencesSync({ ...store.bridge, read, snapshot: store.snapshot() })
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(read).not.toHaveBeenCalled()
+
+    writeKey(DENSITY, 'detailed')
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(read).toHaveBeenCalledTimes(1)
+    expect(store.writes).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(read).toHaveBeenCalledTimes(2)
+    expect(store.writes).toEqual([{ values: { [DENSITY]: 'detailed' } }])
+  })
+})
+
+const OUTBOX_PREFIX = 'hermes:ui-preferences:outbox:'
+
+/** The values still saved in this origin's outbox, null when it holds nothing. */
+function savedOutboxValues(): null | Record<string, null | string> {
+  for (let index = 0; index < window.localStorage.length; index += 1) {
+    const key = window.localStorage.key(index)
+
+    if (key?.startsWith(OUTBOX_PREFIX)) {
+      // Test-local read of the doc outbox.ts wrote (`OutboxDoc.values`).
+      const doc = JSON.parse(window.localStorage.getItem(key) ?? 'null') as null | {
+        values?: Record<string, null | string>
+      }
+
+      return doc?.values ?? null
+    }
+  }
+
+  return null
+}
+
+describe('machine UI preferences sync on a full disk', () => {
+  let stop: () => void = () => undefined
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    stop()
+    stop = () => undefined
+    vi.useRealTimers()
+    vi.restoreAllMocks()
+  })
+
+  it.each([
+    ['ENOSPC', Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' })],
+    ['EDQUOT', Object.assign(new Error('EDQUOT: disk quota exceeded'), { code: 'EDQUOT' })]
+  ])('pauses the automatic retries on %s and keeps the edit pending', async (_label, failure) => {
+    const store = memoryStore({ [DENSITY]: 'compact' })
+    const writes = vi.fn(store.bridge.write)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    stop = startUiPreferencesSync({ ...store.bridge, write: writes })
+    await vi.runAllTimersAsync()
+    writes.mockClear()
+    writes.mockRejectedValue(failure)
+
+    writeKey(DENSITY, 'detailed')
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(writes).toHaveBeenCalledTimes(1)
+    // The edit is not settled away: it stays in the outbox for a reload.
+    expect(savedOutboxValues()).toEqual({ [DENSITY]: 'detailed' })
+
+    // Paused: hours of clock advance — the outbox heartbeat included — produce
+    // no retry against a disk that cannot take the write.
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+
+    expect(writes).toHaveBeenCalledTimes(1)
+    expect(window.localStorage.getItem(DENSITY)).toBe('detailed')
+    expect(store.snapshot().values[DENSITY]).toBe('compact')
+
+    // The next user edit is the retry trigger, and the kept edit goes with it.
+    writes.mockImplementation(store.bridge.write)
+
+    writeKey(MODE, 'comfortable')
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(writes).toHaveBeenCalledTimes(2)
+    expect(store.snapshot().values).toEqual({ [DENSITY]: 'detailed', [MODE]: 'comfortable' })
+    expect(savedOutboxValues()).toBeNull()
+  })
+
+  it('keeps a pending edit in the outbox across a reload and saves it once space returns', async () => {
+    const store = memoryStore({ [DENSITY]: 'compact' })
+    const write = store.bridge.write
+    const failing = vi.fn(store.bridge.write)
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    stop = startUiPreferencesSync({ ...store.bridge, write: failing })
+    await vi.runAllTimersAsync()
+    failing.mockClear()
+    failing.mockRejectedValue(Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' }))
+
+    writeKey(DENSITY, 'detailed')
+    await vi.advanceTimersByTimeAsync(200)
+
+    expect(failing).toHaveBeenCalledTimes(1)
+    stop() // the tab reloads while the disk is still full
+
+    expect(savedOutboxValues()).toEqual({ [DENSITY]: 'detailed' })
+
+    // Space is back: the next load takes its own outbox over and writes it.
+    stop = startUiPreferencesSync({ ...store.bridge, write })
+    await vi.runAllTimersAsync()
+
+    expect(store.writes).toContainEqual({ values: { [DENSITY]: 'detailed' } })
+    expect(store.snapshot().values[DENSITY]).toBe('detailed')
+    expect(window.localStorage.getItem(DENSITY)).toBe('detailed')
+    expect(savedOutboxValues()).toBeNull()
   })
 })

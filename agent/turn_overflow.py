@@ -20,6 +20,11 @@ from agent.conversation_compression import (
     COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE, compression_blocked_transiently,
     compression_skipped_due_to_lock, context_compression_timed_out,
 )
+from agent.conversation_compression_image_shrink import (
+    apply_cached_image_shrinks, compute_payload_image_target_bytes,
+    has_cached_image_shrinks, parse_payload_limit_bytes,
+    shrink_and_cache_image_parts,
+)
 from agent.error_classifier import FailoverReason
 from agent.message_sanitization import serialized_messages_bytes
 from agent.model_metadata import (
@@ -40,6 +45,22 @@ _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to r
 _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
+
+
+def _summary_server_failure_aborted(agent: Any, *, correlated_only: bool = False) -> bool:
+    """True when THIS compression pass aborted on a transient summary-route server error
+    (``correlated_only``: only when attempt telemetry proves it)."""
+    compressor = getattr(agent, "context_compressor", None)
+    if (
+        getattr(compressor, "_last_compress_aborted", False) is not True
+        or getattr(compressor, "_last_summary_server_failure", False) is not True
+    ):
+        return False
+    attempt_id = getattr(agent, "_compression_attempt_id", None)
+    telemetry = getattr(compressor, "_last_compression_telemetry", None)
+    if isinstance(attempt_id, str) and isinstance(telemetry, dict):
+        return telemetry.get("attempt_id") == attempt_id and telemetry.get("failure_class") == "summary_server_failure"
+    return not correlated_only
 
 
 @dataclass
@@ -157,18 +178,20 @@ class _Recovery(OverflowVerdict):
             task_id=self.effective_task_id, bypass_cooldown=True, trigger="overflow",
             overflow_reason=self.overflow_reason,
         )
-        if self.messages is before:
-            deferred = None
-            if compression_skipped_due_to_lock(agent):
-                deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
-            elif compression_blocked_transiently(agent):
-                deferred = _compression_deferred_result(
-                    agent, self.messages, self.api_call_count, reason="transient_block",
-                )
-            if deferred is not None:
-                self.compression_attempts -= 1
-                agent._persist_session(self.messages, self.conversation_history)
-                return self.done("return", deferred)
+        # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
+        same, deferred = self.messages is before, None
+        if same and compression_skipped_due_to_lock(agent):
+            deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
+        elif (same and compression_blocked_transiently(agent)) or _summary_server_failure_aborted(
+            agent, correlated_only=not same,
+        ):
+            deferred = _compression_deferred_result(
+                agent, self.messages, self.api_call_count, reason="transient_block",
+            )
+        if deferred is not None:
+            self.compression_attempts -= 1
+            agent._persist_session(self.messages, self.conversation_history if same else self.messages)
+            return self.done("return", deferred)
         if fail_on_timeout and context_compression_timed_out(agent):
             return self.fail_turn(
                 _COMPRESSION_TIMEOUT_FINAL_RESPONSE, turn_exit_reason="context_compression_timeout"
@@ -217,15 +240,122 @@ class _Recovery(OverflowVerdict):
         return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
 
 
-def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> OverflowVerdict:
-    """413: compress and retry. A 413 is a BYTE-size error, so progress is scored in
-    payload bytes — never the token estimate, which is deliberately byte-blind to images
-    and wedged sessions on "no progress"."""
+_MAX_413_IMAGE_SHRINK_ATTEMPTS = 2
+
+
+def _last_user_message_bytes(messages: Any) -> int:
+    """Serialized byte size of the newest ``user`` message in ``messages``, or 0."""
+    if not isinstance(messages, list):
+        return 0
+    for msg in reversed(messages):
+        if isinstance(msg, dict) and msg.get("role") == "user":
+            return serialized_messages_bytes([msg])
+    return 0
+
+
+def _effective_wire_messages(api_messages: Any, messages: Any) -> Any:
+    """Prefer ``api_messages`` (which carries replayed/shrunk wire bytes); fall back to ``messages``."""
+    return api_messages if isinstance(api_messages, list) and api_messages else messages
+
+
+def _wire_equivalent_bytes(agent: Any, messages: Any) -> int:
+    """Serialized bytes of ``messages`` reflecting any cached route-scoped image shrinks.
+
+    Canonical ``messages`` stays copy-on-write untouched when 413 image shrink runs, so scoring
+    post-compaction byte progress against raw canonical blobs would undercount text savings on
+    a hybrid (large history + shrunk image) turn.
+    """
+    if not isinstance(messages, list) or not messages:
+        return 0
+    if not has_cached_image_shrinks(agent):
+        return serialized_messages_bytes(messages)
+    wire_copy = [dict(m) if isinstance(m, dict) else m for m in messages]
+    apply_cached_image_shrinks(agent, wire_copy)
+    return serialized_messages_bytes(wire_copy)
+
+
+def _current_user_exceeds_declared_limit(api_messages: Any, messages: Any, error_msg: str) -> bool:
+    """True when the server reported a byte cap and the single newest user turn alone reaches it."""
+    limit_bytes = parse_payload_limit_bytes(error_msg)
+    if limit_bytes is None:
+        return False
+    wire = _effective_wire_messages(api_messages, messages)
+    return _last_user_message_bytes(wire) >= limit_bytes
+
+
+def _user_turn_dominates_payload(api_messages: Any, messages: Any) -> bool:
+    """True when the newest user turn accounts for at least half of the request bytes.
+
+    Used to distinguish an oversized single turn (e.g. giant pasted text or unshrinkable image)
+    from a genuinely bloated multi-turn conversation so gateway recovery does not auto-reset a
+    healthy session over one rejected message.
+    """
+    wire = _effective_wire_messages(api_messages, messages)
+    total_bytes = serialized_messages_bytes(wire)
+    if total_bytes <= 0:
+        return False
+    return _last_user_message_bytes(wire) >= total_bytes * 0.5
+
+
+def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str) -> Optional[OverflowVerdict]:
+    """Shrink inline image data URLs before touching history compression on HTTP 413."""
+    if _retry.payload_image_shrink_attempts >= _MAX_413_IMAGE_SHRINK_ATTEMPTS:
+        return None
+    total_api_bytes = serialized_messages_bytes(st.api_messages)
+    target_bytes = compute_payload_image_target_bytes(
+        st.api_messages,
+        total_serialized_bytes=total_api_bytes,
+        error_msg=error_msg,
+        aggressive=(_retry.payload_image_shrink_attempts > 0),
+    )
+    if target_bytes is None:
+        return None
+    _retry.payload_image_shrink_attempts += 1
+    if not shrink_and_cache_image_parts(
+        st.agent,
+        st.api_messages,
+        target_bytes=target_bytes,
+        force_jpeg=True,
+        allow_partial=True,
+    ):
+        return None
+    new_api_bytes = serialized_messages_bytes(st.api_messages)
+    st.agent._buffer_diagnostic_status(
+        f"📐 Request payload too large — shrank inline images "
+        f"({total_api_bytes:,} → {new_api_bytes:,} bytes), retrying..."
+    )
+    return st.done("continue")
+
+
+def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg: str = "") -> OverflowVerdict:
+    """413: shrink inline images first, then compress and retry. A 413 is a BYTE-size error, so
+    progress is scored strictly in payload bytes — never message count or token estimates — and an
+    oversized single user turn fails without triggering gateway session auto-reset."""
     from agent.model_metadata import estimate_messages_tokens_rough
 
     agent = st.agent
+    shrunk_verdict = _try_shrink_413_images(st, _retry, error_msg)
+    if shrunk_verdict is not None:
+        return shrunk_verdict
+
+    # A single user turn that already reaches the server's declared body cap cannot be rescued by
+    # compressing prior turns; fail cleanly without wiping the healthy session.
+    if _current_user_exceeds_declared_limit(st.api_messages, st.messages, error_msg):
+        return st.fail_turn(
+            site_copy("payload_too_large", model=agent.model),
+            notices=("❌ This message alone exceeds the provider's request size limit — not compressing history.",),
+            log=("%s413 payload too large: current user turn exceeds declared limit (%s).",
+                 agent.log_prefix, error_msg[:200]),
+            compression_exhausted=False,
+            reason=FailoverReason.payload_too_large.value,
+        )
+
+    user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
     exhausted = st.count_attempt(payload_too_large=True)
     if exhausted is not None:
+        if user_dominates and exhausted.result is not None:
+            exhausted.result.pop("compression_exhausted", None)
+            exhausted.result["failure_reason"] = FailoverReason.payload_too_large.value
         return exhausted
     agent._buffer_diagnostic_status(
         f"⚠️  Request payload too large — compression attempt "
@@ -241,17 +371,20 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
     # results = 96.6% of the request body but ~3.7% of the estimate) while the token delta stays under any
     # threshold. Token-scored progress here burned all attempts on "no progress" and wedged the session
     # permanently. (#88960 / #47339)
-    original_bytes = serialized_messages_bytes(messages)
+    original_bytes = _wire_equivalent_bytes(agent, messages)
     deferred = st.compress(st.request_tokens())
     if deferred is not None:
         return deferred
 
-    # Re-measure: same-count compression and media aging can shrink the request
-    # without shrinking the array. Tokens only for status display.
+    # Re-measure: require a real byte drop (>= 5%) on 413, or a compaction that actually moves
+    # a borderline request below the provider's declared byte cap. Dropping small prior turns
+    # while an unshrinkable current payload stays over the cap must not loop and wipe the chat.
     messages = st.messages
     st.approx_tokens = estimate_messages_tokens_rough(messages)
-    new_bytes = serialized_messages_bytes(messages)
-    if len(messages) < original_len or (new_bytes > 0 and new_bytes < original_bytes * 0.95):
+    new_bytes = _wire_equivalent_bytes(agent, messages)
+    limit_bytes = parse_payload_limit_bytes(error_msg)
+    fits_declared_cap = limit_bytes is not None and 0 < new_bytes < original_bytes and new_bytes < limit_bytes
+    if fits_declared_cap or (0 < new_bytes < original_bytes * 0.95):
         if len(messages) < original_len:
             agent._buffer_diagnostic_status(COMPRESSION_RETRY_MESSAGES_STATUS_TEMPLATE.format(before=original_len, after=len(messages)))
         else:
@@ -269,10 +402,17 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState) -> Overflo
         )
         return st.done("continue")
 
+    user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
     return st.fail_turn(
         site_copy("payload_too_large", model=agent.model),
         notices=("❌ Payload too large and cannot compress further.", _RETRY_HINT),
         log=("%s413 payload too large. Cannot compress further.", agent.log_prefix),
+        compression_exhausted=not user_dominates,
+        reason=(
+            FailoverReason.payload_too_large.value
+            if user_dominates
+            else FailoverReason.context_overflow.value
+        ),
     )
 
 
@@ -385,7 +525,8 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
                 f"{agent.log_prefix}Output-cap error not routed into compression "
                 f"(max_tokens over provider cap): {error_msg[:200]}",
             ),
-            compression_exhausted=False,
+            # A request-parameter rejection, not a full conversation: the gateway keeps the turn (#134261).
+            compression_exhausted=False, reason=FailoverReason.format_error.value,
         )
 
     new_ctx = _adopt_provider_context_limit(st, error_msg, old_ctx)
@@ -490,7 +631,7 @@ def recover_from_overflow(
             agent._vprint(f"{agent.log_prefix}{line}", force=True, diagnostic=True)
 
     if classified.reason == FailoverReason.payload_too_large:
-        return _recover_payload_too_large(st, _retry)
+        return _recover_payload_too_large(st, _retry, error_msg)
 
     # Relay-wrapped output-cap 429s (parsed by the caller) go to the clamp, not
     # failover or generic retries. The classifier also covers 400/disconnect +

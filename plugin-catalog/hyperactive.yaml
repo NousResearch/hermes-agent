@@ -1,25 +1,27 @@
 name: hyperactive
 title: hyperactive
 repo: https://github.com/justin06lee/hyperactive
-sha: "4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6"
+sha: "15e51c1ef89ef6b50abefdaf72c33fa28db4d68f"
 subdir: plugin
-version: "0.3.0"
-description: "Hermes, but it texts you first. Keeps your goals (life > year > quarter > week), promises both ways and decisions with review dates, and speaks first on Hermes's own cron: a daily brief, check-ins, decision reviews, nudges on stalled goals, and tap cards with a recommended answer. An unanswered card is re-asked after an hour and, only if low stakes, applied an hour later as a typed action the plugin performs itself (move or schedule its own reminder, set a goal's status); money, public and irreversible calls always wait for the person. Every message names the goal it serves and /ha why explains it. Disclosure — stores data in HERMES_HOME/plugin-data/hyperactive/; on first use or `hermes hyperactive setup` writes two 4-line shims to HERMES_HOME/scripts/ and creates two recurring cron jobs: hyperactive-pulse (no-agent, no model call) and hyperactive-brief (agent mode, one model call a day through Hermes's configured model, skipped when there is nothing to brief; brief_at empty turns it off); once set up, re-creates a missing job or shim on session start; the `hermes hyperactive` CLI runs `hermes cron` subprocesses; pre_llm_call appends a few lines of due items to turns and records a card answer when the message is exactly an option; reads Telegram reactions via gateway_platform_event. No network calls or telemetry of its own; no secrets; `hermes hyperactive uninstall` removes both jobs and shims."
+version: "0.4.1"
+description: "Hermes, but it texts you first, and has hands. A chief of staff for Hermes: keeps your goals (life > year > quarter > week), promises both ways, decisions with review dates, tasks (yours or the assistant's), people (birthdays, stay-in-touch), notes, a light calendar, and a memory that fades unless it stays useful (the strongest memories reach each conversation). It speaks first on Hermes's own cron: a morning brief, evening and weekly reviews, check-ins, reminders, decision reviews and nudges, with urgent/normal/fyi priorities and quiet hours; tap cards settle small calls after two unanswered asks but never money, public or irreversible ones. Long work runs as background jobs that wake the assistant with the exit code and log tail. Hands: ha_device_* tools act on the user's other computers (macOS, Linux) over plain SSH with the user's own keys (BatchMode, nothing installed on them): shell, files, screenshots, mouse, keyboard, clipboard, AppleScript, open, notify. Each device has off/ask/on levels for actions and for looks, both ask by default, enforced through Hermes's own approval prompt via a pre_tool_call hook; levels change only by the user; every action is audited with secrets redacted. Disclosure — stores data in HERMES_HOME/plugin-data/hyperactive/ (SQLite, pulse.json, last 20 screenshots, local job folders); on first use or `hermes hyperactive setup` writes three 4-line shims to HERMES_HOME/scripts/ and creates three recurring cron jobs: hyperactive-pulse (no-agent, no model call), hyperactive-wake (agent mode, the model is called only when its script prints something: a job ended, an assistant task came due, or a review is due) and hyperactive-brief (agent mode, at most one model call a day; brief_at empty turns it off); once set up, re-creates a missing job or shim on session start (never from inside a cron run); network: SSH only, to devices the user registered; runs background jobs the user approves: on this machine they run on the host, outside Hermes's terminal sandbox, with only PATH, HOME, USER, LOGNAME, locale, SHELL, TMPDIR and TERM passed through; on a device under ~/.cache/hyperactive/jobs/; the `hermes hyperactive` CLI runs `hermes cron` subprocesses; pre_llm_call adds memories and a few lines of due items to turns and records a card answer when the message is exactly an option; pre_tool_call gates only its own device and job tools and post_tool_call notes when Hermes blocked one of them; reads Telegram reactions via gateway_platform_event. No telemetry; no secrets stored; `hermes hyperactive uninstall` removes the jobs and shims and keeps the data."
 maintainer: justin06lee
 tier: community
 category: automation
 requires_hermes: ">=0.21.7"
 docs_url: https://github.com/justin06lee/hyperactive/tree/main/plugin#readme
-image: https://raw.githubusercontent.com/justin06lee/hyperactive/4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6/docs/media/banner.png
+image: https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/justin06lee/hyperactive/4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6/docs/media/screens/01-listens.png
-  - https://raw.githubusercontent.com/justin06lee/hyperactive/4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6/docs/media/screens/02-speaks-first.png
-  - https://raw.githubusercontent.com/justin06lee/hyperactive/4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6/docs/media/screens/03-low-stakes-applied.png
-  - https://raw.githubusercontent.com/justin06lee/hyperactive/4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6/docs/media/screens/04-money-held.png
-  - https://raw.githubusercontent.com/justin06lee/hyperactive/4f5f5f355e9cdff9134cec6a00a6dda8f8bc2ef6/docs/media/screens/05-why.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/screens/01-listens.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/screens/02-speaks-first.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/screens/03-low-stakes-applied.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/screens/04-money-held.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/screens/05-why.png
+  - https://raw.githubusercontent.com/justin06lee/hyperactive/15e51c1ef89ef6b50abefdaf72c33fa28db4d68f/docs/media/screens/06-hands.png
 readme: true
 known_issues:
   - "A Telegram reaction answers the most recently asked card only (Hermes does not pass the delivered message id), and the reaction path has not been tested against a live bot yet."
+  - "Hands: screenshots cover the main display only; no pointer input on Wayland; the macOS paths are covered by script-level tests but have not yet been run on a real Mac."
 platforms: []
 capabilities:
   provides_tools:
@@ -29,8 +31,40 @@ capabilities:
     - ha_commit
     - ha_decide
     - ha_status
+    - ha_remember
+    - ha_recall
+    - ha_revise
+    - ha_forget
+    - ha_pin
+    - ha_person
+    - ha_note
+    - ha_task
+    - ha_event
+    - ha_job
+    - ha_device_add
+    - ha_device_list
+    - ha_device_remove
+    - ha_device_check
+    - ha_device_shell
+    - ha_device_file_read
+    - ha_device_file_write
+    - ha_device_file_list
+    - ha_device_screenshot
+    - ha_device_click
+    - ha_device_move
+    - ha_device_drag
+    - ha_device_scroll
+    - ha_device_type
+    - ha_device_key
+    - ha_device_applescript
+    - ha_device_open
+    - ha_device_clipboard_read
+    - ha_device_clipboard_write
+    - ha_device_notify
   provides_hooks:
     - pre_llm_call
+    - pre_tool_call
+    - post_tool_call
     - gateway_platform_event
     - on_session_start
   provides_middleware: []

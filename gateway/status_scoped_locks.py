@@ -23,6 +23,42 @@ def scoped_lock_pid_is_ours(record: dict[str, Any]) -> bool:
     return persistent_record_pidns_checkable(record.get("pidns"))
 
 
+def scoped_lock_record_is_own_home(record: Optional[dict[str, Any]]) -> bool:
+    """Whether a live scoped-lock holder's record was written by a process launched on THIS home.
+
+    Writer and reader stamp the same launch home (``_build_pid_record``), so under multiplex a
+    secondary profile's token record carries the host gateway's home on both sides. One gateway
+    runs per home (``gateway.lock``), so a live same-home holder seen at startup is usually the
+    draining predecessor of a supervised restart, or a same-home helper (dashboard WhatsApp
+    pairing). Neither needs the operator to stop a gateway (#131875). This is only a home match:
+    a holder that never exits keeps the platform retrying at the reconnect backoff cap. A record
+    without a usable home stamp (older writer, or a path that cannot be resolved) reads as foreign."""
+    if not isinstance(record, dict):
+        return False
+    home = record.get("hermes_home")
+    if not isinstance(home, str) or not home.strip():
+        return False
+    try:
+        return _status._same_hermes_home(home, _status._get_process_hermes_home())
+    except (OSError, RuntimeError, ValueError):  # symlink loop, NUL byte: proves nothing, so foreign
+        return False
+
+
+def scoped_lock_conflict(existing: Optional[dict[str, Any]], resource_desc: str) -> tuple[str, bool]:
+    """``(message, own_home)`` for a live holder of a scoped lock. A holder on this home gets no
+    stop remedy: ``gateway stop`` for this profile would stop the gateway that is retrying."""
+    owner_pid = existing.get("pid") if isinstance(existing, dict) else None
+    pid_part = f" (PID {owner_pid})" if owner_pid else ""
+    if scoped_lock_record_is_own_home(existing):
+        return (f"{resource_desc} is still held by another process of this Hermes home{pid_part}, "
+                "usually the previous gateway shutting down; retrying until it is released."), True
+    owner_profile = _status.scoped_lock_owner_label(existing)  # machine-global lock: name WHICH gateway
+    holder = f" by the '{owner_profile}' profile gateway{pid_part}" if owner_profile else pid_part
+    remedy = (f" Stop that gateway first (hermes --profile {owner_profile} gateway stop)."
+              if owner_profile else " Stop the other gateway first.")
+    return f"{resource_desc} already in use{holder}.{remedy}", False
+
+
 def _same_owner(existing: dict[str, Any], holder: Any) -> bool:
     """Whether the home's ``gateway.lock`` record names the process that wrote *existing*: same pid in
     the same namespace, and the same start time when both carry one."""

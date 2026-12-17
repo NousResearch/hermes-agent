@@ -51,8 +51,8 @@ from utils import atomic_json_write
 from .auth import load_project_credentials
 # Sidecar dir resolution is lazy (never at import): it probes the filesystem and may
 # mirror files. Tests monkeypatch sidecar_paths._SIDECAR_DIR.
-from .sidecar_paths import _NPM_ERROR_LOG_MAX_CHARS, _lock_newer_than_install, _npm_error_log, _sidecar_dir
-from .sidecar_paths import dir_writable as _dir_writable
+from .sidecar_paths import _NPM_ERROR_LOG_MAX_CHARS, _is_in_sealed_bundle, _lock_newer_than_install, _npm_error_log, _sidecar_dir
+from .sidecar_paths import dir_writable as _dir_writable, sealed_bundle_deps_missing
 from hermes_constants import find_node_executable, with_hermes_node_path
 import contextlib
 
@@ -69,6 +69,8 @@ _MAX_MESSAGE_LENGTH = 8000  # iMessage caps practical size at ~16 KB; conservati
 # the profile home, where a sandbox can hide it by path (a folder the agent writes, like runtime/, can be
 # renamed to expose a hidden file below it).
 _RUNTIME_RECORD_NAME = "photon-sidecar.json"
+_MAX_ORDERED_EVENTS = 64
+_MAX_ORDERED_BYTES = 128 * 1024 * 1024
 _DEDUP_MAX_SIZE = 4000  # the gRPC stream is at-least-once and a reconnect can replay
 _DEDUP_WINDOW_SECONDS = 48 * 3600
 _FFFC_WAIT_SECONDS = 15.0  # wait for the real attachment after a U+FFFC placeholder
@@ -221,6 +223,28 @@ def sidecar_deps_installed() -> bool:
     return (_sidecar_dir() / "node_modules" / "spectrum-ts").exists()
 
 
+def _check_sidecar_node(binary: str, hide_flags: int) -> None:
+    # cheerio-select loads ESM-only css-what through require().
+    try:
+        result = subprocess.run(
+            [binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            timeout=10, creationflags=hide_flags, env=with_hermes_node_path(), check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PhotonSidecarStartupError(
+            f"Cannot run {binary!r}: {exc}. Install Node 24+ or correct PHOTON_NODE_BIN.",
+            code="SIDECAR_NODE_MISSING", retryable=False,
+        ) from exc
+    version = result.stdout.strip()
+    match = re.fullmatch(r"v?(\d{1,3})\.\d+\.\d+(?:-\S+)?", version)
+    if not match or int(match[1]) < 24:
+        raise PhotonSidecarStartupError(
+            f"Photon requires Node 24+ (found {version!r} at {binary!r}). "
+            "Run `hermes pm install node` and unset PHOTON_NODE_BIN or point it to Node 24+.",
+            code="SIDECAR_NODE_VERSION", retryable=False,
+        )
+
+
 def _is_timeout_error(exc: BaseException) -> bool:
     """True when *exc* indicates the request timed out (call hung)."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
@@ -286,6 +310,75 @@ def _sidecar_deps_stale() -> bool:
     return _lock_newer_than_install(_sidecar_dir())
 
 
+@contextlib.contextmanager
+def _exclusive_lock(handle):
+    """Exclusive, crash-released lock on an open file (flock / msvcrt)."""
+    if os.name == "nt":
+        import msvcrt
+        if handle.seek(0, os.SEEK_END) == 0:
+            handle.write(b"\0")
+            handle.flush()
+        handle.seek(0)
+        msvcrt.locking(handle.fileno(), msvcrt.LK_LOCK, 1)  # gives up after ~10 s: that connect retries
+        try:
+            yield
+        finally:
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _ensure_sidecar_deps_blocking() -> None:
+    """Cold-install or refresh sidecar node_modules before spawn (blocking; run off the loop).
+
+    Every served profile imports this plugin under its own module name and multiplexed profiles connect
+    concurrently, while ``npm ci`` deletes node_modules before installing. So the checks and the install
+    hold a file lock in the shared sidecar dir (a module-level lock is not shared across those imports):
+    mid-install, spectrum-ts exists before npm writes its install marker."""
+    sidecar_dir = _sidecar_dir()
+    if _is_in_sealed_bundle(sidecar_dir):
+        if not sidecar_deps_installed():
+            raise PhotonSidecarStartupError(
+                sealed_bundle_deps_missing(sidecar_dir), code="SIDECAR_DEPS_MISSING", retryable=False)
+        return  # sealed bundle with baked deps: never create a lock file inside the signed app
+    lock_path = sidecar_dir / ".photon-install.lock"
+    try:
+        handle = open(lock_path, "a+b")
+    except OSError as exc:
+        if _dir_writable(sidecar_dir):  # another profile may be installing here: never go on unlocked
+            raise PhotonSidecarStartupError(
+                f"Cannot open the Photon sidecar install lock {lock_path}: {exc}", code="SIDECAR_LOCK_FAILED") from exc
+        if not sidecar_deps_installed():
+            raise PhotonSidecarStartupError(
+                f"Photon sidecar deps are not installed in the read-only {sidecar_dir}. "
+                f"Run: cd {sidecar_dir} && npm ci   (or `hermes photon setup`)",
+                code="SIDECAR_DEPS_MISSING", retryable=False) from exc
+        return  # a read-only tree with baked deps: nothing installs there
+    with handle, _exclusive_lock(handle):
+        if not sidecar_deps_installed():
+            # Hosted images have no CLI for `hermes photon setup`: connect bootstraps deps itself.
+            logger.info("[photon] sidecar deps not installed; installing into %s", _sidecar_dir())
+            _reinstall_sidecar_deps()
+            if not sidecar_deps_installed():
+                # Deterministic on immutable images — non-retryable so it doesn't spin silently.
+                raise PhotonSidecarStartupError(
+                    f"Photon sidecar deps could not be installed into "
+                    f"{_sidecar_dir()} (see log for the npm error). "
+                    f"Run: cd {_sidecar_dir()} && npm ci   (or `hermes photon setup`)",
+                    code="SIDECAR_DEPS_MISSING", retryable=False)
+        # `hermes update` bumps the lockfile without reinstalling node_modules; the sidecar
+        # would spawn against stale deps and die on every reconnect.
+        if _sidecar_deps_stale():
+            logger.warning("[photon] sidecar deps are stale (lockfile newer than install); reinstalling before start")
+            _reinstall_sidecar_deps()
+
+
 def _reinstall_sidecar_deps() -> None:
     """Reinstall the sidecar's node_modules from the lockfile (blocking).
 
@@ -298,15 +391,8 @@ def _reinstall_sidecar_deps() -> None:
     import pm
 
     try:
-        npm = find_node_executable("npm")
-        env = with_hermes_node_path()
-        if npm is None:
-            env = pm.ensure("npm").env
-            installed = pm.installed_package("npm")
-            if installed is None or installed.binary is None:
-                raise pm.InstallError("npm", "ensured but no selected binary was recorded")
-            npm = str(installed.binary)
-    except pm.InstallError as exc:
+        npm, env = pm.npm_command()
+    except (pm.InstallError, OSError) as exc:
         logger.warning("[photon] cannot prepare sidecar dependencies: %s", exc)
         return
     from hermes_cli._subprocess_compat import windows_hide_flags  # no console flash on Windows
@@ -655,6 +741,7 @@ class PhotonAdapter(BasePlatformAdapter):
         self._last_inbound_by_chat: dict[str, str] = {}  # default target for the react action
         self._recent_richlinks_by_chat: dict[str, float] = {}  # coalesce preview-art attachments
         self._typing_last_sent: dict[str, float] = {}
+        self._ordered_sizes: dict[asyncio.Task, int] = {}
         self._pending_fffc: dict[str, tuple[float, Any]] = {}  # chat_key → (timestamp, asyncio.Task)
         # Group-chat mention gating (parity with BlueBubbles); DMs are never gated.
         require_mention = extra.get("require_mention")
@@ -848,14 +935,57 @@ class PhotonAdapter(BasePlatformAdapter):
         chat, transcribes = self._gate_stt_chat(event)
         work = chat_ordered_work(self)
         content = _reply_inner(event.get("content") or {})  # a threaded /stop is still an escape hatch
-        command = content.get("type") == "text" and bypasses_chat_order(content.get("text"))
+        command = content.get("type") == "text" and bypasses_chat_order(
+            self._clean_mention_text(content.get("text") or ""))
         if transcribes or (chat and work.busy(chat) and not command):
-            work.submit(chat, lambda: self._dispatch_inbound(event), transcribes=transcribes)
+            # Charge the original NDJSON (including inline attachments) before creating a task.
+            size = len(line) if line.isascii() else len(line.encode("utf-8"))
+            if (len(self._ordered_sizes) >= _MAX_ORDERED_EVENTS
+                    or sum(self._ordered_sizes.values()) + size > _MAX_ORDERED_BYTES):
+                await self._report_backlog_drop(chat, event, content, transcribes)
+                return
+            task = work.submit(chat, lambda: self._dispatch_inbound(event), transcribes=transcribes)
+            self._ordered_sizes[task] = size
+            # A task cancelled before its first step never runs a coroutine's finally block.
+            task.add_done_callback(self._ordered_sizes.pop)
             return
         try:
             await self._dispatch_inbound(event)
         except Exception:
             logger.exception("[photon] inbound dispatch failed")
+
+    def _reaction_to_own_message(self, content: dict[str, Any]) -> bool:
+        target = content.get("targetMessageId")
+        return content.get("targetDirection") == "outbound" or bool(target and target in self._sent_message_ids)
+
+    def _backlog_notice_needed(self, content: dict[str, Any], transcribes: bool) -> bool:
+        # Poll votes and reactions to our messages normally bypass the mention gate.
+        if content.get("type") == "poll_option":
+            return content.get("selected") is not False and bool((content.get("title") or "").strip())
+        if content.get("type") == "reaction":
+            return self._reaction_to_own_message(content)
+        return transcribes or self._message_matches_mention_patterns(_mention_gate_text(content))
+
+    async def _report_backlog_drop(self, chat: str, event: dict[str, Any], content: dict[str, Any],
+                                   transcribes: bool) -> None:
+        logger.warning("[photon] voice check backlog full; dropping incoming event")
+        # Don't answer unrelated group chatter or delivery receipts. A voice candidate's
+        # wake word is unknowable without doing the work we just declined.
+        if not chat or not self._backlog_notice_needed(content, transcribes):
+            return
+        sender = (event.get("sender") or {}).get("id")
+        if self._is_sender_authorized(sender, "group", chat) is not True:
+            return
+        # Don't turn overload into an unbounded queue of notification tasks, or let
+        # a stalled sidecar hold the reader for its full request timeout.
+        try:
+            async with asyncio.timeout(2):
+                result = await self.send(chat, "I'm busy and couldn't process your last message. Please resend it.",
+                                         reply_to=event.get("messageId"))
+                if not result.success:
+                    logger.warning("[photon] could not send backlog notice")
+        except TimeoutError:
+            logger.warning("[photon] backlog notice timed out")
 
     def _gate_stt_chat(self, event: dict[str, Any]) -> tuple[str, bool]:
         """``(space id, True when the spoken-wake-word gate will transcribe it)``."""
@@ -929,9 +1059,7 @@ class PhotonAdapter(BasePlatformAdapter):
             # Only tapbacks on messages WE sent are addressed to the bot. Checked before the
             # mention gate: a tapback never carries a wake word.
             target_id = content.get("targetMessageId")
-            is_ours = content.get("targetDirection") == "outbound" or (
-                target_id and target_id in self._sent_message_ids)
-            if not is_ours:
+            if not self._reaction_to_own_message(content):
                 logger.debug("[photon] ignoring reaction on a message we didn't send")
                 return
             # reply_to_is_own_message holds by construction, so the gateway injects
@@ -1073,22 +1201,7 @@ class PhotonAdapter(BasePlatformAdapter):
 
     async def _ensure_sidecar_deps(self) -> None:
         """Cold-install or refresh sidecar node_modules before spawn (off the loop)."""
-        if not sidecar_deps_installed():
-            # Hosted images have no CLI for `hermes photon setup`: connect bootstraps deps itself.
-            logger.info("[photon] sidecar deps not installed; installing into %s", _sidecar_dir())
-            await asyncio.to_thread(_reinstall_sidecar_deps)
-            if not sidecar_deps_installed():
-                # Deterministic on immutable images — non-retryable so it doesn't spin silently.
-                raise PhotonSidecarStartupError(
-                    f"Photon sidecar deps could not be installed into "
-                    f"{_sidecar_dir()} (see log for the npm error). "
-                    f"Run: cd {_sidecar_dir()} && npm ci   (or `hermes photon setup`)",
-                    code="SIDECAR_DEPS_MISSING", retryable=False)
-        # `hermes update` bumps the lockfile without reinstalling node_modules; the sidecar
-        # would spawn against stale deps and die on every reconnect.
-        if _sidecar_deps_stale():
-            logger.warning("[photon] sidecar deps are stale (lockfile newer than install); reinstalling before start")
-            await asyncio.to_thread(_reinstall_sidecar_deps)
+        await asyncio.to_thread(_ensure_sidecar_deps_blocking)
 
     async def _apply_spectrum_patch(self, hide_flags: int) -> None:
         """Run the mixed-attachment patch script (best-effort, off the loop: up to 10s, every reconnect)."""
@@ -1117,6 +1230,9 @@ class PhotonAdapter(BasePlatformAdapter):
                 self._node_bin = str(installed.binary)
             except pm.InstallError as exc:
                 raise PhotonSidecarStartupError(str(exc), code="SIDECAR_NODE_MISSING", retryable=False) from exc
+        from hermes_cli._subprocess_compat import windows_hide_flags
+
+        await asyncio.to_thread(_check_sidecar_node, self._node_bin, windows_hide_flags())
         await self._ensure_sidecar_deps()
         await self._reap_stale_sidecar()
         env = with_hermes_node_path()
@@ -1126,7 +1242,6 @@ class PhotonAdapter(BasePlatformAdapter):
             "PHOTON_SIDECAR_TOKEN": self._sidecar_token,
             # Exit on stdin EOF so ANY gateway death (incl. SIGKILL) can't orphan it on the port.
             "PHOTON_SIDECAR_WATCH_STDIN": "1"})
-        from hermes_cli._subprocess_compat import windows_hide_flags  # hide child console on Windows
         await self._apply_spectrum_patch(windows_hide_flags())
         try:
             self._sidecar_proc = subprocess.Popen(  # noqa: ASYNC220 -- persistent sidecar; callers use the Popen pipes and poll()
@@ -1144,7 +1259,7 @@ class PhotonAdapter(BasePlatformAdapter):
             # Retrying can never fix a missing binary (OOF-153).
             raise PhotonSidecarStartupError(
                 f"node binary not found ({self._node_bin!r}) — install Node.js "
-                f"18+ or run `hermes pm install`: {exc}",
+                f"24+ or run `hermes pm install node`: {exc}",
                 code="SIDECAR_NODE_MISSING",
                 retryable=False,
             ) from exc
@@ -1345,7 +1460,7 @@ class PhotonAdapter(BasePlatformAdapter):
         text-capture mode like the base fallback."""
         if not choices:  # open-ended: base plain-text behaviour is right
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
-        from tools.clarify_gateway import mark_awaiting_text
+        from approval.clarify_gateway import mark_awaiting_text
         mark_awaiting_text(clarify_id)
         result = await self._sidecar_send_poll(chat_id, question, list(choices))
         if not result.success:
@@ -1609,7 +1724,7 @@ class PhotonAdapter(BasePlatformAdapter):
         if self._http_client is None:
             raise RuntimeError("Photon adapter not connected")
         # Fresh client per call so this is safe from a worker thread with its own loop
-        # (send_message_tool via _run_async); the inbound loop keeps using _http_client.
+        # (send_message_tool via run_async); the inbound loop keeps using _http_client.
         async with httpx.AsyncClient(timeout=30.0, trust_env=False) as client:
             resp = await client.post(self._sidecar_url(path), json=body, headers=self._sidecar_headers())
         if resp.status_code != 200:

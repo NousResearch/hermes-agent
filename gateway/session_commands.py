@@ -464,6 +464,15 @@ def _notice_only(name):
     return retired_command_notice(name)
 
 
+def _command_event(source, typed, files):
+    from gateway.platforms.base import MessageEvent
+    from gateway.platforms.event import MessageType
+    if not files:
+        return MessageEvent(text=typed, source=source)
+    return MessageEvent(text=typed, source=source, message_type=MessageType.DOCUMENT,
+                        media_urls=[path for path, _mime in files], media_types=[mime for _path, mime in files])
+
+
 async def _command_files(authority, params, canonical, registered):
     """``slash.exec attachments`` (``prompt.submit``'s ``[{path, mime}]``: image/audio/video staged
     uploads) -> ``[(path, mime)]`` of immutable retained copies, captured under ``prompt.submit``'s
@@ -560,15 +569,9 @@ async def execute_command(connection, ref, params, *, dispatch=False):
         from gateway.session_cron_commands import run_cron
         return await run_cron(authority, arg)
 
-    from gateway.platforms.base import MessageEvent
     from gateway.session_command_sink import capture
     typed = '/' + canonical + (' ' + arg if arg else '')
-    if files:
-        from gateway.platforms.event import MessageType
-        event = MessageEvent(text=typed, source=live.source, message_type=MessageType.DOCUMENT,
-                             media_urls=[path for path, _mime in files], media_types=[mime for _path, mime in files])
-    else:
-        event = MessageEvent(text=typed, source=live.source)
+    event = _command_event(live.source, typed, files)
     runner = authority.runner
     prompt = None
     # Use the registry's existing busy contract, not a local approximation.

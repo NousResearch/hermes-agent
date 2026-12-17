@@ -1636,7 +1636,7 @@ def _side_agent_files(rid, session, params):
         queued = [*(session.get("attached_images") or ()), *(session.get("attached_media") or ())]
         files = check_session_files(items, queued)
     except ValueError as exc:
-        return None, _err(rid, 4016, str(exc))
+        return None, _err(rid, 4016, str(exc))  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     named = {raw for raw, _mime in items}
     for key in ("attached_images", "attached_media"):
         if session.get(key):

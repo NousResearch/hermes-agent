@@ -179,7 +179,7 @@ def answer_side_question(
 
     if parent_agent is not None:
         try:
-            extra = {"attachments": list(attachments)} if attachments else {}
+            extra: dict[str, Any] = {"attachments": list(attachments)} if attachments else {}
             answer = (_answer_via_fork(parent_agent, question, history, on_fork, **extra) if on_fork is not None
                       else _answer_via_fork(parent_agent, question, history, **extra))
             if answer:

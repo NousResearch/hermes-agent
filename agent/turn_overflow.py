@@ -45,6 +45,8 @@ _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to r
 _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
+# Compressions a provider-proven 413 may run beyond the shared per-turn cap.
+_PAYLOAD_OVERFLOW_ALLOWANCE = 2
 
 
 def _summary_server_failure_aborted(agent: Any, *, correlated_only: bool = False) -> bool:
@@ -138,10 +140,10 @@ class _Recovery(OverflowVerdict):
         result.update(extra)
         return self.done("return", result)
 
-    def count_attempt(self, *, payload_too_large: bool = False) -> Optional[OverflowVerdict]:
-        """Bump ``compression_attempts``; the terminal verdict once the cap is exceeded."""
+    def count_attempt(self, *, payload_too_large: bool = False, allowance: int = 0) -> Optional[OverflowVerdict]:
+        """Bump ``compression_attempts``; the terminal verdict once the cap (plus ``allowance``) is exceeded."""
         self.compression_attempts += 1
-        cap = self.max_compression_attempts
+        cap = self.max_compression_attempts + allowance
         if self.compression_attempts <= cap:
             return None
         if payload_too_large:
@@ -351,7 +353,10 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
         )
 
     user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
-    exhausted = st.count_attempt(payload_too_large=True)
+    # Provider-proven overflow outranks the shared cap: the post-tool and pre-API passes may have spent all
+    # of it on summaries that never committed. A 413 keeps an allowance beyond the cap, so it always gets a
+    # real attempt of its own and still cannot loop.
+    exhausted = st.count_attempt(payload_too_large=True, allowance=_PAYLOAD_OVERFLOW_ALLOWANCE)
     if exhausted is not None:
         if user_dominates and exhausted.result is not None:
             exhausted.result.pop("compression_exhausted", None)
@@ -359,7 +364,7 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
         return exhausted
     agent._buffer_diagnostic_status(
         f"⚠️  Request payload too large — compression attempt "
-        f"{st.compression_attempts}/{st.max_compression_attempts}..."
+        f"{st.compression_attempts}/{st.max_compression_attempts + _PAYLOAD_OVERFLOW_ALLOWANCE}..."
     )
 
     messages = st.messages
@@ -395,6 +400,10 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
         _retry.restart_with_compressed_messages = True
         return st.done("break")
 
+    pruned = _prune_tool_results_for_payload(st, _retry, original_bytes)
+    if pruned is not None:
+        return pruned
+
     if agent._try_strip_image_parts_from_tool_messages(st.api_messages, remember_model=False):
         agent._buffer_diagnostic_status(
             "📐 Compression could not reduce the request further — "
@@ -414,6 +423,44 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
             else FailoverReason.context_overflow.value
         ),
     )
+
+
+def _prune_tool_results_for_payload(
+    st: _Recovery, _retry: TurnRetryState, original_bytes: int,
+) -> Optional[OverflowVerdict]:
+    """The summary pass could not shrink the payload (aborted, in cooldown or no progress): shorten old tool
+    results with no LLM call — each original is archived to disk first — and retry on a real byte drop.
+    Anything else leaves the history untouched and the turn ends as before."""
+    from agent.compaction_events import publish_prune
+    from agent.context_compressor_summary import accepts_keyword_argument
+    from agent.model_metadata import estimate_messages_tokens_rough
+
+    agent = st.agent
+    prune = getattr(agent.context_compressor, "prune_tool_results_only", None)
+    before = st.messages
+    try:
+        if not callable(prune):
+            return None
+        kwargs: dict[str, Any] = {"cold_cache": True} if accepts_keyword_argument(prune, "cold_cache") else {}
+        pruned_msgs, pruned_n = prune(before, **kwargs)
+    except Exception:
+        logger.debug("413 tool-result prune failed; skipping", exc_info=True)
+        return None
+    if not pruned_n or pruned_msgs is before:
+        return None
+    new_bytes = _wire_equivalent_bytes(agent, pruned_msgs)
+    if not 0 < new_bytes < original_bytes * 0.95:
+        return None
+    publish_prune(agent, before, pruned_msgs, pruned_n)
+    st.messages = pruned_msgs
+    st.approx_tokens = estimate_messages_tokens_rough(pruned_msgs)
+    agent._buffer_diagnostic_status(
+        f"📐 Compression could not reduce the request — pruned {original_bytes:,} → {new_bytes:,} "
+        f"payload bytes of old tool results, retrying..."
+    )
+    time.sleep(2)  # Brief pause between compression retries
+    _retry.restart_with_compressed_messages = True
+    return st.done("break")
 
 
 def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int, old_ctx: int) -> OverflowVerdict:

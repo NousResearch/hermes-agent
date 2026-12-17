@@ -224,6 +224,8 @@ class AIAgent(
         "[hermes-agent: tool call arguments were corrupted in this session and "
         "have been dropped to keep the conversation alive. See issue #15236.]"
     )
+    # Recovered-lesson review forks set this (background_review); every write they make waits for approval.
+    _review_stage_batch: str = ""
 
     @property
     def base_url(self) -> str:

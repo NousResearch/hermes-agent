@@ -38,6 +38,8 @@ class _FakeAgent:
     """Minimal stand-in covering only what the prologue touches
     (mirrors tests/agent/test_api_content_sidecar.py)."""
 
+    _review_stage_batch = ""
+
     def __init__(self):
         self.session_id = "sess-1"
         self.model = "test/model"

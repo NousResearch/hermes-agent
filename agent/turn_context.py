@@ -1316,7 +1316,7 @@ def build_turn_context(
     set_current_write_origin(getattr(agent, "_memory_write_origin", "assistant_tool"))
     from tools.skill_provenance import set_review_attended, set_review_stage_batch
     set_review_attended(getattr(agent, "_review_attended", False))
-    set_review_stage_batch(getattr(agent, "_review_stage_batch", ""))
+    set_review_stage_batch(agent._review_stage_batch)
     agent._restore_primary_runtime()
     from agent.fallback_notice import fallback_notice_hidden, surface_hidden_fallback
     surface_hidden_fallback(agent)

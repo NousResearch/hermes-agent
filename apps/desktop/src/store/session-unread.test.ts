@@ -64,6 +64,10 @@ describe('persisted unread (session-unread)', () => {
     ])
     expect(Object.getPrototypeOf(markers)).toBeNull()
     expect(JSON.parse(JSON.stringify(markers))).toHaveProperty(['__proto__'], ['first', 'third'])
+
+    ackAllSessionsRead({ includeUnloadedProfiles: true })
+    markSessionUnreadFinished('after-clear', 'constructor')
+    expect($unreadFinishedMarkers.get()).toEqual({ constructor: ['after-clear'] })
   })
 
   it('reconstructs the green dot from a seen watermark after a cold start', () => {

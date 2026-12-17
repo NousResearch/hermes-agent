@@ -22,6 +22,8 @@ BEAR_800 = [rf'v=$(grep -o "\"f{i}\":\"[^\"]*\"" out.json)' if i % 2 == 0 else f
             for i in range(800)]
 TEKNIUM_175 = "\n".join(['if [ -f "$f" ]; then v=$(grep -o "name=\\"[^\\"]*\\"" "$f" | head -1); '
                          'echo "$(date) $v" >> log.txt; fi'] * 175)
+TEKNIUM_280 = "\n".join(['if [ -f "$f" ]; then v=$(grep -o "name=\\"[^\\"]*\\"" "$f" | head -1); '
+                         'echo "$(date) $v" >> log.txt; fi'] * 280)
 GREP_500 = "\n".join(['v=$(grep -o "[^\\"]*" f)'] * 500)
 
 
@@ -72,7 +74,12 @@ def test_an_unread_command_is_approved_one_run_at_a_time(manual_cli):
     again.assert_called_once()
 
 
-@pytest.mark.parametrize("command", [TEKNIUM_175, GREP_500], ids=["teknium-175-lines", "grep-500"])
+def test_teknium_175_script_completes_within_scan_budget():
+    assert detect_hardline_command(TEKNIUM_175) == (False, None)
+    assert detect_dangerous_command(TEKNIUM_175) == (False, None, None)
+
+
+@pytest.mark.parametrize("command", [TEKNIUM_280, GREP_500], ids=["teknium-280-lines", "grep-500"])
 def test_ordinary_scripts_over_the_budget_are_not_hard_blocked(command, manual_cli):
     assert detect_hardline_command(command) == (False, None)
     # Callers without a prompt (gateway session shell, TUI shell.exec) refuse it as dangerous.

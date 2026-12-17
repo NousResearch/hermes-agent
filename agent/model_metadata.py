@@ -1200,13 +1200,13 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
         r'(\d{4,})\s*(?:token)?\s*(?:context|limit)',
         r'>\s*(\d{4,})\s*(?:max|limit|token)',  # "250000 tokens > 200000 maximum"
         r'(\d{4,})\s*(?:max(?:imum)?)\b',  # "200000 maximum"
-        # Gemini: "input token count is 32825 but model only supports up to
-        # 32768" — anchor on the phrase so the input count isn't captured.
+        # Gemini: anchor on "supports up to" so the input count isn't captured.
         r'supports?\s+(?:only\s+)?up\s+to\s+(\d{4,})',
     )
-    if any(p in error_lower for p in ("output limit", "output token", "tokens per minute", "(tpm)", "tokens/min")):
-        # "Limit 6000 ... reduce context" is not a window. Require an explicit label.
-        patterns = (r"\bcontext\s*(?:length|size|window|limit)\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b",)
+    if re.search(r"\b(?:output\s+(?:limit|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
+        value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
+        maximum = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
+        patterns = patterns[:2] + (maximum + value, r"\bcontext\s+(?:window|limit)" + value)
     for match in filter(None, (re.search(pattern, error_lower) for pattern in patterns)):
         limit = int(match.group(1))
         if 1024 <= limit <= 10_000_000:  # sanity: must be a plausible window

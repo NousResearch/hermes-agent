@@ -416,7 +416,7 @@ documents = [
 # the skills' side environment (`hermes pm environment documents --extra
 # documents --extra documents-pdf`), never baked: ~17 MB of pdfminer/pdfium.
 documents-pdf = [
-  "pdfplumber==0.11.10",
+  "pdfplumber==0.11.11",
   "pypdfium2==5.15.2",
 ]
 trace-upload = ["huggingface-hub==1.33.0"]

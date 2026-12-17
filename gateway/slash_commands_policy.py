@@ -55,7 +55,6 @@ _OPTIONS = {
     "status": set(), "enable": {"users"}, "disable": set(), "pause": set(), "resume": set(), "check": set(),
     "group": {"profile", "users", "roles", "users_from", "restricted", "admin", "position", "force"},
     "field": {"force"}, "prompt": set()}
-_LOCK = threading.local()
 
 
 class _Refused(Exception):
@@ -308,7 +307,9 @@ def _bot_profile(caller: Caller) -> str:
 
 
 def _change(caller: Caller, path: Path, cmd: _Command, server: str) -> str:
-    from hermes_cli.config import config_version, is_managed, format_managed_message
+    from hermes_cli import config as config_module
+    from hermes_cli.config import is_managed, format_managed_message
+    from hermes_cli.config_backend import config_version, path_write_lock
     from hermes_cli.config import atomic_config_replace, require_readable_config_before_write
     if is_managed():
         return format_managed_message("change access groups")
@@ -343,13 +344,17 @@ def _change(caller: Caller, path: Path, cmd: _Command, server: str) -> str:
                 if touched and not force:
                     _require_checks(caller.platform, policy, touched, _bot_profile(caller))
             _prune(raw, caller.platform)
-            try:
-                unchanged = config_version(path) == version
-            except FileNotFoundError:
-                unchanged = version is None
-            if unchanged:  # in the gateway, the next message reads the table built here
-                with access_groups.rebuilt_after(path) if caller.runner is not None else nullcontext():
-                    atomic_config_replace(path, raw)
+            # The file's version is checked and the file replaced under the lock every config.yaml writer
+            # takes, in the loader's lock order. In the gateway, the next message reads the table built here.
+            with access_groups.rebuilt_after(path) if caller.runner is not None else nullcontext():
+                with config_module._CONFIG_LOCK, path_write_lock(path, "config"):
+                    try:
+                        unchanged = config_version(path) == version
+                    except FileNotFoundError:
+                        unchanged = version is None
+                    if unchanged:
+                        atomic_config_replace(path, raw)
+            if unchanged:
                 break
         else:
             return "config.yaml kept changing while /policy wrote it; nothing was written, try again."
@@ -361,10 +366,10 @@ def _change(caller: Caller, path: Path, cmd: _Command, server: str) -> str:
 
 @contextmanager
 def _write_lock(path: Path):
-    """One writer of ``/policy`` at a time, across processes (``<config>.lock``) and threads."""
-    from hermes_cli.auth import _file_lock
-    lock = path.with_name(path.name + ".lock")
-    with _file_lock(lock, _LOCK, 60.0, f"Timed out waiting for {lock}"):
+    """One ``/policy`` change at a time in this process, with every other config mutation
+    (``CONFIG_MUTATION_LOCK``); other processes are held off where the file is replaced."""
+    from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
+    with CONFIG_MUTATION_LOCK:
         yield
 
 

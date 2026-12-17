@@ -6,6 +6,27 @@ from pathlib import Path
 from persistence.core.errors import AuthorityRefusal
 
 
+async def accept_person_input(authority, actor, request):
+    """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload."""
+    from gateway.session_queue_hold import lift
+    ref = request.ref
+    live = authority.sessions[ref.session_id]
+    lift(live)
+    if not request.interrupt_admission_id or authority.runner._draining:
+        return
+    from gateway.session_managed_worker import interrupt_managed
+    execution = live.event_stream.execution
+    if execution.get('admission_id') != request.interrupt_admission_id:
+        return
+    generation = execution['execution_generation']
+    try:
+        if not interrupt_managed(authority, actor, ref, generation):
+            await authority.interrupt(actor, ref, generation)
+    except AuthorityRefusal as exc:
+        if exc.reason != 'stale_generation':
+            raise
+
+
 def handlers(connection):
     return {
         'config.get': partial(busy_config, connection),
@@ -191,10 +212,16 @@ def person_input_joined(authority, ref):
 
 
 async def correct(connection, ref, params, *, verb):
-    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation'}
+    if (set(params) - {'session_id', 'profile', 'text', 'execution_generation', 'voice_aside'}
             or not isinstance(params.get('text'), str) or not params['text'].strip()
             or type(params.get('execution_generation')) is not int):
         raise AuthorityRefusal('invalid_params')
+    from agent.voice_turn_route import parse_voice_aside
+    try:
+        voice = parse_voice_aside(params.get('voice_aside'))  # said aloud, per the client that heard it
+    except ValueError:
+        raise AuthorityRefusal('invalid_params') from None
+    spoken = {'voice': voice} if voice else {}
     authorize(connection, ref, params, 'session:control')
     # TUI-26: text typed during a running turn in Ink's interrupt/steer busy modes arrives here, not
     # at prompt.submit. A bare stop phrase in a LOCAL voice chat ends the chat and reaches no agent,
@@ -211,7 +238,7 @@ async def correct(connection, ref, params, *, verb):
             raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
-        agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None)
+        agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None, voice)
         if latched:
             person_input_joined(authority, ref)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
@@ -228,7 +255,7 @@ async def correct(connection, ref, params, *, verb):
         method = getattr(agent, verb, None)
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
-        accepted = method(params['text'])
+        accepted = method(params['text'], **spoken)
         if accepted:
             person_input_joined(authority, ref)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),

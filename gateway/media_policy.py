@@ -133,7 +133,7 @@ def media_delivery_caches() -> str:
     except Exception:
         logger.warning("gateway.media_delivery_caches: config unreadable, no cache trusted", exc_info=True)
         return "none"
-    if isinstance(config, FailedConfigRead) and not config.last_known_good:
+    if isinstance(config, FailedConfigRead) and config.fallback == "defaults":
         return "none"
     gateway_cfg = config.get("gateway")
     value = gateway_cfg.get("media_delivery_caches") if isinstance(gateway_cfg, dict) else None

@@ -1235,6 +1235,18 @@ class MessageRepository(Protocol):
         """Mark every active row of the session with ``display_kind`` rewound; returns the rows changed."""
         ...
 
+    def pending_reply_holds(self, session_id: SessionId) -> tuple[tuple[str, str], ...]:
+        """Distinct (turn_id, admission_id) addresses of silence-owned pending rows, without bodies."""
+        ...
+
+    def settle_reply_visibility(self, session_id: SessionId, message_id: MessageId | None, *, turn_id: str, hidden: bool) -> bool:
+        """Settle hold-owned assistant rows of this exact turn (all when message_id is None).
+
+        Preserve content, model sidecars and unrelated metadata. False on a stale
+        turn, inactive row or different session; never search by reply text.
+        """
+        ...
+
     def set_latest_matching_message_display_kind(self, session_id: SessionId, *, role: str, content: str, display_kind: str, display_metadata: Optional[Mapping[str, JsonValue]] = None) -> bool:
         """Stamp ``display_kind`` and replace ``display_metadata`` on the newest active row with this role and content; False when none matches or an argument is empty."""
         ...
@@ -1405,12 +1417,12 @@ class MessageRepository(Protocol):
         """The stored cooldown columns without expiry filtering; an absent session reads an absent snapshot."""
         ...
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[str]:
-        """The stored ``tool_calls`` JSON of assistant rows since ``since_ts`` whose payload holds ``terminal`` in any ASCII case, streamed in batches inside one read that ends when the iterator is exhausted or closed; the caller picks the ``terminal`` calls out of each payload."""
+    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
+        """``(session_id, tool_calls)``: the stored ``tool_calls`` JSON of assistant rows since ``since_ts`` whose payload holds ``terminal`` in any ASCII case, with the row's session, streamed in batches inside one read that ends when the iterator is exhausted or closed; the caller picks the ``terminal`` calls out of each payload."""
         ...
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, Optional[str]]]:
-        """``(tool_call_id, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
+    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
+        """``(session_id, tool_call_id, tool_name, content)`` of the tool rows with a call id since ``since_ts`` whose stored text content holds ``BLOCKED`` or ``approval`` in any ASCII case, in no defined order, streamed in batches inside one read that ends when the iterator is exhausted or closed."""
         ...
 
     def has_any_message(self) -> bool:

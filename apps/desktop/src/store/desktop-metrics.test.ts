@@ -8,12 +8,14 @@ import { recordFreePlanLimitShown, recordFreePlanPlansClick } from '@/lib/free-p
 import { pageStorage } from '@/test/page-storage'
 
 import {
+  appearanceModeState,
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   closeOnboardingStep,
   completeFlow,
   configPatchKeys,
   DESKTOP_METRICS_STATE_KEY,
+  interfaceModeState,
   noteAreaClosed,
   noteBackendDrop,
   noteBackendExited,
@@ -66,6 +68,9 @@ const stored = () => storedMetricsAggregate() || null
 const SCHEMA = { 'display.show_reasoning': {}, 'display.skin': {} }
 
 const methods = (calls: Call[]) => calls.map(([method]) => method)
+
+const onboardingSends = (calls: Call[]) =>
+  calls.filter(([method]) => method === 'shared_metrics.desktop_onboarding').map(([, p]) => `${p.step}:${p.event}`)
 const flush = () => new Promise(resolve => setTimeout(resolve, 0))
 
 const DAY1 = Date.UTC(2026, 8, 27, 12, 0, 0)
@@ -207,6 +212,61 @@ describe('feature use', () => {
   })
 })
 
+describe('appearance and interface mode footprints', () => {
+  it('buckets the color mode and the shell mode onto closed daily areas', () => {
+    expect(appearanceModeState('system')).toBe('appearance_mode_auto')
+    expect(appearanceModeState('light')).toBe('appearance_mode_light')
+    expect(appearanceModeState('dark')).toBe('appearance_mode_dark')
+    expect(interfaceModeState('simple')).toBe('interface_mode_simple')
+    expect(interfaceModeState('advanced')).toBe('interface_mode_advanced')
+  })
+
+  it('reports each active state once per UTC day, however often the window samples it', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+
+    for (let index = 0; index < 20; index += 1) {
+      recordFeatureUse(appearanceModeState('dark'))
+      recordFeatureUse('appearance_art_custom')
+      recordFeatureUse(interfaceModeState('simple'))
+    }
+    await flush()
+
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, p]) => p.area)).toEqual([
+      'appearance_mode_dark',
+      'appearance_art_custom',
+      'interface_mode_simple'
+    ])
+
+    vi.setSystemTime(DAY2)
+    recordFeatureUse(appearanceModeState('dark'))
+    recordFeatureUse('appearance_art_custom')
+    recordFeatureUse(interfaceModeState('simple'))
+    await flush()
+
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use')).toHaveLength(6)
+  })
+
+  it('reports nothing while the profile has not opted in', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    bindDesktopMetrics(request)
+
+    for (let index = 0; index < 20; index += 1) {
+      recordFeatureUse(appearanceModeState('light'))
+      recordFeatureUse('appearance_art_none')
+      recordFeatureUse(interfaceModeState('advanced'))
+    }
+    await flush()
+
+    expect(calls).toEqual([])
+    expect(stored()).toBeNull()
+  })
+})
+
 describe('friction', () => {
   it('counts one impression for the same failed turn and both portal clicks without its account URL', async () => {
     const { calls, request } = requester()
@@ -321,6 +381,111 @@ describe('onboarding', () => {
 
     expect(second.calls.map(([, p]) => `${p.step}:${p.event}`)).toEqual(['provider_setup:abandoned'])
     next.resetDesktopMetricsForTests()
+  })
+
+  it('resends a step until the backend says its row committed, then stops', async () => {
+    const calls: Call[] = []
+    const replies = [() => Promise.reject(new Error('backend restarting')), () => Promise.resolve({ ok: true, recorded: false })]
+
+    const request = vi.fn(async (method: string, params?: Record<string, unknown>) => {
+      calls.push([method, params ?? {}])
+
+      return (method === 'shared_metrics.desktop_onboarding' ? (replies.shift()?.() ?? { ok: true, recorded: true }) : {
+        ok: true,
+        recorded: true
+      }) as never
+    })
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+    recordOnboarding('guide', 'reached')
+
+    for (let tick = 0; tick < 4; tick++) {
+      await flush()
+      await flush()
+      tickDesktopMetrics()
+    }
+
+    await flush()
+    expect(onboardingSends(calls)).toEqual(['guide:reached', 'guide:reached', 'guide:reached'])
+  })
+
+  it('keeps the claim and its retry entry in one metadata record', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(vi.fn(() => new Promise<never>(() => {})))
+    recordOnboarding('guide', 'reached')
+    await flush()
+    await flush()
+
+    const keys = Array.from({ length: window.localStorage.length }, (_, index) => window.localStorage.key(index) ?? '')
+    const metaKeys = keys.filter(key => key.endsWith(':frames:meta'))
+
+    expect(metaKeys).toHaveLength(1)
+    const onboarding = JSON.parse(window.localStorage.getItem(metaKeys[0]) ?? '{}').onboarding
+
+    expect(onboarding.sent).toContain('guide:reached')
+    expect(onboarding.pending).toEqual(['guide:reached'])
+    expect(keys.some(key => key.includes('unacked'))).toBe(false)
+  })
+
+  it('ignores a late reply from before an off/on and resends in the new period', async () => {
+    const calls: Call[] = []
+    const replies: PromiseWithResolvers<unknown>[] = []
+
+    const request = vi.fn((method: string, params?: Record<string, unknown>) => {
+      calls.push([method, params ?? {}])
+
+      if (method !== 'shared_metrics.desktop_onboarding') {
+        return Promise.resolve({ ok: true, recorded: true }) as never
+      }
+
+      const reply = Promise.withResolvers<unknown>()
+
+      replies.push(reply)
+
+      return reply.promise as never
+    })
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+    recordOnboarding('guide', 'reached')
+    await flush()
+    await flush()
+    expect(onboardingSends(calls)).toEqual(['guide:reached'])
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    recordOnboarding('guide', 'reached')
+    await flush()
+    await flush()
+    // The old period's in-flight send does not block the new period's copy.
+    expect(onboardingSends(calls)).toEqual(['guide:reached', 'guide:reached'])
+
+    replies[0].resolve({ ok: true, recorded: true }) // old period's reply arrives late
+    await flush()
+    await flush()
+    replies[1].reject(new Error('backend restarting'))
+    await flush()
+    await flush()
+    tickDesktopMetrics()
+    await flush()
+
+    // Still pending in the new period: the stale acknowledgement did not clear it.
+    expect(onboardingSends(calls)).toEqual(['guide:reached', 'guide:reached', 'guide:reached'])
+  })
+
+  it('reports a first message with no earlier first-run step apart from the funnel', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+    recordOnboarding('consent', 'completed') // a late opt-in: the answer is the only step on record
+    await flush()
+    noteMessageSent('sessions')
+    noteMessageSent('sessions')
+    await flush()
+
+    expect(onboardingSends(calls)).toEqual(['consent:completed', 'first_message_unattributed:completed'])
   })
 })
 
@@ -967,7 +1132,7 @@ describe('buffered writes', () => {
 
     bindDesktopMetrics(request)
     await setMetricsGate(captureDesktopMetricsGate, 'on')
-    recordOnboarding('consent', 'reached')
+    recordOnboarding('guide', 'reached')
     await flush()
 
     vi.resetModules()
@@ -979,9 +1144,9 @@ describe('buffered writes', () => {
       // Peer caches consent as open in its buffer when it records an action.
       peer.recordAction('composer.send', 'shortcut')
 
-      // Window A completes onboarding and closes consent.
-      recordOnboarding('consent', 'completed')
-      closeOnboardingStep('consent')
+      // Window A completes onboarding and closes the guide (a first-run step: funnel evidence).
+      recordOnboarding('guide', 'completed')
+      closeOnboardingStep('guide')
       await flush()
 
       // Peer flushes its buffered action and sends a message: must NOT resurrect welcome as open,

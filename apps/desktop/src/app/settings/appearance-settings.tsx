@@ -21,7 +21,10 @@ import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
+import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
 import { $embedAllowed, $embedMode, clearEmbedAllowed, type EmbedMode, setEmbedMode } from '@/store/embed-consent'
+import { recordIaAction } from '@/store/ia-metrics'
+import { themeModePick } from '@/store/ia-metrics-contract'
 import { $modeShadowed } from '@/store/interface-mode'
 import { $introSplash, setIntroSplash } from '@/store/intro-splash'
 import { $fileBrowserOpen, setFileBrowserOpen } from '@/store/layout'
@@ -501,6 +504,10 @@ function AppearanceThemeSettings({
           onChange={id => {
             triggerHaptic('crisp')
             setMode(id)
+            const pick = themeModePick(id, mode)
+            if (pick) {
+              recordIaAction(pick)
+            }
           }}
           options={modeOptions}
           value={mode}
@@ -865,6 +872,7 @@ function AppearanceWindowLayoutSettings() {
         <SessionDensityRow />
       )}
       <WindowDeviceRows />
+      <EdgeHoverRevealRow />
     </>
   )
 }
@@ -1290,6 +1298,22 @@ function ToursRow() {
   )
 }
 
+function EdgeHoverRevealRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($edgeHoverReveal)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.edgeHoverRevealDesc}
+      id={settingElementId(ids.edgeHoverReveal)}
+      label={a.edgeHoverRevealTitle}
+      onChange={setEdgeHoverReveal}
+    />
+  )
+}
+
 function BackdropRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1403,7 +1427,6 @@ export function AppearanceAdvancedSettings() {
         <div id={settingElementId(ids.terminalFont)}>
           <TerminalFontSetting />
         </div>
-        <InterfaceModeSettings includeShellToggle={false} />
         <WindowDeviceRows />
         <BackdropRow />
         <FileBrowserRow />

@@ -135,6 +135,24 @@ describe('registerAppLocale', () => {
     unregisterAppLocaleSource('plugin:x')
     expect(isRegisteredLocale('pl')).toBe(false)
   })
+
+  it('leaves the version alone when a swap re-registers what the source holds', () => {
+    const pack = [{ id: 'ko', endonym: '한국어', translations: { 'common.save': '저장' } }]
+    replaceAppLocaleSource('backend', pack)
+
+    const before = $appLocaleVersion.get()
+    replaceAppLocaleSource('backend', structuredClone(pack))
+    expect($appLocaleVersion.get()).toBe(before)
+
+    // A later layer now wins for ko: re-registering moves the backend back on top.
+    registerAppLocale('ko', { translations: { common: { save: 'x' } } }, 'plugin:y')
+    replaceAppLocaleSource('backend', structuredClone(pack))
+    expect($appLocaleVersion.get()).toBe(before + 2)
+    expect(resolveTranslations('ko').common.save).toBe('저장')
+
+    replaceAppLocaleSource('backend', [{ id: 'ko', endonym: '한국어', translations: { 'common.save': '保存' } }])
+    expect($appLocaleVersion.get()).toBe(before + 3)
+  })
 })
 
 describe('languages + registry', () => {

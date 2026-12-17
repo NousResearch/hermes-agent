@@ -1,4 +1,4 @@
-import { randomUuid, SLASH_COMMAND_RE } from '@hermes/shared'
+import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useLayoutEffect, useRef } from 'react'
 
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
@@ -9,7 +9,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
-import { hasClarifyOther, hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
+import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
   freezeComposerTransportPayload,
@@ -21,6 +21,7 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
 import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
+import { mintSubmissionId } from '@/store/fresh-submission-ids'
 import { notify } from '@/store/notifications'
 import { isOnboardingChat } from '@/store/onboarding-session'
 import { answerParkedCard, skipParkedCards, yieldParkedCardsToMessage } from '@/store/parked-card-answers'
@@ -28,6 +29,7 @@ import { isReplyPaused, useReplyPaused } from '@/store/paused-replies'
 import { hasBlockingPromptRequest } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
+import { interruptAttachment } from '../busy-submit-state'
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
@@ -67,6 +69,7 @@ interface UseComposerSubmitArgs {
   backendTransition?: BackendTransitionKind | null
   busy: boolean
   busyInputMode?: BusyInputMode | null
+  compacting?: boolean
   clearDraft: () => void
   disabled: boolean
   draftScopeRef: RefObject<string | null>
@@ -81,19 +84,31 @@ interface UseComposerSubmitArgs {
   onSteer: ChatBarProps['onSteer']
   onSteerHidden: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
+  /** A prompt the user typed just left the composer (sent, steered, queued or answering a card). */
+  onPromptSent?: (text: string) => void
   /** This composer's own pre-session send was just given its new session's scope. */
   onSessionCreated?: (scope: string) => void
   /** `submissionId`: the restored send this draft retries, so the owner deduplicates it. `prompt`:
    *  queued in place of the draft's text, with its attachments. */
-  queueCurrentDraft: (submissionId?: string, prompt?: string) => boolean | Promise<boolean>
+  queueCurrentDraft: (submissionId?: string, prompt?: string, delivery?: 'interrupt') => boolean | Promise<boolean>
   queueEdit: QueueEditState | null
   queuedPrompts: QueuedPromptEntry[]
   sessionId: string | null | undefined
   setComposerText: (value: string) => void
+  /** The routed session is still loading (HADESK-620): its runtime may still belong to the previous
+   *  chat, so sends and steers are held until it resumes. The draft stays editable. */
+  sessionLoading?: boolean
   stashAt: (scope: string | null, text?: string, attachments?: ComposerAttachment[]) => void
   /** Restored-send identity (see use-composer-draft); absent = every send is a new message. */
   rememberDraftRetry?: (scope: string | null, retry: ComposerDraftRetry) => void
   takeDraftRetry?: (text: string, attachments: ComposerAttachment[]) => ComposerDraftRetry | undefined
+}
+
+/** A typed prompt leaving the composer (not a queued entry's edit being saved back). */
+function notePromptSent(text: string, queueEdit: QueueEditState | null, onPromptSent?: (text: string) => void) {
+  if (!queueEdit && text.trim()) {
+    onPromptSent?.(text)
+  }
 }
 
 /**
@@ -112,6 +127,7 @@ export function useComposerSubmit({
   backendTransition = null,
   busy,
   busyInputMode = 'interrupt',
+  compacting = false,
   clearDraft,
   disabled,
   draftScopeRef,
@@ -126,12 +142,14 @@ export function useComposerSubmit({
   onSteer,
   onSteerHidden,
   onSubmit,
+  onPromptSent,
   onSessionCreated,
   queueCurrentDraft,
   queueEdit,
   queuedPrompts,
   sessionId,
   setComposerText,
+  sessionLoading = false,
   stashAt,
   rememberDraftRetry,
   takeDraftRetry
@@ -183,7 +201,7 @@ export function useComposerSubmit({
     // The composer owns this send's identity: the caller's (a queue entry), the restored draft's
     // (the explicit retry), else a new one. Equal text never inherits an identity, so a new
     // message that repeats an uncertain send, in this pane or another, is its own turn.
-    const submissionId = target?.submission_id ?? randomUuid()
+    const submissionId = target?.submission_id ?? mintSubmissionId()
 
     // Journaled before the send chain's first await: closing or reloading the window inside that
     // chain must not take the words with it (see composer-outbox).
@@ -258,6 +276,7 @@ export function useComposerSubmit({
           surfaceId !== null &&
           requestedSurfaceId === surfaceId &&
           paneVisible &&
+          !sessionLoading &&
           !refusesExternalSubmit(inputDisabled, backendTransition)
         ) {
           const current = externalSubmitRef.current
@@ -334,7 +353,7 @@ export function useComposerSubmit({
           }
         }
       }),
-    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, surfaceId]
+    [activeQueueSessionKeyRef, backendTransition, inputDisabled, paneVisible, scope.target, sessionId, sessionLoading, surfaceId]
   )
 
   // A phone keyboard the user put away stays down after a send, so the reply
@@ -449,11 +468,15 @@ export function useComposerSubmit({
       } else if (busyInputMode !== null) {
         steerDraft(busyInputMode)
       }
+    } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
+      if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {
+        // A real send owns a journal identity, including across a lost acknowledgement.
+        sendDraftNow(text, true)
+      } else {
+        void queueCurrentDraft(undefined, undefined, 'interrupt')
+      }
     } else if (payloadPresent) {
-      // Attachments can't ride a redirect (no tool-result image carriage) —
-      // queue the whole payload for the next turn. Same for a turn parked on
-      // an approval/sudo/secret prompt: a steer can't reach the model while
-      // the tool batch is blocked, so the message runs as the next turn.
+      // Don't interrupt a parked tool, compaction or a turn the user asked to leave running.
       queueCurrentDraft()
     } else {
       // Stop button (the only way to reach here while busy with an empty
@@ -485,17 +508,13 @@ export function useComposerSubmit({
     // /btw and /bg run beside the turn (snapshot / separate session) and touch
     // no parked card. With attachments the draft isn't routed as a slash
     // command, so it falls back to the ordinary-message behavior.
-    //
-    // Text typed for a clarify's Other is that question's answer, read literally like the card's own
-    // field: a leading slash there is words, not a command.
-    const command = !attachments.length && !hasClarifyOther(sessionId)
-    const isSideQuestion = command && isSideTaskSlashCommand(text)
+    const isSideQuestion = !attachments.length && isSideTaskSlashCommand(text)
 
     if (!payloadPresent || queueEdit || isSideQuestion) {
       return null
     }
 
-    const slashCommand = command && SLASH_COMMAND_RE.test(text.trim())
+    const slashCommand = !attachments.length && SLASH_COMMAND_RE.test(text.trim())
 
     // Like dispatchSubmit's restore: an answer that never reached the backend gives the words back.
     const answeredScope = draftScopeRef.current
@@ -600,7 +619,7 @@ export function useComposerSubmit({
   }
 
   const submitDraft = () => {
-    if (disabled && !replyPaused) {
+    if (sessionLoading || (disabled && !replyPaused)) {
       return
     }
 
@@ -619,6 +638,8 @@ export function useComposerSubmit({
     if (disabled && !hold) {
       return
     }
+
+    notePromptSent(text, queueEdit, onPromptSent)
 
     // A card parked on the session still takes typed text as its answer.
     const parked = answerParkedCardWithDraft(text, payloadPresent)
@@ -661,7 +682,7 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  const sendDraftNow = (text: string) => {
+  const sendDraftNow = (text: string, interruptTurn = false) => {
     const submittedAttachments = cloneAttachments(attachments)
     const retry = takeDraftRetry?.(text, submittedAttachments)
     triggerHaptic('submit')
@@ -670,7 +691,13 @@ export function useComposerSubmit({
     // Keep blob: previews alive for the optimistic bubble; revoke when that
     // consumer is discarded/replaced (not here — clear would race the clone).
     scope.attachments.clear({ retainPreviewUrls: true })
-    sendOrHold(text, submittedAttachments, retry)
+    if (interruptTurn) {
+      dispatchSubmit(text, submittedAttachments, undefined, {
+        interruptTurn, sessionId: sessionId ?? null, storedSessionId: activeQueueSessionKey
+      })
+    } else {
+      sendOrHold(text, submittedAttachments, retry)
+    }
   }
 
   // A typed `/queue <prompt>` with attachments is the queue action on `<prompt>`: behind a running
@@ -699,6 +726,10 @@ export function useComposerSubmit({
   // active model request with its displayed context or waits for the current
   // tool boundary. If the turn already ended, queue the words instead.
   const steerDraft = (mode: 'interrupt' | 'steer' = 'interrupt') => {
+    if (sessionLoading) {
+      return
+    }
+
     const text = draftRef.current.trim()
     // The Steer action on a restored send: queued under its id like a busy Enter (see queueRetry).
     const retry = attachments.length ? undefined : takeDraftRetry?.(draftRef.current, [])
@@ -776,7 +807,7 @@ export function useComposerSubmit({
 
   const queueDraft = () => {
     // A paused reply's chat queues like a busy one (see submitDraft).
-    if ((disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
+    if (sessionLoading || (disabled && !replyPaused) || !(busy || replyPaused) || refusedDuringSetup(draftRef.current)) {
       return
     }
 

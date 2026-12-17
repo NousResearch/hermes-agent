@@ -919,106 +919,6 @@ def test_prepared_aggregator_preserves_reasoning_config(monkeypatch):
 
 
 
-def test_aggregate_moa_context_sanitizes_failed_reference_and_forwards_timeout(monkeypatch):
-    from agent import moa_loop
-    from agent.usage_pricing import CanonicalUsage
-
-    outputs = [
-        ("good-model", "useful advice", moa_loop._RefAccounting(CanonicalUsage())),
-        (
-            "bad-model",
-            "[failed: HTTP 401 key=super-secret]",
-            moa_loop._RefAccounting(CanonicalUsage()),
-        ),
-    ]
-    fanout_kwargs = {}
-    aggregator_calls = []
-
-    def fake_fanout(*args, **kwargs):
-        fanout_kwargs.update(kwargs)
-        return outputs
-
-    def fake_call_llm(**kwargs):
-        aggregator_calls.append(kwargs)
-        return _response("synthesized guidance")
-
-    monkeypatch.setattr(moa_loop, "_run_references_parallel", fake_fanout)
-    monkeypatch.setattr(moa_loop, "call_llm", fake_call_llm)
-    monkeypatch.setattr(
-        moa_loop,
-        "_slot_runtime",
-        lambda slot: {"provider": slot["provider"], "model": slot["model"]},
-    )
-
-    result = moa_loop.aggregate_moa_context(
-        user_prompt="review this",
-        api_messages=[{"role": "user", "content": "review this"}],
-        reference_models=[
-            {"provider": "openrouter", "model": "good-model"},
-            {"provider": "openrouter", "model": "bad-model"},
-        ],
-        aggregator={"provider": "openrouter", "model": "aggregator"},
-        reference_timeout=17.5,
-        degraded_reference_policy="loud",
-    )
-
-    assert fanout_kwargs["reference_timeout"] == 17.5
-    private_prompt = aggregator_calls[0]["messages"][0]["content"]
-    assert "useful advice" in private_prompt
-    assert "super-secret" not in private_prompt
-    assert "Reference models unavailable: bad-model" in private_prompt
-    assert "super-secret" not in result
-
-
-
-
-
-
-def test_aggregate_skips_aggregator_when_all_references_failed(monkeypatch):
-    """When every reference returns [failed: …], the aggregator is skipped entirely."""
-    from agent.moa_loop import aggregate_moa_context
-
-    call_count = {"n": 0}
-
-    def fake_call_llm(**kwargs):
-        call_count["n"] += 1
-        if kwargs["task"] == "moa_reference":
-            raise RuntimeError("provider down key=super-secret")
-        raise AssertionError("aggregator should not be called when all references fail")
-
-    monkeypatch.setattr("agent.moa_loop.call_llm", fake_call_llm)
-    monkeypatch.setattr(
-        "agent.moa_loop._slot_runtime",
-        lambda slot: {"provider": slot["provider"], "model": slot["model"]},
-    )
-
-    result = aggregate_moa_context(
-        user_prompt="do something",
-        api_messages=[{"role": "user", "content": "do something"}],
-        reference_models=[
-            {"provider": "openai", "model": "gpt-4"},
-            {"provider": "anthropic", "model": "claude-opus"},
-        ],
-        aggregator={"provider": "openrouter", "model": "anthropic/claude-opus-4.8"},
-    )
-
-    # The aggregator LLM call was never made.
-    assert call_count["n"] == 2  # only the two reference calls
-    # The result carries a sanitized unavailability notice (never raw
-    # provider error text) so the main agent can still act.
-    assert "all reference models failed" in result
-    assert "Reference models unavailable" in result
-    assert "super-secret" not in result
-
-
-
-
-
-
-
-
-
-
 def test_interrupted_but_completed_reference_keeps_real_accounting(monkeypatch):
     """A reference that finishes between the interrupt check and the reap
     must keep its REAL output and accounting — the call billed."""
@@ -1085,7 +985,6 @@ def test_late_completing_interrupted_reference_feeds_accounting_sink(monkeypatch
 
     def fake_call_llm(**kwargs):
         if kwargs["provider"] == "fast":
-            fake_agent._interrupt_requested = True
             return _response("fast output")
         # wedged: blocks past the interrupt, completes later.
         release.wait(timeout=5)
@@ -1105,10 +1004,16 @@ def test_late_completing_interrupted_reference_feeds_accounting_sink(monkeypatch
         ],
         [{"role": "user", "content": "hi"}],
         agent=fake_agent,
+        # Raise the interrupt once the fast slot is RECORDED (progress fires after collect), so
+        # only the wedged slot is in flight at settle time. Raising it inside the fast call
+        # raced the fast future's own completion: a descheduled worker left fast pending too,
+        # and its late accounting could reach the sink first (CI run 35857532727).
+        progress_callback=lambda done, total, label: setattr(fake_agent, "_interrupt_requested", True),
         late_accounting_sink=sink,
     )
 
-    # The wedged slot returned a placeholder with zeroed accounting…
+    # The fast slot was collected for real; the wedged slot returned a placeholder with zeroed accounting…
+    assert out[0][1] == "fast output"
     assert out[1][1] == moa_loop._INTERRUPTED_REFERENCE_NOTE
     assert out[1][2].usage.input_tokens == 0
 

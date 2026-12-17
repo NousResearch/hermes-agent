@@ -198,7 +198,8 @@ async def test_classic_lists_and_pairing_admit_nobody_in_a_governed_server(world
     assert await _dispatched_sources(world.adapter, *messages[GOVERNED]) == []
     # The same senders in a server without an entry: the allowlists admit them as before.
     admitted = await _dispatched_sources(world.adapter, *messages[OTHER])
-    assert [(s.user_id, s.role_authorized) for s in admitted] == [(str(STRANGER), True), (str(MEMBER + 1), True)]
+    # ``role_authorized`` is a role's grant (upstream ``_role_grants``), not "a role allowlist exists".
+    assert [(s.user_id, s.role_authorized) for s in admitted] == [(str(STRANGER), False), (str(MEMBER + 1), True)]
 
 
 @pytest.mark.asyncio
@@ -457,16 +458,17 @@ def test_without_a_governed_server_the_allowlists_decide_as_before(world, runner
     stranger = guild.members[STRANGER] = _member(STRANGER, guild)
     holder = guild.members[MEMBER + 1] = _member(MEMBER + 1, guild, roles=[CLASSIC_ROLE])
     member = guild.members[MEMBER] = _member(MEMBER, guild, roles=[MEMBER_ROLE])
-    assert adapter._discord_message_admission(_message(stranger, guild), claim=False) == (True, True)
+    assert adapter._discord_message_admission(_message(stranger, guild), claim=False) == (True, False)
     assert adapter._discord_message_admission(_message(holder, guild, msg_id=2), claim=False) == (True, True)
     assert adapter._discord_message_admission(_message(member, guild, msg_id=3), claim=False) == (False, False)
     assert adapter._is_allowed_user(str(MEMBER), guild=guild, is_dm=False) is False
     interaction = _interaction(stranger, guild)
     assert adapter._evaluate_slash_authorization(interaction) == (True, None)
-    assert adapter._slash_role_grant(interaction) is True
+    assert adapter._slash_role_grant(interaction) is False  # admitted by its user id, not by a role
+    assert adapter._slash_role_grant(_interaction(holder, guild)) is True
     # Pairing stays a grant of its own there.
     gateway.pairing.PairingStore().is_approved.return_value = True
-    assert adapter._discord_message_admission(_message(member, guild, msg_id=4), claim=False) == (True, True)
+    assert adapter._discord_message_admission(_message(member, guild, msg_id=4), claim=False) == (True, False)
 
 
 def test_an_ungoverned_server_leaves_intake_and_recheck_to_the_adapter():
@@ -486,7 +488,7 @@ def test_a_dm_is_never_governed(world, table, monkeypatch):
     message = SimpleNamespace(id=5, content="hi", mentions=[], attachments=[], reference=None,
                               created_at=datetime.now(UTC), channel=dm_channel, author=author, guild=None,
                               webhook_id=None, type=discord_platform.discord.MessageType.default)
-    assert world.adapter._discord_message_admission(message, claim=False) == (True, True)
+    assert world.adapter._discord_message_admission(message, claim=False) == (True, False)
     assert table == []
 
 
@@ -641,9 +643,9 @@ async def test_the_session_authority_runs_a_users_group_sender_by_the_roles_disc
     runner._wire_adapter_handlers(adapter)
     admissions, turns, admit = [], [], authority._admit_native
 
-    async def recorded(event, fence=None):  # the authority's own answer, passed on unchanged
+    async def recorded(event, fence=None, *rest):  # the authority's own answer, passed on unchanged
         try:
-            admitted = await admit(event, fence)
+            admitted = await admit(event, fence, *rest)
         except AuthorityRefusal as refusal:
             admissions.append(refusal.reason)
             raise

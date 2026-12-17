@@ -19,7 +19,8 @@ import { $defaultProfileRoute } from '@/store/default-profile'
 import type * as FleetRosterStore from '@/store/fleet-roster'
 import { refreshFleetRoster } from '@/store/fleet-roster'
 import type * as ProfileStore from '@/store/profile'
-import { $profiles, refreshProfiles } from '@/store/profile'
+import { $profiles, $unfinishedProfileDeletes, refreshProfiles } from '@/store/profile'
+import { stubMenuDomApis } from '@/test/jsdom'
 
 import type * as SimplifiedAgents from '../chat/sidebar/use-simplified-agents'
 import type { SimplifiedAgent } from '../chat/sidebar/use-simplified-agents'
@@ -100,6 +101,19 @@ it('lands on the full-page Agents directory instead of auto-redirecting (HADESK-
   expect(screen.getByRole('button', { name: 'Research · Studio' })).toBeTruthy()
   fireEvent.click(screen.getByRole('button', { name: 'Research · Studio' }))
   expect(screen.getByLabelText('route').textContent).toBe('/settings?agentProfile=research&connection=beta')
+})
+
+it('opens the shared AI accounts & keys row on Providers & Keys, not Account & Plan (HADESK-893)', () => {
+  narrow = false
+  render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+      <Route />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Open in Settings' }))
+  expect(screen.getByLabelText('route').textContent).toBe('/settings?tab=providers')
 })
 
 it('lists agents in a narrow window and opens the chosen gateway/profile identity', () => {
@@ -208,6 +222,27 @@ it.each(['directory', 'navigation'])(
     expect(refreshProfiles).toHaveBeenCalledTimes(2)
   }
 )
+
+it('keeps the unfinished-delete notice when the roster loads empty', async () => {
+  narrow = false
+  roster.agents = []
+  const message = "Deletion of profile 'worker' did not finish. Finish it with `hermes profile delete worker`."
+  $unfinishedProfileDeletes.set([{ message, name: 'worker', path: '/home/user/.hermes/profiles/worker' }])
+
+  try {
+    render(
+      <MemoryRouter>
+        <AgentDirectory onClose={vi.fn()} />
+      </MemoryRouter>,
+      { wrapper: withQueries }
+    )
+
+    expect(await screen.findByText(`worker · ${en.profiles.unfinishedDelete}`)).toBeTruthy()
+    expect(screen.getByText(message)).toBeTruthy()
+  } finally {
+    $unfinishedProfileDeletes.set([])
+  }
+})
 
 it.each(['local', null] as const)(
   'moves the DEFAULT badge and Agents landing target to the saved default agent (connectionId=%s)',
@@ -526,6 +561,113 @@ describe('Bot Mode roster sections on the Agents page', () => {
     expect(stale).not.toContain('agent-directory-group')
     expect(stale).not.toContain(directoryCopy.addSection)
   })
+
+  const card = (name: string) => screen.getByRole('button', { name })
+
+  it('files an agent into a section, and back out, from its card’s Move to section', async () => {
+    stubMenuDomApis()
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'w', name: 'Writing' }
+    ])
+    mountDirectory()
+
+    const moveTo = async (agent: string, target: string) => {
+      fireEvent.contextMenu(card(agent))
+      fireEvent.click(await screen.findByRole('menuitem', { name: botsText().sections.moveTo }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: target }))
+    }
+
+    await moveTo('Notes · Laptop', 'Writing')
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Research', 'Literature · Laptop'],
+        ['Writing', 'Drafts · Laptop', 'Notes · Laptop']
+      ])
+    )
+    expect($botMeta.get()['alpha::notes']).toMatchObject({ sectionId: 'w', sectionName: 'Writing' })
+
+    await moveTo('Notes · Laptop', botsText().sections.removeFromSection)
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Research', 'Literature · Laptop'],
+        ['Writing', 'Drafts · Laptop'],
+        [expect.stringMatching(/unassigned/i), 'Notes · Laptop']
+      ])
+    )
+  })
+
+  it('files an agent dragged onto a section, an empty one included', async () => {
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'o', name: 'Ops' }
+    ])
+    mountDirectory()
+    const data = new Map<string, string>()
+
+    const dataTransfer = {
+      dropEffect: 'none',
+      effectAllowed: 'all',
+      getData: (type: string) => data.get(type) ?? '',
+      setData: (type: string, value: string) => void data.set(type, value),
+      get types() {
+        return [...data.keys()]
+      }
+    }
+
+    fireEvent.dragStart(card('Notes · Laptop'), { dataTransfer })
+    const ops = screen.getByRole('group', { name: 'Ops' })
+    fireEvent.dragOver(ops, { dataTransfer })
+    expect(ops.getAttribute('data-drop-hover')).toBe('true')
+    fireEvent.drop(ops, { dataTransfer })
+
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Research', 'Literature · Laptop'],
+        ['Ops', 'Notes · Laptop'],
+        [expect.stringMatching(/unassigned/i), 'Drafts · Laptop']
+      ])
+    )
+    expect(ops.getAttribute('data-drop-hover')).toBeNull()
+  })
+})
+
+it('lays the Agents header out as title, description, then one wrapping actions group', () => {
+  botMode = true
+  const { container } = render(
+    <MemoryRouter>
+      <AgentDirectory onClose={vi.fn()} />
+    </MemoryRouter>,
+    { wrapper: withQueries }
+  )
+
+  const header = container.querySelector<HTMLElement>('.portal-page-header')!
+  const heading = within(header).getByRole('heading', { level: 1 })
+  const description = header.querySelector<HTMLElement>('.portal-page-header-description')!
+  const actions = header.querySelector<HTMLElement>('.portal-page-header-actions')!
+  const group = actions.firstElementChild as HTMLElement
+
+  expect(heading.textContent).toBeTruthy()
+  expect(description.textContent).toBe(
+    'Every agent on this device and the machines you connect. Open one to see and change its settings.'
+  )
+
+  // Three actions opt this header into the wider 760px stack (portal-page-header.css); every other
+  // page header stacks only below 520px so Settings Home and Command Center stay inline on desktop.
+  expect(header.className).toContain('agent-directory-header')
+
+  // Source order is the compact stack's paint order (portal-page-header.css, `portal-header` query):
+  // the H1 takes its own full-width row, the description follows, and the actions come last.
+  expect(heading.compareDocumentPosition(description) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(description.compareDocumentPosition(actions) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+
+  // The three actions are one wrappable group, so a very narrow pane breaks them across rows
+  // instead of holding them on the H1's line and crushing the title.
+  expect(group.className).toContain('flex-wrap')
+  expect(within(group).getByRole('button', { name: directoryCopy.addSection })).toBeTruthy()
+  expect(within(group).getByRole('button', { name: directoryCopy.importAgent })).toBeTruthy()
+  expect(within(group).getByRole('button', { name: directoryCopy.createAgent })).toBeTruthy()
+  botMode = false
 })
 
 it('uses the Agents directory’s own wording for its three actions', () => {

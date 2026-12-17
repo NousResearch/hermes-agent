@@ -15,6 +15,7 @@ class DiscordSlashAuthMixin:
     _get_allowed_channels: Callable[[], set]
     _get_ignored_channels: Callable[[], set]
     _is_allowed_user: Callable[..., bool]
+    _role_grants: Callable[..., bool]
     _refresh_live_gates: Callable[[], None]
     _role_grant: Callable[..., bool]
     _access_group_admission: Callable[..., Optional[tuple[bool, bool]]]
@@ -96,10 +97,12 @@ class DiscordSlashAuthMixin:
 
     def _slash_role_grant(self, interaction: discord.Interaction) -> bool:
         """``role_authorized`` for an event built from ``interaction``, with the message path's
-        meaning (_discord_message_admission): THIS actor passes the gate, and a role allowlist exists
+        meaning (_discord_message_admission): THIS actor passes the gate through a configured role
         (in a governed server: a role group admitted it). Re-evaluated for the interaction instead of
         trusted from call order, so a builder can never stamp the grant on an actor the slash gate would refuse."""
-        allowed = self._evaluate_slash_authorization(interaction)[0]  # refreshes the gate first
+        if not self._evaluate_slash_authorization(interaction)[0]:  # refreshes the gate first
+            return False
+        user = interaction.user  # the gate refused a missing user above
         in_dm = isinstance(getattr(interaction, "channel", None), discord.DMChannel)  # ty: ignore[missing-attribute]
-        user = getattr(interaction, "user", None)
-        return allowed and user is not None and self._role_grant(str(user.id), user, None if in_dm else self._interaction_server(interaction))
+        # A DM interaction has no guild, which takes _role_grants' DM path, as in the gate above.
+        return self._role_grant(str(user.id), user, None if in_dm else self._interaction_server(interaction), is_dm=in_dm)

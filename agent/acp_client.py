@@ -30,7 +30,7 @@ from collections import deque
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import IO, Any, cast
 
 from agent.acp_openai_bridge import (
     completion_to_stream_chunks as _completion_to_stream_chunks,
@@ -78,7 +78,7 @@ def _acp_supported(command: str, args: list[str]) -> bool | None:
             # GBK/CP932 locales.
             capture_output=True, text=True, encoding="utf-8",
             errors="replace", timeout=5,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, env=_build_subprocess_env(),  # the env the ACP child gets
             check=False,
         )
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
@@ -108,12 +108,11 @@ def _build_subprocess_env() -> dict[str, str]:
     # Lazy: the env policy imports hermes_cli.config, and provider plugins import this module
     # while hermes_cli.config is still initializing (discovery runs from it).
     from hermes_constants import apply_subprocess_home_env
-    from terminal_backends.local import hermes_subprocess_env
+    from terminal_backends.local import served_model_cli_env
 
-    # An ACP agent drives a model and needs LLM provider credentials; the central helper still
-    # strips Tier-1 secrets (bot tokens, GitHub auth, infra).
-    # See #29157.
-    env = hermes_subprocess_env(inherit_credentials=True)
+    # An ACP agent drives a model and needs the served profile's LLM provider credentials; Tier-1
+    # secrets (bot tokens, GitHub auth, infra) are still stripped. See #29157.
+    env = served_model_cli_env()
     env["HOME"] = _resolve_home_dir()
     apply_subprocess_home_env(env)
     return env
@@ -125,6 +124,21 @@ def _jsonrpc_result(message_id: Any, result: Any) -> dict[str, Any]:
 
 def _jsonrpc_error(message_id: Any, code: int, message: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "id": message_id, "error": {"code": code, "message": message}}
+
+
+def _send_line(process: subprocess.Popen, stdin: IO[str], message: dict[str, Any]) -> None:
+    """Write one JSON-RPC line to the CLI. A CLI that stopped reading because it is exiting (EPIPE, or
+    EINVAL on a Windows pipe) is left to the caller's exit report; one alive but deaf raises now."""
+    try:
+        stdin.write(json.dumps(message) + "\n")
+        stdin.flush()
+    except OSError as exc:
+        if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
+            raise
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            process.wait(timeout=5)  # dying: report its exit text, not a bare EPIPE
+        if process.poll() is None:  # alive but deaf: fail now, not after the whole request timeout
+            raise
 
 
 def _never_disabled(entry: dict[str, Any]) -> bool:
@@ -427,6 +441,7 @@ class ACPClient:
     ) -> Iterator[tuple[dict[str, Any], Callable[..., Any]]]:
         """Start one ACP process and yield its ``session/new`` result plus request callable."""
         proc = self._spawn()
+        stdin = cast(IO[str], proc.stdin)  # _spawn refuses a process without pipes
         inbox: queue.Queue[dict[str, Any]] = queue.Queue()
         stderr_tail: deque[str] = deque(maxlen=40)
 
@@ -440,7 +455,9 @@ class ACPClient:
             for line in stream or ():
                 sink(line)
 
-        threading.Thread(target=_pump, args=(proc.stdout, lambda line: inbox.put(_decode(line))), daemon=True).start()
+        stdout_pump = threading.Thread(
+            target=_pump, args=(proc.stdout, lambda line: inbox.put(_decode(line))), daemon=True)
+        stdout_pump.start()
         stderr_pump = threading.Thread(
             target=_pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), daemon=True)
         stderr_pump.start()
@@ -452,21 +469,21 @@ class ACPClient:
         def _request(method: str, params: dict[str, Any], *, text_parts: list[str] | None = None,
                      reasoning_parts: list[str] | None = None) -> Any:
             request_id = next(request_ids)
-            try:
-                proc.stdin.write(json.dumps({"jsonrpc": "2.0", "id": request_id, "method": method, "params": params}) + "\n")
-                proc.stdin.flush()
-            except OSError as exc:  # the CLI stopped reading: EPIPE, or EINVAL on a Windows pipe
-                if not isinstance(exc, BrokenPipeError) and exc.errno != errno.EINVAL:
-                    raise
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=5)  # dying: report its exit text below, not a bare EPIPE
-                if proc.poll() is None:  # alive but deaf: fail now, not after the whole request timeout
-                    raise
+            _send_line(proc, stdin, {"jsonrpc": "2.0", "id": request_id, "method": method, "params": params})
             deadline = session_deadline
-            while time.monotonic() < deadline and proc.poll() is None:
+            exit_deadline = None
+            while time.monotonic() < min(deadline, exit_deadline or deadline):
+                if exit_deadline is None and proc.poll() is not None:
+                    # A CLI that replies and exits can be seen dead before the pump queues its
+                    # last lines; keep reading what it wrote before calling it an early exit.
+                    exit_deadline = time.monotonic() + 1.0
                 try:
                     msg = inbox.get(timeout=0.1)
                 except queue.Empty:
+                    # Check the queue only after seeing the pump finish: its last put can land
+                    # between this get's timeout and is_alive(), so a dead pump alone is not EOF.
+                    if exit_deadline is not None and not stdout_pump.is_alive() and inbox.empty():
+                        break
                     continue
                 if self._handle_server_message(
                     msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
@@ -557,6 +574,5 @@ class ACPClient:
                     response = _jsonrpc_error(message_id, -32602, str(exc))
         else:
             response = _jsonrpc_error(message_id, -32601, f"ACP client method '{method}' is not supported by Hermes yet.")
-        process.stdin.write(json.dumps(response) + "\n")
-        process.stdin.flush()
+        _send_line(process, process.stdin, response)
         return True

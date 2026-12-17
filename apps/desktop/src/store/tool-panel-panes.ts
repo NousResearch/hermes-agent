@@ -29,3 +29,18 @@ export function registerToolPanelPreparer(preparer: (paneId: string) => void): v
 export function prepareRegisteredToolPanel(paneId: string): void {
   prepareToolPanelHook?.(paneId)
 }
+
+// Built-in tools whose open store can disagree with the tree: Files and Review stay open but hidden in a
+// chat with no folder, and a closed Terminal only collapses its zone. chat-tool-panel.ts registers each
+// store's reader from the map it records chats with; the side-panel toggle asks before it closes them,
+// to bring them back.
+const toolOpenReaders = new Map<string, () => boolean>()
+
+export function registerToolOpenState(paneId: string, isOpen: () => boolean): void {
+  toolOpenReaders.set(paneId, isOpen)
+}
+
+/** The tool's own open store, or undefined when its tree visibility already says. */
+export function toolOpenState(paneId: string): boolean | undefined {
+  return toolOpenReaders.get(paneId)?.()
+}

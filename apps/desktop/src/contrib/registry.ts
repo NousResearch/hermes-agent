@@ -32,10 +32,15 @@ const EMPTY: readonly Contribution[] = Object.freeze([])
  * reactive `when`.
  */
 class ContributionRegistry {
+  private registrationKeys = new WeakMap<Contribution, number>()
+  private nextKey = 0
   private byArea = new Map<string, Contribution[]>()
   private snapshot = new Map<string, readonly Contribution[]>()
   private areaListeners = new Map<string, Set<Listener>>()
   private globalListeners = new Set<Listener>()
+
+  /** A fresh lifetime even when a caller re-registers the same object in one React batch. */
+  registrationKey = (c: Contribution) => this.registrationKeys.get(c)
 
   /** Register one contribution. Returns a disposer that removes it. */
   register = (c: Contribution): (() => void) => this.registerMany([c])
@@ -113,6 +118,7 @@ class ContributionRegistry {
 
   /** Insert/replace an entry without notifying (batchable). */
   private put(c: Contribution) {
+    this.registrationKeys.set(c, ++this.nextKey)
     const list = this.byArea.get(c.area) ?? []
     this.byArea.set(c.area, [...list.filter(e => e.id !== c.id), c])
   }

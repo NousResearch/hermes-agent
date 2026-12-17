@@ -96,13 +96,14 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     captured: dict = {}
 
-    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None):
+    async def _fake_preprocess(message, *, cwd, context_length, url_fetcher=None, allowed_root=None, **_):
         captured["message"] = message
         captured["cwd"] = cwd
         captured["context_length"] = context_length
         captured["allowed_root"] = allowed_root
+        # As the real preprocessor does: the message as typed, then what it attached.
         return ContextReferenceResult(
-            message="[expanded body]",
+            message=f"{message}\n\n[expanded body]",
             original_message=message,
             expanded=True,
         )
@@ -137,7 +138,8 @@ async def test_at_reference_reaches_preprocessor_with_real_context_length(
 
     # The expanded result from the (stubbed) preprocessor must have been
     # adopted as the final message text.
-    assert result == "[expanded body]"
+    assert captured["message"] == "please look at @file:notes.txt"
+    assert result == "please look at @file:notes.txt\n\n[expanded body]"
 
 
 @pytest.mark.asyncio
@@ -307,11 +309,14 @@ async def test_managed_worker_text_follows_its_session_config_not_the_profile_in
     policy = SimpleNamespace(
         config=lambda authority: {"model": {"context_length": 128000}, **session_config},
         current_model=lambda authority: "m", base_url="", provider="", cwd=str(workspace),
-        ignore_user_config=bypass)
+        ignore_user_config=bypass, source="kanban")
     row = {"payload": {"text": "read @file:notes.txt"}}
 
-    with bind_profile_scope(_profile_home(tmp_path, "ambient", ambient, workspace), hydrate_secrets=False):
-        text, refusal = await managed_turn_text(None, row, policy)
+    home = _profile_home(tmp_path, "ambient", ambient, workspace)
+    # The owning profile's home: upstream judges the turn's own-profile confinement from it.
+    authority = SimpleNamespace(profile_id=str(home))
+    with bind_profile_scope(home, hydrate_secrets=False):
+        text, refusal = await managed_turn_text(authority, row, policy)
 
     assert refusal is None
     # ``None`` is the admitted text as committed.

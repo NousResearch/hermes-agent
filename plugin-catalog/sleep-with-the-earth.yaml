@@ -1,0 +1,18 @@
+name: sleep-with-the-earth
+title: Sleep with the Earth
+repo: https://github.com/sleepwiththeearth/agent-skills
+sha: 29e07b5d440d712180d90f06e7e5c577289ac07d
+version: "0.1.0"
+description: "Facts about the night for any place and date: sunset, the end of astronomical twilight (fully dark), sunrise, moon phase and illumination, moonrise and moonset, and current geomagnetic activity (planetary Kp from NOAA's Space Weather Prediction Center). Also short sourced notes on brown, pink and white noise, 432 Hz, 528 Hz and the Schumann resonance, and a safe ffmpeg or SoX command that writes plain noise of a chosen length. One skill with a standard-library Python script that computes the Sun and Moon locally, plus Sleep with the Earth's hosted MCP server (Streamable HTTP at https://mcp.sleepwiththeearth.com/mcp, no key, no sign-in) with four read-only tools: earth_tonight, earth_clock, sound_guide and focus_sound. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: the MCP server is a stateless Cloudflare Worker whose source is in the repo; tool calls go to mcp.sleepwiththeearth.com, which receives only the tool arguments (a city or coordinates, date and time zone, a sound topic or question, noise settings), keeps no sessions, stores nothing and does not log inputs; it fetches NOAA's public Kp feed at most once every 15 minutes and sends it nothing from the user. Every tool is annotated read-only and the package marks the server untrusted. The skill runs python3 scripts/earth_tonight.py (no network) and may fetch NOAA's public JSON feed; when asked it gives the user an ffmpeg or SoX command that writes one audio file in the current folder. No sudo, no installs, no downloads, no telemetry, no credentials. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: sleepwiththeearth
+tier: community
+category: tools
+docs_url: https://github.com/sleepwiththeearth/agent-skills#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

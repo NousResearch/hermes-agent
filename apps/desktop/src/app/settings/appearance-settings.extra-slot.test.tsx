@@ -5,7 +5,9 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
+import { en } from '@/i18n/en'
 import { $chatTextScale } from '@/store/chat-text-scale'
+import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 import { $tipsEnabled } from '@/store/tips'
@@ -79,6 +81,48 @@ describe('AppearanceSettings extra slot', () => {
 })
 
 describe('Appearance overview', () => {
+  it('shows the Simple / Advanced interface mode control on the overview itself', () => {
+    setInterfaceMode('simple')
+
+    try {
+      const { container } = renderPage('general')
+      const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))
+
+      expect(row).not.toBeNull()
+      const simple = within(row!).getByRole('button', { name: en.interfaceMode.simple.label })
+      const advanced = within(row!).getByRole('button', { name: en.interfaceMode.advanced.label })
+
+      expect(simple.getAttribute('aria-pressed')).toBe('true')
+      fireEvent.click(advanced)
+      expect($interfaceMode.get()).toBe('advanced')
+      expect(advanced.getAttribute('aria-pressed')).toBe('true')
+    } finally {
+      setInterfaceMode('advanced')
+    }
+  })
+
+  it('renders one interface mode control even with Advanced expanded', () => {
+    const { container } = renderPage('general')
+    const advanced = container.querySelector('details')!
+
+    fireEvent.click(advanced.querySelector('summary')!)
+    expect(advanced.open).toBe(true)
+
+    const controls = container.ownerDocument.querySelectorAll(
+      `[id="${settingElementId(SETTING_IDS.appearance.interfaceMode)}"]`
+    )
+
+    expect(controls).toHaveLength(1)
+  })
+
+  it('keeps the interface mode control on Classic’s window-layout page', () => {
+    $shellChoice.set(false)
+
+    const { container } = renderPage('window-layout')
+
+    expect(container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.interfaceMode))).not.toBeNull()
+  })
+
   it('applies Make it yours mode, text sizes and the combined tips preference through existing stores', () => {
     const { container } = renderPage('general')
 

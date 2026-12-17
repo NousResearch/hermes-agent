@@ -25,3 +25,20 @@ test('a row with the machine link is a Hermes Cloud machine whatever kind it was
     false
   )
 })
+
+// An awake Cloud machine whose pass this Nous login is refused, on a fresh start (nothing cached):
+// it stays in the sidebar with its default agent and the refusal, never vanishes (INTENT rule 2).
+test('a Cloud machine whose first enumeration is refused keeps its default agent and the reason', () => {
+  const cloud = { kind: 'cloud' as const, cloudAccountId: 'user-1:o1', cloudMachineId: 'm2' }
+  const refusal = '409: {"error":"cloud_signin_required","connection_id":"owl","reason":"insufficient_scope"}'
+
+  assert.deepEqual(rememberSshEnumeration({ profiles: null, error: refusal }, null, rosterSourceKind(cloud)), {
+    profiles: ['default'],
+    error: refusal
+  })
+  // An unreachable URL remote is still not evidence a backend exists there.
+  assert.deepEqual(rememberSshEnumeration({ profiles: null, error: 'down' }, null, 'remote'), {
+    profiles: null,
+    error: 'down'
+  })
+})

@@ -2,6 +2,9 @@
 native inputs, and the adapter's side of access groups (``gateway.access_groups``), which it reaches
 only through the gateway runner's ``_access_group_intake`` and ``_access_group_recheck``."""
 import asyncio
+from typing import Any, Callable
+
+from plugins.platforms.discord.adapter_config_readers import _read_dm_role_auth_guild
 
 
 def is_automated_message(message) -> bool:
@@ -32,6 +35,8 @@ def member_role_ids(author, guild, user_id=None):
 
 
 class DiscordAuthorizationMixin:
+    _client: Any
+
     @staticmethod
     def _guild_member_has_role(guild, user_id: str, allowed_roles: set) -> bool:
         """Look ``user_id`` up as a member of ``guild`` only and test its roles."""
@@ -67,12 +72,14 @@ class DiscordAuthorizationMixin:
         access = self._access_group_admission(str(message.author.id), guild=getattr(message, "guild", None), is_bot=True)
         return access is not None and not access[0]
 
-    def _role_grant(self, user_id, author=None, guild=None) -> bool:
+    def _role_grant(self, user_id, author=None, guild=None, *, is_dm: bool = False) -> bool:
         """``role_authorized`` for an admitted sender: a request to check its roles again, fresh, before
-        a queued run, never a grant. In a governed server, whether a role group admitted it; elsewhere,
-        whether a role allowlist is set."""
-        access = self._access_group_admission(user_id, author, guild)
-        return access[1] if access is not None else bool(getattr(self, "_allowed_role_ids", set()))
+        a queued run, never a grant. In a governed server (*guild*: a guild, or its id), whether a role
+        group admitted it; elsewhere, whether an allowed role admits it (:meth:`_role_grants`)."""
+        access = self._access_group_admission(user_id, author, None if is_dm else guild)
+        if access is not None:
+            return access[1]
+        return self._role_grants(user_id, author, guild=None if isinstance(guild, (int, str)) else guild, is_dm=is_dm)
 
     @staticmethod
     def _interaction_server(interaction):
@@ -129,6 +136,31 @@ class DiscordAuthorizationMixin:
             return False
         verdict = runner._access_group_recheck(source, [role.id for role in member.roles])
         return verdict if verdict is True or verdict is False else None
+
+    def _role_grants(self, user_id: str, author=None, *, guild=None, is_dm: bool = False) -> bool:
+        """True only when a DISCORD_ALLOWED_ROLES role admits this actor; this is what an event's
+        ``role_authorized`` means. A user-ID or pairing admit is not a role grant: the gateway
+        re-checks those against its live allowlist. Role checks are scoped to ``guild``; a DM
+        counts only through ``discord.dm_role_auth_guild``. Callers have refreshed the live gate
+        (``_is_allowed_user`` or the slash gate), so one check sees one policy."""
+        allowed_roles = getattr(self, "_allowed_role_ids", set())
+        if not allowed_roles:
+            return False
+        # DM path: roles need explicit opt-in via ``discord.dm_role_auth_guild`` (else cross-guild leakage).
+        if is_dm or guild is None:
+            dm_guild_id = _read_dm_role_auth_guild()
+            if dm_guild_id is None or self._client is None:
+                return False
+            dm_guild = self._client.get_guild(dm_guild_id)
+            return dm_guild is not None and self._guild_member_has_role(dm_guild, user_id, allowed_roles)
+        # Guild path: scoped to THIS guild. 1) Prefer the passed Member (correct guild by construction).
+        direct_roles = getattr(author, "roles", None) if author is not None else None
+        author_guild = getattr(author, "guild", None)
+        if direct_roles and (author_guild is None or author_guild.id == guild.id):
+            if any(getattr(r, "id", None) in allowed_roles for r in direct_roles):
+                return True
+        # 2) Fallback: resolve Member in this guild only — NEVER scan other mutual guilds.
+        return self._guild_member_has_role(guild, user_id, allowed_roles)
 
     async def reauthorize_native_roles(self, source):
         if (governed := await self._access_group_reauthorize(source)) is not None:

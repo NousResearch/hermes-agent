@@ -86,6 +86,39 @@ _STEP_KEYS = frozenset({"action", "element", "coordinate", "button", "modifiers"
                         "from_coordinate", "to_coordinate", "direction", "amount", "text", "keys", "value"})
 _BATCH_SHARED_KEYS = ("delivery_mode", "app", "pid", "window_id")
 
+def _is_int(v: Any) -> bool:
+    return isinstance(v, int) and not isinstance(v, bool)
+
+def _is_point(v: Any, partial: bool = False) -> bool:
+    return (isinstance(v, list) and len(v) == 2
+            and all(_is_int(c) or (partial and c is None) for c in v) and (not partial or v != [None, None]))
+
+# Per-key shape checks for a step, so a malformed step is refused before any approval or input (the single-action
+# handlers would coerce or crash mid-batch). Scroll alone keeps its independent-axis coordinate form.
+_STEP_KEY_CHECKS: dict[str, Callable[[Any, str], bool]] = {
+    "element": lambda v, a: _is_int(v), "from_element": lambda v, a: _is_int(v), "to_element": lambda v, a: _is_int(v),
+    "coordinate": lambda v, a: _is_point(v, partial=a == "scroll"),
+    "from_coordinate": lambda v, a: _is_point(v), "to_coordinate": lambda v, a: _is_point(v),
+    "button": lambda v, a: v in ("left", "right", "middle"),
+    "modifiers": lambda v, a: isinstance(v, list) and all(isinstance(m, str) and m for m in v),
+    "direction": lambda v, a: v in ("up", "down", "left", "right"),
+    "amount": lambda v, a: _is_int(v) and 1 <= v <= 50,
+    "text": lambda v, a: isinstance(v, str), "keys": lambda v, a: isinstance(v, str) and bool(v.strip()),
+    "value": lambda v, a: isinstance(v, (str, int, float)) and not isinstance(v, bool),
+}
+_STEP_REQUIRED = {"type": ("text",), "key": ("keys",), "set_value": ("value",), "scroll": ("direction",)}
+
+def _step_shape_error(step: dict[str, Any]) -> Optional[str]:
+    action = step["action"]
+    if missing := [k for k in _STEP_REQUIRED.get(action, ()) if k not in step]:
+        return f"missing {missing}"
+    if bad := sorted(k for k, v in step.items() if k != "action" and not _STEP_KEY_CHECKS[k](v, action)):
+        return f"malformed {bad}"
+    if action == "drag" and not ({"from_element", "to_element"} <= step.keys()
+                                 or {"from_coordinate", "to_coordinate"} <= step.keys()):
+        return "needs from/to_element or from/to_coordinate"
+    return None
+
 def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
     """Validated steps merged with the batch's delivery/target keys, or a JSON refusal."""
     def refuse(msg: str) -> str:
@@ -101,6 +134,8 @@ def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
             return refuse(f"step {i}: `action` must be one of {sorted(_INPUT_ACTIONS)}.")
         if extra := sorted(set(step) - _STEP_KEYS):
             return refuse(f"step {i}: unsupported keys {extra}; delivery_mode and targeting are set once on run_steps.")
+        if bad := _step_shape_error(step):
+            return refuse(f"step {i} ({step['action']}): {bad}")
         merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
     return merged
 
@@ -571,29 +606,47 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _step_stops(payload: dict[str, Any]) -> bool:
+    """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
+    action would have handed that verdict to the model before any further input."""
+    verdict = payload.get("verdict") if isinstance(payload.get("verdict"), dict) else {}
+    return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
+            or verdict.get("decision") == "escalate")
+
 def _do_run_steps(backend, args, fence, session_id):
     """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
-    land. Only the last step may take the batch's ``capture_after``, so N actions cost one result and one frame."""
+    land. ``fence`` runs before EVERY step, so a Bot Desktop takeover between inputs raises ``HumanHasControl``
+    (handled by the caller) and no later step is sent. Only the last step may take the batch's ``capture_after``."""
+    # health: allow PLC0415 -- same lazy lease import as handle_computer_use (keeps computer_use import light)
+    from bots.desktop.lease import HumanHasControl as _HumanHasControl
     steps, done = _batch_steps(args), []
     if isinstance(steps, str):
         return steps
+    def stopped_at(i: int, **fields: Any) -> str:
+        return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps), "failed_step": i + 1,
+                           "steps": done, **fields})
     for i, step in enumerate(steps):
         last = i == len(steps) - 1
-        res = _dispatch(backend, step["action"], {**step, "capture_after": last and bool(args.get("capture_after"))},
-                        fence=fence, session_id=session_id)
+        fence()
+        try:
+            res = _dispatch(backend, step["action"], {**step, "capture_after": last and bool(args.get("capture_after"))},
+                            fence=fence, session_id=session_id)
+        except _HumanHasControl:
+            raise
+        except Exception as e:  # completed steps stay reported; the exception text may carry screen data
+            logger.warning("computer_use run_steps step %d (%s) failed", i + 1, step["action"], exc_info=True)
+            return stopped_at(i, error=f"step {i + 1} raised {type(e).__name__}; re-capture before continuing")
         text = res.get("text_summary", "") if isinstance(res, dict) else res
         payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
-        stopped = payload.get("ok") is not True or "error" in payload
-        if last and not stopped:
+        if last and not _step_stops(payload):
             batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
             if isinstance(res, dict):
                 res["content"][0]["text"] = res["text_summary"] = json.dumps(batch) + "\n\n" + res["text_summary"]
                 return res
             return json.dumps({**json.loads(res), **batch, "last_step": step["action"]})
         done.append({k: payload[k] for k in ("ok", "action", "effect", "code", "error", "message") if k in payload})
-        if stopped:
-            return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps),
-                               "failed_step": i + 1, "steps": done, "verdict": payload.get("verdict")})
+        if _step_stops(payload):
+            return stopped_at(i, verdict=payload.get("verdict"))
     return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
 
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:

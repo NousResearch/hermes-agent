@@ -666,6 +666,14 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
         ...
 
+    def list_unexpired_turn_lease_holders(self, *, now: float) -> Optional[tuple[str, ...]]:
+        """One read: the holder of every turn lease with ``expires_at`` after ``now``, whatever its process state (the caller judges liveness); None when the store has no turn-lease table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
+        ...
+
+    def list_active_delegation_owners(self) -> Optional[tuple[RecordedOwner, ...]]:
+        """One read: the owner stamp of every delegation in ``running``, ``stalling`` or ``finalizing``, NULLs kept, whatever its process state (the caller judges liveness); None when the store has no delegation ledger table (the read never creates one; a writable handle's own open may create the schema). A store failure raises."""
+        ...
+
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:
         """The handoff columns, or None for a missing session or one with no handoff state; never raises."""
         ...

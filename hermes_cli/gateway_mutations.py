@@ -43,7 +43,7 @@ class PreparedMutations:
             except GatewayClientError as exc:
                 # A disconnect is not a definitive authority refusal. Preserve
                 # the tuple; never refresh its preconditions behind the user.
-                if str(exc) in {'invalid_params', 'revision_conflict', 'stale_generation',
+                if str(exc) in {'invalid_params', 'invalid_title', 'revision_conflict', 'stale_generation',
                                 'session_busy', 'unknown_execution', 'permission_denied',
                                 'model_resolution_failed', 'provider_reauth_required', 'nothing_to_compress',
                                 'unsupported_compress_options', 'compression_failed'}:

@@ -31,6 +31,8 @@ const MAX_ASSIGNEE_CHARS: usize = 128;
 const MAX_LABELS_PER_CARD: usize = 16;
 const MAX_LABEL_CHARS: usize = 64;
 const MAX_LIST_OUTPUT_BYTES: usize = 128 * 1024;
+const BLOCKED_LABEL: &str = "blocked";
+const MAX_BLOCKED_REASON_BYTES: usize = 512;
 
 /// Workflow column of a Kanban card.
 #[derive(
@@ -154,6 +156,9 @@ pub struct KanbanCard {
     /// Free-form categorization labels.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// Optional explanation recorded when the card is marked blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocked_reason: Option<String>,
     /// UTC creation timestamp.
     pub created_at: DateTime<Utc>,
     /// UTC timestamp of the most recent update or column move.
@@ -269,6 +274,7 @@ impl KanbanStore {
                 .map(|a| a.trim().to_owned())
                 .filter(|a| !a.is_empty()),
             labels: sanitize_labels(labels),
+            blocked_reason: None,
             created_at: now,
             updated_at: now,
         };
@@ -345,10 +351,96 @@ impl KanbanStore {
         })
     }
 
-    /// Retrieve one card by ID if present.
-    pub fn get_card(&self, id: &str) -> HermesResult<Option<KanbanCard>> {
+    /// Move a card to [`KanbanColumn::Done`], clearing any blocked state, and persist atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`.
+    pub fn complete_card(&self, id: &str) -> HermesResult<KanbanCard> {
+        self.mutate_locked(|next| {
+            let card = find_card_mut(next, id)?;
+            card.column = KanbanColumn::Done;
+            card.labels.retain(|label| !is_blocked_label(label));
+            card.blocked_reason = None;
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
+    }
+
+    /// Move a card to [`KanbanColumn::Review`] and persist atomically.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`.
+    pub fn request_review(&self, id: &str) -> HermesResult<KanbanCard> {
+        self.mutate_locked(|next| {
+            let card = find_card_mut(next, id)?;
+            card.column = KanbanColumn::Review;
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
+    }
+
+    /// Mark a card blocked, recording an optional explanation, and persist atomically.
+    ///
+    /// Adds the `blocked` label idempotently; a whitespace-only `reason` is treated as absent.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`, and
+    /// [`HermesError::Validation`] when the reason contains control characters or exceeds
+    /// `MAX_BLOCKED_REASON_BYTES` bytes, or when the card already carries the maximum number
+    /// of labels without a `blocked` one.
+    pub fn block_card(&self, id: &str, reason: Option<&str>) -> HermesResult<KanbanCard> {
+        let blocked_reason = normalize_blocked_reason(reason)?;
+        self.mutate_locked(|next| {
+            let card = find_card_mut(next, id)?;
+            if !card.labels.iter().any(|label| is_blocked_label(label)) {
+                if card.labels.len() >= MAX_LABELS_PER_CARD {
+                    return Err(HermesError::Validation(format!(
+                        "kanban card '{id}' already has {} labels; cannot add '{BLOCKED_LABEL}'",
+                        card.labels.len()
+                    )));
+                }
+                card.labels.push(BLOCKED_LABEL.to_owned());
+            }
+            card.blocked_reason = blocked_reason;
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
+    }
+
+    /// Clear a card's blocked state and persist atomically.
+    ///
+    /// Removes every case-insensitive `blocked` label and any recorded reason; idempotent for
+    /// cards that are not currently blocked.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`.
+    pub fn unblock_card(&self, id: &str) -> HermesResult<KanbanCard> {
+        self.mutate_locked(|next| {
+            let card = find_card_mut(next, id)?;
+            card.labels.retain(|label| !is_blocked_label(label));
+            card.blocked_reason = None;
+            card.updated_at = Utc::now();
+            Ok(card.clone())
+        })
+    }
+
+    /// Retrieve one card by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::NotFound`] when no card on the board matches `id`.
+    pub fn get_card(&self, id: &str) -> HermesResult<KanbanCard> {
         let board = self.lock_board()?;
-        Ok(board.cards.iter().find(|card| card.id == id).cloned())
+        board
+            .cards
+            .iter()
+            .find(|card| card.id == id)
+            .cloned()
+            .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))
     }
 
     /// Return all cards currently on the board.
@@ -419,6 +511,37 @@ fn sanitize_labels(labels: Vec<String>) -> Vec<String> {
         .collect()
 }
 
+fn find_card_mut<'a>(board: &'a mut KanbanBoard, id: &str) -> HermesResult<&'a mut KanbanCard> {
+    board
+        .cards
+        .iter_mut()
+        .find(|card| card.id == id)
+        .ok_or_else(|| HermesError::NotFound(format!("kanban card '{id}'")))
+}
+
+fn is_blocked_label(label: &str) -> bool {
+    label.eq_ignore_ascii_case(BLOCKED_LABEL)
+}
+
+fn normalize_blocked_reason(reason: Option<&str>) -> HermesResult<Option<String>> {
+    let Some(reason) = reason.map(str::trim).filter(|reason| !reason.is_empty()) else {
+        return Ok(None);
+    };
+    if reason.chars().any(char::is_control) {
+        return Err(HermesError::Validation(
+            "kanban blocked reason must not contain control characters".to_owned(),
+        ));
+    }
+    if reason.len() > MAX_BLOCKED_REASON_BYTES {
+        return Err(HermesError::Validation(format!(
+            "kanban blocked reason contains {} bytes, exceeding the \
+             {MAX_BLOCKED_REASON_BYTES}-byte limit",
+            reason.len()
+        )));
+    }
+    Ok(Some(reason.to_owned()))
+}
+
 fn validate_board(board: &KanbanBoard) -> HermesResult<()> {
     if board.cards.len() > MAX_CARDS {
         return Err(HermesError::Validation(format!(
@@ -437,6 +560,9 @@ fn validate_card(card: &KanbanCard) -> HermesResult<()> {
     validate_chars("description", &card.description, MAX_DESCRIPTION_CHARS)?;
     if let Some(assignee) = card.assignee.as_deref() {
         validate_chars("assignee", assignee, MAX_ASSIGNEE_CHARS)?;
+    }
+    if let Some(blocked_reason) = card.blocked_reason.as_deref() {
+        validate_chars("blocked_reason", blocked_reason, MAX_BLOCKED_REASON_BYTES)?;
     }
     if card.labels.len() > MAX_LABELS_PER_CARD {
         return Err(HermesError::Validation(format!(
@@ -484,8 +610,9 @@ fn lock_file(path: &Path) -> HermesResult<File> {
     acquire_exclusive_lock(&lock_path, "kanban lock file")
 }
 
-/// Hermes [`Tool`] exposing persistent Kanban CRUD operations (`list`, `create`, `move`,
-/// `update`, `delete`) under toolset `"kanban"`.
+/// Hermes [`Tool`] exposing persistent Kanban board operations (`list`, `create`, `show`,
+/// `move`, `update`, `complete`, `request_review`, `block`, `unblock`, `delete`) under toolset
+/// `"kanban"`.
 #[derive(Debug, Clone)]
 pub struct KanbanTool {
     store: KanbanStore,
@@ -603,8 +730,35 @@ impl KanbanTool {
                 let card = self.store.delete_card(id)?;
                 card_tool_result("delete", card, secrets)
             }
+            "show" => {
+                let id = required_str(args, "id")?;
+                let card = self.store.get_card(id)?;
+                card_tool_result("show", card, secrets)
+            }
+            "complete" => {
+                let id = required_str(args, "id")?;
+                let card = self.store.complete_card(id)?;
+                card_tool_result("complete", card, secrets)
+            }
+            "request_review" => {
+                let id = required_str(args, "id")?;
+                let card = self.store.request_review(id)?;
+                card_tool_result("request_review", card, secrets)
+            }
+            "block" => {
+                let id = required_str(args, "id")?;
+                let reason = optional_str(args, "reason")?;
+                let card = self.store.block_card(id, reason)?;
+                card_tool_result("block", card, secrets)
+            }
+            "unblock" => {
+                let id = required_str(args, "id")?;
+                let card = self.store.unblock_card(id)?;
+                card_tool_result("unblock", card, secrets)
+            }
             other => Err(HermesError::Validation(format!(
-                "unsupported kanban action '{other}' (expected list, create, move, update, or delete)"
+                "unsupported kanban action '{other}' (expected list, create, show, move, \
+                 update, delete, complete, request_review, block, or unblock)"
             ))),
         }
     }
@@ -631,7 +785,8 @@ impl Tool for KanbanTool {
     }
 
     fn description(&self) -> &str {
-        "Manage tasks on a persistent Kanban board (list, create, move, update, or delete cards)."
+        "Manage tasks on a persistent Kanban board (list, show, create, move, update, \
+         complete, request_review, block, unblock, or delete cards)"
     }
 
     fn toolset(&self) -> &str {
@@ -644,9 +799,15 @@ impl Tool for KanbanTool {
             "properties": {
                 "action": {
                     "type": "string",
-                    "enum": ["list", "create", "move", "update", "delete"]
+                    "enum": [
+                        "list", "create", "show", "move", "update",
+                        "delete", "complete", "request_review", "block", "unblock"
+                    ]
                 },
-                "id": {"type": "string", "description": "Card UUID for move, update, or delete"},
+                "id": {
+                    "type": "string",
+                    "description": "Card UUID for actions targeting one existing card"
+                },
                 "title": {"type": "string", "description": "Card title"},
                 "description": {"type": "string", "description": "Card details"},
                 "column": {
@@ -661,6 +822,11 @@ impl Tool for KanbanTool {
                 "labels": {
                     "type": "array",
                     "items": {"type": "string"}
+                },
+                "reason": {
+                    "type": "string",
+                    "maxLength": MAX_BLOCKED_REASON_BYTES,
+                    "description": "Optional reason when blocking a card"
                 }
             },
             "required": ["action"],
@@ -735,6 +901,9 @@ fn redact_card(mut card: KanbanCard, secrets: Option<&SecretScope>) -> KanbanCar
     card.description = Redactor::redact_text(&card.description, secrets);
     if let Some(assignee) = card.assignee.as_mut() {
         *assignee = Redactor::redact_text(assignee, secrets);
+    }
+    if let Some(blocked_reason) = card.blocked_reason.as_mut() {
+        *blocked_reason = Redactor::redact_text(blocked_reason, secrets);
     }
     for label in &mut card.labels {
         *label = Redactor::redact_text(label, secrets);
@@ -829,6 +998,7 @@ mod tests {
             priority: KanbanPriority::Medium,
             assignee: None,
             labels: Vec::new(),
+            blocked_reason: None,
             created_at: now,
             updated_at: now,
         }
@@ -1212,5 +1382,226 @@ mod tests {
             Err(HermesError::Security(_))
         ));
         assert_eq!(store.list_cards().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn workflow_actions_run_full_lifecycle_with_secret_redaction() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("kanban.json");
+        let tool = KanbanTool::open(&path).unwrap();
+        let secret = "hs15-block-secret";
+        let mut secrets = SecretScope::in_memory();
+        secrets.set("KANBAN_BLOCK_SECRET", secret).unwrap();
+        let secrets = Arc::new(secrets);
+
+        let created = tool
+            .execute_with_secrets(
+                json!({"action": "create", "title": "Ship feature", "description": "lifecycle"}),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        let created_json: Value = serde_json::from_str(&created.output).unwrap();
+        let card_id = created_json["card"]["id"].as_str().unwrap().to_owned();
+        assert_eq!(created_json["card"].get("blocked_reason"), None);
+
+        let shown = tool
+            .execute_with_secrets(
+                json!({"action": "show", "id": card_id}),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        let shown_json: Value = serde_json::from_str(&shown.output).unwrap();
+        assert_eq!(shown_json["action"], "show");
+        assert_eq!(shown_json["card"]["id"], card_id.as_str());
+        assert!(matches!(
+            tool.execute_action(&json!({"action": "show", "id": "missing"})),
+            Err(HermesError::NotFound(_))
+        ));
+        assert_validation(tool.execute_action(&json!({"action": "show"})));
+
+        let blocked = tool
+            .execute_with_secrets(
+                json!({
+                    "action": "block",
+                    "id": card_id,
+                    "reason": format!("waiting on {secret}")
+                }),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert!(!blocked.output.contains(secret));
+        assert!(blocked.output.contains("[REDACTED]"));
+        let blocked_json: Value = serde_json::from_str(&blocked.output).unwrap();
+        assert_eq!(blocked_json["action"], "block");
+        assert_eq!(blocked_json["card"]["labels"], json!(["blocked"]));
+        assert!(
+            blocked_json["card"]["blocked_reason"]
+                .as_str()
+                .unwrap()
+                .contains("[REDACTED]")
+        );
+
+        let blocked_again = tool
+            .execute_with_secrets(
+                json!({
+                    "action": "block",
+                    "id": card_id,
+                    "reason": format!("still waiting on {secret}")
+                }),
+                Arc::clone(&secrets),
+            )
+            .await
+            .unwrap();
+        assert!(!blocked_again.output.contains(secret));
+        let blocked_again_json: Value = serde_json::from_str(&blocked_again.output).unwrap();
+        assert_eq!(blocked_again_json["card"]["labels"], json!(["blocked"]));
+
+        let stored = KanbanStore::open(&path)
+            .unwrap()
+            .get_card(&card_id)
+            .unwrap();
+        assert_eq!(stored.labels, vec!["blocked".to_owned()]);
+        assert_eq!(
+            stored.blocked_reason,
+            Some(format!("still waiting on {secret}"))
+        );
+
+        let unblocked = tool
+            .execute_action(&json!({"action": "unblock", "id": card_id}))
+            .unwrap();
+        assert_eq!(unblocked.metadata["action"], "unblock");
+        assert_eq!(unblocked.metadata["card"].get("labels"), None);
+        assert_eq!(unblocked.metadata["card"].get("blocked_reason"), None);
+        let unblocked_again = tool
+            .execute_action(&json!({"action": "unblock", "id": card_id}))
+            .unwrap();
+        assert_eq!(unblocked_again.metadata["card"].get("labels"), None);
+        assert_eq!(unblocked_again.metadata["card"].get("blocked_reason"), None);
+
+        let review = tool
+            .execute_action(&json!({"action": "request_review", "id": card_id}))
+            .unwrap();
+        assert_eq!(review.metadata["action"], "request_review");
+        assert_eq!(review.metadata["card"]["column"], "review");
+
+        let reblocked = tool
+            .execute_action(&json!({
+                "action": "block",
+                "id": card_id,
+                "reason": "blocked again"
+            }))
+            .unwrap();
+        assert_eq!(reblocked.metadata["card"]["labels"], json!(["blocked"]));
+        assert_eq!(
+            reblocked.metadata["card"]["blocked_reason"],
+            "blocked again"
+        );
+
+        let completed = tool
+            .execute_action(&json!({"action": "complete", "id": card_id}))
+            .unwrap();
+        assert_eq!(completed.metadata["action"], "complete");
+        assert_eq!(completed.metadata["card"]["column"], "done");
+        assert_eq!(completed.metadata["card"].get("labels"), None);
+        assert_eq!(completed.metadata["card"].get("blocked_reason"), None);
+
+        let done_card = KanbanStore::open(&path)
+            .unwrap()
+            .get_card(&card_id)
+            .unwrap();
+        assert_eq!(done_card.column, KanbanColumn::Done);
+        assert_eq!(done_card.labels.len(), 0);
+        assert_eq!(done_card.blocked_reason, None);
+    }
+
+    #[test]
+    fn block_reason_and_label_cap_are_validated() {
+        let dir = tempdir().unwrap();
+        let store = KanbanStore::open(dir.path().join("kanban.json")).unwrap();
+        let card = store
+            .create_card(
+                "Task",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                Vec::new(),
+            )
+            .unwrap();
+
+        assert_validation(store.block_card(&card.id, Some("bad\u{7}reason")));
+        let too_long = "x".repeat(MAX_BLOCKED_REASON_BYTES + 1);
+        assert_validation(store.block_card(&card.id, Some(too_long.as_str())));
+        let untouched = store.get_card(&card.id).unwrap();
+        assert_eq!(untouched.labels.len(), 0);
+        assert_eq!(untouched.blocked_reason, None);
+
+        let blank = store.block_card(&card.id, Some("   ")).unwrap();
+        assert_eq!(blank.labels, vec!["blocked".to_owned()]);
+        assert_eq!(blank.blocked_reason, None);
+
+        let capped = store
+            .create_card(
+                "Capped",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                vec!["tag".to_owned(); MAX_LABELS_PER_CARD],
+            )
+            .unwrap();
+        assert_validation(store.block_card(&capped.id, Some("why")));
+        assert_eq!(
+            store.get_card(&capped.id).unwrap().labels,
+            vec!["tag".to_owned(); MAX_LABELS_PER_CARD]
+        );
+
+        let mut preblocked_labels = vec!["Blocked".to_owned()];
+        preblocked_labels.extend(vec!["tag".to_owned(); MAX_LABELS_PER_CARD - 1]);
+        let preblocked = store
+            .create_card(
+                "Preblocked",
+                "",
+                KanbanColumn::Backlog,
+                KanbanPriority::Medium,
+                None,
+                preblocked_labels,
+            )
+            .unwrap();
+        let blocked = store.block_card(&preblocked.id, Some("why")).unwrap();
+        assert_eq!(blocked.labels.len(), MAX_LABELS_PER_CARD);
+        assert_eq!(blocked.labels[0], "Blocked");
+        assert_eq!(blocked.blocked_reason, Some("why".to_owned()));
+    }
+
+    #[test]
+    fn blocked_reason_defaults_to_absent_and_round_trips() {
+        let legacy = json!({
+            "id": "card-001",
+            "title": "Legacy card",
+            "column": "backlog",
+            "priority": "medium",
+            "created_at": "2026-12-01T00:00:00Z",
+            "updated_at": "2026-12-01T00:00:00Z"
+        });
+        let card: KanbanCard = serde_json::from_value(legacy).unwrap();
+        assert_eq!(card.blocked_reason, None);
+        let serialized = serde_json::to_value(&card).unwrap();
+        assert_eq!(serialized.get("blocked_reason"), None);
+
+        let blocked = KanbanCard {
+            blocked_reason: Some("waiting on review".to_owned()),
+            ..card
+        };
+        let reserialized = serde_json::to_value(&blocked).unwrap();
+        assert_eq!(reserialized["blocked_reason"], "waiting on review");
+        let round_tripped: KanbanCard = serde_json::from_value(reserialized).unwrap();
+        assert_eq!(
+            round_tripped.blocked_reason,
+            Some("waiting on review".to_owned())
+        );
     }
 }

@@ -67,10 +67,11 @@ def test_accepting_in_one_project_leaves_the_other_without_its_tools(two_project
     assert 'hooked' not in _toolsets(alpha, _config())
     # Opt-in: with the setting off the same acceptance changes nothing.
     assert 'projtool' not in _toolsets(alpha, _config(on=False))
-    # The decision is frozen with the session and survives a stored-receipt restore.
-    policy = build_policy({'source': 'tui', 'cwd': str(alpha)}, _config())
+    # The decision is frozen with the session: it survives a stored-receipt restore and the per-turn
+    # toolset read of a session following its profile.
+    policy = build_policy({'source': 'tui', 'cwd': str(alpha), 'follow_profile_config': True}, _config())
     restored = restore_policy(asdict(policy))
-    assert restored.project_toolsets == ('projtool',)
+    assert restored.follows_mcp and restored.project_toolsets == ('projtool',)
     assert 'projtool' in restored.current_toolsets(_config())
 
 

@@ -1862,45 +1862,8 @@ class SessionAuthority:
 
     async def _run_claimed(self, ref, live, row, *, resume=None):
         """Execute and settle one claimed admission; False when the drain must stop after it."""
-        from gateway.session_managed_worker import ManagedExecutionUnknown, ManagedWorkerHandedOff
-        admission_id = row['admission_id']
-        from gateway.run_plugin_injection import admission_turn_scope
-        try:
-            with admission_turn_scope(self, ref, live, row):
-                response, outcome = await self._execute_claimed(ref, live, row, resume=resume)
-            if outcome == 'settled_unknown':
-                self.deferred_resets.pop(live.route, None)  # no settlement follows, as below
-                return True
-        except BaseException as exc:
-            # No settlement follows (a lost managed worker, a cancelled drain): the turn is never
-            # replayed, so its deferred reset is dropped (the next turn re-detects the overflow),
-            # never left to fire after a later settled turn with a stale entry.
-            self.deferred_resets.pop(live.route, None)
-            if isinstance(exc, ManagedWorkerHandedOff):
-                raise  # The next owner will settle and deliver it.
-            from gateway.session_ingress import fire_post_delivery
-            await fire_post_delivery(self, admission_id)  # cancelled mid-turn: as an adapter task's finally
-            if isinstance(exc, ManagedExecutionUnknown):
-                return False
-            raise
-        finally:
-            self.take_admission_raw(admission_id)  # also a claim that failed before execute_admission
-        from gateway.session_runtime_workers import track_mutation
-        from gateway.session_settlement_recovery import settle_and_deliver
-        delivery = track_mutation(self, settle_and_deliver(self, live, ref, row, response, outcome))
-        try:
-            advance = await asyncio.shield(delivery)
-        except asyncio.CancelledError:
-            # Keep this FIFO's drain live until the committed reply has been handed off.
-            # Cleanup itself is separately tracked and must not delay the next turn.
-            try:
-                await asyncio.shield(delivery)
-            except Exception:
-                import logging
-                logging.getLogger(__name__).exception(
-                    'Delivery of admission %s failed after its drain was cancelled', row['admission_id'])
-            raise
-        return advance
+        from gateway.session_settlement_recovery import run_claimed_admission
+        return await run_claimed_admission(self, ref, live, row, resume=resume)
 
     @staticmethod
     async def _run_deferred_reset(route, reset):

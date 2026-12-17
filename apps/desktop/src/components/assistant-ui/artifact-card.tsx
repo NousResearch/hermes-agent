@@ -20,6 +20,7 @@ interface ArtifactCardProps {
 
 const KIND_ICON: Record<ArtifactDetection['kind'], string> = {
   code: 'code',
+  explainer: 'type-hierarchy-sub',
   html: 'browser',
   svg: 'symbol-color'
 }

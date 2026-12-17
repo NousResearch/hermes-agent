@@ -91,6 +91,7 @@ export function unpublishGroupOverview(key: string): void {
 
 const ARTIFACT_ICONS: Record<ArtifactRecord['kind'], PixelIconName> = {
   code: 'code',
+  explainer: 'git-branch',
   html: 'app-windows',
   svg: 'image'
 }

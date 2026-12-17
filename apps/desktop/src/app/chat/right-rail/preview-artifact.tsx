@@ -3,11 +3,13 @@ import { useStore } from '@nanostores/react'
 import DOMPurify from 'dompurify'
 import { useEffect, useMemo, useState } from 'react'
 
+import { CodeExplainer } from '@/components/assistant-ui/embeds/explainer-embed'
 import { CopyButton } from '@/components/ui/copy-button'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
+import { parseExplainer } from '@/lib/code-explainer'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
@@ -16,11 +18,17 @@ import type { PreviewTarget } from '@/store/preview'
 
 import { PreviewEmptyState, PreviewModeSwitcher, type PreviewViewMode, SourceView } from './preview-file'
 
-const MIME_BY_KIND = { code: 'text/plain', html: 'text/html', svg: 'image/svg+xml' } as const
+const MIME_BY_KIND = {
+  code: 'text/plain',
+  explainer: 'application/json',
+  html: 'text/html',
+  svg: 'image/svg+xml'
+} as const
 
 // Shiki has no `svg` grammar; code artifacts keep their detected fence language.
 const SOURCE_LANGUAGE_BY_KIND: Record<ArtifactKind, string | undefined> = {
   code: undefined,
+  explainer: 'json',
   html: 'html',
   svg: 'xml'
 }
@@ -86,6 +94,20 @@ function ArtifactLiveView({ content, kind, title }: { content: string; kind: Art
     () => (kind === 'svg' ? DOMPurify.sanitize(content, { USE_PROFILES: { svg: true, svgFilters: true } }) : ''),
     [content, kind]
   )
+
+  if (kind === 'explainer') {
+    // Native React renderer: stepping and the failure toggle are local state,
+    // nothing is framed, fetched or installed.
+    const spec = parseExplainer(content)
+
+    return spec ? (
+      <div className="h-full overflow-auto bg-background p-4">
+        <CodeExplainer className="max-w-none" spec={spec} />
+      </div>
+    ) : (
+      <SourceView language="json" text={content} />
+    )
+  }
 
   if (kind === 'svg') {
     return (
@@ -199,7 +221,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
     )
   }
 
-  const renderable = record.kind === 'html' || record.kind === 'svg'
+  const renderable = record.kind === 'html' || record.kind === 'svg' || record.kind === 'explainer'
   const modes: PreviewViewMode[] = renderable ? ['rendered', 'source'] : ['source']
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
   const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)

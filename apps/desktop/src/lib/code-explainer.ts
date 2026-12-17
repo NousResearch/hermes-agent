@@ -191,9 +191,13 @@ export function sourceRef(source: ExplainerSource): string {
   return source.line ? `${source.path}:${source.line}` : source.path
 }
 
-/** Readable plain-text outline: the fallback for unsupported renderers, the
- *  rail's source view, and the copy payload. */
-export function explainerOutline(spec: ExplainerSpec, labels: { failure: string; sample: string; sources: string }): string {
+/** Readable plain-text outline: the fallback for unsupported renderers and
+ *  the `outline` renderer. `withSourceList` appends the referenced files. */
+export function explainerOutline(
+  spec: ExplainerSpec,
+  labels: { failure: string; sample: string; sources: string },
+  withSourceList = true
+): string {
   const lines: string[] = []
 
   if (spec.title) {
@@ -218,7 +222,7 @@ export function explainerOutline(spec: ExplainerSpec, labels: { failure: string;
     }
   })
 
-  if (spec.sources.length > 0) {
+  if (withSourceList && spec.sources.length > 0) {
     lines.push('', `${labels.sources}:`)
 
     for (const source of spec.sources) {
@@ -245,4 +249,17 @@ export function explainerRequestFormat(placement: ExplainerPlacement): string {
     '   "failure": {"label": "401 Unauthorized", "detail": "what happens when this step fails"}}]}',
     'Use real files from this workspace for sources, label every sample input as a sample, and give at least one step a failure branch.'
   ].join('\n')
+}
+
+// Composer prompt-snippet output shortcuts: the localized request plus the
+// format contract, with the placement the user picked.
+const SNIPPET_PLACEMENT: Partial<Record<string, ExplainerPlacement>> = {
+  explainTraceInline: 'inline',
+  explainTracePanel: 'panel'
+}
+
+export function snippetInsertText(key: string, text: string): string {
+  const placement = SNIPPET_PLACEMENT[key]
+
+  return placement ? `${text}\n\n${explainerRequestFormat(placement)}` : text
 }

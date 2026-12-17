@@ -1,0 +1,74 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n/context'
+
+import ExplainerEmbed from './explainer-embed'
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+})
+
+const TRACE = {
+  title: 'POST /login trace',
+  renderer: 'trace',
+  samples: [{ label: 'request body', value: '{"user":"ada"}' }],
+  sources: [{ path: 'src/auth/login.ts', line: 42 }],
+  steps: [
+    { from: 'Browser', to: 'API', label: 'POST /login', source: 0 },
+    { from: 'API', to: 'DB', label: 'look up user', failure: { label: '401 Unauthorized' } },
+    { from: 'API', to: 'Browser', label: 'Set-Cookie session' }
+  ]
+}
+
+let root: HTMLElement
+
+async function mount(spec: object) {
+  await act(async () => {
+    ;({ container: root } = render(
+      <I18nProvider configClient={{ getConfig: async () => ({}), saveConfig: async () => ({ ok: true }) }}>
+        <ExplainerEmbed code={JSON.stringify(spec)} />
+      </I18nProvider>
+    ))
+  })
+}
+
+const stepStates = () =>
+  Array.from(root.querySelectorAll('[data-slot="aui_explainer-steps"] > li')).map(li => li.getAttribute('data-state'))
+
+it('steps the trace and toggles the failure path locally, with no network call', async () => {
+  const fetchSpy = vi.fn()
+  vi.stubGlobal('fetch', fetchSpy)
+  await mount(TRACE)
+
+  expect(screen.getByText('Sample input · request body')).toBeTruthy()
+  expect(stepStates()).toEqual(['current', 'pending', 'pending'])
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next step' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Next step' }))
+  expect(stepStates()).toEqual(['done', 'done', 'current'])
+
+  fireEvent.click(screen.getByRole('button', { name: 'Failure path' }))
+  expect(stepStates()).toEqual(['done', 'failed', 'skipped'])
+  expect(screen.getByText(/401 Unauthorized/)).toBeTruthy()
+  expect((screen.getByRole('button', { name: 'Next step' }) as HTMLButtonElement).disabled).toBe(true)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Failure path' }))
+  expect(stepStates()).toEqual(['done', 'done', 'current'])
+  expect(fetchSpy).not.toHaveBeenCalled()
+})
+
+it('renders a readable outline, not a plugin install, for an unsupported renderer', async () => {
+  const fetchSpy = vi.fn()
+  vi.stubGlobal('fetch', fetchSpy)
+  await mount({ ...TRACE, renderer: 'atlas-genui' })
+
+  expect(root.querySelector('[data-slot="aui_explainer-steps"]')).toBeNull()
+  expect(screen.getByText(/“atlas-genui” renderer isn’t available here/).textContent).toContain('Nothing was installed')
+  const outline = root.querySelector('[data-slot="aui_explainer-outline"]')!.textContent
+  expect(outline).toContain('2. API → DB: look up user')
+  expect(outline).toContain('✗ On failure: 401 Unauthorized')
+  expect(fetchSpy).not.toHaveBeenCalled()
+})

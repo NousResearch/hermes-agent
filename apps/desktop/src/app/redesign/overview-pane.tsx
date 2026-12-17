@@ -65,6 +65,7 @@ export const OVERVIEW_PANE_ID = 'portal-overview'
 
 const ARTIFACT_ICONS: Record<ArtifactRecord['kind'], PixelIconName> = {
   code: 'code',
+  explainer: 'git-branch',
   html: 'app-windows',
   svg: 'image'
 }

@@ -3888,11 +3888,23 @@ export const deOverrides = {
   artifactCard: {
     kind: {
       code: 'Code',
+      explainer: 'Code-Erklärung',
       html: 'Interaktive Seite',
       svg: 'Grafik'
     },
     generating: lines => `Wird generiert… ${lines} Zeilen`,
     versionBadge: count => `${count} Versionen`,
+    explainer: {
+      sampleInput: 'Beispieleingabe',
+      sources: 'Quellen',
+      onFailure: 'Bei Fehler',
+      step: (n, total) => `Schritt ${n} von ${total}`,
+      previous: 'Vorheriger Schritt',
+      next: 'Nächster Schritt',
+      restart: 'Neu starten',
+      failurePath: 'Fehlerpfad',
+      unsupported: renderer => `Der Renderer „${renderer}“ ist hier nicht verfügbar, daher wird eine einfache Gliederung angezeigt. Es wurde nichts installiert.`
+    },
     open: 'Öffnen'
   },
   artifactPreview: {
@@ -4353,6 +4365,16 @@ export const deOverrides = {
         label: 'Erkläre dies',
         description: 'Erklärt, wie der ausgewählte Code funktioniert, und verlinkt die wichtigsten Dateien.',
         text: 'Bitte erkläre, wie das funktioniert, und zeige mir die Schlüsseldateien.'
+      },
+      explainTraceInline: {
+        label: 'Interaktiver Request-Trace',
+        description: 'Einen Request im Chat Schritt für Schritt durchgehen, mit Fehlerpfad und Links zu Quelldateien.',
+        text: 'Bitte erkläre, wie dieser Request durch den Code läuft, als interaktiven Trace direkt im Chat.'
+      },
+      explainTracePanel: {
+        label: 'Request-Trace im Seitenbereich',
+        description: 'Derselbe interaktive Trace, im Seitenbereich geöffnet.',
+        text: 'Bitte erkläre, wie dieser Request durch den Code läuft, als interaktiven Trace im Seitenbereich.'
       }
     }
   },

@@ -3879,11 +3879,23 @@ export const esOverrides = {
   artifactCard: {
     kind: {
       code: 'Código',
+      explainer: 'Explicación de código',
       html: 'Página interactiva',
       svg: 'Gráfico'
     },
     generating: lines => `Generando… ${lines} líneas`,
     versionBadge: count => `${count} versiones`,
+    explainer: {
+      sampleInput: 'Entrada de ejemplo',
+      sources: 'Fuentes',
+      onFailure: 'Si falla',
+      step: (n, total) => `Paso ${n} de ${total}`,
+      previous: 'Paso anterior',
+      next: 'Paso siguiente',
+      restart: 'Reiniciar',
+      failurePath: 'Ruta de fallo',
+      unsupported: renderer => `El renderizador «${renderer}» no está disponible aquí, así que se muestra un esquema simple. No se instaló nada.`
+    },
     open: 'Abrir'
   },
   artifactPreview: {
@@ -4344,6 +4356,16 @@ export const esOverrides = {
         label: 'Explica esto',
         description: 'Recorre cómo funciona el código seleccionado y enlaza los archivos clave.',
         text: 'Explica cómo funciona esto y señala los archivos clave.'
+      },
+      explainTraceInline: {
+        label: 'Traza interactiva de solicitud',
+        description: 'Recorre una solicitud paso a paso en el chat, con ruta de fallo y enlaces a los archivos fuente.',
+        text: 'Explica cómo fluye esta solicitud por el código como una traza interactiva, mostrada en el chat.'
+      },
+      explainTracePanel: {
+        label: 'Traza de solicitud en el panel lateral',
+        description: 'La misma traza interactiva, abierta en el panel lateral.',
+        text: 'Explica cómo fluye esta solicitud por el código como una traza interactiva, abierta en el panel lateral.'
       }
     }
   },

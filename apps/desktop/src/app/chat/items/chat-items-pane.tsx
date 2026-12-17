@@ -37,6 +37,7 @@ const SECTION_ROWS = 3
 
 const ARTIFACT_ICONS: Record<ArtifactRecord['kind'], PixelIconName> = {
   code: 'code',
+  explainer: 'git-branch',
   html: 'app-windows',
   svg: 'image'
 }

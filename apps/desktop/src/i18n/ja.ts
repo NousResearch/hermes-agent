@@ -2491,9 +2491,20 @@ export const jaOverrides = {
   },
 
   artifactCard: {
-    kind: { code: 'コード', html: 'インタラクティブページ', svg: 'グラフィック' },
+    kind: { code: 'コード', explainer: 'コード解説', html: 'インタラクティブページ', svg: 'グラフィック' },
     generating: lines => `生成中… ${lines} 行`,
     versionBadge: count => `${count} 個のバージョン`,
+    explainer: {
+      sampleInput: 'サンプル入力',
+      sources: 'ソース',
+      onFailure: '失敗時',
+      step: (n, total) => `ステップ ${n} / ${total}`,
+      previous: '前のステップ',
+      next: '次のステップ',
+      restart: '最初から',
+      failurePath: '失敗パス',
+      unsupported: renderer => `「${renderer}」レンダラーはここでは利用できないため、テキストのアウトラインを表示しています。何もインストールされていません。`
+    },
     open: '開く'
   },
 
@@ -2944,6 +2955,16 @@ export const jaOverrides = {
         label: 'これを説明する',
         description: '選択したコードがどのように機能するかを説明し、主要なファイルにリンクします。',
         text: 'これがどのように機能するか説明し、主要なファイルを教えてください。'
+      },
+      explainTraceInline: {
+        label: 'インタラクティブなリクエストトレース',
+        description: 'チャット内でリクエストを1ステップずつ追い、失敗パスとソースファイルへのリンクも表示します。',
+        text: 'このリクエストがコードをどのように流れるか、チャット内のインタラクティブなトレースとして説明してください。'
+      },
+      explainTracePanel: {
+        label: 'サイドパネルでリクエストトレース',
+        description: '同じインタラクティブなトレースをサイドパネルで開きます。',
+        text: 'このリクエストがコードをどのように流れるか、サイドパネルで開くインタラクティブなトレースとして説明してください。'
       }
     }
   },

@@ -3895,11 +3895,23 @@ export const frOverrides = {
   artifactCard: {
     kind: {
       code: 'Code',
+      explainer: 'Explication de code',
       html: 'Page interactive',
       svg: 'Graphique'
     },
     generating: lines => `Génération… ${lines} lignes`,
     versionBadge: count => `${count} versions`,
+    explainer: {
+      sampleInput: 'Entrée d’exemple',
+      sources: 'Sources',
+      onFailure: 'En cas d’échec',
+      step: (n, total) => `Étape ${n} sur ${total}`,
+      previous: 'Étape précédente',
+      next: 'Étape suivante',
+      restart: 'Recommencer',
+      failurePath: 'Chemin d’échec',
+      unsupported: renderer => `Le moteur de rendu « ${renderer} » n’est pas disponible ici : voici un plan lisible. Rien n’a été installé.`
+    },
     open: 'Ouvrir'
   },
   artifactPreview: {
@@ -4361,6 +4373,16 @@ export const frOverrides = {
         label: 'Expliquez ceci',
         description: 'Parcourez comment le code sélectionné fonctionne et liez les fichiers clés.',
         text: 'Veuillez expliquer comment cela fonctionne et pointez-moi vers les fichiers clés.'
+      },
+      explainTraceInline: {
+        label: 'Trace de requête interactive',
+        description: 'Parcourez une requête pas à pas dans le chat, avec un chemin d’échec et des liens vers les fichiers source.',
+        text: 'Explique comment cette requête traverse le code sous forme de trace interactive, affichée dans le chat.'
+      },
+      explainTracePanel: {
+        label: 'Trace de requête dans le panneau latéral',
+        description: 'La même trace interactive, ouverte dans le panneau latéral.',
+        text: 'Explique comment cette requête traverse le code sous forme de trace interactive, ouverte dans le panneau latéral.'
       }
     }
   },

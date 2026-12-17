@@ -6,6 +6,7 @@ import {
   explainerRequestFormat,
   isSupportedExplainerRenderer,
   parseExplainer,
+  snippetInsertText,
   traceLastIndex,
   traceStates
 } from './code-explainer'
@@ -96,8 +97,10 @@ describe('placement', () => {
     })
   })
 
-  it('the request shortcut names the chosen placement', () => {
+  it('the composer shortcut carries the request plus the chosen placement', () => {
+    expect(snippetInsertText('explainTracePanel', 'Trace it.')).toBe(`Trace it.\n\n${explainerRequestFormat('panel')}`)
     expect(explainerRequestFormat('panel')).toContain('"placement": "panel"')
-    expect(explainerRequestFormat('inline')).toContain('```explainer')
+    expect(snippetInsertText('explainTraceInline', 'x')).toContain('```explainer')
+    expect(snippetInsertText('codeReview', 'Review.')).toBe('Review.')
   })
 })

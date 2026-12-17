@@ -249,6 +249,7 @@ export function App({
               connectionState={dashboard.connectionState}
               cronJobs={dashboard.cronJobs}
               error={dashboard.lastError}
+              gatewayConfig={dashboard.gatewayConfig}
               gatewayStatus={dashboard.gatewayStatus}
               kanban={dashboard.kanban}
               managedLocked={dashboard.managedLocked}
@@ -264,6 +265,8 @@ export function App({
               onRefresh={() => void dashboard.refreshOperations()}
               onRefreshMemory={dashboard.refreshMemory}
               onResumeJob={dashboard.resumeJob}
+              onRunJob={dashboard.runJob}
+              onSearchMemory={dashboard.searchMemory}
               onUpsertMemory={dashboard.upsertMemory}
               pairingStatus={dashboard.pairingStatus}
               skills={dashboard.skills}

@@ -944,9 +944,183 @@ describe("HermesGatewayClient", () => {
       await expect(client.deleteJob(bad)).rejects.toThrow(/Invalid job id/);
       await expect(client.pauseJob(bad)).rejects.toThrow(/Invalid job id/);
       await expect(client.resumeJob(bad)).rejects.toThrow(/Invalid job id/);
+      await expect(client.runJob(bad)).rejects.toThrow(/Invalid job id/);
       await expect(client.getJobRuns(bad)).rejects.toThrow(/Invalid job id/);
       await expect(client.deleteMemory("agent", bad)).rejects.toThrow(/Invalid memory key/);
     }
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("calls runJob, getConfig, and searchMemory with exact contracts, validates queries, and maps 409/429/503", async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const sampleConfig = {
+      bind: "127.0.0.1",
+      port: 8787,
+      enable_openai_api: true,
+      allow_from_count: 2,
+      allow_admin_from_count: 1,
+      whatsapp_configured: false,
+      msgraph_configured: true,
+      memory_enabled: true,
+      memory_max_entries: 500,
+      cron_max_concurrency: 4,
+      cron_job_timeout_secs: 120,
+      managed_locked: true,
+    };
+
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: "cfg-secret",
+      fetchImpl: async (input, init) => {
+        const url = typeof input === "string" ? input : input.toString();
+        calls.push({ url, init });
+        const parsed = new URL(url);
+        if (init?.method === "POST" && parsed.pathname === "/api/jobs/job%2F1/run") {
+          return new Response(
+            JSON.stringify({
+              run: {
+                id: 42,
+                job_id: "job/1",
+                started_at: "2026-12-17T02:00:00Z",
+                finished_at: "2026-12-17T02:00:03Z",
+                status: "success",
+                summary: "Manual run succeeded",
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/jobs/busy/run") {
+          return new Response(JSON.stringify({ error: { message: "Conflict" } }), {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/jobs/limited/run") {
+          return new Response(
+            JSON.stringify({ error: { message: "Too many concurrent requests" } }),
+            { status: 429, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (init?.method === "POST" && parsed.pathname === "/api/jobs/down/run") {
+          return new Response(
+            JSON.stringify({ error: { message: "Cron scheduler executor is unavailable" } }),
+            { status: 503, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (parsed.pathname === "/api/config") {
+          return new Response(JSON.stringify(sampleConfig), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (parsed.pathname === "/api/memory/search") {
+          return new Response(
+            JSON.stringify({
+              entries: [
+                {
+                  id: "m-9",
+                  scope: "agent",
+                  key: "deploy.region",
+                  content: "eu-west-2",
+                  tags: ["ops"],
+                  updated_at: "2026-12-17T02:00:00Z",
+                },
+              ],
+              count: 1,
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        return new Response(null, { status: 404 });
+      },
+    });
+
+    const controller = new AbortController();
+    const run = await client.runJob("job/1", controller.signal);
+    expect(run).toEqual({
+      id: 42,
+      job_id: "job/1",
+      started_at: "2026-12-17T02:00:00Z",
+      finished_at: "2026-12-17T02:00:03Z",
+      status: "success",
+      summary: "Manual run succeeded",
+    });
+    expect(calls[0]?.url).toBe("http://127.0.0.1:8787/api/jobs/job%2F1/run");
+    expect(calls[0]?.init?.signal).toBe(controller.signal);
+    expect((calls[0]?.init?.headers as Record<string, string> | undefined)?.["Content-Type"]).toBe(
+      "application/json",
+    );
+    expect((calls[0]?.init?.headers as Record<string, string> | undefined)?.Authorization).toBe(
+      "Bearer cfg-secret",
+    );
+
+    expect(await client.getConfig()).toEqual(sampleConfig);
+    expect(calls[1]?.url).toBe("http://127.0.0.1:8787/api/config");
+
+    const search = await client.searchMemory("eu west & ops", "agent", 15);
+    expect(search.count).toBe(1);
+    expect(search.entries[0]?.key).toBe("deploy.region");
+    expect(calls[2]?.url).toBe(
+      "http://127.0.0.1:8787/api/memory/search?q=eu+west+%26+ops&scope=agent&limit=15",
+    );
+
+    await expect(client.runJob("busy")).rejects.toMatchObject({
+      status: 409,
+      isManagedLocked: false,
+      message: "Conflict",
+    });
+    await expect(client.runJob("limited")).rejects.toMatchObject({
+      status: 429,
+      isManagedLocked: false,
+    });
+    await expect(client.runJob("down")).rejects.toMatchObject({
+      status: 503,
+      isManagedLocked: false,
+    });
+
+    const callsBeforeInvalid = calls.length;
+    for (const badQuery of [
+      "",
+      "   ",
+      "a".repeat(257),
+      "é".repeat(129),
+      "hello\u0000world",
+      "line\nbreak",
+      "del\u007fchar",
+      "c1\u009fchar",
+    ]) {
+      await expect(client.searchMemory(badQuery)).rejects.toThrow(/Invalid search query/);
+    }
+    expect(calls).toHaveLength(callsBeforeInvalid);
+
+    // Reject fractional, negative, or unsafe integer protocol fields
+    const badIntClient = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/run")) {
+          return new Response(
+            JSON.stringify({
+              run: {
+                id: 1.5,
+                job_id: "j",
+                started_at: "2026-12-17T00:00:00Z",
+                status: "success",
+                summary: "",
+              },
+            }),
+            { status: 200 },
+          );
+        }
+        if (url.includes("/memory/search")) {
+          return new Response(JSON.stringify({ entries: [], count: -1 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ...sampleConfig, port: 8787.2 }), { status: 200 });
+      },
+    });
+    await expect(badIntClient.runJob("j")).rejects.toBeInstanceOf(GatewayApiError);
+    await expect(badIntClient.searchMemory("x")).rejects.toBeInstanceOf(GatewayApiError);
+    await expect(badIntClient.getConfig()).rejects.toBeInstanceOf(GatewayApiError);
   });
 });

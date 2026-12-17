@@ -393,5 +393,174 @@ describe("OperationsView admin parity", () => {
     openTab(/Cron \(1\)/i);
     fireEvent.click(screen.getByRole("button", { name: /New Job/i }));
     await expectNoA11yViolations(container);
+
+    openTab(/^Config$/i);
+    await expectNoA11yViolations(container);
+  });
+
+  it("supports Run now, memory search submit/clear, and read-only Gateway Config display", async () => {
+    const onRunJob = vi.fn(async () => ({
+      id: 99,
+      job_id: "job-1",
+      started_at: "2026-12-17T02:30:00Z",
+      finished_at: "2026-12-17T02:30:01Z",
+      status: "success",
+      summary: "Manual trigger passed",
+    }));
+    const onSearchMemory = vi.fn(async () => true);
+    const onRefreshMemory = vi.fn(async () => {});
+
+    const sampleConfig = {
+      bind: "0.0.0.0",
+      port: 9090,
+      enable_openai_api: true,
+      allow_from_count: 3,
+      allow_admin_from_count: 1,
+      whatsapp_configured: true,
+      msgraph_configured: false,
+      memory_enabled: true,
+      memory_max_entries: 1000,
+      cron_max_concurrency: 8,
+      cron_job_timeout_secs: 300,
+      managed_locked: false,
+    };
+
+    const { rerender } = renderWithProviders(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[SAMPLE_JOB]}
+        gatewayConfig={sampleConfig}
+        kanban={[]}
+        memory={SAMPLE_MEMORY}
+        onRefresh={vi.fn()}
+        onRefreshMemory={onRefreshMemory}
+        onRunJob={onRunJob}
+        onSearchMemory={onSearchMemory}
+        skills={[]}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+
+    // Run now invokes onRunJob and expands the returned run summary
+    openTab(/Cron \(1\)/i);
+    fireEvent.click(screen.getByRole("button", { name: /Run job Nightly Health Sweep now/i }));
+    await waitFor(() => expect(screen.getByText("Manual trigger passed")).toBeInTheDocument());
+    expect(onRunJob).toHaveBeenCalledWith("job-1");
+
+    // Memory search rejects >256 UTF-8 bytes without calling handler, submits valid query, and clears
+    openTab(/Memory \(2\)/i);
+    const searchInput = screen.getByLabelText(/Search memory/i);
+    fireEvent.change(searchInput, { target: { value: "é".repeat(129) } });
+    fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));
+    expect(screen.getByText(/at most 256 UTF-8 bytes/i)).toBeInTheDocument();
+    expect(onSearchMemory).not.toHaveBeenCalled();
+
+    fireEvent.change(searchInput, { target: { value: "  deploy  " } });
+    fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));
+    await waitFor(() => expect(onSearchMemory).toHaveBeenCalledWith("deploy", undefined));
+
+    fireEvent.click(screen.getByRole("button", { name: /Clear memory search/i }));
+    expect(searchInput).toHaveValue("");
+    expect(onRefreshMemory).toHaveBeenCalledWith(undefined);
+
+    // Read-only Config tab displays all 12 non-secret fields
+    openTab(/^Config$/i);
+    expect(screen.getByText("Gateway Config")).toBeInTheDocument();
+    expect(screen.getByText("0.0.0.0")).toBeInTheDocument();
+    expect(screen.getByText("9090")).toBeInTheDocument();
+    expect(screen.getByText("1000")).toBeInTheDocument();
+    expect(screen.getByText("300s")).toBeInTheDocument();
+    expect(screen.getByText("Unlocked")).toBeInTheDocument();
+    for (const field of [
+      "bind",
+      "port",
+      "enable_openai_api",
+      "allow_from_count",
+      "allow_admin_from_count",
+      "whatsapp_configured",
+      "msgraph_configured",
+      "memory_enabled",
+      "memory_max_entries",
+      "cron_max_concurrency",
+      "cron_job_timeout_secs",
+      "managed_locked",
+    ]) {
+      expect(screen.getByText(`(${field})`)).toBeInTheDocument();
+    }
+
+    // Disconnected renders fallback note and dashes
+    rerender(
+      <OperationsView
+        connectionState="disconnected"
+        cronJobs={[]}
+        gatewayConfig={null}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        skills={[]}
+        tools={[]}
+        usingOfflineCatalog={true}
+      />,
+    );
+    expect(
+      screen.getByText(
+        /Connect to a live Hermes gateway to inspect read-only runtime configuration/i,
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText("—")).toHaveLength(12);
+  });
+
+  it("does not update activeSearchQuery when searchMemory fails or is superseded by a scope switch", async () => {
+    let resolvePending!: (ok: boolean) => void;
+    const pendingSearch = new Promise<boolean>((resolve) => {
+      resolvePending = resolve;
+    });
+    const onSearchMemory = vi
+      .fn<() => Promise<boolean>>()
+      .mockResolvedValueOnce(false)
+      .mockReturnValueOnce(pendingSearch);
+    const onRefreshMemory = vi.fn(async () => {});
+
+    renderWithProviders(
+      <OperationsView
+        connectionState="connected"
+        cronJobs={[]}
+        kanban={[]}
+        memory={[]}
+        onRefresh={vi.fn()}
+        onRefreshMemory={onRefreshMemory}
+        onSearchMemory={onSearchMemory}
+        skills={[]}
+        tools={[]}
+        usingOfflineCatalog={false}
+      />,
+    );
+
+    openTab(/Memory \(0\)/i);
+    const searchInput = screen.getByLabelText(/Search memory/i);
+
+    // Rejected search (returns false) must not switch empty-state label to activeSearchQuery
+    fireEvent.change(searchInput, { target: { value: "rejected-term" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));
+    await waitFor(() => expect(onSearchMemory).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Search$/i })).toBeEnabled());
+    expect(
+      screen.queryByText(/No memory records matched "rejected-term"/i),
+    ).not.toBeInTheDocument();
+    expect(screen.getByText(/No memory records indexed for this scope yet/i)).toBeInTheDocument();
+
+    // Switching scope while a search is in flight cancels the pending search's activeSearchQuery update
+    fireEvent.change(searchInput, { target: { value: "stale-term" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Search$/i }));
+    await waitFor(() => expect(onSearchMemory).toHaveBeenCalledTimes(2));
+
+    fireEvent.click(screen.getByRole("button", { name: /^Agent$/i }));
+    expect(onRefreshMemory).toHaveBeenCalledWith("agent");
+
+    resolvePending(true);
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Search$/i })).toBeEnabled());
+    expect(screen.queryByText(/No memory records matched "stale-term"/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/No memory records indexed for this scope yet/i)).toBeInTheDocument();
   });
 });

@@ -18,6 +18,7 @@ import type {
   CronRunRecord,
   DashboardMemoryEntry,
   ForkSessionRequest,
+  GatewayConfigResponse,
   GatewayEventNotification,
   GatewayStatusResponse,
   HealthResponse,
@@ -89,6 +90,7 @@ export interface GatewayDashboardState {
   memoryDisabled: boolean;
   kanban: KanbanCardItem[];
   gatewayStatus: GatewayStatusResponse | null;
+  gatewayConfig: GatewayConfigResponse | null;
   pairingStatus: PairingStatusResponse | null;
   usingOfflineCatalog: boolean;
   managedLocked: boolean;
@@ -108,6 +110,7 @@ export interface GatewayDashboardState {
   refreshSessions: () => Promise<void>;
   refreshOperations: () => Promise<void>;
   refreshMemory: (scope?: MemoryScope, limit?: number) => Promise<void>;
+  searchMemory: (query: string, scope?: MemoryScope, limit?: number) => Promise<boolean>;
   createSession: (model?: string) => Promise<SessionMetadata | null>;
   selectSession: (sessionId: string) => Promise<void>;
   forkSession: (sessionId: string, body?: ForkSessionRequest) => Promise<SessionMetadata | null>;
@@ -116,6 +119,7 @@ export interface GatewayDashboardState {
   deleteJob: (id: string) => Promise<boolean>;
   pauseJob: (id: string) => Promise<JobToggleResponse | null>;
   resumeJob: (id: string) => Promise<JobToggleResponse | null>;
+  runJob: (id: string) => Promise<CronRunRecord | null>;
   getJobRuns: (id: string, limit?: number) => Promise<CronRunRecord[]>;
   upsertMemory: (body: UpsertMemoryRequest) => Promise<DashboardMemoryEntry | null>;
   deleteMemory: (scope: MemoryScope, key: string) => Promise<boolean>;
@@ -191,6 +195,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const [memoryDisabled, setMemoryDisabled] = useState(false);
   const [kanban, setKanban] = useState<KanbanCardItem[]>(DEFAULT_KANBAN_PREVIEW);
   const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusResponse | null>(null);
+  const [gatewayConfig, setGatewayConfig] = useState<GatewayConfigResponse | null>(null);
   const [pairingStatus, setPairingStatus] = useState<PairingStatusResponse | null>(null);
   const [usingOfflineCatalog, setUsingOfflineCatalog] = useState(true);
   const [managedLocked, setManagedLocked] = useState(false);
@@ -227,6 +232,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     setManagedLockMessage(null);
     setMemoryDisabled(false);
     setGatewayStatus(null);
+    setGatewayConfig(null);
     setPairingStatus(null);
   }, []);
 
@@ -309,11 +315,51 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     }
   }, []);
 
+  const searchMemory = useCallback(
+    async (query: string, scope?: MemoryScope, limit?: number): Promise<boolean> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return false;
+      }
+      const epoch = connectionEpochRef.current;
+      memoryRequestSeqRef.current += 1;
+      const reqSeq = memoryRequestSeqRef.current;
+      try {
+        const result = await client.searchMemory(query, scope, limit);
+        if (connectionEpochRef.current !== epoch || memoryRequestSeqRef.current !== reqSeq) {
+          return false;
+        }
+        setMemoryDisabled(false);
+        setMemory(result.entries.map(toMemoryEntry));
+        setUsingOfflineCatalog(false);
+        setLastError(null);
+        return true;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch || memoryRequestSeqRef.current !== reqSeq) {
+          return false;
+        }
+        if (
+          error instanceof GatewayApiError &&
+          error.status === 404 &&
+          error.message.toLowerCase().includes("disabled")
+        ) {
+          setMemoryDisabled(true);
+          setMemory([]);
+          return false;
+        }
+        setLastError(error instanceof Error ? error.message : "Failed to search memory entries");
+        return false;
+      }
+    },
+    [],
+  );
+
   const refreshOperations = useCallback(async () => {
     const client = clientRef.current;
     if (client?.connectionState !== "connected") {
       setUsingOfflineCatalog(true);
       setGatewayStatus(null);
+      setGatewayConfig(null);
       setPairingStatus(null);
       setMemoryDisabled(false);
       return;
@@ -333,16 +379,25 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
           }
           return { kind: "unavailable" as const };
         });
-      const [jobs, remoteTools, remoteSkills, memoryOutcome, remoteKanban, status, pairing] =
-        await Promise.all([
-          client.listCronJobs().catch(() => [] as CronJobRecord[]),
-          client.listToolsOptional(),
-          client.listSkillsOptional(),
-          memoryPromise,
-          client.listKanbanOptional(),
-          client.getStatus().catch(() => null),
-          client.getPairingStatus().catch(() => null),
-        ]);
+      const [
+        jobs,
+        remoteTools,
+        remoteSkills,
+        memoryOutcome,
+        remoteKanban,
+        status,
+        pairing,
+        config,
+      ] = await Promise.all([
+        client.listCronJobs().catch(() => [] as CronJobRecord[]),
+        client.listToolsOptional(),
+        client.listSkillsOptional(),
+        memoryPromise,
+        client.listKanbanOptional(),
+        client.getStatus().catch(() => null),
+        client.getPairingStatus().catch(() => null),
+        client.getConfig().catch(() => null),
+      ]);
       if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
         return;
       }
@@ -352,6 +407,16 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       setKanban(remoteKanban ?? DEFAULT_KANBAN_PREVIEW);
       setGatewayStatus(status);
       setPairingStatus(pairing);
+      setGatewayConfig(config);
+      if (config !== null) {
+        if (config.managed_locked) {
+          setManagedLocked(true);
+          setManagedLockMessage((prev) => prev ?? "Gateway is managed (read-only).");
+        } else {
+          setManagedLocked(false);
+          setManagedLockMessage(null);
+        }
+      }
 
       let legacyMemory: MemoryEntry[] | null = null;
       if (memoryRequestSeqRef.current === memSeq) {
@@ -1034,6 +1099,42 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     [handleMutationError],
   );
 
+  const runJob = useCallback(
+    async (id: string): Promise<CronRunRecord | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        const run = await client.runJob(id);
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        setCronJobs((prev) =>
+          prev.map((item) =>
+            item.id === run.job_id
+              ? {
+                  ...item,
+                  last_run_at: run.finished_at ?? run.started_at,
+                  last_status: run.status,
+                }
+              : item,
+          ),
+        );
+        setLastError(null);
+        return run;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        handleMutationError(error, "Failed to run cron job");
+        return null;
+      }
+    },
+    [handleMutationError],
+  );
+
   const getJobRuns = useCallback(async (id: string, limit?: number): Promise<CronRunRecord[]> => {
     const client = clientRef.current;
     if (client?.connectionState !== "connected") {
@@ -1405,6 +1506,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     memoryDisabled,
     kanban,
     gatewayStatus,
+    gatewayConfig,
     pairingStatus,
     usingOfflineCatalog,
     managedLocked,
@@ -1419,6 +1521,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     refreshSessions,
     refreshOperations,
     refreshMemory,
+    searchMemory,
     createSession,
     selectSession,
     forkSession,
@@ -1427,6 +1530,7 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     deleteJob,
     pauseJob,
     resumeJob,
+    runJob,
     getJobRuns,
     upsertMemory,
     deleteMemory,

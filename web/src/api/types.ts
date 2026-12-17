@@ -110,6 +110,22 @@ export interface GatewayStatusResponse {
   job_count: number;
 }
 
+/** Read-only non-secret configuration returned by `GET /api/config`. */
+export interface GatewayConfigResponse {
+  bind: string;
+  port: number;
+  enable_openai_api: boolean;
+  allow_from_count: number;
+  allow_admin_from_count: number;
+  whatsapp_configured: boolean;
+  msgraph_configured: boolean;
+  memory_enabled: boolean;
+  memory_max_entries: number;
+  cron_max_concurrency: number;
+  cron_job_timeout_secs: number;
+  managed_locked: boolean;
+}
+
 /** Optional body accepted by `POST /api/sessions/{id}/fork`. */
 export interface ForkSessionRequest {
   title?: string;
@@ -134,6 +150,12 @@ export interface UpsertMemoryRequest {
   key: string;
   content: string;
   tags?: string[];
+}
+
+/** Wire DTO mirroring `dashboard_api::MemorySearchResponse` returned by `GET /api/memory/search`. */
+export interface MemorySearchResponse {
+  entries: DashboardMemoryEntry[];
+  count: number;
 }
 
 /** Counts-only response mirroring `dashboard_api::PairingStatusResponse` (`GET /api/pairing`). */

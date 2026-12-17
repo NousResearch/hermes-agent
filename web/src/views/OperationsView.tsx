@@ -24,17 +24,22 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Search,
+  Settings,
   ShieldCheck,
   Trash2,
   Users,
   Wrench,
+  X,
 } from "lucide-react";
 import type React from "react";
 import { useEffect, useId, useRef, useState } from "react";
+import { hasControlChars, MAX_MEMORY_QUERY_BYTES } from "@/api/gatewayClient";
 import type {
   ConnectionState,
   CronJobRecord,
   CronRunRecord,
+  GatewayConfigResponse,
   GatewayStatusResponse,
   KanbanCardItem,
   KanbanColumn,
@@ -57,6 +62,7 @@ export interface OperationsViewProps {
   cronJobs: CronJobRecord[];
   kanban: KanbanCardItem[];
   gatewayStatus?: GatewayStatusResponse | null;
+  gatewayConfig?: GatewayConfigResponse | null;
   pairingStatus?: PairingStatusResponse | null;
   managedLocked?: boolean;
   managedLockMessage?: string | null;
@@ -64,12 +70,14 @@ export interface OperationsViewProps {
   onDismissError?: () => void;
   onRefresh: () => void;
   onRefreshMemory?: (scope?: MemoryScope) => Promise<void> | undefined;
+  onSearchMemory?: (query: string, scope?: MemoryScope, limit?: number) => Promise<boolean>;
   onUpsertMemory?: (body: UpsertMemoryRequest) => Promise<unknown>;
   onDeleteMemory?: (scope: MemoryScope, key: string) => Promise<unknown>;
   onCreateJob?: (input: CreateJobInput) => Promise<unknown>;
   onDeleteJob?: (id: string) => Promise<unknown>;
   onPauseJob?: (id: string) => Promise<unknown>;
   onResumeJob?: (id: string) => Promise<unknown>;
+  onRunJob?: (id: string) => Promise<CronRunRecord | null>;
   onLoadJobRuns?: (id: string) => Promise<CronRunRecord[]>;
 }
 
@@ -116,6 +124,7 @@ export function OperationsView({
   cronJobs,
   kanban,
   gatewayStatus = null,
+  gatewayConfig = null,
   pairingStatus = null,
   managedLocked = false,
   managedLockMessage = null,
@@ -123,12 +132,14 @@ export function OperationsView({
   onDismissError,
   onRefresh,
   onRefreshMemory,
+  onSearchMemory,
   onUpsertMemory,
   onDeleteMemory,
   onCreateJob,
   onDeleteJob,
   onPauseJob,
   onResumeJob,
+  onRunJob,
   onLoadJobRuns,
 }: OperationsViewProps): React.JSX.Element {
   const isConnected = connectionState === "connected";
@@ -143,6 +154,7 @@ export function OperationsView({
   const [jobFormError, setJobFormError] = useState<string | null>(null);
   const [creatingJob, setCreatingJob] = useState(false);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [runningJobId, setRunningJobId] = useState<string | null>(null);
   const [confirmDeleteJobId, setConfirmDeleteJobId] = useState<string | null>(null);
   const [expandedRunsJobId, setExpandedRunsJobId] = useState<string | null>(null);
   const [jobRunsById, setJobRunsById] = useState<Record<string, JobRunsState>>({});
@@ -151,6 +163,11 @@ export function OperationsView({
 
   // Memory UI state
   const [scopeFilter, setScopeFilter] = useState<MemoryScopeFilter>("all");
+  const [memSearchQuery, setMemSearchQuery] = useState("");
+  const [activeSearchQuery, setActiveSearchQuery] = useState<string | null>(null);
+  const [memSearchError, setMemSearchError] = useState<string | null>(null);
+  const [memSearching, setMemSearching] = useState(false);
+  const memSearchSeqRef = useRef(0);
   const [showMemoryForm, setShowMemoryForm] = useState(false);
   const [memScope, setMemScope] = useState<MemoryScope>("agent");
   const [memKey, setMemKey] = useState("");
@@ -165,6 +182,7 @@ export function OperationsView({
   const jobScheduleId = useId();
   const jobPromptId = useId();
   const jobEnabledId = useId();
+  const memSearchId = useId();
   const memScopeId = useId();
   const memKeyId = useId();
   const memContentId = useId();
@@ -178,9 +196,17 @@ export function OperationsView({
       setConfirmDeleteJobId(null);
       setConfirmDeleteMemoryId(null);
       runsEpochRef.current += 1;
+      memSearchSeqRef.current += 1;
       jobRunsSeqRef.current.clear();
       setExpandedRunsJobId(null);
       setJobRunsById({});
+      setMemSearching(false);
+      if (!isConnected) {
+        setRunningJobId(null);
+        setMemSearchQuery("");
+        setActiveSearchQuery(null);
+        setMemSearchError(null);
+      }
     }
   }, [isConnected, managedLocked]);
 
@@ -289,11 +315,113 @@ export function OperationsView({
     }
   };
 
+  const handleRunJob = async (jobId: string): Promise<void> => {
+    if (!onRunJob || mutationsDisabled || busyJobId === jobId || runningJobId !== null) {
+      return;
+    }
+    const epoch = runsEpochRef.current;
+    setRunningJobId(jobId);
+    setConfirmDeleteJobId(null);
+    try {
+      const run = await onRunJob(jobId);
+      if (runsEpochRef.current !== epoch) {
+        return;
+      }
+      if (run) {
+        const nextSeq = (jobRunsSeqRef.current.get(jobId) ?? 0) + 1;
+        jobRunsSeqRef.current.set(jobId, nextSeq);
+        setJobRunsById((prev) => {
+          const existing = prev[jobId]?.runs ?? [];
+          const deduped = [run, ...existing.filter((item) => item.id !== run.id)];
+          return {
+            ...prev,
+            [jobId]: { loading: false, runs: deduped, error: null },
+          };
+        });
+        setExpandedRunsJobId(jobId);
+      }
+    } finally {
+      setRunningJobId((prev) => (prev === jobId ? null : prev));
+    }
+  };
+
   const handleSelectScopeFilter = (next: MemoryScopeFilter): void => {
+    memSearchSeqRef.current += 1;
     setScopeFilter(next);
     setConfirmDeleteMemoryId(null);
+    setMemSearchQuery("");
+    setActiveSearchQuery(null);
+    setMemSearchError(null);
+    setMemSearching(false);
     if (isConnected && onRefreshMemory) {
       void onRefreshMemory(next === "all" ? undefined : next);
+    }
+  };
+
+  const handleMemorySearchSubmit = async (
+    event: React.FormEvent<HTMLFormElement>,
+  ): Promise<void> => {
+    event.preventDefault();
+    if (!isConnected || memoryDisabled) {
+      return;
+    }
+    const trimmed = memSearchQuery.trim();
+    if (trimmed.length === 0) {
+      memSearchSeqRef.current += 1;
+      setMemSearchQuery("");
+      setActiveSearchQuery(null);
+      setMemSearchError(null);
+      setMemSearching(false);
+      if (onRefreshMemory) {
+        await onRefreshMemory(scopeFilter === "all" ? undefined : scopeFilter);
+      }
+      return;
+    }
+    if (new TextEncoder().encode(trimmed).length > MAX_MEMORY_QUERY_BYTES) {
+      setMemSearchError(`Search query must be at most ${MAX_MEMORY_QUERY_BYTES} UTF-8 bytes.`);
+      return;
+    }
+    if (hasControlChars(trimmed)) {
+      setMemSearchError("Search query must not contain control characters.");
+      return;
+    }
+    if (!onSearchMemory) {
+      return;
+    }
+    memSearchSeqRef.current += 1;
+    const searchSeq = memSearchSeqRef.current;
+    const epoch = runsEpochRef.current;
+    setMemSearchError(null);
+    setMemSearching(true);
+    try {
+      const ok = await onSearchMemory(trimmed, scopeFilter === "all" ? undefined : scopeFilter);
+      if (runsEpochRef.current !== epoch || memSearchSeqRef.current !== searchSeq) {
+        return;
+      }
+      if (ok !== false) {
+        setActiveSearchQuery(trimmed);
+      }
+    } catch (searchError) {
+      if (runsEpochRef.current === epoch && memSearchSeqRef.current === searchSeq) {
+        setMemSearchError(
+          searchError instanceof Error ? searchError.message : "Failed to search memory entries",
+        );
+      }
+    } finally {
+      if (runsEpochRef.current === epoch && memSearchSeqRef.current === searchSeq) {
+        setMemSearching(false);
+      }
+    }
+  };
+
+  const handleClearMemorySearch = (): void => {
+    memSearchSeqRef.current += 1;
+    setMemSearchQuery("");
+    setActiveSearchQuery(null);
+    setMemSearchError(null);
+    setMemSearching(false);
+    if (isConnected && !memoryDisabled && onRefreshMemory) {
+      void onRefreshMemory(scopeFilter === "all" ? undefined : scopeFilter);
     }
   };
 
@@ -404,7 +532,14 @@ export function OperationsView({
             </Badge>
             <Button
               leftIcon={<RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />}
-              onClick={onRefresh}
+              onClick={() => {
+                memSearchSeqRef.current += 1;
+                setMemSearchQuery("");
+                setActiveSearchQuery(null);
+                setMemSearchError(null);
+                setMemSearching(false);
+                onRefresh();
+              }}
               size="sm"
               type="button"
               variant="secondary"
@@ -478,6 +613,12 @@ export function OperationsView({
             <span className="inline-flex items-center gap-1.5">
               <Columns3 aria-hidden="true" className="h-3.5 w-3.5" />
               <span>Kanban ({kanban.length})</span>
+            </span>
+          </TabsTrigger>
+          <TabsTrigger value="config">
+            <span className="inline-flex items-center gap-1.5">
+              <Settings aria-hidden="true" className="h-3.5 w-3.5" />
+              <span>Config</span>
             </span>
           </TabsTrigger>
         </TabsList>
@@ -580,6 +721,59 @@ export function OperationsView({
               Add memory
             </Button>
           </div>
+
+          <form
+            className="flex flex-wrap items-center gap-2"
+            onSubmit={(event) => void handleMemorySearchSubmit(event)}
+          >
+            <label className="sr-only" htmlFor={memSearchId}>
+              Search memory
+            </label>
+            <div className="relative min-w-[200px] flex-1">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-content-muted"
+              />
+              <input
+                aria-label="Search memory"
+                className="w-full rounded-md border border-line-control bg-inset py-1.5 pr-3 pl-8 text-xs text-content placeholder:text-content-muted disabled:cursor-not-allowed disabled:opacity-50"
+                disabled={!isConnected || memoryDisabled || memSearching}
+                id={memSearchId}
+                onChange={(event) => {
+                  setMemSearchQuery(event.target.value);
+                  if (memSearchError) {
+                    setMemSearchError(null);
+                  }
+                }}
+                placeholder="Search memory entries (max 256 UTF-8 bytes)…"
+                type="search"
+                value={memSearchQuery}
+              />
+            </div>
+            <Button
+              disabled={!isConnected || memoryDisabled || memSearching || !onSearchMemory}
+              size="sm"
+              type="submit"
+              variant="secondary"
+            >
+              {memSearching ? "Searching…" : "Search"}
+            </Button>
+            {memSearchQuery.length > 0 || activeSearchQuery !== null ? (
+              <Button
+                aria-label="Clear memory search"
+                disabled={!isConnected || memoryDisabled || memSearching}
+                leftIcon={<X aria-hidden="true" className="h-3 w-3" />}
+                onClick={handleClearMemorySearch}
+                size="sm"
+                type="button"
+                variant="ghost"
+              >
+                Clear
+              </Button>
+            ) : null}
+          </form>
+
+          {memSearchError ? <Alert description={memSearchError} tone="danger" /> : null}
 
           {memoryDisabled ? (
             <Alert
@@ -697,7 +891,9 @@ export function OperationsView({
           {!memoryDisabled && visibleMemory.length === 0 ? (
             <Card surface="surface">
               <CardContent className="py-10 text-center text-sm text-content-muted">
-                No memory records indexed for this scope yet.
+                {activeSearchQuery
+                  ? `No memory records matched "${activeSearchQuery}".`
+                  : "No memory records indexed for this scope yet."}
               </CardContent>
             </Card>
           ) : null}
@@ -923,7 +1119,7 @@ export function OperationsView({
           ) : (
             <div className="grid gap-3 md:grid-cols-2">
               {cronJobs.map((job) => {
-                const isBusy = busyJobId === job.id;
+                const isBusy = busyJobId === job.id || runningJobId === job.id;
                 const confirming = confirmDeleteJobId === job.id;
                 const isExpanded = expandedRunsJobId === job.id;
                 const runsState = jobRunsById[job.id];
@@ -981,6 +1177,19 @@ export function OperationsView({
                           </>
                         ) : (
                           <>
+                            <Button
+                              aria-label={`Run job ${job.name} now`}
+                              disabled={
+                                mutationsDisabled || isBusy || runningJobId !== null || !onRunJob
+                              }
+                              leftIcon={<Play aria-hidden="true" className="h-3 w-3" />}
+                              onClick={() => void handleRunJob(job.id)}
+                              size="sm"
+                              type="button"
+                              variant="primary"
+                            >
+                              {runningJobId === job.id ? "Running…" : "Run now"}
+                            </Button>
                             <Button
                               aria-label={`${job.enabled ? "Pause" : "Resume"} job ${job.name}`}
                               disabled={
@@ -1122,6 +1331,177 @@ export function OperationsView({
               );
             })}
           </div>
+        </TabsContent>
+
+        <TabsContent className="hermes-scroll mt-3 flex-1 overflow-y-auto" value="config">
+          <Card surface="surface">
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+              <div>
+                <CardTitle className="text-sm">Gateway Config</CardTitle>
+                <p className="mt-1 mb-0 text-xs text-content-muted">
+                  {isConnected && gatewayConfig
+                    ? "Non-secret runtime parameters reported by GET /api/config."
+                    : isConnected
+                      ? "Gateway configuration is unavailable on this server."
+                      : "Connect to a live Hermes gateway to inspect read-only runtime configuration."}
+                </p>
+              </div>
+              <Badge tone="neutral">Read-only</Badge>
+            </CardHeader>
+            <CardContent className="pt-0">
+              <dl className="m-0 grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                {(
+                  [
+                    {
+                      field: "bind",
+                      label: "Bind address",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <code className="text-xs text-content">{gatewayConfig.bind}</code>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "port",
+                      label: "Port",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <span className="tabular-nums">{gatewayConfig.port}</span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "enable_openai_api",
+                      label: "OpenAI API",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <Badge tone={gatewayConfig.enable_openai_api ? "ok" : "neutral"}>
+                            {gatewayConfig.enable_openai_api ? "Enabled" : "Disabled"}
+                          </Badge>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "allow_from_count",
+                      label: "Allowed senders",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <span className="tabular-nums">{gatewayConfig.allow_from_count}</span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "allow_admin_from_count",
+                      label: "Allowed admins",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <span className="tabular-nums">
+                            {gatewayConfig.allow_admin_from_count}
+                          </span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "whatsapp_configured",
+                      label: "WhatsApp",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <Badge tone={gatewayConfig.whatsapp_configured ? "ok" : "neutral"}>
+                            {gatewayConfig.whatsapp_configured ? "Configured" : "Not configured"}
+                          </Badge>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "msgraph_configured",
+                      label: "Microsoft Graph",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <Badge tone={gatewayConfig.msgraph_configured ? "ok" : "neutral"}>
+                            {gatewayConfig.msgraph_configured ? "Configured" : "Not configured"}
+                          </Badge>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "memory_enabled",
+                      label: "Memory",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <Badge tone={gatewayConfig.memory_enabled ? "ok" : "neutral"}>
+                            {gatewayConfig.memory_enabled ? "Enabled" : "Disabled"}
+                          </Badge>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "memory_max_entries",
+                      label: "Memory max entries",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <span className="tabular-nums">{gatewayConfig.memory_max_entries}</span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "cron_max_concurrency",
+                      label: "Cron max concurrency",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <span className="tabular-nums">{gatewayConfig.cron_max_concurrency}</span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "cron_job_timeout_secs",
+                      label: "Cron job timeout",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <span className="tabular-nums">
+                            {gatewayConfig.cron_job_timeout_secs}s
+                          </span>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                    {
+                      field: "managed_locked",
+                      label: "Managed lock",
+                      value:
+                        isConnected && gatewayConfig ? (
+                          <Badge tone={gatewayConfig.managed_locked ? "warning" : "ok"}>
+                            {gatewayConfig.managed_locked ? "Locked" : "Unlocked"}
+                          </Badge>
+                        ) : (
+                          "—"
+                        ),
+                    },
+                  ] as const
+                ).map((item) => (
+                  <div
+                    className="rounded-lg border border-line-subtle bg-inset p-3"
+                    key={item.field}
+                  >
+                    <dt className="text-[11px] font-medium text-content-muted">
+                      <span>{item.label}</span>{" "}
+                      <code className="text-[10px] text-content-secondary">({item.field})</code>
+                    </dt>
+                    <dd className="m-0 mt-1 text-xs font-semibold text-content">{item.value}</dd>
+                  </div>
+                ))}
+              </dl>
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
     </div>

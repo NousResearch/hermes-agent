@@ -10,6 +10,7 @@ import {
   type DashboardMemoryEntry,
   type ForkSessionRequest,
   GatewayApiError,
+  type GatewayConfigResponse,
   type GatewayEventNotification,
   type GatewayStatusResponse,
   type HealthCheckResult,
@@ -19,6 +20,7 @@ import {
   type KanbanCardItem,
   type MemoryEntry,
   type MemoryScope,
+  type MemorySearchResponse,
   type Message,
   type OpenAiChatRequest,
   type OpenAiChatResponse,
@@ -51,6 +53,7 @@ const AUTH_RPC_TIMEOUT_MS = 5_000;
 const TURN_RPC_TIMEOUT_MS = 300_000;
 const MAX_ERROR_BODY_BYTES = 16 * 1024;
 const MAX_ERROR_MESSAGE_CHARS = 512;
+export const MAX_MEMORY_QUERY_BYTES = 256;
 
 export class GatewayRpcError extends Error {
   readonly code: number;
@@ -229,17 +232,43 @@ export function normalizeRiskTier(raw: string | undefined): RiskTier {
   return "medium";
 }
 
-function requirePathSegment(value: string, label: string): string {
-  if (value.length === 0 || value.trim().length === 0 || value === "." || value === "..") {
-    throw new Error(`Invalid ${label}`);
-  }
+export function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
     if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
-      throw new Error(`Invalid ${label}`);
+      return true;
     }
   }
+  return false;
+}
+
+function requirePathSegment(value: string, label: string): string {
+  if (
+    value.length === 0 ||
+    value.trim().length === 0 ||
+    value === "." ||
+    value === ".." ||
+    hasControlChars(value)
+  ) {
+    throw new Error(`Invalid ${label}`);
+  }
   return value;
+}
+
+function requireMemorySearchQuery(query: string): string {
+  const trimmed = query.trim();
+  if (
+    trimmed.length === 0 ||
+    new TextEncoder().encode(query).length > MAX_MEMORY_QUERY_BYTES ||
+    hasControlChars(query)
+  ) {
+    throw new Error("Invalid search query");
+  }
+  return trimmed;
+}
+
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -838,6 +867,34 @@ export class HermesGatewayClient {
     return this.#parseJobToggle(response, "resume job");
   }
 
+  async runJob(id: string, signal?: AbortSignal): Promise<CronRunRecord> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "job id"));
+    const response = await this.#fetchRest("POST", `/api/jobs/${encodedId}/run`, { signal });
+    const rec = await this.#readJsonRecord(response, "run job");
+    const run = asRecord(rec.run);
+    if (
+      !run ||
+      !isNonNegativeSafeInteger(run.id) ||
+      typeof run.job_id !== "string" ||
+      typeof run.started_at !== "string" ||
+      typeof run.status !== "string" ||
+      typeof run.summary !== "string" ||
+      (run.finished_at !== undefined &&
+        run.finished_at !== null &&
+        typeof run.finished_at !== "string")
+    ) {
+      throw new GatewayApiError(response.status, "Invalid run job response");
+    }
+    return {
+      id: run.id,
+      job_id: run.job_id,
+      started_at: run.started_at,
+      finished_at: run.finished_at ?? null,
+      status: run.status,
+      summary: run.summary,
+    };
+  }
+
   async #parseJobToggle(response: Response, label: string): Promise<JobToggleResponse> {
     const rec = await this.#readJsonRecord(response, label);
     if (typeof rec.id !== "string" || typeof rec.enabled !== "boolean") {
@@ -886,6 +943,69 @@ export class HermesGatewayClient {
       throw new GatewayApiError(response.status, "Invalid memory list response");
     }
     return rec.memories as DashboardMemoryEntry[];
+  }
+
+  async searchMemory(
+    query: string,
+    scope?: MemoryScope,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<MemorySearchResponse> {
+    const validated = requireMemorySearchQuery(query);
+    const params = new URLSearchParams();
+    params.set("q", validated);
+    if (scope !== undefined) {
+      params.set("scope", scope);
+    }
+    if (limit !== undefined && Number.isFinite(limit) && limit >= 1) {
+      params.set("limit", String(Math.floor(limit)));
+    }
+    const response = await this.#fetchRest("GET", `/api/memory/search?${params.toString()}`, {
+      signal,
+    });
+    const rec = await this.#readJsonRecord(response, "memory search");
+    if (!Array.isArray(rec.entries) || !isNonNegativeSafeInteger(rec.count)) {
+      throw new GatewayApiError(response.status, "Invalid memory search response");
+    }
+    return {
+      entries: rec.entries as DashboardMemoryEntry[],
+      count: rec.count,
+    };
+  }
+
+  async getConfig(signal?: AbortSignal): Promise<GatewayConfigResponse> {
+    const response = await this.#fetchRest("GET", "/api/config", { signal });
+    const rec = await this.#readJsonRecord(response, "gateway config");
+    if (
+      typeof rec.bind !== "string" ||
+      !isNonNegativeSafeInteger(rec.port) ||
+      typeof rec.enable_openai_api !== "boolean" ||
+      !isNonNegativeSafeInteger(rec.allow_from_count) ||
+      !isNonNegativeSafeInteger(rec.allow_admin_from_count) ||
+      typeof rec.whatsapp_configured !== "boolean" ||
+      typeof rec.msgraph_configured !== "boolean" ||
+      typeof rec.memory_enabled !== "boolean" ||
+      !isNonNegativeSafeInteger(rec.memory_max_entries) ||
+      !isNonNegativeSafeInteger(rec.cron_max_concurrency) ||
+      !isNonNegativeSafeInteger(rec.cron_job_timeout_secs) ||
+      typeof rec.managed_locked !== "boolean"
+    ) {
+      throw new GatewayApiError(response.status, "Invalid gateway config response");
+    }
+    return {
+      bind: rec.bind,
+      port: rec.port,
+      enable_openai_api: rec.enable_openai_api,
+      allow_from_count: rec.allow_from_count,
+      allow_admin_from_count: rec.allow_admin_from_count,
+      whatsapp_configured: rec.whatsapp_configured,
+      msgraph_configured: rec.msgraph_configured,
+      memory_enabled: rec.memory_enabled,
+      memory_max_entries: rec.memory_max_entries,
+      cron_max_concurrency: rec.cron_max_concurrency,
+      cron_job_timeout_secs: rec.cron_job_timeout_secs,
+      managed_locked: rec.managed_locked,
+    };
   }
 
   async upsertMemory(

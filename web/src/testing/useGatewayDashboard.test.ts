@@ -10,10 +10,12 @@ import type {
   CronRunRecord,
   DashboardMemoryEntry,
   ForkSessionRequest,
+  GatewayConfigResponse,
   GatewayEventNotification,
   GatewayStatusResponse,
   JobToggleResponse,
   MemoryScope,
+  MemorySearchResponse,
   Message,
   PairingStatusResponse,
   SessionMetadata,
@@ -47,6 +49,7 @@ interface FakeClientHandle {
   >;
   connect: ReturnType<typeof vi.fn<() => Promise<void>>>;
   getStatus: ReturnType<typeof vi.fn<() => Promise<GatewayStatusResponse>>>;
+  getConfig: ReturnType<typeof vi.fn<() => Promise<GatewayConfigResponse>>>;
   getPairingStatus: ReturnType<typeof vi.fn<() => Promise<PairingStatusResponse>>>;
   forkSession: ReturnType<
     typeof vi.fn<(id: string, body?: ForkSessionRequest) => Promise<SessionMetadata>>
@@ -56,9 +59,15 @@ interface FakeClientHandle {
   deleteJob: ReturnType<typeof vi.fn<(id: string) => Promise<void>>>;
   pauseJob: ReturnType<typeof vi.fn<(id: string) => Promise<JobToggleResponse>>>;
   resumeJob: ReturnType<typeof vi.fn<(id: string) => Promise<JobToggleResponse>>>;
+  runJob: ReturnType<typeof vi.fn<(id: string) => Promise<CronRunRecord>>>;
   getJobRuns: ReturnType<typeof vi.fn<(id: string, limit?: number) => Promise<CronRunRecord[]>>>;
   listMemory: ReturnType<
     typeof vi.fn<(scope?: MemoryScope, limit?: number) => Promise<DashboardMemoryEntry[]>>
+  >;
+  searchMemory: ReturnType<
+    typeof vi.fn<
+      (query: string, scope?: MemoryScope, limit?: number) => Promise<MemorySearchResponse>
+    >
   >;
   upsertMemory: ReturnType<
     typeof vi.fn<(body: UpsertMemoryRequest) => Promise<DashboardMemoryEntry>>
@@ -112,6 +121,20 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     session_count: 0,
     job_count: 0,
   }));
+  const getConfig = vi.fn<() => Promise<GatewayConfigResponse>>(async () => ({
+    bind: "127.0.0.1",
+    port: 8787,
+    enable_openai_api: true,
+    allow_from_count: 0,
+    allow_admin_from_count: 0,
+    whatsapp_configured: false,
+    msgraph_configured: false,
+    memory_enabled: true,
+    memory_max_entries: 500,
+    cron_max_concurrency: 4,
+    cron_job_timeout_secs: 120,
+    managed_locked: false,
+  }));
   const getPairingStatus = vi.fn<() => Promise<PairingStatusResponse>>(async () => ({
     tracked_senders: 0,
     locked: false,
@@ -151,12 +174,23 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     id,
     enabled: true,
   }));
+  const runJob = vi.fn<(id: string) => Promise<CronRunRecord>>(async (id) => ({
+    id: 100,
+    job_id: id,
+    started_at: "2026-01-01T00:00:00Z",
+    finished_at: "2026-01-01T00:00:01Z",
+    status: "success",
+    summary: "ok",
+  }));
   const getJobRuns = vi.fn<(id: string, limit?: number) => Promise<CronRunRecord[]>>(
     async () => [],
   );
   const listMemory = vi.fn<
     (scope?: MemoryScope, limit?: number) => Promise<DashboardMemoryEntry[]>
   >(async () => []);
+  const searchMemory = vi.fn<
+    (query: string, scope?: MemoryScope, limit?: number) => Promise<MemorySearchResponse>
+  >(async () => ({ entries: [], count: 0 }));
   const upsertMemory = vi.fn<(body: UpsertMemoryRequest) => Promise<DashboardMemoryEntry>>(
     async (body) => ({
       id: `mem-${body.scope}-${body.key}`,
@@ -207,6 +241,7 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     disconnect: vi.fn(),
     configure,
     getStatus,
+    getConfig,
     getPairingStatus,
     forkSession,
     deleteSession,
@@ -214,8 +249,10 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     deleteJob,
     pauseJob,
     resumeJob,
+    runJob,
     getJobRuns,
     listMemory,
+    searchMemory,
     upsertMemory,
     deleteMemory,
   } as unknown as HermesGatewayClient;
@@ -240,6 +277,7 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     configure,
     connect,
     getStatus,
+    getConfig,
     getPairingStatus,
     forkSession,
     deleteSession,
@@ -247,8 +285,10 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     deleteJob,
     pauseJob,
     resumeJob,
+    runJob,
     getJobRuns,
     listMemory,
+    searchMemory,
     upsertMemory,
     deleteMemory,
   };
@@ -911,6 +951,153 @@ describe("useGatewayDashboard session isolation and approvals", () => {
     });
 
     expect(result.current.memory.some((entry) => entry.id === "stale")).toBe(false);
+    expect(result.current.managedLocked).toBe(false);
+  });
+
+  it("syncs managed_locked from getConfig, guards runJob by epoch, and guards searchMemory by seq and 404 disabled", async () => {
+    const fake = createFakeClient("disconnected");
+    const lockedConfig: GatewayConfigResponse = {
+      bind: "127.0.0.1",
+      port: 8787,
+      enable_openai_api: true,
+      allow_from_count: 1,
+      allow_admin_from_count: 1,
+      whatsapp_configured: false,
+      msgraph_configured: false,
+      memory_enabled: true,
+      memory_max_entries: 250,
+      cron_max_concurrency: 2,
+      cron_job_timeout_secs: 60,
+      managed_locked: true,
+    };
+    fake.getConfig.mockResolvedValueOnce(lockedConfig);
+
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+
+    await act(async () => {
+      await result.current.connectGateway();
+    });
+    expect(result.current.gatewayConfig).toEqual(lockedConfig);
+    expect(result.current.managedLocked).toBe(true);
+    expect(result.current.managedLockMessage).toBe("Gateway is managed (read-only).");
+
+    // managed_locked: false clears managedLocked and message
+    fake.getConfig.mockResolvedValueOnce({ ...lockedConfig, managed_locked: false });
+    await act(async () => {
+      await result.current.refreshOperations();
+    });
+    expect(result.current.managedLocked).toBe(false);
+    expect(result.current.managedLockMessage).toBeNull();
+
+    // searchMemory stale-seq guard: slower earlier search must not overwrite newer result
+    const firstSearch = deferred<MemorySearchResponse>();
+    const secondSearch = deferred<MemorySearchResponse>();
+    fake.searchMemory.mockReturnValueOnce(firstSearch.promise);
+    fake.searchMemory.mockReturnValueOnce(secondSearch.promise);
+    let s1!: Promise<boolean>;
+    let s2!: Promise<boolean>;
+    act(() => {
+      s1 = result.current.searchMemory("old", "agent");
+      s2 = result.current.searchMemory("new", "agent");
+    });
+    let s2Ok = false;
+    await act(async () => {
+      secondSearch.resolve({
+        entries: [
+          {
+            id: "m-new",
+            scope: "agent",
+            key: "fresh",
+            content: "new-val",
+            tags: [],
+            updated_at: "2026-12-17T02:00:00Z",
+          },
+        ],
+        count: 1,
+      });
+      s2Ok = await s2;
+    });
+    expect(s2Ok).toBe(true);
+    expect(result.current.memory.map((entry) => entry.id)).toEqual(["m-new"]);
+    let s1Ok = true;
+    await act(async () => {
+      firstSearch.resolve({
+        entries: [
+          {
+            id: "m-old",
+            scope: "agent",
+            key: "stale",
+            content: "old-val",
+            tags: [],
+            updated_at: "2026-12-17T01:00:00Z",
+          },
+        ],
+        count: 1,
+      });
+      s1Ok = await s1;
+    });
+    expect(s1Ok).toBe(false);
+    expect(result.current.memory.map((entry) => entry.id)).toEqual(["m-new"]);
+
+    // searchMemory error returns false
+    fake.searchMemory.mockRejectedValueOnce(new GatewayApiError(500, "Search failed"));
+    let errOk = true;
+    await act(async () => {
+      errOk = await result.current.searchMemory("boom");
+    });
+    expect(errOk).toBe(false);
+    expect(result.current.lastError).toBe("Search failed");
+
+    // searchMemory 404 "disabled" clears memory, marks memoryDisabled, and returns false
+    fake.searchMemory.mockRejectedValueOnce(new GatewayApiError(404, "Memory is disabled"));
+    let disabledOk = true;
+    await act(async () => {
+      disabledOk = await result.current.searchMemory("anything");
+    });
+    expect(disabledOk).toBe(false);
+    expect(result.current.memoryDisabled).toBe(true);
+    expect(result.current.memory).toHaveLength(0);
+
+    // runJob generic 409 Conflict does not latch managedLocked
+    fake.runJob.mockRejectedValueOnce(new GatewayApiError(409, "Conflict"));
+    await act(async () => {
+      expect(await result.current.runJob("job-1")).toBeNull();
+    });
+    expect(result.current.managedLocked).toBe(false);
+    expect(result.current.lastError).toBe("Conflict");
+
+    // runJob epoch guard across unexpected disconnect
+    const lateRun = deferred<CronRunRecord>();
+    fake.runJob.mockReturnValueOnce(lateRun.promise);
+    let runPromise!: Promise<CronRunRecord | null>;
+    act(() => {
+      runPromise = result.current.runJob("job-1");
+    });
+    act(() => {
+      fake.setConnectionState("disconnected");
+    });
+    expect(result.current.gatewayConfig).toBeNull();
+    let runResult: CronRunRecord | null = {
+      id: 1,
+      job_id: "x",
+      started_at: "",
+      status: "ok",
+      summary: "",
+    };
+    await act(async () => {
+      lateRun.resolve({
+        id: 77,
+        job_id: "job-1",
+        started_at: "2026-12-17T02:00:00Z",
+        finished_at: "2026-12-17T02:00:02Z",
+        status: "success",
+        summary: "late",
+      });
+      runResult = await runPromise;
+    });
+    expect(runResult).toBeNull();
     expect(result.current.managedLocked).toBe(false);
   });
 });

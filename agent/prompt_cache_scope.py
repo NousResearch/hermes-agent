@@ -23,14 +23,17 @@ _DECLARED_SCOPE_PREFIX = "gwk_"
 _SIBLING_SCOPE_PREFIX = "sub_"
 
 
-def _lineage_root(session_id: str, session_db: Any, *, persistence: Any = None) -> Optional[str]:
-    """Compression-lineage root of *session_id*, or None (tolerates test-double results)."""
+def _lineage_root(session_id: str, session_db: Any, *, persistence: Any = None, strict: bool = False) -> Optional[str]:
+    """Compression-lineage root of *session_id*, or None (tolerates test-double results; ``strict``: a failed
+    read raises instead of reading as "no lineage")."""
     if session_db is None:
         return None
     try:
         lineage = (persistence.lineage.lineage(session_id) if persistence is not None
                    else session_db.get_compression_lineage(session_id))
     except Exception:
+        if strict:
+            raise
         logger.debug("prompt-cache scope lineage walk failed", exc_info=True)
         return None
     if isinstance(lineage, (list, tuple)) and lineage:
@@ -48,6 +51,17 @@ def conversation_id(agent: Any) -> str:
     inherited = getattr(agent, "_inherited_conversation_id", None)
     if isinstance(inherited, str) and inherited:
         return inherited
+    return _compression_root(agent, strict=False)
+
+
+def compression_root(agent: Any) -> str:
+    """The compression-lineage root of this agent's OWN ``session_id`` (``conversation_id``'s walk without the
+    delegator's stamped id): only compression rotation keeps it; ``/new``, ``/branch``, a reset or a delegated
+    child is its own. A failed store read raises rather than falling back to the physical id."""
+    return _compression_root(agent, strict=True)
+
+
+def _compression_root(agent: Any, *, strict: bool) -> str:
     sid = str(getattr(agent, "session_id", None) or "")
     memo = getattr(agent, "_conversation_id_memo", None)
     if isinstance(memo, tuple) and len(memo) == 2 and memo[0] == sid:
@@ -58,12 +72,14 @@ def conversation_id(agent: Any) -> str:
     from agent.runtime_session_store import call_off_event_loop
     db = getattr(agent, "_session_db", None)
     store = agent_interface(agent)
-    root = call_off_event_loop(_lineage_root, sid, db, persistence=store) if sid else None
+    root = call_off_event_loop(_lineage_root, sid, db, persistence=store, strict=strict) if sid else None
     if root == sid:
         try:
             root = call_off_event_loop(
                 store.lineage.tool_rotation_root if store is not None else db.get_tool_rotation_root, sid)
         except Exception:
+            if strict:
+                raise
             # Not memoized: the physical id is right for now, and a later call retries the walk.
             logger.debug("tool-source rotation walk failed", exc_info=True)
             return sid

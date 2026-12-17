@@ -15,7 +15,9 @@ iteration limit, and ``done`` with no evidence are each shown as such, never as 
 executor run alone and this chat as a whole.
 
 Every surface (CLI, messaging gateway) calls :func:`run_execute_command`. Records are profile-scoped
-under ``<home>/plan_executions/<session id>.json``: one active handoff per chat.
+under ``<home>/plan_executions/<conversation key>.json``: one active handoff per chat. The key is the root of
+the chat's compression lineage, so a ``compression.in_place: false`` rotation keeps the handoff (and its lock)
+while ``/new``, ``/branch``, a reset or a delegated child starts with none.
 """
 
 from __future__ import annotations
@@ -570,6 +572,9 @@ class ExecuteContext:
     resume_record: Callable[[str], Optional[Mapping[str, Any]]] = lambda _sid: None
     proposer: str = ""
     saved_only: bool = False
+    # The chat's physical segment id when it differs from ``session_id``: a handoff saved under it before records
+    # followed compression rotation is moved to ``session_id`` on first use.
+    legacy_session_id: str = ""
 
 
 _VERBS: dict[str, Callable[[ExecuteContext, str], str]] = {
@@ -594,9 +599,23 @@ def run_execute_command(ctx: ExecuteContext, arg: str) -> str:
         return "Could not read or save this handoff. Check the plan and /execute status before retrying."
 
 
+def _adopt_legacy_record(ctx: ExecuteContext) -> None:
+    """Move a handoff saved under the chat's physical segment id onto its conversation key (caller holds the
+    conversation key's lock), so it neither disappears nor can be accepted again under a second key."""
+    legacy = ctx.legacy_session_id
+    if not legacy or legacy == ctx.session_id or load_record(ctx.session_id) is not None:
+        return
+    record = load_record(legacy)
+    if record is None:
+        return
+    save_record(ctx.session_id, record)
+    _store_path(legacy).unlink(missing_ok=True)
+
+
 def _run_locked(ctx: ExecuteContext, arg: str) -> str:
     verb, _, rest = arg.partition(" ")
     handler = _VERBS.get(verb.lower())
+    _adopt_legacy_record(ctx)
     previous = load_record(ctx.session_id)
     if previous and previous.proposer != ctx.proposer and (
             handler or not arg or previous.state in ("proposed", "running", "dispatching")):
@@ -627,7 +646,12 @@ def execute_for_agent(agent: Any, arg: str, session_key: Optional[str], *, sende
         return "Send a message first: /execute works on an existing chat."
     from hermes_cli.config import load_config_readonly
     from hermes_cli.init_command import _resolve_session_cwd
-    ctx = context_for_agent(agent, Path(_resolve_session_cwd(session_key)), load_config_readonly() or {})
+    try:
+        ctx = context_for_agent(agent, Path(_resolve_session_cwd(session_key)), load_config_readonly() or {})
+    except Exception:  # the chat's history could not be read: never guess which handoff is this chat's
+        logger.debug("/execute could not resolve this chat's conversation", exc_info=True)
+        return "Could not read this chat's history to find its handoff. Try /execute again in a moment."
+
     ctx.proposer = _digest(sender) if sender else ""
     ctx.saved_only = saved_only
     return run_execute_command(ctx, arg)
@@ -645,7 +669,10 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
         from agent.subagents.background import get_durable_delegation
         return get_durable_delegation(delegation_id)
 
+    from agent.prompt_cache_scope import compression_root
     session_id = str(getattr(agent, "session_id", "") or "")
+    # Records and their lock follow the conversation across compression rotation; chat usage stays on this segment.
+    key = compression_root(agent) if session_id else ""
 
     def resume_record(subagent_id: str) -> Optional[Mapping[str, Any]]:
         from agent.subagents.resumable import _db_path_for, _row, _write
@@ -665,6 +692,6 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
                 "output_tokens": row.get("output_tokens")}
 
     return ExecuteContext(
-        session_id=session_id, cwd=cwd, config=config,
+        session_id=key, legacy_session_id=session_id if session_id != key else "", cwd=cwd, config=config,
         planner_route={"provider": str(getattr(agent, "provider", "") or ""), "model": str(getattr(agent, "model", "") or "")},
         spawn=spawn, lookup=lookup, chat_usage=chat_usage, resume_record=resume_record)

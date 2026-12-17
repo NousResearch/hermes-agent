@@ -400,8 +400,8 @@ importers:
         specifier: 8.1.5
         version: 8.1.5
       '@electron/asar':
-        specifier: 4.1.1
-        version: 4.1.1
+        specifier: 4.3.4
+        version: 4.3.4
       '@electron/osx-sign':
         specifier: 2.4.0
         version: 2.4.0(supports-color@10.2.2)
@@ -1186,6 +1186,11 @@ packages:
 
   '@electron/asar@4.1.1':
     resolution: {integrity: sha512-grbomy1TPEauyu+N4UdRQqSjOhsm0ZoTbprLpvJWQGYeEIMVBwSPV3Rv3E3EfqU5iFSufd/k+2KZvTDbgfesnw==}
+    engines: {node: '>=22.12.0'}
+    hasBin: true
+
+  '@electron/asar@4.3.4':
+    resolution: {integrity: sha512-wMqBW59rlXFknVi29koZopvKlHBEOy2m48kHagjOGV+oQ8rxMjHmPvfdRVb0J+5j6eRHsoU0WotaBNCaepVLIA==}
     engines: {node: '>=22.12.0'}
     hasBin: true
 
@@ -7345,6 +7350,11 @@ snapshots:
       minimatch: 10.2.6
       plist: 3.1.0
 
+  '@electron/asar@4.3.4':
+    dependencies:
+      glob: 14.0.6
+      minimatch: 11.0.10
+
   '@electron/fuses@2.1.3': {}
 
   '@electron/get@5.1.0(supports-color@10.2.2)':
@@ -7389,7 +7399,7 @@ snapshots:
 
   '@electron/universal@3.0.4(supports-color@10.2.2)':
     dependencies:
-      '@electron/asar': 4.1.1
+      '@electron/asar': 4.3.4
       debug: 4.4.3(supports-color@10.2.2)
       plist: 3.1.0
     transitivePeerDependencies:

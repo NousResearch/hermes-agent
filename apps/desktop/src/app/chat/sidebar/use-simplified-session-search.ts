@@ -33,8 +33,7 @@ export function useSimplifiedSessionSearch(query: string) {
   // scope, a roster agent's `connectionId`) must not be searched a second time: both answers would
   // be the same chats, and the duplicate rows then shared one stored id across two owner tags
   // (HADESK-608). One canonical owner per (machine, profile).
-  const ambientConnection =
-    useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
+  const ambientConnection = useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
   const scopes = new Map<string, SearchScope>()
 
   const addScope = (connectionId: string | undefined, profile: string) => {
@@ -81,7 +80,8 @@ export function useSimplifiedSessionSearch(query: string) {
           // search hit for an already-loaded chat collapses onto that row instead of appearing as a
           // second, owner-conflicting twin. The backend's own `profile` wins over the requested one:
           // gateways that resolve a profile alias report the profile that actually served the hit.
-          const sameMachine = ((scope.connectionId ?? '').trim() || ambientConnection || '') === (ambientConnection || '')
+          const sameMachine =
+            ((scope.connectionId ?? '').trim() || ambientConnection || '') === (ambientConnection || '')
           const connectionId = sameMachine ? ambientStamp : scope.connectionId
 
           // Canonical chats have their own row and opening flow; never expose ordinary session actions.

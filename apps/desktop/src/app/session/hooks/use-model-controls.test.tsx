@@ -350,18 +350,27 @@ describe('useModelControls', () => {
     const detail = 'Session for test@gmail.com expired. Reconnect to resume.'
     const reason = 'provider_reauth_required'
     const error = Object.assign(new Error(reason), { data: { detail, field: 'google-ai-ultra', reason } })
-    const { result } = renderHook(() => useModelControls({
-      cacheOwnerConnectionId: 'machine-b',
-      cacheProfile: 'target',
-      setupProfile: 'beta',
-      queryClient: new QueryClient(),
-      requestGateway: vi.fn().mockRejectedValue(error)
-    }))
+    const { result } = renderHook(() =>
+      useModelControls({
+        cacheOwnerConnectionId: 'machine-b',
+        cacheProfile: 'target',
+        setupProfile: 'beta',
+        queryClient: new QueryClient(),
+        requestGateway: vi.fn().mockRejectedValue(error)
+      })
+    )
     await expect(result.current.selectModel({ model: 'gemini', provider: 'alias' })).resolves.toBe(false)
     const toast = notify.mock.lastCall?.[0]
-    expect(toast).toMatchObject({ action: { label: 'Sign in again' }, message: detail, title: 'Google AI Ultra plan sign-in expired' })
+    expect(toast).toMatchObject({
+      action: { label: 'Sign in again' },
+      message: detail,
+      title: 'Google AI Ultra plan sign-in expired'
+    })
     toast.action.onClick()
-    expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', { connectionId: 'machine-b', profile: 'beta' })
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', {
+      connectionId: 'machine-b',
+      profile: 'beta'
+    })
   })
 
   it('names the owner refusal of a pick in the failure toast', async () => {
@@ -369,7 +378,9 @@ describe('useModelControls', () => {
     setCurrentModel('old')
     setCurrentProvider('xai')
     const refusal = Object.assign(new Error('model_resolution_failed'), { data: { reason: 'model_resolution_failed' } })
-    const requestGateway = vi.fn(async () => { throw refusal })
+    const requestGateway = vi.fn(async () => {
+      throw refusal
+    })
     let controls!: Controls
 
     render(<Harness onReady={value => (controls = value)} requestGateway={requestGateway} />)
@@ -982,9 +993,9 @@ describe('useModelControls', () => {
 
     try {
       expect(PRIMARY_SESSION_VIEW.$model.get()).toBe('live-model')
-      await expect(result.current.selectModel({ model: 'unavailable-model', provider: 'unavailable-provider' })).resolves.toBe(
-        false
-      )
+      await expect(
+        result.current.selectModel({ model: 'unavailable-model', provider: 'unavailable-provider' })
+      ).resolves.toBe(false)
 
       expect(requestGateway).toHaveBeenCalledWith('config.set', {
         session_id: runtimeId,
@@ -1151,9 +1162,9 @@ describe('useModelControls', () => {
     const { result } = renderHook(() => useModelControls({ queryClient: new QueryClient(), requestGateway }))
 
     try {
-      await expect(result.current.selectModel({ model: 'unavailable-model', provider: 'unavailable-provider' })).resolves.toBe(
-        false
-      )
+      await expect(
+        result.current.selectModel({ model: 'unavailable-model', provider: 'unavailable-provider' })
+      ).resolves.toBe(false)
 
       expect(PRIMARY_SESSION_VIEW.$reasoningEffortWire.get()).toBe('')
       expect(SessionStates.$sessionStates.get()[runtimeId].reasoningEffortWire).toBe('')

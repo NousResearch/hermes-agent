@@ -28,8 +28,17 @@ interface Turn {
 
 const unchanged: TurnActivity = new Map()
 
-function initialRank(row: SessionInfo, listed: ReadonlySet<SessionInfo>): TurnRank {
-  return { activity: row.last_active ?? row.started_at, projectPage: !listed.has(row) }
+function initialRank(row: SessionInfo, listed: ReadonlySet<SessionInfo>, serverStartedAt: number | null): TurnRank {
+  const activity = row.last_active ?? row.started_at
+
+  // Queue drains have no optimistic send. Their start can beat the persisted list delta.
+  return serverStartedAt === null
+    ? { activity, projectPage: !listed.has(row) }
+    : { activity: Math.max(activity, serverStartedAt), projectPage: false }
+}
+
+function needsOverride(row: SessionInfo, rank: TurnRank, listed: ReadonlySet<SessionInfo>) {
+  return rank.activity !== (row.last_active ?? row.started_at) || (rank.projectPage && listed.has(row))
 }
 
 // A missing stamp can arrive mid-turn. Only a replacement proves another turn.
@@ -119,7 +128,7 @@ function sidebarTurnActivity(owner: string | null) {
         const prior = previous.get(chat)
         const continuing = prior && sameTurn(prior, admissionId, startedAt)
         const row = match ?? listedRow(chat)
-        const rank = continuing ? prior.rank : match && initialRank(match, listed)
+        const rank = continuing ? prior.rank : match && initialRank(match, listed, signal.serverStartedAt)
 
         if (!rank) {
           continue
@@ -128,7 +137,7 @@ function sidebarTurnActivity(owner: string | null) {
         runtimeChats.set(id, binding)
         turns.set(chat, { rank, admissionId, startedAt })
 
-        if (row && (rank.activity !== (row.last_active ?? row.started_at) || (rank.projectPage && listed.has(row)))) {
+        if (row && needsOverride(row, rank, listed)) {
           overrides.set(row, rank)
         }
       }

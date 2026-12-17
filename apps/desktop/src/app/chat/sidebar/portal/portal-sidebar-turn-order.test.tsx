@@ -3,6 +3,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -251,6 +252,60 @@ it('keeps a project question in place when a tool delta brings a paged chat into
   act(() => $sessionStates.set({ ...$sessionStates.get(), fifth: createClientSessionState('fifth') }))
   expect(titles()).toEqual(['fifth', 'first', 'question'])
 })
+
+it.each(['start', 'delta'])(
+  'raises a queued turn with either event first (%s), then ignores tool activity',
+  async first => {
+    const [, , question, , background] = $sessions.get()
+    $sessions.set([question, background])
+    const states = new Map([['fifth', createClientSessionState('fifth')]])
+    const stream = renderMessageStream('fifth', { states })
+    const send = (type: 'message.start' | 'message.complete', generation: number, admission: string) =>
+      act(() => {
+        stream.handleEvent({
+          type,
+          session_id: 'fifth',
+          authority_epoch: 2,
+          execution_generation: generation,
+          admission_id: admission,
+          replayed: admission === 'prior',
+          payload: type === 'message.complete' ? { text: 'done' } : { turn_id: admission }
+        })
+        $sessionStates.set({ ...$sessionStates.get(), fifth: stream.state() })
+      })
+    const delta = async () => {
+      vi.mocked(getSession).mockResolvedValueOnce({ ...background, message_count: 3, last_active: now + 1 })
+      await act(async () => {
+        expect((await refresh(['fifth'])).fallbackToFullRefresh).toBe(false)
+      })
+    }
+    $sessionStates.set({ fifth: stream.state() })
+    const { titles } = mount()
+    send('message.start', 4, 'prior')
+    expect(titles()).toEqual(['question', 'fifth'])
+    send('message.complete', 4, 'prior')
+    expect(titles()).toEqual(['question', 'fifth'])
+    if (first === 'delta') {
+      await delta()
+    }
+    send('message.start', 5, 'queued')
+    expect(stream.state()).toMatchObject({ busy: true, turnLive: true, turnAdmissionId: 'queued' })
+    if (first === 'start') {
+      await delta()
+    }
+    expect($sessions.get()[0].id).toBe('fifth')
+    expect(titles()).toEqual(['fifth', 'question'])
+
+    act(() => touchSessionActivity('question', { at: now + 60 }))
+    vi.mocked(getSession).mockResolvedValueOnce({ ...background, tool_call_count: 1, last_active: now + 90 })
+    await act(async () => {
+      await refresh(['fifth'])
+    })
+    expect(titles()).toEqual(['question', 'fifth'])
+    send('message.complete', 5, 'queued')
+    expect(titles()).toEqual(['fifth', 'question'])
+  }
+)
 
 it('ranks the first persisted send by the listed row, not the unlisted tab creation time', () => {
   const stub = makeSessionInfo({ id: 'tab', title: 'Draft', started_at: now - 120, last_active: now - 120 })

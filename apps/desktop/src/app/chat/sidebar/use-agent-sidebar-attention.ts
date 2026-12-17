@@ -42,6 +42,7 @@ interface RuntimeSignal {
   running: boolean
   turnStartedAt: number | null
   admissionId: string | null
+  serverStartedAt: number | null
   failed: boolean
   failedSince: number | undefined
 }
@@ -166,6 +167,7 @@ function failedTurnAttention(state: ClientSessionState): AgentSidebarAttention |
 
 function runtimeSignal(state: ClientSessionState): RuntimeSignal {
   const failed = failedTurnAttention(state)
+  const start = state.serverTurnStart
 
   return {
     storedSessionId: state.storedSessionId,
@@ -173,6 +175,7 @@ function runtimeSignal(state: ClientSessionState): RuntimeSignal {
     running: state.busy || state.turnLive,
     turnStartedAt: state.turnStartedAt,
     admissionId: state.turnAdmissionId ?? null,
+    serverStartedAt: state.turnLive && start && start.admissionId === state.turnAdmissionId ? start.at : null,
     failed: Boolean(failed),
     failedSince: failed?.since
   }

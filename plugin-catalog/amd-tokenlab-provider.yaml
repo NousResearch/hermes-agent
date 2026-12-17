@@ -1,6 +1,6 @@
 name: amd-tokenlab-provider
 repo: https://github.com/matrived/hermes-amd-tokenlab-provider
-sha: aeecc5be64f4e2dcd4a104f174381e1916cb3375
+sha: b8bead990a2b7738caf34dfea5c3c04d66901a0a
 title: AMD Token Lab
 description: >-
   AMD Token Lab as a Hermes model provider (`--provider amd-tokenlab`, or AMD Token Lab in
@@ -18,7 +18,7 @@ tier: community
 category: models
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/matrived/hermes-amd-tokenlab-provider#readme
-version: "1.0.2"
+version: "1.0.1"
 platforms: []
 capabilities:
   provides_tools: []

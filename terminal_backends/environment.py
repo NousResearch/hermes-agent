@@ -527,9 +527,9 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         thread is stopped, the still-running process is handed to the handler and its dict
         is returned as the result; the process is NOT killed. ``held_back`` is a secret's partial
         prefix the snapshot left out: it seeds the next reader, never a result.
-        ``bounded_capture=True`` (foreground terminal-tool path only) retains at most
-        ``tool_output.max_bytes`` in a head/tail window so a verbose subprocess cannot OOM the
-        process; the default keeps full fidelity for internal consumers. Fires the activity
+        ``bounded_capture=True`` (foreground terminal-tool path only) limits the head/tail preview to
+        ``tool_output.max_bytes`` and keeps a bounded buffer for redacted paging.
+        The default keeps full fidelity for internal consumers. Fires the activity
         callback every 10s so the gateway's inactivity timeout doesn't kill long commands.
         ``watch_interrupt_tid`` is the tool-worker thread that submitted this wait: ``execute()``
         may move the wait onto a ``run_bounded_sync`` worker while ``/stop`` still interrupts the
@@ -577,7 +577,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                         logger.warning("yield-to-background handoff failed; continuing to wait", exc_info=True)
                         handed = None
                     if handed is not None:
-                        output.close_spill()
+                        output.discard_spill()
                         return handed
                     drain_stop.clear()
                     drain_thread = _start_drain_thread(proc, output, drain_stop)
@@ -716,7 +716,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
         yield_handler: Callable[[ProcessHandle, str, str], dict] | None = None,
         allow_cwd_fallback: bool = False) -> dict:
         """Execute a command, return {"output": str, "returncode": int}. ``bounded_capture=True``
-        caps retention at ``tool_output.max_bytes`` WHILE draining; only the foreground terminal
+        bounds the preview and overflow buffer while draining; only the foreground terminal
         tool may set it — internal full-fidelity consumers (file-op ``cat`` reads feeding the
         patch engine, RPC reads, log reads) MUST leave it False or data is corrupted. The wait is
         bounded by ``agent.deadline.run_bounded_sync`` so a wedged poll loop cannot hang past
@@ -799,6 +799,10 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
                     spawned, timeout=effective_timeout, bounded_capture=bounded_capture,
                     watch_interrupt_tid=parent_tid, output=output,
                     **({"yield_handler": yield_handler} if yield_handler is not None else {}))
+            except BaseException:
+                if output_holder:
+                    output_holder[0].discard_spill()
+                raise
             finally:
                 _unregister_foreground_spawn(spawned)
 

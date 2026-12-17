@@ -1,7 +1,7 @@
-"""Overflow recovery keeps the session unless a true context overflow defeated compression.
+"""Overflow recovery keeps the session unless the session's own history defeated compression.
 
-``compression_exhausted`` makes the gateway move future input off the session, so only the two
-true context-overflow exits may set it. A Stop pressed while overflow or turn-start compaction
+``compression_exhausted`` makes the gateway move future input off the session, so only a context
+overflow or a 413 whose bytes are mostly prior turns (#167519) may set it. A Stop pressed while overflow or turn-start compaction
 runs must end the turn as ``interrupted`` instead of falling through to a failure verdict.
 """
 
@@ -18,10 +18,10 @@ _HOSTED = "https://openrouter.ai/api/v1"
 _OUTPUT_CAP_ERROR = "max_tokens: 65536 > context_window: 200000 - input_tokens: 199000 = available_tokens: 1000"
 
 
-def _recovery(*, attempts: int, compress=None):
+def _recovery(*, attempts: int, compress=None, messages=None):
     from agent.turn_overflow import _Recovery
 
-    messages = [{"role": "user", "content": "x" * 400}, {"role": "assistant", "content": "y" * 400}]
+    messages = messages or [{"role": "user", "content": "x" * 400}, {"role": "assistant", "content": "y" * 400}]
     agent = SimpleNamespace(
         model="m", provider="openrouter", base_url=_HOSTED, api_key="k", api_mode="chat_completions",
         tools=None, max_tokens=None, session_id="s", log_prefix="", _interrupt_requested=False,
@@ -38,11 +38,14 @@ def _recovery(*, attempts: int, compress=None):
     )
 
 
-def _payload_too_large(attempts):
+def _payload_too_large(attempts, *, new_turn_dominates=False):
     from agent.turn_overflow import _recover_payload_too_large
     from agent.turn_retry_state import TurnRetryState
 
-    return _recover_payload_too_large(_recovery(attempts=attempts), TurnRetryState()).result
+    messages = None
+    if new_turn_dominates:
+        messages = [{"role": "assistant", "content": "y" * 40}, {"role": "user", "content": "z" * 4_000}]
+    return _recover_payload_too_large(_recovery(attempts=attempts, messages=messages), TurnRetryState()).result
 
 
 def _context_length(attempts, error="prompt is too long: 150000 tokens", *, timed_out=False):
@@ -76,8 +79,10 @@ def _partial_stream_overflow():
 
 
 @pytest.mark.parametrize(("producer", "exhausts"), [
-    (lambda: _payload_too_large(3), False),                             # 413: attempt cap
-    (lambda: _payload_too_large(0), False),                             # 413: cannot compress further
+    (lambda: _payload_too_large(3), True),                              # 413 history bloat: attempt cap (#167519)
+    (lambda: _payload_too_large(0), True),                              # 413 history bloat: cannot compress further
+    (lambda: _payload_too_large(3, new_turn_dominates=True), False),    # 413 oversized new turn: attempt cap
+    (lambda: _payload_too_large(0, new_turn_dominates=True), False),    # 413 oversized new turn: no progress
     (lambda: _context_length(0, timed_out=True), False),                # summariser timeout
     (lambda: _context_length(3, _OUTPUT_CAP_ERROR), False),             # output-cap attempt cap
     (lambda: _context_length(0, "max_tokens exceeds the model's output limit"), False),  # output cap, no budget
@@ -85,10 +90,11 @@ def _partial_stream_overflow():
     (lambda: _context_length(3), True),                                 # context overflow: attempt cap
     (lambda: _context_length(0), True),                                 # context overflow: cannot shrink
 ], ids=[
-    "413-attempt-cap", "413-no-progress", "summariser-timeout", "output-cap-attempt-cap",
+    "413-history-attempt-cap", "413-history-no-progress", "413-new-turn-attempt-cap", "413-new-turn-no-progress",
+    "summariser-timeout", "output-cap-attempt-cap",
     "output-cap-unparsed", "partial-stream-overflow", "overflow-attempt-cap", "overflow-no-progress",
 ])
-def test_only_true_context_overflow_sets_compression_exhausted(producer, exhausts):
+def test_only_a_history_overflow_sets_compression_exhausted(producer, exhausts):
     result = producer()
     assert result["failed"] is True
     assert bool(result.get("compression_exhausted")) is exhausts

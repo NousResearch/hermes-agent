@@ -326,7 +326,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
 
     // MINOR-3: and stop the script tree we spawned, so nothing the UI just
     // reported as "did not start" can go on to run.
-    killHandoffTree(child)
+    await killHandoffTree(child)
 
     return failure
   }
@@ -589,13 +589,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       plan = planned.plan
       bindReleaseHolderConsent(updateRoot, plan.runId, deps.rememberLog)
 
-      // A bare detached+hidden powershell spawn silently dies before -File
-      // processing (console-subsystem init failure — see
-      // wrapHandoffForDetachedConsole). Spawn the cmd wrapper non-detached
-      // so windowsHide gives it a hidden console that `start /b` shares with
-      // PowerShell; the script still outlives us. The wrapper exits at once,
-      // so its pid means nothing: the bridge marker above names THIS process,
-      // and the script takes it over (adopting -DesktopPid) as its first act.
+      // Legacy scripts have no bridge to withdraw. Keep cmd waiting as the cancellation root.
       const wrapped = wrapHandoffForDetachedConsole(
         scriptHandoff.scriptPath,
         {
@@ -614,9 +608,7 @@ export function createCheckoutStrategy(deps: CheckoutStrategyDeps): CheckoutStra
       child = spawnUpdaterProcess(wrapped.command, wrapped.args, {
         cwd: wrapped.cwd,
         env: wrapped.env,
-        // Never `true` here: DETACHED_PROCESS leaves the wrapper console-less, so
-        // `start /b` hands PowerShell a new VISIBLE console whose QuickEdit
-        // selection can freeze the hand-off before relaunch (#103222).
+        // Keep the hidden console PowerShell inherits (#103222).
         detached: wrapped.detached,
         stdio: 'ignore'
       })

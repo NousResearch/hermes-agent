@@ -212,8 +212,7 @@ export async function startRelaunchWaiter(
       buildRelaunchWaiterArgs(options, staging.readyFile),
       // Don't pin the package or the stage dir the waiter deletes.
       os.tmpdir(),
-      process.env,
-      true
+      process.env
     )
 
     child = spawn(wrapped.command, wrapped.args, {

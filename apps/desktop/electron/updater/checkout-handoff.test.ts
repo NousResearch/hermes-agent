@@ -113,9 +113,53 @@ it.each([true, false])(
   }
 )
 
+it('cancels the live Windows wrapper tree when a legacy script misses the claim deadline', async () => {
+  const { root, deps } = handoffFixture(false)
+  fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '')
+  const resolve = updaterProcess.resolveUpdateScriptHandoff
+  vi.spyOn(updaterProcess, 'resolveUpdateScriptHandoff').mockImplementation(dir => resolve(dir, { isWindows: true }))
+  const spawnWrapper = updaterProcess.spawnUpdaterProcess
+  const unref = vi.fn()
+  vi.spyOn(updaterProcess, 'spawnUpdaterProcess').mockImplementation((cmd, args, options) =>
+    spawnWrapper(cmd, args, options, {
+      isWindows: true,
+      spawnProcess: (_cmd, argv, opts) => {
+        expect(opts).toMatchObject({ detached: false, windowsHide: true, stdio: 'ignore' })
+        // start /b returns before the delayed script claims; direct invocation waits.
+        return { pid: 4242, exitCode: argv.includes('start') ? 0 : null, unref }
+      }
+    })
+  )
+  const stop = updaterProcess.killHandoffTree
+  const closed = vi.fn()
+  const cancel = vi.fn(() => {
+    const child = new EventEmitter()
+    child.once('close', closed)
+    setImmediate(() => child.emit('close', 0))
+    return child
+  })
+  vi.spyOn(updaterProcess, 'killHandoffTree').mockImplementation(child =>
+    stop(child, { isWindows: true, spawnProcess: cancel as unknown as typeof spawn })
+  )
+
+  try {
+    const result = await createCheckoutStrategy({ ...deps, isWindows: true, handoffClaimTimeoutMs: 100 }).apply()
+    expect(result).toMatchObject({ ok: false, error: 'updater-spawn-failed' })
+    expect(unref).toHaveBeenCalledOnce()
+    expect(cancel).toHaveBeenCalledWith(
+      expect.stringMatching(/taskkill\.exe$/i),
+      ['/PID', '4242', '/T', '/F'],
+      expect.objectContaining({ windowsHide: true })
+    )
+    expect(closed).toHaveBeenCalledBefore(vi.mocked(deps.startHermes))
+    expect(deps.startHermes).toHaveBeenCalledOnce()
+    expect(deps.quit).not.toHaveBeenCalled()
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
 // #103222: the Windows wrapper must own the hidden console the script shares.
-// Spawned detached it has none, so `start /b` gives PowerShell a visible
-// console whose QuickEdit selection stalls the hand-off before relaunch.
 it('the Windows hand-off wrapper is spawned non-detached so the script shares its hidden console', async (): Promise<void> => {
   const { root, deps } = handoffFixture(false)
   fs.writeFileSync(path.join(root, 'scripts', 'desktop-update', 'windows.ps1'), '')
@@ -141,7 +185,8 @@ it('the Windows hand-off wrapper is spawned non-detached so the script shares it
     expect(await createCheckoutStrategy({ ...deps, isWindows: true }).apply()).toMatchObject({ ok: true })
     expect(spawned).toHaveLength(1)
     expect(spawned[0]).toMatchObject({ command: expect.stringMatching(/\\cmd\.exe$/), detached: false })
-    expect(spawned[0]!.args.slice(0, 6)).toEqual(['/d', '/s', '/c', 'start', '', '/b'])
+    expect(spawned[0]!.args.slice(0, 3)).toEqual(['/d', '/s', '/c'])
+    expect(spawned[0]!.args[3]).toMatch(/\\powershell\.exe$/i)
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
@@ -418,7 +463,7 @@ describe.skipIf(IS_WINDOWS)('protocol 2 hand-off', () => {
     const { root, deps } = handoffFixture(false, fakeHelperScript())
     fs.writeFileSync(path.join(deps.hermesHome, 'helper-verdict'), 'withdrawn')
     mockProtocol2Spawn(deps.hermesHome, 'never')
-    const kill = vi.spyOn(updaterProcess, 'killHandoffTree').mockImplementation(() => {})
+    const kill = vi.spyOn(updaterProcess, 'killHandoffTree').mockResolvedValue(undefined)
 
     try {
       const result = await createCheckoutStrategy({ ...deps, handoffClaimTimeoutMs: 400 }).apply()

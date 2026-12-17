@@ -246,7 +246,8 @@ test('wrapHandoffForDetachedConsole runs the script inside a non-detached hidden
   assert.equal(wrapped.detached, false)
   assert.deepEqual(wrapped.args, other.args)
   assert.equal(wrapped.env.Hermes_Update_Handoff, undefined)
-  assert.deepEqual(wrapped.args.slice(0, 6), ['/d', '/s', '/c', 'start', '', '/b'])
+  assert.deepEqual(wrapped.args.slice(0, 3), ['/d', '/s', '/c'])
+  assert.match(wrapped.args[3]!, /\\powershell\.exe$/i)
   assert.equal(wrapped.args.at(-2), '-EncodedCommand')
   assert.doesNotMatch(wrapped.args.join(' '), /[%&|^<>]/)
   assert.deepEqual(JSON.parse(wrapped.env.HERMES_UPDATE_HANDOFF!), { script: expected, parameters, cwd: root })
@@ -278,7 +279,7 @@ if (!$NoGateway -or $DesktopPid -ne 42 -or $env:HERMES_UPDATE_HANDOFF) { exit 3 
         process.env
       )
       // Off Windows exercise the same encoded launcher without cmd.exe.
-      const result = spawnSync(windows ? wrapped.command : 'pwsh', windows ? wrapped.args : wrapped.args.slice(7), {
+      const result = spawnSync(windows ? wrapped.command : 'pwsh', windows ? wrapped.args : wrapped.args.slice(4), {
         cwd: windows ? wrapped.cwd : os.tmpdir(),
         env: wrapped.env,
         windowsHide: true,

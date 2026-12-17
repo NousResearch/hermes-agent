@@ -14,6 +14,7 @@ import { cn } from '@/lib/utils'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { catalogIcon, CatalogImage } from './catalog-card'
+import { CatalogComponents, useComponentReviewPending } from './catalog-components'
 import { catalogAuthor, type CatalogEntry, type CatalogKind } from './catalog-data'
 import { CatalogDates, CatalogHeaderMeta, CatalogMetadata } from './catalog-metadata'
 
@@ -79,6 +80,8 @@ export function CatalogDetail({
   const redesign = usePortalShell()
   const c = t.catalog
   const root = useRef<HTMLDivElement>(null)
+  // A plugin whose listed contents predate its pin installs only after the user reviews the change.
+  const reviewPending = useComponentReviewPending(entry) && kind === 'plugins'
 
   // In the modal the body (this root's parent) is the scroller; a new entry starts at its top.
   useLayoutEffect(() => {
@@ -105,7 +108,11 @@ export function CatalogDetail({
           src={entry.imageUrl}
         />
       )}
-      <CatalogDetailHeader action={action} dialog={dialog} entry={entry} />
+      <CatalogDetailHeader
+        action={reviewPending && action ? <Badge variant="warn">{c.components.reviewFirst}</Badge> : action}
+        dialog={dialog}
+        entry={entry}
+      />
 
       <p className="whitespace-pre-wrap break-words text-[length:var(--conversation-caption-font-size)] leading-relaxed text-(--ui-text-secondary)">
         {entry.description}
@@ -138,6 +145,8 @@ export function CatalogDetail({
 
       {management}
 
+      {kind === 'plugins' && <CatalogComponents entry={entry} />}
+
       {Boolean(entry.screenshots?.length) && (
         // One lightbox gallery: an open screenshot steps to its siblings.
         <section className="space-y-2" data-lightbox-gallery="">
@@ -161,7 +170,8 @@ export function CatalogDetail({
 
       {[
         [c.tools, entry.tools],
-        [c.hooks, entry.hooks],
+        // "What's inside" lists the hooks when the entry carries an inventory; one list, not two.
+        [c.hooks, kind === 'plugins' && entry.components ? [] : entry.hooks],
         [c.middleware, entry.middleware ?? []],
         [c.requires, entry.requirements]
       ].map(([label, values]) =>

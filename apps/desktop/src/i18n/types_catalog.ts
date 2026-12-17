@@ -71,6 +71,27 @@ export interface CatalogTranslations {
   pinned: string
   snapshotHint: string
   installHint: string
+  /** The plugin inspector's "What's inside" section: the listing's declared inventory. */
+  components: {
+    title: string
+    declared: (sha: string) => string
+    unknown: string
+    notListed: string
+    none: string
+    skills: string
+    mcpServers: string
+    rules: string
+    preview: string
+    hidePreview: string
+    previewLoading: string
+    previewFailed: string
+    previewTruncated: string
+    outdatedTitle: string
+    outdated: (listed: string, pinned: string) => string
+    compare: string
+    reviewedPin: (pinned: string) => string
+    reviewFirst: string
+  }
   results: (count: number) => string
   back: string
   tier: string

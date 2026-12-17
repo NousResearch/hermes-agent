@@ -69,6 +69,29 @@ export const enCatalog: CatalogTranslations = {
   pinned: 'Reviewed commit',
   snapshotHint: 'From the Hermes catalog. Browsing never contacts source repositories.',
   installHint: 'Review the source before installing. Changes apply to new sessions.',
+  components: {
+    title: "What's inside",
+    declared: (sha: string) =>
+      `As listed in the catalog for commit ${sha}. Shown without downloading or running the plugin; the install review reads the actual files.`,
+    unknown:
+      'This catalog entry has no contents list, so which skills, MCP servers or rules the plugin bundles is unknown, not none. The install review reads the plugin before anything is installed.',
+    notListed: 'Not listed (unknown)',
+    none: 'None',
+    skills: 'Skills',
+    mcpServers: 'MCP servers',
+    rules: 'Rules',
+    preview: 'Preview',
+    hidePreview: 'Hide',
+    previewLoading: 'Loading the file from the repository…',
+    previewFailed: "Couldn't load this file. It may be offline or moved; the listing above still applies.",
+    previewTruncated: 'Preview shortened. Open the repository for the full file.',
+    outdatedTitle: 'This list is for an older version',
+    outdated: (listed: string, pinned: string) =>
+      `The contents were listed for commit ${listed}, but the catalog now installs ${pinned}. What's inside may have changed.`,
+    compare: 'Compare the changes',
+    reviewedPin: (pinned: string) => `I reviewed the changes up to ${pinned}`,
+    reviewFirst: 'Review changes first'
+  },
   results: (count: number) => `${count.toLocaleString()} result${count === 1 ? '' : 's'}`,
   back: 'Back to results',
   tier: 'Tier',

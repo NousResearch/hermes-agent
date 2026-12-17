@@ -95,14 +95,7 @@ def maintainer_slug(maintainer: str) -> str:
 
 def readme_url(repo: str, sha: str, subdir: str) -> str:
     """Raw README.md URL at the pinned commit for GitHub/GitLab repos; "" when the forge is unknown."""
-    m = _FORGE_REPO_RE.match(repo)
-    if not m:
-        return ""
-    host, owner, name = m.groups()
-    path = f"{subdir.strip('/')}/README.md" if subdir.strip("/") else "README.md"
-    if host == "github.com":
-        return f"https://raw.githubusercontent.com/{owner}/{name}/{sha}/{path}"
-    return f"https://gitlab.com/{owner}/{name}/-/raw/{sha}/{path}"
+    return _raw_file_url(repo, sha, f"{subdir.strip('/')}/README.md" if subdir.strip("/") else "README.md")
 
 
 def _screenshots(raw, file_name: str, entry: str) -> list[str]:
@@ -127,6 +120,62 @@ def _normalize_capabilities(raw) -> dict:
         "providesHooks": _str_list(raw.get("provides_hooks")),
         "providesMiddleware": _str_list(raw.get("provides_middleware")),
         "requiresEnv": _str_list(raw.get("requires_env")),
+    }
+
+
+def _raw_file_url(repo: str, sha: str, path: str) -> str:
+    """Raw URL of ``path`` at ``sha`` on GitHub/GitLab; "" for other forges."""
+    m = _FORGE_REPO_RE.match(repo)
+    if not m:
+        return ""
+    host, owner, name = m.groups()
+    if host == "github.com":
+        return f"https://raw.githubusercontent.com/{owner}/{name}/{sha}/{path}"
+    return f"https://gitlab.com/{owner}/{name}/-/raw/{sha}/{path}"
+
+
+def _component_files(raw, repo: str, sha: str, subdir: str) -> list[dict] | None:
+    """Listed skills/rules with a preview URL at the commit the listing describes; None when not listed."""
+    if not isinstance(raw, list):
+        return None
+    files = []
+    for item in raw:
+        if not isinstance(item, dict) or not str(item.get("name") or "").strip():
+            continue
+        path = str(item.get("path") or "").strip().strip("/")
+        safe = path and ".." not in path.split("/")
+        full = f"{subdir.strip('/')}/{path}" if subdir.strip("/") else path
+        files.append({
+            "name": str(item["name"]).strip(),
+            "summary": str(item.get("summary") or "").strip(),
+            "path": path,
+            "previewUrl": _raw_file_url(repo, sha, full) if safe else "",
+        })
+    return files
+
+
+def _normalize_components(raw, repo: str, sha: str, subdir: str) -> dict | None:
+    """The listing's inert component manifest, bound to the commit it was read at.
+
+    ``None`` when the entry lists no manifest, and ``None`` per kind the manifest omits:
+    unlisted is unknown, never "has none" (an explicit ``[]`` is "has none").
+    ``current`` is false when the pin moved since the manifest was written.
+    """
+    if not isinstance(raw, dict):
+        return None
+    listed_at = str(raw.get("sha") or "").strip().lower()
+    if not SHA_RE.match(listed_at):
+        return None
+    def names(key: str) -> list[str] | None:
+        return _str_list(raw[key]) if isinstance(raw.get(key), list) else None
+
+    return {
+        "sha": listed_at,
+        "current": listed_at == sha,
+        "skills": _component_files(raw.get("skills"), repo, listed_at, subdir),
+        "rules": _component_files(raw.get("rules"), repo, listed_at, subdir),
+        "hooks": names("hooks"),
+        "mcpServers": names("mcp_servers"),
     }
 
 
@@ -268,6 +317,7 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             "requiresHermes": str(raw.get("requires_hermes") or "").strip(),
             "platforms": _str_list(raw.get("platforms")),
             "capabilities": _normalize_capabilities(raw.get("capabilities")),
+            "components": _normalize_components(raw.get("components"), repo, sha, subdir),
             "docsUrl": _cosmetic(raw.get("docs_url"), _is_https_url, path.name, name, "docs_url"),
             "version": _cosmetic(raw.get("version"), VERSION_RE.match, path.name, name, "version"),
             "image": _cosmetic(raw.get("image"), _is_allowed_image_url, path.name, name, "image"),

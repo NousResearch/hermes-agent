@@ -46,6 +46,7 @@ import { agentCatalogSections, agentCatalogTags, AVAILABLE_PREVIEW } from './age
 import { CatalogAddButton } from './catalog-add-button'
 import { CatalogAlert } from './catalog-alert'
 import { CatalogCard, type CatalogCardVariant } from './catalog-card'
+import { useComponentReviewPending } from './catalog-components'
 import { type CatalogEntry, type CatalogKind, useCatalog } from './catalog-data'
 import { CatalogDetail } from './catalog-detail'
 import { CatalogDetailDialog } from './catalog-detail-dialog'
@@ -254,7 +255,8 @@ function CatalogEntryInstall({
   installing,
   kind,
   labeled,
-  onInstall
+  onInstall,
+  onReview
 }: {
   entry: CatalogEntry
   installed: boolean
@@ -263,7 +265,11 @@ function CatalogEntryInstall({
   kind: CatalogKind
   labeled?: boolean
   onInstall: () => void
+  /** Open the entry's inspector: a plugin whose listed contents predate its pin is reviewed there first. */
+  onReview: () => void
 }) {
+  const reviewPending = useComponentReviewPending(entry) && kind === 'plugins'
+
   return (
     <CatalogAddButton
       disabled={installedPending || installed || (kind === 'skills' && !entry.installIdentifier)}
@@ -271,7 +277,7 @@ function CatalogEntryInstall({
       installing={installing}
       labeled={labeled}
       name={entry.name}
-      onInstall={onInstall}
+      onInstall={reviewPending ? onReview : onInstall}
     />
   )
 }
@@ -1483,11 +1489,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
               onInstall(entry)
             }}
+            onReview={() => openEntry(entry)}
           />
         )
       )
     },
-    [installedPending, isInstalled, isInstalling, kind, onInstall, renderInstalledAction]
+    [installedPending, isInstalled, isInstalling, kind, onInstall, openEntry, renderInstalledAction]
   )
 
   const card = useCallback(

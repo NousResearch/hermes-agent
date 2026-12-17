@@ -435,8 +435,10 @@ def _goal_followup_after_turn(
                 _active_deleg = count_active_delegations(getattr(session.get("agent"), "session_id", None))
             except Exception:
                 _bg_procs = None
-            decision = goal_mgr.evaluate_after_turn(
-                raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+            from hermes_cli.goals import judge_on_agent_route
+            with judge_on_agent_route(session.get("agent")):
+                decision = goal_mgr.evaluate_after_turn(
+                    raw, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
             if verdict_msg := decision.get("message") or "":
                 _emit("status.update", sid, {"kind": "goal", "text": verdict_msg})
             if decision.get("should_continue") and (
@@ -456,7 +458,9 @@ def _after_complete_turn(sid: str, session: dict, st: _TurnRun, raw: Any) -> Non
             loop_mgr = LoopManager(session_id=loop_sid_key)
             loop_state = loop_mgr.state
             if loop_state is not None and loop_state.awaiting_response:
-                loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
+                from hermes_cli.goals import judge_on_agent_route
+                with judge_on_agent_route(session.get("agent")):
+                    loop_decision = loop_mgr.complete_tick(raw if isinstance(raw, str) else "")
                 if loop_msg := loop_decision.get("message") or "":
                     _emit("status.update", sid, {"kind": "loop", "text": loop_msg})
     except Exception as _loop_exc:

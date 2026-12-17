@@ -71,7 +71,6 @@ export function ReviewPane() {
   const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
   const scope = useStore($reviewScope)
-  const rangeReadFailed = useStore($reviewRangeReadFailed)
   // Stage / unstage / revert and the ship bar act on the working tree, so they
   // only apply to the uncommitted scope; branch / last-turn are read-only.
   const isUncommitted = scope === 'uncommitted'
@@ -85,7 +84,6 @@ export function ReviewPane() {
   const revertingAll = revertTarget?.path == null
   // Delay the skeletons so fast loads (most project switches) just blank → content
   // instead of flashing a jarring loading state.
-  const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
   const showDiffSkeleton = useDelayedTrue(diffLoading)
 
   return (
@@ -159,33 +157,7 @@ export function ReviewPane() {
         </RightSidebarSectionHeader>
       )}
 
-      {showChrome && (
-        <>
-          <ReviewPinnedChat />
-          <ReviewScopeRow />
-          {scope === 'range' && rangeReadFailed && !loading && (
-            <Button className="mx-2 self-start" onClick={() => void refreshReview()} size="xs" variant="ghost">
-              <Codicon name="refresh" size="0.75rem" />
-              {t.common.retry}
-            </Button>
-          )}
-        </>
-      )}
-
-      {showChrome ? (
-        hasFiles ? (
-          <ReviewFileTree />
-        ) : showTreeSkeleton ? (
-          <TreeSkeleton />
-        ) : loading || (scope === 'range' && rangeReadFailed) ? (
-          <div className="min-h-0 flex-1" />
-        ) : (
-          <PaneEmptyState label={t.rightSidebar.noDiffs} />
-        )
-      ) : (
-        // No repo at all → same terse empty state, just without the chrome.
-        <PaneEmptyState label={t.rightSidebar.noDiffs} />
-      )}
+      <ReviewListArea hasFiles={hasFiles} loading={loading} showChrome={showChrome} />
 
       {/* Selected file's diff — reuses the shiki-highlighted FileDiffPanel. */}
       {selectedFile && (
@@ -311,4 +283,44 @@ function useLoadedSessionTitle(storedSessionId: null | string): null | string {
   const row = storedSessionId ? loadedSessionRow(storedSessionId) : undefined
 
   return row ? sessionTitle(row) : null
+}
+
+function ReviewListArea({ hasFiles, loading, showChrome }: { hasFiles: boolean; loading: boolean; showChrome: boolean }) {
+  const { t } = useI18n()
+  const scope = useStore($reviewScope)
+  const rangeReadFailed = useStore($reviewRangeReadFailed)
+  const failed = scope === 'range' && rangeReadFailed
+  const showTreeSkeleton = useDelayedTrue(loading && !hasFiles)
+
+  return (
+    <>
+      {showChrome && (
+        <>
+          <ReviewPinnedChat />
+          <ReviewScopeRow />
+          {failed && !loading && (
+            <Button className="mx-2 self-start" onClick={() => void refreshReview()} size="xs" variant="ghost">
+              <Codicon name="refresh" size="0.75rem" />
+              {t.common.retry}
+            </Button>
+          )}
+        </>
+      )}
+
+      {showChrome ? (
+        hasFiles ? (
+          <ReviewFileTree />
+        ) : showTreeSkeleton ? (
+          <TreeSkeleton />
+        ) : loading || failed ? (
+          <div className="min-h-0 flex-1" />
+        ) : (
+          <PaneEmptyState label={t.rightSidebar.noDiffs} />
+        )
+      ) : (
+        // No repo at all → same terse empty state, just without the chrome.
+        <PaneEmptyState label={t.rightSidebar.noDiffs} />
+      )}
+    </>
+  )
 }

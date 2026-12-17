@@ -251,9 +251,13 @@ class TestPackaging:
         return tomllib.loads(content)["project"]["optional-dependencies"]
 
     def test_bedrock_extra_exists(self):
+        from packaging.requirements import Requirement
         extras = self._optional_dependencies()
         assert "bedrock" in extras
-        assert any(dep.startswith("boto3==") for dep in extras["bedrock"])
+        boto3 = [req for req in map(Requirement, extras["bedrock"]) if req.name == "boto3"]
+        assert boto3 and str(boto3[0].specifier).startswith("==")
+        # botocore reads `aws login` (login_session) profiles only with awscrt.
+        assert "crt" in boto3[0].extras
 
     def test_bedrock_is_not_eager_installed_by_all_extra(self):
         extras = self._optional_dependencies()

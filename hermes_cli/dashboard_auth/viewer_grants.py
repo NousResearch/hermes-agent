@@ -28,6 +28,9 @@ revocation is lost to another's write, and every check re-reads the file when it
 fails closed: a change that cannot be saved raises :class:`PersistenceError` (a revoke is then not
 reported done; a sign-in or refresh hands out nothing), and a store that cannot be read refuses every
 grant token instead of guessing which were revoked.
+While a process holds live sockets under any grant, one daemon thread re-checks the file every
+``_REVOKE_POLL_INTERVAL`` seconds, so a revoke written elsewhere closes them with no request here;
+the thread exits once no live socket is left and keeps no reference to a closed event loop.
 
 A credential every device shares (the deployment session token, the loopback browser credential)
 is never a grant: revoking it would sign every device out, so :func:`provider_capabilities` says so
@@ -68,6 +71,9 @@ _LOCK_TIMEOUT = 10.0
 _STORE_VERSION = 2
 #: Last-contact updates reach the file at most this often per grant.
 _CONTACT_WRITE_INTERVAL = 60
+#: While this process holds a live socket under a grant, how often the file is checked for a
+#: revocation another process wrote, so that socket closes without waiting for a request here.
+_REVOKE_POLL_INTERVAL = 2.0
 #: Shared credentials: one secret every device holds, so no single device can be revoked.
 _SHARED_PROVIDERS = {
     "session-token": "Every device signs in with the same deployment session token, so one device "
@@ -484,20 +490,77 @@ def track_socket(ws, grant_id: Optional[str]) -> None:
         return
     with _lock:
         try:
-            grant = _store_locked(ws).grants.get(grant_id)
+            store = _store_locked(ws)
+            grant = store.grants.get(grant_id)
         except PersistenceError as exc:  # whether this device was revoked is unknown: close it
             _log.error("Closing a device socket: %s", exc)
             _close_on(ws, loop)
             return
         if grant is None:
             return
-        for key in [k for k, (ref, _l) in grant.sockets.items() if ref() is None]:
-            del grant.sockets[key]
+        _live_sockets_locked(grant)
         grant.sockets[id(ws)] = (weakref.ref(ws), loop)
         grant.last_contact = int(time.time())
         revoked = bool(grant.revoked_at)
+        if not revoked and store.path is not None:
+            _watch_locked()
     if revoked:
         _close_on(ws, loop)
+
+
+def _socket_ended(ws) -> bool:
+    from starlette.websockets import WebSocketState
+
+    if getattr(ws, "closed", False):  # web_session_sockets._TrackedPluginSocket
+        return True
+    return WebSocketState.DISCONNECTED in (getattr(ws, "application_state", None),
+                                           getattr(ws, "client_state", None))
+
+
+def _live_sockets_locked(grant: _Grant) -> int:
+    """Drop *grant*'s sockets that are gone, ended, or whose event loop closed (so no closed loop
+    stays referenced); returns how many remain."""
+    for key, (ref, loop) in list(grant.sockets.items()):
+        ws = ref()
+        if ws is None or loop.is_closed() or _socket_ended(ws):
+            del grant.sockets[key]
+    return len(grant.sockets)
+
+
+_poller: Optional[threading.Thread] = None
+
+
+def _watch_locked() -> None:
+    """Start the revocation poller unless it runs (a fork leaves a dead handle: start anew)."""
+    global _poller
+    if _poller is None or not _poller.is_alive():
+        _poller = threading.Thread(target=_poll_revocations, name="viewer-grants-revocations", daemon=True)
+        _poller.start()
+
+
+def _poll_revocations() -> None:
+    """Re-read each store holding live sockets so a revoke another process wrote closes them
+    (``_merge_locked``); exit once none is left. Clearing ``_poller`` under the lock it checks under
+    means a socket tracked after the last pass starts a new thread."""
+    global _poller
+    while True:
+        time.sleep(_REVOKE_POLL_INTERVAL)
+        with _lock:
+            watched = [s for s in _stores.values() if s.path is not None
+                       and sum(_live_sockets_locked(g) for g in s.grants.values() if not g.revoked_at)]
+            if not watched:
+                if _poller is threading.current_thread():
+                    _poller = None
+                return
+            for store in watched:
+                try:
+                    with _file_locked(store):
+                        _sync_locked(store)
+                except PersistenceError as exc:
+                    _log.error("Closing device sockets: %s", exc)
+                    for grant in store.grants.values():
+                        for ws, loop in _end_live_locked(grant):
+                            _close_on(ws, loop)
 
 
 async def _close(ws) -> None:
@@ -511,7 +574,12 @@ async def _close(ws) -> None:
 def _close_on(ws, loop) -> bool:
     if loop.is_closed():
         return False
-    asyncio.run_coroutine_threadsafe(_close(ws), loop)
+    coro = _close(ws)
+    try:
+        asyncio.run_coroutine_threadsafe(coro, loop)
+    except RuntimeError:  # the loop closed after the check (poller thread): nothing left to close
+        coro.close()
+        return False
     return True
 
 

@@ -135,7 +135,7 @@ def test_a_revoked_phone_stays_out_after_a_restart_and_the_laptop_stays_in(gated
 
     store = app.state.webapp_home / grants.STORE_PATH
     assert os.stat(store).st_mode & 0o777 == 0o600
-    on_disk = store.read_text()
+    on_disk = store.read_text(encoding="utf-8")
     assert not any(t in on_disk for t in (phone_at, phone_rt, laptop_at, laptop_rt))
 
     _restart(gated)
@@ -315,10 +315,10 @@ def test_revoking_a_browser_closes_its_plugin_socket_and_refuses_its_plugin_tick
             assert _close_code(k_ws, 2.0) == 4401
             d_ws.send_text("still here")
             assert d_ws.receive_json() == {"echo": "still here"}
-        runs = entered.read_text()
+        runs = entered.read_text(encoding="utf-8")
         assert _dial_code(gated.browser(), url, headers=dict(origin),
                           subprotocols=_plugin_protocols(k_unused)) == 4401
-        assert entered.read_text() == runs  # refused at the gate: the plugin never saw it
+        assert entered.read_text(encoding="utf-8") == runs  # refused at the gate: the plugin never saw it
         assert _dial_code(desk, url, headers=dict(origin), subprotocols=_plugin_protocols(mint(desk))) is None
     finally:
         web_server.app.router.routes[:] = routes
@@ -410,3 +410,83 @@ def _real_dial(port, url):
                        open_timeout=10)
     except InvalidStatus as refused:
         return refused.response.status_code
+
+
+_REVOKE_ELSEWHERE = """
+import sys
+from types import SimpleNamespace
+from pathlib import Path
+from hermes_cli.dashboard_auth import viewer_grants
+app = SimpleNamespace(state=SimpleNamespace(webapp_home=Path(sys.argv[1])))
+gid = next(r["id"] for r in viewer_grants.inventory(app) if r["device"] == sys.argv[2])
+print(viewer_grants.revoke(app, gid))
+"""
+
+
+def _revoke_in_another_process(home, device):
+    """Revoke *device* the way a dashboard beside the gateway does: its own process, same home."""
+    import subprocess
+    import sys
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    done = subprocess.run([sys.executable, "-c", _REVOKE_ELSEWHERE, str(home), device], cwd=root,
+                          capture_output=True, text=True, encoding="utf-8", timeout=60,
+                          stdin=subprocess.DEVNULL, check=False)
+    assert done.returncode == 0, done.stderr
+    assert "'closed_sockets': 0" in done.stdout  # that process held none of these sockets
+
+
+def _wait_for(predicate, seconds=5.0):
+    deadline = time.monotonic() + seconds
+    while not predicate():
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def test_a_revoke_written_by_another_process_closes_this_ones_socket_with_no_request(
+        gated, grants, monkeypatch):
+    monkeypatch.setattr(grants, "_REVOKE_POLL_INTERVAL", 0.2, raising=False)
+    phone_at, _ = _sign_in_as(gated, monkeypatch, "Pixel phone", 0)
+    laptop_at, _ = _sign_in_as(gated, monkeypatch, "Work laptop", 7)
+    with gated.browser().websocket_connect(f"ws://hermes.lan:9120/api/ws?token={quote(laptop_at)}") as laptop, \
+            gated.browser().websocket_connect(f"ws://hermes.lan:9120/api/ws?token={quote(phone_at)}") as phone:
+        assert _close_code(phone, 0.2) is None
+        _revoke_in_another_process(gated.server.app.state.webapp_home, "Pixel phone")
+        # No request reaches this process: the poller alone sees the file change.
+        assert _close_code(phone, 5.0) == 4401
+        assert _close_code(laptop, 0.5) is None
+        assert grants._poller is not None and grants._poller.is_alive()  # the laptop is still watched
+    # Every socket ended: the poller exits and holds no socket or event loop.
+    assert _wait_for(lambda: grants._poller is None)
+    with grants._lock:
+        held = [s for st in grants._stores.values() for g in st.grants.values() for s in g.sockets.values()]
+    assert held == []
+
+
+def test_the_poller_drops_sockets_whose_loop_closed_and_exits(grants, tmp_path, monkeypatch):
+    import asyncio
+    import threading
+    from types import SimpleNamespace as NS
+    monkeypatch.setattr(grants, "_REVOKE_POLL_INTERVAL", 0.2)
+    app = NS(state=NS(webapp_home=tmp_path))
+    session = NS(provider="stub", access_token="at-1", refresh_token="rt-1", email="a@b", display_name="",
+                 user_id="u")
+    gid = grants.issue(NS(scope={"app": app}, headers={}, client=None), session, kind="browser")
+    from hermes_cli.web_session_sockets import _TrackedPluginSocket
+    ws = _TrackedPluginSocket(send=None, scope={"app": app})  # a plugin socket's tracked handle
+    loop = asyncio.new_event_loop()
+    try:
+        async def opened():
+            grants.track_socket(ws, gid)
+        loop.run_until_complete(opened())
+        poller = grants._poller
+        assert poller is not None and poller.is_alive()
+    finally:
+        loop.close()  # the server's loop went away with the socket still referenced
+    assert _wait_for(lambda: grants._poller is None)
+    poller.join(timeout=2.0)
+    assert not poller.is_alive()
+    assert grants._stores[tmp_path].grants[gid].sockets == {}
+    assert not [t for t in threading.enumerate() if t.name == "viewer-grants-revocations"]

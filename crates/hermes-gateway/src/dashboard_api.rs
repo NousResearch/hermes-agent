@@ -116,6 +116,8 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
         .route("/api/sessions/{id}/messages", get(session_messages))
         .route("/api/sessions/{id}/fork", post(fork_session))
         .route("/api/sessions/{id}/model", post(set_session_model))
+        .route("/api/sessions/{id}/compact", post(compact_session))
+        .route("/api/sessions/{id}/undo", post(undo_session))
         .route("/api/jobs", get(list_jobs).post(create_job))
         .route("/api/jobs/{id}", delete(delete_job))
         .route("/api/jobs/{id}/runs", get(job_runs))
@@ -500,6 +502,8 @@ async fn capabilities() -> Response {
                 "/api/sessions/{id}/messages",
                 "/api/sessions/{id}/fork",
                 "/api/sessions/{id}/model",
+                "/api/sessions/{id}/compact",
+                "/api/sessions/{id}/undo",
                 "/api/jobs",
                 "/api/jobs/{id}",
                 "/api/jobs/{id}/runs",
@@ -671,6 +675,124 @@ async fn set_session_model(
             crate::server::error_response(StatusCode::CONFLICT, "Conflict")
         }
         Err(error) => store_failure(&error),
+    }
+}
+
+async fn prepare_session_action(
+    state: &RuntimeState,
+    id: &str,
+) -> Result<(SessionId, tokio::sync::OwnedSemaphorePermit), Response> {
+    if crate::server::shutdown_requested(state.shutdown.as_ref()) {
+        return Err(crate::server::error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Gateway is shutting down",
+        ));
+    }
+    let session_id = parse_session_id(id)?;
+    enforce_managed_write(state).await?;
+    let Ok(turn_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
+        return Err(crate::server::error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many concurrent turns",
+        ));
+    };
+    let store = Arc::clone(&state.store);
+    let lookup_id = session_id.clone();
+    match crate::server::run_blocking_storage(&state.storage_permits, move || {
+        Ok(store.get_session(&lookup_id)?.is_some())
+    })
+    .await
+    {
+        Ok(true) => Ok((session_id, turn_permit)),
+        Ok(false) => Err(crate::server::error_response(
+            StatusCode::NOT_FOUND,
+            "Session not found",
+        )),
+        Err(error) => Err(store_failure(&error)),
+    }
+}
+
+async fn compact_session(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (session_id, _turn_permit) = match prepare_session_action(&state, &id).await {
+        Ok(ready) => ready,
+        Err(response) => return response,
+    };
+    let (_cancel_tx, cancel_rx) = if let Some(shutdown) = state.shutdown.as_ref() {
+        (None, shutdown.clone())
+    } else {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        (Some(tx), rx)
+    };
+    match state.agent.compact_session(&session_id, cancel_rx).await {
+        Ok(summary) => (
+            StatusCode::OK,
+            Json(json!({
+                "session_id": session_id.0,
+                "compressed": summary.compressed,
+                "before_messages": summary.before_messages,
+                "after_messages": summary.after_messages,
+            })),
+        )
+            .into_response(),
+        Err(HermesError::Conflict(_)) => crate::server::error_response(
+            StatusCode::CONFLICT,
+            "Session is busy or changed concurrently",
+        ),
+        Err(HermesError::NotFound(_)) => {
+            crate::server::error_response(StatusCode::NOT_FOUND, "Session not found")
+        }
+        Err(HermesError::Validation(_)) => crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Session compaction is unavailable",
+        ),
+        Err(HermesError::Cancelled(_)) => {
+            crate::server::error_response(StatusCode::CONFLICT, "Session compaction cancelled")
+        }
+        Err(other) => store_failure(&other),
+    }
+}
+
+async fn undo_session(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let (session_id, _turn_permit) = match prepare_session_action(&state, &id).await {
+        Ok(ready) => ready,
+        Err(response) => return response,
+    };
+    match state.agent.rollback_latest_checkpoint(&session_id).await {
+        Ok(Some(turn)) => (
+            StatusCode::OK,
+            Json(json!({
+                "session_id": session_id.0,
+                "restored": true,
+                "turn": turn,
+            })),
+        )
+            .into_response(),
+        Ok(None) => (
+            StatusCode::OK,
+            Json(json!({
+                "session_id": session_id.0,
+                "restored": false,
+                "turn": null,
+            })),
+        )
+            .into_response(),
+        Err(HermesError::Conflict(_)) => {
+            crate::server::error_response(StatusCode::CONFLICT, "Session is busy")
+        }
+        Err(HermesError::NotFound(_)) => {
+            crate::server::error_response(StatusCode::NOT_FOUND, "Checkpoint or session not found")
+        }
+        Err(HermesError::Validation(_)) => crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Checkpoint rollback is unavailable",
+        ),
+        Err(other) => store_failure(&other),
     }
 }
 
@@ -1312,7 +1434,7 @@ mod tests {
 
     use super::*;
     use crate::server::{
-        EventSender, GatewayAgent, TestRouterOptions, TurnOutput,
+        CompactSummary, EventSender, GatewayAgent, TestRouterOptions, TurnOutput,
         build_router_for_test_with_options,
     };
 
@@ -2370,6 +2492,10 @@ mod tests {
     }
 
     type SkillCatalogTuple = (String, String, Option<String>);
+    type CompactHandler = Box<
+        dyn Fn(&SessionId, watch::Receiver<bool>) -> HermesResult<CompactSummary> + Send + Sync,
+    >;
+    type UndoHandler = Box<dyn Fn(&SessionId) -> HermesResult<Option<u64>> + Send + Sync>;
 
     struct ConfigurableAgent {
         model: RwLock<String>,
@@ -2377,6 +2503,8 @@ mod tests {
         skills: Vec<SkillCatalogTuple>,
         skills_error: Mutex<Option<HermesError>>,
         next_error: Mutex<Option<HermesError>>,
+        compact_handler: Mutex<Option<CompactHandler>>,
+        undo_handler: Mutex<Option<UndoHandler>>,
     }
 
     impl ConfigurableAgent {
@@ -2387,12 +2515,34 @@ mod tests {
                 skills: Vec::new(),
                 skills_error: Mutex::new(None),
                 next_error: Mutex::new(None),
+                compact_handler: Mutex::new(None),
+                undo_handler: Mutex::new(None),
             }
         }
 
         fn with_skills(mut self, skills: Vec<SkillCatalogTuple>) -> Self {
             self.skills = skills;
             self
+        }
+
+        fn set_compact_result(&self, result: HermesResult<CompactSummary>) {
+            let slot = Mutex::new(Some(result));
+            *self.compact_handler.lock().unwrap() = Some(Box::new(move |_id, _cancel| {
+                slot.lock().unwrap().take().unwrap_or_else(|| {
+                    Err(HermesError::Validation(
+                        "no queued compact result".to_owned(),
+                    ))
+                })
+            }));
+        }
+
+        fn set_undo_result(&self, result: HermesResult<Option<u64>>) {
+            let slot = Mutex::new(Some(result));
+            *self.undo_handler.lock().unwrap() = Some(Box::new(move |_id| {
+                slot.lock().unwrap().take().unwrap_or_else(|| {
+                    Err(HermesError::Validation("no queued undo result".to_owned()))
+                })
+            }));
         }
     }
 
@@ -2433,12 +2583,54 @@ mod tests {
             }
             Ok(self.skills.clone())
         }
+
+        async fn compact_session(
+            &self,
+            session_id: &SessionId,
+            cancel: watch::Receiver<bool>,
+        ) -> HermesResult<CompactSummary> {
+            let handler = self.compact_handler.lock().unwrap().take();
+            match handler {
+                Some(handler) => handler(session_id, cancel),
+                None => Err(HermesError::Validation(
+                    "session compaction is not supported by this backend".to_owned(),
+                )),
+            }
+        }
+
+        async fn rollback_latest_checkpoint(
+            &self,
+            session_id: &SessionId,
+        ) -> HermesResult<Option<u64>> {
+            let handler = self.undo_handler.lock().unwrap().take();
+            match handler {
+                Some(handler) => handler(session_id),
+                None => Err(HermesError::Validation(
+                    "checkpoint rollback is not supported by this backend".to_owned(),
+                )),
+            }
+        }
     }
 
     async fn spawn_agent_fixture(
         agent: Arc<dyn GatewayAgent>,
         bearer_token: Option<&str>,
         attach_home: bool,
+    ) -> DashboardFixture {
+        spawn_agent_fixture_with_options(
+            agent,
+            bearer_token,
+            attach_home,
+            TestRouterOptions::default(),
+        )
+        .await
+    }
+
+    async fn spawn_agent_fixture_with_options(
+        agent: Arc<dyn GatewayAgent>,
+        bearer_token: Option<&str>,
+        attach_home: bool,
+        mut options: TestRouterOptions,
     ) -> DashboardFixture {
         let home = tempdir().unwrap();
         let store = Arc::new(StateStore::open_in_memory().unwrap());
@@ -2447,18 +2639,11 @@ mod tests {
         let pairing = Arc::new(Mutex::new(
             PairingGate::new(b"dashboard-test-pairing").unwrap(),
         ));
-        let (router, _, _) = build_router_for_test_with_options(
-            agent,
-            Arc::clone(&pairing),
-            TestRouterOptions {
-                bearer_token: bearer_token.map(|token| Zeroizing::new(token.to_owned())),
-                store: Some(Arc::clone(&store)),
-                hermes_home: attach_home.then(|| home.path().to_path_buf()),
-                config: GatewayConfig::default(),
-                ..TestRouterOptions::default()
-            },
-        )
-        .unwrap();
+        options.bearer_token = bearer_token.map(|token| Zeroizing::new(token.to_owned()));
+        options.store = Some(Arc::clone(&store));
+        options.hermes_home = attach_home.then(|| home.path().to_path_buf());
+        let (router, _, _) =
+            build_router_for_test_with_options(agent, Arc::clone(&pairing), options).unwrap();
         let (base, server) = spawn_router(router).await;
         DashboardFixture {
             base,
@@ -2954,5 +3139,356 @@ mod tests {
             })
         );
         live_fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn dashboard_compact_and_undo_enforce_guards_and_default_unsupported() {
+        let fixture = dashboard_fixture().await;
+        let client = test_client();
+
+        let caps: Value = client
+            .get(format!("{}/v1/capabilities", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let endpoints = caps["endpoints"].as_array().unwrap();
+        assert!(
+            endpoints
+                .iter()
+                .any(|item| item == "/api/sessions/{id}/compact")
+        );
+        assert!(
+            endpoints
+                .iter()
+                .any(|item| item == "/api/sessions/{id}/undo")
+        );
+
+        let actions = [
+            ("compact", "Session compaction is unavailable"),
+            ("undo", "Checkpoint rollback is unavailable"),
+        ];
+        for (action, expected_unsupported) in actions {
+            let url = format!(
+                "{}/api/sessions/{}/{action}",
+                fixture.base, fixture.session.id.0
+            );
+            assert_eq!(
+                client
+                    .post(&url)
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                client
+                    .post(&url)
+                    .bearer_auth("dashboard-token")
+                    .header(axum::http::header::ORIGIN, "https://evil.example")
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(
+                client
+                    .post(&url)
+                    .bearer_auth("dashboard-token")
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::UNSUPPORTED_MEDIA_TYPE
+            );
+            assert_eq!(
+                client
+                    .post(format!("{}/api/sessions/current/{action}", fixture.base))
+                    .bearer_auth("dashboard-token")
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::BAD_REQUEST
+            );
+            assert_eq!(
+                client
+                    .post(format!("{}/api/sessions/missing/{action}", fixture.base))
+                    .bearer_auth("dashboard-token")
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NOT_FOUND
+            );
+            let unsupported = client
+                .post(&url)
+                .bearer_auth("dashboard-token")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(unsupported.status(), StatusCode::BAD_REQUEST);
+            let body: Value = unsupported.json().await.unwrap();
+            assert_eq!(body["error"]["message"], expected_unsupported);
+        }
+
+        std::fs::write(fixture.home.path().join(".managed"), b"managed").unwrap();
+        for (action, _) in actions {
+            let url = format!(
+                "{}/api/sessions/{}/{action}",
+                fixture.base, fixture.session.id.0
+            );
+            assert_eq!(
+                client
+                    .post(&url)
+                    .bearer_auth("dashboard-token")
+                    .json(&json!({}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::CONFLICT
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_compact_and_undo_enforce_permits_and_shutdown() {
+        let client = test_client();
+        let actions = ["compact", "undo"];
+        let saturated = spawn_agent_fixture_with_options(
+            Arc::new(DashboardAgent),
+            Some("dashboard-token"),
+            true,
+            TestRouterOptions {
+                max_concurrent_turns_global: 0,
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let shutting_down = spawn_agent_fixture_with_options(
+            Arc::new(DashboardAgent),
+            Some("dashboard-token"),
+            true,
+            TestRouterOptions {
+                shutdown: Some(shutdown_rx),
+                ..TestRouterOptions::default()
+            },
+        )
+        .await;
+        shutdown_tx.send(true).unwrap();
+
+        for action in actions {
+            let resp_429 = client
+                .post(format!(
+                    "{}/api/sessions/{}/{action}",
+                    saturated.base, saturated.session.id.0
+                ))
+                .bearer_auth("dashboard-token")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp_429.status(), StatusCode::TOO_MANY_REQUESTS);
+            let resp_503 = client
+                .post(format!(
+                    "{}/api/sessions/{}/{action}",
+                    shutting_down.base, shutting_down.session.id.0
+                ))
+                .bearer_auth("dashboard-token")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp_503.status(), StatusCode::SERVICE_UNAVAILABLE);
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_compact_maps_outcomes_and_redacts_errors() {
+        let agent = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let fixture = spawn_agent_fixture(
+            Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+            Some("dashboard-token"),
+            true,
+        )
+        .await;
+        let client = test_client();
+        let sid = fixture.session.id.0.clone();
+        let compact_url = format!("{}/api/sessions/{sid}/compact", fixture.base);
+
+        // Verify cancel receiver stays open (sender not dropped) when shutdown is None.
+        *agent.compact_handler.lock().unwrap() = Some(Box::new(|_id, cancel| {
+            assert!(!crate::server::shutdown_requested(Some(&cancel)));
+            Ok(CompactSummary {
+                compressed: true,
+                before_messages: 12,
+                after_messages: 4,
+            })
+        }));
+        let compressed = client
+            .post(&compact_url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(compressed.status(), StatusCode::OK);
+        assert_eq!(
+            compressed.json::<Value>().await.unwrap(),
+            json!({
+                "session_id": sid,
+                "compressed": true,
+                "before_messages": 12,
+                "after_messages": 4,
+            })
+        );
+
+        agent.set_compact_result(Ok(CompactSummary {
+            compressed: false,
+            before_messages: 2,
+            after_messages: 2,
+        }));
+        let noop = client
+            .post(&compact_url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(noop.status(), StatusCode::OK);
+        assert_eq!(noop.json::<Value>().await.unwrap()["compressed"], false);
+
+        for (err, status, expected_msg) in [
+            (
+                HermesError::Conflict("secret-busy-123".to_owned()),
+                StatusCode::CONFLICT,
+                "Session is busy or changed concurrently",
+            ),
+            (
+                HermesError::NotFound("secret-nf".to_owned()),
+                StatusCode::NOT_FOUND,
+                "Session not found",
+            ),
+            (
+                HermesError::Validation("secret-val".to_owned()),
+                StatusCode::BAD_REQUEST,
+                "Session compaction is unavailable",
+            ),
+            (
+                HermesError::Cancelled("secret-can".to_owned()),
+                StatusCode::CONFLICT,
+                "Session compaction cancelled",
+            ),
+            (
+                HermesError::Storage("secret-db-path".to_owned()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            ),
+        ] {
+            agent.set_compact_result(Err(err));
+            let resp = client
+                .post(&compact_url)
+                .bearer_auth("dashboard-token")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status);
+            let text = resp.text().await.unwrap();
+            assert!(!text.contains("secret-"), "{text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["error"]["message"], expected_msg);
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_undo_maps_outcomes_and_redacts_errors() {
+        let agent = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let fixture = spawn_agent_fixture(
+            Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+            Some("dashboard-token"),
+            true,
+        )
+        .await;
+        let client = test_client();
+        let sid = fixture.session.id.0.clone();
+        let undo_url = format!("{}/api/sessions/{sid}/undo", fixture.base);
+
+        agent.set_undo_result(Ok(Some(7)));
+        let restored = client
+            .post(&undo_url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(restored.status(), StatusCode::OK);
+        assert_eq!(
+            restored.json::<Value>().await.unwrap(),
+            json!({ "session_id": sid, "restored": true, "turn": 7 })
+        );
+
+        agent.set_undo_result(Ok(None));
+        let empty = client
+            .post(&undo_url)
+            .bearer_auth("dashboard-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::OK);
+        assert_eq!(
+            empty.json::<Value>().await.unwrap(),
+            json!({ "session_id": sid, "restored": false, "turn": null })
+        );
+
+        for (err, status, expected_msg) in [
+            (
+                HermesError::Conflict("secret-undo-busy".to_owned()),
+                StatusCode::CONFLICT,
+                "Session is busy",
+            ),
+            (
+                HermesError::NotFound("secret-cp".to_owned()),
+                StatusCode::NOT_FOUND,
+                "Checkpoint or session not found",
+            ),
+            (
+                HermesError::Validation("secret-cp-val".to_owned()),
+                StatusCode::BAD_REQUEST,
+                "Checkpoint rollback is unavailable",
+            ),
+            (
+                HermesError::Io(std::io::Error::other("/var/secret/repo")),
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal server error",
+            ),
+        ] {
+            agent.set_undo_result(Err(err));
+            let resp = client
+                .post(&undo_url)
+                .bearer_auth("dashboard-token")
+                .json(&json!({}))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), status);
+            let text = resp.text().await.unwrap();
+            assert!(!text.contains("secret"), "{text}");
+            let body: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(body["error"]["message"], expected_msg);
+        }
     }
 }

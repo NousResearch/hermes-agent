@@ -677,6 +677,17 @@ pub(crate) struct TurnOutput {
     pub(crate) usage: TokenUsage,
 }
 
+/// Summary returned by `GatewayAgent::compact_session`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CompactSummary {
+    /// Whether the transcript was actually compacted.
+    pub compressed: bool,
+    /// Message count before compaction.
+    pub before_messages: usize,
+    /// Message count after compaction.
+    pub after_messages: usize,
+}
+
 #[async_trait]
 pub(crate) trait GatewayAgent: Send + Sync {
     async fn execute_turn(
@@ -745,6 +756,27 @@ pub(crate) trait GatewayAgent: Send + Sync {
     /// Implementations must omit filesystem paths and skill bodies.
     fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
         Ok(Vec::new())
+    }
+
+    /// Compact one session's transcript on demand.
+    async fn compact_session(
+        &self,
+        _session_id: &SessionId,
+        _cancel: watch::Receiver<bool>,
+    ) -> HermesResult<CompactSummary> {
+        Err(HermesError::Validation(
+            "session compaction is not supported by this backend".to_owned(),
+        ))
+    }
+
+    /// Roll back the workspace to the latest checkpoint for `session_id`, returning its turn number.
+    async fn rollback_latest_checkpoint(
+        &self,
+        _session_id: &SessionId,
+    ) -> HermesResult<Option<u64>> {
+        Err(HermesError::Validation(
+            "checkpoint rollback is not supported by this backend".to_owned(),
+        ))
     }
 }
 
@@ -856,6 +888,45 @@ impl GatewayAgent for AIAgent {
 
     fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
         AIAgent::skills_catalog(self)
+    }
+
+    async fn compact_session(
+        &self,
+        session_id: &SessionId,
+        cancel: watch::Receiver<bool>,
+    ) -> HermesResult<CompactSummary> {
+        let outcome = AIAgent::compact_session(self, session_id, cancel).await?;
+        Ok(CompactSummary {
+            compressed: outcome.compressed,
+            before_messages: outcome.before_messages,
+            after_messages: outcome.after_messages,
+        })
+    }
+
+    async fn rollback_latest_checkpoint(
+        &self,
+        session_id: &SessionId,
+    ) -> HermesResult<Option<u64>> {
+        let Some(checkpoints) = self.checkpoints() else {
+            return Err(HermesError::Validation(
+                "checkpoints are not configured for this workspace".to_owned(),
+            ));
+        };
+        let latest = checkpoints
+            .list(&self.agent_config().workspace_root, session_id.as_str())
+            .await?
+            .into_iter()
+            .max_by(|left, right| {
+                left.turn
+                    .cmp(&right.turn)
+                    .then_with(|| left.created_at_epoch_secs.cmp(&right.created_at_epoch_secs))
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+        let Some(latest) = latest else {
+            return Ok(None);
+        };
+        let restored = self.rollback_checkpoint(session_id, &latest.id).await?;
+        Ok(Some(restored.turn))
     }
 }
 

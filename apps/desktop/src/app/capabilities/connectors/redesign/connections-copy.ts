@@ -95,7 +95,7 @@ export interface ConnectionsCopy {
     statusNotConnected: string
     title: string
   }
-  page: { appsTab: string; subtitle: string; title: string }
+  page: { appsTab: string; emptyTitle: string; subtitle: string; title: string }
   /** A model provider's app (ChatGPT): signing in adds its models to the model picker. */
   provider: {
     account: (name: string) => string
@@ -334,6 +334,7 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'No apps available yet',
     subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },

@@ -123,6 +123,7 @@ export const fr: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Applis',
+    emptyTitle: 'Aucune appli disponible pour le moment',
     subtitle: 'Les applis et outils que Hermes peut utiliser pour vous.',
     title: 'Connexions'
   },
@@ -393,6 +394,7 @@ export const de: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'Noch keine Apps verfügbar',
     subtitle: 'Apps und Werkzeuge, die Hermes für dich nutzen kann.',
     title: 'Verbindungen'
   },
@@ -665,6 +667,7 @@ export const es: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
+    emptyTitle: 'Aún no hay apps disponibles',
     subtitle: 'Las apps y herramientas que Hermes puede usar por ti.',
     title: 'Conexiones'
   },

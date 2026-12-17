@@ -256,6 +256,39 @@ afterEach(() => {
 })
 
 describe('ConnectionsView directory', () => {
+  it('distinguishes an empty directory from an unmatched search', () => {
+    renderDirectory({ cards: [] })
+
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+    expect(screen.getByText('No apps available yet')).toBeTruthy()
+
+    const search = screen.getByRole('textbox', { name: 'Search for apps and keywords' })
+    fireEvent.change(search, { target: { value: 'slack' } })
+
+    expect(screen.queryByText('No apps available yet')).toBeNull()
+    expect(screen.getByText(/Nothing matches “slack”/)).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear all' }))
+
+    expect(screen.getByText('No apps available yet')).toBeTruthy()
+    expect(screen.queryByText('No connections match')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+  })
+
+  it('does not blame filters when the last app leaves an open category', () => {
+    const view = renderDirectory()
+    fireEvent.click(within(sectionFor('Work & productivity')).getByRole('button', { name: 'See all 3' }))
+
+    view.rerender(
+      <I18nProvider>
+        <DirectoryHarness cards={[FIGMA]} />
+      </I18nProvider>
+    )
+
+    expect(screen.getByRole('heading', { level: 1, name: 'Work & productivity' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Clear all' })).toBeNull()
+    expect(screen.getByText('No apps available yet')).toBeTruthy()
+  })
+
   it('leads with Connected then Suggested, and previews categories in Simple order', () => {
     renderDirectory()
 

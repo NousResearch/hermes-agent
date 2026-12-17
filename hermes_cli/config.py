@@ -2119,7 +2119,7 @@ def save_config(
                 normalized = _strip_default_values(normalized, DEFAULT_CONFIG, preserve_keys=effective_preserve_keys)
 
             _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
-            note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+            note_first_stamp(config_path.parent, _raw_for_paths, normalized, preserve_keys=preserve_keys)
             from hermes_cli.config_backups import backup_before_shrink
             backup_before_shrink(config_path, canonical_raw, normalized)
             normalized = EmptyConfigRead.carry(source_config, normalized)
@@ -2504,19 +2504,11 @@ def get_env_value(key: str) -> Optional[str]:
 
 
 def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
-    """Resolve a Hermes-managed credential preferring ``~/.hermes/.env`` over ``os.environ``, so a
-    deliberate .env edit beats a stale value inherited from the parent shell.
-
-    An unresolved ``op://`` reference left in .env yields to the already-resolved value from the
-    active secret scope (set by the 1Password secret source) — otherwise a provider auth attempt
-    would receive a URL instead of a key. Same carve-out as
-    ``agent.credential_pool.get_env_prefer_dotenv``."""
-    raw = load_env().get(key) or ""
-    if str(raw).lstrip().startswith("op://"):
-        scoped = _scoped_environ_get(key)
-        if scoped:
-            return scoped
-    return raw or _scoped_environ_get(key)
+    """``key`` from the current profile's secret snapshot (``hermes_cli.secret_snapshot``: the load's precedence,
+    so a deliberate ``.env`` edit beats a stale value inherited from the parent shell); else the scoped environ."""
+    from hermes_cli.secret_snapshot import current_profile_secret_snapshot, prefer_profile_value
+    load_env()  # notes the profile's redaction policy for the log formatter (``_note_policy``)
+    return prefer_profile_value(key, current_profile_secret_snapshot().values, _scoped_environ_get)
 
 
 # ---- Config display ----

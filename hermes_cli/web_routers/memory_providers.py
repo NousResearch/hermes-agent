@@ -23,7 +23,9 @@ from hermes_cli.web_server_memory import (
 )
 from hermes_cli.web_models import MemoryProviderConfigUpdate, MemoryProviderSetupRequest
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK
-from hermes_cli.web_routers._common import scoped_to_thread
+from hermes_cli.web_routers._common import (
+    config_write_allowed_or_409, env_write_allowed_or_409, scoped_to_thread,
+)
 from plugins.memory.config_schema import (
     STORAGE_FLAT_JSON, STORAGE_PROVIDER, ProviderConfigSchema, ProviderField, get_provider_config_schema,
 )
@@ -51,11 +53,13 @@ def _unknown_provider(name: str) -> HTTPException:
 @contextlib.contextmanager
 def _value_errors_as_http(log_msg: str, name: str, *, passthrough_http: bool = True):
     """``ValueError`` -> 400 with its text; any other error -> logged 500 (an
-    ``HTTPException`` passes through unless ``passthrough_http`` is False)."""
+    ``HTTPException`` passes through unless ``passthrough_http`` is False). A 409 is a write-lock
+    refusal (managed install or administrator-pinned config/env) and always reaches the client:
+    answering 500 would read as a bug in the write, not as "this value is not yours to change"."""
     try:
         yield
-    except HTTPException:
-        if passthrough_http:
+    except HTTPException as exc:
+        if passthrough_http or exc.status_code == 409:
             raise
         _log.exception(log_msg, name)
         raise HTTPException(status_code=500, detail="Internal server error")
@@ -137,6 +141,14 @@ def _submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -
     """The ``(field, submitted)`` pairs of each non-blank secret submission."""
     pairs = ((field, (values.get(field.key) or "").strip()) for field in provider.fields if field.is_secret)
     return [(field, submitted) for field, submitted in pairs if submitted]
+
+
+def _require_secret_envs_writable(secrets: list) -> None:
+    """409 before ANY write when a submitted secret's ``.env`` key is locked (managed install or
+    administrator pin): ``save_env_value`` only prints its refusal and returns."""
+    for field, _submitted in secrets:
+        if field.env_key:
+            env_write_allowed_or_409(field.env_key, "set")
 
 
 def _save_submitted_secrets(provider: ProviderConfigSchema, values: dict[str, str]) -> list:
@@ -298,6 +310,7 @@ def _update_memory_provider_config(provider: ProviderConfigSchema, values: dict[
     writer = _STORAGE_WRITERS.get(provider.storage)
     if writer is None:  # an unknown kind must not fall back to writing a stray flat file
         raise ValueError(f"Memory provider {provider.name} declares unsupported config storage {provider.storage!r}")
+    _require_secret_envs_writable(_submitted_secrets(provider, values))
     writer(provider, values)
     with CONFIG_MUTATION_LOCK:  # RMW span vs. the dashboard's config autosave
         config = load_config()
@@ -478,6 +491,8 @@ def _write_memory_provider_config_values(name: str, provider: Any, values: dict[
             continue
         raw = values[key] if key in values else existing.get(key, _field_default(field))
         config_values[key] = _coerce_schema_field(field, raw)
+    for env_key in secrets:
+        env_write_allowed_or_409(env_key, "set")
     _save_memory_provider_native_config(name, provider, config_values)
     for env_key, secret in secrets.items():
         save_env_value(env_key, secret)
@@ -523,6 +538,8 @@ async def setup_memory_provider(name: str, body: MemoryProviderSetupRequest,
     _require_valid_memory_provider_name(name)
 
     def _run():
+        if body.values:
+            config_write_allowed_or_409(f"save memory provider {name} configuration")
         provider = _load_memory_provider(name)
         if provider is None and not _memory_provider_manifest(name):
             # No discoverable plugin directory -> no manifest that could declare
@@ -548,6 +565,7 @@ async def update_memory_provider_config(
     values = body.values or {}
 
     def _run():
+        config_write_allowed_or_409(f"save memory provider {name} configuration")
         if surface == "declared":
             declared = get_provider_config_schema(name)
             if declared is None:

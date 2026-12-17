@@ -20,8 +20,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from agent.runtime_cwd import process_cwd
+from agent.runtime_scope import bind_state, scope_for_profile
+from agent.secret_scope import current_secret_scope, current_secret_scope_home
 from agent.turn_lineage import mark_turn_child_env
-from hermes_constants import get_process_hermes_home
+from hermes_constants import get_hermes_home_override, get_process_hermes_home
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -518,6 +520,24 @@ def served_profile_child_env(
                                                      template_env))
 
 
+def served_model_cli_env() -> dict[str, str]:
+    """Env for a child that drives a model for the active profile: an ACP agent, ``codex app-server``.
+    While a routed profile's turn runs (the home override, else the bound scope's stamped home, is
+    not the launch home) it gets that profile's credentials (:func:`served_profile_child_env`), never
+    the launch profile's, with the Tier-1 secrets the overlay carried (bot tokens, a vault bootstrap
+    token) stripped again. The launch profile's own child is built as before."""
+    override = get_hermes_home_override()
+    target = override or current_secret_scope_home()
+    if not (target and _is_routed_home(target)):
+        return hermes_subprocess_env(inherit_credentials=True)
+    # The scrub reads the active home's policy (a renamed vault token): a scope stamped for the
+    # target with no override is scrubbed under the target's home, its bound secrets kept.
+    with contextlib.nullcontext() if override else bind_state(
+            scope_for_profile(target), secrets=current_secret_scope(), terminal=False):
+        return hermes_subprocess_env(inherit_credentials=True,
+                                     base_env=served_profile_child_env(target_home=target, inherit_credentials=True))
+
+
 def drop_deployment_stamps(env: dict[str, str]) -> dict[str, str]:
     """Remove ``DEPLOYMENT_STAMP_ENV`` from *env* in place, any casing (a Windows env block is not
     case-sensitive), for a child built from an unscrubbed base that is not a gateway."""
@@ -647,7 +667,8 @@ def _is_routed_home(target_home: str | Path) -> bool:
     return not is_process_home(Path(target_home))
 
 
-def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None) -> dict:
+def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *, routed: bool | None = None,
+                             bridged_terminal: bool = True) -> dict:
     """Drop the LAUNCH profile's residue from a child env built for another served profile.
     ``os.environ`` holds the default profile's ``.env`` and its bridged ``TERMINAL_*`` settings;
     the secret scrub removes credentials but not settings (``HERMES_MODEL``, ``TERMINAL_ENV``,
@@ -657,7 +678,9 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     launch profile. The authority test is "does this task serve a routed home", not "is the
     gateway-wide multiplex flag on": the Desktop/dashboard backend serves ``?profile=B`` by
     installing a HERMES_HOME override without that flag. *routed* is that answer from a caller that
-    decided it by another rule (``served_profile_child_env``'s *own_profile*)."""
+    decided it by another rule (``served_profile_child_env``'s *own_profile*). ``bridged_terminal=False``
+    keeps a ``TERMINAL_*`` setting the launch ``.env`` and sources did not supply, for a caller that
+    drops the launch config's own bridged settings itself (the dashboard chat)."""
     from hermes_constants import get_hermes_home_override, get_routing_process_hermes_home
     target = target_home or get_hermes_home_override()
     if not target or not (_is_routed_home(target) if routed is None else routed):
@@ -684,7 +707,7 @@ def strip_launch_profile_env(env: dict, target_home: str | Path | None = None, *
     residue_names = {
         key.upper() for key in
         set(load_env_file(launch_home / ".env")) | set(launch_dotenv_keys())
-        | set(TERMINAL_CONFIG_ENV_MAP.values()) | set(source_supplied_names())
+        | (set(TERMINAL_CONFIG_ENV_MAP.values()) if bridged_terminal else set()) | set(source_supplied_names())
         if not is_global_env(key.upper()) or key.upper().startswith("TERMINAL_")} - managed_names
     drop_bridge_markers(env)  # the LAUNCH profile's YAML values and their markers, never the target's
     for key in [k for k in env if k.upper() in residue_names]:

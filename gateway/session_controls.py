@@ -729,13 +729,16 @@ class AuthorityConnection:
             store = authority_persistence(self.authority)
             row = store.sessions.get(found.session_id)
             root = store.sessions.get(store.sessions.resolve_by_title(params['title']) or found.session_id) or row
+            # Count the segment a resume serves: after a /new reset, the receipt's fresh child, not the ended row.
+            sid = found.session_id
+            served = store.sessions.get(store.lineage.current_segments([sid]).get(sid, sid)) or row
             return {'sessions': [{'session_id': found.session_id,
                                   'id': (root.session_id if root is not None else None) or found.session_id,
                                   'resolved_id': found.session_id, 'title': (row.title if row is not None else None) or '',
                                   'root_title': (root.title if root is not None else None) or '',
                                   'source': row.source if row is not None else None,
                                   'started_at': row.started_at if row is not None else None,
-                                  'message_count': row.message_count if row is not None else 0,
+                                  'message_count': served.message_count if served is not None else 0,
                                   'running': found.session_id in self.authority.sessions}],
                     'scope': 'stored'}
         from persistence.conversation.sessions import INTERNAL_LISTING_SOURCES
@@ -759,8 +762,17 @@ class AuthorityConnection:
                 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
-        if live.source is None or live.source.platform != Platform.LOCAL:
+        if live.source is None:  # a history mount runs nothing
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        if live.source.platform != Platform.LOCAL:
+            # A messaging lane has no launch policy (no banner inventory), and opening it builds no agent, so
+            # this reply is the only place a viewer reads the model and effort its next turn runs.
+            from gateway.session_local import local_session_info
+            try:
+                return await asyncio.to_thread(local_session_info, self.authority, ref)
+            except Exception:  # health: allow BLE001 -- a display read never fails the open
+                logger.warning('messaging session info unavailable on resume', exc_info=True)
+                return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
         policy = policy_for_source(self.authority.runner, live.source)
         if not live_reconnect:
@@ -891,7 +903,7 @@ class AuthorityConnection:
         task.add_done_callback(tasks.discard)
 
     async def detach(self, ref, params):
-        if set(params) - {'end_reason'} != {'session_id', 'subscription_id'}:
+        if set(params) - {'end_reason', 'reset_to_session_id'} != {'session_id', 'subscription_id'}:
             raise AuthorityRefusal('invalid_params')
         session_id = params['session_id']
         subscription_id = params['subscription_id']
@@ -904,11 +916,17 @@ class AuthorityConnection:
                 or (end_reason is not None
                     and not (isinstance(end_reason, str) and _END_REASON.fullmatch(end_reason)))):
             raise AuthorityRefusal('invalid_params')
+        # ``reset_to_session_id``: an explicit /new names the replacement it opened first. Only a
+        # closing detach may carry one, and only toward a different session this connection holds.
+        reset_to = params.get('reset_to_session_id')
+        if reset_to is not None and (not end_reason or not isinstance(reset_to, str) or not reset_to
+                                     or reset_to == session_id or reset_to not in self.subscriptions):
+            raise AuthorityRefusal('invalid_params')
         result = {'session_id': session_id, 'subscription_id': subscription_id,
                   'detached': False}
         if self.subscriptions.get(session_id) != subscription_id:
             return result
-        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason)
+        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason, reset_to=reset_to)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
         self.staged_images.pop(session_id, None)
@@ -942,7 +960,13 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
-        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        from dataclasses import replace
+        target = params.get('interrupt_admission_id')
+        submission = self.submission(ref, {k: v for k, v in params.items() if k != 'interrupt_admission_id'})
+        if target is not None:
+            if not isinstance(target, str) or not target or params.get('queued'):
+                raise AuthorityRefusal('invalid_params')
+            submission = replace(submission, interrupt_admission_id=target)
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
         # A plain send's first success records its attachment choice (even none), so its retry

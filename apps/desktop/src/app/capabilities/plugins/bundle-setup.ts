@@ -20,8 +20,9 @@ export interface HostedAppsView {
 }
 
 function appState(slug: string, apps: HostedAppsView): BundleNeedState {
-  // Without a Nous sign-in there are no app accounts at all: each app still needs one.
-  if (apps.phase === 'signedOut') {
+  // Without a Nous sign-in (connected apps unavailable) there are no app accounts at
+  // all: each app still needs one, and Connections is where that sign-in starts.
+  if (apps.phase === 'signedOut' || apps.phase === 'unavailable') {
     return 'needsSignIn'
   }
 

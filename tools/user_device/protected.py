@@ -184,8 +184,9 @@ def protected_file_tool(args: dict, task_id: Optional[str] = None, tool_call_id=
 PROTECTED_FILE_SCHEMA = {
     "name": "protected_file",
     "description": (
-        "Work with a private spreadsheet (.xlsx, .xlsm, .csv) on the user's computer without its contents entering "
-        "this chat. open returns an opaque handle; summary returns only visible sheets' row/column counts, column "
+        "Summarize a private spreadsheet without its contents entering the chat. Works on .xlsx, .xlsm and "
+        ".csv files on the user's computer. open returns an opaque handle; summary returns only visible sheets' "
+        "row/column counts, column "
         "headers and per-column numeric statistics (count, sum, mean, min, max). Hidden sheets, rows and columns "
         "are never read. Use it when the user asks you to keep a file private. Opening one turns off raw "
         "device=\"user\" access for the rest of the chat."),

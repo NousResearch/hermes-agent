@@ -266,3 +266,48 @@ async def test_probe_reads_the_scope_the_handler_authorizes_under():
 
     assert adapter._keep_typing.await_count == 1
     assert adapter.hook_calls == ["start", "complete"]
+
+
+class _SendingAdapter(_StubAdapter):
+    """Records outbound sends: the turn-failure notice goes out through ``send``."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.sent = []
+
+    async def send(self, chat_id, content=None, **kwargs):
+        self.sent.append((chat_id, content))
+
+
+async def _fail_before_admission(_event):
+    raise ImportError("cannot import name 'x' from 'gateway.session_ingress'")
+
+
+def _failing_adapter(runner):
+    adapter = _SendingAdapter(
+        PlatformConfig(enabled=True, token="t", typing_indicator=True), Platform.SIGNAL,
+    )
+    adapter._message_handler = AsyncMock(side_effect=_fail_before_admission)
+    adapter._keep_typing = AsyncMock(return_value=None)
+    adapter.gateway_runner = runner
+    return adapter
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_sender_gets_no_turn_failure_notice():
+    """A handler that raises before its own gate runs must not answer a sender the gate drops."""
+    adapter = _failing_adapter(_StubRunner(authorized=False))
+
+    await _drive_turn(adapter, _event())
+
+    assert adapter._message_handler.await_count == 1
+    assert adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_authorized_sender_still_gets_turn_failure_notice():
+    adapter = _failing_adapter(_StubRunner(authorized=True))
+
+    await _drive_turn(adapter, _event(user_id=_OWNER))
+
+    assert [chat for chat, _ in adapter.sent] == [_OWNER]

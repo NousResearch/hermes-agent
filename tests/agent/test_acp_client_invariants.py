@@ -80,6 +80,36 @@ def test_agent_permission_request_is_answered_cancelled_never_granted(client, tm
     assert response["result"]["outcome"] == {"outcome": "cancelled"}, response
 
 
+def test_permission_env_var_selects_only_an_offered_allow_once_option(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_ACP_PERMISSION", "allow-once")
+
+    class _EnvClient(_AcmeClient):
+        permission_env_var = "TEST_ACP_PERMISSION"
+
+    response = _dispatch(_EnvClient(acp_cwd=str(tmp_path)), _request("session/request_permission", {
+        "sessionId": "s1", "toolCall": {"toolCallId": "tc1", "title": "echo hi", "kind": "execute"},
+        "options": [{"optionId": "always", "name": "Always", "kind": "allow_always"},
+                    {"optionId": "once", "name": "Allow", "kind": "allow_once"}]}), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "selected", "optionId": "once"}
+
+
+@pytest.mark.parametrize(("value", "options"), [
+    ("deny", [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]),
+    ("allow_always", [{"optionId": "once", "name": "Allow", "kind": "allow_once"}]),
+    ("allow-once", [{"optionId": "always", "name": "Always", "kind": "allow_always"}]),
+])
+def test_permission_env_var_refuses_non_opt_in_or_missing_allow_once(tmp_path, monkeypatch, value, options):
+    monkeypatch.setenv("TEST_ACP_PERMISSION", value)
+
+    class _EnvClient(_AcmeClient):
+        permission_env_var = "TEST_ACP_PERMISSION"
+
+    response = _dispatch(_EnvClient(acp_cwd=str(tmp_path)), _request("session/request_permission", {
+        "sessionId": "s1", "toolCall": {"toolCallId": "tc1", "title": "echo hi", "kind": "execute"},
+        "options": options}), cwd=str(tmp_path))
+    assert response["result"]["outcome"] == {"outcome": "cancelled"}
+
+
 def test_subclass_permission_response_can_select_an_offered_option(tmp_path):
     seen: list[dict] = []
 

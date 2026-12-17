@@ -796,6 +796,24 @@ def test_sanitize_drops_empty_tool_calls_array():
     assert assistant["content"] == "answer"
 
 
+@pytest.mark.parametrize("witness, occurrence, expected", [(True, "u", 1), (False, "u", 2), (True, "other", 2)])
+def test_repair_does_not_reinsert_an_absorbed_summary_call(witness, occurrence, expected):
+    from session_rules.turns import repair_message_sequence
+
+    call = {"id": "k", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
+    summary = {"role": "assistant", "content": "summary", "_compressed_summary": True,
+               "_absorbed_message_uids": ["tail"] if witness else [], "_tool_call_uids": {"k": "u"},
+               "tool_calls": [call], "_row_id": 1}
+    tail = {"role": "assistant", "content": "", "message_uid": "tail", "_tool_call_uids": {"k": occurrence},
+            "tool_calls": [dict(call)], "_row_id": 2}
+    messages = [summary, tail, {"role": "tool", "tool_call_id": "k", "content": "actual"}]
+    assert repair_message_sequence(None, messages) == 1
+    assert len(summary["tool_calls"]) == expected
+    assert summary["_absorbed_row_ids"] == [2]
+    assert messages[-1]["content"] == "actual"
+    assert repair_message_sequence(None, messages) == 0
+
+
 def test_repair_drops_stale_empty_tool_calls_on_merged_assistant():
     """repair_message_sequence must drop a stale ``tool_calls: []`` on the
     surviving message of a consecutive-assistant merge (#77921).

@@ -1391,6 +1391,15 @@ def _merge_assistant_into(prev: dict, msg: dict) -> bool:
     text survives: multimodal (list) content is never joined."""
     prev_calls = list(prev.get("tool_calls") or [])
     new_calls = list(msg.get("tool_calls") or [])
+    # A restored summary can be followed by the very row it already folded.
+    # Provider IDs alone are reusable: require both the merge witness and every call UID.
+    if (new_calls and _has_compressed_summary_metadata(prev)
+            and message_uid_or_none(msg) in uid_list(prev.get(ABSORBED_MESSAGE_UIDS))
+            and new_calls == prev_calls and isinstance(uids := msg.get(TOOL_CALL_UIDS), dict)
+            and uids == prev.get(TOOL_CALL_UIDS)
+            and all(isinstance(tc, dict) and isinstance(uid := uids.get(coalesce_tool_call_id(tc)), str)
+                    and uid for tc in new_calls)):
+        new_calls = []
     calls_changed = False
     if new_calls:
         prev["tool_calls"] = prev_calls + new_calls

@@ -917,7 +917,7 @@ export function useMainApp(gw: GatewayClient) {
             patchTurnState({ turnTrail: turnController.turnTools })
             turnController.persistedToolLabels.add(label)
             appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-            appendMessage({ role: 'user', text: settled.userText })
+            appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
             patchUiState({ status: 'running…' })
             patchOverlayState({ clarify: null })
           }
@@ -957,7 +957,7 @@ export function useMainApp(gw: GatewayClient) {
         patchTurnState({ turnTrail: turnController.turnTools })
         turnController.persistedToolLabels.add(label)
         appendMessage({ kind: 'trail', role: 'system', text: '', tools: [settled.trail] })
-        appendMessage({ role: 'user', text: settled.userText })
+        appendMessage({ role: 'user', text: settled.userText, userSource: 'clarify' })
         patchUiState({ status: 'running…' })
         patchOverlayState({ clarify: null })
       })
@@ -1194,6 +1194,7 @@ export function useMainApp(gw: GatewayClient) {
           attachClipboardImage: composerActions.attachClipboardImage,
           attachImagePath: composerActions.attachImagePath,
           appendPaste: composerActions.appendPaste,
+          submitAfterPaste: composerActions.submitAfterPaste,
           appendText: composerActions.appendText,
           attachImagePaths: composerActions.attachImagePaths,
           enqueue: composerActions.enqueue,

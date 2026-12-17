@@ -86,7 +86,8 @@ function shouldShowCompactWorkspacePageNav(opts: {
  *  - Simple (Default) mode chat column: NO top chat bar — only the floating 32px right-sidebar toggle;
  *    a stacked column keeps its tab strip so every chat is reachable.
  *  - Simple (Default) mode side panel: NO tab row when Overview is alone; tab row appears once a second tab opens.
- *  - Engineer (Advanced) mode chat column: 48px chat bar with tabs (no `+` button), +N overflow, side-panel toggle, and View menu.
+ *  - Engineer (Advanced) mode chat column: 48px chat bar with tabs, a `+` that opens another chat tab,
+ *    +N overflow, side-panel toggle, and View menu.
  *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
 export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const portal = usePortalShell()
@@ -209,7 +210,6 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       conversationBar: true,
       conversationHeader: <PortalConversationHeader paneId={options.active} />,
       headerLeading: compact ? <PortalCompactNavToggle paneId={options.active} /> : null,
-      hideNewTab: true,
       stripless: true,
       stripTrailing:
         overflowCount > 0 ? (

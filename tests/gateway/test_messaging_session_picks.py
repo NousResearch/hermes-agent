@@ -139,6 +139,26 @@ async def test_a_model_pick_on_a_messaging_chat_is_the_chats_next_turn_model(tmp
 
 
 @pytest.mark.asyncio
+async def test_messaging_pick_keeps_the_resolved_provider_on_failure(tmp_path, monkeypatch):
+    import json
+    from hermes_cli import model_switch
+    runner, _, route, viewer, root, fences = await _compressed_chat(tmp_path)
+    try:
+        slug = 'google-ai-ultra'
+        (tmp_path / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'last_status': 'dead', 'label': 'not an email'}]}}))
+        monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
+            success=False, target_provider=slug, provider_label='Google AI Ultra', error_message='No login'))
+        reply = await viewer.dispatch(_mutate(root, fences, 'model', {'model': 'alias'}, 'pick'))
+        assert reply['error']['data'] == {'reason': 'provider_reauth_required', 'field': slug,
+                                         'detail': 'Your session expired. Reconnect to resume.'}
+        assert not runner.session_store.get_model_override(route)
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
 async def test_a_messaging_pick_is_fenced_by_its_receipt_and_revision(tmp_path):
     """An exact retry of an older pick answers its stored receipt (the chat keeps the newer level); a
     reused request id with another payload and a retry on stale fences are refused, as on LOCAL."""

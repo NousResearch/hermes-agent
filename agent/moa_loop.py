@@ -1509,8 +1509,9 @@ class MoAClient:
     the accounting/trace surface below is delegated to that facade."""
 
     def __init__(self, preset_name: str, reference_callback: Any = None, agent: Any = None):
-        self.chat = type("_MoAChat", (), {})()
-        self.chat.completions = MoAChatCompletions(preset_name, reference_callback=reference_callback, agent=agent)
+        self.chat = SimpleNamespace(
+            completions=MoAChatCompletions(preset_name, reference_callback=reference_callback, agent=agent)
+        )
 
     def consume_reference_usage(self, session_id: Any = _CURRENT_SESSION) -> Any:
         return self.chat.completions.consume_reference_usage(session_id)

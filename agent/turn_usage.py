@@ -138,7 +138,7 @@ def settle_moa_reference_spend(agent: Any) -> None:
     try:
         pending = drain()
     except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
-        logger.debug("MoA pending advisor spend drain failed: %s", exc)
+        logger.debug("MoA pending advisor spend drain failed: %s", exc, exc_info=True)
         return
     from agent.prompt_cache_lifecycle import session_totals_lock
 
@@ -167,7 +167,7 @@ def settle_moa_reference_spend(agent: Any) -> None:
             )
             queued = True
         except Exception as exc:  # silent loss here undercounts analytics
-            logger.debug("MoA pending advisor spend persistence failed (session=%s): %s", session_id, exc)
+            logger.debug("MoA pending advisor spend persistence failed (session=%s): %s", session_id, exc, exc_info=True)
     if queued:
         from agent.agent_init_session import agent_interface
         with suppress(Exception):

@@ -14,13 +14,13 @@ from typing import Literal
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
-from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
+from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, SessionParams, Usage
 from .events import SkinPayload
 from .groups_bot_relay import (
     GroupsListParams, GroupsPeerInviteResult, GroupsPeerRegisterResult, GroupsPeerRevokeResult,
     Room, RoomParams, RoomTaskReceipt,
 )
-from .prompt_voice import ClarifyLockParams, ClarifyLockResult
+from .prompt_voice import AttachedMediaResult, ClarifyLockParams, ClarifyLockResult
 from .registry import canonical_method, canonical_namespace, method
 
 # ── admissions ────────────────────────────────────────────────────────────────────────────────
@@ -793,6 +793,21 @@ class CanonicalGroupsPeerRegisterParams(RoomParams):
 canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParams,
                  result=GroupsPeerRegisterResult,
                  doc="Bind a target grant to the room's pinned peer member after a live scoped probe.")
+
+
+# ── media.stage ───────────────────────────────────────────────────────────────────────────────
+
+
+class MediaStageParams(SessionParams):
+    """An absolute host ``path`` to an audio file or video that this gateway can read itself."""
+
+    path: str
+
+
+canonical_method("media.stage", params=MediaStageParams, result=AttachedMediaResult,
+                 doc="Copy a gateway-readable audio file or video into the owner's image staging for "
+                     "prompt.submit attachments (no byte cap); reply mirrors media.attach_bytes. "
+                     "An unreadable source is permission_denied on path.")
 
 
 # Shared-name overrides load after the authority-only value shapes above.

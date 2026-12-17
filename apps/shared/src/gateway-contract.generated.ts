@@ -5562,6 +5562,12 @@ export interface CanonicalGroupsPeerRegisterParams {
   grant: string
   catalog: Record<string, unknown>
 }
+/** An absolute host ``path`` to an audio file or video that this gateway can read itself. */
+export interface MediaStageParams {
+  session_id: string
+  profile?: string | null
+  path: string
+}
 export interface CanonicalCreateParams {
   profile?: string | null
   request_id?: string | null
@@ -7774,6 +7780,8 @@ export interface CanonicalRpcMethods {
   'inbox.read': { params: InboxReadParams; result: InboxReadResult }
   /** Native-owner only: admit the dispatcher's current claim on a kanban task. */
   'kanban.run': { params: KanbanRunParams; result: KanbanRunResult }
+  /** Copy a gateway-readable audio file or video into the owner's image staging for prompt.submit attachments (no byte cap); reply mirrors media.attach_bytes. An unreadable source is permission_denied on path. */
+  'media.stage': { params: MediaStageParams; result: AttachedMediaResult }
   'profiles.list': { params: CanonicalProfilesParams; result: CanonicalProfilesResult }
   /** Retire a queued admission; a started one is interrupted in the same call. */
   'prompt.cancel': { params: PromptCancelParams; result: AdmissionStatus }
@@ -7863,6 +7871,7 @@ export const CANONICAL_RPC_METHODS = [
   'inbox.list',
   'inbox.read',
   'kanban.run',
+  'media.stage',
   'profiles.list',
   'prompt.cancel',
   'prompt.history.add',

@@ -59,15 +59,33 @@ let
 
   packageDependencyGroups = defaultDependencyGroups ++ extraDependencyGroups;
 
+  # The committed source placeholder ("0.0.0") is not a release version:
+  # emit null baseVersion/distance and a git.<sha> displayVersion (matching
+  # scripts/write_install_stamp.py on unstamped builds) so runtime version
+  # gates (e.g. plugin requires_hermes) treat unstamped flake builds as
+  # unknown instead of rejecting them as 0.0.0.
+  isPlaceholderVersion = version == "0.0.0";
+
   # Install stamp values — written to install-stamp.json so the Python
   # runtime (CLI, TUI) reads one file instead of env vars or .git probes.
   stampDistance =
-    if builtins.isInt distance && distance >= 0 then
-      distance
+    if !(builtins.isInt distance && distance >= 0) then
+      throw "distance must be a non-negative integer"
+    else if isPlaceholderVersion then
+      if distance > 0 then
+        throw "a non-zero distance requires a real base version"
+      else
+        null
     else
-      throw "distance must be a non-negative integer";
+      distance;
+  stampBaseVersion = if isPlaceholderVersion then null else version;
   stampDisplayVersion =
-    if stampDistance > 0 && rev != null then
+    if isPlaceholderVersion then
+      if rev != null then
+        "git.${builtins.substring 0 7 rev}${lib.optionalString dirty ".dirty"}"
+      else
+        null
+    else if stampDistance > 0 && rev != null then
       "${version}+${toString stampDistance}.g${builtins.substring 0 7 rev}"
     else if stampDistance > 0 then
       throw "a non-zero distance requires an exact revision"
@@ -82,7 +100,7 @@ let
       commitDate = lastModified;
       inherit branch dirty;
       builtAt = null;
-      baseVersion = version;
+      baseVersion = stampBaseVersion;
       displayVersion = stampDisplayVersion;
       distance = stampDistance;
       source = "nix";

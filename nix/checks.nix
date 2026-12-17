@@ -1334,6 +1334,49 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
           echo "ok" > $out/result
         '';
 
+        # Unstamped Nix builds carry version = "0.0.0" as the inert source
+        # placeholder, so install-stamp.json must emit null baseVersion/distance
+        # and a git.<sha> displayVersion (never "0.0.0", which breaks plugin
+        # requires_hermes gates). Explicit release versions still stamp verbatim.
+        install-stamp-version =
+          let
+            rev = "0123456789abcdef0123456789abcdef01234567";
+            unstamped = hermes-agent.override { version = "0.0.0"; inherit rev; dirty = false; };
+            unstampedDirty = hermes-agent.override { version = "0.0.0"; inherit rev; dirty = true; };
+            stamped = hermes-agent.override { version = "1.0.6"; inherit rev; dirty = false; };
+            stampedAhead = hermes-agent.override { version = "1.0.6"; distance = 3; inherit rev; dirty = false; };
+          in
+          pkgs.runCommand "hermes-install-stamp-version" { } ''
+            ${hermes-agent.python}/bin/python3 - \
+              ${hermes-agent.installStampFile} \
+              ${unstamped.installStampFile} \
+              ${unstampedDirty.installStampFile} \
+              ${stamped.installStampFile} \
+              ${stampedAhead.installStampFile} <<'PY'
+            import json, sys
+
+            default_stamp, unstamped, unstamped_dirty, stamped, stamped_ahead = [
+                json.load(open(p, encoding="utf-8")) for p in sys.argv[1:]
+            ]
+            assert default_stamp["baseVersion"] != "0.0.0", default_stamp
+            assert default_stamp["displayVersion"] != "0.0.0", default_stamp
+            assert unstamped["baseVersion"] is None, unstamped
+            assert unstamped["distance"] is None, unstamped
+            assert unstamped["displayVersion"] == "git.0123456", unstamped
+            assert unstamped_dirty["baseVersion"] is None, unstamped_dirty
+            assert unstamped_dirty["distance"] is None, unstamped_dirty
+            assert unstamped_dirty["displayVersion"] == "git.0123456.dirty", unstamped_dirty
+            assert stamped["baseVersion"] == "1.0.6", stamped
+            assert stamped["distance"] == 0, stamped
+            assert stamped["displayVersion"] == "1.0.6", stamped
+            assert stamped_ahead["baseVersion"] == "1.0.6", stamped_ahead
+            assert stamped_ahead["distance"] == 3, stamped_ahead
+            assert stamped_ahead["displayVersion"] == "1.0.6+3.g0123456", stamped_ahead
+            PY
+            mkdir -p $out
+            echo "ok" > $out/result
+          '';
+
         # Exercise every declared command and the environment delivered by
         # makeWrapper, plus the shared assembler's store-reference contract.
         entry-points-sync = pkgs.runCommand "hermes-entry-points-sync" { } ''

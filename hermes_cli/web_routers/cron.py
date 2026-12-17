@@ -48,6 +48,7 @@ _call_cron_for_profile = late("_call_cron_for_profile", "hermes_cli.web_server_c
 _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
+_session_db_path_for_profile = late("_session_db_path_for_profile", "hermes_cli.web_server_sessions")
 _config_profile_scope = late("_config_profile_scope", "hermes_cli.web_server_profiles")
 
 def _job_not_found() -> HTTPException:
@@ -562,6 +563,18 @@ def cron_run_scheduler_owned(session: dict[str, Any], profile: Optional[str] = N
         return _run_owned_by(session, _live_inflight_execution(job_id))
 
 
+def _session_store_absent(profile: Optional[str]) -> bool:
+    """Whether ``profile``'s state.db does not exist at all. Only a definite miss counts:
+    an unreadable path (permissions, I/O) is not absence, so the open reports it."""
+    try:
+        _session_db_path_for_profile(profile).stat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
 def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: int = 20):
     """Run history for a cron job, newest first: agent sessions PLUS script-only fires.
 
@@ -598,12 +611,23 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         limit_n = 20
 
     with _owner_home_scope(selected):
-        store = _open_session_db_for_profile(selected, read_only=True)
+        session_runs = []
         try:
-            session_runs = [run.as_cron_row() for run in
-                            store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
-        finally:
-            store.close()
+            store = _open_session_db_for_profile(selected, read_only=True)
+        except HTTPException:
+            # A profile whose only jobs are script-only may never create state.db (#171393): for
+            # a job its owner holds, an ABSENT store means no agent sessions, so the output docs
+            # and ledger below still answer. A store that exists but cannot be read, or an
+            # unresolved owner, keeps the refusal.
+            if job is None or not _session_store_absent(selected):
+                raise
+            store = None
+        if store is not None:
+            try:
+                session_runs = [run.as_cron_row() for run in
+                                store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
+            finally:
+                store.close()
 
         now = time.time()
         inflight = _live_inflight_execution(canonical)

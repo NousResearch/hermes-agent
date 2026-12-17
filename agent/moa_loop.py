@@ -21,12 +21,13 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.auxiliary_client import call_llm
-from agent.auxiliary_hooks import caller_priced, note_priced_attempts
+from agent.auxiliary_hooks import caller_priced, note_priced_attempts, planner_attempts, settle_planner_attempts
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import DATA_USE
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
 from agent.transports import get_transport
 from agent.usage_pricing import CanonicalUsage
+from agent.where_ran import receipt_session_id
 
 logger = logging.getLogger(__name__)
 
@@ -1240,23 +1241,29 @@ class MoAChatCompletions:
             **stream_kwargs, **_call_runtime(agg_runtime),
         )
         self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools, "extra_body": agg_extra_body})
-        try:
-            agg_response = send(messages=agg_messages)
-        except Exception as exc:
-            # Strict-alternation template rejected ``user(task), user(guidance)``: merge the pair for
-            # THIS destination only and retry once; remember it so later iterations pre-merge.
-            retry_messages = None if merged else merge_same_role_messages(agg_messages)
-            if retry_messages is None or retry_messages is agg_messages or not is_role_alternation_rejection(exc, agg_runtime):
-                raise
-            remembered.add(destination)
-            logger.warning(
-                "MoA aggregator %s rejected adjacent same-role messages — merging them for this "
-                "destination for the rest of the session and retrying once: %.200s", _slot_label(aggregator), exc,
-            )
-            agg_messages = retry_messages
-            self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools,
-                                                          "extra_body": agg_extra_body})
-            agg_response = send(messages=agg_messages)
+        # ``call_llm`` may retry or fall back inside one send: the receipt lists each failed request on its own
+        # endpoint and the main loop notes the last one (answer or error) on the endpoint it really reached.
+        with planner_attempts() as attempts:
+            try:
+                try:
+                    agg_response = send(messages=agg_messages)
+                except Exception as exc:
+                    # Strict-alternation template rejected ``user(task), user(guidance)``: merge the pair for
+                    # THIS destination only and retry once; remember it so later iterations pre-merge.
+                    retry_messages = None if merged else merge_same_role_messages(agg_messages)
+                    if retry_messages is None or retry_messages is agg_messages or not is_role_alternation_rejection(exc, agg_runtime):
+                        raise
+                    remembered.add(destination)
+                    logger.warning(
+                        "MoA aggregator %s rejected adjacent same-role messages — merging them for this "
+                        "destination for the rest of the session and retrying once: %.200s", _slot_label(aggregator), exc,
+                    )
+                    agg_messages = retry_messages
+                    self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools,
+                                                                  "extra_body": agg_extra_body})
+                    agg_response = send(messages=agg_messages)
+            finally:
+                self._settle_aggregator_route(attempts)
         if trace is not None:
             # Trace the exact aggregator INPUT as sent (persisted copy redacted; live input raw).
             trace["aggregator_input_messages"] = (
@@ -1274,6 +1281,17 @@ class MoAChatCompletions:
             # when streaming was requested; hand the loop a one-chunk iterator.
             return iter((_completed_response_as_stream_chunk(agg_response),))
         return agg_response
+
+    def _settle_aggregator_route(self, attempts: list) -> None:
+        """Note the aggregator requests that failed before the last one, and point ``last_aggregator_route`` at
+        the endpoint the last one really reached (a fallback's, not the configured slot's)."""
+        last = settle_planner_attempts(attempts, receipt_session_id(getattr(self, "_agent", None)))
+        if last is not None:
+            # Model and endpoint are the attempt's own (an unknown one never borrows the slot's); provider and
+            # wire mode fall back to the slot's when the attempt did not name them.
+            configured = self.last_aggregator_route or {}
+            self.last_aggregator_route = {**last, "provider": last["provider"] or configured.get("provider"),
+                                          "api_mode": last["api_mode"] or configured.get("api_mode")}
 
     def _fanout_cache_key(
         self, preset: dict[str, Any], ref_messages: list[dict[str, Any]], reference_models: list[dict[str, Any]],

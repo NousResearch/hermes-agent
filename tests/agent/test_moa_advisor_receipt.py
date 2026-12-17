@@ -86,3 +86,61 @@ def test_aggregator_receipt_uses_only_the_route_resolved_for_this_dispatch():
     agent.client = client
     begin_dispatch(agent)
     assert take_dispatch_route(agent) == ("preset", "")  # no new resolution, never reuse the last host
+
+
+_LOCAL, _CLOUD = "http://127.0.0.1:8080/v1", "https://cloud.example/v1"
+
+
+def _aggregator_call_llm(outcomes):
+    """``call_llm`` double whose physical attempts run through the real relay funnel: the configured local
+    endpoint first, then the cloud fallback, each ``(base_url, model, ok)``; raises when none answers."""
+    from agent import auxiliary_client as aux
+
+    def call_llm(*, task, messages, **_kw):
+        with aux._relay_aux_call_scope((task,), {}):
+            for base_url, model, ok in outcomes:
+                def create(request, ok=ok, model=model):
+                    if not ok:
+                        raise _Down(f"{model} unavailable")
+                    return SimpleNamespace(model=model, usage=None, choices=[SimpleNamespace(
+                        message=SimpleNamespace(content="done", role="assistant"), finish_reason="stop")])
+                try:
+                    return aux._relay_sync_completion(SimpleNamespace(base_url=base_url),
+                                                      {"model": model, "messages": messages}, provider="p", create=create)
+                except _Down as exc:
+                    last = exc
+            raise last
+    return call_llm
+
+
+def _aggregator_turn(monkeypatch, outcomes):
+    """One MoA acting request the way the turn loop drives it: dispatch, send, then its one note."""
+    from agent.where_ran import begin_dispatch, note_failed_attempt, note_model_call, take_dispatch_route
+
+    monkeypatch.setattr(moa_loop, "call_llm", _aggregator_call_llm(outcomes))
+    monkeypatch.setattr(moa_loop, "_slot_runtime", lambda slot: {"provider": "p", "model": slot["model"], "base_url": _LOCAL})
+    agent = SimpleNamespace(session_id=f"moa-agg-{uuid.uuid4().hex}", provider="moa", model="preset", base_url="")
+    agent.client = facade = moa_loop.MoAChatCompletions("default", agent=agent)
+    facade._pending_trace = None
+    prepared = {"guidance": None, "aggregator": {"provider": "p", "model": "agg-local"}, "aggregator_temperature": None,
+                "messages": [{"role": "user", "content": "q"}]}
+    begin_dispatch(agent)
+    try:
+        facade._call_prepared_aggregator(prepared, {"tools": None})
+    except _Down:
+        note_failed_attempt(agent)
+    else:
+        model, base_url = take_dispatch_route(agent)
+        note_model_call(agent.session_id, kind="planner", model=model, base_url=base_url, ok=True)
+    return {(s.name, s.host): (s.calls, s.failed, s.place.value) for s in receipt(agent.session_id).steps}
+
+
+def test_aggregator_fallback_lists_each_failed_attempt_and_the_cloud_endpoint_that_answered(monkeypatch):
+    steps = _aggregator_turn(monkeypatch, [(_LOCAL, "agg-local", False), (_LOCAL, "agg-local", False),
+                                           (_CLOUD, "agg-cloud", True)])
+    assert steps == {("agg-local", "127.0.0.1"): (0, 2, "device"), ("agg-cloud", "cloud.example"): (1, 0, "cloud")}
+
+
+def test_aggregator_that_never_answers_lists_each_attempt_once(monkeypatch):
+    steps = _aggregator_turn(monkeypatch, [(_LOCAL, "agg-local", False), (_CLOUD, "agg-cloud", False)])
+    assert steps == {("agg-local", "127.0.0.1"): (0, 1, "device"), ("agg-cloud", "cloud.example"): (0, 1, "cloud")}

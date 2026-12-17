@@ -307,6 +307,7 @@ def test_background_fail_fast_keeps_keys_trigger_and_stop_cause_through_to_the_p
         assert f"key=item-{i}" in text
     assert "task 1 (key=item-0) failed" in text  # the unit names its trigger
     assert "asked to stop because task 1 failed" in text  # item 1's stop came from the trigger, not the user
+    assert "Not started: task 1 in this group failed" in text
 
 
 @pytest.fixture(autouse=True)

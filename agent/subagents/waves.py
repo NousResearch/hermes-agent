@@ -71,7 +71,7 @@ class WaveGate:
     def _skip_reason(self, unit: Hashable) -> Optional[str]:
         trigger = self._triggers.get(unit)
         if trigger is not None:
-            return (f"Not started: task {trigger['trigger_task_index']} in this group failed and the call set "
+            return (f"Not started: task {trigger['trigger_task_index'] + 1} in this group failed and the call set "
                     "fail_fast, so the rest of the group was cancelled.")
         if self.cost_cap is not None and self._spent >= self.cost_cap:
             return (f"Not started: this call's finished subagents spent ${self._spent:.2f}, which reached "

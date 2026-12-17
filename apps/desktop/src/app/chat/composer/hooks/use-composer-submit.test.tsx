@@ -559,7 +559,7 @@ describe('useComposerSubmit busy-turn routing', () => {
     expect(onCancel).not.toHaveBeenCalled()
   })
 
-  it('queues an attachment-bearing follow-up while busy', () => {
+  it('requests immediate delivery for busy attachments only in interrupt mode', async () => {
     const attachment: ComposerAttachment = { id: 'doc', kind: 'file', label: 'notes.txt' }
 
     const { hook, onCancel, onSteer, onSubmit, queueCurrentDraft } = renderSubmitHook({
@@ -572,7 +572,22 @@ describe('useComposerSubmit busy-turn routing', () => {
       hook.result.current.submitDraft()
     })
 
-    expect(queueCurrentDraft).toHaveBeenCalledTimes(1)
+    expect(queueCurrentDraft).toHaveBeenCalledWith(undefined, undefined, 'interrupt')
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as never)
+    try {
+      const native = renderSubmitHook({ attachments: [attachment], busy: true, text: 'read this' })
+      native.onSubmit.mockResolvedValue(false)
+      await act(async () => native.hook.result.current.submitDraft())
+      expect(native.onSubmit).toHaveBeenCalledWith('read this', expect.objectContaining({
+        interruptTurn: true, submission_id: expect.any(String), attachments: [attachment]
+      }))
+      expect(native.loadIntoComposer).toHaveBeenCalledWith('read this', [attachment])
+    } finally { $connection.set(null) }
+    for (const busyInputMode of ['queue', 'steer', null] as const) {
+      const held = renderSubmitHook({ attachments: [attachment], busy: true, busyInputMode })
+      act(() => held.hook.result.current.submitDraft())
+      expect(held.queueCurrentDraft).toHaveBeenCalledWith()
+    }
     expect(onSteer).not.toHaveBeenCalled()
     expect(onSubmit).not.toHaveBeenCalled()
     expect(onCancel).not.toHaveBeenCalled()

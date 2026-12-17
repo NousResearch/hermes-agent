@@ -30,6 +30,7 @@
     "./portal-shell-flag": "./src/portal-shell-flag.ts",
     "./profile-id": "./src/profile-id.ts",
     "./prompt-history": "./src/node/prompt-history.ts",
+    "./prompt-suggestion": "./src/prompt-suggestion.ts",
     "./provider-names": "./src/provider-names.ts",
     "./reasoning-effort": "./src/reasoning-effort.ts",
     "./reconnect-backoff": "./src/reconnect-backoff.ts",

@@ -2240,6 +2240,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     steerQueued: string
     stopRequested: string
     requestRejected: string
+    requestUnconfirmed: string
     steerUnavailable: string
     stopUnavailable: string
     delegation: (index: number) => string

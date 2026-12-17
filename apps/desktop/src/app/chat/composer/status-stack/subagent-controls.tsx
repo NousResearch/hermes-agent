@@ -1,3 +1,4 @@
+import { gatewayFailureKind } from '@hermes/shared'
 import { useState } from 'react'
 
 import { Button } from '@/components/ui/button'
@@ -57,7 +58,7 @@ export function SubagentControls({ sessionId, subagentId, text, setText }: Subag
         setUnsupported(previous => ({ ...previous, [action]: true }))
         setFeedback(action === 'steer' ? t.agents.steerUnavailable : t.agents.stopUnavailable)
       } else {
-        setFeedback(t.agents.requestRejected)
+        setFeedback(gatewayFailureKind(error) === 'no_reply' ? t.agents.requestUnconfirmed : t.agents.requestRejected)
       }
     } finally {
       setPending(false)

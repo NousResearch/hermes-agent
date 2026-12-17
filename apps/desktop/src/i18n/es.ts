@@ -2899,6 +2899,7 @@ export const esOverrides = {
     steerQueued: 'En cola para el siguiente punto de control',
     stopRequested: 'Detención solicitada',
     requestRejected: 'El subagente no aceptó la solicitud',
+    requestUnconfirmed: 'Entrega sin confirmar. Revisa el progreso del subagente antes de volver a enviar la solicitud.',
     steerUnavailable: 'El Hermes que ejecuta este chat no puede guiar subagentes. Actualízalo donde se ejecuta este chat.',
     stopUnavailable: 'El Hermes que ejecuta este chat no puede detener un solo subagente. Actualízalo donde se ejecuta este chat o detén todo el turno.',
     delegation: index => `Delegación ${index}`,

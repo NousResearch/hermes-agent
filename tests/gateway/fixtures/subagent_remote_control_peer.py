@@ -119,8 +119,9 @@ async def probe(home):
                                                 text='STEER_MARK from cold client')
         receipt['stop_bravo'] = await cold.rpc('subagent.interrupt', session_id=sid, subagent_id=handle['BRAVO'])
         release['ALPHA'].write_text('go')
-        await async_wait_until(lambda: all(_terminal(first, handle[g]) for g in ('ALPHA', 'BRAVO')),
-                               timeout=40, what='both children to finish on the first client')
+        await async_wait_until(lambda: all(_terminal(viewer, handle[g]) for viewer in (first, cold)
+                                         for g in ('ALPHA', 'BRAVO')),
+                               timeout=40, what='both clients to observe both children finish')
         await async_wait_until(lambda: any(e['type'] == 'message.complete' for e in first.events),
                                timeout=40, what='the first turn to finish')
         receipt['first_terminal'] = {g: _terminal(first, handle[g]) for g in ('ALPHA', 'BRAVO')}

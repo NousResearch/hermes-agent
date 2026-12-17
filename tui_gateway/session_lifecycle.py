@@ -827,6 +827,8 @@ def _close_session_rpc(rid, params: dict) -> dict:
     identities before teardown; only the caller that claims the old record emits.
     """
     replacement_id = params.get("reset_to_session_id")
+    if replacement_id is not None and not (isinstance(replacement_id, str) and replacement_id.strip()):
+        return _err(rid, 4008, "reset_to_session_id must name the replacement session")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     old_key = new_key = None
     with _session_resume_lock, _sessions_lock:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
         if replacement_id and (old := _sessions.get(params.get("session_id", ""))) is not None:  # ty: ignore[unresolved-reference]  # rebound onto server.py globals

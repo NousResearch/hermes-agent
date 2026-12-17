@@ -215,23 +215,39 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
   // Plugin on_session_finalize text comes back on the close result and is shown as system lines (never a
   // model turn). `deferMessages`: the caller resets the transcript next and shows them itself afterwards.
   // A canonical session is the gateway's: the view detaches, it never closes the owner's session.
-  const closeSession = useCallback(
-    async (targetSid?: null | string, deferMessages = false, resetToSessionId?: string) => {
-      const closed =
-        targetSid && !gw.isCanonical
-          ? await rpc<SessionCloseResponse>('session.close', {
-              session_id: targetSid,
-              ...(resetToSessionId ? { reset_to_session_id: resetToSessionId } : {})
-            })
-          : null
+  // Legacy closes run one at a time: a quick second /new must not close the first /new's replacement
+  // before the predecessor's reset toward it has been validated.
+  const legacyCloseChain = useRef<Promise<unknown>>(Promise.resolve())
 
-      if (!deferMessages) {
-        closed?.messages?.forEach(message => sys(message))
+  const closeSession = useCallback(
+    (targetSid?: null | string, deferMessages = false, resetToSessionId?: string) => {
+      if (!targetSid || gw.isCanonical) {
+        return Promise.resolve(null)
       }
 
-      return closed
+      const plain = () => rpc<SessionCloseResponse>('session.close', { session_id: targetSid })
+
+      // /new names its replacement. A backend that predates the field (or refuses this replacement)
+      // still gets a plain close, so the predecessor never stays open behind the switch.
+      const linked = () =>
+        gw
+          .request<SessionCloseResponse>('session.close', { reset_to_session_id: resetToSessionId, session_id: targetSid })
+          .then(raw => asRpcResult<SessionCloseResponse>(raw))
+          .catch(() => null)
+          .then(result => result ?? plain())
+
+      const run = legacyCloseChain.current.then(resetToSessionId ? linked : plain)
+      legacyCloseChain.current = run.catch(() => null)
+
+      return run.then(closed => {
+        if (!deferMessages) {
+          closed?.messages?.forEach(message => sys(message))
+        }
+
+        return closed
+      })
     },
-    [gw.isCanonical, rpc, sys]
+    [gw, rpc, sys]
   )
 
   const cancelResumeScrollRef = useRef<null | (() => void)>(null)
@@ -487,21 +503,16 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
         if (flight !== attachmentFlight.current) {
           discardStaleAttachment(r)
 
+          // A superseded legacy replacement is nobody's: close it (no reset) instead of leaking it.
+          if (r && !gw.isCanonical) {
+            void closeSession(r.session_id, true)
+          }
+
           return null
         }
 
         if (!r) {
           patchUiState({ status: 'ready' })
-
-          return null
-        }
-
-        // Legacy /new explicitly links both live records. Plain create/resume and
-        // keepCurrent open another conversation without resetting the predecessor.
-        const closed = keepCurrent ? null : await closeSession(previousSid, true, r.session_id)
-
-        if (flight !== attachmentFlight.current) {
-          discardStaleAttachment(r)
 
           return null
         }
@@ -531,8 +542,15 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
 
         reportNewSessionNotices(info, msg, sys)
 
+        // Legacy /new links both live records, closing the predecessor only after the replacement is
+        // adopted: a slow finalize must not drop the replacement's session.info meanwhile. Plain
+        // create/resume and keepCurrent open another conversation without resetting the predecessor.
+        const closed = keepCurrent ? null : await closeSession(previousSid, true, r.session_id)
+
         // After the reset above, so the closed session's plugin messages stay visible.
-        closed?.messages?.forEach(message => sys(message))
+        if (getUiState().sid === r.session_id) {
+          closed?.messages?.forEach(message => sys(message))
+        }
 
         if (requestedTitle) {
           ;(gw.isCanonical

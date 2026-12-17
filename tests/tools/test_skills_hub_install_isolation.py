@@ -7,6 +7,8 @@ import pytest
 
 import hermes_cli.skills_hub as cli_hub
 import tools.skills_hub as hub
+from agent.skill_utils import EXCLUDED_SKILL_DIRS
+from tools.skills_guard import ScanResult
 from tools.skills_hub_install import (
     discard_quarantine, hub_install_lock, install_from_quarantine, quarantine_bundle,
 )
@@ -29,6 +31,33 @@ def hub_dirs(tmp_path, monkeypatch):
 def _bundle(body: str = "---\nname: demo\n---\n") -> SkillBundle:
     return SkillBundle(name="demo", files={"SKILL.md": body}, source="official",
                        identifier="official/demo", trust_level="builtin")
+
+
+@pytest.mark.parametrize("name", [*sorted(EXCLUDED_SKILL_DIRS), " .HuB/ ", "NODE_MODULES."])
+def test_reserved_skill_name_rejected_before_staging(hub_dirs, name):
+    _, hub_dir = hub_dirs
+    bundle = _bundle()
+    bundle.name = name
+
+    with pytest.raises(ValueError, match="Reserved skill name"):
+        quarantine_bundle(bundle)
+    assert not hub_dir.exists()
+
+
+def test_reserved_install_name_preserves_archive(hub_dirs):
+    skills_dir, _ = hub_dirs
+    bundle = _bundle()
+    staged = quarantine_bundle(bundle)
+    archive = skills_dir / ".archive"
+    archive.mkdir()
+    marker = archive / "marker"
+    marker.write_bytes(b"saved")
+    result = ScanResult(bundle.name, bundle.source, bundle.trust_level, "safe")
+
+    with pytest.raises(ValueError, match="Reserved skill name"):
+        install_from_quarantine(staged, ".archive", "", bundle, result)
+    assert marker.read_bytes() == b"saved"
+    assert (staged / "SKILL.md").is_file()
 
 
 def test_concurrent_quarantines_of_one_name_never_share_a_tree(hub_dirs):

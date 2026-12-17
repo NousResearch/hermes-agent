@@ -230,9 +230,10 @@ def record_unit_child(delegation_id: str, entry: dict[str, Any]) -> Optional[str
 def _recovered_results(task: dict[str, Any], stored: Any, error: str) -> Optional[list[dict[str, Any]]]:
     """Per-task results for an abandoned unit: recorded children as they finished, the rest ``unknown``."""
     partial = stored if isinstance(stored, dict) else {}
-    if not (task.get("is_batch") and partial.get("partial") and partial.get("results")):
+    children = partial.get("results") if partial.get("partial") else None
+    if not task.get("is_batch") or not (children or task.get("task_keys")):
         return None
-    recorded = {r["task_index"]: r for r in partial["results"] if isinstance(r.get("task_index"), int)}
+    recorded = {r["task_index"]: r for r in children or () if isinstance(r.get("task_index"), int)}
     indexes = task.get("task_indexes") or list(range(len(task.get("goals") or [])))
     return [recorded.get(i) or _unfinished_entry(task, i, "unknown", error) for i in indexes]
 
@@ -1184,8 +1185,9 @@ def dispatch_async_delegation_batch(
 def _keep_finished_children(record: dict[str, Any], result: Any, status: str) -> Any:
     """A batch unit that stalled or whose runner raised has no per-task results: children that already
     finished (``record_unit_child``) keep theirs, and only the rest take the unit's status."""
-    finished = record.get("_finished_children")  # only batch units record children
-    if not finished or result.get("results"):
+    finished = record.get("_finished_children") or {}
+    # A keyed unit can stall before its first child reports. Keep the manifest even then.
+    if result.get("results") or not (finished or record.get("task_keys")):
         return result
     indexes = record.get("task_indexes") or range(len(record.get("goals") or []))
     return {**result, "results": [finished.get(i) or _unfinished_entry(record, i, status, result.get("error"))

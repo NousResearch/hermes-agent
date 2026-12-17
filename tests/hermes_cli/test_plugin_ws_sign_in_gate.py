@@ -25,7 +25,7 @@ _API = (
     "@router.websocket('/checked')\n"
     "async def checked_socket(ws: WebSocket):\n"
     "    if not _ws_auth_ok(ws):\n"
-    "        await ws.close(code=4401)\n"
+    "        await ws.close(code=1008)\n"
     "        return\n"
     "    await ws.accept()\n"
     "    await ws.send_text('reached')\n"

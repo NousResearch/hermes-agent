@@ -2680,6 +2680,15 @@ export const jaOverrides = {
   },
 
   composer: {
+    sideQuestion: {
+      title: '選択した抜粋についてのサイド質問',
+      placeholder: 'これについて質問…',
+      ask: '質問',
+      dismiss: 'サイド質問を閉じる',
+      fromYourMessage: 'あなたのメッセージのこの抜粋について:',
+      fromReply: '返信のこの抜粋について:',
+      fromReplyTo: (prompt: string) => `「${prompt}」への返信のこの抜粋について:`
+    },
     ...portalComposerCopy.ja,
     message: 'メッセージ',
     switchingProfile: profile => `${profile} に切り替え中…`,
@@ -3779,6 +3788,7 @@ export const jaOverrides = {
   },
 
   contextMenu: {
+    askSideQuestion: 'サイド質問をする',
     link: {
       openInApp: 'アプリ内ブラウザーで開く',
       openExternal: '外部ブラウザーで開く',

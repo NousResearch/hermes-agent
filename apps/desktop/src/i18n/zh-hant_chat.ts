@@ -2,6 +2,15 @@ import type { TranslationOverrides } from './define-locale'
 
 export const zhHantChat = {
   composer: {
+    sideQuestion: {
+      title: '關於所選摘錄的旁支問題',
+      placeholder: '就此提問…',
+      ask: '提問',
+      dismiss: '關閉旁支問題',
+      fromYourMessage: '關於你訊息中的這段摘錄：',
+      fromReply: '關於回覆中的這段摘錄：',
+      fromReplyTo: (prompt: string) => `關於對「${prompt}」的回覆中的這段摘錄：`
+    },
     message: '訊息',
     switchingProfile: profile => `正在切換到 ${profile}…`,
     switchingProfileSlow: '仍在連線。現在傳送的訊息會等待連線完成後送給此代理。',

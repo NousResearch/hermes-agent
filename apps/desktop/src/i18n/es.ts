@@ -4079,6 +4079,15 @@ export const esOverrides = {
     markAllRead: 'Marcar todo como leído'
   },
   composer: {
+    sideQuestion: {
+      title: 'Pregunta aparte sobre un fragmento resaltado',
+      placeholder: 'Pregunta sobre esto…',
+      ask: 'Preguntar',
+      dismiss: 'Descartar pregunta aparte',
+      fromYourMessage: 'Sobre este fragmento de tu mensaje:',
+      fromReply: 'Sobre este fragmento de la respuesta:',
+      fromReplyTo: (prompt: string) => `Sobre este fragmento de la respuesta a «${prompt}»:`
+    },
     ...portalComposerCopy.es,
     message: 'Mensaje',
     switchingProfile: profile => `Cambiando a ${profile}…`,
@@ -5305,6 +5314,7 @@ export const esOverrides = {
     tabActions: title => `Acciones de ${title}`
   },
   contextMenu: {
+    askSideQuestion: 'Hacer una pregunta aparte',
     link: {
       openInApp: 'Abrir en el navegador integrado',
       openExternal: 'Abrir en navegador externo',

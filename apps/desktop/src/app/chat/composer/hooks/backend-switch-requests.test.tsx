@@ -8,11 +8,12 @@
 //    cross the change in the queue;
 //  - a queued message is not delivered early from the queue panel (send now, steer now, the second
 //    Enter): it waits for the transition's end like the rest of the queue.
-import { act, cleanup, renderHook } from '@testing-library/react'
+import { act, cleanup, fireEvent, renderHook, screen } from '@testing-library/react'
 import type { PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
+import { I18nProvider } from '@/i18n'
 import type { BackendTransitionKind } from '@/store/backend-transition'
 import {
   $parkedQueueSessions,
@@ -22,10 +23,12 @@ import {
   resetFrozenQueuedTransportsForTests
 } from '@/store/composer-queue'
 import { setSessionsLoading } from '@/store/session'
+import { $stagedSideQuestions, stageSideQuestion } from '@/store/side-question-stage'
 
 import type { QueueEditState } from '../composer-utils'
 import { requestComposerSubmit } from '../focus'
 import { ComposerScopeProvider, ComposerSurfaceProvider, MAIN_COMPOSER_SCOPE } from '../scope'
+import { SideQuestionCard } from '../side-question-card'
 import type { ChatBarProps } from '../types'
 
 import { useComposerQueue } from './use-composer-queue'
@@ -47,6 +50,7 @@ afterEach(() => {
   $parkedQueueSessions.set({})
   resetFrozenQueuedTransportsForTests()
   setSessionsLoading(true)
+  $stagedSideQuestions.set({})
 })
 
 interface Chat {
@@ -68,6 +72,9 @@ function renderSubmit(initial: Chat) {
         <PaneVisibleContext.Provider value={true}>
           <div data-composer-surface-id="switch-surface" data-composer-target="main">
             {children}
+            <I18nProvider configClient={null} initialLocale="en">
+              <SideQuestionCard sessionId="rt-work" />
+            </I18nProvider>
           </div>
         </PaneVisibleContext.Provider>
       </ComposerSurfaceProvider>
@@ -109,9 +116,10 @@ function renderSubmit(initial: Chat) {
   return { hook, onSteer, onSteerHidden, onSubmit }
 }
 
-const request = (text: string, displayKind?: 'hidden') =>
+// `taken`: what the caller is told, i.e. whether the composer took the request.
+const request = (text: string, displayKind?: 'hidden', taken = true) =>
   act(async () => {
-    expect(requestComposerSubmit(text, { target: 'main', ...(displayKind ? { displayKind } : {}) })).toBe(true)
+    expect(requestComposerSubmit(text, { target: 'main', ...(displayKind ? { displayKind } : {}) })).toBe(taken)
   })
 
 describe("a request sent through the composer while the profile's backend changes", () => {
@@ -120,8 +128,8 @@ describe("a request sent through the composer while the profile's backend change
     async backendTransition => {
       const idle = renderSubmit({ backendTransition, busy: false })
 
-      await request('Commit this and open a pull request.')
-      await request('[widget] a button was pressed', 'hidden')
+      await request('Commit this and open a pull request.', undefined, false)
+      await request('[widget] a button was pressed', 'hidden', false)
 
       expect(idle.onSubmit).not.toHaveBeenCalled()
       expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
@@ -136,13 +144,47 @@ describe("a request sent through the composer while the profile's backend change
       // Behind a running reply the request would steer that reply, or wait in the queue across the change.
       const busy = renderSubmit({ backendTransition, busy: true })
 
-      await request('continue')
-      await request('[widget] a button was pressed', 'hidden')
+      await request('continue', undefined, false)
+      await request('[widget] a button was pressed', 'hidden', false)
 
       expect(busy.onSteer).not.toHaveBeenCalled()
       expect(busy.onSteerHidden).not.toHaveBeenCalled()
       expect(busy.onSubmit).not.toHaveBeenCalled()
       expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
+    }
+  )
+
+  it.each(['starting', 'stopping'] as const)(
+    '%s: a side question asked from a highlight stays staged with its question, and goes once on Ask after',
+    async backendTransition => {
+      stageSideQuestion({
+        excerpt: 'The moon pulls the sea.',
+        messageId: 'm1',
+        role: 'assistant',
+        sessionId: 'rt-work',
+        surfaceId: 'switch-surface',
+        truncated: false,
+        turnPrompt: 'Why two tides?'
+      })
+      const { hook, onSubmit } = renderSubmit({ backendTransition, busy: true })
+      const ask = () => act(async () => void fireEvent.click(screen.getByRole('button', { name: 'Ask' })))
+
+      fireEvent.change(screen.getByRole('textbox'), { target: { value: 'and the sun?' } })
+      await ask()
+
+      expect(onSubmit).not.toHaveBeenCalled()
+      expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
+      expect($stagedSideQuestions.get()['switch-surface']?.messageId).toBe('m1')
+      expect(screen.getByRole('textbox')).toHaveProperty('value', 'and the sun?')
+
+      hook.rerender({ backendTransition: null, busy: true })
+      await ask()
+
+      // Beside the running reply, as a typed /btw: sent once, never steered or queued.
+      expect(onSubmit).toHaveBeenCalledTimes(1)
+      expect(String(onSubmit.mock.calls[0]?.[0]).startsWith('/btw and the sun?')).toBe(true)
+      expect(getQueuedPrompts(SESSION_KEY)).toEqual([])
+      expect(screen.queryByRole('form')).toBeNull()
     }
   )
 

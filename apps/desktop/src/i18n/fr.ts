@@ -4094,6 +4094,15 @@ export const frOverrides = {
     markAllRead: 'Tout marquer comme lu'
   },
   composer: {
+    sideQuestion: {
+      title: 'Question annexe sur un extrait surligné',
+      placeholder: 'Posez votre question…',
+      ask: 'Demander',
+      dismiss: 'Ignorer la question annexe',
+      fromYourMessage: 'À propos de cet extrait de votre message :',
+      fromReply: 'À propos de cet extrait de la réponse :',
+      fromReplyTo: (prompt: string) => `À propos de cet extrait de la réponse à « ${prompt} » :`
+    },
     ...portalComposerCopy.fr,
     message: 'Message',
     switchingProfile: profile => `Passage à ${profile}…`,
@@ -5330,6 +5339,7 @@ export const frOverrides = {
     tabActions: title => `Actions pour ${title}`
   },
   contextMenu: {
+    askSideQuestion: 'Poser une question annexe',
     link: {
       openInApp: 'Ouvrir dans le navigateur intégré',
       openExternal: 'Ouvrir dans le navigateur externe',

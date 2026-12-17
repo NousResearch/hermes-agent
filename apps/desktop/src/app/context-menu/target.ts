@@ -7,6 +7,8 @@
  * image section still appears because the target carries both.
  */
 
+import { captureSideQuestion, type SideQuestionCapture } from '@/store/side-question-stage'
+
 import { captureComposerMenuTarget, type ComposerMenuTarget } from './composer-menu'
 
 export interface ContextMenuDomTarget {
@@ -26,6 +28,10 @@ export interface ContextMenuDomTarget {
   onImage: boolean
   /** The live selection's text at the moment of the click. */
   selectionText: string
+  /** The selection as a stageable transcript excerpt (one message of one
+   *  pane's transcript), resolved at click time so a later selection change
+   *  cannot retarget the action. */
+  sideQuestion?: SideQuestionCapture
 }
 
 /** Form fields and `contenteditable` hosts. Mirrors the keybind helper, but
@@ -59,7 +65,8 @@ export function resolveDomTarget(element: Element | null): ContextMenuDomTarget 
     linkUrl: linkUrl === '#' ? '' : linkUrl,
     imageUrl: image instanceof HTMLImageElement ? image.currentSrc || image.src : '',
     onImage: Boolean(image),
-    selectionText: window.getSelection()?.toString().trim() ?? ''
+    selectionText: window.getSelection()?.toString().trim() ?? '',
+    sideQuestion: editable ? undefined : captureSideQuestion(window.getSelection())
   }
 }
 

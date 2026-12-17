@@ -626,6 +626,7 @@ export const zhHantChrome = {
   },
 
   contextMenu: {
+    askSideQuestion: '提出旁支問題',
     link: {
       openInApp: '在應用程式內瀏覽器中開啟',
       openExternal: '在外部瀏覽器中開啟',

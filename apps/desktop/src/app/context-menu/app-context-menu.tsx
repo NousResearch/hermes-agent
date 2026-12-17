@@ -29,6 +29,7 @@ import { isRemoteGateway } from '@/lib/media'
 import { reachablePreviewUrl } from '@/lib/preview-reach'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { openUrlInNewBrowserTab } from '@/store/preview'
+import { stageSideQuestion } from '@/store/side-question-stage'
 
 import { type ComposerMenuRow, type ComposerMenuTarget, resolveComposerMenuSections } from './composer-menu'
 import { ShellMenuItems } from './shell-menu-items'
@@ -478,8 +479,18 @@ function domSections(
         key="selection-copy"
         label={t.common.copy}
         onSelect={() => void writeClipboardText(target.selectionText)}
-      />
-    ])
+      />,
+      // Stages only: the excerpt lands in its own pane's composer as a side
+      // question card, and nothing is sent until the user asks.
+      target.sideQuestion?.ok ? (
+        <Item
+          icon="comment-discussion"
+          key="selection-side-question"
+          label={copy.askSideQuestion}
+          onSelect={() => target.sideQuestion?.ok && stageSideQuestion(target.sideQuestion.staged)}
+        />
+      ) : null
+    ].filter(Boolean))
   }
 
   return sections

@@ -2,6 +2,15 @@ import type { TranslationOverrides } from './define-locale'
 
 export const arChat = {
   composer: {
+    sideQuestion: {
+      title: 'سؤال جانبي عن مقتطف محدد',
+      placeholder: 'اسأل عن هذا…',
+      ask: 'اسأل',
+      dismiss: 'إغلاق السؤال الجانبي',
+      fromYourMessage: 'بخصوص هذا المقتطف من رسالتك:',
+      fromReply: 'بخصوص هذا المقتطف من الرد:',
+      fromReplyTo: (prompt: string) => `بخصوص هذا المقتطف من الرد على «${prompt}»:`
+    },
     message: 'الرسالة',
     switchingProfile: profile => `جارٍ التبديل إلى ${profile}…`,
     switchingProfileSlow: 'لا يزال الاتصال جاريًا. الرسائل التي ترسلها الآن ستنتظر ثم تُرسل إلى هذا الوكيل.',

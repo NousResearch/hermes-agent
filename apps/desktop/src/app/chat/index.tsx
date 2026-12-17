@@ -46,6 +46,7 @@ import {
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionStates, sessionTileDelegate } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
+import { sideQuestionScopeAttrs } from '@/store/side-question-stage'
 import { $transcriptTailBySessionId, transcriptTailState } from '@/store/transcript-tail'
 import { isAuxiliaryWindow } from '@/store/windows'
 
@@ -742,7 +743,7 @@ const ChatViewContent = memo(function ChatViewContent({
           className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[layout_paint]"
           data-intro-holding={introHoldsThread ? '' : undefined}
           data-slot="composer-bounds"
-          {...dropHandlers}
+          {...dropHandlers} {...sideQuestionScopeAttrs(composerSurfaceId, activeSessionId, showChatBar)}
         >
           <Thread
             clampToComposer={showChatBar}

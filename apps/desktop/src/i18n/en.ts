@@ -3571,6 +3571,15 @@ export const en: Translations = {
   },
 
   composer: {
+    sideQuestion: {
+      title: 'Side question about a highlighted excerpt',
+      placeholder: 'Ask about this…',
+      ask: 'Ask',
+      dismiss: 'Dismiss side question',
+      fromYourMessage: 'About this excerpt from your message:',
+      fromReply: 'About this excerpt from the reply:',
+      fromReplyTo: (prompt: string) => `About this excerpt from the reply to “${prompt}”:`
+    },
     message: 'Message',
     switchingProfile: profile => `Switching to ${profile}…`,
     switchingProfileSlow: 'Still connecting. Messages you send now will wait and go to this agent.',
@@ -4841,6 +4850,7 @@ export const en: Translations = {
   },
 
   contextMenu: {
+    askSideQuestion: 'Ask a side question',
     link: {
       openInApp: 'Open in in-app browser',
       openExternal: 'Open in external browser',

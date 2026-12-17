@@ -3536,6 +3536,15 @@ export const zhOverrides = {
   },
 
   composer: {
+    sideQuestion: {
+      title: '关于所选摘录的旁支问题',
+      placeholder: '就此提问…',
+      ask: '提问',
+      dismiss: '关闭旁支问题',
+      fromYourMessage: '关于你消息中的这段摘录：',
+      fromReply: '关于回复中的这段摘录：',
+      fromReplyTo: (prompt: string) => `关于对“${prompt}”的回复中的这段摘录：`
+    },
     ...portalComposerCopy.zh,
     message: '消息',
     switchingProfile: profile => `正在切换到 ${profile}…`,
@@ -4717,6 +4726,7 @@ export const zhOverrides = {
   },
 
   contextMenu: {
+    askSideQuestion: '提一个旁支问题',
     link: {
       openInApp: '在应用内浏览器中打开',
       openExternal: '在外部浏览器中打开',

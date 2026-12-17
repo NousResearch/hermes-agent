@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[Risposta trasformata dopo lo streaming]\n"
   discord:
+    select_text:
+      title: "Seleziona testo"
+      hint: "Copia la parte che vuoi, poi chiudi."
+      empty: "Questo messaggio non contiene testo da copiare."
+      too_long: "Il messaggio è troppo lungo per il campo di testo. Copia tutto il messaggio e seleziona la parte che vuoi in una bozza."
+      closed: "Non è stato pubblicato nulla. Il messaggio originale è rimasto invariato."
     approval:
       question: "Vuoi che Hermes esegua questo comando?"
       requested_command_label: "Comando richiesto:"

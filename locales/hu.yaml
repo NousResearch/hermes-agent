@@ -1068,6 +1068,12 @@ platform:
 
       [A válasz streamelés után átalakítva]
   discord:
+    select_text:
+      title: "Szöveg kijelölése"
+      hint: "Másold ki a kívánt részt, majd zárd be."
+      empty: "Az üzenetben nincs másolható szöveg."
+      too_long: "Az üzenet túl hosszú a szövegmezőhöz. Másold ki az egész üzenetet, és jelöld ki a kívánt részt egy piszkozatban."
+      closed: "Semmi sem lett közzétéve. Az eredeti üzenet változatlan."
     approval:
       question: "Szeretnéd, hogy a Hermes lefuttassa ezt a parancsot?"
       requested_command_label: "Kért parancs:"

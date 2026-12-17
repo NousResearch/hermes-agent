@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}：{error}"
     transformed_notice: "\n\n[回复已在流式输出后转换]\n"
   discord:
+    select_text:
+      title: "选择文本"
+      hint: "复制需要的部分，然后关闭窗口。"
+      empty: "这条消息没有可复制的文本。"
+      too_long: "消息太长，无法放入文本框。请复制整条消息，再在草稿中选择需要的部分。"
+      closed: "未发布任何内容。原消息没有更改。"
     approval:
       question: "要让 Hermes 运行这条命令吗？"
       requested_command_label: "请求执行的命令："

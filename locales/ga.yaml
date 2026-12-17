@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[Freagra athraithe tar éis sruthú]\n"
   discord:
+    select_text:
+      title: "Roghnaigh téacs"
+      hint: "Cóipeáil an chuid atá uait agus dún é."
+      empty: "Níl aon téacs le cóipeáil sa teachtaireacht seo."
+      too_long: "Tá an teachtaireacht rófhada don bhosca téacs. Cóipeáil an teachtaireacht iomlán agus roghnaigh an chuid atá uait i ndréacht."
+      closed: "Níor postáladh aon rud. Tá an teachtaireacht bhunaidh gan athrú."
     approval:
       question: "An bhfuil tú ag iarraidh go rithfeadh Hermes an t-ordú seo?"
       requested_command_label: "Ordú iarrtha:"

@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[ストリーミング後に応答を変換しました]\n"
   discord:
+    select_text:
+      title: "テキストを選択"
+      hint: "必要な部分をコピーしてから閉じてください。"
+      empty: "このメッセージにはコピーできるテキストがありません。"
+      too_long: "メッセージが長すぎて入力欄に収まりません。メッセージ全体をコピーし、下書きで必要な部分を選択してください。"
+      closed: "何も投稿されていません。元のメッセージに変更はありません。"
     approval:
       question: "Hermes にこのコマンドを実行させますか？"
       requested_command_label: "要求されたコマンド:"

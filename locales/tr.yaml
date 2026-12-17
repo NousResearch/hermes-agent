@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[Yanıt akıştan sonra dönüştürüldü]\n"
   discord:
+    select_text:
+      title: "Metin seç"
+      hint: "İstediğiniz kısmı kopyalayıp kapatın."
+      empty: "Bu mesajda kopyalanacak metin yok."
+      too_long: "Mesaj metin alanına sığmıyor. Mesajın tamamını kopyalayıp bir taslakta istediğiniz kısmı seçin."
+      closed: "Hiçbir şey paylaşılmadı. Asıl mesaj değişmedi."
     approval:
       question: "Hermes bu komutu çalıştırsın mı?"
       requested_command_label: "İstenen komut:"

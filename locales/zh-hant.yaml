@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}：{error}"
     transformed_notice: "\n\n[回應已在串流後轉換]\n"
   discord:
+    select_text:
+      title: "選取文字"
+      hint: "複製需要的部分，然後關閉視窗。"
+      empty: "這則訊息沒有可複製的文字。"
+      too_long: "訊息太長，無法放入文字方塊。請複製整則訊息，再到草稿中選取需要的部分。"
+      closed: "未發佈任何內容。原始訊息沒有變更。"
     approval:
       question: "要讓 Hermes 執行這個指令嗎？"
       requested_command_label: "要求執行的指令："

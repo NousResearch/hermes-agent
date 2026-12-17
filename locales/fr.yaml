@@ -1240,6 +1240,12 @@ platform:
 
       [Réponse transformée après la diffusion en continu]
   discord:
+    select_text:
+      title: "Sélectionner du texte"
+      hint: "Copiez le passage voulu, puis fermez."
+      empty: "Ce message ne contient aucun texte à copier."
+      too_long: "Ce message est trop long pour le champ de texte. Copiez le message entier et sélectionnez le passage voulu dans un brouillon."
+      closed: "Rien n’a été publié. Le message d’origine reste inchangé."
     approval:
       question: "Voulez-vous que Hermes exécute cette commande ?"
       requested_command_label: "Commande demandée :"

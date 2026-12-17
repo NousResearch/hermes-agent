@@ -310,7 +310,7 @@ Discord behavior is controlled through two files: **`~/.hermes/.env`** for crede
 | `GATEWAY_ALLOW_ALL_USERS` | No | `false` | Global allow-all opt-in for every gateway platform. Prefer the platform-specific `DISCORD_ALLOW_ALL_USERS` unless you intentionally want all connected platforms open. |
 | `DISCORD_HOME_CHANNEL` | No | — | Channel ID where the bot sends proactive messages (cron output, reminders, notifications). |
 | `DISCORD_HOME_CHANNEL_NAME` | No | `"Home"` | Display name for the home channel in logs and status output. |
-| `DISCORD_COMMAND_SYNC_POLICY` | No | `"safe"` | Controls native slash-command startup sync. `"safe"` diffs existing global commands and only updates what changed, recreating commands when Discord metadata changes cannot be applied via patch. `"bulk"` preserves the old `tree.sync()` behavior. `"off"` skips startup sync entirely. |
+| `DISCORD_COMMAND_SYNC_POLICY` | No | `"safe"` | Controls startup sync for slash commands and message actions. `"safe"` diffs existing global commands and only updates what changed, recreating commands when Discord metadata changes cannot be applied via patch. `"bulk"` preserves the old `tree.sync()` behavior. `"off"` skips startup sync entirely. |
 | `DISCORD_REQUIRE_MENTION` | No | `true` | When `true`, the bot only responds in server channels when `@mentioned`. Set to `false` to respond to all messages in every channel. |
 | `DISCORD_THREAD_REQUIRE_MENTION` | No | `false` | When `true`, the in-thread mention shortcut is disabled — threads are gated the same as channels, requiring `@mention` even after the bot has already participated. Use this when multiple bots share a thread and you want each to fire only on explicit `@mention`. |
 | `DISCORD_FREE_RESPONSE_CHANNELS` | No | — | Comma-separated channel IDs where the bot responds without requiring an `@mention`, even when `DISCORD_REQUIRE_MENTION` is `true`. |
@@ -333,7 +333,7 @@ Discord behavior is controlled through two files: **`~/.hermes/.env`** for crede
 | `DISCORD_PROXY` | No | — | Proxy URL for Discord connections (HTTP, WebSocket, REST). Overrides `HTTPS_PROXY`/`ALL_PROXY`. Supports `http://`, `https://`, and `socks5://` schemes. |
 | `DISCORD_ALLOW_ANY_ATTACHMENT` | No | `false` | When `true`, the bot accepts attachments of any file type (not just the built-in PDF/text/zip/office allowlist). Unknown types are cached to disk and surfaced to the agent as a local path with `application/octet-stream` MIME so it can inspect them with `terminal` / `read_file` / `ffprobe` / etc. |
 | `DISCORD_MAX_ATTACHMENT_BYTES` | No | `33554432` | Maximum bytes per attachment the gateway will download and cache. Default 32 MiB. Set to `0` for no cap (attachments are held in memory while being written, so unlimited carries a real memory cost). |
-| `DISCORD_HIDE_SLASH_COMMANDS` | No | `false` | When `true`, hides the bot's slash commands from non-admin guild members. Authorization is still enforced when a command runs; this only changes what the command picker shows. |
+| `DISCORD_HIDE_SLASH_COMMANDS` | No | `false` | When `true`, hides the bot's slash commands and message actions from non-admin guild members. Authorization is still enforced when a command runs; this only changes what the command picker shows. |
 | `HERMES_DISCORD_TEXT_BATCH_DELAY_SECONDS` | No | `0.6` | Grace window the adapter waits before flushing a queued text chunk. Useful for smoothing streamed output. |
 | `HERMES_DISCORD_TEXT_BATCH_SPLIT_DELAY_SECONDS` | No | `2.0` | Longer quiet period for near-limit Discord splits and continuation chunks from a recently tagged bot in the same channel. |
 
@@ -696,6 +696,14 @@ gateway:
 - DM admin status does not imply server-channel admin status. Each scope has its own admin list.
 
 Use `/whoami` to see the active scope, your tier (admin / user / unrestricted), and which slash commands you can run.
+
+## Copy part of a Discord message
+
+On mobile, press and hold a message and choose **Apps → Select Text**. In the private text box, select the words you want, tap **Copy**, then close the box. On desktop, right-click the message to find the same action.
+
+Discord sends the selected message to the Hermes bot. The box shows the original text, including Markdown and line breaks. It skips embeds and attachments. If you tap **Submit**, Discord sends the field back to the bot. Hermes discards any edits and replies privately. The action never changes the message or starts an agent turn.
+
+**Select Text** uses the same user, role and channel checks as native Discord commands. It appears after the gateway syncs commands with Discord. Disabling slash command registration also disables this action.
 
 ## Interactive Model Picker
 

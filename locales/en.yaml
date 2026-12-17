@@ -1096,6 +1096,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[Response transformed after streaming]\n"
   discord:
+    select_text:
+      title: "Select Text"
+      hint: "Copy the part you want, then close."
+      empty: "This message has no text to copy."
+      too_long: "This message is too long for the text box. Copy the whole message and select the part you want in a draft."
+      closed: "Nothing was posted. The original message is unchanged."
     # Exec-approval card / slash-confirm card. Button labels ≤ 80 chars; embed titles ≤ 256.
     approval:
       question: "Do you want Hermes to run this command?"

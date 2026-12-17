@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[تم تحويل الرد بعد البث]\n"
   discord:
+    select_text:
+      title: "تحديد النص"
+      hint: "انسخ الجزء الذي تريده ثم أغلق النافذة."
+      empty: "لا تحتوي هذه الرسالة على نص لنسخه."
+      too_long: "الرسالة أطول من سعة حقل النص. انسخ الرسالة كاملة وحدد الجزء الذي تريده في مسودة."
+      closed: "لم يُنشر أي شيء. لم تتغير الرسالة الأصلية."
     approval:
       question: "هل تريد أن يشغّل Hermes هذا الأمر؟"
       requested_command_label: "الأمر المطلوب:"

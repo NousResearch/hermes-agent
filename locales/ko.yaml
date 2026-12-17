@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[스트리밍 후 응답이 변환됨]\n"
   discord:
+    select_text:
+      title: "텍스트 선택"
+      hint: "원하는 부분을 복사한 다음 닫으세요."
+      empty: "이 메시지에는 복사할 텍스트가 없습니다."
+      too_long: "메시지가 너무 길어 입력란에 다 들어가지 않습니다. 전체 메시지를 복사한 후 초안에서 원하는 부분을 선택하세요."
+      closed: "아무것도 게시되지 않았습니다. 원본 메시지는 그대로입니다."
     approval:
       question: "Hermes가 이 명령을 실행해도 될까요?"
       requested_command_label: "요청된 명령:"

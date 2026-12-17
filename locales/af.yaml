@@ -1051,6 +1051,12 @@ platform:
     provider_error_line: "⚠️ {label}: {error}"
     transformed_notice: "\n\n[Antwoord getransformeer na stroming]\n"
   discord:
+    select_text:
+      title: "Kies teks"
+      hint: "Kopieer die deel wat jy wil hê en sluit."
+      empty: "Hierdie boodskap het geen teks om te kopieer nie."
+      too_long: "Die boodskap is te lank vir die teksveld. Kopieer die hele boodskap en kies die deel wat jy wil hê in ’n konsep."
+      closed: "Niks is geplaas nie. Die oorspronklike boodskap is onveranderd."
     approval:
       question: "Wil jy hê Hermes moet hierdie opdrag uitvoer?"
       requested_command_label: "Aangevraagde opdrag:"

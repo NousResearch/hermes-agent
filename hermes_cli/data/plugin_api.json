@@ -44,6 +44,8 @@
         "gateway.platforms.base",
         "gateway.platforms.event",
         "gateway.platforms.helpers",
+        "gateway.session_discord_author:current_author",
+        "gateway.session_discord_author:observe_text",
         "gateway.status",
         "hermes_cli.auth_oauth_pkce_plugin",
         "hermes_cli.config",

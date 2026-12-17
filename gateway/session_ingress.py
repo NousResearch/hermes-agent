@@ -323,6 +323,8 @@ async def execute_admission(authority, ref, row):
 
 
 async def _execute_claimed(authority, ref, row):
+    from gateway import session_discord_author
+    discord_author = session_discord_author.take(authority, ref, row)
     raw = authority.take_admission_raw(row['admission_id'])  # every path below ends the row
     from gateway.session_completion_notes import note_if_unviewed
     noted = await note_if_unviewed(authority, ref, row)  # #134889 LC-7: no viewer, no turn
@@ -401,7 +403,8 @@ async def _execute_claimed(authority, ref, row):
                     event.text = '\n'.join(part['text'] for part in prepared['content'] if part.get('type') == 'text')
                 event.allow_gateway_control = False
                 event.internal = True  # trust comes from the private binding and preclaim, never client JSON
-            with _adapter_turn(authority.runner._adapter_for_source(event.source), event):
+            with (_adapter_turn(authority.runner._adapter_for_source(event.source), event),
+                  session_discord_author.executing(event, discord_author)):
                 response = await authority.runner._handle_message(event)
             result = captured.get('terminal_result', captured.get('result'))
             if result is None:

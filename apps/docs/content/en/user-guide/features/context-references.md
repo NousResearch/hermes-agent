@@ -57,7 +57,7 @@ In the interactive CLI, typing `@` triggers autocomplete:
 
 When you have connected more than one account for the same hosted app, `@app:<app>/<account>` names the one to use. Hermes checks the name against your connected accounts (accounts the current profile has turned off are not offered), then holds every call to that app to that account: a call naming a different account is refused, and nothing falls back to your newest account. If the account is reconnected, renamed or removed after you chose it, the next call is refused and Hermes asks you to choose it again. In Desktop, typing `@app:` lists your named accounts; a pick made before a reconnect is refused when you send.
 
-The choice lasts for the whole conversation, including after Hermes compresses it, and ends only when you write `@app:<app>/*` or start a new conversation. It belongs to the profile you made it in: another profile never sees or changes it. A call to that app that is not tied to a conversation (so Hermes cannot tell which account you chose) is refused rather than sent under a default account.
+The choice lasts for the whole conversation, including after Hermes compresses it or restarts, and ends only when you write `@app:<app>/*` or start a new conversation. Subagents the conversation delegates to are held to the same account, even when they run as another profile. It belongs to the profile you made it in: another profile's conversations never see or change it. A call to that app that is not tied to a conversation (so Hermes cannot tell which account you chose) is refused rather than sent under a default account while a conversation in that profile used the choice within the last day.
 
 ## Line Ranges
 

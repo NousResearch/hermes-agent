@@ -8,17 +8,28 @@ session; every connector call for that app then passes ``check_call`` at the exe
 any other alias, and refuses when the account was reconnected, retired or removed since it was
 picked (the user must pick it again). A composer completion carries ``:<connection_id>.<stamp>`` so
 a reconnect between picking and sending is caught before the turn starts.
+
+Pins are persisted per profile and per session (``<home>/connectors/app_account_pins/``), so they
+survive a restart; compression moves them to the continuation id and leaves a forward behind; a
+delegated child (:func:`delegated_from`) is held to the choices of the conversation that spawned it.
+A new conversation has a new id and starts with none; ``@app:<slug>/*`` drops one explicitly.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import os
 import re
 import threading
+import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Iterator, Optional
 
-__all__ = ["AppPin", "bind", "carry", "check_call", "clear", "completion_items", "pins_for", "resolve_mention",
+__all__ = ["AppPin", "bind", "carry", "check_call", "clear", "completion_items", "delegated_from", "pins_for", "resolve_mention",
            "unpin", "unpin_slug"]
 
 # ``slug/alias`` plus an optional ``:<connection_id>.<stamp>`` the composer completion appends.
@@ -33,17 +44,74 @@ class AppPin:
 
 
 _lock = threading.Lock()
-# (profile home, session id) -> slug -> pin. One gateway process serves every profile, so a session
-# id alone would let one profile's choice reach (or be cleared by) another's.
-_pins: dict[tuple[str, str], dict[str, AppPin]] = {}
 # ``@app:<slug>/*``: the explicit way to drop a pin and let calls pick any account again.
 _UNPIN = re.compile(r"^(?P<slug>[A-Za-z0-9_.-]+)/\*$")
+_SAFE_ID = re.compile(r"^[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}$")
+# A pin recorded this recently counts as a live conversation for the unbound-call refusal; older
+# records still hold their own conversation but no longer refuse calls that carry no session.
+_LIVE_SECONDS = 24 * 3600
+# Delegated children: (parent profile home, live parent session id) per ancestor, outermost first.
+# A child converses under its own session id (and maybe another profile), but the account the user
+# chose in the conversation that delegated it still binds its calls.
+_DELEGATED_FROM: ContextVar[tuple[tuple[str, Callable[[], str]], ...]] = ContextVar("app_pin_delegated_from",
+                                                                                     default=())
 
 
 def _profile() -> str:
     from hermes_constants import get_hermes_home
 
     return str(get_hermes_home().expanduser().resolve())
+
+
+def _store(home: Optional[str] = None) -> Path:
+    """One small JSON record per session under the profile's home. Persisted, so a choice survives a
+    gateway restart and a compression done by another process; per profile, because one gateway
+    process serves every profile and session ids may collide across them."""
+    return Path(home or _profile()) / "connectors" / "app_account_pins"
+
+
+def _record_path(session_id: str, home: Optional[str] = None) -> Path:
+    name = session_id if _SAFE_ID.match(session_id) else hashlib.sha256(session_id.encode("utf-8")).hexdigest()
+    return _store(home) / f"{name}.json"
+
+
+def _read(session_id: str, home: Optional[str] = None) -> tuple[str, dict[str, Any]]:
+    """``(live session id, record)``, following compression forwards (old id -> continuation id)."""
+    from utils.files import read_json_or_empty
+
+    seen = set()
+    while session_id and session_id not in seen:
+        seen.add(session_id)
+        record = read_json_or_empty(_record_path(session_id, home))
+        forward = record.get("forward")
+        if not isinstance(forward, str) or not forward:
+            return session_id, record
+        session_id = forward
+    return session_id, {}
+
+
+def _write(session_id: str, record: dict[str, Any]) -> None:
+    path = _record_path(session_id)
+    if not record:
+        path.unlink(missing_ok=True)
+        return
+    from hermes_constants import mkdir_under_hermes_home
+    from utils.files import atomic_json_write
+
+    mkdir_under_hermes_home(path.parent)
+    atomic_json_write(path, record, indent=None)
+
+
+def _decode(record: dict[str, Any]) -> dict[str, AppPin]:
+    pins = record.get("pins")
+    if not isinstance(pins, dict):
+        return {}
+    out = {}
+    for slug, row in pins.items():
+        if isinstance(row, dict):
+            out[slug] = AppPin(slug, str(row.get("alias") or ""), str(row.get("connection_id") or ""),
+                               str(row.get("updated_at") or ""))
+    return out
 
 
 def unpin_slug(target: str) -> Optional[str]:
@@ -100,49 +168,92 @@ def resolve_mention(target: str, read: Optional[Callable[[], list[dict[str, Any]
 
 def bind(session_id: str, pin: AppPin) -> None:
     with _lock:
-        _pins.setdefault((_profile(), session_id), {})[pin.slug] = pin
+        live, record = _read(session_id)
+        pins = dict(record.get("pins") or {})
+        pins[pin.slug] = {"alias": pin.alias, "connection_id": pin.connection_id, "updated_at": pin.updated_at}
+        _write(live, {**record, "pins": pins})
 
 
 def unpin(session_id: str, slug: str) -> bool:
     """Drop the session's pin for one app; ``True`` when there was one."""
     with _lock:
-        pins = _pins.get((_profile(), session_id))
-        dropped = pins.pop(slug, None) if pins else None
-        if pins == {}:
-            _pins.pop((_profile(), session_id), None)
-        return dropped is not None
+        live, record = _read(session_id)
+        pins = dict(record.get("pins") or {})
+        if pins.pop(slug, None) is None:
+            return False
+        _write(live, {**record, "pins": pins} if pins else {k: v for k, v in record.items() if k != "pins"})
+        return True
 
 
 def pins_for(session_id: Optional[str]) -> dict[str, AppPin]:
-    if not session_id:
-        return {}
-    with _lock:
-        return dict(_pins.get((_profile(), session_id), {}))
+    """The session's own pins, overlaid by every delegating ancestor's (the user's choice in the
+    conversation that delegated the work wins over anything the child bound)."""
+    pins = _decode(_read(session_id)[1]) if session_id else {}
+    for home, parent_session in reversed(_DELEGATED_FROM.get()):
+        sid = parent_session()
+        if sid:
+            pins.update(_decode(_read(sid, home)[1]))
+    return pins
 
 
 def _profile_pins_app(slug: str) -> bool:
-    profile = _profile()
-    with _lock:
-        return any(key[0] == profile and slug in pins for key, pins in _pins.items())
+    """Whether a recently active conversation in this profile pinned *slug*."""
+    cutoff = time.time() - _LIVE_SECONDS
+    try:
+        paths = [p for p in _store().glob("*.json") if p.stat().st_mtime >= cutoff]
+    except OSError:
+        return False
+    from utils.files import read_json_or_empty
+
+    return any(slug in (read_json_or_empty(p).get("pins") or {}) for p in paths)
 
 
 def clear(session_id: Optional[str]) -> None:
-    """Forget a session's pins (a new conversation starts with none)."""
+    """Forget a session's own record (a new conversation starts with none)."""
     if not session_id:
         return
     with _lock:
-        _pins.pop((_profile(), session_id), None)
+        _record_path(session_id).unlink(missing_ok=True)
 
 
 def carry(old_session_id: Optional[str], new_session_id: Optional[str]) -> None:
-    """Move pins to the continuation session compression rotated to: same conversation, same choice."""
+    """Move pins to the continuation session compression rotated to: same conversation, same choice.
+    The old id keeps a forward, so a reader still holding it (a delegated child, another process)
+    lands on the continuation."""
     if not old_session_id or not new_session_id or old_session_id == new_session_id:
         return
-    profile = _profile()
     with _lock:
-        moved = _pins.pop((profile, old_session_id), None)
-        if moved:
-            _pins.setdefault((profile, new_session_id), {}).update(moved)
+        live, record = _read(old_session_id)
+        if not record or live == new_session_id:
+            return
+        _, existing = _read(new_session_id)
+        pins = {**(record.get("pins") or {}), **(existing.get("pins") or {})}
+        _write(new_session_id, {**existing, "pins": pins})
+        _write(live, {"forward": new_session_id})
+
+
+@contextmanager
+def delegated_from(parent_ref: Any) -> Iterator[None]:
+    """Hold a delegated child's connector calls to the account choices of the conversation that
+    delegated it. Entered in the PARENT's profile scope (before the child's), so the parent's store is
+    named; the parent's session id is read live, so its compression or an explicit unpin reaches the
+    running child."""
+    parent = parent_ref() if callable(parent_ref) else None
+    if parent is None:
+        yield
+        return
+    entered = str(getattr(parent, "session_id", "") or "")
+    del parent
+
+    def parent_session() -> str:
+        live = parent_ref()
+        return str(getattr(live, "session_id", "") or "") if live is not None else entered
+
+    token = _DELEGATED_FROM.set(_DELEGATED_FROM.get() + ((_profile(), parent_session),))
+    try:
+        yield
+    finally:
+        _DELEGATED_FROM.reset(token)
 
 
 def current_session_id() -> str:
@@ -164,13 +275,13 @@ def check_call(plan: Any, session_id: Optional[str] = None,
     from dataclasses import replace
 
     sid = session_id if session_id is not None else current_session_id()
-    if not sid and _profile_pins_app(plan.connector):
+    pin = pins_for(sid).get(plan.connector)
+    if pin is None and not sid and _profile_pins_app(plan.connector):
         # No conversation is bound, so whether the user pinned this app cannot be known: refuse
         # rather than run under whatever account the service picks.
         return plan, _refusal(plan, "ACCOUNT_SCOPE_MISSING",
                               f"This {plan.connector} call is not tied to a conversation, so the account the user "
                               "chose cannot be confirmed; nothing was sent.")
-    pin = pins_for(sid).get(plan.connector)
     if pin is None:
         return plan, None
     asked = plan.arguments.get("connector_alias")
@@ -188,6 +299,9 @@ def check_call(plan: Any, session_id: Optional[str] = None,
         return plan, _refusal(plan, "ACCOUNT_RECONFIRM_REQUIRED",
                               f"The {pin.slug} account '{pin.alias}' the user chose was reconnected, renamed or "
                               "removed since; it was not used and no other account was substituted.")
+    if sid:  # keeps a conversation that is still using its choice "recent" for the unbound-call refusal
+        with contextlib.suppress(OSError):
+            os.utime(_record_path(_read(sid)[0]))
     return replace(plan, arguments={**plan.arguments, "connector_alias": pin.alias}), None
 
 

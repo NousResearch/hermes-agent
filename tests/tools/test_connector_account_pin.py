@@ -89,7 +89,7 @@ async def test_pin_follows_compression_stays_in_profile_and_ends_only_when_the_u
                                               session_id=SID)
     # Compression rotates the session id; the production carry moves the choice to the continuation.
     _carry_session_state_to_child(SimpleNamespace(session_id="sess-child", _session_db=None), SID, None)
-    assert not account_pin.pins_for(SID)
+    assert account_pin.pins_for(SID) == account_pin.pins_for("sess-child")  # the old id forwards, not a copy
     entries, sent = _run(monkeypatch, sid="sess-child")
     assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "work"
     entries, sent = _run(monkeypatch, alias="home", sid="sess-child")
@@ -116,3 +116,84 @@ async def test_pin_follows_compression_stays_in_profile_and_ends_only_when_the_u
     entries, sent = _run(monkeypatch, alias="home", sid="sess-child")
     assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"
     account_pin.clear("sess-child")
+
+
+def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_children(
+        directory, monkeypatch, tmp_path):
+    import os
+    import subprocess
+    import sys
+    import threading
+    import weakref
+
+    from agent.delegation_context import delegated_child_context
+
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    monkeypatch.setenv("HERMES_HOME", str(home_a))
+    account_pin.bind("sess-x", account_pin.resolve_mention("googledrive/work")[0])
+    # Another process (after a restart, or the one that compressed) reads and moves the persisted choice.
+    code = ("from tools.connectors import account_pin as p; assert p.pins_for('sess-x')['googledrive'].alias == 'work';"
+            "p.carry('sess-x', 'sess-y')")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True, timeout=120,
+                   env={**os.environ, "HERMES_HOME": str(home_a), "PYTHONPATH": root})
+    assert account_pin.pins_for("sess-y")["googledrive"].alias == "work"
+    assert account_pin.pins_for("sess-x")["googledrive"].alias == "work"  # a stale holder follows the forward
+
+    from agent.subagents import spawn
+
+    class Parent:
+        session_id = "sess-y"
+
+        def _touch_activity(self, _desc):
+            return None
+
+    seen = []
+
+    class Child:  # the production delegate runner (_run_single_child) drives this child's turn
+        tool_progress_callback = _credential_pool = _parent_subagent_id = None
+        _delegate_saved_tool_names, _subagent_id, _delegate_depth, model = [], "sa-pin", 1, "m"
+        session_id, _delegate_profile_home = "child-1", str(home_b)  # its own id, routed to another profile
+        session_prompt_tokens = session_completion_tokens = session_reasoning_tokens = 0
+        session_estimated_cost_usd = 0.0
+
+        def get_activity_summary(self):
+            return {"api_call_count": 0, "max_iterations": 1, "current_tool": None}
+
+        def close(self):
+            return None
+
+        def run_conversation(self, user_message, task_id, **_kwargs):
+            from hermes_constants import get_hermes_home
+            seen.append(str(get_hermes_home()))
+            seen.append(_run(monkeypatch, sid="child-1"))
+            seen.append(_run(monkeypatch, alias="home", sid="child-1"))
+            # The parent compresses mid-delegation, on its own thread in its own profile.
+            compress = threading.Thread(target=account_pin.carry, args=("sess-y", "sess-z"))
+            compress.start()
+            compress.join()
+            parent.session_id = "sess-z"
+            seen.append(_run(monkeypatch, alias="home", sid="child-1"))
+            return {"final_response": "ok", "completed": True, "api_calls": 0, "messages": []}
+
+    parent = Parent()
+    child = Child()
+    child._delegate_parent_ref = weakref.ref(parent)
+    spawn._run_single_child(0, "use drive", child, parent)
+    assert seen[0] == str(home_b)
+    (ok, ok_sent), (other, other_sent), (after, after_sent) = seen[1:]
+    assert "error" not in ok[0] and ok_sent[0].arguments["connector_alias"] == "work"
+    assert other[0]["error"]["code"] == "ACCOUNT_PINNED" and other_sent == []
+    assert after[0]["error"]["code"] == "ACCOUNT_PINNED" and after_sent == []
+    assert account_pin.pins_for("sess-z")["googledrive"].alias == "work"
+
+    # The user drops the choice in the parent conversation: a delegated child is free again.
+    assert account_pin.unpin("sess-z", "googledrive")
+    with account_pin.delegated_from(weakref.ref(parent)), delegated_child_context("child-1"):
+        entries, sent = _run(monkeypatch, alias="home", sid="child-1")
+        assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"
+    # Outside any delegation nothing leaks: a fresh chat in the child's profile is unpinned.
+    account_pin.bind("sess-z", account_pin.resolve_mention("googledrive/work")[0])
+    monkeypatch.setenv("HERMES_HOME", str(home_b))
+    entries, sent = _run(monkeypatch, alias="home", sid="child-1")
+    assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"

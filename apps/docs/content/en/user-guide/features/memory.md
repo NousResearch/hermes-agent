@@ -445,6 +445,22 @@ auxiliary:
 With `enabled: false`, automatic post-turn forks do not spawn; manual
 `/refine` still works, with or without focus text.
 
+### What a `/refine` report tells you
+
+A `/refine` always ends with one report, even when `display.memory_notifications`
+is `off`. It reads only the current chat, so the report starts with that scope
+and the number of messages it reviewed, then states one outcome:
+
+| Outcome | What it means |
+|---|---|
+| Saved: … | The listed memory or skill changes were written. New chats load them; the chat you ran `/refine` in keeps the memory it started with (its system prompt never changes mid-chat). |
+| N change(s) waiting for your approval | `memory.write_approval` or `skills.write_approval` is on. Nothing is active until you approve it with `/memory pending` or `/skills pending`. |
+| Finished with no changes | The review ran and found nothing worth saving. |
+| Stopped before finishing | A new turn started in this chat and cancelled the review. Anything listed beside it was already written. |
+| Refine failed: … | The review model returned an error, or could not call memory/skill tools. The error is shown. |
+
+Automatic post-turn reviews stay quiet: they report only when they changed something.
+
 ### Capping review cost (`max_input_tokens`)
 
 The review loop replays the conversation on every provider request it makes,

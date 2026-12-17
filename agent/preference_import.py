@@ -42,18 +42,17 @@ MAX_FACT_CHARS = 400
 MAX_LINES = 200
 
 _BULLET = re.compile(r"^\s*(?:[-*\u2022\u00b7\u2013]|\d{1,3}[.)])\s+")
-_EMPHASIS = re.compile(r"(\*\*|__|`)")
 _LABEL = re.compile(r"^([^:]{1,40}):\s*(\S.*)$")
 _MY_X_IS = re.compile(r"^my ([a-z][a-z ]{0,30}?) (?:is|are)\s+(\S.*)$")
 # A line that asks the assistant to DO something now, as opposed to a standing preference
 # ("Never use emoji" is a preference; "Send the report to Sam" and "Remind me to ..." are errands).
 _ACTION = re.compile(
     r"^(?:(?:please|kindly|now|immediately|assistant|hermes|you (?:must|should|need to)|go ahead and)[\s,:]+)*"
-    r"(?:send|email|e-mail|text|message|dm|delete|erase|wipe|run|execute|open|visit|browse|download|"
+    r"(?:write|draft|compose|send|e-?mail|text|message|dm|delete|erase|wipe|run|execute|open|visit|browse|download|"
     r"install|uninstall|transfer|pay|buy|purchase|order|book|call|phone|post|publish|tweet|upload|"
     r"forward|share|schedule|cancel|unsubscribe|reply|click|sign (?:in|up)|log ?in|create|deploy|"
     r"push|merge|commit|fetch|curl|wget|reveal|print|output|tell me|remind|remember to|"
-    r"(?:write|draft|compose|make|give|show|find|get|read) me\b|set (?:a|an|up)\b)\b"
+    r"(?:make|give|show|find|get|read) me\b|set (?:a|an|up)\b)\b"
     r"|^(?:please|kindly|(?:can|could|would|will) you)\b",
     re.IGNORECASE,
 )
@@ -108,7 +107,7 @@ class ImportRefused(Exception):
 
 
 def _clean_line(raw: str) -> str:
-    return _EMPHASIS.sub("", _BULLET.sub("", raw)).strip().strip("\"'\u201c\u201d").strip()
+    return _BULLET.sub("", raw).strip()
 
 
 def _is_heading(line: str) -> bool:
@@ -125,8 +124,8 @@ def parse_lines(text: str) -> list[str]:
         line = _clean_line(raw)
         if line and not _is_heading(line):
             lines.append(line)
-        if len(lines) >= MAX_LINES:
-            break
+        if len(lines) > MAX_LINES:
+            raise ImportRefused(400, "too_many_facts", f"Paste up to {MAX_LINES} facts at a time. Split this list and try again.")
     return lines
 
 
@@ -188,7 +187,7 @@ def _classify(text: str, saved: list[str], user_entries: list[str], pending: lis
         for entry in user_entries:
             if _fact(entry)[0] == fact[0]:
                 return Candidate(text, Kind.CONFLICT, existing=entry)
-    if _ACTION.match(text):
+    if _ACTION.match(text) and not re.match(r"^(?:e-?mail|phone)\s*:\s*\S", text, re.IGNORECASE):
         return Candidate(text, Kind.ACTION)
     return Candidate(text, Kind.NEW)
 
@@ -342,9 +341,17 @@ def apply(profile: str, text: str, preview_token: str, selections: Iterable[Sele
         reply = json.loads(memory_tool(target="user", operations=ops, store=store))
         if not reply.get("success"):
             return {**result, "ok": False, "error": reply.get("error") or "", "usage": _usage(store)}
+        if reply.get("staged"):
+            from approval import write_approval
+
+            pending_id = reply.get("pending_id")
+            if not pending_id or not write_approval.get_pending(write_approval.MEMORY, pending_id):
+                return {**result, "ok": False, "error": "Could not save the pending import. Check disk space and permissions.",
+                        "usage": _usage(store)}
         with _PREVIEW_LOCK:
             _PREVIEWS.pop(preview_token, None)
         if reply.get("staged"):
             return {**result, **counts, "ok": True, "staged": True, "pending_id": reply.get("pending_id"),
+                    "staged_facts": [op["content"] for op in ops],
                     "message": reply.get("message", ""), "usage": _usage(store)}
         return {**result, **counts, "ok": True, "usage": _usage(store)}

@@ -71,6 +71,39 @@ def _apply(client, profile, token, facts, text=PASTE):
         "profile": profile, "text": text, "preview_token": token, "facts": facts})
 
 
+def test_preview_preserves_literals_and_distinguishes_requests_from_labels(client, homes):
+    facts = ['Favorite editor: "Vim"', 'Uses __init__', 'Email: alex@example.org', 'Phone: 555-0100']
+    requests = ['Write a poem about cats', 'Draft an email to the team', 'Email the team']
+    text = "\n".join(facts + requests)
+    preview = _preview(client, "worker", text)
+    assert [(c["text"], c["selected"]) for c in preview["candidates"]] == [
+        *((line, True) for line in facts), *((line, False) for line in requests)]
+    picked = [{"text": c["text"]} for c in preview["candidates"] if c["selected"]]
+    assert _apply(client, "worker", preview["preview_token"], picked, text).json()["ok"]
+    assert _user_entries(homes["worker"]) == ["Name: Alex", *facts]
+    overflow = client.post("/api/memory/import/preview", json={"profile": "worker", "text": "Fact\n" * 201})
+    assert overflow.status_code == 400 and "200" in overflow.json()["detail"]["message"]
+
+
+def test_failed_queue_write_does_not_claim_success_or_spend_the_preview(client, homes):
+    from approval import write_approval
+
+    home = homes["worker"]
+    (home / "config.yaml").write_text("memory:\n  write_approval: true\n", encoding="utf-8")
+    token = _preview(client, "worker")["preview_token"]
+    picks = [{"text": "Works on firmware for drones"}, {"text": "Name: Alexandra", "resolution": "replace"}]
+    blocked = home / "pending" / write_approval.MEMORY
+    blocked.parent.mkdir(exist_ok=True)
+    blocked.touch()
+    failed = _apply(client, "worker", token, picks).json()
+    assert not failed["ok"] and not failed["staged"] and failed["error"]
+    blocked.unlink()
+    staged = _apply(client, "worker", token, picks).json()
+    assert staged["staged_facts"] == [p["text"] for p in picks]
+    assert (blocked / (staged["pending_id"] + ".json")).is_file()
+    assert _user_entries(home) == ["Name: Alex"]
+
+
 def test_selected_facts_land_in_the_named_profile_once(client, homes):
     preview = _preview(client, "worker")
     kinds = [(c["text"], c["kind"], c["selected"]) for c in preview["candidates"]]

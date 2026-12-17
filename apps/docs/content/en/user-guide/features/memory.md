@@ -238,7 +238,7 @@ Desktop: **Settings › Memory & Context › Persistent memory › Import from a
 
 1. Copy the prompt the dialog shows and send it to your other assistant. It asks for one fact about you per line, starting with `- `, with no secrets.
 2. Pick the agent that receives the facts under **Save to**. Only that agent's `USER.md` is written; the import never falls back to another agent.
-3. Paste the answer and press **Preview**. Nothing is written yet. Each line is labelled:
+3. Paste up to 200 facts and press **Preview**. If the list is longer, split it into smaller batches. Nothing is written yet. Each line is labelled:
    - **New**: ticked by default.
    - **Already saved**, **Waiting for approval** or **Repeated in this answer**: duplicates are skipped, not written twice.
    - **Disagrees with another line**: choose one of the conflicting lines or leave them all unticked.
@@ -247,9 +247,9 @@ Desktop: **Settings › Memory & Context › Persistent memory › Import from a
    - **Can't import**: the line trips the [security scan](#security-scanning) or is longer than one fact.
 4. **Save** writes the ticked facts as one memory batch.
 
-The pasted answer is treated as data only: no model reads it and nothing in it is executed. The server classifies every line again when you save, so a modified client cannot slip a refused line or a duplicate through. Saving uses the same path as the agent's own memory writes, so the character limit, the security scan and [`memory.write_approval`](#controlling-memory-writes-write_approval) all apply: with approval on, the import waits as one pending change (`/memory pending`). New chats use the imported facts; chats already open keep the memory they started with.
+The pasted answer is treated as data only: no model reads it and nothing in it is executed. The server classifies every line again when you save, so a modified client cannot slip a refused line or a duplicate through. Saving uses the same path as the agent's own memory writes, so the character limit, the security scan and [`memory.write_approval`](#controlling-memory-writes-write_approval) all apply: with approval on, the import waits as one pending change. In the target profile, use `/memory pending` to list changes and `/memory approve <id>` to apply the one you reviewed. New chats use the imported facts; chats already open keep the memory they started with.
 
-For the dashboard API, send `profile` and `text` to `POST /api/memory/import/preview`. To save, send the same `profile` and `text`, the returned `preview_token`, and a `facts` array to `POST /api/memory/import/apply`. Each selection includes the exact line text and a `resolution` of `add` or `replace`. If the preview is stale, preview again before saving.
+For the dashboard API, send `profile` and `text` to `POST /api/memory/import/preview`. To save, send the same `profile` and `text`, the returned `preview_token`, and a `facts` array to `POST /api/memory/import/apply`. Each selection includes the exact line text and a `resolution` of `add` or `replace`. If the preview is stale, preview again before saving. A staged response includes `pending_id` and `staged_facts`, the full list of facts queued for approval after skips.
 
 To bring over a whole setup (skills, MCP servers, routines) from Claude Code, Codex, Cursor, OpenClaw, Grok Bot or OpenBot, use [Import from Other Agents](../import-from-other-agents.md) instead.
 

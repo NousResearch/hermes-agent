@@ -594,10 +594,13 @@ async def _in_named_profile(profile: str, fn):
 
 @router.post("/api/memory/import/preview")
 async def preview_preference_import(body: PreferenceImportPreview):
-    from agent.preference_import import preview
+    from agent.preference_import import ImportRefused, preview
     from tools.memory_tool import load_on_disk_store
 
-    return await _in_named_profile(body.profile, lambda: preview(body.profile, body.text, load_on_disk_store()))
+    try:
+        return await _in_named_profile(body.profile, lambda: preview(body.profile, body.text, load_on_disk_store()))
+    except ImportRefused as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail()) from exc
 
 
 @router.post("/api/memory/import/apply")

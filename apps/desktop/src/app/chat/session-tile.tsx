@@ -1072,8 +1072,10 @@ function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
   const portal = usePortalShell()
   const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
 
-  if (portal) {
-    return canonicalBotChat ? <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} /> : null
+  // Portal chat tabs show the status dot too, so working / finished-unread /
+  // needs-input stay visible on the tab strip; bot chats keep their face.
+  if (portal && canonicalBotChat) {
+    return <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} />
   }
 
   return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />

@@ -6,12 +6,36 @@ earlier, more specific source already did; the caller decides the order.
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from typing import Any, Optional
 
 from agent.credential_pool_timestamps import _parse_absolute_timestamp
 from agent.retry_utils import parse_retry_after_seconds
+
+
+def body_reset(payload: dict[str, Any]) -> Optional[tuple[Any, float]]:
+    """Return the pool's original instant and the classifier's remaining seconds, in that order."""
+    for key in ("resets_at", "reset_at"):
+        raw = payload.get(key)
+        if isinstance(raw, bool):
+            continue
+        try:
+            instant = _parse_absolute_timestamp(raw)
+        except (OverflowError, OSError):
+            continue
+        if instant is not None and math.isfinite(instant) and instant > 0:
+            return raw, max(0.0, instant - time.time())
+    duration = payload.get("resets_in_seconds")
+    if isinstance(duration, (int, float, str)) and not isinstance(duration, bool):
+        try:
+            seconds = float(duration)
+        except (ValueError, OverflowError):
+            return None
+        if math.isfinite(seconds):
+            return time.time() + seconds, max(0.0, seconds)
+    return None
 
 
 def set_reset_from_retry_after(context: dict[str, Any], retry_after: Any) -> None:

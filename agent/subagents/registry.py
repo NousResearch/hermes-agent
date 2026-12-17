@@ -282,6 +282,14 @@ def _owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
     tips = {parent_sid, _resolve_session_lineage(parent_sid, parent_agent)}
     return any(_resolve_session_lineage(owner_sid, parent_agent) in tips for owner_sid in owners)
 
+def _directly_owns_subagent_record(record: dict[str, Any], parent_agent: Any) -> bool:
+    """:func:`_owns_subagent_record` narrowed to the IMMEDIATE owner: the child's own parent ref is *parent_agent*,
+    or its ``owner_agent_session_id`` (never the retained ancestor owners) matches it. A grandchild never matches."""
+    ref = getattr(record.get("agent"), "_delegate_parent_ref", None)
+    if parent_agent is not None and callable(ref) and ref() is parent_agent:
+        return True
+    return _owns_subagent_record({"owner_agent_session_id": record.get("owner_agent_session_id")}, parent_agent)
+
 def _list_payload(parent_agent: Any) -> dict[str, Any]:
     with _active_subagents_lock:
         records = list(_active_subagents.values())

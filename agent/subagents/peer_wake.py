@@ -15,6 +15,9 @@ route checks are exactly the owner's continue. Bounds:
   can be woken. Stopped, dismissed, superseded or expired children stay closed; only their owner may continue them.
   The early checks are advisory; the authority is the durable claim itself (``resumable.claim(only='completed')``),
   one guarded UPDATE, so a stop or owner continue that lands between a check and the claim still refuses.
+- owner context: only the owner's IMMEDIATE children can be on an edge (never a grandchild, either side). The
+  owner's context is captured when it approves; the limit reads, closed checks, drain and continue all run in a
+  fresh copy of it, never in the asking child's (possibly profile-routed) context.
 
 Every queued ask carries a ``receipt_id``. When the inbox drains, each asker still running is steered the outcome
 (woken, steered or refused, with the reason), and the owner's ``delegate_task(action='list')`` shows the last
@@ -58,6 +61,7 @@ class _OwnerState:
     draining: dict[str, _Inbox] = field(default_factory=dict)
     wakes: dict[str, int] = field(default_factory=dict)
     receipts: deque = field(default_factory=lambda: deque(maxlen=_RECEIPTS_KEPT))
+    ctx: Optional[contextvars.Context] = None  # the owner's context at its latest approval
 
 
 _lock = threading.Lock()
@@ -130,13 +134,20 @@ def _state(owner: Any) -> _OwnerState:
         return _owners.setdefault(owner, _OwnerState())
 
 
+def _as_owner(ctx: contextvars.Context, fn: Any, *args: Any) -> Any:
+    """Run *fn* in a fresh copy of the owner's captured context: its profile, config and session bindings, and no
+    leftovers from (or concurrent entry into) another run of the same capture."""
+    return ctx.copy().run(fn, *args)
+
+
 def _owned(sid: str, owner: Any) -> bool:
+    """True only for *owner*'s immediate child; a grandchild is its own parent's peer, never this owner's."""
     from agent.subagents.registry import (
-        _active_subagents, _active_subagents_lock, _owns_subagent_record, _recent_subagents,
+        _active_subagents, _active_subagents_lock, _directly_owns_subagent_record, _recent_subagents,
     )
     with _active_subagents_lock:
         record = _active_subagents.get(sid) or _recent_subagents.get(sid)
-    return record is not None and _owns_subagent_record(record, owner)
+    return record is not None and _directly_owns_subagent_record(record, owner)
 
 
 def _closed(sid: str, owner: Any) -> Optional[str]:
@@ -164,6 +175,7 @@ def approve_peer_edges(owner: Any, requesters: list[str], target_sid: str) -> Op
             return f"Subagent '{sid}' is not a child of this conversation."
     st = _state(owner)
     with _lock:
+        st.ctx = contextvars.copy_context()  # approval runs in the owner's turn: every later owner decision uses it
         st.edges.update((requester, target_sid) for requester in requesters)
     return None
 
@@ -178,7 +190,6 @@ def _labelled(questions: list[tuple[str, str]]) -> str:
 
 def request_peer_wake(requester: Any, target_sid: Optional[str], message: Optional[str]) -> str:
     """A child asks a sibling a question over an approved edge (``delegate_task(action='ask_peer')``)."""
-    from agent.subagents.registry import steer_subagent
     target_sid, text = (target_sid or "").strip(), (message or "").strip()
     asker = getattr(requester, "_subagent_id", None)
     owner = _owner_of(requester)
@@ -186,13 +197,21 @@ def request_peer_wake(requester: Any, target_sid: Optional[str], message: Option
         return tool_error("action='ask_peer' is only available to a subagent whose owner is still running.")
     if not target_sid or not text:
         return tool_error("action='ask_peer' requires subagent_id (the peer) and a non-empty 'message'.")
-    cfg, st = _settings(), _state(owner)
+    st = _state(owner)
     with _lock:
-        approved = (asker, target_sid) in st.edges
-    if not approved:
+        ctx = st.ctx if (asker, target_sid) in st.edges else None
+    if ctx is None:
         return tool_error(f"Your owner has not approved asking subagent '{target_sid}'.")
     hops = getattr(requester, "_peer_wake_hops", 0)
     hops = hops if isinstance(hops, int) and not isinstance(hops, bool) else 0
+    return _as_owner(ctx, _ask_as_owner, owner, st, ctx, asker, target_sid, text, hops)
+
+
+def _ask_as_owner(owner: Any, st: _OwnerState, ctx: contextvars.Context, asker: str, target_sid: str, text: str,
+                  hops: int) -> str:
+    """The owner's half of an ask: its limits, its view of the target, and a drain timer bound to its context."""
+    from agent.subagents.registry import steer_subagent
+    cfg = _settings()
     if hops >= cfg["max_hops"]:
         return tool_error(f"Peer chain limit reached (hops={hops}, delegation.peer_wake.max_hops="
                           f"{cfg['max_hops']}). Put the question in your final answer instead.")
@@ -213,8 +232,8 @@ def request_peer_wake(requester: Any, target_sid: Optional[str], message: Option
         inbox.hops = max(inbox.hops, hops + 1)
         queued_with = len(inbox.questions) - 1
         if inbox.timer is None:
-            ctx = contextvars.copy_context()  # the owner's session binding rides into the child's context
-            inbox.timer = threading.Timer(cfg["coalesce_seconds"], ctx.run, (flush_peer_wake, owner, target_sid, inbox.receipt_id))
+            inbox.timer = threading.Timer(cfg["coalesce_seconds"], _as_owner,
+                                          (ctx, flush_peer_wake, owner, target_sid, inbox.receipt_id))
             inbox.timer.daemon = True
             inbox.timer.start()
     return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "queued",

@@ -7,13 +7,15 @@ durable ledger, owner continue, dispatch and completion delivery are the real on
 import json
 import sqlite3
 import threading
+import weakref
 from unittest.mock import patch
 
 import hermes_yaml as yaml
 import pytest
 
+from persistence_assembly import open_persistence, profile_scope
 from tests.tools.test_delegate_continue import (  # _empty_completion_queue: the autouse fixture drains completions
-    _completion, _empty_completion_queue, _parent, _ScriptedModel,
+    _completion, _empty_completion_queue, _parent, _ScriptedModel, _spawn, _write_profile,
 )
 from tests.tools.test_delegate_resumable import _db_rows
 from tests.waiting import wait_until
@@ -275,3 +277,63 @@ def test_the_durable_claim_refuses_a_peer_wake_of_a_stopped_child_the_owner_can_
         assert owner.get("status") == "dispatched", owner
         _completion(owner["delegation_id"])
     assert [t["message"] for t in model.turns if "question" in t["message"]] == ["owner question"]
+
+
+@pytest.mark.live_system_guard_bypass  # its HOME is the test's own tmp dir: the "real" Hermes root is temporary
+@pytest.mark.parametrize("budget", [0, 1])
+def test_profile_routed_askers_get_the_owners_limits_and_the_wake_runs_as_the_owner(tmp_path, monkeypatch, budget):
+    """Askers running as another profile: the OWNER's wake budget binds them (0 refuses), and the drain dispatches
+    in the owner's profile, so with a budget the owner's reviewer wakes in the owner's home, not the askers'."""
+    from agent.subagents.routes import _route_to_task_route
+    launch = tmp_path / "os-home" / ".hermes"
+    coder = launch / "profiles" / "coder"
+    _write_profile(launch, host="launch.invalid", model="launch-model", key="launch-key")
+    _write_profile(coder, host="coder.invalid", model="coder-model", key="coder-key")
+    cfg = yaml.safe_load((launch / "config.yaml").read_text(encoding="utf-8"))
+    cfg["delegation"] = {"peer_wake": {"max_wakes_per_target": budget, "coalesce_seconds": 0.2}}
+    (launch / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.setenv("PROFILE_KEY", "launch-key")
+
+    model = _PeerModel()
+    parent = _parent(db=open_persistence(profile_scope(home=tmp_path / "parent-db")))
+    with patch("run_agent.AIAgent", side_effect=model):
+        (reviewer,), first = _dispatch(parent, "review the parser")
+        _completion(first)
+        route = _route_to_task_route({"profile": "coder", "label": "coder"}, parent, {})
+        with patch("agent.subagents.routes.resolve_task_routes", return_value=([route, route], None)):
+            _ask_both(parent, model, reviewer)
+        assert {t["home"] for t in model.turns[1:3]} == {str(coder)}  # the askers really ran as the other profile
+        if budget:
+            wait_until(lambda: any("question" in t["message"] for t in model.turns), what="the reviewer's wake")
+            wait_until(lambda: _db_rows(parent)[reviewer][0] == "completed", what="the wake's finish")
+    woken = [t for t in model.turns if "question" in t["message"]]
+    if budget:
+        assert [x["status"] for x in model.asks] == ["queued", "queued"], model.asks
+        assert [t["home"] for t in woken] == [str(launch)], woken
+    else:
+        assert all("max_wakes_per_target" in x["error"] for x in model.asks), model.asks
+        assert woken == []
+
+
+@pytest.mark.parametrize("side", ["target", "requester"])
+def test_a_grandchild_is_never_its_grandparents_peer(side):
+    """Only the owner's IMMEDIATE children can be on an edge: a grandchild (live descendant or retained ancestor
+    owner) is refused as target and as requester, and no partial edge is granted; two own children are approved."""
+    from agent.subagents.peer_wake import _state
+    from agent.subagents.spawn import delegate_task
+    model, root = _ScriptedModel(), _parent("root-sess")
+    middle = _parent("middle-sess", db=root._session_db)
+    middle._delegate_parent_ref = weakref.ref(root)
+    with patch("run_agent.AIAgent", side_effect=model):
+        own, _ = _spawn(root, "own work")
+        sibling, _ = _spawn(root, "sibling work")
+        grandchild, _ = _spawn(middle, "grandchild work")
+    target, requester = (grandchild, own) if side == "target" else (own, grandchild)
+    refused = json.loads(delegate_task(action="approve_peer", subagent_id=target, message=f"{sibling}, {requester}",
+                                       parent_agent=root))
+    assert f"Subagent '{grandchild}' is not a child" in refused["error"], refused
+    assert not _state(root).edges
+    approved = json.loads(delegate_task(action="approve_peer", subagent_id=own, message=sibling, parent_agent=root))
+    assert approved.get("status") == "approved", approved

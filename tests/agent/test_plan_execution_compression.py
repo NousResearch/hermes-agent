@@ -82,19 +82,42 @@ def test_handoff_survives_rotation_and_never_crosses_into_forks(chat):
     assert "State: running" in chat.run(agent, "status")
 
 
-def test_handoff_saved_under_a_rotated_segment_is_kept_and_guarded(chat):
-    agent = chat.agent
+def _legacy(chat, sender):
+    """Two rotations; returns (root, middle segment, a proposal by *sender* removed from the root)."""
     root = _rotate(chat.agent)
-    segment = agent.session_id
-    # A proposal written before handoffs followed rotation: keyed on the physical segment id.
-    chat.run(agent, "greet --with fast", sender="alice")
+    middle = _rotate(chat.agent)
+    chat.run(chat.agent, "greet --with fast", sender=sender)
     proposed = load_record(root)
     _store_path(root).unlink()
-    save_record(segment, proposed)
+    return root, middle, proposed
+
+
+def test_handoff_saved_under_an_older_rotated_segment_is_kept_and_guarded(chat):
+    agent = chat.agent
+    # Written before handoffs followed rotation, while the middle segment was live; an interrupted adoption left
+    # the same record under the live segment too.
+    root, middle, proposed = _legacy(chat, "alice")
+    save_record(middle, proposed)
+    save_record(agent.session_id, proposed)
 
     assert "another participant" in chat.run(agent, "accept", sender="bob")
-    assert load_record(segment) is None and asdict(load_record(root)) == asdict(proposed)
+    assert load_record(middle) is None and load_record(agent.session_id) is None
+    assert asdict(load_record(root)) == asdict(proposed)
     assert not chat.calls
     assert "started" in chat.run(agent, "accept", sender="alice")
     assert "Nothing to accept" in chat.run(agent, "accept", sender="alice")
     assert len(chat.calls) == 1
+
+
+def test_old_root_proposal_never_dispatches_beside_a_newer_segment_handoff(chat):
+    agent = chat.agent
+    root, middle, proposed = _legacy(chat, "alice")
+    save_record(root, proposed)
+    running = replace(proposed, state="running", delegation_id="d-old", created_at=proposed.created_at + 1)
+    save_record(middle, running)
+
+    for arg in ("accept", "status", "greet --with fast", "reject"):
+        reply = chat.run(agent, arg, sender="alice")
+        assert "no telling which one is current" in reply and "running" in reply, arg
+    assert not chat.calls
+    assert asdict(load_record(root)) == asdict(proposed) and asdict(load_record(middle)) == asdict(running)

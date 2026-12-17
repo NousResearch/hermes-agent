@@ -27,6 +27,7 @@ import json
 import logging
 import re
 import time
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
@@ -605,9 +606,9 @@ class ExecuteContext:
     resume_record: Callable[[str], Optional[Mapping[str, Any]]] = lambda _sid: None
     proposer: str = ""
     saved_only: bool = False
-    # The chat's physical segment id when it differs from ``session_id``: a handoff saved under it before records
-    # followed compression rotation is moved to ``session_id`` on first use.
-    legacy_session_id: str = ""
+    # The chat's rotated segment ids below its root ``session_id``, oldest first, ending at the live segment: a
+    # handoff saved under one before records followed compression rotation is moved to ``session_id`` on first use.
+    legacy_session_ids: tuple[str, ...] = ()
 
 
 _VERBS: dict[str, Callable[[ExecuteContext, str], str]] = {
@@ -632,23 +633,53 @@ def run_execute_command(ctx: ExecuteContext, arg: str) -> str:
         return "Could not read or save this handoff. Check the plan and /execute status before retrying."
 
 
-def _adopt_legacy_record(ctx: ExecuteContext) -> None:
-    """Move a handoff saved under the chat's physical segment id onto its conversation key (caller holds the
-    conversation key's lock), so it neither disappears nor can be accepted again under a second key."""
-    legacy = ctx.legacy_session_id
-    if not legacy or legacy == ctx.session_id or load_record(ctx.session_id) is not None:
-        return
-    record = load_record(legacy)
-    if record is None:
-        return
-    save_record(ctx.session_id, record)
-    _store_path(legacy).unlink(missing_ok=True)
+_AMBIGUOUS = ("This chat has {n} saved handoffs from before /execute followed compression, and there is no "
+              "telling which one is current:\n{rows}\nNothing was started or changed.")
+_UNREADABLE = ("A handoff saved before /execute followed compression could not be read, so this chat cannot tell "
+               "whether an executor is running. Nothing was started or changed.")
+
+
+def _adopt_legacy_record(ctx: ExecuteContext) -> Optional[str]:
+    """Move a handoff saved under one of the chat's rotated segment ids onto its conversation key (caller holds
+    the key's lock), so it neither disappears nor can be accepted again under a second key. Returns a refusal when
+    that cannot be done safely: a segment's own lock is held, or the root and the segments hold more than one
+    distinct handoff (an old proposal must never dispatch beside a newer one that may be running)."""
+    segments = [s for s in dict.fromkeys(ctx.legacy_session_ids) if s and s != ctx.session_id]
+    with ExitStack() as locks:
+        from gateway.status import _try_acquire_file_lock
+        found: list[tuple[str, ExecutionRecord]] = []
+        for sid in segments:
+            path = _store_path(sid)
+            if not path.exists():
+                continue
+            lock = locks.enter_context(path.with_suffix(".lock").open("a+", encoding="utf-8"))
+            if not _try_acquire_file_lock(lock):
+                return "A handoff update is in progress in this chat. Check /execute status before retrying."
+            if (record := load_record(sid)) is None:  # it may have been running: never guess past it
+                return _UNREADABLE
+            found.append((sid, record))
+        if not found:
+            return None
+        root = load_record(ctx.session_id)
+        distinct: list[ExecutionRecord] = [root] if root is not None else []
+        for _sid, record in found:
+            if all(asdict(record) != asdict(other) for other in distinct):
+                distinct.append(record)
+        if len(distinct) > 1:
+            rows = "\n".join(f"  {Path(r.plan_path).name} on '{r.executor}': {r.state}" for r in distinct)
+            return _AMBIGUOUS.format(n=len(distinct), rows=rows)
+        if root is None:  # exactly one handoff, as saved (proposer included)
+            save_record(ctx.session_id, distinct[0])
+        for sid, _record in found:  # the adopted one, or copies left by an interrupted adoption
+            _store_path(sid).unlink(missing_ok=True)
+    return None
 
 
 def _run_locked(ctx: ExecuteContext, arg: str) -> str:
     verb, _, rest = arg.partition(" ")
     handler = _VERBS.get(verb.lower())
-    _adopt_legacy_record(ctx)
+    if refusal := _adopt_legacy_record(ctx):
+        return refusal
     previous = load_record(ctx.session_id)
     if previous and previous.proposer != ctx.proposer and (
             handler or not arg or previous.state in ("proposed", "running", "dispatching")):
@@ -690,6 +721,31 @@ def execute_for_agent(agent: Any, arg: str, session_key: Optional[str], *, sende
     return run_execute_command(ctx, arg)
 
 
+def _rotated_segments(agent: Any, session_id: str, root: str) -> tuple[str, ...]:
+    """Every segment the chat rotated through below *root*, oldest first, ending at *session_id*: a handoff saved
+    before records followed rotation sits under whichever segment was live then. Raises when the parent walk
+    does not reach *root*, rather than miss a segment that may hold a running handoff."""
+    if not session_id or session_id == root:
+        return ()
+    from agent.agent_init_session import agent_interface
+    from agent.runtime_session_store import call_off_event_loop
+    store, db = agent_interface(agent), getattr(agent, "_session_db", None)
+
+    def parent(sid: str) -> str:
+        if store is not None:
+            record = store.sessions.get(sid)
+            return str(getattr(record, "parent_session_id", "") or "") if record is not None else ""
+        row = db.get_session(sid) if db is not None else None
+        return str((row or {}).get("parent_session_id") or "")
+
+    chain, sid = [session_id], session_id
+    while (sid := call_off_event_loop(parent, sid)) != root:
+        if not sid or sid in chain:
+            raise LookupError(f"segment {session_id!r} is not below its compression root {root!r}")
+        chain.append(sid)
+    return tuple(reversed(chain))
+
+
 def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> ExecuteContext:
     """The ExecuteContext for a live parent agent: spawns through delegate_task, reads the durable ledger."""
     def spawn(**kwargs: Any) -> dict[str, Any]:
@@ -725,6 +781,6 @@ def context_for_agent(agent: Any, cwd: Path, config: Mapping[str, Any]) -> Execu
                 "output_tokens": row.get("output_tokens")}
 
     return ExecuteContext(
-        session_id=key, legacy_session_id=session_id if session_id != key else "", cwd=cwd, config=config,
+        session_id=key, legacy_session_ids=_rotated_segments(agent, session_id, key), cwd=cwd, config=config,
         planner_route={"provider": str(getattr(agent, "provider", "") or ""), "model": str(getattr(agent, "model", "") or "")},
         spawn=spawn, lookup=lookup, chat_usage=chat_usage, resume_record=resume_record)

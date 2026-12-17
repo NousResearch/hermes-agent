@@ -235,6 +235,28 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
+test('a turn whose draft blob was pruned reads as missing, not empty; other scopes are untouched', async () => {
+  const { git, root, write } = makeRepo()
+  const start = await reviewSnapshot(root, 'git')
+  write('draft.py', 'pruned draft\n')
+  const end = await reviewSnapshot(root, 'git')
+
+  assert.ok(start && end)
+
+  const spec = `${start.tree}..${end.tree}`
+  const access = await reviewRangeAccess(root, spec, 'git')
+
+  assert.ok('objects' in access && access.objects)
+
+  const blob = git('hash-object', 'draft.py')
+  fs.rmSync(path.join(access.objects, blob.slice(0, 2), blob.slice(2)))
+
+  assert.deepEqual(await reviewList(root, 'range', spec, 'git'), { base: null, files: [], unavailable: 'missing' })
+  await assert.rejects(reviewDiff(root, 'draft.py', 'range', spec, false, 'git'), /unavailable/)
+  assert.deepEqual(paths(await reviewList(root, 'uncommitted', null, 'git')), ['draft.py'])
+  assert.match(await reviewDiff(root, 'draft.py', 'uncommitted', null, false, 'git'), /\+pruned draft/)
+})
+
 test('rows listed from a nested folder open their own diff, glob characters literal', async () => {
   const { git, root, write } = makeRepo()
   const nested = path.join(root, 'apps', 'desktop')

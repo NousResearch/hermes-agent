@@ -352,14 +352,29 @@ def review_range_access(cwd: str, spec: str | None) -> dict:
     return {"base": base, "head": head, "objects": str(store / "objects")}
 
 
+class _RangeUnavailable(RuntimeError):
+    """A pinned range read failed with both trees present (a pruned snapshot blob)."""
+
+
+def _range_read(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
+    """``_git_review_store`` for a pinned range read: a failure is the range being gone, never an
+    empty comparison."""
+    code, out, err = _git_review_store(cwd, args, timeout=timeout)
+    if code != 0:
+        raise _RangeUnavailable("Review range unavailable: missing")
+    return code, out, err
+
+
 def _range_list(cwd: str, spec: str | None) -> dict:
     base, head = _range_ends(spec)
+    missing = {"files": [], "base": None, "unavailable": "missing"}
     if not _objects_present(cwd, base, head):
-        return {"files": [], "base": None, "unavailable": "missing"}
-    files = [
-        {"path": path, "added": a, "removed": r, "status": "M", "staged": False}
-        for path, (a, r) in _numstat(cwd, ["--end-of-options", base, head, "--"], run=_git_review_store).items()
-    ]
+        return missing
+    try:
+        counts = _numstat(cwd, ["--end-of-options", base, head, "--"], run=_range_read)
+    except _RangeUnavailable:
+        return missing
+    files = [{"path": path, "added": a, "removed": r, "status": "M", "staged": False} for path, (a, r) in counts.items()]
     return _review_result(cwd, files, base)
 
 
@@ -695,7 +710,7 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
     if scope == "range":
         base, head = _range_ends(base_ref)
-        return _single_file_diff(cwd, ["--end-of-options", base, head], file_path, run=_git_review_store)
+        return _single_file_diff(cwd, ["--end-of-options", base, head], file_path, run=_range_read)
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)

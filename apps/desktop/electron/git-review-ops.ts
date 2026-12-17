@@ -561,7 +561,11 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
     const ends = rangeEnds(baseRef)
     const ranged = await rangeReadGit(cwd, gitBin, read)
 
-    return ranged.git.diff([...NO_DRIVER_DIFF_FLAGS, ...ends, '--', spec]).catch(() => '')
+    // Both trees can survive a pruned snapshot blob: a failed read is the range being gone,
+    // never an empty diff.
+    return ranged.git.diff([...NO_DRIVER_DIFF_FLAGS, ...ends, '--', spec]).catch(() => {
+      throw new Error(RANGE_UNAVAILABLE)
+    })
   }
 
   if (staged) {
@@ -748,12 +752,22 @@ async function objectsPresent(git, ids: string[]): Promise<boolean> {
   return true
 }
 
+const RANGE_UNAVAILABLE = 'Review range unavailable: missing'
+
 async function rangeList(git, [base, head]: [string, string]) {
+  const missing = { files: [], base: null, unavailable: 'missing' as const }
+
   if (!(await objectsPresent(git, [base, head]))) {
-    return { files: [], base: null, unavailable: 'missing' as const }
+    return missing
   }
 
-  const summary = await git.diffSummary([base, head])
+  // Both trees present yet a blob pruned (a snapshot's staged draft): the read fails, and that is
+  // the range being gone, not a turn that changed nothing.
+  const summary = await git.diffSummary([base, head]).catch(() => null)
+
+  if (!summary) {
+    return missing
+  }
 
   const files = summary.files.slice(0, REVIEW_FILE_CAP).map(file => ({
     path: resolveRenamePath(file.file),

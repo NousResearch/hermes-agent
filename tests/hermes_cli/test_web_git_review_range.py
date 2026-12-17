@@ -161,6 +161,24 @@ def test_a_snapshot_keeps_its_objects_out_of_the_repository_store_and_never_stag
     assert web_git.review_snapshot(str(repo)) is None
 
 
+def test_a_turn_whose_draft_blob_was_pruned_reads_as_missing_not_empty(repo):
+    """Both snapshot trees survive but the draft's blob is gone from the private store: the
+    range says so instead of listing nothing or opening an empty diff; other scopes are untouched."""
+    start = web_git.review_snapshot(str(repo))
+    (repo / "draft.py").write_text("pruned draft\n", encoding="utf-8")
+    end = web_git.review_snapshot(str(repo))
+    spec = f"{start['tree']}..{end['tree']}"
+    objects = Path(web_git.review_range_access(str(repo), spec)["objects"])
+    blob = _git(repo, "hash-object", "draft.py")
+    (objects / blob[:2] / blob[2:]).unlink()
+
+    assert web_git.review_list(str(repo), "range", spec) == {"files": [], "base": None, "unavailable": "missing"}
+    with pytest.raises(RuntimeError, match="unavailable"):
+        web_git.review_diff(str(repo), "draft.py", "range", spec, False)
+    assert _paths(web_git.review_list(str(repo), "uncommitted", None)) == ["draft.py"]
+    assert "+pruned draft" in web_git.review_diff(str(repo), "draft.py", "uncommitted", None, False)
+
+
 @pytest.mark.skipif(shutil.which("sh") is None, reason="the request is a POSIX shell command")
 def test_the_review_request_reads_a_turn_from_a_plain_shell_and_names_commits_as_they_are(repo):
     """What "Ask the agent to review" hands the agent must run as-is on this machine: a turn's

@@ -309,6 +309,8 @@ method("command.dispatch", params=CommandDispatchParams, result=CommandDispatchR
 
 class LearnPromptParams(Params):
     arg: str
+    # A multiplexed client names the profile whose ``skills.index_desc_limit`` shapes the prompt.
+    profile: str | None = None
 
 
 method("command.learn_prompt", params=LearnPromptParams, result=CommandDispatchResult,

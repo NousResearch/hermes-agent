@@ -4256,6 +4256,7 @@ export interface CommandDispatchResult {
 export type DispatchType = 'exec' | 'alias' | 'plugin' | 'send' | 'skill' | 'prefill'
 export interface LearnPromptParams {
   arg: string
+  profile?: string | null
 }
 export interface SlashExecParams {
   session_id: string

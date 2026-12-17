@@ -166,6 +166,30 @@ async def test_run_sse_projects_tool_generating_without_internal_tools(api, owne
 
 
 @pytest.mark.asyncio
+async def test_reused_agent_does_not_stack_tool_generating_sinks(api, owner, monkeypatch):
+    """Per-turn wiring on a cached agent replaces the previous admission's sink, never wraps it."""
+    from unittest.mock import MagicMock
+    from gateway.session_api_turn import api_execution
+    _, ref, _ = admit_api_turn(api, session_id='reused', user_message='hello', conversation_history=[])
+    agent = SimpleNamespace(tool_gen_callback=None, request_overrides={})
+    claim_checks = []
+    monkeypatch.setattr(owner, 'with_running_generation', lambda *args: claim_checks.append(args))
+    token = api_execution.set({'settings': {}})
+    try:
+        for _ in range(3):
+            turn = _turn_runner(owner, ref)
+            turn._ctx = MagicMock(mute_notification_reply=False, session_key=None, user_config={},
+                                  _voice_ack_guild=[None], _status_adapter=None)
+            turn._runner = MagicMock()
+            turn._wire_turn_agent_callbacks(agent, {}, None, None, None, False)
+    finally:
+        api_execution.reset(token)
+    claim_checks.clear()
+    agent.tool_gen_callback('write_file')
+    assert len(claim_checks) == 1
+
+
+@pytest.mark.asyncio
 async def test_responses_streaming_projects_real_tool_arguments_and_results(api, owner):
     from gateway.session_api_turn import observe_api_turn
     admitted = admit_api_turn(api, session_id='stream', user_message='hello', conversation_history=[])

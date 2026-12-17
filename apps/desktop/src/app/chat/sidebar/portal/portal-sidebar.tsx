@@ -87,6 +87,7 @@ import {
   PortalNewGroupChatAction,
   useGroupChatMatches
 } from './portal-group-chats'
+import { PortalMessagingSections } from './portal-messaging-sections'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
@@ -501,6 +502,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     filtering,
     statusOrArchivedFiltering,
     pinned,
+    messagingSections,
     agentHasMore
   } = useAgentSidebar(props)
   useSidebarMessagingViewMetric()
@@ -694,10 +696,22 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     return () => observer.disconnect()
   }, [agents.agents.length, botModeLoaded, pinned.length, sectionsEl])
   const searching = Boolean(query.trim())
-  // Nothing in flight: a settled list may show its empty notes.
+  // Nothing in flight: a settled list may show its empty notes. Messaging sections are content
+  // too, so a sidebar holding only them is not empty.
   const quiet = !loading && !search.pending && !search.failed
-  const settled = quiet && rows.length === 0
+  const settled = quiet && rows.length === 0 && (searching || showArchived || messagingSections.length === 0)
   const needle = query.trim().toLowerCase()
+
+  // The platform sections belong to the resting, unsearched, unarchived view; a search shows its
+  // hits under the agents instead. Resolved outside `sections`, so the view tree keeps only the call.
+  const messagingSectionList =
+    !searching && !showArchived && messagingSections.length > 0 ? (
+      <PortalMessagingSections
+        onLoadMoreMessaging={props.onLoadMoreMessaging}
+        rowProps={{ ...shared, agentLabel: pinnedAgentLabel, searching: false, showAgent: true }}
+        sections={messagingSections}
+      />
+    ) : null
 
   // A search answers from every section: chats (pinned or under an agent), agents by name, and
   // group chats; only when none of them holds a match does it say so.
@@ -929,6 +943,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
             }}
             revealSession={revealSession}
           />
+          {messagingSectionList}
         </div>
       </>
     )

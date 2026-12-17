@@ -19,7 +19,7 @@ from dataclasses import asdict, dataclass, field
 import json
 import sqlite3
 import time
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, TypedDict
 
 from hermes_cli import kanban_db as kb
 
@@ -162,6 +162,13 @@ def create_swarm(
     return created
 
 
+class _CommonTaskArgs(TypedDict):
+    created_by: str
+    tenant: Optional[str]
+    workspace_kind: Optional[str]
+    workspace_path: Optional[str]
+
+
 def _create_swarm_uncommitted(
     conn: sqlite3.Connection, *, goal: str, workers: Iterable[SwarmWorkerSpec],
     verifier_assignee: str, synthesizer_assignee: str, root_title: Optional[str],
@@ -181,10 +188,12 @@ def _create_swarm_uncommitted(
         _require_text(spec.profile, f"workers[{i}].profile")
         _require_text(spec.title, f"workers[{i}].title")
 
-    common = dict(
-        created_by=created_by, tenant=tenant,
-        workspace_kind=workspace_kind, workspace_path=workspace_path,
-    )
+    common: _CommonTaskArgs = {
+        "created_by": created_by,
+        "tenant": tenant,
+        "workspace_kind": workspace_kind,
+        "workspace_path": workspace_path,
+    }
     root = kb.create_task(
         conn,
         title=root_title or f"Swarm: {goal.splitlines()[0][:80]}",

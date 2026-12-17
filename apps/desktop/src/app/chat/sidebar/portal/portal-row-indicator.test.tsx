@@ -93,8 +93,9 @@ describe('useTitleRevealMask width tracking', () => {
 
     act(() => api.onTransitionStart(0))
 
+    const style = api.titleStyle as Record<string, string> | undefined
     expect(api.revealing).toBe(true)
-    expect(api.titleStyle?.['--rv-from']).toBe(`${260 + 32}px`)
-    expect(api.titleStyle?.['--rv-to']).toBe('300px')
+    expect(style?.['--rv-from']).toBe(`${260 + 32}px`)
+    expect(style?.['--rv-to']).toBe('300px')
   })
 })

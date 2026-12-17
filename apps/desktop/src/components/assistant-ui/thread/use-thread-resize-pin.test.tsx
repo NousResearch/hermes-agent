@@ -112,8 +112,8 @@ function mountResizePin(isRunning: boolean) {
       loadSettledRef,
       paneVisible: true,
       stick: {
-        contentRef: { current: content },
-        scrollRef: { current: viewport.el },
+        contentRef: Object.assign(() => undefined, { current: content }),
+        scrollRef: Object.assign(() => undefined, { current: viewport.el }),
         scrollToBottom: vi.fn(),
         state: stickState
       }

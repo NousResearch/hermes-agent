@@ -20,7 +20,7 @@ use crate::pool::{
     retry_after_delay,
 };
 use crate::types::{
-    ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
+    ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk, ToolChoice,
 };
 use crate::{
     MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES, StreamBudget,
@@ -170,7 +170,7 @@ impl AnthropicProvider {
         stream_tx: Option<ChunkSender>,
         cancel: Option<watch::Receiver<bool>>,
     ) -> Result<ChatResponse, ProviderError> {
-        let body = request_body(request);
+        let body = request_body(request)?;
         let mut attempt = 0_usize;
         let mut immediate_401_retry_used = false;
         let mut rotated_credential = None;
@@ -314,7 +314,7 @@ impl LlmProvider for AnthropicProvider {
     }
 }
 
-pub(crate) fn request_body(request: &ChatRequest) -> Value {
+pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
     let mut system_parts = Vec::new();
     let mut messages = Vec::<WireMessage>::new();
     for message in &request.messages {
@@ -330,16 +330,36 @@ pub(crate) fn request_body(request: &ChatRequest) -> Value {
         .collect::<Vec<_>>();
     cache_last_message(messages.last_mut());
 
+    let thinking_budget = request.thinking_budget.filter(|budget| *budget > 0);
+    let max_tokens = match thinking_budget {
+        Some(budget) => thinking_max_tokens(request.max_tokens, budget)?,
+        None => request.max_tokens.unwrap_or(4_096),
+    };
+    if thinking_budget.is_some()
+        && matches!(
+            request.tool_choice,
+            Some(ToolChoice::Required | ToolChoice::Tool { .. })
+        )
+    {
+        return Err(ProviderError::Http(
+            "Anthropic extended thinking only supports auto or none tool_choice".to_owned(),
+        ));
+    }
     let mut body = Map::new();
     body.insert("model".to_owned(), json!(request.model));
     body.insert("messages".to_owned(), Value::Array(messages));
     body.insert("stream".to_owned(), Value::Bool(request.stream));
-    body.insert(
-        "max_tokens".to_owned(),
-        json!(request.max_tokens.unwrap_or(4_096)),
-    );
-    if let Some(temperature) = request.temperature {
+    body.insert("max_tokens".to_owned(), json!(max_tokens));
+    if thinking_budget.is_none()
+        && let Some(temperature) = request.temperature
+    {
         body.insert("temperature".to_owned(), json!(temperature));
+    }
+    if let Some(budget) = thinking_budget {
+        body.insert(
+            "thinking".to_owned(),
+            json!({"type": "enabled", "budget_tokens": budget}),
+        );
     }
     if !system_parts.is_empty() {
         body.insert(
@@ -367,8 +387,42 @@ pub(crate) fn request_body(request: &ChatRequest) -> Value {
             mark_ephemeral(tool);
         }
         body.insert("tools".to_owned(), Value::Array(tools));
+        if let Some(choice) = request.tool_choice.as_ref() {
+            body.insert("tool_choice".to_owned(), tool_choice_body(choice));
+        }
     }
-    Value::Object(body)
+    Ok(Value::Object(body))
+}
+
+fn thinking_max_tokens(configured: Option<u32>, budget: u32) -> Result<u32, ProviderError> {
+    if budget < 1_024 {
+        return Err(ProviderError::Http(
+            "Anthropic thinking_budget must be at least 1024 tokens".to_owned(),
+        ));
+    }
+    match configured {
+        Some(max_tokens) if max_tokens <= budget => Err(ProviderError::Http(
+            "Anthropic max_tokens must be greater than thinking_budget".to_owned(),
+        )),
+        Some(max_tokens) => Ok(max_tokens),
+        None => {
+            let minimum = budget.checked_add(1).ok_or_else(|| {
+                ProviderError::Http(
+                    "Anthropic thinking_budget is too large for an implicit max_tokens".to_owned(),
+                )
+            })?;
+            Ok(minimum.max(4_096))
+        }
+    }
+}
+
+fn tool_choice_body(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!({"type": "auto"}),
+        ToolChoice::None => json!({"type": "none"}),
+        ToolChoice::Required => json!({"type": "any"}),
+        ToolChoice::Tool { name } => json!({"type": "tool", "name": name}),
+    }
 }
 
 fn cache_last_message(message: Option<&mut Value>) {
@@ -1003,6 +1057,9 @@ mod tests {
             max_tokens: Some(16),
             temperature: None,
             stream,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
         }
     }
 
@@ -1124,7 +1181,7 @@ mod tests {
             },
         ];
 
-        let body = request_body(&req);
+        let body = request_body(&req).unwrap();
         assert_eq!(
             body["system"][0]["cache_control"],
             json!({"type": "ephemeral"})
@@ -1148,7 +1205,7 @@ mod tests {
                 arguments: json!({}),
             }],
         ));
-        let body = request_body(&req);
+        let body = request_body(&req).unwrap();
         let messages = body["messages"].as_array().unwrap();
         let blocks = messages[1]["content"].as_array().unwrap();
         assert!(blocks[0].get("cache_control").is_none());
@@ -1161,14 +1218,14 @@ mod tests {
         for empty in ["", "   \n\t "] {
             let mut req = request(false);
             req.messages = vec![Message::user(empty)];
-            let body = request_body(&req);
+            let body = request_body(&req).unwrap();
             assert_eq!(body["messages"][0]["content"], json!(empty));
         }
 
         // Trailing whitespace text block in a coalesced message leaves cache_control on the prior non-empty block.
         let mut req = request(false);
         req.messages = vec![Message::user("hello"), Message::user("   ")];
-        let body = request_body(&req);
+        let body = request_body(&req).unwrap();
         let blocks = body["messages"][0]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 2);
         assert_eq!(blocks[0]["cache_control"], json!({"type": "ephemeral"}));
@@ -1177,7 +1234,7 @@ mod tests {
         // All-whitespace text blocks receive no cache_control at all.
         let mut req = request(false);
         req.messages = vec![Message::user("   "), Message::user("\t")];
-        let body = request_body(&req);
+        let body = request_body(&req).unwrap();
         let blocks = body["messages"][0]["content"].as_array().unwrap();
         assert_eq!(blocks.len(), 2);
         assert!(blocks[0].get("cache_control").is_none());
@@ -1227,5 +1284,104 @@ mod tests {
             matches!(&err, ProviderError::Protocol(message) if message.contains("256 tool calls")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn request_body_enables_thinking_and_omits_temperature() {
+        let mut req = request(false);
+        req.max_tokens = Some(4_096);
+        req.temperature = Some(0.25);
+        req.thinking_budget = Some(1_024);
+        let body = request_body(&req).unwrap();
+        assert_eq!(
+            body["thinking"],
+            json!({"type": "enabled", "budget_tokens": 1_024})
+        );
+        assert_eq!(body["max_tokens"], 4_096);
+        assert!(body.get("temperature").is_none());
+
+        req.max_tokens = None;
+        req.thinking_budget = Some(5_000);
+        let body = request_body(&req).unwrap();
+        assert_eq!(body["max_tokens"], 5_001);
+
+        req.thinking_budget = Some(0);
+        let body = request_body(&req).unwrap();
+        assert!(body.get("thinking").is_none());
+        assert_eq!(body["temperature"], 0.25);
+    }
+
+    #[test]
+    fn request_body_rejects_invalid_thinking_limits() {
+        let mut req = request(false);
+        for (max_tokens, budget) in [
+            (Some(16), 1_024),
+            (Some(1_024), 1_024),
+            (None, 1_023),
+            (None, u32::MAX),
+        ] {
+            req.max_tokens = max_tokens;
+            req.thinking_budget = Some(budget);
+            let error = request_body(&req).unwrap_err();
+            assert!(matches!(error, ProviderError::Http(_)), "{error}");
+        }
+    }
+
+    #[test]
+    fn request_body_serializes_every_tool_choice_only_with_tools() {
+        let mut req = request(false);
+        req.tools.push(crate::types::ToolDefinition {
+            name: "lookup".to_owned(),
+            description: "Look up a value".to_owned(),
+            parameters: json!({"type": "object"}),
+        });
+        let cases = [
+            (ToolChoice::Auto, json!({"type": "auto"})),
+            (ToolChoice::None, json!({"type": "none"})),
+            (ToolChoice::Required, json!({"type": "any"})),
+            (
+                ToolChoice::Tool {
+                    name: "lookup".to_owned(),
+                },
+                json!({"type": "tool", "name": "lookup"}),
+            ),
+        ];
+        for (choice, expected) in cases {
+            req.tool_choice = Some(choice);
+            let body = request_body(&req).unwrap();
+            assert_eq!(body["tool_choice"], expected);
+        }
+
+        req.tools.clear();
+        req.tool_choice = Some(ToolChoice::Required);
+        let body = request_body(&req).unwrap();
+        assert!(body.get("tool_choice").is_none());
+    }
+
+    #[test]
+    fn request_body_rejects_forced_tool_choice_with_extended_thinking() {
+        let mut req = request(false);
+        req.max_tokens = Some(4_096);
+        req.thinking_budget = Some(1_024);
+        for forced in [
+            ToolChoice::Required,
+            ToolChoice::Tool {
+                name: "lookup".to_owned(),
+            },
+        ] {
+            req.tool_choice = Some(forced);
+            let error = request_body(&req).unwrap_err();
+            assert!(
+                matches!(error, ProviderError::Http(ref message) if message.contains("tool_choice")),
+                "{error}"
+            );
+        }
+        for allowed in [ToolChoice::Auto, ToolChoice::None] {
+            req.tool_choice = Some(allowed);
+            assert!(request_body(&req).is_ok());
+        }
+        req.thinking_budget = Some(0);
+        req.tool_choice = Some(ToolChoice::Required);
+        assert!(request_body(&req).is_ok());
     }
 }

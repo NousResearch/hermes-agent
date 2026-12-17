@@ -175,6 +175,9 @@ impl ContextCompressor {
             max_tokens: Some(1_024),
             temperature: Some(0.0),
             stream: false,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
         };
 
         match hermes_providers::diagnostics::scope_without_turn_trace(

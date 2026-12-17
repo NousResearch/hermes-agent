@@ -21,6 +21,7 @@ pub mod diagnostics;
 pub mod failure;
 pub mod openai;
 pub mod pool;
+pub mod responses;
 pub mod router;
 pub mod types;
 
@@ -36,6 +37,7 @@ pub use pool::{
     CredentialPool, LIVE_RETRY_WAIT_CAP, PooledCredential, RetryConfig, compute_backoff,
     is_retryable_status,
 };
+pub use responses::OpenAiResponsesProvider;
 pub use router::{
     AuxiliaryTask, DEFAULT_FALLBACK_COOLDOWN, FallbackEntry, FallbackProvider, ProviderRoute,
     ProviderRouter,
@@ -774,6 +776,9 @@ mod tests {
             temperature: None,
             max_tokens: Some(128),
             stream,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
         }
     }
 
@@ -1604,7 +1609,7 @@ mod tests {
             Message::tool_result("toolu_1", "read_file", "one"),
             Message::tool_result("toolu_2", "read_file", "two"),
         ];
-        let body = anthropic::request_body(&req);
+        let body = anthropic::request_body(&req).unwrap();
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
         assert_strict_anthropic_alternation(messages);
@@ -1633,7 +1638,7 @@ mod tests {
             Message::tool_result("toolu_9", "read_file", "contents"),
             Message::user("/steer inspect b.txt instead"),
         ];
-        let body = anthropic::request_body(&req);
+        let body = anthropic::request_body(&req).unwrap();
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 3);
         assert_strict_anthropic_alternation(messages);
@@ -1654,7 +1659,7 @@ mod tests {
             Message::user("second"),
             Message::assistant("acknowledged", None, Vec::new()),
         ];
-        let body = anthropic::request_body(&req);
+        let body = anthropic::request_body(&req).unwrap();
         let messages = body["messages"].as_array().unwrap();
         assert_eq!(messages.len(), 2);
         assert_strict_anthropic_alternation(messages);

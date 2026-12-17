@@ -63,7 +63,7 @@ impl From<ProviderError> for HermesError {
 }
 
 /// A provider tool declaration in JSON Schema form.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ToolDefinition {
     /// Stable function name exposed to the model.
     pub name: String,
@@ -91,7 +91,7 @@ pub enum ToolChoice {
 }
 
 /// A normalized completion request accepted by every provider adapter.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ChatRequest {
     /// Provider-specific model identifier.
     pub model: String,
@@ -105,6 +105,30 @@ pub struct ChatRequest {
     pub temperature: Option<f32>,
     /// Whether the caller wants incremental stream chunks.
     pub stream: bool,
+    /// Optional reasoning effort (`none`, `minimal`, `low`, `medium`, `high`, or `xhigh`).
+    /// Adapters trim, lowercase, and ignore unknown or non-ASCII values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
+    /// Optional Anthropic extended-thinking budget (at least 1024 when enabled).
+    /// Explicit `max_tokens` must exceed the budget; an unset ceiling is raised if needed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_budget: Option<u32>,
+    /// Optional provider-neutral policy controlling tool invocation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<ToolChoice>,
+}
+
+pub(crate) fn normalized_reasoning_effort(value: Option<&str>) -> Option<String> {
+    let effort = value?.trim();
+    if !effort.is_ascii() {
+        return None;
+    }
+    let normalized = effort.to_ascii_lowercase();
+    matches!(
+        normalized.as_str(),
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh"
+    )
+    .then_some(normalized)
 }
 
 /// A normalized non-streaming completion response.
@@ -258,5 +282,31 @@ impl LlmProvider for MockProvider {
         }
 
         Ok(response)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalized_reasoning_effort;
+
+    #[test]
+    fn normalized_reasoning_effort_enforces_allowlist() {
+        for (raw, expected) in [
+            ("none", "none"),
+            (" Minimal ", "minimal"),
+            ("LOW", "low"),
+            ("\tmedium\n", "medium"),
+            ("HiGh", "high"),
+            (" xhigh ", "xhigh"),
+        ] {
+            assert_eq!(
+                normalized_reasoning_effort(Some(raw)),
+                Some(expected.to_owned())
+            );
+        }
+        for invalid in ["", "   ", "héllo", "max", "turbo", "auto"] {
+            assert_eq!(normalized_reasoning_effort(Some(invalid)), None);
+        }
+        assert_eq!(normalized_reasoning_effort(None), None);
     }
 }

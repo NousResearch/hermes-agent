@@ -20,7 +20,8 @@ use crate::pool::{
     retry_after_delay,
 };
 use crate::types::{
-    ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk,
+    ChatRequest, ChatResponse, ChunkSender, LlmProvider, ProviderError, StreamChunk, ToolChoice,
+    normalized_reasoning_effort,
 };
 use crate::{
     MAX_PENDING_TOOL_CALLS, MAX_SSE_ACCUMULATED_BYTES, MAX_SSE_BUFFER_BYTES,
@@ -349,6 +350,9 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
     if let Some(max_tokens) = request.max_tokens {
         body.insert("max_tokens".to_owned(), json!(max_tokens));
     }
+    if let Some(effort) = normalized_reasoning_effort(request.reasoning_effort.as_deref()) {
+        body.insert("reasoning_effort".to_owned(), json!(effort));
+    }
     if !request.tools.is_empty() {
         let tools = request
             .tools
@@ -365,8 +369,22 @@ pub(crate) fn request_body(request: &ChatRequest) -> Result<Value, ProviderError
             })
             .collect();
         body.insert("tools".to_owned(), Value::Array(tools));
+        if let Some(choice) = request.tool_choice.as_ref() {
+            body.insert("tool_choice".to_owned(), tool_choice_body(choice));
+        }
     }
     Ok(Value::Object(body))
+}
+
+pub(crate) fn tool_choice_body(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Auto => json!("auto"),
+        ToolChoice::None => json!("none"),
+        ToolChoice::Required => json!("required"),
+        ToolChoice::Tool { name } => {
+            json!({"type": "function", "function": {"name": name}})
+        }
+    }
 }
 
 fn message_body(message: &Message) -> Result<Value, ProviderError> {
@@ -807,7 +825,7 @@ fn tool_call_delta_has_output(call: &Value) -> bool {
         || non_empty_str(call.get("arguments"))
 }
 
-fn status_error(
+pub(crate) fn status_error(
     status: StatusCode,
     body: &str,
     retry_after: Option<std::time::Duration>,
@@ -826,7 +844,7 @@ fn status_error(
     }
 }
 
-fn provider_status(error: &ProviderError) -> Option<StatusCode> {
+pub(crate) fn provider_status(error: &ProviderError) -> Option<StatusCode> {
     let msg = match error {
         ProviderError::Http(msg) | ProviderError::Auth(msg) => msg,
         ProviderError::RateLimited { message, .. } => message,
@@ -863,6 +881,9 @@ mod tests {
             max_tokens: Some(16),
             temperature: None,
             stream,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
         }
     }
 
@@ -981,5 +1002,50 @@ mod tests {
             matches!(&err, ProviderError::Protocol(message) if message.contains("256 tool calls")),
             "{err}"
         );
+    }
+
+    #[test]
+    fn request_body_normalizes_reasoning_effort_and_omits_invalid_values() {
+        let mut req = request(false);
+        req.reasoning_effort = Some(" \tHiGh\n".to_owned());
+        let body = request_body(&req).unwrap();
+        assert_eq!(body["reasoning_effort"], "high");
+
+        for invalid in ["", " \t\n", "héllo"] {
+            req.reasoning_effort = Some(invalid.to_owned());
+            let body = request_body(&req).unwrap();
+            assert!(body.get("reasoning_effort").is_none());
+        }
+    }
+
+    #[test]
+    fn request_body_serializes_every_tool_choice_only_with_tools() {
+        let mut req = request(false);
+        req.tools.push(crate::types::ToolDefinition {
+            name: "lookup".to_owned(),
+            description: "Look up a value".to_owned(),
+            parameters: json!({"type": "object"}),
+        });
+        let cases = [
+            (ToolChoice::Auto, json!("auto")),
+            (ToolChoice::None, json!("none")),
+            (ToolChoice::Required, json!("required")),
+            (
+                ToolChoice::Tool {
+                    name: "lookup".to_owned(),
+                },
+                json!({"type": "function", "function": {"name": "lookup"}}),
+            ),
+        ];
+        for (choice, expected) in cases {
+            req.tool_choice = Some(choice);
+            let body = request_body(&req).unwrap();
+            assert_eq!(body["tool_choice"], expected);
+        }
+
+        req.tools.clear();
+        req.tool_choice = Some(ToolChoice::Required);
+        let body = request_body(&req).unwrap();
+        assert!(body.get("tool_choice").is_none());
     }
 }

@@ -1561,6 +1561,9 @@ impl AIAgent {
             max_tokens: None,
             temperature: None,
             stream: self.config.config.display.streaming,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
         };
         let (sender, mut receiver) = mpsc::channel::<StreamChunk>(128);
         let agent = self.clone();

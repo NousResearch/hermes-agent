@@ -15,6 +15,7 @@ use crate::catalog::ModelCatalog;
 use crate::failure::ProviderFailureClass;
 use crate::openai::OpenAiCompatibleProvider;
 use crate::pool::{CredentialPool, RetryConfig, is_retryable_status};
+use crate::responses::OpenAiResponsesProvider;
 use crate::types::{ChatRequest, ChatResponse, ChunkSender, LlmProvider};
 
 const STREAM_FORWARD_CAPACITY: usize = 64;
@@ -382,6 +383,7 @@ pub struct ProviderRouter {
     catalog: ModelCatalog,
     provider: String,
     base_url: String,
+    api_mode: String,
     model: String,
     compression_model: Option<String>,
     auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
@@ -404,32 +406,30 @@ impl ProviderRouter {
         } else {
             cfg.model.trim().to_owned()
         };
-        if matches!(
-            provider.as_str(),
-            "openai" | "openrouter" | "nous" | "compatible" | "local"
-        ) && cfg.api_mode != "chat_completions"
-        {
-            return Err(HermesError::Config(format!(
-                "provider '{provider}' requires api_mode 'chat_completions', got '{}'",
-                cfg.api_mode
-            )));
-        }
         validate_fallbacks(&cfg.fallbacks)?;
         let base_url = configured_base_url(cfg.base_url.as_deref(), default_base_url(&provider));
         let primary = build_provider(
             &provider,
             cfg.base_url.as_deref(),
             None,
+            &cfg.api_mode,
             secrets,
             allow_private,
         )?;
-        let primary = build_fallback_chain(primary, &cfg.fallbacks, secrets, allow_private)?;
+        let primary = build_fallback_chain(
+            primary,
+            &cfg.fallbacks,
+            &cfg.api_mode,
+            secrets,
+            allow_private,
+        )?;
 
         Ok(Self {
             primary,
             catalog: ModelCatalog::default(),
             provider,
             base_url,
+            api_mode: cfg.api_mode.clone(),
             model,
             compression_model: cfg.compression.model.clone(),
             auxiliary: cfg.auxiliary.clone(),
@@ -495,10 +495,12 @@ impl ProviderRouter {
         {
             return Ok((self.primary(), model));
         }
+        let secondary_mode = effective_secondary_api_mode(&normalized, &self.api_mode);
         let provider = build_provider(
             &normalized,
             route_base_url,
             None,
+            secondary_mode,
             &self.secrets,
             self.allow_private,
         )?;
@@ -509,6 +511,7 @@ impl ProviderRouter {
 fn build_fallback_chain(
     primary: Arc<dyn LlmProvider>,
     fallbacks: &[FallbackProviderConfig],
+    api_mode: &str,
     secrets: &SecretScope,
     allow_private: bool,
 ) -> HermesResult<Arc<dyn LlmProvider>> {
@@ -518,10 +521,12 @@ fn build_fallback_chain(
     let entries = fallbacks
         .iter()
         .map(|fallback| {
+            let secondary_mode = effective_secondary_api_mode(&fallback.provider, api_mode);
             let provider = build_provider(
                 &fallback.provider,
                 fallback.base_url.as_deref(),
                 fallback.api_key_env.as_deref(),
+                secondary_mode,
                 secrets,
                 allow_private,
             )?;
@@ -541,10 +546,12 @@ fn build_provider(
     provider: &str,
     base_url: Option<&str>,
     api_key_env: Option<&str>,
+    api_mode: &str,
     secrets: &SecretScope,
     allow_private: bool,
 ) -> HermesResult<Arc<dyn LlmProvider>> {
     let provider = provider.trim().to_ascii_lowercase();
+    validate_api_mode(&provider, api_mode)?;
     let retry = RetryConfig::default();
     match provider.as_str() {
         "anthropic" => {
@@ -580,25 +587,73 @@ fn build_provider(
                 ));
             }
             let credential_name = api_key_env.unwrap_or(default_credential);
-            let mut transport = OpenAiCompatibleProvider::new(
-                provider.clone(),
-                &base_url,
-                allow_private || provider == "local",
-                credential_pool(secrets, credential_name),
-                retry,
-            )?;
-            if let Some(reload) =
+            let credential_pool = credential_pool(secrets, credential_name);
+            let reload =
                 resolve_file_credential_reload(&provider, credential_name, secrets, |env_key| {
                     std::env::var_os(env_key)
-                })?
-            {
-                transport = transport.with_credential_reload(Arc::new(reload));
+                })?;
+            let allow_private = allow_private || provider == "local";
+            if api_mode == "responses" {
+                let mut transport = OpenAiResponsesProvider::new(
+                    provider.clone(),
+                    &base_url,
+                    allow_private,
+                    credential_pool,
+                    retry,
+                )?;
+                if let Some(reload) = reload {
+                    transport = transport.with_credential_reload(Arc::new(reload));
+                }
+                Ok(Arc::new(transport))
+            } else {
+                let mut transport = OpenAiCompatibleProvider::new(
+                    provider.clone(),
+                    &base_url,
+                    allow_private,
+                    credential_pool,
+                    retry,
+                )?;
+                if let Some(reload) = reload {
+                    transport = transport.with_credential_reload(Arc::new(reload));
+                }
+                Ok(Arc::new(transport))
             }
-            Ok(Arc::new(transport))
         }
         other => Err(HermesError::Config(format!(
             "unsupported LLM provider '{other}'"
         ))),
+    }
+}
+
+fn effective_secondary_api_mode<'a>(target_provider: &str, primary_api_mode: &'a str) -> &'a str {
+    let target = target_provider.trim().to_ascii_lowercase();
+    match target.as_str() {
+        "anthropic" if matches!(primary_api_mode, "responses" | "chat_completions") => {
+            "anthropic_messages"
+        }
+        "openai" | "openrouter" | "nous" | "compatible" | "local"
+            if primary_api_mode == "anthropic_messages" =>
+        {
+            "chat_completions"
+        }
+        _ => primary_api_mode,
+    }
+}
+
+fn validate_api_mode(provider: &str, api_mode: &str) -> HermesResult<()> {
+    let supported = match provider {
+        "anthropic" => matches!(api_mode, "chat_completions" | "anthropic_messages"),
+        "openai" | "openrouter" | "nous" | "compatible" | "local" => {
+            matches!(api_mode, "chat_completions" | "responses")
+        }
+        _ => return Ok(()),
+    };
+    if supported {
+        Ok(())
+    } else {
+        Err(HermesError::Config(format!(
+            "provider '{provider}' does not support api_mode '{api_mode}'"
+        )))
     }
 }
 
@@ -742,6 +797,9 @@ mod tests {
             max_tokens: Some(16),
             temperature: None,
             stream: false,
+            reasoning_effort: None,
+            thinking_budget: None,
+            tool_choice: None,
         }
     }
 
@@ -1114,5 +1172,114 @@ mod tests {
             HermesError::Provider("Anthropic response body read failed: reset".to_owned());
         assert!(is_retryable_failure(&body_err, false));
         assert!(!is_retryable_failure(&body_err, true));
+    }
+
+    #[test]
+    fn responses_api_mode_routes_openai_compatible_and_rejects_invalid_modes() {
+        let secrets = SecretScope::in_memory();
+        for name in ["openai", "compatible"] {
+            let cfg = HermesConfig {
+                provider: name.to_owned(),
+                api_mode: "responses".to_owned(),
+                base_url: (name == "compatible")
+                    .then(|| "https://compatible.example/v1".to_owned()),
+                ..HermesConfig::default()
+            };
+            let router = ProviderRouter::from_config(&cfg, &secrets, false).unwrap();
+            assert_eq!(router.primary().name(), name);
+        }
+
+        let anthropic = HermesConfig {
+            provider: "anthropic".to_owned(),
+            api_mode: "responses".to_owned(),
+            ..HermesConfig::default()
+        };
+        assert!(matches!(
+            ProviderRouter::from_config(&anthropic, &secrets, false),
+            Err(HermesError::Config(_))
+        ));
+
+        let bogus = HermesConfig {
+            api_mode: "bogus".to_owned(),
+            ..HermesConfig::default()
+        };
+        assert!(matches!(
+            ProviderRouter::from_config(&bogus, &secrets, false),
+            Err(HermesError::Config(_))
+        ));
+    }
+
+    #[test]
+    fn cross_family_secondary_routes_map_api_mode_cleanly() {
+        assert_eq!(
+            effective_secondary_api_mode("anthropic", "responses"),
+            "anthropic_messages"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("anthropic", "chat_completions"),
+            "anthropic_messages"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("openai", "anthropic_messages"),
+            "chat_completions"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("openrouter", "responses"),
+            "responses"
+        );
+        assert_eq!(
+            effective_secondary_api_mode("openai", "chat_completions"),
+            "chat_completions"
+        );
+
+        let secrets = SecretScope::in_memory();
+        let mut openai_primary = HermesConfig {
+            provider: "openai".to_owned(),
+            api_mode: "responses".to_owned(),
+            fallbacks: vec![FallbackProviderConfig {
+                provider: "anthropic".to_owned(),
+                ..FallbackProviderConfig::default()
+            }],
+            ..HermesConfig::default()
+        };
+        openai_primary.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("anthropic".to_owned()),
+                model: Some("claude-haiku".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let openai_router = ProviderRouter::from_config(&openai_primary, &secrets, false).unwrap();
+        let (aux, model) = openai_router
+            .build_auxiliary_provider(AuxiliaryTask::TitleGeneration)
+            .unwrap();
+        assert_eq!(aux.name(), "anthropic");
+        assert_eq!(model, "claude-haiku");
+
+        let mut anthropic_primary = HermesConfig {
+            provider: "anthropic".to_owned(),
+            api_mode: "anthropic_messages".to_owned(),
+            fallbacks: vec![FallbackProviderConfig {
+                provider: "openai".to_owned(),
+                ..FallbackProviderConfig::default()
+            }],
+            ..HermesConfig::default()
+        };
+        anthropic_primary.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("openai".to_owned()),
+                model: Some("gpt-4o-mini".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let anthropic_router =
+            ProviderRouter::from_config(&anthropic_primary, &secrets, false).unwrap();
+        let (aux, model) = anthropic_router
+            .build_auxiliary_provider(AuxiliaryTask::TitleGeneration)
+            .unwrap();
+        assert_eq!(aux.name(), "openai");
+        assert_eq!(model, "gpt-4o-mini");
     }
 }

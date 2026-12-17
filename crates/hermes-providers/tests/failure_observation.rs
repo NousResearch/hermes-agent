@@ -158,6 +158,9 @@ fn request(model: &str, stream: bool) -> ChatRequest {
         max_tokens: Some(16),
         temperature: None,
         stream,
+        reasoning_effort: None,
+        thinking_budget: None,
+        tool_choice: None,
     }
 }
 

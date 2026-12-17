@@ -17,6 +17,7 @@ use tokio::sync::{Semaphore, watch};
 use tokio::task::{JoinError, JoinSet};
 use uuid::Uuid;
 
+use crate::delivery::{DeliveryItem, DeliveryQueue};
 use crate::{CronExpr, parse_schedule_input};
 
 /// Default maximum runtime allowed for a single cron job execution.
@@ -117,6 +118,8 @@ pub struct CronScheduler {
     missed_run_policy: MissedRunPolicy,
     job_timeout: Duration,
     secrets: Option<SecretScope>,
+    delivery_queue: Option<Arc<DeliveryQueue>>,
+    default_executor: Option<Arc<dyn JobExecutor>>,
     #[cfg(test)]
     fail_next_ticks: std::sync::atomic::AtomicUsize,
 }
@@ -162,6 +165,8 @@ impl CronScheduler {
             missed_run_policy,
             job_timeout: DEFAULT_JOB_TIMEOUT,
             secrets: None,
+            delivery_queue: None,
+            default_executor: None,
             #[cfg(test)]
             fail_next_ticks: std::sync::atomic::AtomicUsize::new(0),
         })
@@ -176,6 +181,22 @@ impl CronScheduler {
     /// Override the per-job execution timeout (clamped to at least 1 second).
     pub fn with_job_timeout(mut self, timeout: Duration) -> Self {
         self.job_timeout = timeout.max(MIN_JOB_TIMEOUT);
+        self
+    }
+
+    /// Attach a durable delivery queue that records one outbound
+    /// [`crate::delivery::DeliveryItem`] per completed run of jobs configured
+    /// with both a non-empty `platform` and `target`.
+    ///
+    /// Enqueue failures are logged without failing the recorded run.
+    pub fn with_delivery_queue(mut self, queue: Arc<DeliveryQueue>) -> Self {
+        self.delivery_queue = Some(queue);
+        self
+    }
+
+    /// Attach the executor used by [`CronScheduler::run_now`].
+    pub fn with_executor(mut self, executor: Arc<dyn JobExecutor>) -> Self {
+        self.default_executor = Some(executor);
         self
     }
 
@@ -696,6 +717,20 @@ impl CronScheduler {
         result?.ok_or_else(|| HermesError::NotFound(format!("cron job '{id}'")))
     }
 
+    /// Execute an existing job immediately through the scheduler's configured
+    /// executor, so manual runs reuse the exact scheduled-execution path.
+    ///
+    /// Requires an executor attached via [`CronScheduler::with_executor`];
+    /// without one the call fails closed instead of silently skipping the
+    /// run. See [`CronScheduler::run_job_now`] for the execution semantics.
+    pub async fn run_now(&self, job_id: &str) -> HermesResult<CronRunRecord> {
+        let executor = self.default_executor.as_ref().ok_or_else(|| {
+            HermesError::Tool("manual cron run requires an active scheduler executor".to_owned())
+        })?;
+        self.run_job_now(job_id, Utc::now(), executor.as_ref())
+            .await
+    }
+
     /// Poll and dispatch jobs until `shutdown` becomes `true` or its sender is
     /// dropped.
     ///
@@ -933,6 +968,9 @@ impl CronScheduler {
             return Ok(None);
         };
         run.id = run_id;
+        if let Some(queue) = self.delivery_queue.as_ref() {
+            enqueue_run_delivery(Arc::clone(queue), &job, &run).await;
+        }
 
         let finished = serde_json::json!({
             "event": "cron_run_finished",
@@ -1009,6 +1047,64 @@ where
                 HermesError::Storage(format!("cron storage task failed: {error}"))
             }
         })?
+}
+
+/// Enqueue one durable delivery for a completed run without failing the run.
+///
+/// Delivery is skipped for jobs without a non-empty `platform` and `target`.
+/// Enqueue runs on the blocking pool (it performs file I/O under a
+/// process-local lock) and any failure is logged with [`tracing::warn!`]
+/// without payload content, never failing the recorded run. The
+/// `replay_marker` is deterministic (`cron:{job_id}:{run_id}`) so replays
+/// deduplicate on the queue.
+async fn enqueue_run_delivery(queue: Arc<DeliveryQueue>, job: &CronJobRecord, run: &CronRunRecord) {
+    let platform = job.platform.trim();
+    if platform.is_empty() {
+        return;
+    }
+    let Some(target) = job
+        .target
+        .as_deref()
+        .map(str::trim)
+        .filter(|target| !target.is_empty())
+    else {
+        return;
+    };
+    let created_at_epoch_secs = run.finished_at.unwrap_or_else(Utc::now).timestamp();
+    let item = DeliveryItem::new_run_delivery(
+        job.id.clone(),
+        run.id.to_string(),
+        platform.to_owned(),
+        target.to_owned(),
+        run.summary.clone(),
+        format!("cron:{}:{}", job.id, run.id),
+        created_at_epoch_secs,
+    );
+    let enqueued = tokio::task::spawn_blocking(move || queue.enqueue(item)).await;
+    match enqueued {
+        Ok(Ok(true)) => tracing::debug!(
+            job_id = %job.id,
+            run_id = %run.id,
+            "cron run delivery enqueued"
+        ),
+        Ok(Ok(false)) => tracing::debug!(
+            job_id = %job.id,
+            run_id = %run.id,
+            "cron run delivery already queued"
+        ),
+        Ok(Err(error)) => tracing::warn!(
+            job_id = %job.id,
+            run_id = %run.id,
+            error = %error,
+            "cron run delivery enqueue failed"
+        ),
+        Err(error) => tracing::warn!(
+            job_id = %job.id,
+            run_id = %run.id,
+            error = %error,
+            "cron run delivery enqueue task failed"
+        ),
+    }
 }
 
 fn evaluate_occurrence(
@@ -2384,6 +2480,102 @@ mod tests {
         assert_eq!(runs.len(), 1);
         assert_eq!(runs[0].job_id, first.id);
         assert_eq!(runs[0].status, "success");
-        assert!(store.list_cron_runs(&second.id, 10).unwrap().is_empty());
+        assert_eq!(store.list_cron_runs(&second.id, 10).unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn completed_runs_enqueue_delivery_when_platform_and_target_set() {
+        let directory = tempdir().unwrap();
+        let queue = Arc::new(DeliveryQueue::open(directory.path()).unwrap());
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = CronScheduler::new(store.clone(), 2, MissedRunPolicy::RunOnce)
+            .unwrap()
+            .with_delivery_queue(Arc::clone(&queue));
+        let now = utc(2026, 12, 12, 10, 0);
+
+        let mut delivered = create_job(&scheduler, "deliver me", "* * * * *");
+        delivered.target = Some("sess-1".to_owned());
+        store.upsert_cron_job(&delivered).unwrap();
+        mark_due(&store, &delivered.id, now);
+        let untargeted = create_job(&scheduler, "no target", "* * * * *");
+        mark_due(&store, &untargeted.id, now);
+        let mut unplatformed = create_job(&scheduler, "no platform", "* * * * *");
+        unplatformed.platform = String::new();
+        unplatformed.target = Some("sess-2".to_owned());
+        store.upsert_cron_job(&unplatformed).unwrap();
+        mark_due(&store, &unplatformed.id, now);
+
+        let runs = scheduler.tick_once(now, &success_executor()).await.unwrap();
+        assert_eq!(runs.len(), 3);
+        let status = queue.status().unwrap();
+        assert_eq!(status.pending, 1);
+        let pending = queue.pending().unwrap();
+        let run = runs.iter().find(|run| run.job_id == delivered.id).unwrap();
+        assert_eq!(
+            pending[0].replay_marker,
+            format!("cron:{}:{}", delivered.id, run.id)
+        );
+        assert_eq!(pending[0].job_id, delivered.id);
+        assert_eq!(pending[0].run_id, run.id.to_string());
+        assert_eq!(pending[0].platform, "test");
+        assert_eq!(pending[0].target, "sess-1");
+        assert_eq!(pending[0].payload, "completed");
+        assert!(!pending[0].is_reconnect_report);
+        assert_eq!(pending[0].attempts, 0);
+    }
+
+    #[tokio::test]
+    async fn delivery_enqueue_failure_does_not_fail_the_run() {
+        let directory = tempdir().unwrap();
+        let queue = Arc::new(DeliveryQueue::open(directory.path()).unwrap());
+        // Removing the queue directory makes every snapshot write fail.
+        std::fs::remove_dir(directory.path()).unwrap();
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+            .unwrap()
+            .with_delivery_queue(queue);
+        let now = utc(2026, 12, 12, 10, 0);
+        let mut job = create_job(&scheduler, "undeliverable", "* * * * *");
+        job.target = Some("sess-1".to_owned());
+        store.upsert_cron_job(&job).unwrap();
+        mark_due(&store, &job.id, now);
+
+        let runs = scheduler.tick_once(now, &success_executor()).await.unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].status, "success");
+        assert_eq!(runs[0].summary, "completed");
+        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn run_now_executes_job_through_configured_executor() {
+        let bare = CronScheduler::new(
+            Arc::new(StateStore::open_in_memory().unwrap()),
+            1,
+            MissedRunPolicy::RunOnce,
+        )
+        .unwrap();
+        let error = bare.run_now("missing").await.unwrap_err();
+        assert!(
+            matches!(error, HermesError::Tool(ref message) if message.contains("requires an active scheduler")),
+            "unexpected error: {error:?}"
+        );
+
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let scheduler = Arc::new(
+            CronScheduler::new(store.clone(), 1, MissedRunPolicy::RunOnce)
+                .unwrap()
+                .with_executor(Arc::new(success_executor())),
+        );
+        let error = scheduler.run_now("missing").await.unwrap_err();
+        assert!(matches!(error, HermesError::NotFound(_)), "{error:?}");
+
+        let job = create_job(&scheduler, "manual", "@daily");
+        let run = scheduler.run_now(&job.id).await.unwrap();
+        assert_eq!(run.status, "success");
+        assert_eq!(run.summary, "completed");
+        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 1);
+        let updated = store.get_cron_job(&job.id).unwrap().unwrap();
+        assert_eq!(updated.last_status.as_deref(), Some("success"));
     }
 }

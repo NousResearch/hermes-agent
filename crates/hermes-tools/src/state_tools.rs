@@ -2,6 +2,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -9,7 +11,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SessionId};
 use hermes_skills::SkillFrontmatter;
-use hermes_storage::{CronJobRecord, MemoryScope};
+use hermes_storage::{CronJobRecord, CronRunRecord, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -611,15 +613,295 @@ impl Tool for SkillViewTool {
     }
 }
 
-/// Create, list, and delete durable cron job definitions.
-#[derive(Debug, Clone, Default)]
-pub struct CronTool;
+/// Callback that executes one cron job immediately through the active
+/// scheduler, receiving the session's store and the job id.
+///
+/// The runner typically wraps [`hermes_cron::CronScheduler::run_now`] so a
+/// manual run reuses the exact scheduled-execution path.
+pub type CronManualRunner = Arc<
+    dyn Fn(
+            Arc<StateStore>,
+            String,
+        ) -> Pin<Box<dyn Future<Output = HermesResult<CronRunRecord>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Maximum byte length of a cron job id accepted by the tool.
+const MAX_CRON_ID_BYTES: usize = 128;
+
+/// Maximum byte length of a cron job target accepted by the tool.
+const MAX_CRON_TARGET_BYTES: usize = 512;
+
+/// Default number of run history rows returned by the `runs` action.
+const DEFAULT_CRON_RUNS_LIMIT: usize = 10;
+
+/// Maximum number of run history rows returned by the `runs` action.
+const MAX_CRON_RUNS_LIMIT: usize = 50;
+
+/// Create, list, update, pause, resume, run, and delete durable cron jobs.
+#[derive(Clone, Default)]
+pub struct CronTool {
+    runner: Option<CronManualRunner>,
+}
+
+impl std::fmt::Debug for CronTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CronTool").finish_non_exhaustive()
+    }
+}
 
 impl CronTool {
-    /// Construct a cron management tool.
+    /// Construct a cron management tool without a manual-run runner.
+    ///
+    /// The `run` action fails closed until a runner is attached with
+    /// [`CronTool::with_runner`].
     #[must_use]
     pub const fn new() -> Self {
-        Self
+        Self { runner: None }
+    }
+
+    /// Attach the runner used by the `run` action.
+    #[must_use]
+    pub fn with_runner(mut self, runner: CronManualRunner) -> Self {
+        self.runner = Some(runner);
+        self
+    }
+
+    /// List cron jobs owned by the current session.
+    fn list(ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let jobs = ctx
+            .store
+            .list_cron_jobs()?
+            .into_iter()
+            .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
+            .collect::<Vec<_>>();
+        json_output(json!({"action": "list", "jobs": jobs, "count": jobs.len()}))
+    }
+
+    /// Create a new session-owned cron job.
+    fn create(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        if args.get("id").is_some_and(|value| !value.is_null()) {
+            return Err(HermesError::Validation(
+                "'id' is assigned by the server and cannot be supplied".to_owned(),
+            ));
+        }
+        if optional_string(args, "target")?.is_some_and(|target| target != ctx.session_id.as_str())
+        {
+            return Err(HermesError::Validation(
+                "'target' must match the current session".to_owned(),
+            ));
+        }
+        let raw_name = raw_required_string(args, "name")?;
+        validate_inline_text("cron", "name", raw_name, MAX_CRON_NAME_BYTES)?;
+        let name = raw_name.trim();
+        let raw_schedule = raw_required_string(args, "schedule")?;
+        validate_inline_text("cron", "schedule", raw_schedule, MAX_CRON_SCHEDULE_BYTES)?;
+        let schedule = hermes_cron::parse_schedule_input(raw_schedule.trim())?;
+        let parsed_expr = hermes_cron::CronExpr::parse(&schedule)?;
+        let now = Utc::now();
+        let next_occurrence = parsed_expr.next_after(now).ok_or_else(|| {
+            HermesError::Validation(format!(
+                "cron schedule '{schedule}' has no future occurrence"
+            ))
+        })?;
+        let raw_prompt = raw_required_string(args, "prompt")?;
+        validate_multiline_text("cron", "prompt", raw_prompt, MAX_CRON_PROMPT_BYTES)?;
+        let prompt = raw_prompt.trim();
+        let platform = match raw_optional_string(args, "platform")? {
+            Some(raw_platform) => {
+                validate_inline_text("cron", "platform", raw_platform, MAX_CRON_PLATFORM_BYTES)?;
+                raw_platform.trim()
+            }
+            None => "cli",
+        };
+        let enabled = optional_bool(args, "enabled", true)?;
+        let next_run_at = match optional_string(args, "next_run_at")? {
+            Some(raw) => DateTime::parse_from_rfc3339(raw)
+                .map(|value| value.with_timezone(&Utc))
+                .map_err(|error| {
+                    HermesError::Validation(format!("'next_run_at' must be RFC 3339: {error}"))
+                })?,
+            None => next_occurrence,
+        };
+        if next_run_at < now {
+            return Err(HermesError::Validation(
+                "'next_run_at' must not be in the past".to_owned(),
+            ));
+        }
+        let id = format!("cron-{}", Uuid::new_v4());
+        let job = CronJobRecord {
+            id,
+            name: name.to_owned(),
+            schedule,
+            prompt: prompt.to_owned(),
+            platform: platform.to_owned(),
+            target: Some(ctx.session_id.as_str().to_owned()),
+            enabled,
+            next_run_at: Some(next_run_at),
+            last_run_at: None,
+            last_status: None,
+            created_at: now,
+        };
+        ctx.store.upsert_cron_job_bounded(
+            &job,
+            hermes_storage::store::DEFAULT_MAX_CRON_JOBS,
+            MAX_CRON_JOBS_PER_SESSION,
+        )?;
+        json_output(json!({"action": "create", "job": job}))
+    }
+
+    /// Apply a partial update to a session-owned cron job.
+    fn update(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let job = session_cron_job(args, ctx)?;
+        if args
+            .get("next_run_at")
+            .is_some_and(|value| !value.is_null())
+        {
+            return Err(HermesError::Validation(
+                "'next_run_at' cannot be updated; adjust the schedule or use pause/resume"
+                    .to_owned(),
+            ));
+        }
+        let mut updated = job.clone();
+        let mut changed = false;
+        let mut schedule_changed = false;
+        if let Some(raw_name) = raw_optional_string(args, "name")? {
+            validate_inline_text("cron", "name", raw_name, MAX_CRON_NAME_BYTES)?;
+            raw_name.trim().clone_into(&mut updated.name);
+            changed = true;
+        }
+        if let Some(raw_schedule) = raw_optional_string(args, "schedule")? {
+            validate_inline_text("cron", "schedule", raw_schedule, MAX_CRON_SCHEDULE_BYTES)?;
+            updated.schedule = hermes_cron::parse_schedule_input(raw_schedule.trim())?;
+            schedule_changed = true;
+            changed = true;
+        }
+        if let Some(raw_prompt) = raw_optional_string(args, "prompt")? {
+            if raw_prompt.trim().is_empty() {
+                return Err(HermesError::Validation(
+                    "'prompt' must not be empty".to_owned(),
+                ));
+            }
+            validate_multiline_text("cron", "prompt", raw_prompt, MAX_CRON_PROMPT_BYTES)?;
+            raw_prompt.trim().clone_into(&mut updated.prompt);
+            changed = true;
+        }
+        if let Some(raw_platform) = raw_optional_string(args, "platform")? {
+            validate_inline_text("cron", "platform", raw_platform, MAX_CRON_PLATFORM_BYTES)?;
+            raw_platform.trim().clone_into(&mut updated.platform);
+            changed = true;
+        }
+        if let Some(raw_target) = raw_optional_string(args, "target")? {
+            validate_inline_text("cron", "target", raw_target, MAX_CRON_TARGET_BYTES)?;
+            if raw_target != ctx.session_id.as_str() {
+                return Err(HermesError::Validation(
+                    "'target' must match the current session".to_owned(),
+                ));
+            }
+            updated.target = Some(raw_target.to_owned());
+            changed = true;
+        }
+        let enabled = optional_bool(args, "enabled", updated.enabled)?;
+        if enabled != updated.enabled {
+            updated.enabled = enabled;
+            changed = true;
+        }
+        if !changed {
+            return Err(HermesError::Validation(
+                "update requires at least one field to change".to_owned(),
+            ));
+        }
+        // Enabled jobs recompute their next occurrence after a schedule or
+        // enable transition; disabled jobs keep no next occurrence.
+        if updated.enabled {
+            let expression = hermes_cron::CronExpr::parse(&updated.schedule)?;
+            if schedule_changed || updated.next_run_at.is_none() {
+                updated.next_run_at = Some(expression.next_after(Utc::now()).ok_or_else(|| {
+                    HermesError::Validation(format!(
+                        "cron schedule '{}' has no future occurrence",
+                        updated.schedule
+                    ))
+                })?);
+            }
+        } else {
+            updated.next_run_at = None;
+        }
+        ctx.store.upsert_cron_job(&updated)?;
+        json_output(json!({"action": "update", "job": updated}))
+    }
+
+    /// Pause a session-owned cron job, clearing its next occurrence.
+    fn pause(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let job = session_cron_job(args, ctx)?;
+        if !job.enabled {
+            return json_output(json!({"action": "pause", "job": job, "changed": false}));
+        }
+        if !ctx.store.set_cron_job_enabled(&job.id, false, None)? {
+            return Err(HermesError::NotFound(format!("cron job {}", job.id)));
+        }
+        let paused = load_cron_job(&job.id, ctx)?;
+        json_output(json!({"action": "pause", "job": paused, "changed": true}))
+    }
+
+    /// Resume a session-owned cron job from a fresh future occurrence.
+    fn resume(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let job = session_cron_job(args, ctx)?;
+        if job.enabled && job.next_run_at.is_some() {
+            return json_output(json!({"action": "resume", "job": job, "changed": false}));
+        }
+        let expression = hermes_cron::CronExpr::parse(&job.schedule)?;
+        let next_run_at = expression.next_after(Utc::now()).ok_or_else(|| {
+            HermesError::Validation(format!(
+                "cron schedule '{}' has no future occurrence",
+                job.schedule
+            ))
+        })?;
+        if !ctx
+            .store
+            .set_cron_job_enabled(&job.id, true, Some(next_run_at))?
+        {
+            return Err(HermesError::NotFound(format!("cron job {}", job.id)));
+        }
+        let resumed = load_cron_job(&job.id, ctx)?;
+        json_output(json!({"action": "resume", "job": resumed, "changed": true}))
+    }
+
+    /// List a bounded window of recent runs for a session-owned cron job.
+    fn runs(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let job = session_cron_job(args, ctx)?;
+        let limit = cron_runs_limit(args)?;
+        let runs = ctx.store.list_cron_runs(&job.id, limit)?;
+        json_output(json!({
+            "action": "runs",
+            "id": job.id,
+            "runs": runs,
+            "count": runs.len()
+        }))
+    }
+
+    /// Execute a session-owned cron job immediately through the attached
+    /// runner, reusing the scheduler execution path.
+    async fn run(&self, args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let job = session_cron_job(args, ctx)?;
+        let Some(runner) = self.runner.as_ref() else {
+            return Err(HermesError::Tool(
+                "manual cron run requires an active scheduler".to_owned(),
+            ));
+        };
+        let run = runner(Arc::clone(&ctx.store), job.id.clone()).await?;
+        json_output(json!({"action": "run", "id": job.id, "run": run}))
+    }
+
+    /// Delete a session-owned cron job.
+    fn delete(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let id = required_cron_id(args)?;
+        ctx.store
+            .get_cron_job(id)?
+            .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
+            .ok_or_else(|| HermesError::NotFound(format!("cron job {id}")))?;
+        let deleted = ctx.store.delete_cron_job(id)?;
+        json_output(json!({"action": "delete", "id": id, "deleted": deleted}))
     }
 }
 
@@ -630,7 +912,7 @@ impl Tool for CronTool {
     }
 
     fn description(&self) -> &str {
-        "List, create, or delete durable cron jobs."
+        "List, create, update, pause, resume, run, inspect runs of, or delete durable cron jobs."
     }
 
     fn toolset(&self) -> &str {
@@ -641,15 +923,16 @@ impl Tool for CronTool {
         json!({
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "create", "delete"]},
-                "id": {"type": "string"},
+                "action": {"type": "string", "enum": ["list", "create", "update", "pause", "resume", "run", "runs", "delete"]},
+                "id": {"type": "string", "maxLength": MAX_CRON_ID_BYTES, "description": "Job id (required for update, pause, resume, run, runs, and delete)"},
                 "name": {"type": "string", "maxLength": MAX_CRON_NAME_BYTES},
                 "schedule": {"type": "string", "maxLength": MAX_CRON_SCHEDULE_BYTES, "description": "Five-field cron expression, @ macro, interval, or supported natural-language schedule"},
                 "prompt": {"type": "string", "maxLength": MAX_CRON_PROMPT_BYTES},
                 "platform": {"type": "string", "default": "cli", "maxLength": MAX_CRON_PLATFORM_BYTES},
-                "target": {"type": "string"},
+                "target": {"type": "string", "maxLength": MAX_CRON_TARGET_BYTES},
                 "enabled": {"type": "boolean", "default": true},
-                "next_run_at": {"type": "string", "format": "date-time"}
+                "next_run_at": {"type": "string", "format": "date-time"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": MAX_CRON_RUNS_LIMIT, "default": DEFAULT_CRON_RUNS_LIMIT, "description": "Run history rows returned by the runs action"}
             },
             "required": ["action"],
             "additionalProperties": false
@@ -658,111 +941,65 @@ impl Tool for CronTool {
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
         let action = action(&args)?;
-        if ctx.delegation_depth > 0 && matches!(action, "create" | "delete") {
+        if ctx.delegation_depth > 0 && is_mutating_cron_action(action) {
             return Err(HermesError::Security(format!(
                 "subagents cannot modify cron jobs with '{action}'"
             )));
         }
         match action {
-            "list" => {
-                let jobs = ctx
-                    .store
-                    .list_cron_jobs()?
-                    .into_iter()
-                    .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
-                    .collect::<Vec<_>>();
-                json_output(json!({"action": "list", "jobs": jobs, "count": jobs.len()}))
-            }
-            "create" => {
-                if args.get("id").is_some_and(|value| !value.is_null()) {
-                    return Err(HermesError::Validation(
-                        "'id' is assigned by the server and cannot be supplied".to_owned(),
-                    ));
-                }
-                if optional_string(&args, "target")?
-                    .is_some_and(|target| target != ctx.session_id.as_str())
-                {
-                    return Err(HermesError::Validation(
-                        "'target' must match the current session".to_owned(),
-                    ));
-                }
-                let raw_name = raw_required_string(&args, "name")?;
-                validate_inline_text("cron", "name", raw_name, MAX_CRON_NAME_BYTES)?;
-                let name = raw_name.trim();
-                let raw_schedule = raw_required_string(&args, "schedule")?;
-                validate_inline_text("cron", "schedule", raw_schedule, MAX_CRON_SCHEDULE_BYTES)?;
-                let schedule = hermes_cron::parse_schedule_input(raw_schedule.trim())?;
-                let parsed_expr = hermes_cron::CronExpr::parse(&schedule)?;
-                let now = Utc::now();
-                let next_occurrence = parsed_expr.next_after(now).ok_or_else(|| {
-                    HermesError::Validation(format!(
-                        "cron schedule '{schedule}' has no future occurrence"
-                    ))
-                })?;
-                let raw_prompt = raw_required_string(&args, "prompt")?;
-                validate_multiline_text("cron", "prompt", raw_prompt, MAX_CRON_PROMPT_BYTES)?;
-                let prompt = raw_prompt.trim();
-                let platform = match raw_optional_string(&args, "platform")? {
-                    Some(raw_platform) => {
-                        validate_inline_text(
-                            "cron",
-                            "platform",
-                            raw_platform,
-                            MAX_CRON_PLATFORM_BYTES,
-                        )?;
-                        raw_platform.trim()
-                    }
-                    None => "cli",
-                };
-                let enabled = optional_bool(&args, "enabled", true)?;
-                let next_run_at = match optional_string(&args, "next_run_at")? {
-                    Some(raw) => DateTime::parse_from_rfc3339(raw)
-                        .map(|value| value.with_timezone(&Utc))
-                        .map_err(|error| {
-                            HermesError::Validation(format!(
-                                "'next_run_at' must be RFC 3339: {error}"
-                            ))
-                        })?,
-                    None => next_occurrence,
-                };
-                if next_run_at < now {
-                    return Err(HermesError::Validation(
-                        "'next_run_at' must not be in the past".to_owned(),
-                    ));
-                }
-                let id = format!("cron-{}", Uuid::new_v4());
-                let job = CronJobRecord {
-                    id,
-                    name: name.to_owned(),
-                    schedule,
-                    prompt: prompt.to_owned(),
-                    platform: platform.to_owned(),
-                    target: Some(ctx.session_id.as_str().to_owned()),
-                    enabled,
-                    next_run_at: Some(next_run_at),
-                    last_run_at: None,
-                    last_status: None,
-                    created_at: now,
-                };
-                ctx.store.upsert_cron_job_bounded(
-                    &job,
-                    hermes_storage::store::DEFAULT_MAX_CRON_JOBS,
-                    MAX_CRON_JOBS_PER_SESSION,
-                )?;
-                json_output(json!({"action": "create", "job": job}))
-            }
-            "delete" => {
-                let id = required_string(&args, "id")?;
-                ctx.store
-                    .get_cron_job(id)?
-                    .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
-                    .ok_or_else(|| HermesError::NotFound(format!("cron job {id}")))?;
-                let deleted = ctx.store.delete_cron_job(id)?;
-                json_output(json!({"action": "delete", "id": id, "deleted": deleted}))
-            }
+            "list" => Self::list(ctx),
+            "create" => Self::create(&args, ctx),
+            "update" => Self::update(&args, ctx),
+            "pause" => Self::pause(&args, ctx),
+            "resume" => Self::resume(&args, ctx),
+            "run" => self.run(&args, ctx).await,
+            "runs" => Self::runs(&args, ctx),
+            "delete" => Self::delete(&args, ctx),
             other => Err(unsupported_action("cronjob", other)),
         }
     }
+}
+
+/// Cron actions that mutate job state and are therefore blocked for subagents.
+fn is_mutating_cron_action(action: &str) -> bool {
+    matches!(
+        action,
+        "create" | "update" | "pause" | "resume" | "run" | "delete"
+    )
+}
+
+/// Read and validate the required `id` argument for a cron job action.
+fn required_cron_id(args: &Value) -> HermesResult<&str> {
+    let raw = required_string(args, "id")?;
+    validate_inline_text("cron", "id", raw, MAX_CRON_ID_BYTES)?;
+    Ok(raw)
+}
+
+/// Load the session-owned cron job named by the `id` argument.
+fn session_cron_job(args: &Value, ctx: &ToolContext) -> HermesResult<CronJobRecord> {
+    let id = required_cron_id(args)?;
+    ctx.store
+        .get_cron_job(id)?
+        .filter(|job| job.target.as_deref() == Some(ctx.session_id.as_str()))
+        .ok_or_else(|| HermesError::NotFound(format!("cron job {id}")))
+}
+
+/// Load a previously validated job by id.
+fn load_cron_job(id: &str, ctx: &ToolContext) -> HermesResult<CronJobRecord> {
+    ctx.store
+        .get_cron_job(id)?
+        .ok_or_else(|| HermesError::NotFound(format!("cron job {id}")))
+}
+
+/// Parse the bounded `limit` argument for the `runs` action (`1..=50`).
+fn cron_runs_limit(args: &Value) -> HermesResult<usize> {
+    let limit = optional_usize(args, "limit", DEFAULT_CRON_RUNS_LIMIT, MAX_CRON_RUNS_LIMIT)?;
+    if limit == 0 {
+        return Err(HermesError::Validation(
+            "'limit' must be between 1 and 50".to_owned(),
+        ));
+    }
+    Ok(limit)
 }
 
 const MAX_CLARIFY_QUESTION_BYTES: usize = 4_096;
@@ -1522,5 +1759,417 @@ mod state_tool_security_tests {
                 "{args}: {error}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod cron_tool_tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use hermes_cron::{CronScheduler, JobDispatchResult, JobExecutor, JobFuture, MissedRunPolicy};
+    use serde_json::{Value, json};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn test_context(root: &Path) -> ToolContext {
+        let home = hermes_core::HermesHome::new(root, "default").unwrap();
+        let terminal: Arc<dyn hermes_terminal::TerminalBackend> =
+            Arc::new(hermes_terminal::LocalTerminal::new(root.to_path_buf()));
+        ToolContext {
+            workspace_root: root.to_path_buf(),
+            path_policy: hermes_security::PathPolicy::new(root).unwrap(),
+            approval: hermes_security::ApprovalEngine::new(hermes_core::ApprovalConfig {
+                mode: hermes_core::ApprovalMode::Yolo,
+                ..hermes_core::ApprovalConfig::default()
+            })
+            .unwrap(),
+            store: Arc::new(StateStore::open_in_memory().unwrap()),
+            skills: Arc::new(hermes_skills::SkillManager::new(&home, Vec::new())),
+            terminal,
+            bg_processes: Arc::new(hermes_terminal::BackgroundProcessRegistry::new(
+                root.to_path_buf(),
+            )),
+            session_id: SessionId::generate(),
+            secrets: Arc::new(hermes_core::SecretScope::in_memory()),
+            delegation_depth: 0,
+            max_delegation_depth: 2,
+            subagent_runner: None,
+        }
+    }
+
+    fn decoded(result: HermesResult<ToolResult>) -> Value {
+        serde_json::from_str(&result.unwrap().output).unwrap()
+    }
+
+    /// Executor that completes every manual run successfully.
+    struct StubJobExecutor;
+
+    impl JobExecutor for StubJobExecutor {
+        fn execute(&self, _job: CronJobRecord) -> JobFuture<'static> {
+            Box::pin(async {
+                Ok(JobDispatchResult {
+                    ok: true,
+                    summary: "manual run complete".to_owned(),
+                })
+            })
+        }
+    }
+
+    /// Runner that executes jobs through a real scheduler backed by the
+    /// session's store, reusing the scheduled-execution path.
+    fn scheduler_runner() -> CronManualRunner {
+        Arc::new(move |store: Arc<StateStore>, job_id: String| {
+            Box::pin(async move {
+                let scheduler = CronScheduler::new(store, 1, MissedRunPolicy::RunOnce)
+                    .map_err(|error| HermesError::Tool(error.to_string()))?
+                    .with_executor(Arc::new(StubJobExecutor));
+                scheduler.run_now(&job_id).await
+            })
+        })
+    }
+
+    async fn create_test_job(ctx: &ToolContext) -> Value {
+        decoded(
+            CronTool::new()
+                .execute(
+                    json!({
+                        "action": "create",
+                        "name": "Brief",
+                        "schedule": "0 8 * * *",
+                        "prompt": "Summarize"
+                    }),
+                    ctx,
+                )
+                .await,
+        )
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_toggle_enabled_and_next_occurrence() {
+        let directory = TempDir::new().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = CronTool::new();
+        let job_id = create_test_job(&ctx).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let paused = decoded(
+            tool.execute(json!({"action": "pause", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(paused["action"], "pause");
+        assert_eq!(paused["changed"], true);
+        assert_eq!(paused["job"]["enabled"], false);
+        assert_eq!(paused["job"]["next_run_at"], Value::Null);
+
+        // Pausing an already-paused job is an idempotent no-op.
+        let paused_again = decoded(
+            tool.execute(json!({"action": "pause", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(paused_again["changed"], false);
+
+        let resumed = decoded(
+            tool.execute(json!({"action": "resume", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(resumed["action"], "resume");
+        assert_eq!(resumed["changed"], true);
+        assert_eq!(resumed["job"]["enabled"], true);
+        assert!(resumed["job"]["next_run_at"].is_string());
+
+        // Resuming an enabled job with a pending occurrence is a no-op.
+        let resumed_again = decoded(
+            tool.execute(json!({"action": "resume", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(resumed_again["changed"], false);
+
+        // Unknown ids are not found.
+        let error = tool
+            .execute(json!({"action": "pause", "id": "cron-missing"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::NotFound(_)), "{error:?}");
+    }
+
+    #[tokio::test]
+    async fn update_changes_only_provided_fields() {
+        let directory = TempDir::new().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = CronTool::new();
+        let job_id = create_test_job(&ctx).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let updated = decoded(
+            tool.execute(
+                json!({
+                    "action": "update",
+                    "id": job_id,
+                    "name": "Renamed",
+                    "schedule": "daily at 09:30",
+                    "prompt": "New prompt",
+                    "platform": "telegram"
+                }),
+                &ctx,
+            )
+            .await,
+        );
+        assert_eq!(updated["action"], "update");
+        assert_eq!(updated["job"]["name"], "Renamed");
+        assert_eq!(updated["job"]["schedule"], "30 9 * * *");
+        assert_eq!(updated["job"]["prompt"], "New prompt");
+        assert_eq!(updated["job"]["platform"], "telegram");
+        assert_eq!(updated["job"]["enabled"], true);
+        assert!(updated["job"]["next_run_at"].is_string());
+        let kept_next_run = updated["job"]["next_run_at"].clone();
+
+        // Updating other fields keeps an enabled job's occurrence intact.
+        let untouched = decoded(
+            tool.execute(
+                json!({"action": "update", "id": job_id, "prompt": "Again"}),
+                &ctx,
+            )
+            .await,
+        );
+        assert_eq!(untouched["job"]["next_run_at"], kept_next_run);
+
+        // Update with no fields to change is rejected.
+        let error = tool
+            .execute(json!({"action": "update", "id": job_id}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error:?}");
+
+        // Invalid schedules are rejected without persisting.
+        let before = ctx.store.get_cron_job(&job_id).unwrap().unwrap();
+        let error = tool
+            .execute(
+                json!({"action": "update", "id": job_id, "schedule": "99 99 * * *"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::Validation(_)), "{error:?}");
+        let after = ctx.store.get_cron_job(&job_id).unwrap().unwrap();
+        assert_eq!(after.schedule, before.schedule);
+
+        // Empty prompts, foreign targets, backdated next_run_at, and
+        // non-boolean enabled flags are rejected.
+        for bad in [
+            json!({"action": "update", "id": job_id, "prompt": "   "}),
+            json!({"action": "update", "id": job_id, "target": "sess-other"}),
+            json!({"action": "update", "id": job_id, "next_run_at": "2030-01-01T00:00:00Z"}),
+            json!({"action": "update", "id": job_id, "enabled": "yes"}),
+            json!({"action": "update", "id": "cron-missing", "prompt": "p"}),
+        ] {
+            let error = tool.execute(bad.clone(), &ctx).await.unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_) | HermesError::NotFound(_)),
+                "{bad}: {error:?}"
+            );
+        }
+
+        // Disabling through update clears the occurrence; re-enabling
+        // recomputes a fresh one.
+        let disabled = decoded(
+            tool.execute(
+                json!({"action": "update", "id": job_id, "enabled": false}),
+                &ctx,
+            )
+            .await,
+        );
+        assert_eq!(disabled["job"]["enabled"], false);
+        assert_eq!(disabled["job"]["next_run_at"], Value::Null);
+        let enabled = decoded(
+            tool.execute(
+                json!({"action": "update", "id": job_id, "enabled": true}),
+                &ctx,
+            )
+            .await,
+        );
+        assert_eq!(enabled["job"]["enabled"], true);
+        assert!(enabled["job"]["next_run_at"].is_string());
+    }
+
+    #[tokio::test]
+    async fn runs_lists_bounded_recent_history() {
+        let directory = TempDir::new().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = CronTool::new().with_runner(scheduler_runner());
+        let job_id = create_test_job(&ctx).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        let error = tool
+            .execute(json!({"action": "runs", "id": "cron-missing"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::NotFound(_)), "{error:?}");
+
+        for _ in 0..3 {
+            tool.execute(json!({"action": "run", "id": job_id}), &ctx)
+                .await
+                .unwrap();
+        }
+        let listed = decoded(
+            tool.execute(json!({"action": "runs", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(listed["action"], "runs");
+        assert_eq!(listed["count"], 3);
+        assert_eq!(listed["runs"].as_array().unwrap().len(), 3);
+
+        let limited = decoded(
+            tool.execute(json!({"action": "runs", "id": job_id, "limit": 2}), &ctx)
+                .await,
+        );
+        assert_eq!(limited["count"], 2);
+
+        for bad in [0_usize, MAX_CRON_RUNS_LIMIT + 1] {
+            let error = tool
+                .execute(json!({"action": "runs", "id": job_id, "limit": bad}), &ctx)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_)),
+                "limit {bad}: {error:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn run_requires_attached_scheduler_and_executes_through_it() {
+        let directory = TempDir::new().unwrap();
+        let ctx = test_context(directory.path());
+        let job_id = create_test_job(&ctx).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+
+        // Without a runner the action fails closed.
+        let error = CronTool::new()
+            .execute(json!({"action": "run", "id": job_id}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, HermesError::Tool(ref message) if message == "manual cron run requires an active scheduler"),
+            "unexpected error: {error:?}"
+        );
+
+        // With a runner the manual run goes through the scheduler path.
+        let tool = CronTool::new().with_runner(scheduler_runner());
+        let run = decoded(
+            tool.execute(json!({"action": "run", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(run["action"], "run");
+        assert_eq!(run["id"], job_id);
+        assert_eq!(run["run"]["status"], "success");
+        assert_eq!(run["run"]["summary"], "manual run complete");
+        assert_eq!(run["run"]["job_id"], job_id);
+        let history = ctx.store.list_cron_runs(&job_id, 10).unwrap();
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].summary, "manual run complete");
+
+        // Unknown ids surface the scheduler's not-found error.
+        let error = tool
+            .execute(json!({"action": "run", "id": "cron-missing"}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(error, HermesError::NotFound(_)), "{error:?}");
+
+        // Manual runs also work for paused jobs.
+        decoded(
+            tool.execute(json!({"action": "pause", "id": job_id}), &ctx)
+                .await,
+        );
+        let paused_run = decoded(
+            tool.execute(json!({"action": "run", "id": job_id}), &ctx)
+                .await,
+        );
+        assert_eq!(paused_run["run"]["status"], "success");
+    }
+
+    #[tokio::test]
+    async fn subagents_cannot_use_mutating_cron_actions() {
+        let directory = TempDir::new().unwrap();
+        let mut ctx = test_context(directory.path());
+        let tool = CronTool::new().with_runner(scheduler_runner());
+        let job_id = create_test_job(&ctx).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        ctx.delegation_depth = 1;
+
+        for action_name in ["create", "update", "pause", "resume", "run", "delete"] {
+            let error = tool
+                .execute(
+                    json!({
+                        "action": action_name,
+                        "id": job_id,
+                        "name": "x",
+                        "schedule": "* * * * *",
+                        "prompt": "p"
+                    }),
+                    &ctx,
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&error, HermesError::Security(_)),
+                "{action_name}: {error}"
+            );
+        }
+
+        // Read-only actions stay available to subagents.
+        let listed = tool.execute(json!({"action": "list"}), &ctx).await.unwrap();
+        assert_eq!(listed.metadata["action"], "list");
+        let runs_listed = tool
+            .execute(json!({"action": "runs", "id": job_id}), &ctx)
+            .await;
+        assert!(runs_listed.is_ok(), "{runs_listed:?}");
+    }
+
+    #[tokio::test]
+    async fn mutating_actions_are_scoped_to_the_owning_session() {
+        let directory = TempDir::new().unwrap();
+        let owner = test_context(directory.path());
+        let mut stranger = test_context(directory.path());
+        stranger.store = Arc::clone(&owner.store);
+        let job_id = create_test_job(&owner).await["job"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let tool = CronTool::new().with_runner(scheduler_runner());
+
+        for args in [
+            json!({"action": "update", "id": job_id, "prompt": "hijack"}),
+            json!({"action": "pause", "id": job_id}),
+            json!({"action": "resume", "id": job_id}),
+            json!({"action": "runs", "id": job_id}),
+            json!({"action": "run", "id": job_id}),
+            json!({"action": "delete", "id": job_id}),
+        ] {
+            let error = tool.execute(args.clone(), &stranger).await.unwrap_err();
+            assert!(
+                matches!(error, HermesError::NotFound(_)),
+                "{args}: {error:?}"
+            );
+        }
+
+        // The owner still sees and mutates the job.
+        let paused = decoded(
+            tool.execute(json!({"action": "pause", "id": job_id}), &owner)
+                .await,
+        );
+        assert_eq!(paused["changed"], true);
     }
 }

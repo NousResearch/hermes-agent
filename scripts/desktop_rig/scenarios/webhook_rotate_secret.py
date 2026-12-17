@@ -30,7 +30,7 @@ def seed(leg) -> dict:
     if not home.is_dir():
         raise RuntimeError(f"[{leg.name}] no leg home at {home}")
     config = home / "config.yaml"
-    text = config.read_text(encoding="utf-8")
+    text = config.read_text(encoding="utf-8-sig")
     if "webhook:" not in text:
         config.write_text(text.rstrip("\n") + "\nplatforms:\n  webhook:\n    enabled: true\n", encoding="utf-8")
     store = home / "webhook_subscriptions.json"
@@ -68,7 +68,7 @@ def run(leg):
     shown = leg.eval("""(() => { const d = [...document.querySelectorAll('[role=dialog]')]
         .filter(e => e.getBoundingClientRect().width > 0).pop();
         const v = d && d.querySelector('.font-mono'); return v ? v.innerText.trim() : '' })()""")
-    stored = json.loads(paths["store"].read_text(encoding="utf-8"))["demo-push"]["secret"]
+    stored = json.loads(paths["store"].read_text(encoding="utf-8-sig"))["demo-push"]["secret"]
     leg.record("store_matches", bool(shown) and shown == stored and not shown.startswith("seed-"))
     listing = leg.eval("""(async () => JSON.stringify(await window.hermesDesktop.api({path: '/api/webhooks'})))()""")
     leg.record("list_has_secret", bool(shown) and shown in listing)

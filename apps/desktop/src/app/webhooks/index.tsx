@@ -6,7 +6,6 @@ import { PageLoader } from '@/components/page-loader'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { CopyButton } from '@/components/ui/copy-button'
 import {
   Dialog,
   DialogContent,
@@ -25,7 +24,6 @@ import {
   deleteWebhook,
   enableWebhooks,
   getWebhooks,
-  rotateWebhookSecret,
   setWebhookEnabled,
   type WebhookRoute,
   type WebhookSignature,
@@ -33,7 +31,6 @@ import {
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { AlertTriangle, Globe, KeyRound, Plus, RefreshCw } from '@/lib/icons'
-import { cn } from '@/lib/utils'
 import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { runGatewayRestart } from '@/store/system-actions'
@@ -56,30 +53,15 @@ import {
 } from '../overlays/panel'
 import { ListRow } from '../settings/primitives'
 
+import { CopyValueRow } from './copy-value-row'
+import { WebhookRotateSecret } from './rotate-secret'
+
 const DELIVER_OPTIONS: readonly string[] = ['log', 'telegram', 'discord', 'slack', 'email', 'github_comment']
 const SIGNATURE_OPTIONS: readonly WebhookSignature[] = ['generic', 'github', 'gitlab', 'linear']
 
 interface CreatedWebhook {
   secret: string
   url: string
-}
-
-interface RotatedSecret {
-  name: string
-  secret: string
-}
-
-// One affordance for "value + CopyButton": flat, token-backed (no border, no
-// raw literals). DESIGN.md Principle 1 (flat, not boxed) + 4 (tokens, not
-// literals). Reused by the detail URL row and the create-result URL/secret so
-// there is a single copyable-value chrome in this file.
-function CopyValueRow({ copyLabel, mono = true, value }: { copyLabel: string; mono?: boolean; value: string }) {
-  return (
-    <div className="flex items-center gap-1 rounded bg-foreground/5 px-2.5 py-1.5 text-[0.7rem]">
-      <span className={cn('min-w-0 flex-1 truncate text-foreground/80', mono && 'font-mono')}>{value}</span>
-      <CopyButton appearance="icon" buttonSize="icon-sm" label={copyLabel} text={value} />
-    </div>
-  )
 }
 
 interface WebhooksViewProps {
@@ -143,10 +125,7 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
   const [created, setCreated] = useState<CreatedWebhook | null>(null)
 
   const [pendingDelete, setPendingDelete] = useState<null | string>(null)
-  // The rotated secret exists only here: shown once, dropped when the dialog
-  // closes, and gone with this profile-keyed owner on a profile switch.
   const [pendingRotate, setPendingRotate] = useState<null | string>(null)
-  const [rotated, setRotated] = useState<null | RotatedSecret>(null)
 
   const {
     data,
@@ -383,33 +362,6 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
       throw err
     }
   }, [backendProfile, pendingDelete, reload, w])
-
-  // ConfirmDialog closes on resolve (dismissOnConfirm) and the one-time result
-  // dialog opens. No list reload: rotation changes nothing the list shows.
-  const handleRotate = useCallback(async () => {
-    if (!pendingRotate) {
-      return
-    }
-
-    const routeName = pendingRotate
-
-    try {
-      const res = await rotateWebhookSecret(routeName, backendProfile)
-
-      if (!ownerActive.current) {
-        return
-      }
-
-      setRotated({ name: routeName, secret: res.secret })
-    } catch (err) {
-      if (!ownerActive.current) {
-        return
-      }
-
-      notifyError(err, w.rotateFailed(routeName))
-      throw err
-    }
-  }, [backendProfile, pendingRotate, w])
 
   const visible = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -689,45 +641,11 @@ function ProfileOwnedWebhooksView({ backendProfile, onClose }: ProfileOwnedWebho
         title={w.deleteTitle}
       />
 
-      <ConfirmDialog
-        busyLabel={w.rotating}
-        cancelLabel={t.common.cancel}
-        confirmLabel={w.rotateSecret}
-        description={
-          pendingRotate ? (
-            <>
-              {w.rotateDescPrefix}
-              <span className="font-medium text-foreground">{pendingRotate}</span>
-              {w.rotateDescSuffix}
-            </>
-          ) : null
-        }
-        destructive
-        dismissOnConfirm
+      <WebhookRotateSecret
+        backendProfile={backendProfile}
         onClose={() => setPendingRotate(null)}
-        onConfirm={handleRotate}
-        open={pendingRotate !== null}
-        title={w.rotateTitle}
+        routeName={pendingRotate}
       />
-
-      <Dialog onOpenChange={open => !open && setRotated(null)} open={rotated !== null}>
-        <DialogContent className="max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{w.rotatedTitle}</DialogTitle>
-            {rotated && <DialogDescription>{w.rotatedSecretHint(rotated.name)}</DialogDescription>}
-          </DialogHeader>
-          {rotated && (
-            <div className="grid gap-2">
-              <ListRow action={<CopyValueRow copyLabel={w.copy} value={rotated.secret} />} title={w.secretOnce} wide />
-              <DialogFooter>
-                <Button onClick={() => setRotated(null)} size="sm">
-                  {w.done}
-                </Button>
-              </DialogFooter>
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
     </Panel>
   )
 }

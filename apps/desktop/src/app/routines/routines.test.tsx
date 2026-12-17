@@ -7,7 +7,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 
 import { $apiRequestScope } from '@/api/client'
 import type * as HermesApi from '@/hermes'
-import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
+import type { CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
@@ -37,6 +37,7 @@ import { routinesByAgent } from './routines-by-agent'
 import { routinesCopy } from './routines-copy'
 import { RoutinesPage } from './routines-page'
 import { $routineSelection, $routineSheet, closeRoutineSheet, openRoutineSheet, selectRoutine } from './routines-store'
+import { brief, failing, inbox, paused, review, workday } from './routines-test-fixtures'
 
 const api = vi.hoisted(() => ({
   createCronJob: vi.fn(),
@@ -58,60 +59,6 @@ vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() 
 vi.mock('@/lib/model-options', () => ({ requestModelOptions: vi.fn(async () => ({ providers: [] })) }))
 
 const copy = routinesCopy('en')
-
-const brief = {
-  deliver: 'local',
-  enabled: true,
-  id: 'job-brief',
-  name: 'Daily brief',
-  next_run_at: '2099-01-01T07:00:00Z',
-  profile: 'default',
-  prompt: 'Brief me',
-  schedule: { expr: '0 7 * * *', kind: 'cron' },
-  state: 'scheduled'
-} as CronJob
-
-const review = { ...brief, id: 'job-review', name: 'Weekly review' } as CronJob
-
-const failing = {
-  ...brief,
-  failure_streak: 1,
-  id: 'job-flights',
-  last_error: 'RuntimeError: The request timed out. Retry later.',
-  last_run_at: new Date(Date.now() - 86_400_000).toISOString(),
-  latest_execution: { id: 'e1', status: 'failed' },
-  name: 'Flight price monitor',
-  profile: 'ops'
-} as CronJob
-
-const paused = { ...brief, enabled: false, id: 'job-follow', name: 'Candidate follow-ups', state: 'paused' } as CronJob
-
-const workday: AutomationBlueprint = {
-  appUrl: '',
-  category: 'daily',
-  command: '/blueprint workday-start',
-  description: 'A weekday nudge with your agenda.',
-  fields: [],
-  key: 'workday-start',
-  prefill: {
-    deliver: 'origin',
-    name: 'Workday start reminder',
-    prompt: 'Give the user a brief weekday start-of-day nudge.',
-    schedule: '0 9 * * 1-5',
-    skills: ['google-workspace']
-  },
-  tags: [],
-  title: 'Workday start reminder'
-}
-
-const inbox: AutomationBlueprint = {
-  ...workday,
-  category: 'email',
-  description: 'Ping only about mail that needs attention.',
-  key: 'important-mail',
-  prefill: null,
-  title: 'Important-mail monitor'
-}
 
 function LocationProbe() {
   const location = useLocation()

@@ -99,7 +99,8 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
-    agent._config_context_length = None
+    from agent.agent_init import set_config_context_length
+    set_config_context_length(agent, None)
     agent.model, agent.provider, agent.requested_provider = model, provider, provider
     agent.base_url, agent.api_mode = base_url, api_mode
     # reasoning_content echo opt-in travels with the active provider; restore_primary_runtime reverts it.
@@ -156,6 +157,13 @@ def _capture_pre_swap_route(agent: Any) -> Optional[dict[str, Any]]:
     except Exception:  # health: allow BLE001 -- no record only loses the rollback, never the bind
         logger.debug("Could not record the pre-swap route", exc_info=True)
         return None
+    # A live settings edit may have replaced or removed the startup pin. Save the window
+    # we are actually leaving, never a later fallback's window or a rotated credential.
+    primary = getattr(agent, "_primary_runtime", None)
+    if (primary and primary.get("config_context_length") != snapshot["config_context_length"]
+            and (primary.get("model"), primary.get("provider")) == (agent.model, agent.provider)):
+        primary["config_context_length"] = snapshot["config_context_length"]
+        primary["compressor_context_length"] = snapshot["compressor_context_length"]
     fields = (*_INSTALL_ROLLBACK_FIELDS, *ROUTE_VERDICT_FIELDS)
     return {"snapshot": snapshot, "fields": {name: getattr(agent, name, None) for name in fields}}
 
@@ -202,6 +210,9 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         base_url=rt["compressor_base_url"], api_key=rt["compressor_api_key"],
         provider=rt["compressor_provider"], api_mode=rt.get("compressor_api_mode", ""),
     )
+    if "config_context_length" in rt:
+        from agent.agent_init import set_config_context_length
+        set_config_context_length(agent, rt["config_context_length"])
     # Same rule as fallback activation: refresh an existing verdict only; never-probed sessions stay lazy.
     if getattr(agent, "_compression_feasibility_checked", False) is True:
         from agent.conversation_compression_feasibility import revalidate_compression_feasibility

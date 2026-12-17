@@ -256,12 +256,21 @@ class NewMessage:
         tool_call_uid = _live_or_column(message, "_tool_call_uid", "tool_call_uid")
         row_id, snapshot, uid = get("_row_id"), get("_db_row_snapshot"), get("message_uid")
         absorbed_ids = get("_absorbed_row_ids")
+        # A replay copy need not change the stored row. If we actually write its
+        # replacement text, keep the revision with it so old summaries stay invalid.
+        metadata = get("display_metadata")
+        revision = get("_redaction_revision")
+        if type(revision) is int and revision > 0:
+            metadata = dict(metadata) if isinstance(metadata, Mapping) else {}
+            prior = metadata.get("redaction_revision")
+            if type(prior) is not int or prior < revision:
+                metadata["redaction_revision"] = revision
         return cls(
             role=get("role", "unknown"), content=get("content"), timestamp=get("timestamp"),
             tool_calls=tuple(tool_calls) if isinstance(tool_calls, (list, tuple)) else (),
             tool_name=get("tool_name"), tool_call_id=get("tool_call_id"), display_kind=get("display_kind"),
             compressed_summary=bool(get("_compressed_summary")), api_content=get("api_content"),
-            display_metadata=get("display_metadata"), platform_message_id=get("platform_message_id") or get("message_id") or None,
+            display_metadata=metadata, platform_message_id=get("platform_message_id") or get("message_id") or None,
             observed=bool(get("observed")), effect_disposition=get("effect_disposition"), finish_reason=get("finish_reason"),
             reasoning=get("reasoning"), reasoning_content=get("reasoning_content"), reasoning_details=get("reasoning_details"),
             codex_reasoning_items=get("codex_reasoning_items"), codex_message_items=get("codex_message_items"),

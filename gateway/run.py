@@ -41,6 +41,7 @@ from gateway.run_status_filter import EMPTY_LADDER_STATUS_PATTERN, _status_templ
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from agent.interrupt_compat import request_hard_interrupt
+from session_rules.turns import is_compaction_summary_message
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
@@ -1113,7 +1114,7 @@ def _build_replay_entry(
 ) -> dict[str, Any]:
     """Build a replay entry for a non-tool-calling message, preserving ``_ASSISTANT_REPLAY_FIELDS``.
 
-    ``preserve_timestamp``: only user rows need it (stale-dangerous-confirmation stripper). Falsy fields are
+    ``preserve_timestamp``: user and summary rows need it (stale-dangerous-confirmation stripper). Falsy fields are
     dropped EXCEPT ``reasoning_content``: DeepSeek/Kimi treat "" as a sentinel; dropping it can 400.
 
     Empty values: most fields are dropped when falsy (matching the original PR #2974 behaviour) since an
@@ -1237,9 +1238,7 @@ def _has_replayable_sidecar(role: Any, content: Any, msg: dict[str, Any]) -> boo
 def _build_gateway_agent_history(
     history: list[dict[str, Any]], *, channel_prompt: Optional[str] = None,
     inject_timestamps: bool = False) -> tuple[list[dict[str, Any]], Optional[str]]:
-    """Convert stored gateway transcript rows into agent replay messages.
-
-    Observed context stays out of ``conversation_history`` so consecutive-user repair can't merge it in."""
+    """Convert stored rows for replay, keeping observed context out of consecutive-user repair."""
     from hermes_time import get_timezone as _get_msg_tz
     from gateway.message_timestamps import (
         render_user_content_with_timestamp as _render_msg_ts,
@@ -1264,10 +1263,11 @@ def _build_gateway_agent_history(
             observed_group_context.append(str(content).strip())
             continue
 
-        # Rich tool_calls/tool-result rows pass through intact so the API sees valid assistant→tool sequences.
+        # Keep summary timestamps for expiry even when older stores lost the metadata flag.
+        carrier = role == "assistant" and (is_compaction_scaffolding(msg) or is_compaction_summary_message(msg))
         if "tool_calls" in msg or "tool_call_id" in msg or role == "tool":
-            clean_msg = {k: v for k, v in msg.items() if k not in {"timestamp", "observed"}}
-            agent_history.append(clean_msg)
+            dropped = {"observed"} if carrier else {"timestamp", "observed"}
+            agent_history.append({k: v for k, v in msg.items() if k not in dropped})
         elif content or _has_replayable_sidecar(role, content, msg):
             replay_timestamp = msg.get("timestamp")
             # Clean before rendering: a timestamp prefix hides recovery notes
@@ -1282,8 +1282,7 @@ def _build_gateway_agent_history(
                             replay_timestamp = embedded_timestamp
                 if not content:
                     continue
-            # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
-            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
+            entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user" or carrier))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
                 # Keep a sidecar sent under this stamp; re-stamp one holding the only copy of a vision note.

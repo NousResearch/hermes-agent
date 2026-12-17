@@ -59,6 +59,7 @@ from persistence.sqlite._state.dbfile import (
     quarantine_invalid_state_db,
     RetiredGenerationCaptureError, capture_retired_wal_generation, refuse_deleted_wal_generation,
 )
+from persistence.sqlite.conversation._store.sql_common import install_preview_projection
 from persistence.sqlite._state.repair import _claim_repair_attempt, preflight_db_writability, repair_state_db_schema
 from persistence.conversation.messages import ReadCheck
 from persistence.core.errors import CompressionInProgress, DeclarativeDrift, StoreContention
@@ -525,6 +526,7 @@ class StoreHolder:
             check_same_thread=False, timeout=timeout, isolation_level=None,
         )
         conn.row_factory = sqlite3.Row
+        install_preview_projection(conn)
         return conn
 
     def _handle_quarantine_if_invalid(self, already_locked: bool = False) -> None:
@@ -558,6 +560,7 @@ class StoreHolder:
         )
         try:
             conn.row_factory = sqlite3.Row
+            install_preview_projection(conn)
             mode = apply_wal_with_fallback(conn, db_label="state.db")
             # "wal" is also the *assumed* mode when the on-disk probe was blocked by a concurrent opener
             # (#86515): the lock-free mode=ro read pool needs a confirmed WAL header, so confirm it here.

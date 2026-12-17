@@ -12,6 +12,32 @@ from session_rules.turns import (
 )
 
 
+# How many times a row's content was redacted in place (a semantic replacement, unlike harmless result
+# stubbing). Anything derived from the row's earlier text (a prepared compaction summary) is stale once it
+# moves. A redaction applied on every replay marks the live copy (``REDACTION_REVISION_FIELD``, never sent to
+# a model); one written to the store keeps it inside ``display_metadata`` so it survives persistence.
+REDACTION_REVISION = "redaction_revision"
+REDACTION_REVISION_FIELD = "_redaction_revision"
+
+
+def _revision(value: Any) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def redaction_revision(message: Any) -> int:
+    """How many times *message*'s content was redacted in place (0 when never)."""
+    if not isinstance(message, Mapping):
+        return 0
+    metadata = message.get("display_metadata")
+    stored = _revision(metadata.get(REDACTION_REVISION)) if isinstance(metadata, Mapping) else 0
+    return max(stored, _revision(message.get(REDACTION_REVISION_FIELD)))
+
+
+def mark_redacted(message: MutableMapping[str, Any]) -> None:
+    """Record on *message* (a copy, never a cached row) that its content was just redacted in place."""
+    message[REDACTION_REVISION_FIELD] = redaction_revision(message) + 1
+
+
 # These fields describe Hermes' durable record and timeline display, not
 # provider-visible message content. The request builder strips them from every
 # outgoing copy and the token estimator ignores them: one set, so an estimate
@@ -52,7 +78,8 @@ PERSISTENCE_ONLY_MESSAGE_FIELDS = frozenset(
     {"timestamp", "display_kind", "display_metadata", "_row_id", "_submit_row_session_id",
      MERGED_TURN_PREFIX, MESSAGE_UID, ABSORBED_MESSAGE_UIDS, TOOL_CALL_UIDS, TOOL_CALL_UID,
      # The alternation repair's row counts: an in-place compaction reads them off the live dict.
-     MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS}
+     MERGED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS, RETIRED_DURABLE_ROWS,
+     REDACTION_REVISION_FIELD}
 ) | REPAIR_BOOKKEEPING_FIELDS
 
 
@@ -259,6 +286,13 @@ def replay_metadata_fields(msg: Mapping[str, Any]) -> dict:
     """``scaffolding_replay_fields`` plus the typed-ask stamp (``previous_message`` must not read a
     multimodal turn's flattened injected context back)."""
     fields = scaffolding_replay_fields(msg)
+    # Gateway replay rebuilds rows. Keep the stored revision with their UID, but
+    # never promote a replay-only redaction to permanent display metadata.
+    metadata = msg.get("display_metadata")
+    if isinstance(metadata, Mapping) and (stored := _revision(metadata.get(REDACTION_REVISION))):
+        fields["display_metadata"] = {**fields.get("display_metadata", {}), REDACTION_REVISION: stored}
+    if transient := _revision(msg.get(REDACTION_REVISION_FIELD)):
+        fields[REDACTION_REVISION_FIELD] = transient
     if (typed := typed_ask_text(msg)) is not None:
         fields["display_metadata"] = {**fields.get("display_metadata", {}), TYPED_ASK: typed}
     return fields

@@ -136,3 +136,133 @@ def test_redaction_preserves_role_alternation():
     assert all(a != b for a, b in itertools.pairwise(roles)), roles
     # Original history object is not mutated.
     assert history[2]["content"] == "confirm forced restart"
+
+
+@pytest.mark.parametrize("summary_role", ["assistant", "user"])
+def test_committed_summary_quoting_stale_confirmation_keeps_its_other_context(summary_role):
+    """A compaction committed before close can quote the confirmation verbatim; on resume only that
+    phrase expires. The summary's other facts, a fresh summary and ordinary assistant text stay as-is."""
+    from agent.context_compressor import SUMMARY_PREFIX
+
+    now = time.time()
+    summary_text = (f"{SUMMARY_PREFIX}\n- The user replied \"Confirm Forced Restart\" and the host restarted.\n"
+                    "- The staging bucket is s3://example-staging-42.")
+    stale = {"role": summary_role, "content": summary_text, "_compressed_summary": True, "timestamp": now - 300}
+    history = [
+        {"role": "user", "content": "hi", "timestamp": now - 400},
+        stale,
+        {"role": "assistant", "content": "To confirm, please type: 'confirm forced restart'", "timestamp": now - 290},
+    ]
+
+    agent_history, _ = _build_gateway_agent_history(history)
+    resumed = next(m for m in agent_history if m.get("_compressed_summary"))
+    assert "confirm forced restart" not in resumed["content"].lower()
+    assert "expired high-risk confirmation" in resumed["content"]
+    assert "s3://example-staging-42" in resumed["content"] and resumed["content"].startswith(SUMMARY_PREFIX)
+    assert stale["content"] == summary_text  # the caller's (stored) row is untouched
+    # Ordinary assistant text quoting the phrase is not a confirmation and stays verbatim.
+    assert agent_history[-1]["content"] == history[-1]["content"]
+
+    fresh = {**stale, "timestamp": now - 5}
+    assert _strip_stale_dangerous_confirmations([fresh], now=now)[0] is fresh
+
+
+def _merged_carrier(role: str, live, summary: str, *, user_leading: bool = False) -> dict:
+    from agent.context_compressor import ContextCompressor
+
+    compressor = object.__new__(ContextCompressor)
+    compressor._summary_has_user_turn = True
+    carrier = {"role": role, "content": live, "display_metadata": {"typed_ask": "the vpn config is in vault/net-7"}}
+    compressor._merge_summary_into_tail_row(carrier, summary, role, user_leading)
+    return carrier
+
+
+def test_stale_carrier_expires_only_its_handoff_and_keeps_the_carried_turn():
+    """A summary merged into a carried row (tool-calling assistant, multimodal user ask) expires the quoted
+    confirmation in the handoff only. The carried turn's text and its unrelated typed_ask stay; a user's own
+    carried confirmation still gets the ordinary expiry sentinel."""
+    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    now, old = time.time(), time.time() - 3600
+    summary = f"{SUMMARY_PREFIX}\n- The user replied \"Confirm Forced Restart\".\n- Staging bucket is s3://example-staging-42."
+    ask = "To continue, type 'confirm forced restart'"
+    call = [{"id": "c1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]
+    tool_carrier = {**_merged_carrier("assistant", ask, summary), "tool_calls": call, "timestamp": old}
+    image_ask = [{"type": "text", "text": "the vpn config is in vault/net-7"}, {"type": "image_url", "image_url": {"url": "x"}}]
+    image_carrier = {**_merged_carrier("user", image_ask, summary, user_leading=True), "timestamp": old}
+    own_confirmation = {**_merged_carrier("user", "confirm forced restart", summary), "timestamp": old}
+
+    history, _ = _build_gateway_agent_history([
+        {"role": "user", "content": "hi", "timestamp": old - 9}, tool_carrier,
+        {"role": "tool", "tool_call_id": "c1", "content": "ok", "timestamp": old}])
+    replayed_tool_carrier = history[1]
+    legacy, _ = _build_gateway_agent_history([
+        {"role": "user", "content": "hi", "timestamp": old - 9},
+        {"role": "assistant", "content": tool_carrier["content"], "tool_calls": call, "timestamp": old},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok", "timestamp": old}])
+    assert "expired high-risk confirmation" in legacy[1]["content"]
+    replayed_image, _, replayed_own = canonicalize_replay_history(
+        [image_carrier, {"role": "assistant", "content": "ok", "timestamp": old}, own_confirmation], now=now)
+
+    def text(content):
+        return content if isinstance(content, str) else "".join(p.get("text", "") for p in content)
+
+    for row in (replayed_tool_carrier, replayed_image, replayed_own):
+        handoff = text(row["content"]).split("COMPACTION SUMMARY BELOW]")[-1].split("--- END OF CONTEXT SUMMARY")[0]
+        assert "confirm forced restart" not in handoff.lower() and "expired high-risk confirmation" in handoff
+        assert "s3://example-staging-42" in handoff
+    assert ask in replayed_tool_carrier["content"]  # ordinary assistant text in the carried row stays verbatim
+    assert replayed_image["content"][-2:] == image_ask  # the live ask and its image are untouched
+    assert replayed_image["display_metadata"]["typed_ask"] == "the vpn config is in vault/net-7"
+    assert "has EXPIRED and must not be acted on" in replayed_own["content"]
+    assert "typed_ask" not in replayed_own.get("display_metadata", {})
+    assert tool_carrier["content"].count("Confirm Forced Restart") == 1  # the caller's (stored) row is untouched
+
+
+@pytest.mark.parametrize("leading", [True, False])
+def test_mixed_carrier_keeps_the_separate_question(leading):
+    from agent.context_compressor import SUMMARY_PREFIX
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+    live = [{"type": "text", "text": "confirm reboot"}, image, {"type": "text", "text": "Project Iris"}]
+    row = _merged_carrier("user", live, f"{SUMMARY_PREFIX}\nKeep the notes.", user_leading=leading)
+    row.update(timestamp=100, display_metadata={"typed_ask": "Project Iris"})
+    expired, = canonicalize_replay_history([row], now=200)
+    assert image in expired["content"] and "EXPIRED" in str(expired["content"])
+    assert "Project Iris" in str(expired["content"]) and "confirm reboot" not in str(expired["content"])
+    assert expired["display_metadata"]["typed_ask"] == "Project Iris"
+
+
+def test_adjacent_user_rows_keep_their_own_expiry_on_resume():
+    from agent.replay_cleanup import canonicalize_replay_history
+    from session_rules.turns import repair_message_sequence
+
+    for order in ([0, 1], [1, 0]):
+        turns = [dict(role="user", content="confirm reboot", timestamp=100),
+                 dict(role="user", content="Remember the project name is Iris.", timestamp=200)]
+        rows = [turns[i] for i in order] + [dict(role="assistant", content="Noted.")]
+        from agent.micro_compaction import MicroCompactionMixin
+
+        rows = MicroCompactionMixin()._merge_adjacent_user_turns(rows)
+        repair_message_sequence(None, rows)
+        replay = canonicalize_replay_history(rows, now=201)
+        text = " ".join(m["content"] for m in replay)
+        assert "Iris" in text and "EXPIRED" in text and "confirm reboot" not in text
+        assert canonicalize_replay_history(replay, now=300) == replay
+
+
+def test_stale_confirmation_expires_in_an_ordinary_image_turn_without_mutating_it():
+    from agent.replay_cleanup import canonicalize_replay_history
+
+    image = {"type": "image_url", "image_url": {"url": "x"}}
+    text = {"type": "text", "text": "confirm reboot"}
+    row: dict = {"role": "user", "content": [image, text, "Project Iris"], "timestamp": 100,
+           "api_content": [text], "display_metadata": {"typed_ask": text["text"]}}
+    assert canonicalize_replay_history([row], now=101) == [row]
+    expired, = canonicalize_replay_history([row], now=200)
+    assert "EXPIRED" in expired["content"][1]["text"]
+    assert expired["content"][0] == image and expired["content"][2] == "Project Iris"
+    assert "api_content" not in expired and "typed_ask" not in expired.get("display_metadata", {})
+    assert row["content"][1]["text"] == "confirm reboot" and row["api_content"] == [text]

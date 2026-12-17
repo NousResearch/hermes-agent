@@ -48,7 +48,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
-from agent.message_metadata import data_use_requirement, stamp_data_use
+from agent.message_metadata import data_use_requirement, redaction_revision, stamp_data_use
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -64,7 +64,7 @@ from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CON
 from tools.todo_tool import TODO_INJECTION_HEADER
 from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
-from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
+from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, summary_carrier_segments, user_originated_turn_view
 from session_rules.turns import (
     _BACKGROUND_PROCESS_NOTIFICATION_PREFIX,
     _DB_PERSISTED_MARKER,
@@ -3808,10 +3808,10 @@ Write only the summary body. Do not include any preamble or prefix."""
     @staticmethod
     def _strip_summary_prefix(summary: str) -> str:
         """Return the summary body without the current, legacy, or any historical prefix."""
-        text = (summary or "").strip()
-        # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
-        if _MERGED_SUMMARY_DELIMITER in text:
-            text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
+        # Keep only the handoff region at the shared carrier boundary: merged prior-tail content before
+        # the delimiter, and a user-leading carrier's live ask (which may quote the delimiter), never leak.
+        text = "".join(t for _, kind, t in summary_carrier_segments((summary or "").strip())
+                       if kind == "handoff" and t).strip()
         # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
         for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
             if text.startswith(prefix):
@@ -4589,7 +4589,6 @@ Write only the summary body. Do not include any preamble or prefix."""
         captured so an aborted attempt can roll the mutation back (#57835)."""
         scan = _HandoffScan(
             turns_to_summarize=turns_to_summarize, summary_indices=set(), tail_start=compress_end,
-            # Snapshot so an aborted attempt can roll back the self-heal mutation (#57835).
             previous_summary_before=self._previous_summary,
             has_user_turn_before=getattr(self, "_summary_has_user_turn", None),
         )
@@ -4599,14 +4598,15 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary_hits = self._find_context_summaries(messages, summary_search_start, len(messages))
         real_user_present = self._transcript_has_real_user_turn(messages)
         if not summary_hits:
-            # No handoff anywhere but _previous_summary is set: it came from another session —
-            # discard. Never decide this from a compress_end-bounded miss (#83248).
-            if self._previous_summary:
-                self._previous_summary = None
+            # No handoff anywhere: discard a previous session's summary (#83248).
+            self._previous_summary = None
             self._summary_has_user_turn = real_user_present
             return scan
 
         summary_idx, summary_body = summary_hits[-1]
+        # A warm cache (including its rollback copy) must not undo replay redaction.
+        if any(redaction_revision(messages[i]) for i, _ in summary_hits):
+            self._previous_summary = scan.previous_summary_before = None
         if not self._previous_summary:
             self._previous_summary = "\n\n".join(body for _, body in summary_hits if body) or self._previous_summary
         # Zero-user provenance (#64650) rides on the newest handoff hit.

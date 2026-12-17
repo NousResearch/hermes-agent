@@ -15,7 +15,12 @@ from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
 from tools.results import tool_may_have_side_effect
-from session_rules.turns import drop_stale_api_content, drop_typed_ask
+from agent.message_metadata import mark_redacted, typed_ask_text
+from session_rules.confirmations import DANGEROUS_CONFIRMATION_PATTERNS, is_dangerous_confirmation
+from session_rules.turns import (
+    _MERGED_PRIOR_CONTEXT_HEADER, _content_text_for_contains, _part_text, _with_part_text, drop_stale_api_content,
+    drop_typed_ask, is_compaction_summary_message, join_summary_segments, summary_carrier_segments,
+)
 from hermes_cli.timefmt import coerce_epoch
 
 logger = logging.getLogger(__name__)
@@ -178,14 +183,6 @@ def canonicalize_replay_history(
 # expiry (#59607) ──────────────────────────────────────────────────────────────────────
 _DANGEROUS_CONFIRMATION_EXPIRY_SECONDS = 60.0
 
-# Phrases that unlock destructive host actions; case-insensitive substring match so trailing punctuation /
-# extra context still matches. Includes i18n variants from the original incident.
-_DANGEROUS_CONFIRMATION_PATTERNS: tuple = (
-    "confirm forced restart", "confirm forced reboot", "confirm shutdown", "confirm reboot", "confirm power off",
-    "yes, delete everything", "confirm wipe", "confirm factory reset",
-    "確認強制重開機", "確認強制重開", "確認重啟",
-)
-
 # Redacting in place (not deleting the message) preserves strict user/assistant alternation in the replay.
 _EXPIRED_CONFIRMATION_SENTINEL = (
     "[A high-risk confirmation previously given here has EXPIRED and must "
@@ -194,12 +191,74 @@ _EXPIRED_CONFIRMATION_SENTINEL = (
 )
 
 
-def is_dangerous_confirmation(content: Any) -> bool:
-    """True if user-message text contains a known dangerous confirmation phrase."""
-    if not isinstance(content, str):
-        return False
-    lowered = content.strip().lower()
-    return any(pattern in lowered for pattern in _DANGEROUS_CONFIRMATION_PATTERNS)
+# A compaction summary can quote a confirmation verbatim. Only the phrase is replaced there: the rest of
+# the summary is unrelated context the resumed chat still needs.
+_DANGEROUS_CONFIRMATION_RE = re.compile("|".join(map(re.escape, DANGEROUS_CONFIRMATION_PATTERNS)), re.IGNORECASE)
+_EXPIRED_QUOTED_CONFIRMATION = "[expired high-risk confirmation; ask the user to re-confirm]"
+
+
+def _is_expired(ts: Any, now: float, expiry_seconds: float) -> bool:
+    # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to the admission
+    # clock) is treated as expired: its age is unknowable, and keeping the text would replay a live
+    # confirmation.
+    ts_f = coerce_epoch(ts, field="message timestamp")
+    age = math.inf if ts_f is None else now - ts_f
+    return not 0 <= age <= expiry_seconds
+
+
+def _expired_copy(msg: dict[str, Any], content: Any, *, drop_ask: bool = True) -> dict[str, Any]:
+    redacted = dict(msg)
+    redacted["content"] = content
+    # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
+    drop_stale_api_content(redacted)
+    if drop_ask:
+        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
+    mark_redacted(redacted)  # a summary prepared from the confirmation must not splice it back
+    return redacted
+
+
+def _live_body(chunk: str) -> tuple[str, str, str]:
+    """Split a live chunk into (structural prefix, human text, trailing whitespace)."""
+    stripped = chunk.lstrip()
+    lead = chunk[: len(chunk) - len(stripped)]
+    if stripped.startswith(_MERGED_PRIOR_CONTEXT_HEADER):
+        rest = stripped[len(_MERGED_PRIOR_CONTEXT_HEADER):]
+        body = rest.lstrip()
+        lead += _MERGED_PRIOR_CONTEXT_HEADER + rest[: len(rest) - len(body)]
+        stripped = body
+    body = stripped.rstrip()
+    return lead, body, stripped[len(body):]
+
+
+def _expire_summary_carrier(msg: dict[str, Any]) -> Optional[dict[str, Any]]:
+    """Expire confirmations in a stale summary carrier's handoff only; None when nothing changes.
+
+    The handoff quotes older turns, so only the phrase is replaced. The carried live text keeps ordinary
+    handling: a user's own stale confirmation there becomes the expiry sentinel; assistant text and an
+    unrelated user ask (and its ``typed_ask`` stamp) stay as they are."""
+    content = msg.get("content")
+    segments = summary_carrier_segments(content)
+    expired_live = False
+    kept_live = False
+    for segment in segments:
+        kind, text = segment[1], segment[2]
+        if text is None:
+            continue
+        if kind == "handoff":
+            segment[2] = _DANGEROUS_CONFIRMATION_RE.sub(_EXPIRED_QUOTED_CONFIRMATION, text)
+        elif kind in ("prior", "after") and msg.get("role") == "user":
+            lead, body, tail = _live_body(text)
+            if is_dangerous_confirmation(body):
+                segment[2] = lead + _EXPIRED_CONFIRMATION_SENTINEL + tail
+                expired_live = True
+            elif body:
+                kept_live = True
+    new_content = join_summary_segments(content, segments)
+    if new_content == content:
+        return None
+    logger.debug("Redacting stale dangerous-confirmation text in a compaction summary carrier")
+    drop_ask = (expired_live and not kept_live) or is_dangerous_confirmation(typed_ask_text(msg))
+    return _expired_copy(msg, new_content, drop_ask=drop_ask)
 
 
 def strip_stale_dangerous_confirmations(
@@ -221,26 +280,25 @@ def strip_stale_dangerous_confirmations(
         return agent_history
     cleaned: list[dict[str, Any]] = []
     for msg in agent_history:
-        ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
-        if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
+        ts = msg.get("timestamp") if isinstance(msg, dict) else None
+        content = msg.get("content") if isinstance(msg, dict) else None
+        text = _content_text_for_contains(content) if isinstance(content, (str, list)) else None
+        if ts is None or not is_dangerous_confirmation(text) or not _is_expired(ts, now, expiry_seconds):
             cleaned.append(msg)
-            continue
-        # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to
-        # the admission clock) is treated as expired: its age is unknowable, and keeping the
-        # text (plus its api_content sidecar) would replay a live confirmation.
-        ts_f = coerce_epoch(ts, field="message timestamp")
-        age = math.inf if ts_f is None else now - ts_f
-        if 0 <= age <= expiry_seconds:
+        elif is_compaction_summary_message(msg):
+            # A summary is stamped with the newest row it covers (a carrier with its own, newer stamp), so
+            # every confirmation it quotes is at least as old. Only the handoff and a user's own carried
+            # confirmation expire; the rest of the carrier is untouched.
+            cleaned.append(_expire_summary_carrier(msg) or msg)
+        elif msg.get("role") == "user":
+            logger.debug("Redacting stale dangerous-confirmation text in user message")
+            # Live image turns use content parts. Preserve images and unrelated text blocks.
+            replacement = [
+                _with_part_text(part, _EXPIRED_CONFIRMATION_SENTINEL)
+                if is_dangerous_confirmation(_part_text(part)) else part
+                for part in content
+            ] if isinstance(content, list) else _EXPIRED_CONFIRMATION_SENTINEL
+            cleaned.append(_expired_copy(msg, replacement))
+        else:
             cleaned.append(msg)
-            continue
-        logger.debug(
-            "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
-            age, expiry_seconds, (msg.get("content") or "")[:80],
-        )
-        redacted = dict(msg)
-        redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
-        # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
-        drop_stale_api_content(redacted)
-        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
-        cleaned.append(redacted)
     return cleaned

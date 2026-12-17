@@ -192,7 +192,7 @@
     "bippy": "0.7.3",
     "concurrently": "10.1.0",
     "cross-env": "10.1.0",
-    "electron": "44.10.2",
+    "electron": "44.12.1",
     "electron-builder": "27.0.0-alpha.6",
     "esbuild": "0.28.2",
     "jsdom": "29.1.1",

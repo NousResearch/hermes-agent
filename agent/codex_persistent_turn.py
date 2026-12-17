@@ -22,6 +22,7 @@ the stale ledger and resends current state in full.
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -41,6 +42,8 @@ SAVED_ATTR = "_codex_persistent_turn_saved"
 # The saved state from before the updates of a request the endpoint has not answered yet.
 UNSENT_ATTR = "_codex_persistent_turn_unsent"
 META_PREFIX = "codex.persistent_turn.v1."
+# True on the agent while it builds its iteration-limit summary request.
+SUMMARY_ATTR = "_iteration_summary_request"
 # ``failure_reason`` of a turn that ended because the endpoint refused Persistent.
 PERSISTENT_REJECTED = "persistent_rejected"
 PERSISTENT_REJECTED_NOTICE = ("The endpoint rejected Persistent reasoning, so it was turned off for this chat. "
@@ -164,6 +167,51 @@ def persistent_turn_eligible(agent: Any, model: Any) -> bool:
 def _persistent_requested(kwargs: dict[str, Any]) -> bool:
     reasoning = kwargs.get("reasoning")
     return isinstance(reasoning, dict) and reasoning.get("effort") == "disabled"
+
+
+def ordinary_reasoning(agent: Any) -> Optional[dict]:
+    """The ordinary effort of the chat this agent serves (``ordinary_reasoning_config`` of the profile's
+    config); unset, the route's own default, when that config cannot be read."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.reasoning_persistent import ordinary_reasoning_config
+        return ordinary_reasoning_config(load_config_readonly(), getattr(agent, "model", ""))
+    except Exception:  # an unreadable config must not keep the level
+        logging.getLogger(__name__).debug("Could not resolve the ordinary reasoning effort", exc_info=True)
+        return None
+
+
+def _side_request(agent: Any) -> bool:
+    """Not the chat's own turn on its own route: a delegated subagent, a fork of the chat (the background
+    review, a ``/btw`` side question, a plugin's fork or side question: every fork names its origin on its
+    agent), a request on a fallback provider, the iteration-limit summary. A turn Hermes starts in the chat
+    itself (a finished delegation, a notification, a wake-up) names no origin on the agent: the chat's own."""
+    depth, origin = getattr(agent, "_delegate_depth", 0), getattr(agent, "_turn_origin", None)
+    return ((isinstance(depth, int) and depth > 0) or (isinstance(origin, str) and bool(origin))
+            or any(getattr(agent, flag, False) is True
+                   for flag in (SUMMARY_ATTR, "_provider_fallback_active", "_pre_agent_fallback")))
+
+
+@contextlib.contextmanager
+def iteration_summary_request(agent: Any):
+    """While the agent builds its iteration-limit summary request, which is a side request."""
+    setattr(agent, SUMMARY_ATTR, True)
+    try:
+        yield
+    finally:
+        setattr(agent, SUMMARY_ATTR, False)
+
+
+def request_reasoning(agent: Any) -> tuple[Any, bool]:
+    """``(reasoning config to send, set aside)`` for the request this agent builds. A side request never
+    runs Persistent: with the level selected it goes out at the chat's ordinary effort (``set aside`` is
+    True; the caller keeps it on ``agent._persistent_set_aside``, and :func:`apply_codex_persistent_turn`
+    then adds no Persistent items). Every other request sends the agent's own config."""
+    config = getattr(agent, "reasoning_config", None)
+    if (isinstance(config, dict) and config.get("enabled") is not False
+            and str(config.get("effort") or "").strip().lower() == "persistent" and _side_request(agent)):
+        return ordinary_reasoning(agent), True
+    return config, False
 
 
 def _resolve_catalog(agent: Any, model: str, state: PersistentTurnState) -> tuple[Optional[str], Optional[dict]]:
@@ -337,8 +385,8 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
     if state is not None and state.session_id != session_id:
         reset_codex_persistent_turn(agent)
         state = None
-    if not persistent_turn_eligible(agent, effective_model):
-        return api_kwargs
+    if not persistent_turn_eligible(agent, effective_model) or getattr(agent, "_persistent_set_aside", False) is True:
+        return api_kwargs  # a side request: no Persistent items, and the chat's ledger stays as it is
     active = _persistent_requested(api_kwargs)
     if not isinstance(items, list):
         return api_kwargs
@@ -400,8 +448,10 @@ def reset_codex_persistent_turn(agent: Any) -> None:
 
 def request_accepted(agent: Any) -> None:
     """The endpoint answered the request: the updates it first carried are part of the conversation. An
-    answer from a fallback provider says nothing about them: they stay unanswered."""
-    if any(getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")):
+    answer to a request that was set aside, or from a fallback provider, says nothing about them: they
+    stay unanswered."""
+    if getattr(agent, "_persistent_set_aside", False) is True or any(
+            getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")):
         return
     getattr(agent, "__dict__", {}).pop(UNSENT_ATTR, None)
 
@@ -448,14 +498,7 @@ def leave_refused_persistent(agent: Any, error: Any, api_kwargs: Any) -> Optiona
     if not _persistent_request(api_kwargs) or not _refuses_reasoning_setting(error):
         return None
     _take_back_unsent(agent)
-    ordinary = None
-    try:
-        from hermes_cli.config import load_config_readonly
-        from hermes_cli.reasoning_persistent import ordinary_reasoning_config
-        ordinary = ordinary_reasoning_config(load_config_readonly(), getattr(agent, "model", ""))
-    except Exception:  # an unreadable config must not keep the refused level
-        logging.getLogger(__name__).debug("Could not resolve the ordinary reasoning effort", exc_info=True)
-    agent.reasoning_config = ordinary
+    agent.reasoning_config = ordinary_reasoning(agent)
     summarize = getattr(agent, "_summarize_api_error", None)
     detail = str(summarize(error) if callable(summarize) else error)[:300]
     # The route snapshot a fallback turn returns to keeps a level of its own: not the refused one.

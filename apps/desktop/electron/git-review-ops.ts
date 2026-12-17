@@ -157,7 +157,7 @@ function simpleGitFor(cwd, gitBin, config: string[], read?: { env: NodeJS.Proces
   // On Windows the binary tuple is [python.exe, host script]. simple-git has no
   // creationFlags slot; the script spawns the real git with CREATE_NO_WINDOW and
   // forwards argv unchanged.
-  const host = windowsGitHost()
+  const host = windowsGitHost(gitBin)
   const binary = simpleGitBinary(gitBin, host)
   const unsafeBinary = Boolean(gitBin) || Array.isArray(binary)
 

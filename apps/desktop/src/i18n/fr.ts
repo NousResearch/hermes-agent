@@ -4103,6 +4103,7 @@ export const frOverrides = {
     placeholderStarting: 'Démarrage de Hermes…',
     placeholderReconnecting: 'Reconnexion à Hermes…',
     placeholderFollowUp: 'Envoyer un suivi',
+    useSuggestion: 'Utiliser la suggestion',
     browseAllSessions: 'Parcourir toutes les sessions…',
     newSessionPlaceholders: [
       'Sur quoi travaillons-nous ?',
@@ -5937,8 +5938,8 @@ export const frOverrides = {
     promptFailed: "Échec de l'invite",
     providerCredentialRequired: "Ajoutez un identifiant de fournisseur avant d'envoyer votre premier message.",
     emptySlashCommand: 'commande slash vide',
-    steerAttachmentsIgnoredBody:
-      'Le pilotage ne peut pas transporter de pièces jointes ; utilisez /queue ou envoyez-le après le tour.',
+    slashCommandIgnoredTitle: 'Pièces jointes non envoyées',
+    slashCommandIgnoredBody: 'Cette commande n’a pas envoyé vos pièces jointes. Elles restent dans le brouillon.',
     desktopCommands: 'Commandes Desktop',
     skillCommandsAvailable: count => `${count} commandes de skill disponibles.`,
     warningLine: message => `avertissement : ${message}`,

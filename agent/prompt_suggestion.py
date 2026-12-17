@@ -1,0 +1,223 @@
+"""Next-prompt suggestions: the message the user is most likely to type after a finished turn.
+
+After a person's turn ends with a text reply, the turn's request inputs are captured on the turn
+thread (:func:`capture_after_turn`). Once the session is idle, its owner spends that capture on ONE
+text-only request on the session's own model (:func:`predict`, through
+:func:`agent.side_question_request.ask_text_only`): the system prompt, ``tools[]``, reasoning
+settings and transcript are the turn's, byte for byte, plus one user message asking for the
+prediction, so the request reads the turn's warm prompt cache. Nothing is written to the
+transcript, the system prompt or the tool list, and tools in the reply are dropped, never run.
+The owner publishes the answer as a ``prompt.suggestion`` event that composers show as ghost text
+(``apps/shared/src/prompt-suggestion.ts``); accepting it only fills the draft.
+
+``display.prompt_suggestions`` (default on) turns the feature off.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
+
+TASK = "prompt_suggestion"
+_ATTR = "_prompt_suggestion_capture"
+# The surfaces whose viewers have a composer to put the suggestion in (the agent's ``platform`` on
+# a local session is the surface that started it).
+_COMPOSER_PLATFORMS = frozenset({"cli", "tui", "desktop"})
+_TIMEOUT_SECONDS = 15.0
+_MAX_CHARS = 120
+_MAX_WORDS = 14
+# A reply longer than this is re-read uncached by the prediction request: not worth it.
+_MAX_UNCACHED_TAIL_TOKENS = 8000
+# A one-line guess needs little thought; asked for only where it keeps the cache (see ask_text_only).
+_EFFORT = "low"
+# After this many suggestions in a row the user did not take, predict only every
+# _BACKOFF_EVERY-th eligible turn until one is taken again: an unused guess still costs a request.
+_BACKOFF_AFTER = 20
+_BACKOFF_EVERY = 10
+_BACKOFF_ATTR = "_prompt_suggestion_backoff"
+
+
+@dataclass
+class _Backoff:
+    offered: Optional[str] = None  # the suggestion last published for this agent's session
+    misses: int = 0  # published suggestions in a row the next user message did not start with
+    skipped: int = 0  # eligible turns since the back-off began
+
+PROMPT = (
+    "Predict the next message the user will type in this chat, in their own voice. "
+    "Reply with only that message: one line of 2 to 12 words, no quotes, no tools. "
+    "Reply NONE only if there is no plausible follow-up."
+)
+
+_LABEL = re.compile(r"^(?:suggestion|prediction|next|user|me)\s*:\s*", re.IGNORECASE)
+# The assistant talking, not the user: "I'll run it", "Let me check", "Here's the diff", "You can...".
+_ASSISTANT_VOICE = re.compile(r"^(?:i'll|i will|let me|here's|here is|you can|you could|you should)\b", re.IGNORECASE)
+_NO_ANSWER = frozenset({"none", "no suggestion", "nothing", "n/a"})
+
+
+def enabled() -> bool:
+    from hermes_cli.config import cfg_get, load_config_readonly
+    from utils import is_truthy_value
+
+    try:
+        return is_truthy_value(cfg_get(load_config_readonly(), "display", "prompt_suggestions", default=True))
+    except Exception:
+        logger.debug("prompt suggestions: config unreadable, off for this turn", exc_info=True)
+        return False
+
+
+def _message_text(message: dict[str, Any]) -> str:
+    from session_rules.turns import flatten_message_text
+
+    content = message.get("content")
+    return (content if isinstance(content, str) else flatten_message_text(content) or "").strip()
+
+
+def _worth_predicting(agent: Any, messages: list[dict[str, Any]]) -> bool:
+    """The turn ended on a text reply, the conversation has some history, and the provider
+    caches prompts (the request replays the whole transcript)."""
+    if not messages:
+        return False
+    last = messages[-1]
+    if not isinstance(last, dict) or last.get("role") != "assistant" or last.get("tool_calls"):
+        return False
+    if not _message_text(last):
+        return False
+    if sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant") < 2:
+        return False
+    usage = getattr(agent, "_last_turn_usage", None) or {}
+    cached = int(usage.get("cache_read_tokens") or 0) + int(usage.get("cache_write_tokens") or 0)
+    return cached > 0 and int(usage.get("output_tokens") or 0) <= _MAX_UNCACHED_TAIL_TOKENS
+
+
+def _last_user_text(messages: list[dict[str, Any]]) -> str:
+    last_user = next((m for m in reversed(messages) if isinstance(m, dict) and m.get("role") == "user"), None)
+    return _message_text(last_user) if last_user is not None else ""
+
+
+def _backoff(agent: Any) -> _Backoff:
+    state = getattr(agent, _BACKOFF_ATTR, None)
+    if state is None:
+        state = _Backoff()
+        setattr(agent, _BACKOFF_ATTR, state)
+    return state
+
+
+def _taken(user_text: str, offered: str) -> bool:
+    """True when ``user_text`` starts with ``offered`` on a word boundary (accepted, maybe extended)."""
+    text, guess = user_text.casefold(), offered.casefold()
+    return text == guess or (text.startswith(guess) and not text[len(guess)].isalnum())
+
+
+def _score_offer(state: _Backoff, messages: list[dict[str, Any]]) -> None:
+    """Settle the previous turn's published suggestion against the message the user sent next."""
+    offered, state.offered = state.offered, None
+    if offered is None:
+        return
+    if _taken(_last_user_text(messages), offered):
+        state.misses = state.skipped = 0
+    else:
+        state.misses += 1
+
+
+def _ineligible_turn(agent: Any) -> bool:
+    """True when this turn has no interactive composer waiting on it."""
+    from agent.side_question_lease import is_unattended_turn
+    from gateway.session_finite import is_finite_turn
+
+    return (is_unattended_turn(agent) or is_finite_turn()
+            or getattr(agent, "platform", None) not in _COMPOSER_PLATFORMS)
+
+
+def score_previous_offer(agent: Any, messages: list[dict[str, Any]]) -> None:
+    """Settle any published suggestion from the prior turn against this turn's user message, even
+    when this turn ends interrupted or empty (so the offer is never scored against a later turn)."""
+    if _ineligible_turn(agent):
+        return
+    state = getattr(agent, _BACKOFF_ATTR, None)
+    if state is not None and state.offered is not None:
+        _score_offer(state, messages)
+
+
+def _due(state: _Backoff) -> bool:
+    if state.misses < _BACKOFF_AFTER:
+        return True
+    state.skipped += 1
+    return state.skipped % _BACKOFF_EVERY == 0
+
+
+def note_published(capture: Any, text: str) -> None:
+    """Record the suggestion composers now show, to score it against the user's next message.
+    Called under the session's event lock, so it lands before the next turn starts."""
+    agent = capture.parent_ref()
+    if agent is not None:
+        _backoff(agent).offered = text
+
+
+def capture_after_turn(agent: Any, messages: list[dict[str, Any]], turn_id: str, *,
+                       capture: Any = None) -> None:
+    """On the turn thread, after a text reply: keep this turn's request inputs for the owner's
+    idle prediction, or clear the previous turn's when this one does not qualify. Pass an existing
+    ``SideQuestionCapture`` when the turn already built one, to avoid copying the transcript twice."""
+    from agent.side_question_request import capture_turn
+
+    setattr(agent, _ATTR, None)
+    if _ineligible_turn(agent):
+        return
+    state = _backoff(agent)
+    _score_offer(state, messages)
+    if not _worth_predicting(agent, messages) or not enabled() or not _due(state):
+        return
+    setattr(agent, _ATTR, capture if capture is not None else capture_turn(agent, messages, turn_id))
+
+
+def take_capture(agent: Any) -> Any:
+    """The capture of ``agent``'s latest turn, once; None when that turn did not qualify or a later
+    turn has started since."""
+    capture = getattr(agent, _ATTR, None)
+    if capture is None:
+        return None
+    setattr(agent, _ATTR, None)
+    return capture if capture.turn_id == getattr(agent, "_current_turn_id", None) else None
+
+
+def _rejection(text: Optional[str], messages: list[dict[str, Any]]) -> tuple[Optional[str], str]:
+    """``(suggestion, "")`` for a usable reply, else ``(None, why)``."""
+    if not text:
+        return None, "empty"
+    candidate = _LABEL.sub("", text.strip()).strip().strip("\"'“”‘’`").strip()
+    if not candidate or candidate.lower().rstrip(".!") in _NO_ANSWER:
+        return None, "no answer"
+    if "\n" in candidate or len(candidate) > _MAX_CHARS or len(candidate.split()) > _MAX_WORDS:
+        return None, "not one short line"
+    if candidate[0] in "[(<#*>-|" or "**" in candidate:
+        return None, "markup"
+    if _ASSISTANT_VOICE.match(candidate):
+        return None, "assistant voice"
+    if _last_user_text(messages).lower() == candidate.lower():
+        return None, "repeats the last prompt"
+    return candidate, ""
+
+
+def clean_suggestion(text: Optional[str], messages: list[dict[str, Any]]) -> Optional[str]:
+    """The model's reply as a composer suggestion, or None when it is not one: empty or NONE,
+    several lines, too long, markup, a label, the assistant's own voice, or the user's last
+    message again (accepting it would drop whatever that message carried, such as images)."""
+    return _rejection(text, messages)[0]
+
+
+def predict(capture: Any) -> Optional[str]:
+    """Run the prediction request for ``capture``; the suggestion, or None. Call inside a copy of
+    ``capture.context`` so the request runs under the turn's profile."""
+    from agent.side_question_request import ask_text_only
+
+    answer = ask_text_only(capture, PROMPT, timeout=_TIMEOUT_SECONDS, task=TASK,
+                           reasoning_effort=_EFFORT, skip_cache_write=True)
+    suggestion, why = _rejection(answer, capture.messages)
+    if why:
+        logger.info("prompt suggestion dropped (%s, %d chars)", why, len(answer or ""))
+    return suggestion

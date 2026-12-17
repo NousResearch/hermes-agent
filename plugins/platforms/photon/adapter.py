@@ -223,6 +223,28 @@ def sidecar_deps_installed() -> bool:
     return (_sidecar_dir() / "node_modules" / "spectrum-ts").exists()
 
 
+def _check_sidecar_node(binary: str, hide_flags: int) -> None:
+    # cheerio-select loads ESM-only css-what through require().
+    try:
+        result = subprocess.run(
+            [binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
+            timeout=10, creationflags=hide_flags, env=with_hermes_node_path(), check=True,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise PhotonSidecarStartupError(
+            f"Cannot run {binary!r}: {exc}. Install Node 24+ or correct PHOTON_NODE_BIN.",
+            code="SIDECAR_NODE_MISSING", retryable=False,
+        ) from exc
+    version = result.stdout.strip()
+    match = re.fullmatch(r"v?(\d{1,3})\.\d+\.\d+(?:-\S+)?", version)
+    if not match or int(match[1]) < 24:
+        raise PhotonSidecarStartupError(
+            f"Photon requires Node 24+ (found {version!r} at {binary!r}). "
+            "Run `hermes pm install node` and unset PHOTON_NODE_BIN or point it to Node 24+.",
+            code="SIDECAR_NODE_VERSION", retryable=False,
+        )
+
+
 def _is_timeout_error(exc: BaseException) -> bool:
     """True when *exc* indicates the request timed out (call hung)."""
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError)):
@@ -1208,6 +1230,9 @@ class PhotonAdapter(BasePlatformAdapter):
                 self._node_bin = str(installed.binary)
             except pm.InstallError as exc:
                 raise PhotonSidecarStartupError(str(exc), code="SIDECAR_NODE_MISSING", retryable=False) from exc
+        from hermes_cli._subprocess_compat import windows_hide_flags
+
+        await asyncio.to_thread(_check_sidecar_node, self._node_bin, windows_hide_flags())
         await self._ensure_sidecar_deps()
         await self._reap_stale_sidecar()
         env = with_hermes_node_path()
@@ -1217,7 +1242,6 @@ class PhotonAdapter(BasePlatformAdapter):
             "PHOTON_SIDECAR_TOKEN": self._sidecar_token,
             # Exit on stdin EOF so ANY gateway death (incl. SIGKILL) can't orphan it on the port.
             "PHOTON_SIDECAR_WATCH_STDIN": "1"})
-        from hermes_cli._subprocess_compat import windows_hide_flags  # hide child console on Windows
         await self._apply_spectrum_patch(windows_hide_flags())
         try:
             self._sidecar_proc = subprocess.Popen(  # noqa: ASYNC220 -- persistent sidecar; callers use the Popen pipes and poll()
@@ -1235,7 +1259,7 @@ class PhotonAdapter(BasePlatformAdapter):
             # Retrying can never fix a missing binary (OOF-153).
             raise PhotonSidecarStartupError(
                 f"node binary not found ({self._node_bin!r}) — install Node.js "
-                f"18+ or run `hermes pm install`: {exc}",
+                f"24+ or run `hermes pm install node`: {exc}",
                 code="SIDECAR_NODE_MISSING",
                 retryable=False,
             ) from exc

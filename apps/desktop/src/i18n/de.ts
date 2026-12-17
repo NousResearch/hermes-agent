@@ -4097,6 +4097,7 @@ export const deOverrides = {
     placeholderStarting: 'Hermes wird gestartet…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',
+    useSuggestion: 'Vorschlag übernehmen',
     browseAllSessions: 'Alle Sessions durchsuchen…',
     newSessionPlaceholders: [
       'Was bauen wir?',
@@ -5931,8 +5932,8 @@ export const deOverrides = {
     providerCredentialRequired:
       'Fügen Sie Anmeldedaten für einen Anbieter hinzu, bevor Sie Ihre erste Nachricht senden.',
     emptySlashCommand: 'leerer Slash-Befehl',
-    steerAttachmentsIgnoredBody:
-      'Steuern kann keine Anhänge mitnehmen; verwende /queue oder sende es nach dem Durchlauf.',
+    slashCommandIgnoredTitle: 'Anhänge nicht gesendet',
+    slashCommandIgnoredBody: 'Dieser Befehl hat die Anhänge nicht gesendet. Sie bleiben im Eingabefeld.',
     desktopCommands: 'Desktop-Befehle',
     skillCommandsAvailable: count => `${count} Fähigkeitsbefehle verfügbar.`,
     warningLine: message => `Warnung: ${message}`,

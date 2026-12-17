@@ -93,6 +93,7 @@ import { useComposerVoice } from './hooks/use-composer-voice'
 import { useEmojiCompletions } from './hooks/use-emoji-completions'
 import { useComposerMicroActions } from './hooks/use-micro-actions'
 import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
+import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
@@ -105,6 +106,7 @@ import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
 import { PortalComposerHost } from './portal/portal-composer-host'
 import { PreparedImageRecovery } from './prepared-image-recovery'
+import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
@@ -706,6 +708,7 @@ export function ChatBar({
   // the submit decision tree, the send-with-restore primitive, and steer.
   const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
+    compacting,
     activeQueueSessionKey,
     activeQueueSessionKeyRef,
     attachments,
@@ -1457,6 +1460,28 @@ export function ChatBar({
     target: scope.target
   })
 
+  // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.
+  const promptSuggestion = usePromptSuggestion({
+    attachmentCount: attachments.length,
+    blocked: [
+      awaitingInput,
+      blockingPrompt,
+      compacting,
+      voiceStatus !== 'idle',
+      inputDisabled,
+      Boolean(queueEdit),
+      sessionLoading,
+      voiceConversationActive
+    ].some(Boolean),
+    busy,
+    draftRef,
+    editorRef,
+    insertText,
+    menuOpen: Boolean(trigger),
+    recordUndoPoint,
+    sessionId
+  })
+
   // Keep the typed-stop interceptor (see onSubmit above) in sync with the
   // live conversation state. Render-time ref assignment, same pattern as
   // dispatchSubmitRef — no effect needed for a plain mirror.
@@ -1547,6 +1572,7 @@ export function ChatBar({
         )}
         contentEditable={!inputDisabled}
         data-placeholder={placeholder}
+        {...promptSuggestion.editorProps}
         data-slot={RICH_INPUT_SLOT}
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
@@ -1556,7 +1582,7 @@ export function ChatBar({
         onDrop={handleInputDrop}
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
-        onKeyDown={handleEditorKeyDown}
+        onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
@@ -1571,6 +1597,7 @@ export function ChatBar({
         onBeforeAccept={recordUndoPoint}
         trigger={trigger}
       />
+      <PromptSuggestionHint editorRef={editorRef} suggestion={promptSuggestion} />
       <ComposerDirectiveActions editorRef={editorRef} />
       <ComposerStateInput />
     </div>

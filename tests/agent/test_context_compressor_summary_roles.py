@@ -60,5 +60,5 @@ class TestSummaryRequestRoles:
         assert compressor._generate_summary([{"role": "user", "content": "new turn"}]) is not None
         system, *_turns, user = fake_llm.aux_requests()[0]["messages"]
         assert "You are updating a context compaction summary" in system["content"]
-        assert user["content"].startswith("PREVIOUS SUMMARY:\nPREV_CHECKPOINT body")
+        assert user["content"].startswith("PREVIOUS SUMMARY:\n[E1|") and "] PREV_CHECKPOINT body" in user["content"]
         assert "NEW TURNS TO INCORPORATE:\n" in user["content"] and "PREV_CHECKPOINT" not in system["content"]

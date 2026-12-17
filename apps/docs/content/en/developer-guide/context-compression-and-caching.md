@@ -681,10 +681,18 @@ Orphaned tool_call/tool_result pairs are cleaned up by `_sanitize_tool_pairs()`:
 
 ### Iterative Re-compression
 
-On subsequent compressions, the previous summary is passed to the LLM with
-instructions to **update** it rather than summarize from scratch. This preserves
-information across multiple compactions — items move from "In Progress" to "Done",
-new progress is added, and obsolete information is removed.
+On subsequent compressions, the summarizer writes only what changed
+(`agent/compaction_delta.py`). Each entry of the previous summary's list sections
+is shown with an id and its size, `[E12|40]`. The reply writes the state sections
+(task snapshot, Goal, Active State, Blocked, Unverified) in full, adds new
+entries, and ends with `## Changes to Previous Entries` (`DROP E12, E15-E18`,
+`REPLACE E7: <text>`). Code merges it: an entry the reply does not name stays
+word for word, and a Blocked or Unverified section the reply leaves out is
+dropped. Past `max_summary_tokens` (plus the session-log budget in lean mode),
+the oldest entries of the largest list section are trimmed first;
+`Constraints & Preferences` is never trimmed. The Anchor Index, the verbatim user
+messages and Context Recovery are built again from the compacted turns, as on a
+first compaction.
 
 The `_previous_summary` field on the compressor instance stores the last summary
 text for this purpose. A deterministic fallback summary is stored there too, since

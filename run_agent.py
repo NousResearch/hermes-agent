@@ -792,7 +792,7 @@ class AIAgent(
 
     def _spawn_background_review(self, messages_snapshot: list[dict], review_memory: bool = False,
                                  review_skills: bool = False, focus: Optional[str] = None, explicit: bool = False,
-                                 media: Optional[list[tuple[str, str]]] = None) -> None:
+                                 media: Optional[list[tuple[str, str]]] = None, stage_batch: str = "") -> None:
         """Post-turn review entry point: decide WHEN, then spawn.
 
         A review whose runtime is the MANAGED LOCAL llama-server is queued for machine idle (``defer: auto``)
@@ -821,6 +821,8 @@ class AIAgent(
         kwargs: dict[str, Any] = dict(messages_snapshot=_clone_background_review_messages(messages_snapshot),
                       review_memory=review_memory, review_skills=review_skills, focus=focus, task_cfg=task_cfg,
                       explicit=explicit)
+        if stage_batch:  # lessons recovered from older sessions: every write waits for approval
+            kwargs["stage_batch"] = stage_batch
         if media:  # /refine evidence ((path, mime) pairs) the fork reads natively; explicit, never deferred
             from agent.background_review import _media_arg
             kwargs["media"] = _media_arg(media)  # keeps parts prepare_review_media built
@@ -835,7 +837,8 @@ class AIAgent(
     def _spawn_background_review_now(self, messages_snapshot: list[dict], review_memory: bool = False,
                                      review_skills: bool = False, focus: Optional[str] = None,
                                      task_cfg: Optional[dict[str, Any]] = None, _requeue_attempts: int = 0,
-                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None) -> None:
+                                     explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
+                                     stage_batch: str = "") -> None:
         """Spawn the background memory/skill review thread.
 
         ``threading.Thread`` is constructed here so tests patching ``run_agent.threading.Thread`` keep working.
@@ -856,6 +859,7 @@ class AIAgent(
             target, _prompt = spawn_background_review_thread(
                 self, messages_snapshot, review_memory=review_memory, review_skills=review_skills,
                 focus=focus, task_cfg=task_cfg, review_run=review_run, explicit=explicit, media=media,
+                stage_batch=stage_batch,
             )
 
             def _target_with_requeue() -> None:
@@ -863,7 +867,7 @@ class AIAgent(
                 self._maybe_requeue_preempted_review(review_run, dict(
                     messages_snapshot=messages_snapshot, review_memory=review_memory, review_skills=review_skills,
                     focus=focus, task_cfg=task_cfg, _requeue_attempts=_requeue_attempts + 1,
-                    explicit=explicit, media=media))
+                    explicit=explicit, media=media, stage_batch=stage_batch))
 
             # Carry the active profile into the review thread so MEMORY.md / skill review writes land in the
             # right profile.

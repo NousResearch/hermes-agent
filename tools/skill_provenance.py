@@ -42,3 +42,16 @@ def reset_review_attended(token: contextvars.Token[bool]) -> None:
 
 def is_unattended_review() -> bool:
     return is_background_review() and not _review_attended.get()
+
+
+# A review over lessons recovered from older sessions stages every memory/skill write for approval
+# (``/memory pending``, ``/skills pending``) even with ``write_approval`` off; the value labels the batch.
+_review_stage_batch: contextvars.ContextVar[str] = contextvars.ContextVar("review_stage_batch", default="")
+
+
+def set_review_stage_batch(batch: str) -> contextvars.Token[str]:
+    return _review_stage_batch.set(batch or "")
+
+
+def get_review_stage_batch() -> str:
+    return _review_stage_batch.get()

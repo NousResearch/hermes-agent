@@ -41,7 +41,7 @@ logger = logging.getLogger("agent.conversation_loop")
 
 _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to retry compression."
 
-_AttemptKind = Literal["payload_too_large", "context_overflow", "output_cap"]
+_AttemptKind = Literal["payload_too_large", "context_overflow"]
 _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str]] = {
     "payload_too_large": (
         "payload_too_large",
@@ -49,9 +49,6 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str]] = {
         "%s413 compression failed after %d attempts.",
     ),
     "context_overflow": (
-        "context_overflow", "❌ Max compression attempts ({cap}) reached.", "%sContext compression failed after %d attempts.",
-    ),
-    "output_cap": (
         "context_overflow", "❌ Max compression attempts ({cap}) reached.", "%sContext compression failed after %d attempts.",
     ),
 }
@@ -66,19 +63,19 @@ _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.mini
 
 def _pass_proved_nothing(agent: Any) -> bool:
     """The last compaction pass aborted (summariser failure, configured abort, overload) or hit the
-    host timeout, so it did not show the history cannot shrink: overflow recovery keeps the session.
-    Plugin ContextEngines may not declare the flag, hence getattr."""
+    host timeout, so it did not show the history cannot shrink. Plugin ContextEngines may not
+    declare the flag, hence getattr."""
     return (
-        getattr(getattr(agent, "context_compressor", None), "_last_compress_aborted", False) is True
+        getattr(agent.context_compressor, "_last_compress_aborted", False) is True
         or context_compression_timed_out(agent)
     )
 
 
-def _payload_too_large_verdict(agent: Any, user_dominates: bool) -> dict[str, Any]:
-    """``fail_turn`` kwargs for a 413 compaction could not fix (#167519): a fresh session only when
-    prior turns are most of the bytes and the pass ran to completion."""
+def _payload_too_large_verdict(user_dominates: bool) -> dict[str, Any]:
+    """``fail_turn`` kwargs for a 413 that compaction could not fix (#167519): a fresh session only
+    when prior turns are most of the bytes."""
     return {
-        "compression_exhausted": not user_dominates and not _pass_proved_nothing(agent),
+        "compression_exhausted": not user_dominates,
         "reason": (FailoverReason.payload_too_large if user_dominates else FailoverReason.context_overflow).value,
     }
 
@@ -149,11 +146,10 @@ class _Recovery(OverflowVerdict):
     ) -> OverflowVerdict:
         """End the turn as failed/partial. ``notices`` flush the buffered retry trace
         first so the user sees what compression attempts were made. Within overflow
-        recovery, only an overflow of the session's history that compression could not shrink
-        passes ``compression_exhausted`` (a context overflow, or a 413 whose bytes are mostly
-        prior turns): the gateway moves future input off the session on it, so every other
-        overflow-recovery failure (an oversized new turn, summariser timeout, output cap)
-        keeps the session."""
+        recovery, only an overflow of the session's own history (a context overflow, or a 413
+        whose bytes are mostly prior turns) passes ``compression_exhausted``; the gateway then
+        moves future input off the session. It is dropped when the last compaction pass proved
+        nothing (aborted or timed out), and every other failure keeps the session."""
         agent = self.agent
         if notices:
             agent._flush_status_buffer()
@@ -171,7 +167,7 @@ class _Recovery(OverflowVerdict):
             "partial": True,
             "failed": True,
         }, reason, retryable)
-        if compression_exhausted:
+        if compression_exhausted and not _pass_proved_nothing(agent):
             result["compression_exhausted"] = True
         result.update(extra)
         return self.done("return", result)
@@ -358,20 +354,23 @@ def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str
     if target_bytes is None:
         return None
     _retry.payload_image_shrink_attempts += 1
-    if not shrink_and_cache_image_parts(
+    shrank = shrink_and_cache_image_parts(
         st.agent,
         st.api_messages,
         target_bytes=target_bytes,
         force_jpeg=True,
         allow_partial=True,
-    ):
+    )
+    if is_interrupt_requested(st.agent):
+        return st.stopped(_retry)
+    if not shrank:
         return None
     new_api_bytes = serialized_messages_bytes(st.api_messages)
     st.agent._buffer_diagnostic_status(
         f"📐 Request payload too large — shrank inline images "
         f"({total_api_bytes:,} → {new_api_bytes:,} bytes), retrying..."
     )
-    return st.stopped(_retry) if is_interrupt_requested(st.agent) else st.done("continue")
+    return st.done("continue")
 
 
 def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg: str = "") -> OverflowVerdict:
@@ -397,7 +396,7 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
         )
 
     user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
-    exhausted = st.count_attempt("payload_too_large", **_payload_too_large_verdict(agent, user_dominates))
+    exhausted = st.count_attempt("payload_too_large", **_payload_too_large_verdict(user_dominates))
     if exhausted is not None:
         return exhausted
     agent._buffer_diagnostic_status(
@@ -440,19 +439,22 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
         )
         return st.done("break") if stopped is None else st.done("return", stopped)
 
-    if agent._try_strip_image_parts_from_tool_messages(st.api_messages, remember_model=False):
+    stripped = agent._try_strip_image_parts_from_tool_messages(st.api_messages, remember_model=False)
+    if is_interrupt_requested(agent):
+        return st.stopped(_retry)
+    if stripped:
         agent._buffer_diagnostic_status(
             "📐 Compression could not reduce the request further — "
             "removed retained vision payloads and retrying..."
         )
-        return st.stopped(_retry) if is_interrupt_requested(agent) else st.done("continue")
+        return st.done("continue")
 
     user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
     return st.fail_turn(
         site_copy("payload_too_large", model=agent.model),
         notices=("❌ Payload too large and cannot compress further.", _RETRY_HINT),
         log=("%s413 payload too large. Cannot compress further.", agent.log_prefix),
-        **_payload_too_large_verdict(agent, user_dominates),
+        **_payload_too_large_verdict(user_dominates),
     )
 
 
@@ -475,7 +477,7 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
         f"context_length unchanged at {old_ctx:,})"
     )
     # Still count against compression_attempts so a recurring error can't loop forever.
-    exhausted = st.count_attempt("output_cap", compression_exhausted=False)
+    exhausted = st.count_attempt("context_overflow", compression_exhausted=False)
     if exhausted is not None:
         return exhausted
     # Also compress history so the retry doesn't spin on max_tokens alone; dropping the
@@ -634,7 +636,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             _RETRY_HINT,
         ),
         log=("%sContext length exceeded: %s tokens. Cannot compress further.", agent.log_prefix, f"{new_tokens:,}"),
-        compression_exhausted=not _pass_proved_nothing(agent),
+        compression_exhausted=True,
     )
 
 

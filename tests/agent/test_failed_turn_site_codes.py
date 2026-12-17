@@ -18,7 +18,7 @@ from agent.turn_overflow import _Recovery
 
 def _recovery():
     agent = SimpleNamespace(
-        model="gpt-5", log_prefix="", _interrupt_requested=False,
+        model="gpt-5", log_prefix="", _interrupt_requested=False, context_compressor=None,
         _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None,
         _persist_session=lambda *a, **k: None,
     )

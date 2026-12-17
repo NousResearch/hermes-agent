@@ -1,8 +1,7 @@
 """Shared interrupt-exit and interruptible-backoff helpers for the turn loop.
 
-Leaf module that every caller imports directly (recovery, overflow, API-error, empty-response
-and retry paths), so interrupt handling lives in one place without an import cycle between
-recovery and overflow modules.
+Leaf module every caller imports directly, so interrupt handling lives in one place without an
+import cycle between the recovery and overflow modules.
 """
 
 from __future__ import annotations
@@ -14,6 +13,8 @@ from agent.message_sanitization import close_interrupted_tool_sequence
 from agent.turn_retry_state import TurnRetryState
 
 COMPRESSION_RETRY_PAUSE_S = 2.0
+_SLEEP_SLICE_S = 0.2
+_TOUCH_EVERY_SLICES = 150  # ~30 s of slices between inactivity-monitor touches
 
 
 def is_interrupt_requested(agent: Any) -> bool:
@@ -75,8 +76,8 @@ def end_turn_on_compression_interrupt(
     return end_turn_on_interrupt(
         agent, _retry, messages=messages, conversation_history=conversation_history,
         api_call_count=api_call_count,
-        abort_message="Interrupt detected during context compression, aborting.",
-        interrupt_text="Operation interrupted: compressing the conversation after a context overflow.",
+        abort_message="Interrupt detected while reducing an oversized request, aborting.",
+        interrupt_text="Operation interrupted: reducing the request after the provider rejected its size.",
     )
 
 
@@ -99,9 +100,9 @@ def interruptible_backoff_sleep(
             )
         if time.time() >= sleep_end:
             break
-        time.sleep(0.2)
+        time.sleep(min(_SLEEP_SLICE_S, max(0.0, sleep_end - time.time())))
         _touch_counter += 1
-        if _touch_counter % 150 == 0:
+        if _touch_counter % _TOUCH_EVERY_SLICES == 0:
             agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
     # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
     # the per-iteration pre-expiry adoption does not run between retries.

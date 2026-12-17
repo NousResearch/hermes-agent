@@ -23,14 +23,15 @@ interface Queued {
 
 export class LiveCommentaryQueue {
   private readonly queue: Queued[] = []
-  /** The reading in flight: when it was handed over, and whether the voice has started it. */
-  private reading: null | { since: number; heard: boolean } = null
+  /** The reading in flight: what was handed over, when, and whether the voice has started it. */
+  private reading: null | { content: string; delegationId: null | string; heard: boolean; since: number } = null
   private lastVoiceAt = 0
   private timer: null | ReturnType<typeof setInterval> = null
 
   constructor(
     private readonly send: (delegationId: null | string, content: string) => void,
-    private readonly utterancePending: () => boolean
+    private readonly utterancePending: () => boolean,
+    private readonly onAbandoned?: (delegationId: null | string, content: string) => void
   ) {}
 
   /** Hand `content` to the voice now, or once it has finished the reading it is voicing. */
@@ -43,7 +44,11 @@ export class LiveCommentaryQueue {
     }
 
     this.send(delegationId, content)
-    this.reading ??= { heard: false, since: Date.now() }
+    if (this.reading && this.reading.delegationId === delegationId) {
+      this.reading.content = `${this.reading.content} ${content}`
+    } else {
+      this.reading = { content, delegationId, heard: false, since: Date.now() }
+    }
     this.arm()
   }
 
@@ -93,6 +98,9 @@ export class LiveCommentaryQueue {
     }
 
     this.reading = null
+    if (reading && !reading.heard) {
+      this.onAbandoned?.(reading.delegationId, reading.content)
+    }
     const next = this.queue[0]
 
     if (!next) {

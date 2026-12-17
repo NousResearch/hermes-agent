@@ -255,6 +255,8 @@ export interface VoiceLiveHandlers {
   onUserSpeaking?: (speaking: boolean) => void
   /** Auto moved this call off the subscription (plan refused or allowance spent) onto the API key. */
   onAuthFallback?: (fallback: LiveAuthFallback) => void
+  /** A commentary reading timed out unheard after COMMENTARY_START_MS without producing audio or transcript. */
+  onSpeechUnheard?: (delegationId: null | string, content: string) => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
@@ -596,7 +598,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       this.relayFromMs = this.callClockNow()
       this.appendCommentary(delegationId, content)
     },
-    () => this.utterances.pending
+    () => this.utterances.pending,
+    (delegationId, content) => {
+      this.handlers.onSpeechUnheard?.(delegationId, content)
+    }
   )
   sessionId: null | string = null
   /** A call on Nous credits: the gateway session the backend ends at hang-up (`release_id` in the

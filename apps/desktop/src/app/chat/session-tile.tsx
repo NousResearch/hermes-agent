@@ -284,6 +284,7 @@ function TileChat({
 
   const { selectModel } = useModelControls({
     cacheOwnerConnectionId: ownerRoute?.connectionId || undefined,
+    setupProfile: ownerRoute?.profile,
     cacheProfile: ownerRoute?.targetProfile || ownerRoute?.profile || undefined,
     queryClient,
     requestGateway: requestTileGateway
@@ -378,6 +379,7 @@ function TileChat({
           ownerConnectionId={ownerRoute?.connectionId || undefined}
           profile={ownerRoute?.targetProfile || ownerRoute?.profile || activeGatewayProfile}
           requestGateway={requestTileGateway}
+          setupProfile={ownerRoute?.profile}
         />
       ) : null,
     [

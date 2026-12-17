@@ -126,7 +126,8 @@ did not select it. In release mode a skipped required job **fails** the gate
   skip.
 - Jobs that need R2 read the secret into job `env` and skip their steps when
   it is empty (a job-level `if:` cannot read `secrets`). This applies to
-  `archive-inputs`, the `canary-release` R2 prune, and
+  `archive-inputs`, the `canary-release` R2 prune, `deploy-site` →
+  `publish-catalog-feeds`, and
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
   `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
@@ -553,7 +554,7 @@ merge:
 |---|---|---|
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
-| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
+| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. `publish-catalog-feeds` (`release-signing`) runs on `push` and dispatch on `main` (not `release`), so the scheduled skills-index refresh reaches the mirror too; only the newest such run uploads. It mirrors `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugins.json` and `plugin-stars.json` to R2 `api/`, then purges CDN77 with the release workflows' `cdn77 purge --since <run creation>`. Shared `pages` group, queued. |
 | `deploy-docs-vercel.yml`, **Deploy Docs (Vercel)** | `push: main` on `apps/docs/**`, itself; `workflow_dispatch` | Upstream `main` only (a branch dispatch is skipped before it can take the concurrency slot). Uploads `apps/docs` (no Git history, so no page dates) as the `hermes-docs` production deployment (`hermesagent.com/docs`) and lets Vercel build it, since Vercel's own builds receive the microfrontends routing and a CI token cannot read it. Signs in through the Vercel OIDC policy `hermes-agent-docs-main` (this repo's `main`, `hermes-docs` only). Fails when production does not serve the new deployment (usually an Instant Rollback) or the installation page does not answer 200. Job-level `docs-vercel-production` group; a newer pending run replaces an older one, since each deploys the tip of `main`. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
 
@@ -565,7 +566,7 @@ merge:
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
-| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
+| `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `hermes-assets.nousresearch.com/api/skills-index.json` (the copy clients read first) is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site** and **Deploy Docs (Vercel)**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
 | `codeql.yml` | Mondays 07:45 | dispatch; called by `codeql-canaries.yml` | CodeQL scan of Python, JS/TS, Actions and Rust. Results go to the Security tab. Then compares alert counts with the previous scan; a failed scheduled run opens an issue. Setup: `.github/codeql/README.md`. |
 | `codeql-canaries.yml` | Mondays 09:45 | PR (paths: the CodeQL setup), dispatch | Runs the `codeql.yml` scan with the detection canaries included, fails if a canary gives the wrong result, and uploads nothing. |

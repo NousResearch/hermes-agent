@@ -914,8 +914,8 @@ class TestUpdateBackupRecovery:
         assert (dest / "SKILL.md").read_text() == "# Old v1"
         # ...not be nested inside recycled stale-backup content.
         assert not (dest / "old-skill").exists()
-        # And no backup directory may linger.
-        assert not (skills_dir / "old-skill.bak").exists()
+        # An occupied .bak may be the user's only copy of something: kept, update refused.
+        assert (skills_dir / "old-skill.bak" / "SKILL.md").read_text() == "# stale junk from an earlier failure"
 
     def test_orphaned_backup_is_recovered_not_treated_as_deleted(self, tmp_path):
         """Crash between move and copytree must not lose the skill.

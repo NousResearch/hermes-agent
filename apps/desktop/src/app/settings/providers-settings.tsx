@@ -203,6 +203,7 @@ interface PortalOAuthPickerProps {
   disconnecting: null | string
   /** The caller already renders the group heading (Agent Settings' Accounts section). */
   embedded?: boolean
+  expiredRows: ReactNode
   featured: null | OAuthProvider
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
@@ -222,6 +223,7 @@ function PortalOAuthPicker({
   connected,
   disconnecting,
   embedded = false,
+  expiredRows,
   featured,
   onOpenKeys,
   onRemove,
@@ -250,6 +252,7 @@ function PortalOAuthPicker({
           <LocalModelsProviderRow onClick={onWantLocalModels} />
         </div>
       )}
+      {expiredRows}
       {connected.length > 0 && (
         <div className="portal-provider-row portal-provider-row-label">
           <span>{p.connected}</span>
@@ -360,8 +363,13 @@ function OAuthPicker({
   // The free tier holds a token but no account: it is never "connected"; the featured Nous row
   // names it (Nous · free tier) and offers the sign-in that keeps its connectors.
   const isConnected = providerSignedIn
-  const featured = ordered.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
-  const rest = featured ? ordered.filter(p => p.id !== FEATURED_ID) : ordered
+  // A known expired account needs a visible recovery, never a Connected badge or a hidden first sign-in.
+  const expiredRows = ordered.filter(p => p.status?.expired === true).map(provider => (
+    <ExpiredAccountRow key={provider.id} onSelect={select} provider={provider} />
+  ))
+  const active = ordered.filter(p => p.status?.expired !== true)
+  const featured = active.find(p => p.id === FEATURED_ID && !isConnected(p)) ?? null
+  const rest = featured ? active.filter(p => p.id !== FEATURED_ID) : active
   // Keep connected accounts grouped and always visible; only the unconnected
   // providers hide behind the disclosure, so the page leads with what's set up.
   // Both lists preserve `sortProviders` order (curated priority, then name).
@@ -377,6 +385,7 @@ function OAuthPicker({
         connected={connected}
         disconnecting={disconnecting}
         embedded={embedded}
+        expiredRows={expiredRows}
         featured={featured}
         onOpenKeys={onOpenKeys}
         onRemove={onRemove}
@@ -413,6 +422,7 @@ function OAuthPicker({
       {/* Slot #2 — the no-account path, matching onboarding. Behind the
           --local launch flag like every local-models surface. */}
       {$localModelsEnabled.get() && <LocalModelsProviderRow onClick={onWantLocalModels} />}
+      {expiredRows}
       {connected.length > 0 && (
         <>
           <GroupLabel>{p.connected}</GroupLabel>
@@ -453,6 +463,31 @@ function OAuthPicker({
         </Button>
       )}
     </section>
+  )
+}
+
+function ExpiredAccountRow({ onSelect, provider }: { onSelect: (provider: OAuthProvider) => void; provider: OAuthProvider }) {
+  const { t } = useI18n()
+  const email = connectedAccountEmail(provider)
+  const redesign = usePortalShell()
+
+  return (
+    <div className={redesign ? 'portal-provider-row' : 'px-3'}>
+      <div className="flex flex-wrap items-center justify-between gap-3 py-2.5">
+        <div className="min-w-0">
+          <div className="text-[length:var(--conversation-text-font-size)] font-semibold">{provider.name}</div>
+          <p className="mt-1 text-xs font-medium">
+            <span className="text-ds-warning">{t.shell.modelMenu.sessionExpired}</span>
+            {email && <span className="ms-2 wrap-anywhere">{email}</span>}
+          </p>
+          {provider.subtitle && <p className="mt-1 text-xs leading-5 text-muted-foreground">{provider.subtitle}</p>}
+          {provider.plan_notice && <p className="text-xs leading-5 text-muted-foreground">{provider.plan_notice}</p>}
+        </div>
+        <Button onClick={() => onSelect(provider)} size="sm" type="button" variant="outline">
+          {provider.sign_in_label || t.shell.modelMenu.poolUnavailable}
+        </Button>
+      </div>
+    </div>
   )
 }
 

@@ -399,7 +399,10 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                 from gateway.session_onboarding import ending_run_on_delete
                 commit = partial(ending_run_on_delete, store, ref.session_id, commit, persistence=store)
             try:
-                outcome = await asyncio.to_thread(commit)
+                from gateway.session_policy import protect_branch_secrets
+                # Branch publication below is synchronous from the moment the commit returns.
+                with protect_branch_secrets(authority, ref.session_id) if operation == 'branch' else nullcontext():
+                    outcome = await asyncio.to_thread(commit)
                 result, applied = outcome.result, not outcome.replayed
             finally:
                 if operation == 'compress':

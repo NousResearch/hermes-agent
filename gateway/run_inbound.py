@@ -181,6 +181,7 @@ class GatewayInboundMixin(
             with suppress(Exception):
                 _intake = self._intake_adapter_for(source)
             drop_rejected_route(_intake, source)  # a parked target is also refused to the sender
+            event._gateway_drop_reason = "profile_rejected"
             return None
 
         is_internal = bool(getattr(event, "internal", False))  # e.g. background-process notifications
@@ -200,6 +201,7 @@ class GatewayInboundMixin(
             and _is_slack_ignored_channel(_config, _chat_id, _slack_adapter)
         ):
             logger.info("Dropping Slack message from configured ignored channel %s", _chat_id)
+            event._gateway_drop_reason = "ignored_channel"
             return None
 
         # An admission the authority is executing is already ordered by its durable FIFO; parking it
@@ -212,6 +214,7 @@ class GatewayInboundMixin(
             and not executing_admission.get()
         ):
             self._queue_startup_restore_event(event)
+            event._gateway_accepted = True
             return None
 
         if is_internal:
@@ -224,6 +227,7 @@ class GatewayInboundMixin(
         self._scale_to_zero_note_real_inbound()
         dispatched = await self._hm_pre_gateway_dispatch_hook(event, source)
         if dispatched is None:
+            event._gateway_drop_reason = "plugin_skip"
             return None
         event = dispatched
         source = event.source
@@ -232,6 +236,7 @@ class GatewayInboundMixin(
         from gateway.profile_scope_prefetch import prefetched_profile_scopes
         async with prefetched_profile_scopes([self._authorization_home_for_source(source)]):
             if not self._is_user_authorized_for_source(source):
+                event._gateway_drop_reason = "unauthorized"
                 if source.user_id is None:
                     # No user identity (Telegram service messages, channel forwards, anonymous admin
                     # posts, sender_chat): can't be paired but may be authorized via a chat allowlist.
@@ -255,6 +260,7 @@ class GatewayInboundMixin(
             # The busy path charged this event on arrival; a drained follow-up must not pay twice.
             if not getattr(event, "_bot_loop_admitted", False) and not (
                     self._admit_bot_message_for_source(source) and self._admit_bot_chain(event)):
+                event._gateway_drop_reason = "bot_policy"
                 return None
             return event, source, False
 
@@ -1229,11 +1235,14 @@ class GatewayInboundMixin(
             return False, None
         _reply = await self._hm_pending_reply_intercepts(event, source, _quick_key)
         if _reply is not None:
+            event._gateway_accepted = True
             return True, _reply
         if not self._mute_drops(event):
             return False, None
-        if self._is_session_running(_quick_key):
-            await self._route_plaintext_approval_while_busy(event, _quick_key)
+        if self._is_session_running(_quick_key) and await self._route_plaintext_approval_while_busy(event, _quick_key):
+            event._gateway_accepted = True
+        else:
+            event._gateway_drop_reason = "muted"
         return True, None
 
     async def _hm_dispatch_idle_commands(
@@ -1336,9 +1345,11 @@ class GatewayInboundMixin(
         # A turn a slash command produced (``/queue yes``) is never live typing.
         if busy and (await self._route_plaintext_approval_while_busy(event, _quick_key)
                      or await self._hm_busy_preempt(event, source, _quick_key)):
+            event._gateway_accepted = True
             return True, None
         _consumed, _consumer_reply = await self._hm_post_admission_consume(event, source, _quick_key)
         if _consumed:
+            event._gateway_accepted = True
             return True, _consumer_reply
         if getattr(event, "_fifo_only", False) and event._stop_epoch != self._route_stop_epoch(_quick_key):
             return True, None  # a /stop or /new came after its command, as it clears the slot

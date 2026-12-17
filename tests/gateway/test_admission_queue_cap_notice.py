@@ -31,7 +31,9 @@ async def test_messaging_overflow_is_answered_with_a_queue_full_notice(tmp_path,
     with db:
         for n in range(ADMISSION_QUEUE_MAX):
             await _submit(authority, f'r{n}')
-        reply = await admit_message(authority, MessageEvent(text='overflow', source=authority.sessions['s'].source))
+        event = MessageEvent(text='overflow', source=authority.sessions['s'].source)
+        reply = await admit_message(authority, event)
+        assert (event.gateway_status, event.gateway_drop_reason) == ('RETRY', None)
         assert reply is not None and 'Too many messages' in reply, reply
         assert len(authority.persistence.admissions.list(session_id='s')) == ADMISSION_QUEUE_MAX
 

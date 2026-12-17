@@ -162,6 +162,7 @@ class MessageEvent:
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    _gateway_drop_reason: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
@@ -202,6 +203,21 @@ class MessageEvent:
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)
+
+    @property
+    def gateway_status(self) -> str:
+        """Transport disposition after handle_message returns. ACK transfers ownership
+        (including a scheduled task), DROP ends delivery, RETRY retains the input.
+        This is not a turn outcome. A later policy check cannot revoke admission.
+        """
+        if self._gateway_accepted:
+            return "ACK"
+        return "DROP" if self._gateway_drop_reason else "RETRY"
+
+    @property
+    def gateway_drop_reason(self) -> Optional[str]:
+        """Stable policy reason only for a terminal refusal before admission."""
+        return None if self._gateway_accepted else self._gateway_drop_reason
 
     def set_turn_origin(self, origin: Any) -> None:
         """Name the Hermes producer of this event's input; any value outside ``TURN_ORIGINS`` is none."""

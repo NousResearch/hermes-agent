@@ -19,6 +19,8 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, Dict, List, Optional
 
+from agent.phase_timing import Milestone, Phase, PhaseTiming
+
 logger = logging.getLogger(__name__)
 
 # Lowercased upstream headers captured per attempt for post-hoc analysis.
@@ -159,12 +161,13 @@ _PARKED_MAX = 512
 class TurnTrace:
     """Monotonic stamps for one turn's hops plus span notes (``*_ms``, ``rows``, ``agent``)."""
 
-    __slots__ = ("logged", "marks", "notes", "owner", "session_id", "t0")
+    __slots__ = ("logged", "marks", "notes", "owner", "phases", "session_id", "t0")
 
     def __init__(self, *, session_id: str = "", t0: Optional[float] = None) -> None:
         self.t0 = time.monotonic() if t0 is None else t0
         self.session_id, self.marks, self.notes, self.logged = session_id, {"received": self.t0}, {}, False
         self.owner: Any = None  # weakref to the agent whose conversation this turn is (bind_turn_trace)
+        self.phases = PhaseTiming(self.t0)
 
     def mark(self, hop: str, **notes: Any) -> TurnTrace:
         self.marks.setdefault(hop, time.monotonic())
@@ -185,14 +188,16 @@ class TurnTrace:
 
 
 @_best_effort()
-def turn_trace_begin(hop: str, *, session_id: str = "") -> None:
+def turn_trace_begin(hop: str, *, session_id: str = "", received: float | None = None) -> TurnTrace | None:
     """Stamp ``hop`` on the turn's trace, starting one now when the context has none, or only an
     earlier turn's (it already passed ``hop``): turns that skip the admission ledger get a line too."""
     trace = TURN_TRACE.get()
     if trace is None or hop in trace.marks:
-        trace = TurnTrace(session_id=session_id)
+        trace = TurnTrace(session_id=session_id, t0=received)
         TURN_TRACE.set(trace)
-    trace.mark(hop)
+    elif received is not None and received < trace.t0:
+        trace.t0 = trace.marks["received"] = trace.phases.received = received
+    return trace.mark(hop)
 
 
 @contextlib.contextmanager
@@ -225,6 +230,26 @@ def turn_trace_mark(hop: str, **notes: Any) -> None:
 def turn_trace_span(name: str, started: float, **notes: Any) -> None:
     if (trace := TURN_TRACE.get()) is not None:
         trace.span(name, started, **notes)
+
+
+def current_phase_timing() -> PhaseTiming | None:
+    trace = TURN_TRACE.get()
+    return trace.phases if trace is not None else None
+
+
+def phase_span(phase: Phase):
+    timing = current_phase_timing()
+    return timing.span(phase) if timing is not None else contextlib.nullcontext()
+
+
+def phase_mark(milestone: Milestone) -> None:
+    if (timing := current_phase_timing()) is not None:
+        timing.mark(milestone)
+
+
+def phase_response_ready(response: Any, agent_result: dict) -> None:
+    if response and (timing := current_phase_timing()) is not None:
+        timing.ready(completed=not bool(agent_result.get("interrupted") or agent_result.get("error")))
 
 
 @_best_effort()
@@ -284,6 +309,8 @@ def note_first_output(agent: Any, kind: str) -> None:
     if timing and "first_delta" not in timing:
         timing["first_delta"], timing["first_kind"] = time.monotonic(), kind
     trace = getattr(agent, "_api_turn_trace", None)
+    if isinstance(trace, TurnTrace) and kind == "text":
+        trace.phases.mark(Milestone.FIRST_STREAM_TEXT)
     if trace is None or trace.logged:
         return
     trace.logged = True

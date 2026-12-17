@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
+from agent.phase_timing import Milestone
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
 from gateway.platforms.base_auto_tts import report_voice_reply
@@ -668,8 +669,11 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         guild_id = self._voice_call_guild_for(event, event.source, adapter)
         play = getattr(adapter, "play_in_voice_channel", None)
         is_in_vc = getattr(adapter, "is_in_voice_channel", None)
+        timing = getattr(event, "_phase_timing", None)
         if guild_id and callable(play) and callable(is_in_vc) and is_in_vc(guild_id):
             for path in audio_paths:
+                if timing is not None:
+                    timing.mark(Milestone.FIRST_VOICE_SUBMITTED)
                 await play(guild_id, path)
             return
         if not callable(send_voice := getattr(adapter, "send_voice", None)):
@@ -680,5 +684,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         thread_meta = dict(self._thread_metadata_for_source(event.source, reply_anchor) or {})
         thread_meta["notify"] = True
         for path in audio_paths:
-            await send_voice(chat_id=event.source.chat_id, audio_path=path, reply_to=reply_anchor,
-                             metadata=thread_meta)
+            result = await send_voice(chat_id=event.source.chat_id, audio_path=path, reply_to=reply_anchor,
+                                      metadata=thread_meta)
+            if timing is not None and getattr(result, "success", False) is True:
+                timing.mark(Milestone.FIRST_VOICE_SUBMITTED)

@@ -114,6 +114,14 @@ Any other `${...}` reference falls through to the env-var lookup above.
 
 ## `tools` policy keys
 
+These optional policies use the **native** tool names as listed by the MCP server.
+
+| Key | Meaning |
+| --- | --- |
+| `lookup_cache` | Mapping of trusted, annotated read-only lookups to `ttl_seconds` (bounded to 900) and `invalidate_on` (native tool names). Reuses exact lookups in memory for the current connection and profile. A reconnect, failed call, or listed mutation invalidates the relevant entries. Requires a server without per-request identity headers or server-initiated sampling and elicitation. |
+| `parallel_by` | With `supports_parallel_tool_calls: true`, maps native tool names to ordered top-level resource ID arguments. Distinct resource keys can overlap on stdio or Streamable HTTP when sampling and elicitation are disabled. Repeated keys and calls without a usable resource key are serialized. Use the same key order for every tool touching the same resource. |
+| `verify_updates` | Maps an update tool in `parallel_by` to a read tool with the same resource keys. For gateway timing, a successful read must return the last key as `id` and match the changed fields from the update's `body`. A failed or unmatched read leaves verification pending. |
+
 | Key | Type | Meaning |
 |---|---|---|
 | `include` | string or list | Whitelist server-native MCP tools. Entries may be exact names or fnmatch-style globs (`*_radar_*`, `get_zones_*`) |

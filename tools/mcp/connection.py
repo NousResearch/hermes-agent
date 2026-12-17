@@ -30,6 +30,7 @@ from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
+from tools.mcp.fast_path import FastPathState
 from tools.mcp.structured_output import install_lenient_output_validation
 from tools.mcp.errors import (
     _MCP_HTTP_MAX_BODY_BYTES,
@@ -167,6 +168,7 @@ class MCPServerTask:
         self._auth_type: str = ""
         self._refresh_lock = asyncio.Lock()
         self._rpc_lock = asyncio.Lock()
+        self._fast_path = FastPathState()
         self._pending_refresh_tasks: set[asyncio.Task] = set()
         # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
         # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
@@ -189,6 +191,7 @@ class MCPServerTask:
 
     def _advance_generation(self) -> int:
         self._generation = getattr(self, "_generation", 0) + 1
+        self._fast_path.bind(None)
         return self._generation
 
     def mark_tool_call(self) -> None:

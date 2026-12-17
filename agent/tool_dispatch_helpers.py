@@ -182,9 +182,9 @@ def _peel_bridge_call(tool_name: str, function_args: dict) -> tuple[str, dict]:
         return tool_name, function_args
 
 
-def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, list[Path], bool] | None:
+def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[list[Path], bool, tuple] | None:
     """Classify one call for the planner: ``None`` = sequential barrier, else
-    ``(effective_name, scoped_paths, is_writer)`` (empty paths = unscoped parallel-safe)."""
+    ``(scoped_paths, is_writer, mcp_target)`` (empty reservations = unscoped parallel-safe)."""
     tool_name = tool_call.function.name
     if tool_name in _NEVER_PARALLEL_TOOLS:
         return None
@@ -206,9 +206,14 @@ def _batch_admission(tool_call, execution_cwd: Optional[Path]) -> tuple[str, lis
         return None
     if name in _PATH_SCOPED_TOOLS:
         scoped = _extract_parallel_scope_paths(name, args, execution_cwd=execution_cwd)
-        return (name, scoped, name in _PATH_SCOPED_WRITERS) if scoped else None
-    if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS or _is_mcp_tool_parallel_safe(name):
-        return name, [], False
+        return (scoped, name in _PATH_SCOPED_WRITERS, ()) if scoped else None
+    if name in _PARALLEL_SAFE_TOOLS or name in _PARALLEL_SAFE_BRIDGE_LOOKUPS:
+        return [], False, ()
+    if _is_mcp_tool_parallel_safe(name):
+        from tools.mcp.manager import mcp_parallel_target
+        target = mcp_parallel_target(name, args)
+        if target is not None:
+            return [], False, target
     return None
 
 
@@ -226,6 +231,7 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
     segments: list[tuple] = []
     current: list = []
     reserved_paths: list[tuple[Path, bool]] = []  # (canonical_path, is_writer) for the current run
+    reserved_targets: set[tuple] = set()
 
     def _extend_sequential(calls: list) -> None:
         if segments and segments[-1][0] == "sequential":
@@ -240,6 +246,7 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
         elif current:
             _extend_sequential(current)
         current, reserved_paths = [], []
+        reserved_targets.clear()
 
     for tool_call in tool_calls:
         admission = _batch_admission(tool_call, execution_cwd)
@@ -247,14 +254,16 @@ def _plan_tool_batch_segments(tool_calls, *, execution_cwd: Optional[Path] = Non
             _close_parallel()
             _extend_sequential([tool_call])
             continue
-        _name, scoped_paths, is_writer = admission
-        if any(
+        scoped_paths, is_writer, target = admission
+        if target in reserved_targets or any(
             (is_writer or existing_is_writer) and _paths_overlap(scoped_path, existing)
             for scoped_path in scoped_paths
             for existing, existing_is_writer in reserved_paths
         ):
             _close_parallel()
         reserved_paths.extend((p, is_writer) for p in scoped_paths)
+        if target:
+            reserved_targets.add(target)
         current.append(tool_call)
 
     _close_parallel()

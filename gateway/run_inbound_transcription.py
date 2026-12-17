@@ -10,6 +10,8 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from agent.phase_timing import Phase
+from agent.stream_diag import phase_span
 from gateway.run_common import _UNSET
 
 # Log-record parity with the origin module.
@@ -350,12 +352,13 @@ async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio
     adapters' group mention gate (``gateway.platforms.helpers.spoken_mention_clips``)."""
     if transcribe_audio is None:
         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
-    result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
-    if not result.get("success"):
-        fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
-        if fallback.get("success"):
-            logger.info("Configured STT failed for %s; recovered with local STT", path)
-            result = fallback
+    with phase_span(Phase.TRANSCRIPTION):
+        result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
+        if not result.get("success"):
+            fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
+            if fallback.get("success"):
+                logger.info("Configured STT failed for %s; recovered with local STT", path)
+                result = fallback
     if not result["success"]:
         logger.info("Voice transcription failed for %s: %s", path, result.get("error", "unknown error"))
         return None, GatewayInboundTranscriptionMixin._untranscribed_audio_note(path)

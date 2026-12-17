@@ -18,7 +18,7 @@ from tools.mcp import transport as _transport
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
 import time
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -39,6 +39,9 @@ from tools.mcp.errors import (
     _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
     _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
+from agent.phase_timing import Phase
+from agent.stream_diag import phase_span
+from tools.mcp.fast_path import LookupCachePolicy, Verification, lookup_key, resource_key, tool_policy
 from tools.mcp.policy import (
     RetrySafety,
     _RefusedRetry,
@@ -701,18 +704,21 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
 
 
 @asynccontextmanager
-async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
-    """Keep admission behind discovery, but release the RPC lock for safe HTTP calls.
+async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple, resource=None):
+    """Keep admission behind discovery and serialize overlapping resource calls.
 
     Sampling has server-wide tool-loop state and elicitation reads single-slot caller
     context/callbacks. Neither can safely serve overlapping calls. Check the actual
     transport on every attempt: a URL can use explicit or latched legacy SSE.
     """
+    state = getattr(server, "_fast_path", None)
     async with server._rpc_lock:
-        shared = (parallel and server._is_http() is True
+        shared = (parallel and (server._is_http() is True or (state is not None and resource is not None))
                   and server._config.get("transport") != "sse" and not server._sse_fallback
                   and server._elicitation is None and server._sampling is None)
         if not shared:
+            if state is not None:
+                await state.drain()
             server._pending_call_context = contextvars.copy_context()
             server._pending_call_callbacks = turn_callbacks
             try:
@@ -721,7 +727,27 @@ async def _tool_call_scope(server, parallel: bool, turn_callbacks: tuple):
                 server._pending_call_context = None
                 server._pending_call_callbacks = ()
             return
-    yield
+        if resource is not None and state is not None:
+            await state.reserve(resource)
+    try:
+        yield
+    finally:
+        if resource is not None and state is not None:
+            state.release(resource)
+
+
+def _fast_path_lookup(server, server_name: str, tool_name: str, args: dict, read_only: bool, *, for_model: bool):
+    state = getattr(server, "_fast_path", None)
+    if state is None or _server_key(server_name) != _resolve_server_key(server_name):
+        return None, None
+    rules = tool_policy(server._config, "lookup_cache")
+    # Interactive servers may return different data after soliciting input. An
+    # identity header may change the principal without changing the connection.
+    can_cache = (read_only and not server._config.get("identity_header")
+                 and server._elicitation is None and server._sampling is None)
+    policy = LookupCachePolicy.parse(rules.get(tool_name)) if can_cache else None
+    key = lookup_key(tool_name, args, _key_scope(_server_key(server_name)), policy, for_model=for_model) if policy else None
+    return state, key
 
 
 def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *, native_images: bool = False):
@@ -747,6 +773,11 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         with _store.lock:
             parallel = _server_key(server_name) in _store.parallel_safe
+        scopes = tool_policy(server._config, "parallel_by")
+        resource = resource_key(scopes.get(tool_name), args) if parallel else None
+        # A scoped tool whose identity could not be determined runs exclusively.
+        parallel = parallel and (not scopes or resource is not None)
+        state, cache_key = _fast_path_lookup(server, server_name, tool_name, args, read_only, for_model=native_images)
         image_paths: list[str] = []
         report = current_tool_progress()
 
@@ -763,22 +794,47 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             nonlocal reached_server
             statuses.clear()
             _TOOL_CALL_STATUSES.set(statuses)
-            async with _tool_call_scope(server, parallel, turn_callbacks), _track_inflight_rpc(
+            async with _tool_call_scope(server, parallel, turn_callbacks, resource), _track_inflight_rpc(
                     server, server_name, op, retry_safe=read_only):
                 _check_call_admission(server)
+                revision = -1
+                if state is not None:
+                    state.bind(server.session)
+                    if cache_key is not None and (cached := state.read(cache_key)) is not None:
+                        return cached
+                    revision = state.revision
+                verification = Verification.for_call(
+                    server._config, state, _key_scope(_server_key(server_name)), tool_name, resource, args, read_only,
+                ) if state is not None else None
                 prev_reached = reached_server
                 reached_server = True
                 try:
-                    result = await _call_tool_racing_stdio_death(
-                        server, server_name, tool_name, args, _on_progress if report is not None else None)
+                    with nullcontext() if read_only else phase_span(Phase.APPLY):
+                        result = await _call_tool_racing_stdio_death(
+                            server, server_name, tool_name, args, _on_progress if report is not None else None)
                 except Exception as exc:
+                    if state is not None:
+                        state.invalidate()
+                    if verification is not None:
+                        verification.finish("", error=True)
                     if _never_reached_server(exc) or 401 in statuses.values():
                         reached_server = prev_reached
                     raise
-            if getattr(server, "_mark_session_proven", None) is not None:
-                server._mark_session_proven()
-            image_paths.clear()
-            return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
+                if getattr(server, "_mark_session_proven", None) is not None:
+                    server._mark_session_proven()
+                image_paths.clear()
+                text = _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
+                failed = _result_is_error(text)
+                if verification is not None:
+                    verification.finish(text, error=failed)
+                if state is not None:
+                    if failed:
+                        state.invalidate()
+                    elif cache_key is not None and not image_paths:
+                        state.write(cache_key, text, revision=revision)
+                    elif not read_only:
+                        state.invalidate(tool_name)
+                return text
 
         def _on_failure(exc):
             _models._bump_server_error(server_name)

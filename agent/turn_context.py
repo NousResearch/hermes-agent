@@ -26,6 +26,7 @@ from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
 from agent.stream_diag import turn_trace_mark
+from tools.intent_routes import recognize_intent
 from agent.prompt_refresh import refresh_warm_prompt
 from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
@@ -1036,7 +1037,8 @@ def _collect_pre_llm_call_context(
 
 
 def _merge_gateway_notes(
-    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str
+    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, spoken_note: str,
+    quick_route_note: str = "",
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
     ephemeral system prompt stays byte-stable: the spoken-turn note, the gateway's staged notes, plugin go-live notices no
@@ -1046,7 +1048,7 @@ def _merge_gateway_notes(
     _turn_notes = "\n\n".join(
         part for part in (spoken_note, consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent)) if part
+                          consume_skills_index_note(agent), quick_route_note) if part
     )
     if not _turn_notes:
         return plugin_user_context
@@ -1087,6 +1089,16 @@ def _memory_query_text(original_user_message: Any) -> str:
     if isinstance(original_user_message, (str, list)):
         return flatten_message_text(original_user_message)
     return ""
+
+
+def _quick_route_note(agent: Any, user_message: Any) -> str:
+    intent = recognize_intent(_memory_query_text(user_message))
+    if intent is None:
+        return ""
+    from tools.deferral import load_config_readonly, session_tool_names
+
+    routes = load_config_readonly().quick_routes
+    return routes.guidance(intent, set(session_tool_names(getattr(agent, "tools", None) or ())))
 
 
 def _previous_user_message_text(conversation_history: Optional[list[Any]]) -> str:
@@ -1457,7 +1469,8 @@ def build_turn_context(
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(
-        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note
+        agent, messages, current_turn_user_idx, plugin_user_context, spoken_reply_note,
+        "" if plugin_block_message else _quick_route_note(agent, original_user_message),
     )
 
     _bind_interrupt_scope(agent, ra)

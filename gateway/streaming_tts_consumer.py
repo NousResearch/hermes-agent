@@ -16,6 +16,8 @@ import queue
 import threading
 from typing import Any, Dict, Optional
 
+from agent.phase_timing import Milestone
+from agent.stream_diag import phase_mark
 from gateway.platforms.base import AudioFormat, StreamingTTSHandle
 
 logger = logging.getLogger("gateway.streaming_tts_consumer")
@@ -209,6 +211,7 @@ class StreamingTTSConsumer:
             await self._adapter.write_streaming_tts(handle, chunk)
             if not was_audible:
                 handle.audible = self._suppress_whole_file = True
+                phase_mark(Milestone.FIRST_VOICE_SUBMITTED)
 
     async def _safe_abort(self, reason: str) -> None:
         """Abort the adapter stream, swallowing errors (idempotent)."""

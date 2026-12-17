@@ -1,0 +1,197 @@
+"""Bounded peer wakes: one child of an owner asks a FINISHED sibling a follow-up, through the owner.
+
+A peer never resumes its sibling directly. The owner approves a ``(requester -> target)`` edge between two of its
+own children (``approve_peer_edge``); a request over that edge (``request_peer_wake``) lands in the owner's inbox
+for the target, and the inbox is drained (``flush_peer_wake``) into ONE ``delegate_task(action='continue')`` run as
+the owner (``continuation.continue_subagent``), so ownership, closed-chat, pause, depth, capacity, durable-claim and
+route checks are exactly the owner's continue. Bounds:
+
+- coalescing: requests that arrive before the drain share one follow-up, each question labelled with its asker;
+  a target that is running again is steered instead;
+- chain cap: a child that was itself woken by peers carries its hop count and may not wake further peers past
+  ``delegation.peer_wake.max_hops`` (default 1: a woken child cannot wake anyone);
+- budget: at most ``delegation.peer_wake.max_wakes_per_target`` peer wakes per target per owner;
+- closed targets: only a child whose durable record says it finished NORMALLY (``completed``) and has not expired
+  can be woken. Stopped, dismissed, superseded or expired children stay closed; only their owner may continue them.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import json
+import logging
+import threading
+import weakref
+from dataclasses import dataclass, field
+from typing import Any, Optional
+
+from tools.registry import tool_error
+
+logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
+
+_DEFAULTS = {"coalesce_seconds": 2.0, "max_hops": 1, "max_wakes_per_target": 3}
+
+
+@dataclass
+class _Inbox:
+    questions: list[tuple[str, str]] = field(default_factory=list)  # (asker subagent_id, question)
+    hops: int = 1  # hop count the woken run carries
+    timer: Optional[threading.Timer] = None
+
+
+@dataclass
+class _OwnerState:
+    edges: set[tuple[str, str]] = field(default_factory=set)
+    inboxes: dict[str, _Inbox] = field(default_factory=dict)
+    wakes: dict[str, int] = field(default_factory=dict)
+
+
+_lock = threading.Lock()
+_owners: weakref.WeakKeyDictionary[Any, _OwnerState] = weakref.WeakKeyDictionary()
+
+
+def _settings() -> dict[str, float]:
+    from agent.subagents.config import _load_config
+    raw = _load_config().get("peer_wake")
+    out = dict(_DEFAULTS)
+    for key, default in _DEFAULTS.items():
+        try:
+            out[key] = max(0, type(default)(raw.get(key, default))) if isinstance(raw, dict) else default
+        except (TypeError, ValueError):
+            out[key] = default
+    return out
+
+
+def _state(owner: Any) -> _OwnerState:
+    with _lock:
+        return _owners.setdefault(owner, _OwnerState())
+
+
+def _owned(sid: str, owner: Any) -> bool:
+    from agent.subagents.registry import (
+        _active_subagents, _active_subagents_lock, _owns_subagent_record, _recent_subagents,
+    )
+    with _active_subagents_lock:
+        record = _active_subagents.get(sid) or _recent_subagents.get(sid)
+    return record is not None and _owns_subagent_record(record, owner)
+
+
+def _closed(sid: str, owner: Any) -> Optional[str]:
+    """None when *sid* finished normally and is still retained; else why a peer may not wake it."""
+    from agent.subagents.resumable import finished_state
+    state = finished_state(owner, sid)
+    if state is None or state == "expired":
+        return f"Subagent '{sid}' is no longer retained (expired or unknown); peers cannot wake it."
+    if state != "completed":
+        return f"Subagent '{sid}' is {state}, not finished normally; only its owner can continue it."
+    return None
+
+
+def _owner_of(requester: Any) -> Any:
+    ref = getattr(requester, "_delegate_parent_ref", None)
+    return ref() if callable(ref) else None
+
+
+def approve_peer_edge(owner: Any, requester_sid: str, target_sid: str) -> Optional[str]:
+    """Let *requester_sid* ask *target_sid* follow-ups. Both must be children of *owner*. None, or the refusal."""
+    requester_sid, target_sid = (requester_sid or "").strip(), (target_sid or "").strip()
+    if not requester_sid or not target_sid or requester_sid == target_sid:
+        return "A peer edge needs two different subagent ids."
+    for sid in (requester_sid, target_sid):
+        if not _owned(sid, owner):
+            return f"Subagent '{sid}' is not a child of this conversation."
+    st = _state(owner)
+    with _lock:
+        st.edges.add((requester_sid, target_sid))
+    return None
+
+
+def _labelled(questions: list[tuple[str, str]]) -> str:
+    if len(questions) == 1:
+        asker, text = questions[0]
+        return f"Follow-up question from peer subagent {asker}:\n\n{text}"
+    parts = [f"[{n}] from peer subagent {asker}:\n{text}" for n, (asker, text) in enumerate(questions, 1)]
+    return "Follow-up questions from peer subagents; answer each one, by number:\n\n" + "\n\n".join(parts)
+
+
+def request_peer_wake(requester: Any, target_sid: Optional[str], message: Optional[str]) -> str:
+    """A child asks a sibling a question over an approved edge (``delegate_task(action='ask_peer')``)."""
+    from agent.subagents.registry import steer_subagent
+    target_sid, text = (target_sid or "").strip(), (message or "").strip()
+    asker = getattr(requester, "_subagent_id", None)
+    owner = _owner_of(requester)
+    if not isinstance(asker, str) or not asker or owner is None:
+        return tool_error("action='ask_peer' is only available to a subagent whose owner is still running.")
+    if not target_sid or not text:
+        return tool_error("action='ask_peer' requires subagent_id (the peer) and a non-empty 'message'.")
+    cfg, st = _settings(), _state(owner)
+    with _lock:
+        approved = (asker, target_sid) in st.edges
+    if not approved:
+        return tool_error(f"Your owner has not approved asking subagent '{target_sid}'.")
+    hops = getattr(requester, "_peer_wake_hops", 0)
+    hops = hops if isinstance(hops, int) and not isinstance(hops, bool) else 0
+    if hops >= cfg["max_hops"]:
+        return tool_error(f"Peer chain limit reached (hops={hops}, delegation.peer_wake.max_hops="
+                          f"{cfg['max_hops']}). Put the question in your final answer instead.")
+    if steer_subagent(target_sid, _labelled([(asker, text)])):  # running again: no wake needed
+        return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "steered"})
+    if refusal := _closed(target_sid, owner):
+        return tool_error(refusal)
+    with _lock:
+        if st.wakes.get(target_sid, 0) >= cfg["max_wakes_per_target"]:
+            return tool_error(f"Subagent '{target_sid}' was already woken by peers "
+                              f"{st.wakes[target_sid]} time(s) (delegation.peer_wake.max_wakes_per_target).")
+        inbox = st.inboxes.setdefault(target_sid, _Inbox())
+        inbox.questions.append((asker, text))
+        inbox.hops = max(inbox.hops, hops + 1)
+        queued_with = len(inbox.questions) - 1
+        if inbox.timer is None:
+            ctx = contextvars.copy_context()  # the owner's session binding rides into the child's context
+            inbox.timer = threading.Timer(cfg["coalesce_seconds"], ctx.run, (flush_peer_wake, owner, target_sid))
+            inbox.timer.daemon = True
+            inbox.timer.start()
+    return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "queued",
+                       "coalesced_with": queued_with,
+                       "note": "Your owner runs one follow-up for all queued questions; the answer reaches your "
+                               "owner as a normal completion."})
+
+
+def handle_peer_action(action: str, subagent_id: Optional[str], message: Optional[str], agent: Any) -> str:
+    """``delegate_task`` entry: ``approve_peer`` (owner; ``subagent_id`` = target, ``message`` = comma-separated
+    requester ids) and ``ask_peer`` (child; ``subagent_id`` = target, ``message`` = the question)."""
+    if action == "ask_peer":
+        return request_peer_wake(agent, subagent_id, message)
+    target = (subagent_id or "").strip()
+    requesters = [r.strip() for r in (message or "").split(",") if r.strip()]
+    if not target or not requesters:
+        return tool_error("action='approve_peer' requires subagent_id (the peer to be asked) and 'message' "
+                          "(comma-separated subagent ids allowed to ask it).")
+    for requester in requesters:
+        if err := approve_peer_edge(agent, requester, target):
+            return tool_error(err)
+    return json.dumps({"action": "approve_peer", "subagent_id": target, "status": "approved",
+                       "requesters": requesters})
+
+
+def flush_peer_wake(owner: Any, target_sid: str) -> Optional[str]:
+    """Drain *target_sid*'s inbox into one owner continue (or a steer, if it is running). The tool result, or None."""
+    from agent.subagents.continuation import continue_subagent
+    from agent.subagents.registry import steer_subagent
+    st = _state(owner)
+    with _lock:
+        inbox = st.inboxes.pop(target_sid, None)
+        if inbox is None or not inbox.questions:
+            return None
+        if inbox.timer is not None:
+            inbox.timer.cancel()
+        st.wakes[target_sid] = st.wakes.get(target_sid, 0) + 1
+    text = _labelled(inbox.questions)
+    if steer_subagent(target_sid, text):
+        return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "steered"})
+    if refusal := _closed(target_sid, owner):  # stopped or expired while the requests waited
+        logger.info("peer wake of %s dropped: %s", target_sid, refusal)
+        return tool_error(refusal)
+    result = continue_subagent(target_sid, text, owner, background=True, peer_hops=inbox.hops)
+    logger.info("peer wake of %s for %d question(s): %s", target_sid, len(inbox.questions), result[:200])
+    return result

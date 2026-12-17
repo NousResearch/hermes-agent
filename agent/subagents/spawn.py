@@ -640,6 +640,9 @@ def delegate_task(
     if normalized_action == "continue":
         from agent.subagents.continuation import continue_subagent
         return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False))
+    if normalized_action in ("ask_peer", "approve_peer"):
+        from agent.subagents.peer_wake import handle_peer_action
+        return handle_peer_action(normalized_action, subagent_id, message, parent_agent)
     if normalized_action in _CONTROL_ACTIONS:
         return _handle_control_action(normalized_action, subagent_id, message, parent_agent)
     if normalized_action and normalized_action != "spawn":

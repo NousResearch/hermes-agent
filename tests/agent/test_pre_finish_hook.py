@@ -78,7 +78,8 @@ def test_pre_finish_continues_text_turn_without_edits(agent, hooks):
     result = agent.run_conversation("draw the flow")
 
     assert calls["pre_verify"] == []
-    assert calls["pre_finish"] == [(BROKEN, [], 0), (FIXED, [], 1)]
+    # agent.max_finish_nudges defaults to 1: the revised answer is not sent back again.
+    assert calls["pre_finish"] == [(BROKEN, [], 0)]
     assert seen[1][-1] == {"role": "user", "content": HINT}
     assert result["final_response"] == FIXED
     assert HINT not in [m.get("content") for m in result["messages"]]
@@ -103,7 +104,10 @@ def test_pre_verify_and_pre_finish_share_max_verify_nudges(agent, hooks):
         return answer(api_kwargs)
 
     agent._interruptible_api_call = edit_then_answer
-    with patch("agent.verify_hooks.max_verify_nudges", return_value=3):
+    with (
+        patch("agent.verify_hooks.max_verify_nudges", return_value=3),
+        patch("agent.verify_hooks.max_finish_nudges", return_value=3),
+    ):
         result = agent.run_conversation("fix the flow")
 
     edited = ["src/app.py"]
@@ -114,3 +118,35 @@ def test_pre_verify_and_pre_finish_share_max_verify_nudges(agent, hooks):
     ]
     assert len(seen) == 4
     assert result["final_response"] == "four"
+
+
+def test_pre_finish_is_bounded_visible_and_yields_to_stop(agent, hooks):
+    calls, statuses = [], []
+    agent._emit_status = statuses.append
+
+    def always(attempt, **_kw):
+        calls.append(attempt)
+        return {"action": "continue", "message": "Add a source link for each claim."}
+
+    hooks["pre_finish"] = [always]
+    seen = _script(agent, ["no sources", "with sources", "again"])
+
+    result = agent.run_conversation("summarize the paper")
+
+    # Default agent.max_finish_nudges = 1: one extra pass, shown with its reason, then the answer stands.
+    assert len(seen) == 2 and result["final_response"] == "with sources"
+    assert statuses == ["↻ Checking the answer again (1/1): Add a source link for each claim."]
+
+    # An explicit stop wins: the hook is not consulted and the draft finishes as is.
+    calls.clear()
+    answer = agent._interruptible_api_call
+
+    def stopped(api_kwargs):
+        reply = answer(api_kwargs)
+        agent._interrupt_requested = True
+        return reply
+
+    agent._interruptible_api_call = stopped
+    seen.clear()
+    agent.run_conversation("summarize it again")
+    assert calls == [] and len(seen) == 1

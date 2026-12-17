@@ -195,8 +195,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # creative UI work (no broad tsc/lint/test before visual approval) and clean-diff
         # expectations. false = keep the evidence nudge terse.
         "verify_guidance": True,
-        # Max consecutive `pre_verify` "continue" nudges per turn (hooks can't trap the loop).
-        "max_verify_nudges": 3,
+        # Max hook "continue" nudges per turn (no trapped loop); pre_finish may use max_finish_nudges.
+        "max_verify_nudges": 3, "max_finish_nudges": 1,
         # Verification closure: after code edits in a workspace, refuse a final answer until fresh
         # verification evidence exists or the agent explains why it can't check (bounded loop,
         # passive ledger). False (default) because the nudges proved more noise than signal; true =

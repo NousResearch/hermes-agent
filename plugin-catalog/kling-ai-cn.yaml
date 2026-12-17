@@ -1,0 +1,18 @@
+name: kling-ai-cn
+title: Kling AI CN (可灵 AI 国内版)
+repo: https://github.com/klingai-developer/kling-ai-hermes-plugin-cn
+sha: d6a492593a55c39e83374d8803bf8d12407bcd5f
+version: "1.5.2"
+description: "Generate and edit images, create videos (including Kling 4.5 Preview and draft_to_final_video), generate and edit audio, manage Elements and saved voices, use motion control, and track tasks through Kling AI's official China remote MCP server (Streamable HTTP at https://klingai.com/mcp/plugin, OAuth 2.1 sign-in with China account, no keys in config). Bundles four skills: kling-ai, kling-ai-generate-image, kling-ai-generate-video, and kling-ai-generate-audio. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration and Markdown only. Disclosure — hosted-only connector with no local code; every tool call goes to klingai.com using the user's OAuth token, and media generation calls consume Kling China account credits. The package marks the kling-ai-cn server untrusted so Hermes asks before write-capable generation calls. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: klingai-developer
+tier: community
+category: tools
+docs_url: https://klingai.com/app/mcp/guide
+requires_hermes: ">=1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

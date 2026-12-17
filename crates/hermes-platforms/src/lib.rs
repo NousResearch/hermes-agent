@@ -1,7 +1,7 @@
 //! `hermes-platforms`: production-grade, pure-Rust adapters for extended chat
 //! platforms.
 //!
-//! The crate ships four adapters on top of the shared
+//! The crate ships five adapters on top of the shared
 //! [`hermes_gateway::PlatformAdapter`] contract:
 //!
 //! - [`whatsapp`]: WhatsApp Cloud API (Graph API `v21.0`) with webhook
@@ -14,7 +14,10 @@
 //!   strictly validated topics, and chunked plain-text publishing;
 //! - [`matrix`]: self-hosted Matrix Client-Server `m.room.message` delivery
 //!   with strictly validated room ids, SSRF-validated homeserver URLs, and
-//!   chunked sends under unique transaction ids.
+//!   chunked sends under unique transaction ids;
+//! - [`mattermost`]: self-hosted Mattermost REST API v4 post delivery with
+//!   strictly validated channel ids, SSRF-validated server URLs, optional
+//!   thread replies, and chunked JSON sends.
 //!
 //! [`delivery`] provides the shared outbound plumbing: UTF-8-boundary-safe
 //! text chunking, a bounded idempotent delivery ledger, and a media sniffer
@@ -39,6 +42,8 @@
 pub mod delivery;
 /// Self-hosted Matrix Client-Server outbound adapter.
 pub mod matrix;
+/// Self-hosted Mattermost REST API v4 outbound adapter.
+pub mod mattermost;
 pub mod msgraph;
 /// Self-hosted ntfy notification adapter.
 pub mod ntfy;
@@ -63,6 +68,7 @@ pub use delivery::{
     write_long_reply_attachment,
 };
 pub use matrix::{MatrixAdapter, MatrixConfig};
+pub use mattermost::{MattermostAdapter, MattermostConfig};
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
 pub use ntfy::{NtfyAdapter, NtfyConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};

@@ -1030,14 +1030,18 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
         enabled_toolsets = _composite_toolsets(toolset_names, platform, explicitly_configured)
 
     _recover_platform_native_toolsets(enabled_toolsets, platform, skip=configurable_keys | plugin_ts_keys | platform_default_keys)
-    if plugin_ts_keys:
+    # An explicitly saved empty list means zero toolsets with no plugin toolset merge
+    # (#171901) either: a plugin installed later must not widen a surface that was
+    # closed on purpose. Keep one flag so every "empty means empty" check agrees.
+    explicit_empty = explicitly_configured and not toolset_names
+    if plugin_ts_keys and not explicit_empty:
         enabled_toolsets |= _enabled_plugin_toolsets(config, platform, toolset_names, plugin_ts_keys, scoped)
 
     # Explicit non-configurable entries (custom toolsets, MCP server names) pass through.
     explicit_passthrough = {ts for ts in toolset_names if ts not in explicit_known_keys and ts not in platform_default_keys}
     # An explicitly saved empty list means zero toolsets with no MCP merge
     # (#82010); falling through to every enabled server would be fail-open.
-    if not (explicitly_configured and not toolset_names):
+    if not explicit_empty:
         enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even

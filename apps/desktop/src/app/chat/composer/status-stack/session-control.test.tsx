@@ -289,9 +289,19 @@ describe('ComposerStatusStack session-control UI', () => {
       expect(resumeSession).toHaveBeenCalledWith('incoming', true, owner)
       expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
       expect(mockRefreshSessionControl).not.toHaveBeenCalled()
-      act(() => setSelectedStoredSessionId('incoming'))
+      act(() => {
+        setSelectedStoredSessionId('incoming')
+        $todosBySession.set({ [SID]: [{ id: 'contrast', content: 'Check contrast', status: 'in_progress' }] })
+      })
       view.rerender(<Chat route="incoming" runtime={SID} />)
       expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+      expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
+
+      // The picker queues a resume even when it just fronts an existing tile.
+      act(() => requestSessionResume('other-tile'))
+      view.rerender(<Chat route="incoming" runtime={SID} />)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(screen.getByRole('button', { name: /Tasks 0\/1/ })).toBeTruthy()
       view.rerender(<Chat route="settings" runtime={SID} />)
       view.rerender(<Chat route="incoming" runtime={SID} />)
       expect(resumeSession).toHaveBeenCalledTimes(1)

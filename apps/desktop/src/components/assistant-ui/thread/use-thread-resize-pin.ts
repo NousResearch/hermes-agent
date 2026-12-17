@@ -12,6 +12,7 @@ import {
 } from '@/store/thread-scroll'
 
 import type { ReaderHold } from './use-reader-hold'
+import { STICKY_PROMPT_CLIP_REMEASURE_EVENT } from './use-sticky-prompt-clip'
 
 interface ResizePinContext {
   isSelecting: (el: HTMLElement) => boolean
@@ -301,6 +302,7 @@ export function useThreadResizePin({
 
         if (el.scrollTop !== beforeWrite) {
           ownPinnedScrollTop = el.scrollTop
+          el.dispatchEvent(new Event(STICKY_PROMPT_CLIP_REMEASURE_EVENT))
         }
       }
 

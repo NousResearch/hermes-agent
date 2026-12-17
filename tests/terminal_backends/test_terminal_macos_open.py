@@ -240,7 +240,8 @@ def test_app_name_is_passed_to_osascript_as_an_argument(tmp_path, app_name, type
         # the AppleScript program text.
         assert not any("Quoted" in script for script in scripts), argv
         for rung in named:
-            if any(rung in script for script in scripts) and app_name in arguments:
+            if any(rung in script for script in scripts):
+                assert arguments == [app_name], argv
                 named[rung] += 1
     assert all(named.values()), (named, calls)
 

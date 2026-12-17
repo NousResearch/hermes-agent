@@ -255,6 +255,12 @@ PROMPT = 'HERMES_EPHEMERAL_SYSTEM_PROMPT'  # kept by the rules of a client the g
 
 
 SECRET = 'sk-never-echoed-4f2a'
+# An alias deriving ``provider`` against a retry sending it (either way): only the owner's provenance differs.
+ROUTE_DERIVED_CASES = [
+    ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom'}, 'provider'),
+    ({'model': 'same-name', 'provider': 'custom'}, {'model': 'same-name'}, 'provider'),
+    ({'model': 'same-name'}, {'model': 'same-name', 'provider': 'custom', 'project_id': None}, 'project_id, provider'),
+]
 
 
 @pytest.mark.asyncio
@@ -266,6 +272,7 @@ SECRET = 'sk-never-echoed-4f2a'
     ({'model': 'm', 'project_id': None}, {'model': 'm'}, 'project_id'),
     ({'model': 'm'}, {'model': 'n', 'project_id': None, 'base_url': f'http://{SECRET}.invalid/v1'},
      'base_url, model, project_id'),
+    *ROUTE_DERIVED_CASES,
 ])
 async def test_a_refused_retry_names_every_changed_field_and_no_value(owner, first, second, changed):
     """The refusal is the client's only clue (#167404): it names each divergent key, an explicit
@@ -280,19 +287,23 @@ async def test_a_refused_retry_names_every_changed_field_and_no_value(owner, fir
 
 
 @pytest.mark.asyncio
-async def test_a_refused_overlapping_retry_names_what_changed_too(owner):
+@pytest.mark.parametrize('first, second, changed', [
+    ({'model': 'same-name', 'client_env': {PROMPT: 'P'}}, {'model': 'other-model', 'client_env': {PROMPT: 'Q'}},
+     'model, model_requested, client_env'),
+    *ROUTE_DERIVED_CASES,
+])
+async def test_a_refused_overlapping_retry_names_what_changed_too(owner, first, second, changed):
     """Both attempts staged before either commits: the losing commit names the fields as a
     sequential retry does, not a bare ``invalid_params`` (#167404)."""
     from persistence.core.errors import AuthorityRefusal
     home, authority, connection = owner
-    first = _stage(authority, connection, _params(home, model='same-name', client_env={PROMPT: 'P'}))
-    second = _stage(authority, connection, _params(home, model='other-model', client_env={PROMPT: 'Q'}))
+    first = _stage(authority, connection, _params(home, **first))
+    second = _stage(authority, connection, _params(home, **second))
     _commit(authority, first)
     with pytest.raises(AuthorityRefusal) as refused:
         _commit(authority, second)
     assert (refused.value.reason, refused.value.field) == ('invalid_params', 'request_id')
-    assert refused.value.detail == (
-        'a resumed request_id must carry the same frozen request; changed: model, model_requested, client_env')
+    assert refused.value.detail == f'a resumed request_id must carry the same frozen request; changed: {changed}'
 
 
 @pytest.mark.asyncio

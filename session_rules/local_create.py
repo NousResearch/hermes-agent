@@ -101,9 +101,24 @@ def _changed_request_fields(saved_json: str, retry_json: str) -> list[str]:
     # client sent: naming it would send it chasing a value a retry cannot set. An explicit ``null``
     # differs from an omitted key (the policy keeps both), so absence is its own value.
     missing = object()
-    keys = sorted(key for key in set(saved) | set(retry)
-                  if key != 'route_derived' and saved.get(key, missing) != retry.get(key, missing))
-    return keys or ['request']
+    keys = {key for key in set(saved) | set(retry)
+            if key != 'route_derived' and saved.get(key, missing) != retry.get(key, missing)}
+    # A route field the owner derived on one side and the client sent on the other (an alias's
+    # ``provider`` sent explicitly) differs only in that provenance: name the field itself.
+    keys |= _sent_vs_derived(saved_json, retry_json) | _sent_vs_derived(retry_json, saved_json)
+    return sorted(keys) or ['request']
+
+
+def _derived_names(request: dict) -> set[str]:
+    """The recognised route fields a frozen request's ``route_derived`` says the owner filled."""
+    derived = request.get('route_derived')
+    return {name for name in derived if name in ('provider', 'base_url')} if isinstance(derived, list) else set()
+
+
+def _sent_vs_derived(derived_json: str, sent_json: str) -> set[str]:
+    """Route fields the owner derived in one request that the client sent itself in the other."""
+    derived, sent = json.loads(derived_json), json.loads(sent_json)
+    return {name for name in _derived_names(derived) - _derived_names(sent) if name in sent}
 
 
 def same_create_request(saved_json, retry_json):

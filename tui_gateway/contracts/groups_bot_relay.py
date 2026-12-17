@@ -610,6 +610,8 @@ class RelayAgentRow(Params):
     title: str | None = None
     description: str | None = None
     online: bool | None = None
+    #: Hash of the machine the connection reaches; rows of several Desktops that agree are one target.
+    install: str | None = None
     model_config = Params.model_config | {"extra": "allow"}
 
 

@@ -169,6 +169,84 @@ def test_one_name_published_by_two_desktops_is_ambiguous_not_a_guess(root):
     assert bot_relay.resolve_remote_target("hermes", only_a)["title"] == "A's Mac"
 
 
+def test_a_desktop_that_starts_naming_itself_keeps_its_targets_addressable(root):
+    """A Desktop update is the ordinary way a publisher changes: the old build synced with no
+    identity, the new one syncs the same fleet with one. The unowned copy must not make every
+    target a duplicate of itself."""
+    bot_relay.write_remote_roster(root, _rows())
+    bot_relay.write_remote_roster(root, _rows(), DESKTOP_A)
+
+    roster = bot_relay.read_remote_roster(root)
+
+    assert [(r["connection_id"], r["desktop"]) for r in roster] == [("cloud-1", DESKTOP_A), ("ssh-vps", DESKTOP_A)]
+    assert bot_relay.resolve_remote_target("researcher", roster)["connection_id"] == "ssh-vps"
+
+
+def test_two_desktops_reaching_one_machine_share_the_target(root):
+    """One person's laptop and desktop both register the team's cloud box as `cloud-1`. The rows
+    carry the same machine hash, so the bots see one agent and either Desktop may deliver to it;
+    the same id over two different machines stays a refusal."""
+    row = {**_rows()[0], "install": "c" * 32}
+    bot_relay.write_remote_roster(root, [row], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [row], DESKTOP_B)
+
+    target = bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+
+    assert env["target_desktops"] == [DESKTOP_A, DESKTOP_B]
+    assert bot_relay.claim_pending_envelopes(root, "d" * 32) == []
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_B)] == [env["id"]]
+    # Claimed, it is B's alone: A naming the sender's connection its own way would be refused as a
+    # different admission of the same id, and could report that before B's delivery answers.
+    assert bot_relay.claim_pending_envelopes(root, DESKTOP_A) == []
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_B)] == [env["id"]]
+
+    bot_relay.write_remote_roster(root, [{**row, "install": "e" * 32}], DESKTOP_B)
+    assert bot_relay.resolve_remote_target("hermes@cloud-1", bot_relay.read_remote_roster(root)) == "ambiguous"
+
+
+def test_a_desktop_that_stopped_syncing_leaves_the_roster(root, monkeypatch):
+    """Rows are only ever replaced by their own publisher, so a Desktop that closed for good (or
+    was reinstalled under a new identity) would otherwise be listed forever, and messages to its
+    agents would queue where nobody may drain them."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(bot_relay.time, "time", lambda: now[0])
+    bot_relay.write_remote_roster(root, [_local_row("A's Mac")], DESKTOP_A)
+    bot_relay.write_remote_roster(root, [_rows()[1]], DESKTOP_B)
+
+    now[0] += bot_relay.ROSTER_FRESH_SECONDS - 1
+    bot_relay.write_remote_roster(root, [_rows()[1]], DESKTOP_B)
+    assert len(bot_relay.read_remote_roster(root)) == 2
+
+    now[0] += 2
+    bot_relay.write_remote_roster(root, [_rows()[1]], DESKTOP_B)
+    assert [r["desktop"] for r in bot_relay.read_remote_roster(root)] == [DESKTOP_B]
+
+
+def test_a_profile_named_roster_holding_its_turn_lock_does_not_stall_the_sync(root):
+    """`locks/` holds one turn lock per profile name, held for a whole turn; the roster's own lock
+    must not be a name a profile can take."""
+    with bot_relay.acquire_turn_lock(root, "roster", timeout_seconds=1):
+        assert bot_relay.write_remote_roster(root, _rows(), DESKTOP_A) == 2
+
+
+def test_a_claim_its_desktop_abandoned_still_times_out_for_the_sender(root, monkeypatch):
+    """Desktop A claims its envelope and never comes back. Another Desktop must not deliver it,
+    but its drain still settles the wait, or the sender's waiter never learns."""
+    now = [1_000_000.0]
+    monkeypatch.setattr(bot_relay.time, "time", lambda: now[0])
+    bot_relay.write_remote_roster(root, [_local_row("A's Mac")], DESKTOP_A)
+    target = bot_relay.resolve_remote_target("hermes", bot_relay.read_remote_roster(root))
+    env = bot_relay.enqueue_envelope(root, target=target, message="hi", sender_profile="ops", sender_handle="ops")
+    assert [e["id"] for e in bot_relay.claim_pending_envelopes(root, DESKTOP_A)] == [env["id"]]
+
+    now[0] += bot_relay.REPLY_WAIT_SECONDS + 1
+    assert bot_relay.claim_pending_envelopes(root, DESKTOP_B) == []
+
+    reply = json.loads((bot_relay.relay_root(root) / bot_relay.REPLIES_DIR / f"{env['id']}.json").read_text())
+    assert reply["reason"] == "delivery_timeout"
+
+
 # ── outbox / replies ─────────────────────────────────────────────────────────
 
 
@@ -468,6 +546,41 @@ def test_relay_route_ambiguous_target_errors_with_forms(tmp_path, monkeypatch):
     # connection-qualified form goes through
     out2 = json.loads(message_agent_tool(target="scout@ssh-vps", message="hi", agent=agent))
     assert out2.get("status") == "queued"
+
+
+def test_two_desktops_rows_for_one_name_are_told_apart_by_the_bots_own_names(tmp_path, monkeypatch):
+    """Connection ids are fixed per Desktop (`local` is always `local`), so rows two Desktops publish
+    for one (connection, profile) differ only by the bot's own name. Named alike, the refusal says so
+    instead of offering one form twice; named apart, each is addressed by its name and checked
+    against ITS publisher's liveness. Two profiles of one Desktop sharing a title keep their forms."""
+    home = _managed_home(tmp_path)
+    agent = _FakeAgent(home)
+    monkeypatch.setattr("bots.dm_delivery._spawn_delivery", lambda *a, **k: json.dumps({"status": "queued"}))
+    bot_relay.write_remote_roster(home, [_local_row("Mac")], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [_local_row("Mac")], DESKTOP_B)
+
+    alike = json.loads(message_agent_tool(target="hermes@local", message="hi", agent=agent))["error"]
+
+    assert "different name" in alike and "disambiguate" not in alike
+
+    bot_relay.write_remote_roster(home, [{**_local_row("Ana's Mac"), "online": True}], DESKTOP_A)
+    bot_relay.write_remote_roster(home, [{**_local_row("Bo's Mac"), "online": False}], DESKTOP_B)
+
+    apart = json.loads(message_agent_tool(target="hermes@local", message="hi", agent=agent))["error"]
+
+    assert "ana-s-mac" in apart and "bo-s-mac" in apart
+    assert json.loads(message_agent_tool(target="ana-s-mac", message="hi", agent=agent)).get("status") == "queued"
+    assert json.loads(message_agent_tool(target="bo-s-mac", message="hi", agent=agent)).get("reason") == "runtime_offline"
+
+    bot_relay.write_remote_roster(home, [], DESKTOP_B)
+    bot_relay.write_remote_roster(home, [
+        {"profile": "scout", "handle": "scout", "connection_id": "cloud-1", "title": "Ops Bot"},
+        {"profile": "scout2", "handle": "scout2", "connection_id": "cloud-1", "title": "Ops Bot"},
+    ], DESKTOP_A)
+
+    twins = json.loads(message_agent_tool(target="ops-bot", message="hi", agent=agent))["error"]
+
+    assert "different name" not in twins and "scout" in twins and "scout2" in twins
 
 
 def test_remote_default_is_addressable_by_its_title_slug(tmp_path, monkeypatch):

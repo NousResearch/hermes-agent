@@ -40,8 +40,8 @@ def _(rid, params: dict, _root=_relay_root) -> dict:
     """Replace THIS Desktop's view of agents on OTHER connections → ``{count}`` accepted rows
     (``agents`` rows ``{profile, handle, connection_id, ...}``; invalid rows are dropped).
     A roster that changes is logged with its rows: a peer connection listed with this machine's
-    own profiles, or two publishers alternating, shows up as a flapping line (the pushing window
-    is in the Desktop's desktop.log ``[bot-relay win=…]`` lines at the same time).
+    own profiles shows up as a flapping line (the pushing window is in the Desktop's desktop.log
+    ``[bot-relay win=…]`` lines at the same time).
     ``desktop`` is the caller's relay identity: several Desktops may hold a line to one gateway,
     and each publishes its own registry's ids, so a roster replaces only its own rows."""
     try:

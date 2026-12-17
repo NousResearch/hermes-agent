@@ -833,14 +833,18 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
     stopBotRelay()
   })
 
-  it('asks a gateway that predates the identity without it, from its first refusal on', async () => {
+  it.each([
+    [4000, undefined],
+    [4001, { reason: 'invalid_params' }]
+  ])('asks a gateway that predates the identity without it, from its first refusal on (%s)', async (code, data) => {
     // Remote machines update on their own schedule, and their params are a closed set: the
-    // unknown key is refused, and a swallowed refusal would stop the relay to that machine.
+    // unknown key is refused (4000 on the legacy door, 4001 on the session authority's), and a
+    // swallowed refusal would stop the relay to that machine.
     hostMock.relayOwnerId = vi.fn(async () => 'f'.repeat(32))
 
     const calls = respondWith(call => {
       if (call.connectionId === 'a' && 'desktop' in call.params) {
-        throw Object.assign(new Error('invalid params'), { code: 4000 })
+        throw Object.assign(new Error('invalid params'), { code, data })
       }
 
       return call.method === 'profiles.list' ? { profiles: [{ name: call.connectionId }] } : { envelopes: [] }
@@ -889,6 +893,29 @@ describe('the roster loop pushes the OTHER connections’ agents', () => {
         .filter(call => call.method === 'bot_relay.roster.sync' && call.connectionId === 'a')
         .map(call => call.params.desktop)
     ).toEqual(['f'.repeat(32), 'f'.repeat(32)])
+
+    stopBotRelay()
+  })
+
+  it('tells peers which machine each row reaches, without passing its install id around', async () => {
+    // Two Desktops that register one machine publish the same hash, so a gateway shows it once.
+    const calls = respondWith(call =>
+      call.method === 'profiles.list' ? { install_id: 'install-of-' + call.connectionId, profiles: [{ name: 'p' }] } : {}
+    )
+
+    const { startBotRelay, stopBotRelay } = await loadRelay()
+
+    startBotRelay()
+    // The digest settles off the fake clock, so wait for the pushes themselves.
+    await vi.waitFor(() => expect(calls.filter(call => call.method === 'bot_relay.roster.sync')).toHaveLength(2))
+
+    const install = (to: string) =>
+      (calls.find(call => call.method === 'bot_relay.roster.sync' && call.connectionId === to)!.params.agents as any[])[0]
+        .install
+
+    expect(install('a')).toMatch(/^[0-9a-f]{32}$/)
+    expect(install('a')).not.toBe(install('b'))
+    expect(JSON.stringify(calls.filter(call => call.method === 'bot_relay.roster.sync'))).not.toContain('install-of-')
 
     stopBotRelay()
   })

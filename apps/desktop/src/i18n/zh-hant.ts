@@ -17,6 +17,18 @@ import { zhHantInbox } from './zh-hant_inbox'
 import { zhHantSettings } from './zh-hant_settings'
 
 export const zhHantOverrides = {
+  visualProof: {
+    title: '視覺證據',
+    match: '與基準一致',
+    changed: '有變更',
+    inconclusive: '無法判定',
+    staleCommit: '已過期：此截圖之後有新提交',
+    staleWorktree: '已過期：此截圖之後檔案有變更',
+    allStale: '已過期',
+    regions: (count: number) => `${count} 個變更區域`,
+    masked: (count: number) => `已遮罩 ${count} 個`,
+    regionMap: (step: string) => `${step} 的變更區域`
+  },
   githubPrLink: {
     stateMerged: '已合併',
     stateOpen: '開放',

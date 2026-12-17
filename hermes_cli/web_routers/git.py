@@ -18,6 +18,7 @@ from typing import Optional
 from fastapi import APIRouter, HTTPException, Request
 
 from hermes_cli import github_pr_preview as _github_pr_preview
+from hermes_cli import visual_proof as _visual_proof
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.config_backend import ConfigBackendUnavailable
@@ -230,6 +231,11 @@ async def git_commit_context_route(path: str, request: Request):
 @router.get("/api/git/review/rev-parse")
 async def git_rev_parse_route(path: str, ref: Optional[str] = None):
     return {"sha": await _git_op(_web_git.review_rev_parse, _git_path(path), ref)}
+
+
+@router.get("/api/git/review/visual-proof")
+async def git_review_visual_proof_route(path: str):
+    return await _git_op(_visual_proof.read, _git_path(path))
 
 
 @router.get("/api/git/review/ship-info")

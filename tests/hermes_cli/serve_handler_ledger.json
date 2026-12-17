@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 381
+   "undecided": 382
   },
   "rpc": {
    "authority": 125,
@@ -115,6 +115,7 @@
   {"current_path": "hermes_cli.web_routers.git:git_review_list_route", "decision": "undecided", "handler": "GET /api/git/review/list", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_rev_parse_route", "decision": "undecided", "handler": "GET /api/git/review/rev-parse", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_ship_info_route", "decision": "undecided", "handler": "GET /api/git/review/ship-info", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.git:git_review_visual_proof_route", "decision": "undecided", "handler": "GET /api/git/review/visual-proof", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_status_route", "decision": "undecided", "handler": "GET /api/git/status", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_worktrees_route", "decision": "undecided", "handler": "GET /api/git/worktrees", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.status:get_health", "decision": "undecided", "handler": "GET /api/health", "kind": "http", "ref": ""},

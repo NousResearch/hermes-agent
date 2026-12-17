@@ -12,6 +12,7 @@ import { modeBound } from '@/store/interface-mode'
 import { refreshRepoStatus, repoStatusForCwd } from './coding-status'
 import { noteAreaClosed, recordFeatureUse } from './desktop-metrics'
 import { stampSessionPrBranch } from './pull-requests'
+import { refreshVisualProof } from './review-visual-proof'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
@@ -225,6 +226,7 @@ export async function refreshReview(): Promise<boolean> {
     if (ownsList()) {
       $reviewFiles.set([])
       $reviewIsRepo.set(Boolean(ctx))
+      void refreshVisualProof(null)
 
       // Critical: clear loading on the no-cwd / not-a-repo path too. It's set
       // true (optimistically) before a refresh is scheduled, so skipping it here
@@ -254,6 +256,7 @@ export async function refreshReview(): Promise<boolean> {
     const files = result.files.filter(file => !isExcludedPath(file.path))
 
     $reviewFiles.set(files)
+    void refreshVisualProof(cwd)
 
     // Drop the selection if the file is gone (staged away, reverted) so the diff
     // pane doesn't strand on a ghost; otherwise lazily fetch its diff so a

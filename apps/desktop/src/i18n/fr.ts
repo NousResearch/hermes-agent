@@ -45,6 +45,18 @@ export const frOverrides = {
     showAllCategories: (count: number) => `Afficher les ${count}`,
     relevance: 'Pertinence'
   },
+  visualProof: {
+    title: 'Preuve visuelle',
+    match: 'Conforme à la référence',
+    changed: 'Modifié',
+    inconclusive: 'Non concluant',
+    staleCommit: 'Obsolète : un nouveau commit a suivi cette capture',
+    staleWorktree: 'Obsolète : des fichiers ont changé après cette capture',
+    allStale: 'Obsolète',
+    regions: (count: number) => (count === 1 ? '1 zone modifiée' : `${count} zones modifiées`),
+    masked: (count: number) => `${count} masquée(s)`,
+    regionMap: (step: string) => `Zones modifiées pour ${step}`
+  },
   githubPrLink: {
     stateMerged: 'Fusionnée',
     stateOpen: 'Ouverte',

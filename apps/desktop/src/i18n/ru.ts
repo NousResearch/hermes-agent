@@ -35,6 +35,18 @@ import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  visualProof: {
+    title: 'Визуальное подтверждение',
+    match: 'Совпадает с эталоном',
+    changed: 'Изменено',
+    inconclusive: 'Не определено',
+    staleCommit: 'Устарело: после снимка появился новый коммит',
+    staleWorktree: 'Устарело: после снимка изменились файлы',
+    allStale: 'Устарело',
+    regions: (count: number) => `Изменённых областей: ${count}`,
+    masked: (count: number) => `Скрыто: ${count}`,
+    regionMap: (step: string) => `Изменённые области: ${step}`
+  },
   githubPrLink: {
     stateMerged: 'Слит',
     stateOpen: 'Открыт',

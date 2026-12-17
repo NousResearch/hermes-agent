@@ -37,6 +37,18 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const jaOverrides = {
+  visualProof: {
+    title: '視覚的な証拠',
+    match: 'ベースラインと一致',
+    changed: '変更あり',
+    inconclusive: '判定不能',
+    staleCommit: '古い情報: このキャプチャの後に新しいコミットがあります',
+    staleWorktree: '古い情報: このキャプチャの後にファイルが変更されました',
+    allStale: '古い情報',
+    regions: (count: number) => `変更領域 ${count} 件`,
+    masked: (count: number) => `${count} 件をマスク`,
+    regionMap: (step: string) => `${step} の変更領域`
+  },
   githubPrLink: {
     stateMerged: 'マージ済み',
     stateOpen: 'オープン',

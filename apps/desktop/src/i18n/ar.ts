@@ -16,6 +16,18 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const arOverrides = {
+  visualProof: {
+    title: 'دليل بصري',
+    match: 'يطابق الأساس',
+    changed: 'تغيّر',
+    inconclusive: 'غير حاسم',
+    staleCommit: 'قديم: وصل commit جديد بعد هذه اللقطة',
+    staleWorktree: 'قديم: تغيّرت ملفات بعد هذه اللقطة',
+    allStale: 'قديم',
+    regions: (count: number) => `مناطق متغيرة: ${count}`,
+    masked: (count: number) => `مخفية: ${count}`,
+    regionMap: (step: string) => `المناطق المتغيرة في ${step}`
+  },
   githubPrLink: {
     stateMerged: 'مدموج',
     stateOpen: 'مفتوح',

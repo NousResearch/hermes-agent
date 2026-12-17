@@ -45,6 +45,18 @@ export const deOverrides = {
     showAllCategories: (count: number) => `Alle ${count} anzeigen`,
     relevance: 'Relevanz'
   },
+  visualProof: {
+    title: 'Visueller Nachweis',
+    match: 'Entspricht der Baseline',
+    changed: 'Geändert',
+    inconclusive: 'Nicht eindeutig',
+    staleCommit: 'Veraltet: nach dieser Aufnahme kam ein neuer Commit',
+    staleWorktree: 'Veraltet: nach dieser Aufnahme wurden Dateien geändert',
+    allStale: 'Veraltet',
+    regions: (count: number) => (count === 1 ? '1 geänderter Bereich' : `${count} geänderte Bereiche`),
+    masked: (count: number) => `${count} maskiert`,
+    regionMap: (step: string) => `Geänderte Bereiche für ${step}`
+  },
   githubPrLink: {
     stateMerged: 'Gemergt',
     stateOpen: 'Offen',

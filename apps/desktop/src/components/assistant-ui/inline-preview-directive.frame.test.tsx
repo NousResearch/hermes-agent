@@ -1,4 +1,4 @@
-import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { act, cleanup, render, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as FocusModule from '@/app/chat/composer/focus'
@@ -116,6 +116,7 @@ describe('inline preview file source', () => {
       const container = await settle(file)
 
       expect.soft(container.querySelector('iframe'), file).toBeNull()
+      expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
       cleanup()
     }
 
@@ -137,6 +138,7 @@ describe('inline preview file source', () => {
     const container = await settle('card.html')
 
     expect(container.querySelector('iframe')).toBeNull()
+    expect(within(container).getByRole('button', { name: 'Open preview' })).toBeTruthy()
     expect(readFileText).not.toHaveBeenCalled()
   })
 })

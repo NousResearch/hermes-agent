@@ -1,4 +1,5 @@
-import { isBundledLocale, useI18n } from '@/i18n'
+import { useI18n } from '@/i18n'
+import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The redesign's usage-stats offer (Figma 1335:32952, 1365:34379): the sidebar card, its short
@@ -266,9 +267,7 @@ const ar: UsageStatsCopy = {
 
 const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export function usageStatsCopy(locale: string): UsageStatsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
-}
+export const usageStatsCopy = redesignCopy('usageStats', COPY)
 
 export function useUsageStatsCopy(): UsageStatsCopy {
   return usageStatsCopy(useI18n().locale)

@@ -106,6 +106,10 @@ describe('useComposerQueue park integration', () => {
   afterEach(() => {
     cleanup()
     vi.restoreAllMocks()
+    // Queue writes merge into the localStorage copy (the cross-window source of truth), not the atom:
+    // resetting only the atom leaves this test's rows in storage, and the next test's first enqueue
+    // brings them back.
+    window.localStorage.clear()
     $queuedPromptsBySession.set({})
     $parkedQueueSessions.set({})
     resetFrozenQueuedTransportsForTests()
@@ -231,6 +235,36 @@ describe('useComposerQueue park integration', () => {
     const { onSubmit } = renderQueueHook()
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
+  })
+
+  it('sends every entry waiting at a pop as one message with all attachments; a command and a lone entry go unchanged', async () => {
+    const shot = { id: 'img-a', kind: 'image', label: 'a.png', path: '/home/u/a.png' } as const
+    const doc = { id: 'file-b', kind: 'file', label: 'b.md', path: '/home/u/b.md' } as const
+    const one = enqueueQueuedPrompt(SESSION_KEY, { attachments: [shot], text: 'one' })!
+    const two = enqueueQueuedPrompt(SESSION_KEY, { attachments: [doc], text: 'two' })!
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: '/usage' })
+    const three = enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'three' })!
+
+    const { hook, onSubmit } = renderQueueHook()
+
+    // Each pop starts a turn; the next pop happens when that turn settles.
+    for (const calls of [1, 2, 3]) {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(calls))
+      hook.rerender({ busy: true })
+      hook.rerender({ busy: false })
+    }
+
+    const [batch, command, lone] = onSubmit.mock.calls
+
+    expect(batch?.[0]).toBe('one\n\ntwo')
+    expect(batch?.[1]?.attachments?.map(a => a.id)).toEqual(['img-a', 'file-b'])
+    expect(batch?.[1]?.submission_id).toMatch(new RegExp(`^${one.id}\\+1\\.`))
+    expect(batch?.[1]?.submission_id).not.toBe(two.id)
+    expect(command?.[0]).toBe('/usage')
+    expect(lone?.[0]).toBe('three')
+    expect(lone?.[1]).toMatchObject({ attachments: [], fromQueue: true, submission_id: three.id })
+    expect(lone?.[1]?.displayText).toBeUndefined()
     expect(getQueuedPrompts(SESSION_KEY)).toHaveLength(0)
   })
 
@@ -945,5 +979,42 @@ describe('useComposerQueue scope', () => {
     act(() => hook.result.current.beginQueuedEdit(getQueuedPrompts(SESSION_KEY)[0]!))
 
     expect(hook.result.current.queueEdit).toBeNull()
+  })
+
+  it('holds auto-drain while the routed session loads, then drains once it settles', async () => {
+    setSessionsLoading(false)
+    enqueueQueuedPrompt(SESSION_KEY, { attachments: [], text: 'after the switch' })
+    const onSubmit = vi.fn<ChatBarProps['onSubmit']>(async () => true)
+    const draftRef = { current: '' }
+
+    const hook = renderHook(
+      ({ sessionLoading }: { sessionLoading: boolean }) =>
+        useComposerQueue({
+          activeQueueSessionKey: SESSION_KEY,
+          attachments: [],
+          busy: false,
+          clearDraft: () => undefined,
+          draftRef,
+          focusInput: () => undefined,
+          loadIntoComposer: () => undefined,
+          onCancel: vi.fn(),
+          onSteer: undefined,
+          onSubmit,
+          queueEditRef: { current: null },
+          queueSessionKey: SESSION_KEY,
+          sessionId: SESSION_KEY,
+          sessionLoading
+        }),
+      { initialProps: { sessionLoading: true } }
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(onSubmit).not.toHaveBeenCalled()
+
+    hook.rerender({ sessionLoading: false })
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1))
+    expect(onSubmit).toHaveBeenCalledWith('after the switch', expect.objectContaining({ storedSessionId: SESSION_KEY }))
   })
 })

@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -45,7 +46,7 @@ from hermes_cli.web_server_profiles import (
 )
 from hermes_cli.web_server_sessions import _open_session_db_at_path, _session_rows
 from gateway.session_persistence import owner_rule
-from persistence import AuthorityRefusal, SessionId, StorageState
+from persistence import AuthorityRefusal, DeclarativeDrift, SessionId, StorageState
 from persistence.conversation.sessions import SessionCountQuery, SessionQuery, SessionWindow
 from persistence_assembly import profile_scope, storage_health, store_location
 from starlette.concurrency import run_in_threadpool
@@ -112,7 +113,8 @@ def _profile_to_dict(info) -> dict[str, Any]:
 def _profile_setup_command(name: str) -> str:
     """Return the shell command used to configure a profile in the CLI."""
     _resolve_profile_dir(name)
-    return "hermes setup" if name == "default" else f"{name} setup"
+    # The name runs in a shell (open-terminal); validated ids pass through shlex.quote unchanged.
+    return "hermes setup" if name == "default" else f"{shlex.quote(name)} setup"
 
 
 # Returned by the offloaded file readers below to mean "the file is not there", which a plain
@@ -234,7 +236,13 @@ def _read_profile_db(name: str, home, errors: Optional[list[dict[str, str]]],
     except Exception as exc:
         _warn_profile_read_error(name, exc)
         if errors is not None:
-            errors.append({"profile": name, "error": str(exc)})
+            message = "Could not read the session store. Check the server logs for details."
+            # The store opener wraps schema drift in a 503. Keep the remedy, not the diagnostic.
+            if isinstance(exc.__cause__, DeclarativeDrift):
+                message = "Session store is behind this Hermes version. "
+                message += ("Restart the owning gateway." if exc.__cause__.owned
+                            else "Check the server logs for recovery instructions.")
+            errors.append({"profile": name, "error": message})
         return None
     finally:
         if store is not None:
@@ -984,7 +992,22 @@ def _read_profiles():
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)
-    return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name"))}
+    return {"profiles": scope_to_launch_profile(profiles, lambda row: row.get("name")),
+            "unfinished_deletes": scope_to_launch_profile(_unfinished_delete_rows(), lambda row: row["name"])}
+
+
+def _unfinished_delete_rows() -> list[dict[str, str]]:
+    """What ``hermes profile list`` shows as delete incomplete, with its finish-or-keep remedy."""
+    from hermes_cli.profiles_remove import delete_incomplete_message, unfinished_deletes
+    rows = []
+    try:
+        for name, path in unfinished_deletes():
+            if message := delete_incomplete_message(name, path):  # None once a racing delete finished
+                rows.append({"name": name, "path": str(path), "message": message})
+    except OSError:  # never 500 the profile list over the notice beside it
+        _log.exception("GET /api/profiles could not list unfinished profile deletes")
+        return []
+    return rows
 
 
 @router.get("/api/profiles")

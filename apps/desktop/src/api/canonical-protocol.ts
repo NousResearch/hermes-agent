@@ -222,9 +222,33 @@ function canonicalProducerFrame(method: string, params: Record<string, unknown>)
   return method === 'bot_relay.deliver' ? canonicalBotDelivery(params) : params
 }
 
+type MutationFrame = { operation: string; payload: Record<string, unknown> }
+
+/** The metadata edits a method names (unfenced, retained until acknowledged). `voice_chat`: the chat
+ *  of a voice call the voice answered itself, named at derived authority and listed with no message. */
+const METADATA_MUTATIONS: Record<string, (params: Record<string, unknown>) => MutationFrame> = {
+  'session.archive': params => ({ operation: 'archive', payload: { archived: params.archived } }),
+  'session.title': params => ({
+    operation: 'rename',
+    payload: { title: params.title, ...(params.voice_chat === true && { voice_chat: true }) }
+  })
+}
+
 // The levels `hermes_constants.parse_reasoning_effort` accepts: a session `/reasoning <level>` is the
 // owner's `reasoning` mutation; the display words (show/hide/full/clamp) are config.yaml writes.
-const REASONING_EFFORTS = new Set(['none', 'false', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const REASONING_EFFORTS = new Set([
+  'none',
+  'false',
+  'disabled',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent'
+])
 
 // Frozen-policy edits: a session-scope `/reasoning <level>` (`--global` stays the named refusal, no
 // owner config-write verb) and Move to project, which re-homes the execution cwd and TERMINAL_CWD
@@ -445,9 +469,9 @@ export class CanonicalDesktopProtocol {
 
   // Metadata, branch and typed slash directives that travel as canonical `session.mutate`; null otherwise.
   private prepareMutation(method: string, params: Record<string, unknown>): Record<string, unknown> | null {
-    const field = ({ 'session.title': 'title', 'session.archive': 'archived' } as Record<string, string>)[method]
+    const metadata = METADATA_MUTATIONS[method]?.(params)
 
-    if (field) { return this.retainedMutation(params.session_id, params.profile, field === 'title' ? 'rename' : 'archive', { [field]: params[field] }, false) }
+    if (metadata) { return this.retainedMutation(params.session_id, params.profile, metadata.operation, metadata.payload, false) }
 
     // Branch and compress fence the execution generation like the slash directives.
     const fenced = ({

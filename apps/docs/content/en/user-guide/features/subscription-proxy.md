@@ -18,7 +18,7 @@ This is different from the [API server](./api-server.md):
 |---|---|---|
 | What it serves | Your agent (full toolset, memory, skills) | Raw model inference |
 | Use case | "Use Hermes as a chat backend" | "Use my Portal sub from another app" |
-| Auth | Your `API_SERVER_KEY` | Any bearer (proxy attaches the real one) |
+| Auth | Your `API_SERVER_KEY` | The proxy's own token (it attaches the real credential) |
 | Tool calls | Yes — the agent runs tools | No — passthrough only |
 
 Use the API server when you want the **agent** as a backend. Use the
@@ -43,14 +43,20 @@ hermes proxy start
 ```
 
 ```
-Starting Hermes proxy for Nous Portal
+Hermes proxy for Nous Portal
   Listening on:  http://127.0.0.1:8645/v1
   Forwarding to: (resolved per-request from your subscription)
-  Use any bearer token in the client — the proxy attaches your real credential.
+  API key:       9f3k...
+                 (minted; also in ~/.hermes/proxy_token, reused until that file is deleted)
 ```
 
+A later start in the same profile prints `(reused from ~/.hermes/proxy_token; delete that file to rotate it)`
+instead, so every proxy you run in one profile accepts the same key.
+
 Leave this running in the foreground. Use `tmux`, `nohup`, or a systemd
-unit if you want it to survive logout.
+unit if you want it to survive logout. When stderr is not a terminal (a systemd unit, or output
+redirected to a file), the banner names the token file instead of printing the key; read the key
+from that file.
 
 ### 3. Point your app at it
 
@@ -58,13 +64,24 @@ Any OpenAI-compatible app config takes the same triple:
 
 ```
 Base URL:   http://127.0.0.1:8645/v1
-API key:    anything (e.g. "sk-unused")
+API key:    the token in ~/.hermes/proxy_token (hermes proxy start also shows it on a terminal)
 Model:      Hermes-4-70B    # or Hermes-4.3-36B, Hermes-4-405B
 ```
 
-The proxy ignores the `Authorization` header from your app and attaches
-your real Portal credential to the upstream request. Refreshes happen
-automatically when the bearer approaches expiry.
+Every other local OS account can reach a loopback port, so the proxy
+answers only callers that send its token as a Bearer token in the `Authorization` header.
+The first start mints a token and, once the port is bound, writes it
+owner-only (0600 on POSIX; on Windows the file inherits its directory's permissions)
+to `proxy_token` in the active profile's home (`~/.hermes/proxy_token`
+for the default profile). Later starts in that profile, including a second
+proxy on another port or provider, reuse it, so the token persists across
+restarts until you delete the file. A file that is a link, readable by other
+accounts, or not a usable token is replaced with a fresh one. To choose the
+value yourself, set `HERMES_PROXY_TOKEN` in that profile's `.env` (no leading
+or trailing whitespace, no control or non-ASCII characters); it wins over the file.
+The token never leaves the proxy: it attaches your real Portal credential to
+the upstream request instead. Refreshes happen automatically when the bearer
+approaches expiry.
 
 ## Available providers
 
@@ -124,10 +141,14 @@ Edit `~/.openviking/ov.conf`:
     "provider": "openai",
     "model": "Hermes-4-70B",
     "api_base": "http://127.0.0.1:8645/v1",
-    "api_key": "unused-proxy-attaches-real-creds"
+    "api_key": "<token printed by hermes proxy start>"
   }
 }
 ```
+
+Set `api_key` to the token `hermes proxy start` prints (also in
+`~/.hermes/proxy_token`). It stays the same across restarts until that file is
+deleted or you pin another value with `HERMES_PROXY_TOKEN`.
 
 Then start your proxy in a terminal alongside `openviking-server`:
 
@@ -152,7 +173,7 @@ bookmark summarization. In its config:
 ```bash
 # Karakeep .env
 OPENAI_API_BASE_URL=http://127.0.0.1:8645/v1
-OPENAI_API_KEY=any-non-empty-string
+OPENAI_API_KEY=<token from hermes proxy start>
 INFERENCE_TEXT_MODEL=Hermes-4-70B
 ```
 
@@ -173,10 +194,10 @@ network use it:
 hermes proxy start --host 0.0.0.0 --port 8645
 ```
 
-⚠ **Be aware:** anyone on your network can now use your Portal
-subscription. A wildcard bind skips the `Host` check (any name may reach it),
+⚠ **Be aware:** anyone on your network who has the proxy token can now use
+your Portal subscription, and the token travels in plain HTTP. A wildcard bind skips the `Host` check (any name may reach it),
 so it refuses every request a web page makes (any `Origin`, or a
-`Sec-Fetch-Site` other than `none`): browsers cannot use a wildcard-bound proxy. The proxy has no auth of its own — it accepts any bearer.
+`Sec-Fetch-Site` other than `none`): browsers cannot use a wildcard-bound proxy.
 Use a firewall, VPN, or reverse proxy with proper auth if you expose
 this beyond your trusted network.
 

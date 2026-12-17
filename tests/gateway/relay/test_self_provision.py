@@ -74,8 +74,10 @@ def _arm(monkeypatch, *, url="wss://connector.example/relay", token="nas-token")
 
 def test_provision_url_maps_ws_to_http():
     assert relay._provision_url("wss://c.example/relay") == "https://c.example/relay/provision"
-    assert relay._provision_url("ws://c.example/relay") == "http://c.example/relay/provision"
+    assert relay._provision_url("ws://127.0.0.1:8080/relay") == "http://127.0.0.1:8080/relay/provision"
     assert relay._provision_url("https://c.example") == "https://c.example/relay/provision"
+    with pytest.raises(ValueError, match="wss://"):
+        relay._provision_url("ws://c.example/relay")
 
 
 # ─────────────────────────── trigger logic ───────────────────────────
@@ -163,7 +165,7 @@ def test_post_provision_body_includes_instanceId_only_when_set(monkeypatch):
         sent["body"] = json.loads(req.data.decode())
         return _Resp()
 
-    monkeypatch.setattr("gateway.relay.open_credentialed_url", _fake_urlopen)
+    monkeypatch.setattr("gateway.relay.open_tls_or_loopback_url", _fake_urlopen)
 
     # With an instance id -> present in the body.
     relay._post_provision(

@@ -163,9 +163,14 @@ function skinFromFile(filePath: string, configuredName: string): HermesSkin | nu
  * renderer never gets arbitrary file paths or config contents, and a broken
  * local config simply leaves the normal desktop theme in place.
  */
+/** A profile home's `config.yaml` as a record; null when missing, too large or not a mapping. */
+export function readLocalConfigRecord(home: string): UnknownRecord | null {
+  return parseRecord(readText(path.join(home, 'config.yaml'), MAX_CONFIG_BYTES))
+}
+
 export function readLocalDisplaySkin(hermesHome: string, profile: null | string): HermesSkin | null {
   const home = localSkinHome(hermesHome, profile)
-  const config = parseRecord(readText(path.join(home, 'config.yaml'), MAX_CONFIG_BYTES))
+  const config = readLocalConfigRecord(home)
   const display = config && isRecord(config.display) ? config.display : null
   const configuredName = text(display?.skin)
 

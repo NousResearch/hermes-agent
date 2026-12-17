@@ -427,12 +427,10 @@ def test_auto_corrects_threshold_when_aux_context_below_threshold(mock_get_clien
     assert "config.yaml" in messages[0]
     assert "auxiliary:" in messages[0]
     assert "compression:" in messages[0]
-    # 200K main is under the 512K small-context limit and 80K/200K = 40% sits
-    # below the 75% floor — a `threshold:` suggestion would be raised back to
-    # 75% and ignored (#67422), so the message must not offer one and must
-    # explain the recomputed trigger instead (0.75 * 200K = 150K).
-    assert "threshold:" not in messages[0]
-    assert "150,000" in messages[0]
+    # 200K main with 80K aux → safe_pct = 40%. Because explicit non-default
+    # thresholds are respected, setting `threshold: 0.40` now actually holds
+    # at 80,000 tokens and is offered as an actionable persistence suggestion.
+    assert "threshold: 0.40" in messages[0]
     # Warning stored for gateway replay
     assert agent._compression_warning is not None
     # Threshold on the live compressor was actually lowered to aux_context.
@@ -442,6 +440,27 @@ def test_auto_corrects_threshold_when_aux_context_below_threshold(mock_get_clien
     # configured 20%, and larger real-world mismatches can make the tail's 1.5x
     # soft ceiling wider than the entire compression trigger.
     assert agent.context_compressor.tail_token_budget == 16_000
+
+
+@patch("agent.model_metadata.get_model_context_length", return_value=100_000)
+@patch("agent.auxiliary_client.get_text_auxiliary_client")
+def test_omits_threshold_suggestion_when_default_floor_would_override_it(mock_get_client, mock_ctx_len):
+    """When safe_pct lands on the 0.50 default under 512K, the small-context floor
+    raises 0.50 to 0.75 (150K > 100K), so the warning must not suggest threshold: 0.50 (#67422)."""
+    agent = _make_agent(main_context=200_000, threshold_percent=0.75)
+    mock_client = MagicMock()
+    mock_client.base_url = "https://openrouter.ai/api/v1"
+    mock_client.api_key = "sk-aux"
+    mock_get_client.return_value = (mock_client, "google/gemini-3-flash-preview")
+
+    messages = []
+    agent._emit_warning = lambda msg: messages.append(msg)
+
+    agent._check_compression_model_feasibility()
+
+    assert len(messages) == 1
+    assert "threshold:" not in messages[0]
+    assert "150,000" in messages[0]
 
 
 @patch("agent.model_metadata.get_model_context_length", return_value=32_768)

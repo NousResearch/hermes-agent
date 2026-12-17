@@ -1037,10 +1037,9 @@ _MAX_KEEP_TOOL_IMAGES = 3
 # Compaction window only. The send path's same-valued OUTBOUND_IMAGE_FLOOR (agent/image_eviction_policy.py)
 # is a satisfiability floor with different semantics; do not merge the two.
 
-# Below this window the threshold is floored (raise-only): at 50% the incompressible
-# floor eats the reclaimed headroom and compaction re-fires every 1-2 turns.
+# Below this window the default 0.50 threshold is raised to 0.75; explicit user values are respected.
 _SMALL_CTX_WINDOW_LIMIT = 512_000
-_SMALL_CTX_THRESHOLD_PERCENT = 0.75
+_DEFAULT_THRESHOLD_PERCENT, _SMALL_CTX_THRESHOLD_PERCENT = 0.50, 0.75
 
 
 _PATH_MENTION_RE = re.compile(r"(?:/|~/?|[A-Za-z]:\\)[^\s`'\")\]}<>]+")
@@ -2588,9 +2587,9 @@ class ContextCompressor(
 
     @staticmethod
     def _effective_threshold_percent(context_length: int, threshold_percent: float) -> float:
-        """Raise-only small-context threshold floor: models under 512K trigger at >= 75%."""
-        if context_length and context_length < _SMALL_CTX_WINDOW_LIMIT:
-            return max(threshold_percent, _SMALL_CTX_THRESHOLD_PERCENT)
+        """Raise the default 50% trigger to 75% under 512K; respect explicit user-configured values."""
+        if context_length and context_length < _SMALL_CTX_WINDOW_LIMIT and abs(threshold_percent - _DEFAULT_THRESHOLD_PERCENT) < 1e-9:
+            return _SMALL_CTX_THRESHOLD_PERCENT
         return threshold_percent
 
     @staticmethod

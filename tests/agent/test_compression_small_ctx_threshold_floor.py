@@ -46,6 +46,22 @@ class TestSmallContextThresholdFloor:
         assert comp.threshold_percent == 0.75
         assert comp.threshold_tokens == 150_000
 
+    def test_explicit_below_default_threshold_is_respected_on_small_context(self):
+        """A deliberate threshold below 0.50 (e.g. 0.30 for TPM caps) must not be raised to 0.75."""
+        comp = _make(256_000, pct=0.30)
+        assert comp.threshold_percent == 0.30
+        assert comp.threshold_tokens == int(256_000 * 0.30)
+        # Re-deriving on model switch also preserves the explicit setting.
+        comp.update_model("small-2", 256_000)
+        assert comp.threshold_percent == 0.30
+        assert comp.threshold_tokens == int(256_000 * 0.30)
+
+    def test_explicit_non_default_threshold_between_default_and_floor_is_respected(self):
+        """Explicit thresholds between 0.50 and 0.75 (global or per-model) are user intent."""
+        comp = _make(400_000, pct=0.60)
+        assert comp.threshold_percent == 0.60
+        assert comp.threshold_tokens == int(400_000 * 0.60)
+
 
 class TestReasoningExcludedFromSummarizer:
     def test_serializer_drops_inline_think_blocks(self):

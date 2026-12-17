@@ -5,13 +5,22 @@ or a caller retrying the same call. Resending that call must not start a second 
 id the caller already has for the call (the model's ``tool_call_id``); no schema field is added, and nothing is
 ever deduplicated by goal: a new call with an identical goal has a new id and runs.
 
-One durable record per request, ``<profile home>/subagents/dispatch_receipts/<digest>.json``, binds the id to its
-owner (the calling session, within its conversation root), a digest of the spawn payload and, once admitted, the
-original receipt (the dispatch handle or joined result, naming its delegation ids). Only digests of the id and
-payload are stored. On a resend:
+The owner is the calling session's compression chain (its root), so a resend survives compression rotation, while
+a fork, a subagent or another conversation is its own owner with its own key space.
 
-* same owner + same payload: the ORIGINAL receipt returns, marked ``replayed``; nothing new starts;
-* different payload or different owner: refused; nothing starts and the original receipt is not disclosed;
+A tool call id is unique only among the ids its owner can see: providers reuse ids (``call_0`` every turn) and
+Hermes synthesizes content-derived ones when a provider omits them, and ``uniquify_tool_call_ids`` repairs a
+collision only against the visible history. Once compression, a rewind or resume pruning drops the original call,
+a fresh call can arrive under the same id. :func:`held_request_ids` extends that uniqueness window to the ids this
+owner holds receipts for, so a fresh emission is renamed away from them; a call that still arrives under a held id
+is therefore a re-dispatch of the original request.
+
+One durable record per request, ``<profile home>/subagents/dispatch_receipts/<digest>.json``, binds the id to its
+owner, a digest of the spawn payload and, once admitted, the original receipt (the dispatch handle or joined
+result, naming its delegation ids). Only digests of the id and payload are stored. On a resend:
+
+* same payload: the ORIGINAL receipt returns, marked ``replayed``; nothing new starts;
+* different payload: refused; nothing starts and the original receipt is not disclosed;
 * the original is still being admitted (a concurrent retry): waits briefly for its receipt, else refuses;
 * the original's admission never settled (the process died mid-admission): refused as unconfirmed, naming the
   delegation id when it was known, since its children may be running.
@@ -46,17 +55,28 @@ def payload_digest(payload: dict[str, Any]) -> str:
     return _digest(payload)
 
 
-def _owner_of(parent_agent: Any) -> tuple[str, str]:
-    """``(namespace, owner)``: the conversation root (stable across compression and restart) and the session."""
+def _owner_of(parent_agent: Any) -> str:
+    """Root of the calling session's compression chain: stable across compression rotation, distinct for forks,
+    subagents and other conversations. Without a store (or an unknown session) the session itself."""
     sid = str(getattr(parent_agent, "session_id", "") or "")
-    root = ""
-    root_fn = getattr(parent_agent, "_conversation_root_id", None)
-    if callable(root_fn):
-        try:
-            root = str(root_fn() or "")
-        except Exception:
-            logger.debug("conversation root lookup failed", exc_info=True)
-    return root or sid, sid
+    if not sid:
+        return ""
+    try:
+        from agent.agent_init_session import agent_interface
+        store = agent_interface(parent_agent)
+        if store is not None:
+            chain = store.lineage.lineage(sid)
+        else:
+            db = getattr(parent_agent, "_session_db", None)
+            chain = db.get_compression_lineage(sid) if db is not None else ()
+    except Exception:
+        logger.debug("compression lineage lookup failed", exc_info=True)
+        chain = ()
+    return str(chain[0]) if chain else sid
+
+
+def _record_path(owner: str, request_id: str) -> Path:
+    return _dir() / f"{_digest(owner, request_id)}.json"
 
 
 def _dir() -> Path:
@@ -131,7 +151,7 @@ def _answer_existing(path: Path, owner: str, digest: str) -> str:
     while True:
         record = _read(path) or {}
         if record.get("owner") != owner:
-            return _refusal("this request id belongs to another session.")
+            return _refusal("this request id belongs to another conversation.")  # digest collision guard
         if record.get("payload") != digest:
             return _refusal("this request id was already used with different arguments.")
         if record.get("state") == ADMITTED:
@@ -176,19 +196,18 @@ class Admission:
 
 def admit(parent_agent: Any, request_id: Optional[str], payload: dict[str, Any],
           run: Callable[[Optional[Admission]], str]) -> str:
-    """Run ``run`` once per (conversation, request id); a resend gets the original receipt or a refusal.
+    """Run ``run`` once per (owner, request id); a resend gets the original receipt or a refusal.
     No request id (an internal caller) means no identity: every call runs."""
     if not request_id:
         return run(None)
-    namespace, owner = _owner_of(parent_agent)
-    directory = _dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    path = directory / f"{_digest(namespace, request_id)}.json"
+    owner = _owner_of(parent_agent)
+    path = _record_path(owner, request_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
     digest = payload_digest(payload)
     record = {"owner": owner, "payload": digest, "state": ADMITTING, "pid": os.getpid(), "at": time.time()}
     if not _claim(path, record):
         return _answer_existing(path, owner, digest)
-    _prune(directory)
+    _prune(path.parent)
     held = Admission(path, record)
     try:
         result = run(held)
@@ -198,3 +217,21 @@ def admit(parent_agent: Any, request_id: Optional[str], payload: dict[str, Any],
         raise  # else stays unconfirmed: its children may be running, so a resend is refused, never re-run
     held.settle(result)
     return result
+
+
+def held_request_ids(parent_agent: Any, tool_calls: Any) -> set[str]:
+    """Ids of this batch's delegate_task calls that already name a receipt of the caller's owner. Added to the
+    ``taken`` set of ``uniquify_tool_call_ids`` at emission, so a FRESH call is renamed away from a request whose
+    original left the visible history (compression, rewind, resume pruning) instead of replaying it."""
+    from session_rules.turns import coalesce_tool_call_id
+    ids = []
+    for tc in tool_calls or ():
+        fn = tc.get("function") if isinstance(tc, dict) else getattr(tc, "function", None)
+        name = fn.get("name") if isinstance(fn, dict) else getattr(fn, "name", None)
+        cid = coalesce_tool_call_id(tc) if name == "delegate_task" else ""
+        if cid:
+            ids.append(cid)
+    if not ids:
+        return set()
+    owner = _owner_of(parent_agent)
+    return {cid for cid in ids if _record_path(owner, cid).exists()}

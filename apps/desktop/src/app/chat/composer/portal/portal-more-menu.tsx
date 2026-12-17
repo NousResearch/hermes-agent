@@ -79,7 +79,15 @@ export function PortalMoreMenu({
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="min-w-56">
+      <DropdownMenuContent
+        align="end"
+        className="min-w-56"
+        onCloseAutoFocus={event => {
+          if (!menu.paneVisible) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DropdownMenuItem className={dropdownMenuRow} onSelect={() => setModelPickerOpen(true)}>
           <Codicon name="chip" size="0.875rem" />
           <span>{c.changeModel}</span>

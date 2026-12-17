@@ -467,6 +467,25 @@ describe('ModelPill keep-alive pane visibility', () => {
     expect(screen.queryByRole('menu')).toBeNull()
     expect(screen.queryByText('Choose model')).toBeNull()
   })
+
+  it('does not latch open when clicked while hidden and later revealed', () => {
+    const view = render(
+      <PaneVisibleContext.Provider value={false}>
+        <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+      </PaneVisibleContext.Provider>
+    )
+
+    fireEvent.click(screen.getByTestId('model-pill'))
+    expect(screen.queryByRole('menu')).toBeNull()
+
+    view.rerender(
+      <PaneVisibleContext.Provider value={true}>
+        <ModelPill disabled={false} model={modelState({ modelMenuContent: <MenuChoice /> })} />
+      </PaneVisibleContext.Provider>
+    )
+
+    expect(screen.queryByRole('menu')).toBeNull()
+  })
 })
 
 function VisibleComposerSurface() {

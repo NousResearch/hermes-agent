@@ -62,7 +62,7 @@ export function PortalAttachMenu({
       onOpenChange={open => {
         menu.setOpen(open)
 
-        if (open) {
+        if (open && menu.paneVisible) {
           recordAction(DESKTOP_BUTTON_ACTIONS.composerAttach, 'click')
         }
       }}
@@ -82,7 +82,17 @@ export function PortalAttachMenu({
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="start" className={cn('w-60', composerPanelCard)} side="top" sideOffset={6}>
+      <DropdownMenuContent
+        align="start"
+        className={cn('w-60', composerPanelCard)}
+        onCloseAutoFocus={event => {
+          if (!menu.paneVisible) {
+            event.preventDefault()
+          }
+        }}
+        side="top"
+        sideOffset={6}
+      >
         <DropdownMenuLabel className="px-2 pb-0.5 pt-0.5 text-ds-micro font-semibold uppercase tracking-wider text-(--ui-text-tertiary)">
           {c.attachLabel}
         </DropdownMenuLabel>

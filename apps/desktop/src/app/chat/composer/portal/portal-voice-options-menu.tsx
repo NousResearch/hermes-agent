@@ -65,7 +65,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
       onOpenChange={open => {
         menu.setOpen(open)
 
-        if (open) {
+        if (open && menu.paneVisible) {
           recordAction(DESKTOP_BUTTON_ACTIONS.composerVoiceOptions, 'click')
         }
       }}
@@ -85,7 +85,15 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="min-w-56">
+      <DropdownMenuContent
+        align="end"
+        className="min-w-56"
+        onCloseAutoFocus={event => {
+          if (!menu.paneVisible) {
+            event.preventDefault()
+          }
+        }}
+      >
         <DropdownMenuItem
           aria-checked={wakeShownOn}
           className={cn(dropdownMenuRow, 'portal-composer-voice-row')}

@@ -241,18 +241,20 @@ export function ModelPill({
         className="w-72 p-0"
         data-model-picker-surface="true"
         onCloseAutoFocus={event => {
-          if (restoreSelection.current) {
-            event.preventDefault()
-            restoreSelection.current()
+          // Check visibility first: under route-cover (`content-visibility: hidden`),
+          // `isElementInHiddenPane` is false, so restoring selection or letting
+          // Radix refocus the pill would steal focus back into a hidden tab/route.
+          if (!paneVisible) {
             restoreSelection.current = null
+            event.preventDefault()
 
             return
           }
 
-          // Radix would hand focus back to the pill, which now sits in an inert
-          // hidden pane. Leave focus where the newly fronted tab put it.
-          if (!paneVisible) {
+          if (restoreSelection.current) {
             event.preventDefault()
+            restoreSelection.current()
+            restoreSelection.current = null
           }
         }}
         onInteractOutside={() => {

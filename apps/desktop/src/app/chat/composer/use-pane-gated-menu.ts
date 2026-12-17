@@ -1,29 +1,43 @@
-import { useLayoutEffect, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 
-import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
+import { useComposerVisible } from './visibility'
 
 /**
- * A composer menu's open state, tied to the visibility of its keep-alive pane.
+ * A composer menu's open state, tied to the visibility of its keep-alive pane
+ * and floating-composer surface.
  *
- * Inactive tabs stay MOUNTED (`visibility: hidden` keeps their layout box), so a
- * menu left open on the tab you just left keeps its body-level portal open over
- * the new one. Worse, a trigger that loses layout (a route-covered layer using
- * `content-visibility: hidden`, a display:none zone) has a zero rect, and
- * Floating UI then parks the menu in the viewport's top-left corner.
+ * Inactive tabs stay MOUNTED (`visibility: hidden` keeps their layout box), and
+ * a popped-out floating composer switches owners by setting `display: none` and
+ * `ComposerVisibleContext = false` while both split panes stay visible. A menu
+ * left open on a hidden surface keeps its body-level portal alive; once its
+ * trigger loses layout (`content-visibility: hidden` or `display: none`),
+ * Floating UI anchors to a zero rect in the viewport's top-left corner.
  *
- * Closing in the same commit that hides the pane — and reporting `open` as
- * false while hidden — means the portal cannot outlive its anchor, and the
- * controlled Root ignores a click that lands on a hidden trigger.
+ * Closing in the same commit that hides the surface, reporting `open` as false
+ * while hidden, and refusing `setOpen(true)` while hidden prevent both orphaned
+ * portals and spontaneous re-opens when returning to the tab.
  */
 export function usePaneGatedMenu() {
-  const paneVisible = usePaneVisible()
-  const [open, setOpen] = useState(false)
+  const paneVisible = useComposerVisible()
+  const [open, setOpenState] = useState(false)
+  const visibleRef = useRef(paneVisible)
+  visibleRef.current = paneVisible
 
   useLayoutEffect(() => {
     if (!paneVisible) {
-      setOpen(false)
+      setOpenState(false)
     }
   }, [paneVisible])
+
+  const setOpen = useCallback((next: boolean | ((previous: boolean) => boolean)) => {
+    setOpenState(previous => {
+      if (!visibleRef.current) {
+        return false
+      }
+
+      return typeof next === 'function' ? next(previous) : next
+    })
+  }, [])
 
   return { open: open && paneVisible, paneVisible, setOpen }
 }

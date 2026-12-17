@@ -1270,16 +1270,9 @@ function onReviewRepoMoved(): void {
     clearReviewPin()
   }
 
-  // A pending revert belongs to the repository it was asked in.
-  const revert = $reviewRevertTarget.get()
-
-  if (revert && revert.key !== paneRepoKey()) {
-    $reviewRevertTarget.set(undefined)
-  }
+  invalidateReviewRows()
 
   if ($reviewOpen.get()) {
-    clearReviewSelection()
-    $reviewFiles.set([])
     $reviewLoading.set(true)
     scheduleReviewRefresh()
     void refreshShipInfo()
@@ -1297,9 +1290,28 @@ $reviewRepoKey.subscribe(key => {
   }
 })
 
-// Picking a scope tab is a newer comparison choice than any base still resolving.
+// Rows own actions in Uncommitted. Never let the next scope or checkout inherit them,
+// even if the pane is closed or an earlier read completes after switching back.
+function invalidateReviewRows(): void {
+  reviewRefreshSeq += 1
+  $reviewFiles.set([])
+  clearReviewSelection()
+  cancelRevert()
+  $reviewRangeReadFailed.set(false)
+}
+
 $reviewScope.listen(() => {
   pinIntentSeq += 1
+  invalidateReviewRows()
+})
+
+$reviewTurnBase.listen((bases, previous) => {
+  const key = paneRepoKey()
+
+  if ($reviewScope.get() === 'lastTurn' && bases[key] !== previous?.[key]) {
+    invalidateReviewRows()
+    scheduleReviewRefresh()
+  }
 })
 
 // An outside terminal may have changed the tree while we were away.

@@ -14,6 +14,8 @@ import {
   $reviewSelectedPath,
   adoptMovedReviewTarget,
   clearReviewPin,
+  closeReview,
+  openReview,
   pinnedReviewEnds,
   pinReviewRange,
   pinReviewTarget,
@@ -142,6 +144,31 @@ describe('a past turn', () => {
     clearReviewPin()
     expect($reviewScope.get()).toBe('uncommitted')
     expect($reviewPin.get()).toBeNull()
+  })
+
+  it('drops historical rows before the working tree becomes editable', async () => {
+    const row = { added: 1, path: 'historical.py', removed: 0, staged: false, status: 'M' }
+    stubReview({ list: vi.fn(async () => ({ base: tree(1), files: [row] })) })
+    pinReviewRange({ base: tree(1), cwd: '/repo', head: tree(2), kind: 'turn', owner: null } as never)
+    await flush()
+    expect($reviewFiles.get()).toEqual([row])
+    clearReviewPin()
+    expect($reviewScope.get()).toBe('uncommitted')
+    expect($reviewFiles.get()).toEqual([])
+    await flush()
+  })
+
+  it('cannot reopen editable rows from a folder left while closed', async () => {
+    const row = { added: 1, path: 'old.py', removed: 0, staged: false, status: 'M' }
+    const review = stubReview({ list: vi.fn(async () => ({ base: null, files: [row] })) })
+    await refreshReview()
+    expect($reviewFiles.get()).toEqual([row])
+    closeReview()
+    $currentCwd.set('/elsewhere')
+    review.list.mockResolvedValue({ base: null, files: [] })
+    openReview()
+    expect($reviewFiles.get()).toEqual([])
+    await flush()
   })
 
   it('retains only the same snapshot on a failed refresh and retries a failed first read', async () => {

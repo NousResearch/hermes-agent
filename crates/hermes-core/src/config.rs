@@ -52,6 +52,9 @@ pub struct HermesConfig {
     pub provider: String,
     /// Default model identifier.
     pub model: String,
+    /// Ordered fallback providers tried after transient primary failures.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fallbacks: Vec<FallbackProviderConfig>,
     /// Optional custom OpenAI-compatible base URL.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -92,6 +95,7 @@ impl Default for HermesConfig {
         Self {
             provider: "openai".to_owned(),
             model: "gpt-4o".to_owned(),
+            fallbacks: Vec::new(),
             base_url: None,
             api_mode: "chat_completions".to_owned(),
             max_iterations: 64,
@@ -383,6 +387,34 @@ pub struct AuxiliaryRouteConfig {
     pub reasoning_effort: Option<String>,
 }
 
+/// One ordered fallback language-model provider route.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FallbackProviderConfig {
+    /// Provider identifier (`openai`, `anthropic`, `openrouter`, `nous`, `compatible`, or `local`).
+    pub provider: String,
+    /// Optional model override applied only while this fallback serves a request.
+    pub model: Option<String>,
+    /// Optional provider base URL override; standard provider defaults apply when omitted.
+    pub base_url: Option<String>,
+    /// Optional scoped-secret name overriding the provider's standard API-key variable.
+    pub api_key_env: Option<String>,
+    /// Cooldown after a retryable failure, in seconds (`1..=86400`).
+    pub cooldown_secs: u64,
+}
+
+impl Default for FallbackProviderConfig {
+    fn default() -> Self {
+        Self {
+            provider: String::new(),
+            model: None,
+            base_url: None,
+            api_key_env: None,
+            cooldown_secs: 60,
+        }
+    }
+}
+
 /// Configured MCP server transport entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -594,6 +626,73 @@ fn is_dangerous_bearer_token_env(key: &str) -> bool {
         || PREFIXES.iter().any(|prefix| normalized.starts_with(prefix))
 }
 
+/// Validate ordered fallback provider entries for bounds, identifier, URL scheme, and secret key safety.
+pub fn validate_fallbacks(fallbacks: &[FallbackProviderConfig]) -> HermesResult<()> {
+    if fallbacks.len() > 16 {
+        return Err(HermesError::Config(
+            "fallbacks must contain at most 16 providers".to_owned(),
+        ));
+    }
+    for (index, fallback) in fallbacks.iter().enumerate() {
+        let provider = fallback.provider.trim();
+        if provider.is_empty() || provider.len() > 64 {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] provider must contain 1..=64 characters"
+            )));
+        }
+        let normalized_provider = provider.to_ascii_lowercase();
+        if !matches!(
+            normalized_provider.as_str(),
+            "openai" | "anthropic" | "openrouter" | "nous" | "compatible" | "local"
+        ) {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] provider '{provider}' is not supported"
+            )));
+        }
+        for (field, value, maximum) in [
+            ("model", fallback.model.as_deref(), 256_usize),
+            ("base_url", fallback.base_url.as_deref(), 2_048_usize),
+        ] {
+            if value.is_some_and(|value| value.trim().is_empty() || value.len() > maximum) {
+                return Err(HermesError::Config(format!(
+                    "fallbacks[{index}] {field} must contain 1..={maximum} characters"
+                )));
+            }
+        }
+        if let Some(base_url) = fallback.base_url.as_deref() {
+            let lower = base_url.trim().to_ascii_lowercase();
+            if !lower.starts_with("http://") && !lower.starts_with("https://") {
+                return Err(HermesError::Config(format!(
+                    "fallbacks[{index}] base_url must start with http:// or https://"
+                )));
+            }
+        }
+        if fallback.cooldown_secs == 0 || fallback.cooldown_secs > 86_400 {
+            return Err(HermesError::Config(format!(
+                "fallbacks[{index}] cooldown_secs must be within 1..=86400"
+            )));
+        }
+        if let Some(key) = fallback.api_key_env.as_deref() {
+            let valid = !key.is_empty()
+                && key.len() <= 128
+                && key
+                    .bytes()
+                    .next()
+                    .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                && key
+                    .bytes()
+                    .skip(1)
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+            if !valid || is_dangerous_bearer_token_env(key) {
+                return Err(HermesError::Config(format!(
+                    "fallbacks[{index}] api_key_env is empty, unsafe, or not [A-Za-z_][A-Za-z0-9_]*"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
 impl HermesConfig {
     /// Load configuration from `path`, returning [`HermesConfig::default`] if the file does not exist.
     pub fn load(path: &Path) -> HermesResult<Self> {
@@ -649,6 +748,7 @@ impl HermesConfig {
                 "gateway.port must be non-zero".to_owned(),
             ));
         }
+        validate_fallbacks(&self.fallbacks)?;
         for (name, server) in &self.mcp_servers {
             validate_mcp_server(name, server)?;
         }
@@ -727,7 +827,7 @@ impl HermesConfig {
 fn is_known_omitted_config_key(segments: &[&str]) -> bool {
     matches!(
         segments,
-        ["base_url"]
+        ["base_url" | "fallbacks"]
             | ["terminal", "docker_image" | "ssh_target" | "k8s_namespace"]
             | ["compression", "model"]
             | ["gateway", "whatsapp_phone_number_id" | "msgraph_tenant_id"]
@@ -948,6 +1048,53 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy().contains(".yaml.tmp."))
             .collect();
         assert_eq!(leftovers.len(), 0);
+    }
+
+    #[test]
+    fn fallback_config_is_backward_compatible_and_validated() {
+        let legacy: HermesConfig = serde_yaml_ng::from_str("model: gpt-4o\n").unwrap();
+        assert_eq!(legacy.fallbacks.len(), 0);
+        let encoded = serde_json::to_value(HermesConfig::default()).unwrap();
+        assert!(encoded.get("fallbacks").is_none());
+
+        let mut cfg = HermesConfig::default();
+        cfg.set_dot_path(
+            "fallbacks",
+            r#"[{"provider":"openrouter","model":"small-model","cooldown_secs":5}]"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.fallbacks.len(), 1);
+        assert_eq!(cfg.fallbacks[0].provider, "openrouter");
+        assert_eq!(cfg.fallbacks[0].model.as_deref(), Some("small-model"));
+        assert_eq!(cfg.fallbacks[0].cooldown_secs, 5);
+
+        for cooldown in [0, 86_401] {
+            cfg.fallbacks[0].cooldown_secs = cooldown;
+            assert!(cfg.validate().is_err());
+        }
+        cfg.fallbacks[0].cooldown_secs = 60;
+        cfg.fallbacks[0].provider = String::new();
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].provider = "unsupported-provider".to_owned();
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].provider = "openrouter".to_owned();
+        cfg.fallbacks[0].base_url = Some("ftp://example.com/v1".to_owned());
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].base_url = Some("https://example.com/v1".to_owned());
+        assert!(cfg.validate().is_ok());
+        cfg.fallbacks[0].api_key_env = Some("PATH".to_owned());
+        assert!(cfg.validate().is_err());
+        cfg.fallbacks[0].api_key_env = Some("OPENROUTER_API_KEY".to_owned());
+        assert!(cfg.validate().is_ok());
+
+        cfg.fallbacks = vec![
+            FallbackProviderConfig {
+                provider: "openai".to_owned(),
+                ..FallbackProviderConfig::default()
+            };
+            17
+        ];
+        assert!(cfg.validate().is_err());
     }
 
     #[test]

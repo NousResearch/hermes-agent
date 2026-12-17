@@ -324,10 +324,11 @@ pub(crate) fn request_body(request: &ChatRequest) -> Value {
             push_coalesced(&mut messages, message_body(message));
         }
     }
-    let messages = messages
+    let mut messages = messages
         .into_iter()
         .map(WireMessage::into_json)
         .collect::<Vec<_>>();
+    cache_last_message(messages.last_mut());
 
     let mut body = Map::new();
     body.insert("model".to_owned(), json!(request.model));
@@ -351,7 +352,7 @@ pub(crate) fn request_body(request: &ChatRequest) -> Value {
         );
     }
     if !request.tools.is_empty() {
-        let tools = request
+        let mut tools = request
             .tools
             .iter()
             .map(|tool| {
@@ -361,10 +362,61 @@ pub(crate) fn request_body(request: &ChatRequest) -> Value {
                     "input_schema": tool.parameters,
                 })
             })
-            .collect();
+            .collect::<Vec<_>>();
+        if let Some(tool) = tools.last_mut() {
+            mark_ephemeral(tool);
+        }
         body.insert("tools".to_owned(), Value::Array(tools));
     }
     Value::Object(body)
+}
+
+fn cache_last_message(message: Option<&mut Value>) {
+    let Some(content) = message
+        .and_then(Value::as_object_mut)
+        .and_then(|message| message.get_mut("content"))
+    else {
+        return;
+    };
+    match content {
+        Value::String(text) if !text.trim().is_empty() => {
+            *content = json!([{
+                "type": "text",
+                "text": text.as_str(),
+                "cache_control": {"type": "ephemeral"},
+            }]);
+        }
+        Value::Array(blocks) => {
+            if let Some(block) = blocks
+                .iter_mut()
+                .rev()
+                .find(|block| is_cacheable_block(block))
+            {
+                mark_ephemeral(block);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_cacheable_block(block: &Value) -> bool {
+    let Some(object) = block.as_object() else {
+        return false;
+    };
+    if object.get("type").and_then(Value::as_str) == Some("text") {
+        object
+            .get("text")
+            .and_then(Value::as_str)
+            .is_some_and(|text| !text.trim().is_empty())
+    } else {
+        true
+    }
+}
+
+fn mark_ephemeral(value: &mut Value) {
+    if let Some(object) = value.as_object_mut() {
+        object.insert("cache_control".to_owned(), json!({"type": "ephemeral"}));
+    }
 }
 
 /// One Anthropic wire message whose content can be a string or block array.
@@ -1039,6 +1091,112 @@ mod tests {
             matches!(&result, Err(ProviderError::Cancelled(_))),
             "{result:?}"
         );
+    }
+
+    #[test]
+    fn request_body_uses_only_three_cache_breakpoints() {
+        use crate::types::ToolDefinition;
+
+        fn cache_control_count(value: &Value) -> usize {
+            let own = usize::from(value.get("cache_control").is_some());
+            own + match value {
+                Value::Array(values) => values.iter().map(cache_control_count).sum(),
+                Value::Object(values) => values.values().map(cache_control_count).sum(),
+                _ => 0,
+            }
+        }
+
+        let mut req = request(false);
+        req.messages = vec![
+            Message::system("stable instructions"),
+            Message::user("hello"),
+        ];
+        req.tools = vec![
+            ToolDefinition {
+                name: "first".to_owned(),
+                description: "First tool".to_owned(),
+                parameters: json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "last".to_owned(),
+                description: "Last tool".to_owned(),
+                parameters: json!({"type": "object"}),
+            },
+        ];
+
+        let body = request_body(&req);
+        assert_eq!(
+            body["system"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert!(body["tools"][0].get("cache_control").is_none());
+        assert_eq!(
+            body["tools"][1]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        let text = &body["messages"][0]["content"][0];
+        assert_eq!(text["text"], "hello");
+        assert_eq!(text["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(cache_control_count(&body), 3);
+
+        req.messages.push(Message::assistant(
+            "checking",
+            None,
+            vec![ToolCall {
+                id: "toolu_1".to_owned(),
+                name: "last".to_owned(),
+                arguments: json!({}),
+            }],
+        ));
+        let body = request_body(&req);
+        let messages = body["messages"].as_array().unwrap();
+        let blocks = messages[1]["content"].as_array().unwrap();
+        assert!(blocks[0].get("cache_control").is_none());
+        assert_eq!(blocks[1]["cache_control"], json!({"type": "ephemeral"}));
+        assert_eq!(cache_control_count(&body), 3);
+    }
+
+    #[test]
+    fn request_body_skips_cache_control_for_empty_or_whitespace_final_message() {
+        for empty in ["", "   \n\t "] {
+            let mut req = request(false);
+            req.messages = vec![Message::user(empty)];
+            let body = request_body(&req);
+            assert_eq!(body["messages"][0]["content"], json!(empty));
+        }
+
+        // Trailing whitespace text block in a coalesced message leaves cache_control on the prior non-empty block.
+        let mut req = request(false);
+        req.messages = vec![Message::user("hello"), Message::user("   ")];
+        let body = request_body(&req);
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["cache_control"], json!({"type": "ephemeral"}));
+        assert!(blocks[1].get("cache_control").is_none());
+
+        // All-whitespace text blocks receive no cache_control at all.
+        let mut req = request(false);
+        req.messages = vec![Message::user("   "), Message::user("\t")];
+        let body = request_body(&req);
+        let blocks = body["messages"][0]["content"].as_array().unwrap();
+        assert_eq!(blocks.len(), 2);
+        assert!(blocks[0].get("cache_control").is_none());
+        assert!(blocks[1].get("cache_control").is_none());
+
+        // Non-text block objects (such as tool_result) remain cacheable when followed by whitespace text.
+        let mut message = json!({
+            "role": "user",
+            "content": [
+                {"type": "tool_result", "tool_use_id": "toolu_1", "content": ""},
+                {"type": "text", "text": "  "},
+            ],
+        });
+        cache_last_message(Some(&mut message));
+        assert_eq!(
+            message["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert!(message["content"][1].get("cache_control").is_none());
     }
 
     #[test]

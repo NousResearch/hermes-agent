@@ -73,6 +73,23 @@ pub struct ToolDefinition {
     pub parameters: Value,
 }
 
+/// Provider-neutral control over whether and how the model invokes tools.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolChoice {
+    /// Let the model decide whether to invoke a tool.
+    Auto,
+    /// Prevent the model from invoking tools.
+    None,
+    /// Require the model to invoke at least one available tool.
+    Required,
+    /// Require the model to invoke one named tool.
+    Tool {
+        /// Stable function name from the corresponding tool declaration.
+        name: String,
+    },
+}
+
 /// A normalized completion request accepted by every provider adapter.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChatRequest {

@@ -36,10 +36,13 @@ pub use pool::{
     CredentialPool, LIVE_RETRY_WAIT_CAP, PooledCredential, RetryConfig, compute_backoff,
     is_retryable_status,
 };
-pub use router::{AuxiliaryTask, ProviderRoute, ProviderRouter};
+pub use router::{
+    AuxiliaryTask, DEFAULT_FALLBACK_COOLDOWN, FallbackEntry, FallbackProvider, ProviderRoute,
+    ProviderRouter,
+};
 pub use types::{
     ChatRequest, ChatResponse, ChunkSender, LlmProvider, MockProvider, ProviderError, StreamChunk,
-    ToolDefinition,
+    ToolChoice, ToolDefinition,
 };
 
 const PROVIDER_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(20);

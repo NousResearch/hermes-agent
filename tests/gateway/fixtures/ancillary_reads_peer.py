@@ -224,6 +224,45 @@ async def finished_outcomes(ws, rpc, authority, home, sid, ref):
     theirs = (await rpc(ws, 'subagent.list', session_id=other))['result']
     assert theirs['outcomes'] == [{'delegation_id': 'deleg_other', 'task_index': 0, 'status': 'completed'}], theirs
     assert theirs['delegations'] == [], theirs
+    await asyncio.to_thread(rotated_outcomes, authority, ref, target, seed)
+    rotated = (await rpc(ws, 'subagent.list', session_id=sid))['result']
+    # Calls settled under the pre-compression id (A) stay with the chat after it rotated to B, a call split
+    # across the boundary stays whole, and the unrelated session's (C) and the foreign profile's never join.
+    assert [(o['delegation_id'], o['task_index'], o['status']) for o in rotated['outcomes']] == [
+        ('deleg_mine', 0, 'completed'), ('deleg_mine', 1, 'failed'), ('deleg_split-0', 0, 'completed'),
+        ('deleg_split-1', 1, 'completed'), ('deleg_after', 0, 'completed')], rotated
+    theirs = (await rpc(ws, 'subagent.list', session_id=other))['result']
+    assert [o['delegation_id'] for o in theirs['outcomes']] == ['deleg_other'], theirs
+
+
+def rotated_outcomes(authority, ref, target, seed):
+    """A non-in-place compression moves the chat from stored id *target* (A) to a child (B); one call's units
+    finished on both sides of it, another after it."""
+    import time
+    from agent.subagents import background as ad
+    from gateway.session_ancillary import physical_target
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+
+    def unit(delegation_id, parent, index):
+        now = time.time()
+        ad._persist_dispatch({'delegation_id': delegation_id, 'session_key': '', 'parent_session_id': parent,
+                              'dispatched_at': now - 30, 'is_batch': True, 'goals': ['s0', 's1'],
+                              'task_indexes': [index], 'call_task_indexes': [0, 1]})
+        ad._persist_completion({'delegation_id': delegation_id, 'status': 'completed', 'completed_at': now},
+                               {'results': [{'task_index': index, 'status': 'completed'}]})
+
+    unit('deleg_split-0', target, 0)
+    child = target + '-compressed'
+    db = authority.persistence
+    db.lineage.publish_compression_child(target, CompressionChild(session_id=child, source='gui'),
+                                         [NewMessage.from_live({'role': 'user', 'content': 'summary'})],
+                                         require_compression_lease=False)
+    route = authority.sessions[ref.session_id].route
+    assert authority.runner.session_store.advance_compression_session(route, target, child) is not None
+    assert physical_target(authority, ref) == child
+    unit('deleg_split-1', child, 1)
+    seed('deleg_after', child, ['completed'])
 
 
 if __name__ == '__main__':

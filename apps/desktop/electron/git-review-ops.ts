@@ -5,6 +5,7 @@
 // non-repo / remote backend; mutations reject so the renderer can toast.
 
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -574,53 +575,99 @@ async function reviewContext(
 
   const { git } = read
   const rev = scope === 'branch' ? 'HEAD' : scope !== 'lastTurn' && staged ? '' : null
-  let blob = ''
-  let size = -1
-  let bytes: Buffer | null = null
-
   try {
-    if (rev === null) {
-      // The working-tree file must stay inside the repository after symlinks resolve.
-      const root = await fs.realpath((await git.revparse(['--show-toplevel'])).trim())
-      const target = await fs.realpath(path.resolve(cwd, filePath))
-      const relative = path.relative(root, target)
+    const source = rev === null
+      ? await workingContext(git, cwd, filePath, expectHash)
+      : await committedContext(git, rev, filePath)
 
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-        return EMPTY_CONTEXT
-      }
-
-      size = (await fs.stat(target)).size
-      blob = (await git.raw(['hash-object', '--', filePath])).trim()
-
-      if (size <= CONTEXT_MAX_BYTES) {
-        bytes = await fs.readFile(target)
-      }
-    } else {
-      const spec = `${rev}:./${filePath.split(path.sep).join('/')}`
-      blob = (await git.raw(['rev-parse', '--verify', '--quiet', '--end-of-options', spec])).trim()
-      size = Number((await git.raw(['cat-file', '-s', blob])).trim())
-
-      if (size <= CONTEXT_MAX_BYTES) {
-        bytes = Buffer.from(await git.binaryCatFile(['blob', blob]))
-      }
+    if (!source) {
+      return EMPTY_CONTEXT
     }
+    if (!source.bytes) {
+      return { ...EMPTY_CONTEXT, tooLarge: true }
+    }
+    if (expectHash && !source.blob.startsWith(String(expectHash).toLowerCase())) {
+      return { ...EMPTY_CONTEXT, hash: source.blob, stale: true }
+    }
+
+    return contextLines(source.bytes, source.blob, start, count)
   } catch {
     return EMPTY_CONTEXT
   }
+}
 
-  if (!/^[0-9a-f]{7,64}$/.test(blob) || !Number.isFinite(size) || size < 0) {
-    return EMPTY_CONTEXT
+function contextHash(bytes: Buffer, algorithm: string) {
+  return createHash(algorithm).update(`blob ${bytes.length}\0`).update(bytes).digest('hex')
+}
+
+async function workingContext(git: ReturnType<typeof gitFor>, cwd: string, filePath: string, expectHash: null | string) {
+  const root = await fs.realpath((await git.revparse(['--show-toplevel'])).trim())
+  const target = await fs.realpath(path.resolve(cwd, filePath))
+  const relative = path.relative(root, target)
+
+  if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+    return null
+  }
+  const stat = await fs.stat(target)
+
+  if (!stat.isFile()) {
+    return null
+  }
+  if (stat.size > CONTEXT_MAX_BYTES) {
+    return { bytes: null, blob: '' }
   }
 
+  const handle = await fs.open(target, 'r')
+
+  try {
+    const bytes = Buffer.alloc(stat.size + 1)
+    const read = await handle.read(bytes, 0, bytes.length, 0)
+
+    if (read.bytesRead !== stat.size) {
+      return { bytes: Buffer.alloc(0), blob: '' }
+    }
+    const data = bytes.subarray(0, read.bytesRead)
+    const algorithm = (await git.raw(['rev-parse', '--show-object-format'])).trim()
+    const blob = contextHash(data, algorithm)
+
+    // Git can normalize a CRLF checkout to LF before computing the diff's index line.
+    // Only use the normalized bytes when their hash agrees with the displayed diff.
+    if (expectHash && !blob.startsWith(expectHash) && data.includes('\r\n')) {
+      const normalized = Buffer.from(data.toString('latin1').replaceAll('\r\n', '\n'), 'latin1')
+      const normalizedHash = contextHash(normalized, algorithm)
+
+      if (normalizedHash.startsWith(expectHash)) {
+        return { bytes: normalized, blob: normalizedHash }
+      }
+    }
+
+    return { bytes: data, blob }
+  } finally {
+    await handle.close()
+  }
+}
+
+async function committedContext(git: ReturnType<typeof gitFor>, rev: string, filePath: string) {
+  const spec = `${rev}:./${filePath.split(path.sep).join('/')}`
+  const blob = (await git.raw(['rev-parse', '--verify', '--quiet', '--end-of-options', spec])).trim()
+
+  if (!/^[0-9a-f]{40,64}$/.test(blob)) {
+    return null
+  }
+  const size = Number((await git.raw(['cat-file', '-s', blob])).trim())
+
+  if (!Number.isSafeInteger(size) || size < 0) {
+    return null
+  }
+  if (size > CONTEXT_MAX_BYTES) {
+    return { blob, bytes: null }
+  }
+
+  return { blob, bytes: Buffer.from(await git.binaryCatFile(['blob', blob])) }
+}
+
+function contextLines(bytes: Buffer, blob: string, start: number, count: number): ReviewContext {
   const result = { ...EMPTY_CONTEXT, hash: blob }
-
-  if (expectHash && !blob.startsWith(String(expectHash).toLowerCase())) {
-    return { ...result, stale: true }
-  }
-
-  if (size > CONTEXT_MAX_BYTES || !bytes) {
-    return { ...result, tooLarge: true }
-  }
 
   if (bytes.subarray(0, BINARY_SNIFF_BYTES).includes(0)) {
     return { ...result, binary: true }

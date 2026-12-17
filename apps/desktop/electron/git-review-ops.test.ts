@@ -16,6 +16,7 @@ import {
   REVIEW_FILE_CAP,
   reviewCommit,
   reviewCommitContext,
+  reviewContext,
   reviewCreatePr,
   reviewDiff,
   reviewList,
@@ -101,6 +102,28 @@ function makeRepo() {
 
   return dir
 }
+
+test('review context follows the displayed Git side and refuses stale or oversized content', async () => {
+  const dir = makeRepo()
+  const file = path.join(dir, 'tracked.txt')
+  const read = (scope: string, staged: boolean, hash = '') =>
+    reviewContext(dir, 'tracked.txt', scope, null, staged, 1, 10, hash, 'git')
+
+  fs.writeFileSync(file, 'staged\n')
+  execFileSync('git', ['add', 'tracked.txt'], { cwd: dir })
+  fs.writeFileSync(file, 'working\n')
+  const shown = await read('uncommitted', false)
+  assert.deepEqual(shown.lines, ['working'])
+  assert.deepEqual((await read('uncommitted', true)).lines, ['staged'])
+  assert.deepEqual((await read('branch', false)).lines, ['tracked'])
+  fs.writeFileSync(file, 'working\r\n')
+  assert.deepEqual((await read('uncommitted', false, shown.hash)).lines, ['working'])
+  fs.writeFileSync(file, 'newer\n')
+  assert.equal((await read('uncommitted', false, shown.hash)).stale, true)
+  fs.writeFileSync(file, Buffer.alloc(2 * 1024 * 1024 + 1))
+  assert.equal((await read('uncommitted', false, shown.hash)).tooLarge, true)
+  assert.deepEqual((await read('uncommitted', false)).lines, [])
+})
 
 test('resolveRenamePath: plain path is unchanged', () => {
   assert.equal(resolveRenamePath('src/a.ts'), 'src/a.ts')

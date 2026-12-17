@@ -9,6 +9,7 @@ import type { HermesReviewFile, HermesReviewShipInfo } from '@/global'
 import {
   $reviewCommitDefault,
   $reviewCommitMsgBusy,
+  $reviewContext,
   $reviewDiff,
   $reviewDiffLoading,
   $reviewFiles,
@@ -36,6 +37,7 @@ import {
   refreshShipInfo,
   requestRevert,
   revealReview,
+  revealReviewContext,
   revertReviewFile,
   selectReviewFile,
   stageReviewFile,
@@ -73,6 +75,31 @@ function deferred<T>() {
   return { promise, reject, resolve }
 }
 
+it('keeps both out-of-order expansions and rejects a late reply for a reopened diff', async () => {
+  const row = file('a.ts')
+  const base = { hash: 'abcd123', total: 50, binary: false, tooLarge: false, stale: false, start: 1, lines: [] }
+  const context = vi.fn().mockResolvedValue(base)
+  stubReview({ context, diff: vi.fn(async () => 'index abc0000..abcd123 100644') })
+  $reviewFiles.set([row])
+  await selectReviewFile(row)
+  const first = deferred<unknown>()
+  context.mockReturnValueOnce(first.promise).mockResolvedValueOnce({ ...base, start: 20, lines: ['later'] })
+  const pending = revealReviewContext(1, 1)
+  await revealReviewContext(20, 1)
+  first.resolve({ ...base, lines: ['first'] })
+  await pending
+  expect($reviewContext.get()?.revealed).toEqual(new Map([[1, 'first'], [20, 'later']]))
+
+  const late = deferred<unknown>()
+  context.mockReturnValueOnce(late.promise)
+  const previous = revealReviewContext(30, 1)
+  clearReviewSelection()
+  await selectReviewFile(row)
+  late.resolve({ ...base, stale: true })
+  await previous
+  expect($reviewContext.get()?.stale).toBe(false)
+})
+
 type ReviewStub = Record<string, ReturnType<typeof vi.fn>>
 
 // Install a review bridge on window.hermesDesktop. Any op not supplied defaults
@@ -109,6 +136,7 @@ beforeEach(() => {
   $reviewFiles.set([])
   $reviewLoading.set(false)
   $reviewIsRepo.set(true)
+  $reviewContext.set(null)
   $reviewDiff.set(null)
   $reviewDiffLoading.set(false)
   $reviewSelectedPath.set(null)

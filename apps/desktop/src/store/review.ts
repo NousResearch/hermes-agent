@@ -333,7 +333,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       const hash = diffNewBlob(diff || '')
       $reviewDiff.set(diff || '')
 
-      if (!previous || previous.path !== file.path || previous.hash !== hash) {
+      if (!previous || previous.path !== file.path || previous.hash !== hash || previous.stale || previous.total === null) {
         $reviewContext.set(freshContext(file.path, hash))
         // A zero-line read learns the file length (trailing gap) and binary/size state.
         void revealReviewContext(1, 0).catch(() => undefined)
@@ -384,20 +384,26 @@ export async function revealReviewContext(start: number, count: number): Promise
   }
 
   const hash = diffNewBlob(diff)
-  let current = $reviewContext.get()
-
-  if (!current || current.path !== path || current.hash !== hash) {
-    current = freshContext(path, hash)
+  if (!hash) {
+    return
   }
+  const seq = reviewSelectionSeq
 
   const { scope, baseRef } = reviewReadParams()
   const read = await ctx.review.context(ctx.cwd, path, scope, baseRef, file.staged, Math.max(1, start), count, hash)
 
-  if ($reviewSelectedPath.get() !== path || $reviewDiff.get() !== diff) {
+  if (seq !== reviewSelectionSeq || $reviewSelectedPath.get() !== path || $reviewDiff.get() !== diff) {
     return
   }
 
-  if (read.stale) {
+  // A second expansion can finish first. Merge with the latest rows, never a pre-await snapshot.
+  const current = $reviewContext.get()
+
+  if (!current || current.path !== path || current.hash !== hash || current.stale) {
+    return
+  }
+
+  if (read.stale || (read.hash && !read.hash.startsWith(hash))) {
     $reviewContext.set({ ...freshContext(path, hash), stale: true })
 
     return

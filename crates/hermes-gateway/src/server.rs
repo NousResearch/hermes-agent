@@ -1,6 +1,6 @@
 //! OpenAI-compatible HTTP, JSON-RPC WebSocket, and signed webhook servers.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
@@ -28,7 +28,7 @@ use hermes_agent::{
 };
 use hermes_core::{
     AgentEvent, ApprovalChoice, GatewayConfig, HermesError, HermesResult, Message, SecretScope,
-    SessionId, SessionMetadata, TokenUsage, ToolsetsConfig,
+    SessionId, SessionMetadata, TokenUsage,
 };
 use hermes_cron::CronScheduler;
 use hermes_security::{PairingGate, Redactor};
@@ -739,6 +739,13 @@ pub(crate) trait GatewayAgent: Send + Sync {
     fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
         Vec::new()
     }
+
+    /// Return sorted `(name, description, category)` skill entries exposed by `GET /v1/skills`.
+    ///
+    /// Implementations must omit filesystem paths and skill bodies.
+    fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
+        Ok(Vec::new())
+    }
 }
 
 #[async_trait]
@@ -844,28 +851,11 @@ impl GatewayAgent for AIAgent {
     }
 
     fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
-        let cfg = &self.config().toolsets;
-        let defaults = ToolsetsConfig::default();
-        let candidates: &[String] = if cfg.enabled.is_empty() {
-            &defaults.enabled
-        } else {
-            &cfg.enabled
-        };
-        let mut names = BTreeSet::new();
-        for raw in candidates {
-            let name = raw.trim().to_ascii_lowercase();
-            let explicitly_disabled = cfg
-                .disabled
-                .iter()
-                .any(|entry| entry.trim().eq_ignore_ascii_case(&name));
-            if !name.is_empty() && cfg.is_enabled(raw) && !explicitly_disabled {
-                names.insert(name);
-            }
-        }
-        // `AIAgent` keeps its `ToolRegistry` private and `hermes-gateway` does not depend on
-        // `hermes-tools`; return enabled configured toolset names with empty tool lists until
-        // `AIAgent` exposes a public toolset catalog getter.
-        names.into_iter().map(|name| (name, Vec::new())).collect()
+        AIAgent::toolset_catalog(self)
+    }
+
+    fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
+        AIAgent::skills_catalog(self)
     }
 }
 

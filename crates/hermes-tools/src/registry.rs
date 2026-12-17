@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use hermes_core::{HermesResult, SecretScope, ToolsetsConfig};
@@ -150,6 +150,29 @@ impl ToolRegistry {
             }
         }
         filtered
+    }
+
+    /// Group registered tool names by their canonical lowercase toolset name.
+    ///
+    /// Tools with a blank toolset name are omitted. Both the outer toolset
+    /// list and each toolset's tool list are deduplicated and sorted ascending.
+    #[must_use]
+    pub fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
+        let mut grouped: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for tool in self.tools.values() {
+            let toolset = canonical_toolset_name(tool.toolset());
+            if toolset.is_empty() {
+                continue;
+            }
+            grouped
+                .entry(toolset)
+                .or_default()
+                .insert(tool.name().to_owned());
+        }
+        grouped
+            .into_iter()
+            .map(|(toolset, tools)| (toolset, tools.into_iter().collect()))
+            .collect()
     }
 
     /// Return `(name, description, parameters)` tuples in sorted name order.
@@ -348,12 +371,23 @@ fn toolset_is_enabled(cfg: &ToolsetsConfig, actual: &str) -> bool {
             .any(|configured| toolset_matches(configured, actual))
 }
 
+/// Normalize a configured or tool-declared toolset name to its canonical
+/// lowercase identifier, mapping legacy `file` and `fs` aliases to
+/// `filesystem`.
+#[must_use]
+pub fn canonical_toolset_name(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    match lower.as_str() {
+        "file" | "fs" => "filesystem".to_owned(),
+        _ => lower,
+    }
+}
+
 /// Match a configured toolset name against an actual toolset, including legacy
 /// aliases for the filesystem toolset.
 fn toolset_matches(configured: &str, actual: &str) -> bool {
-    configured.eq_ignore_ascii_case(actual)
-        || (actual.eq_ignore_ascii_case("filesystem")
-            && (configured.eq_ignore_ascii_case("file") || configured.eq_ignore_ascii_case("fs")))
+    let actual_canon = canonical_toolset_name(actual);
+    !actual_canon.is_empty() && canonical_toolset_name(configured) == actual_canon
 }
 
 #[cfg(test)]
@@ -649,5 +683,70 @@ mod canonical_alias_tests {
             .unwrap();
         assert_eq!(result.output, "probe");
         assert_eq!(probe.invocations.load(Ordering::SeqCst), 1);
+    }
+
+    struct ToolsetTool {
+        name: &'static str,
+        toolset: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for ToolsetTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn description(&self) -> &str {
+            "Toolset catalog probe."
+        }
+
+        fn toolset(&self) -> &str {
+            self.toolset
+        }
+
+        fn parameters_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
+    #[test]
+    fn toolset_catalog_groups_sorts_skips_empty_and_canonicalizes() {
+        assert_eq!(canonical_toolset_name("file"), "filesystem");
+        assert_eq!(canonical_toolset_name(" FS "), "filesystem");
+        assert_eq!(canonical_toolset_name("Web"), "web");
+        assert_eq!(canonical_toolset_name("  "), "");
+
+        let mut registry = ToolRegistry::new();
+        for (name, toolset) in [
+            ("web_search", "Web"),
+            ("web_fetch", " web "),
+            ("write_file", "filesystem"),
+            ("read_file", "fs"),
+            ("list_dir", "FILE"),
+            ("orphan", "   "),
+        ] {
+            registry.register(Arc::new(ToolsetTool { name, toolset }));
+        }
+        assert_eq!(
+            registry.toolset_catalog(),
+            vec![
+                (
+                    "filesystem".to_owned(),
+                    vec![
+                        "list_dir".to_owned(),
+                        "read_file".to_owned(),
+                        "write_file".to_owned(),
+                    ],
+                ),
+                (
+                    "web".to_owned(),
+                    vec!["web_fetch".to_owned(), "web_search".to_owned()],
+                ),
+            ]
+        );
     }
 }

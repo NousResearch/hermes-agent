@@ -56,6 +56,12 @@ const MAX_MEMORY_TAG_BYTES: usize = 48;
 const MAX_MEMORY_QUERY_BYTES: usize = 256;
 /// Maximum accepted model identifier length in bytes.
 const MAX_MODEL_NAME_BYTES: usize = 128;
+/// Maximum number of skills returned by `GET /v1/skills`.
+const MAX_SKILLS_CATALOG: usize = 500;
+/// Maximum characters retained per skill name or category in `GET /v1/skills`.
+const MAX_SKILL_LABEL_CHARS: usize = 128;
+/// Maximum characters retained per skill description in `GET /v1/skills`.
+const MAX_SKILL_DESCRIPTION_CHARS: usize = 512;
 
 /// Refuse dashboard mutations on managed installations or pinned environment keys.
 ///
@@ -100,6 +106,7 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
     Router::new()
         .route("/v1/capabilities", get(capabilities))
         .route("/v1/toolsets", get(list_toolsets))
+        .route("/v1/skills", get(list_skills))
         .route("/api/status", get(api_status))
         .route("/api/sessions", get(list_sessions))
         .route(
@@ -245,6 +252,19 @@ struct ToolsetsResponse {
     toolsets: Vec<ToolsetSummary>,
     count: usize,
     total_tools: usize,
+}
+
+#[derive(Serialize)]
+struct SkillSummary {
+    name: String,
+    description: String,
+    category: Option<String>,
+}
+
+#[derive(Serialize)]
+struct SkillsResponse {
+    skills: Vec<SkillSummary>,
+    count: usize,
 }
 
 #[derive(Debug, Deserialize)]
@@ -469,6 +489,7 @@ async fn capabilities() -> Response {
             "endpoints": [
                 "/v1/capabilities",
                 "/v1/toolsets",
+                "/v1/skills",
                 "/v1/models",
                 "/v1/chat/completions",
                 "/v1/responses",
@@ -545,6 +566,56 @@ async fn list_toolsets(State(state): State<Arc<RuntimeState>>) -> Response {
         }),
     )
         .into_response()
+}
+
+fn sanitize_skill_field(raw: &str, secrets: Option<&SecretScope>, max_chars: usize) -> String {
+    let initial = Redactor::redact_text(raw, secrets);
+    let stripped: String = initial
+        .chars()
+        .filter(|character| !character.is_control() && !is_forbidden_memory_char(*character))
+        .collect();
+    Redactor::redact_text(&stripped, secrets)
+        .trim()
+        .chars()
+        .take(max_chars)
+        .collect()
+}
+
+async fn list_skills(State(state): State<Arc<RuntimeState>>) -> Response {
+    let agent = Arc::clone(&state.agent);
+    let entries = match crate::server::run_blocking_storage(&state.storage_permits, move || {
+        agent.skills_catalog()
+    })
+    .await
+    {
+        Ok(entries) => entries,
+        Err(error) => return store_failure(&error),
+    };
+    let secrets = state.secrets();
+    let mut catalog: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
+    for (raw_name, raw_description, raw_category) in entries {
+        let name = sanitize_skill_field(&raw_name, secrets, MAX_SKILL_LABEL_CHARS);
+        if name.is_empty() {
+            continue;
+        }
+        let description =
+            sanitize_skill_field(&raw_description, secrets, MAX_SKILL_DESCRIPTION_CHARS);
+        let category = raw_category
+            .map(|value| sanitize_skill_field(&value, secrets, MAX_SKILL_LABEL_CHARS))
+            .filter(|value| !value.is_empty());
+        catalog.entry(name).or_insert((description, category));
+    }
+    let skills: Vec<SkillSummary> = catalog
+        .into_iter()
+        .take(MAX_SKILLS_CATALOG)
+        .map(|(name, (description, category))| SkillSummary {
+            name,
+            description,
+            category,
+        })
+        .collect();
+    let count = skills.len();
+    (StatusCode::OK, Json(SkillsResponse { skills, count })).into_response()
 }
 
 /// Switch the agent's active model after verifying that session `id` exists.
@@ -2298,9 +2369,13 @@ mod tests {
         server.abort();
     }
 
+    type SkillCatalogTuple = (String, String, Option<String>);
+
     struct ConfigurableAgent {
         model: RwLock<String>,
         toolsets: Vec<(String, Vec<String>)>,
+        skills: Vec<SkillCatalogTuple>,
+        skills_error: Mutex<Option<HermesError>>,
         next_error: Mutex<Option<HermesError>>,
     }
 
@@ -2309,8 +2384,15 @@ mod tests {
             Self {
                 model: RwLock::new(model.to_owned()),
                 toolsets,
+                skills: Vec::new(),
+                skills_error: Mutex::new(None),
                 next_error: Mutex::new(None),
             }
+        }
+
+        fn with_skills(mut self, skills: Vec<SkillCatalogTuple>) -> Self {
+            self.skills = skills;
+            self
         }
     }
 
@@ -2343,6 +2425,13 @@ mod tests {
 
         fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
             self.toolsets.clone()
+        }
+
+        fn skills_catalog(&self) -> HermesResult<Vec<SkillCatalogTuple>> {
+            if let Some(error) = self.skills_error.lock().unwrap().take() {
+                return Err(error);
+            }
+            Ok(self.skills.clone())
         }
     }
 
@@ -2662,5 +2751,208 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(no_home_resp.status(), StatusCode::CONFLICT);
+    }
+
+    #[tokio::test]
+    async fn dashboard_skills_requires_auth_redacts_sorts_caps_and_handles_errors() {
+        const SK_SECRET: &str = "sk-proj-1234567890abcdef1234";
+        const LONG_CAP: usize = 512;
+
+        let agent = Arc::new(
+            ConfigurableAgent::new(
+                "hermes",
+                vec![(
+                    "filesystem".to_owned(),
+                    vec!["write_file".to_owned(), "read_file".to_owned()],
+                )],
+            )
+            .with_skills(vec![
+                (
+                    "zeta\u{001b}[31m".to_owned(),
+                    format!("uses {SK_SECRET} and dashboard-token \u{009B}\u{202E}ok"),
+                    Some("ops\u{0000}".to_owned()),
+                ),
+                (
+                    "alpha".to_owned(),
+                    format!("split sk-proj\n-1234567890abcdef1234 {}", "a".repeat(600)),
+                    Some(" \u{202E} ".to_owned()),
+                ),
+                (
+                    "alpha".to_owned(),
+                    "duplicate should be ignored".to_owned(),
+                    Some("dup".to_owned()),
+                ),
+                (" \x07 ".to_owned(), "blank name skipped".to_owned(), None),
+            ]),
+        );
+        let fixture = spawn_agent_fixture(
+            Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+            Some("dashboard-token"),
+            true,
+        )
+        .await;
+        let client = test_client();
+
+        let unauth = client
+            .get(format!("{}/v1/skills", fixture.base))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        let wrong = client
+            .get(format!("{}/v1/skills", fixture.base))
+            .bearer_auth("wrong-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), StatusCode::UNAUTHORIZED);
+
+        let caps: Value = client
+            .get(format!("{}/v1/capabilities", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            caps["endpoints"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item == "/v1/skills")
+        );
+
+        let resp = client
+            .get(format!("{}/v1/skills", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let payload: Value = resp.json().await.unwrap();
+        assert_eq!(payload["count"], 2);
+        let skills = payload["skills"].as_array().unwrap();
+        assert_eq!(skills.len(), 2);
+        assert_eq!(skills[0]["name"], "alpha");
+        let alpha_desc = skills[0]["description"].as_str().unwrap();
+        assert_eq!(alpha_desc.chars().count(), LONG_CAP);
+        assert!(alpha_desc.starts_with("split [REDACTED] "), "{alpha_desc}");
+        assert!(!alpha_desc.contains("1234567890abcdef"), "{alpha_desc}");
+        assert!(skills[0]["category"].is_null());
+
+        assert_eq!(skills[1]["name"], "zeta[31m");
+        let zeta_desc = skills[1]["description"].as_str().unwrap();
+        assert!(!zeta_desc.contains(SK_SECRET), "{zeta_desc}");
+        assert!(!zeta_desc.contains("dashboard-token"), "{zeta_desc}");
+        assert!(!zeta_desc.contains('\u{009B}'), "{zeta_desc:?}");
+        assert!(!zeta_desc.contains('\u{202E}'), "{zeta_desc:?}");
+        assert_eq!(skills[1]["category"], "ops");
+
+        // Backend I/O failure maps to a static 500 without leaking raw paths.
+        *agent.skills_error.lock().unwrap() = Some(HermesError::Io(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "/etc/secret/skills/SKILL.md",
+        )));
+        let failed = client
+            .get(format!("{}/v1/skills", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(failed.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let failed_body = failed.text().await.unwrap();
+        assert!(!failed_body.contains("/etc/secret"), "{failed_body}");
+
+        // Over-limit catalog is sorted first and capped at 500 entries.
+        let many: Vec<SkillCatalogTuple> = (0..520)
+            .rev()
+            .map(|idx| (format!("skill-{idx:03}"), "desc".to_owned(), None))
+            .collect();
+        let capped_agent = Arc::new(ConfigurableAgent::new("hermes", Vec::new()).with_skills(many));
+        let capped_fixture = spawn_agent_fixture(capped_agent, Some("dashboard-token"), true).await;
+        let capped: Value = client
+            .get(format!("{}/v1/skills", capped_fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(capped["count"], MAX_SKILLS_CATALOG);
+        let capped_list = capped["skills"].as_array().unwrap();
+        assert_eq!(capped_list[0]["name"], "skill-000");
+        assert_eq!(capped_list[MAX_SKILLS_CATALOG - 1]["name"], "skill-499");
+        capped_fixture.server.abort();
+        fixture.server.abort();
+    }
+
+    #[tokio::test]
+    async fn dashboard_live_agent_exposes_toolsets_and_skills_without_paths() {
+        let client = test_client();
+        let agent_dir = tempdir().unwrap();
+        let home = hermes_core::HermesHome::new(agent_dir.path().join("home"), "default").unwrap();
+        let workspace = agent_dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let skill_dir = home.skills_dir().join("live-skill");
+        std::fs::create_dir_all(&skill_dir).unwrap();
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "---\nname: live-skill\ndescription: Live desc\ncategory: dev\n---\nHIDDEN_BODY\n",
+        )
+        .unwrap();
+        let live_store = Arc::new(StateStore::open_in_memory().unwrap());
+        let live_agent = Arc::new(
+            hermes_agent::AIAgent::new_scripted(
+                hermes_agent::AgentConfig {
+                    config: hermes_core::HermesConfig::default(),
+                    context_window: 32_768,
+                    workspace_root: workspace,
+                    home,
+                },
+                live_store,
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        let live_fixture = spawn_agent_fixture(live_agent, Some("dashboard-token"), true).await;
+        let live_toolsets: Value = client
+            .get(format!("{}/v1/toolsets", live_fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            live_toolsets,
+            json!({ "toolsets": [], "count": 0, "total_tools": 0 })
+        );
+        let live_skills_resp = client
+            .get(format!("{}/v1/skills", live_fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(live_skills_resp.status(), StatusCode::OK);
+        let live_skills_text = live_skills_resp.text().await.unwrap();
+        assert!(!live_skills_text.contains("SKILL.md"), "{live_skills_text}");
+        assert!(
+            !live_skills_text.contains("HIDDEN_BODY"),
+            "{live_skills_text}"
+        );
+        let live_skills: Value = serde_json::from_str(&live_skills_text).unwrap();
+        assert_eq!(
+            live_skills,
+            json!({
+                "skills": [{ "name": "live-skill", "description": "Live desc", "category": "dev" }],
+                "count": 1
+            })
+        );
+        live_fixture.server.abort();
     }
 }

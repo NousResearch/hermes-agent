@@ -54,6 +54,9 @@ use crate::trajectory::TrajectoryWriter;
 /// Default broadcast capacity for live [`AgentEvent`] subscribers.
 const EVENT_CHANNEL_CAPACITY: usize = 256;
 
+/// Maximum number of skills returned by [`AIAgent::skills_catalog`].
+const MAX_SKILLS_CATALOG: usize = 500;
+
 /// Maximum number of distinct sessions permitted to hold queued steering instructions.
 pub const MAX_STEERING_SESSIONS: usize = 1_024;
 
@@ -629,6 +632,43 @@ impl AIAgent {
     #[must_use]
     pub fn interceptor_count(&self) -> usize {
         self.interceptors.len() + usize::from(self.plan_mode.is_some())
+    }
+
+    /// Return sorted `(toolset, sorted tool names)` entries for registered tools
+    /// currently enabled by the agent's `ToolsetsConfig`.
+    #[must_use]
+    pub fn toolset_catalog(&self) -> Vec<(String, Vec<String>)> {
+        self.tools
+            .filtered(&self.config.config.toolsets)
+            .toolset_catalog()
+    }
+
+    /// Discover and return sorted `(name, description, category)` skill metadata
+    /// without exposing filesystem paths or `SKILL.md` bodies.
+    ///
+    /// Fields are redacted against the agent's [`SecretScope`], sorted
+    /// deterministically by `name` ascending, and capped at 500 entries.
+    ///
+    /// # Errors
+    ///
+    /// Returns any [`HermesError`] reported while scanning the skill roots.
+    pub fn skills_catalog(&self) -> HermesResult<Vec<(String, String, Option<String>)>> {
+        let mut records = self.skills.discover()?;
+        records.sort_by(|left, right| left.name.cmp(&right.name));
+        let secrets = Some(self.secrets.as_ref());
+        Ok(records
+            .into_iter()
+            .take(MAX_SKILLS_CATALOG)
+            .map(|record| {
+                let name = Redactor::redact_text(&record.name, secrets);
+                let description = Redactor::redact_text(&record.description, secrets);
+                let category = record
+                    .category
+                    .as_deref()
+                    .map(|value| Redactor::redact_text(value, secrets));
+                (name, description, category)
+            })
+            .collect())
     }
 
     /// Compact `session_id`'s transcript on demand, bypassing automatic token
@@ -3873,5 +3913,115 @@ mod tests {
                 .to_string()
                 .contains("session transcript changed during compaction")
         );
+    }
+
+    struct TaggedStubTool {
+        name: &'static str,
+        toolset: &'static str,
+    }
+
+    #[allow(clippy::unnecessary_literal_bound)]
+    #[async_trait::async_trait]
+    impl Tool for TaggedStubTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        fn description(&self) -> &str {
+            "Stub tool with explicit toolset."
+        }
+
+        fn toolset(&self) -> &str {
+            self.toolset
+        }
+
+        fn parameters_schema(&self) -> serde_json::Value {
+            serde_json::json!({"type": "object"})
+        }
+
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _ctx: &ToolContext,
+        ) -> HermesResult<ToolResult> {
+            Ok(ToolResult::ok("ok"))
+        }
+    }
+
+    #[test]
+    fn toolset_catalog_and_skills_catalog_return_live_filtered_entries_without_paths() {
+        let mut registry = ToolRegistry::new();
+        for (name, toolset) in [
+            ("read_file", "filesystem"),
+            ("write_file", "filesystem"),
+            ("web_search", "web"),
+            ("terminal", "terminal"),
+        ] {
+            registry.register(Arc::new(TaggedStubTool { name, toolset }));
+        }
+        let mut config = HermesConfig::default();
+        config.toolsets.enabled = vec!["fs".to_owned(), "web".to_owned(), "terminal".to_owned()];
+        config.toolsets.disabled = vec!["terminal".to_owned()];
+        let (agent, _dir) = agent_with_tools(config, registry, Vec::new());
+        assert_eq!(
+            agent.toolset_catalog(),
+            vec![
+                (
+                    "filesystem".to_owned(),
+                    vec!["read_file".to_owned(), "write_file".to_owned()],
+                ),
+                ("web".to_owned(), vec!["web_search".to_owned()]),
+            ]
+        );
+
+        let mut disabled_fs_registry = ToolRegistry::new();
+        disabled_fs_registry.register(Arc::new(TaggedStubTool {
+            name: "read_file",
+            toolset: "filesystem",
+        }));
+        let mut disabled_cfg = HermesConfig::default();
+        disabled_cfg.toolsets.disabled = vec!["file".to_owned()];
+        let (disabled_agent, _dir2) =
+            agent_with_tools(disabled_cfg, disabled_fs_registry, Vec::new());
+        assert_eq!(disabled_agent.toolset_catalog().len(), 0);
+
+        let skills_root = agent.agent_config().home.skills_dir();
+        let beta_dir = skills_root.join("beta-skill");
+        let alpha_dir = skills_root.join("alpha-skill");
+        std::fs::create_dir_all(&beta_dir).unwrap();
+        std::fs::create_dir_all(&alpha_dir).unwrap();
+        std::fs::write(
+            beta_dir.join("SKILL.md"),
+            "---\nname: beta-skill\ndescription: Beta helper\ncategory: ops\n---\nSECRET_BODY_ONLY\n",
+        )
+        .unwrap();
+        std::fs::write(
+            alpha_dir.join("SKILL.md"),
+            "---\nname: alpha-skill\ndescription: Alpha helper\n---\nANOTHER_BODY\n",
+        )
+        .unwrap();
+
+        let catalog = agent.skills_catalog().unwrap();
+        assert_eq!(
+            catalog,
+            vec![
+                ("alpha-skill".to_owned(), "Alpha helper".to_owned(), None,),
+                (
+                    "beta-skill".to_owned(),
+                    "Beta helper".to_owned(),
+                    Some("ops".to_owned()),
+                ),
+            ]
+        );
+        let root_str = skills_root.display().to_string();
+        for (name, description, category) in &catalog {
+            assert!(!name.contains(&root_str));
+            assert!(!description.contains(&root_str));
+            assert!(!description.contains("SKILL.md"));
+            assert!(!description.contains("SECRET_BODY_ONLY"));
+            if let Some(cat) = category {
+                assert!(!cat.contains(&root_str));
+            }
+        }
     }
 }

@@ -209,9 +209,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 persist_user_display_metadata={
                     "gateway_input_owner": prepared.persistence_owner, **persisted_user_metadata_for_event(event),
                     **reply_expected_metadata(event.reply_expected), **diagnostic_metadata(event)},
-                message_type=event.message_type,
+                message_type=event.message_type, app_pins=getattr(event, "_gateway_app_pins", None),
                 scheduled_heartbeat=bool(getattr(event, "_heartbeat_session_id", None)),
-                app_pins=getattr(event, "_gateway_app_pins", None),
             )
             _turn_seconds = time.monotonic() - _turn_started_monotonic
 
@@ -1681,11 +1680,11 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     run_generation=run_generation, _interrupt_depth=_interrupt_depth + 1,
                     event_message_id=next_message_id, inbound_message_id=next_inbound_id,
                     channel_prompt=next_channel_prompt, message_type=next_message_type,
+                    app_pins=getattr(pending_event, "_gateway_app_pins", None),
                     persist_user_message=next_persist_message, persist_user_display_kind=next_display_kind,
                     reply_expected=next_reply_expected, persist_user_display_metadata={
                         **display_metadata_for_event(pending_event),
                         **reply_expected_metadata(next_reply_expected), **diagnostic_metadata(pending_event)} or None,
-                    app_pins=getattr(pending_event, "_gateway_app_pins", None),
                 )
         except asyncio.CancelledError:
             await _run_followup_processing_hook(
@@ -1963,8 +1962,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         persist_user_display_metadata: Optional[dict] = None,
         reply_expected: Optional[bool] = None,
         scheduled_heartbeat: bool = False,
-        title_user_message: Optional[str] = None,
-        app_pins: Any = None,
+        title_user_message: Optional[str] = None, app_pins: Any = None,
     ) -> dict[str, Any]:
         """Run the agent; returns the full run_conversation result dict.
 
@@ -2000,8 +1998,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             run_generation=run_generation, context_prompt=context_prompt, history=history,
             session_id=session_id, _interrupt_depth=_interrupt_depth,
             event_message_id=event_message_id, inbound_message_id=inbound_message_id,
-            channel_prompt=channel_prompt,
-            title_user_message=title_user_message, app_pins=app_pins,
+            channel_prompt=channel_prompt, title_user_message=title_user_message, app_pins=app_pins,
             persist_user_message=persist_user_message,
             persist_user_timestamp=persist_user_timestamp,
             persist_user_display_kind=persist_user_display_kind,

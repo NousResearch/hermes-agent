@@ -41,14 +41,15 @@ def commit_app_pins(proposal, session_id, profile=None):
     account_pin.commit(dataclasses.replace(proposal, **rebound) if rebound else proposal)
 
 
-def _failed(text, exc):
-    """``(text, refusal)`` for an expansion that raised: the text as typed, unless it names an
-    ``@app:`` account, whose choice must never be silently dropped (the turn would run unpinned)."""
-    logger.warning("@ context reference expansion failed: %s", exc, exc_info=exc)
+def _failed(text):
+    """``(text, refusal)`` for an expansion that raised (the caller logged it): the text as typed,
+    unless it names an ``@app:`` account, whose choice must never be silently dropped (the turn
+    would run unpinned)."""
     try:
         from agent.context_references import parse_context_references
         names_app = any(ref.kind == "app" for ref in parse_context_references(text, plugins=False))
     except Exception:
+        logger.warning("@app: reference check failed; matching the literal prefix", exc_info=True)
         names_app = "@app:" in text
     return text, ("@app: the account choice could not be checked, so this message was not run; "
                   "send it again" if names_app else None)
@@ -64,8 +65,9 @@ async def expand_references(text, *, cwd, context_length, plugins=True, own_home
         expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
                          own_home=own_home, session_id=session_id, commit_app_pins=False)
         result = await (expand(text) if plugins else expand(text, plugins=False))
-    except Exception as exc:
-        return _failed(text, exc)
+    except Exception:
+        logger.warning("@ context reference expansion failed", exc_info=True)
+        return _failed(text)
     if result.blocked:
         return text, "\n".join(result.warnings) or t("gateway.notify.context_injection_refused")
     _app_pins.set(getattr(result, "app_pins", None))
@@ -96,8 +98,9 @@ async def inbound_references(runner, source, session_key, text):
         cwd = _inbound_cwd(runner, source)
         own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
-    except Exception as exc:
-        return _failed(text, exc)
+    except Exception:
+        logger.warning("@ context reference expansion failed", exc_info=True)
+        return _failed(text)
     return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
 
 
@@ -168,8 +171,9 @@ async def managed_turn_text(authority, row, policy):
         context_length = await get_model_context_length_async(
             policy.current_model(authority) or '', base_url=policy.base_url or '', api_key='',
             provider=policy.provider or '', config_context_length=pinned if isinstance(pinned, int) else None)
-    except Exception as exc:
-        return _failed(text, exc)
+    except Exception:
+        logger.warning("@ context reference expansion failed", exc_info=True)
+        return _failed(text)
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
                                    plugins=not policy.ignore_user_config, own_home=own_home)
 

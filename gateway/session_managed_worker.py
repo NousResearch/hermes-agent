@@ -15,6 +15,7 @@ import sys
 import time
 
 from agent.managed_worker import ACTIVITY_FRAME, accept_result, activity_interval, encode_frame, read_frame
+from gateway import session_context_refs
 from gateway.session_worker_reservation import owner_worker_subject, reserve_admission_worker
 from persistence.core.errors import AuthorityRefusal
 
@@ -708,10 +709,16 @@ async def _finalize_managed_refusal(authority, session_id, accepted):
             session_id, None, accepted.get('refused_turn_boundary_row_id'))
 
 
+def _commit_app_pins(authority, ref, proposal):
+    """Commit a managed turn's staged ``@app:`` choices to its session, under the owning profile."""
+    owner = getattr(authority, 'profile_id', None)
+    profile = str(Path(str(owner)).expanduser().resolve()) if owner else None
+    session_context_refs.commit_app_pins(proposal, ref.session_id, profile)
+
+
 async def execute_managed(authority, ref, row, policy):
     from gateway.run_turn_progress import publish_worker_tool_event
     # This route never passes the inbound prepare step, so the worker would read ``@`` tokens as typed.
-    from gateway import session_context_refs
     from gateway.session_context import scoped_current_session_id
     _mark_spawning(authority, ref, row)
     try:
@@ -757,9 +764,7 @@ async def execute_managed(authority, ref, row, policy):
         worker.secrets.extend(v for v in (frame['api_key'], scope['secret']) if isinstance(v, str) and v)
         bootstrap = frame
         # Every refusal (stop, spawn, hello, reservation) is behind us: the turn starts with this frame.
-        owner = getattr(authority, 'profile_id', None)
-        session_context_refs.commit_app_pins(
-            app_pins, ref.session_id, str(Path(str(owner)).expanduser().resolve()) if owner else None)
+        await asyncio.to_thread(_commit_app_pins, authority, ref, app_pins)
         await asyncio.to_thread(worker.send, frame)
         worker.writer.start()
         while True:

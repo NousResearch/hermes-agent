@@ -583,7 +583,7 @@ dev = [
   "debugpy==1.8.22",
   "hypothesis==6.173.3",
   "pytest==9.1.1",
-  "pytest-asyncio==1.4.0",
+  "pytest-asyncio==1.5.0",
   "mcp==2.3.0",
   "httpx2==2.18.1",
   "starlette==1.9.0",

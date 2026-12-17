@@ -16,15 +16,37 @@ const OUTCOMES = ['run', 'ask', 'block', 'unknown'] as const
  * (`approvals.compare`). It never changes the mode: picking one stays the radio's job above.
  */
 export function ApprovalModeCompare({ currentMode }: { currentMode: string }) {
+  const profile = useStore($settingsScopeProfile)
+  const connectionId = useStore($activeConnectionId)
+
+  // Drop the previous preview and any in-flight response when Settings changes scope.
+  return (
+    <ScopedPreview
+      connectionId={connectionId}
+      currentMode={currentMode}
+      key={JSON.stringify([connectionId, profile])}
+      profile={profile}
+    />
+  )
+}
+
+function ScopedPreview({
+  connectionId,
+  currentMode,
+  profile
+}: {
+  connectionId: null | string
+  currentMode: string
+  profile: string
+}) {
   const { t } = useI18n()
   const copy = t.shell.approvalMode
   const labels = copy.compare
-  const profile = useStore($settingsScopeProfile)
-  const connectionId = useStore($activeConnectionId)
   const [state, setState] = useState<'idle' | 'loading' | 'failed'>('idle')
   const [result, setResult] = useState<ApprovalsCompareResult | null>(null)
 
   const load = async () => {
+    setResult(null)
     setState('loading')
 
     try {

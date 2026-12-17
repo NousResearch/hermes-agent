@@ -53,3 +53,10 @@ def test_compare_reads_the_named_profile_and_changes_nothing(tmp_path, monkeypat
     assert result["modes"]["off"] == {"run": 3, "ask": 0, "block": 0, "unknown": 0}
     assert (worker / "config.yaml").read_bytes() == before
     assert "restart web" not in json.dumps(result)
+
+    def unreadable(**kwargs):
+        raise ValueError("private history fragment")
+
+    monkeypatch.setattr("hermes_cli.approvals_compare.compare_recent", unreadable)
+    failed = server._methods["approvals.compare"]("rid", {"profile": "code", "limit": 10})
+    assert "error" in failed and "private history fragment" not in json.dumps(failed)

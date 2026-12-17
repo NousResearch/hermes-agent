@@ -1,9 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as GatewayStore from '@/store/gateway'
 import { requestGatewayForAgent } from '@/store/gateway'
+import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { PortalSafetyFields, PortalSafetySettings } from './portal-safety-fields'
@@ -18,6 +19,7 @@ vi.mock('@/store/gateway', async importOriginal => ({
 beforeEach(() => $shellChoice.set(true))
 afterEach(() => {
   cleanup()
+  $settingsScopeOverride.set(null)
   $shellChoice.set(null)
 })
 
@@ -136,5 +138,8 @@ it('previews every mode against recent decisions only on request and never chang
     ['Off', '9', '0', '1', '0']
   ])
   expect(table.querySelector('tr[aria-current="true"] th')!.textContent).toBe('Smart')
+  act(() => $settingsScopeOverride.set('second-profile'))
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(request).toHaveBeenCalledTimes(1)
   expect(onChange).not.toHaveBeenCalled()
 })

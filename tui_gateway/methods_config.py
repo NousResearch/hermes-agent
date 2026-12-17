@@ -568,8 +568,9 @@ def _(rid, params: dict) -> dict:
     from hermes_cli.approvals_compare import DEFAULT_LIMIT, compare_recent
     try:
         return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT))
-    except Exception as e:
-        return _err(rid, 5099, str(e))
+    except Exception:
+        # Reader errors can include paths or fragments of the original approval record.
+        return _err(rid, 5099, "Could not preview recent approval decisions.")
 
 
 def register(server) -> None:

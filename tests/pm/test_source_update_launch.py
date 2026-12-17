@@ -18,7 +18,7 @@ import sys
 import pytest
 
 import pm
-from hermes_cli import venv_sync
+from hermes_cli import config_backend, venv_sync
 from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
 from pm.environments import install_state_dir, runtime_facts_path, selected_venv, site_packages
 from pm import paths
@@ -268,6 +268,46 @@ def test_launch_without_marker_publishes_then_skips_and_rebuilds_on_lock_change(
     assert Path(first["environment"]).is_dir()
     assert pm.venv_is_current(project_root=root)
     assert not (root / ".update-incomplete").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_launch_checks_the_same_selection_as_the_worker_on_remote_deployments(source_launch, monkeypatch):
+    """A non-file config backend serves a selection PM never installs from: the launch takes the
+    worker's verdict (the one repair acts on) and reads nothing from the served document."""
+    root, store_python, command = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python
+    home = Path(os.environ["HERMES_HOME"])
+    plugin = home / "plugins" / "served"
+    plugin.mkdir(parents=True)
+    (plugin / "plugin.yaml").write_text("name: served\n", encoding="utf-8")
+    (plugin / "pyproject.toml").write_text(
+        '[project]\nname = "served"\nversion = "1"\ndependencies = ["served-dep==1"]\n', encoding="utf-8")
+    fetched = []
+
+    class Served(config_backend.FileBackend):
+        name = "served"
+
+        def version(self, home):
+            fetched.append(home)
+            return (1,)
+
+        def read_user_doc(self, home):
+            fetched.append(home)
+            return {"plugins": {"enabled": ["served"]}}
+
+    monkeypatch.setenv(config_backend.BACKEND_ENV, "served")
+    monkeypatch.setattr(config_backend, "_backend_for", lambda kind: Served())
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    # stage_runtime leaves the worker marker to its publisher.
+    marker = Path(command[0]).parent.parent / "pm-runtime.json"
+    marker.touch(exist_ok=False)
+    try:
+        assert pm.venv_is_current(project_root=root) is True
+        assert venv_sync._launch_venv_is_current(root) is True
+    finally:
+        marker.unlink()
+    assert fetched == []
+    assert venv_sync._LAUNCH_CURRENCY == {}
 
 
 @pytest.mark.platforms("posix")

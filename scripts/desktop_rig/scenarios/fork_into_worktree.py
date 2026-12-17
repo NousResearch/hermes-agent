@@ -42,7 +42,8 @@ def git(cwd, *args) -> str:
 
 
 def send(leg, text: str) -> None:
-    leg.click(selector='[contenteditable="true"]', timeout=60)
+    # A cold leg can still be booting its backend when the scenario starts: wait for the composer.
+    leg.click(selector='[contenteditable="true"]', timeout=240)
     leg.cdp("Input.insertText", text=text)
     for kind in ("keyDown", "keyUp"):
         leg.cdp("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13)

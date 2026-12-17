@@ -36,6 +36,7 @@ _POLL_S = 0.5  # re-check a waiting child's own stop and the parent's at least t
 # A timed-out child's entry lands while its abandoned worker still unwinds; its slot stays taken until the worker and
 # its deferred teardown finish. Bound the wait, not the lifetime of an occupied slot.
 _ABANDONED_SLOT_HOLD_S = 120.0
+STALLED_NOT_STARTED = "Not started: its group stopped responding and was cancelled."
 
 
 def _micro_usd(value: Any) -> int:
@@ -59,9 +60,11 @@ class WaveGate:
         self._waiting: set[int] = set()
         self._decided: set[int] = set()
         self._running: dict[Hashable, dict[int, Any]] = {}
-        # Slots of children whose entry is settled but whose worker is still alive: i -> (exit, deadline, child, paid).
-        self._held: dict[int, tuple[threading.Event, float, Any, int]] = {}
+        # Slots of children whose entry is settled but whose worker is still alive: i -> (exit, deadline, child).
+        self._held: dict[int, tuple[threading.Event, float, Any]] = {}
         self._spent_micros = 0
+        self._paid: dict[int, int] = {}  # micro-dollars already charged per task: every report of it is a running total
+        self._released: set[int] = set()  # never-started children already handed to their teardown (exactly once)
         self._triggers: dict[Hashable, dict[str, Any]] = {}
         self._stop_requested_by: dict[int, int] = {}
         self._stalled: set[Hashable] = set()  # units the stale monitor force-finalized (``abandon``)
@@ -91,7 +94,7 @@ class WaveGate:
 
     def _skip_reason(self, unit: Hashable) -> Optional[str]:
         if unit in self._stalled:
-            return "Not started: its group stopped responding and was cancelled."
+            return STALLED_NOT_STARTED
         trigger = self._triggers.get(unit)
         if trigger is not None:
             return (f"Not started: task {trigger['trigger_task_index'] + 1} in this group failed and the call set "
@@ -147,24 +150,44 @@ class WaveGate:
             self._triggers.setdefault(unit, self._trigger(first["task_index"], first["status"]))
             self._cond.notify_all()
 
-    def abandon(self, unit: Hashable) -> None:
+    def abandon(self, unit: tuple[int, ...]) -> list[int]:
         """The stale monitor force-finalized ``unit`` while its workers may still run. Its queued children never
         start, and its running workers keep their slots as abandoned ones whose hold has already expired (they sat
         out the stall threshold and grace window): a later worker exit frees a slot, but while they occupy every slot
-        the call's waiting children are cancelled instead of waiting on a unit that no longer reports progress."""
+        the call's waiting children are cancelled instead of waiting on a unit that no longer reports progress.
+
+        Returns the unit's children that never got a slot, now claimed for release by the caller: they may still sit
+        in the unit's executor queue behind the wedged worker, so ``run`` would reach them only once it exits."""
         with self._cond:
             self._stalled.add(unit)
             now = time.monotonic()
             for i, child in self._running.pop(unit, {}).items():
-                self._held[i] = (worker_exit_event(child) or threading.Event(), now, child, 0)
+                self._held[i] = (worker_exit_event(child) or threading.Event(), now, child)
+            unstarted = [i for i in unit if i not in self._decided and i not in self._released]
+            self._released.update(unstarted)
             self._cond.notify_all()
+        return unstarted
+
+    def _claim_release(self, i: int) -> bool:
+        with self._cond:
+            if i in self._released:
+                return False
+            self._released.add(i)
+            return True
+
+    def _charge(self, i: int, micros: int) -> None:
+        """Charge task ``i``'s running total once: a reaped hold and the worker's own finish both report it."""
+        paid = self._paid.get(i, 0)
+        if micros > paid:
+            self._spent_micros += micros - paid
+            self._paid[i] = micros
 
     def _reap_held(self) -> None:
         """Only a worker's exit frees its slot. Account for late spend before admitting another child."""
-        for i, (exited, _, child, paid) in list(self._held.items()):
+        for i, (exited, _, child) in list(self._held.items()):
             if not exited.is_set():
                 continue
-            self._spent_micros += max(0, _micro_usd(getattr(child, "session_estimated_cost_usd", None)) - paid)
+            self._charge(i, _micro_usd(getattr(child, "session_estimated_cost_usd", None)))
             del self._held[i]
 
     def _finish(self, unit: Hashable, i: int, entry: dict[str, Any], child: Any = None) -> list[Any]:
@@ -174,14 +197,13 @@ class WaveGate:
         with self._cond:
             running = self._running.get(unit, {})
             running.pop(i, None)
-            paid = _micro_usd(entry.get("_child_cost_usd"))
-            self._spent_micros += paid
+            self._charge(i, _micro_usd(entry.get("_child_cost_usd")))
             # A stalled unit's worker that finally returned: its abandoned hold (and expired deadline) is replaced.
             abandoned = self._held.pop(i, None)
             exited = worker_exit_event(child)
             if exited is not None and not exited.is_set():
                 deadline = abandoned[1] if abandoned else time.monotonic() + _ABANDONED_SLOT_HOLD_S
-                self._held[i] = (exited, deadline, child, paid)
+                self._held[i] = (exited, deadline, child)
             if i in self._stop_requested_by:
                 entry["cancel_requested_by"] = self._stop_requested_by[i]
             elif (self.fail_fast and unit not in self._triggers
@@ -199,7 +221,8 @@ class WaveGate:
         """Start the child when the call has room for it, or return the entry saying why it never started."""
         why = self._acquire(unit, i, child, parent)
         if why is not None:
-            release_unstarted(child)
+            if self._claim_release(i):  # a forced stall may have released it already (``abandon``)
+                release_unstarted(child)
             return {**_fabricated_entry(i, "cancelled", why, child), "not_started": True}
         entry: dict[str, Any] = {}
         try:

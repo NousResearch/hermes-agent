@@ -652,6 +652,15 @@ export interface SessionCreateResponse {
   worktree?: SessionBranchWorktree
 }
 
+/** `SessionTileDelegate.branchSessionAtMessage`'s arguments; `worktree` forks into a new git worktree. */
+export type BranchAtMessageArgs = [
+  storedId: string,
+  runtimeId: string,
+  messageId: string,
+  row?: null | number,
+  worktree?: boolean
+]
+
 export interface SessionBranchWorktree {
   branch: string
   /** The commit the parent had checked out at fork time (NOT the code as of the cutoff turn). */

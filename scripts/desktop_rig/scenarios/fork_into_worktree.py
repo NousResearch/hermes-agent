@@ -38,7 +38,7 @@ REVEAL = """(() => { const s = document.createElement('style');
 
 def git(cwd, *args) -> str:
     return subprocess.run(["git", "-c", "user.name=rig", "-c", "user.email=rig@example.invalid", *args],
-                          cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
+                          cwd=cwd, check=True, capture_output=True, text=True, encoding="utf-8", timeout=60).stdout.strip()
 
 
 def send(leg, text: str) -> None:

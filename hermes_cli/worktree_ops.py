@@ -506,7 +506,7 @@ def fork_worktree_at(cwd: str, name: str) -> dict:
     try:
         result = _git(["worktree", "add", "-b", branch, str(wt_path), sha], repo_root, timeout=120,
                       stdin=subprocess.DEVNULL, env=env, executable=git)
-    except Exception as e:
+    except (OSError, subprocess.SubprocessError) as e:
         result = None
         reason = str(e)
     if result is None or result.returncode != 0:

@@ -39,7 +39,7 @@ import { finalizeInterruptedMessages, sealOpenToolParts } from '@/lib/chat-messa
 import { tileFocusStampOnFocusChange } from '@/lib/session-timer-since'
 import { stableArray } from '@/lib/stable-array'
 import { readJson, writeJson } from '@/lib/storage'
-import type { SessionInfo } from '@/types/hermes'
+import type { BranchAtMessageArgs, SessionInfo } from '@/types/hermes'
 
 import { dropAgentSidebarPreferences, migrateAgentSidebarPreferences } from './agent-sidebar-preferences'
 import { dropQueuedLaunchPicksForProfile, migrateQueuedLaunchPicksForProfile } from './composer-queued-pick'
@@ -2054,13 +2054,7 @@ export interface SessionTileDelegate {
   /** Branch a stored session into a new chat (the sidebar's branch). */
   branchSession(storedSessionId: string): Promise<void>
   /** Branch a tile's transcript through the clicked message (`row`: a history-page bubble's durable row). */
-  branchSessionAtMessage(
-    storedId: string,
-    runtimeId: string,
-    messageId: string,
-    row?: null | number,
-    worktree?: boolean
-  ): Promise<boolean>
+  branchSessionAtMessage(...args: BranchAtMessageArgs): Promise<boolean>
   /** Delete a stored session (the sidebar's delete, incl. tile cleanup). */
   deleteSession(storedSessionId: string): Promise<void>
   executeSlash(command: string, id: string, options?: SubmitTextOptions & { typed?: boolean }): Promise<boolean | void>

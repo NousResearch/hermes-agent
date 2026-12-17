@@ -29,7 +29,7 @@ def _build_branch_agent(session: dict, new_sid: str, new_key: str, history: list
     """Build + register the branched agent in the parent's profile; the DEDICATED db handle is ours until
     ``_transfer_db_to_agent`` (released here on failure). *cwd*: a fork's own checkout (explicit)."""
     explicit_cwd = bool(cwd) or bool(session.get("explicit_cwd"))
-    cwd = cwd or _session_cwd(session)
+    cwd = cwd or _session_cwd(session)  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     parent_home = session.get("profile_home")
     parent_user_id = _session_auth_user_id(session)
     branch_db, branch_owns_db = _profile_session_db(parent_home) if parent_home else (None, False)
@@ -139,8 +139,8 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
         # The stored row is already written with the fork's checkout as its cwd: keep that tree so a
         # resume of the row opens there, never in the parent's folder.
         return _err(rid, 5000, f"agent init failed on branch: {e}")
-    if fork and new_sid in _sessions:
-        _sessions[new_sid]["fork_worktree"] = fork
+    if fork and new_sid in _sessions:  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+        _sessions[new_sid]["fork_worktree"] = fork  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     if idem_key is not None:
         with _sessions_lock:
             _idempotency_keys[idem_key] = (new_sid, time.time())
@@ -162,13 +162,13 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
 def _branch_fork_worktree(rid, session: dict, new_sid: str):
     """The fork's own checkout of the parent's exact commit -> ``(fork, None)``, or ``(None, error)`` BEFORE any
     child exists: a fork that cannot get its checkout is refused, never created writing in the parent's folder."""
-    if _session_uses_compute_host(session) or _is_remote_launch_cwd(session):
-        return None, _err(rid, 4095, "this chat's folder is not on this computer, so it can't be forked into a worktree")
+    if _session_uses_compute_host(session) or _is_remote_launch_cwd(session):  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+        return None, _err(rid, 4095, "this chat's folder is not on this computer, so it can't be forked into a worktree")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
     from hermes_cli.worktree_ops import fork_worktree_at
     try:
-        return fork_worktree_at(_session_cwd(session), f"fork-{new_sid}"), None
-    except Exception as e:
-        return None, _err(rid, 4095, f"couldn't create a worktree, so no fork was made: {e}")
+        return fork_worktree_at(_session_cwd(session), f"fork-{new_sid}"), None  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
+    except (RuntimeError, OSError) as e:
+        return None, _err(rid, 4095, f"couldn't create a worktree, so no fork was made: {e}")  # ty: ignore[unresolved-reference]  # method_ctx binds server globals
 
 
 def _drop_fork_worktree(fork: dict | None) -> None:

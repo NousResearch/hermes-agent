@@ -55,7 +55,7 @@ import {
   resolveActiveSourceOwnerRoute,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
-import { projectProfile, refreshWorktrees, resolveNewSessionCwd } from '@/store/projects'
+import { projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
 import { clearStoredTranscriptReadOnly, markStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import {
@@ -134,13 +134,14 @@ import {
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
 import { useArchiveActions } from './archive-actions'
-import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
+import { noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
 import { captureDisplayHydration } from './display-hydration'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
+import { announceForkWorktree, branchMethodFor, branchRequestParams, storedBranchParams } from './fork-worktree'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget, revealWorkspaceOnFreshDraft } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
@@ -2491,38 +2492,13 @@ export function useSessionActions({
 
         // No title: the backend auto-names the branch from its parent's lineage.
         if (!createFlight) {
-          const branchParams = {
-            session_id: sourceSessionId,
-            // Stable per-attempt key: a lost-response retry of session.branch /
-            // session.branch_whole returns the SAME child (#65410).
-            idempotency_key: key,
-            ...(branchCount !== undefined
-              ? { count: branchCount, through_message_id: branchThroughRowId(branchMessages) }
-              : {}),
-            // The child's own checkout: the backend makes it BEFORE the child and refuses the
-            // branch when it can't, so a failed checkout never leaves a fork writing in this folder.
-            ...(worktree ? { worktree: true } : {})
-          }
-
-          if (worktree && !sourceSessionId) {
-            throw new Error(copy.forkWorktreeNeedsLiveChat)
-          }
-
-          const createParams = {
-            cols: 96,
-            source: 'desktop',
-            ...(cwd && { cwd }),
-            ...(profile ? { profile } : {}),
-            ...(parentStoredId && { parent_session_id: parentStoredId }),
-            // Stable per-attempt key: a backend retry after a lost response
-            // returns the SAME child instead of spawning a duplicate (#65410).
-            idempotency_key: key
-          }
+          const branchParams = branchRequestParams({ branchCount, branchMessages, copy, key, sourceSessionId, worktree })
+          const createParams = storedBranchParams({ cwd, key, parentStoredId, profile })
 
           createFlight = (
             sourceSessionId
               ? requestBranchGateway<SessionCreateResponse>(
-                  branchCount === undefined && !worktree ? 'session.branch_whole' : 'session.branch',
+                  branchMethodFor(branchCount, worktree),
                   branchParams
                 ).catch(err => {
                   if (!isMissingRpcMethod(err)) {
@@ -2663,16 +2639,7 @@ export function useSessionActions({
         branchCreateFlightsRef.current.delete(createKey)
         broadcastSessionsChanged()
 
-        if (branched.worktree) {
-          const tree = branched.worktree
-
-          refreshWorktrees()
-          notify({
-            kind: 'success',
-            title: copy.forkWorktreeDone,
-            message: copy.forkWorktreeDetail(tree.branch, tree.source_branch ?? null, tree.base_sha.slice(0, 7), tree.dirty)
-          })
-        }
+        announceForkWorktree(branched, copy)
 
         return true
       } catch (err) {

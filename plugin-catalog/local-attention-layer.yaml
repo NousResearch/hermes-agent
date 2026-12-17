@@ -1,6 +1,6 @@
 name: local-attention-layer
 repo: https://github.com/Mesh-Node/ctx-hop-plugin
-sha: 61227096fe2848f8c9a94abab3d78c8a090e8b89
+sha: 824eb1cc432c7184786f81ed12744d4a6ccf43de
 subdir: ""
 title: Local Attention Layer
 description: "Unbounded context, through a local attention layer. The transcript on disk has no length limit and stays verbatim. Each request the model receives is a local attention window: once a chat passes a line you set (80% of the model's window by default), that request carries the newest messages and a short header that points to the rest. Nothing is summarized and nothing is deleted, and slide_fetch reads any earlier message back. In the Desktop app: a slide meter under the composer and a Slide Window in the side panel. It starts in dry run. Select it with context.engine: local-attention-layer and set compression.enabled to false. Disclosure — the decision and the cut run on your machine: no network calls, no model calls, and no shell commands. It writes a state file and a frame log under the Hermes home; the log quotes the start of each frame's request. In active mode it changes which stored messages each request carries, and it never rewrites the transcript."
@@ -9,8 +9,8 @@ tier: community
 category: memory
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/Mesh-Node/ctx-hop-plugin#readme
-version: "0.4.1"
-image: https://raw.githubusercontent.com/Mesh-Node/ctx-hop-plugin/61227096fe2848f8c9a94abab3d78c8a090e8b89/docs/media/banner.png
+version: "0.4.2"
+image: https://raw.githubusercontent.com/Mesh-Node/ctx-hop-plugin/824eb1cc432c7184786f81ed12744d4a6ccf43de/docs/media/banner.png
 readme: true
 capabilities:
   provides_tools:

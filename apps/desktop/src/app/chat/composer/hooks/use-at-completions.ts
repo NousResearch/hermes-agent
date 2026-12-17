@@ -129,8 +129,13 @@ export function useAtCompletions(options: {
   gateway: HermesGateway | null
   sessionId: string | null
   cwd: string | null
+  /** The tile's routed profile: scopes `@app:` account rows while a draft has no session yet. */
+  profile?: string | null
 }): { adapter: Unstable_TriggerAdapter; loading: boolean } {
   const { gateway, sessionId, cwd } = options
+  // A session names its own profile; only a draft sends one, so the gateway answers for (or refuses)
+  // exactly that profile instead of the window's ambient one.
+  const draftProfile = sessionId ? null : (options.profile ?? null)
   const enabled = Boolean(gateway)
 
   const contributed = useContributions(COMPOSER_AREAS.atCompletions)
@@ -200,8 +205,9 @@ export function useAtCompletions(options: {
   // listing. The owner is part of it too: the listing comes from the session's
   // owning backend (#141583), and an ambient answer must not stand in for it.
   const cacheKey = useCallback(
-    (query: string) => `${completionOwnerKey(completionOwner(sessionId))}|${cwd ?? ''}|${sessionId ?? ''}|${query}`,
-    [cwd, sessionId]
+    (query: string) =>
+      `${completionOwnerKey(completionOwner(sessionId))}|${draftProfile ?? ''}|${cwd ?? ''}|${sessionId ?? ''}|${query}`,
+    [cwd, draftProfile, sessionId]
   )
 
   const fetcher = useCallback(
@@ -218,6 +224,8 @@ export function useAtCompletions(options: {
 
       if (sessionId) {
         params.session_id = sessionId
+      } else if (draftProfile) {
+        params.profile = draftProfile
       }
 
       if (cwd) {
@@ -242,7 +250,7 @@ export function useAtCompletions(options: {
         return { items: mergeCompletionEntries(extras, starters, claimedHandles), query }
       }
     },
-    [cacheKey, contributedEntries, gateway, sessionId, cwd]
+    [cacheKey, contributedEntries, draftProfile, gateway, sessionId, cwd]
   )
 
   const toItem = useCallback((entry: CompletionEntry, index: number): Unstable_TriggerItem => {

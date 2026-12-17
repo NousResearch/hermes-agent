@@ -254,6 +254,11 @@ def _(rid, params: dict) -> dict:
     if not word:
         return _ok(rid, {"items": []})
     session = _sessions.get(params.get("session_id", ""))
+    if word.startswith("@app:"):
+        # Account rows belong to the session's profile, or to the profile a new-chat draft names; an
+        # unknown profile raises here rather than listing the launch profile's accounts.
+        with _session_home_scope(session, profile=params.get("profile")):
+            return _ok(rid, {"items": _path_completion_items(word, ".", None, False)})
     local = _effective_terminal_backend() == "local"
     # A non-local backend's cwd lives inside the target; the host cannot validate it, so take the composer's
     # session cwd (Desktop sends it) or the session's terminal cwd as-is (".": the backend's own cwd). The TUI

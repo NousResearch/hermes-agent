@@ -106,3 +106,38 @@ describe('PERF: @ path completions are cached and skip the debounce', () => {
     vi.useRealTimers()
   })
 })
+
+describe('@app: account rows for a new-chat draft', () => {
+  it('a draft names its profile; a session does not', async () => {
+    vi.useFakeTimers()
+    queryClient.clear()
+
+    const request = vi.fn(async (_method: string, _params: Record<string, unknown>) => ({ items: [] }))
+    const gateway = { request }
+
+    const draft = renderHook(() =>
+      useAtCompletions({ gateway: gateway as never, sessionId: null, cwd: null, profile: 'work' })
+    )
+
+    await type(draft.result, ['app:gm'], 0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+
+    const live = renderHook(() =>
+      useAtCompletions({ gateway: gateway as never, sessionId: 's1', cwd: null, profile: 'work' })
+    )
+
+    await type(live.result, ['app:gm'], 0)
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+
+    expect(request.mock.calls.map(([, params]) => params)).toEqual([
+      { word: '@app:gm', profile: 'work' },
+      { word: '@app:gm', session_id: 's1' }
+    ])
+
+    vi.useRealTimers()
+  })
+})

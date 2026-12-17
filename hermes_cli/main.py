@@ -2753,6 +2753,65 @@ def _promote_top_level_resume(args) -> None:
         args.command = "chat"
 
 
+def _try_fast_tickets_launch() -> bool:
+    """Dispatch ``hermes [--profile <name>] gateway tickets --probe|--serve [--json]``
+    without paying for PM bootstrap, runtime checks, or building the full CLI parser.
+    """
+    argv = sys.argv[1:]
+    if not argv or "-h" in argv or "--help" in argv:
+        return False
+
+    profile: str | None = None
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("-p", "--profile") and i + 1 < len(argv):
+            profile = argv[i + 1]
+            i += 2
+        elif arg.startswith("--profile="):
+            profile = arg.split("=", 1)[1]
+            i += 1
+        else:
+            break
+
+    rest = argv[i:]
+    if rest[:2] != ["gateway", "tickets"]:
+        return False
+
+    probe = False
+    serve = False
+    use_json = False
+    for flag in rest[2:]:
+        if flag == "--probe":
+            probe = True
+        elif flag == "--serve":
+            serve = True
+        elif flag == "--json":
+            use_json = True
+        else:
+            return False
+    if probe == serve:  # mutually exclusive, one required
+        return False
+
+    try:
+        from hermes_cli.main_container import container_exec_info
+
+        if container_exec_info():
+            return False
+    except Exception:
+        return False
+
+    if profile:
+        from hermes_cli.profiles import apply_cli_profile
+
+        apply_cli_profile(profile)
+
+    from hermes_cli.gateway_runtime_tickets import cmd_gateway_tickets
+
+    cmd_gateway_tickets(argparse.Namespace(probe=probe, serve=serve, json=use_json))
+    return True
+
+
 def _try_fast_serve_launch() -> bool:
     """Dispatch an unambiguous built-in ``serve`` without the full CLI tree.
 
@@ -3170,6 +3229,9 @@ def main():
     if _stdio_repaired:
         os.environ.setdefault("PYTHONUTF8", "1")
         os.environ.setdefault("PYTHONIOENCODING", "utf-8")
+
+    if _try_fast_tickets_launch():
+        return
 
     # One TLS authority: trust the OS store before any outbound call resolves a
     # CA bundle (agent/ssl_verify.py). Never raises; False just means OpenSSL's paths.

@@ -12,6 +12,7 @@ import pytest
 
 from agent.subagents import spawn, waves
 from agent.subagents.waves import WaveGate
+from tests.waiting import wait_until
 
 
 class _SlowUnwindingChild:
@@ -129,7 +130,5 @@ def test_interrupted_join_charges_the_parent_for_the_abandoned_workers_late_spen
 
     slow.allow_finish.set()
     assert slow.closed.wait(10)
-    deadline = time.monotonic() + 5
-    while parent.session_estimated_cost_usd == charged_at_join and time.monotonic() < deadline:
-        time.sleep(0.05)
+    wait_until(lambda: parent.session_estimated_cost_usd != charged_at_join, timeout=5, what="late worker spend")
     assert parent.session_estimated_cost_usd == pytest.approx(1.5)  # late $0.75 lands once, not twice

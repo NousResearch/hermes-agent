@@ -2,9 +2,32 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `2304f53719e912da3346e6bf9aac0597cc0a1e2e`
+Pinned commit: `2f1169e7ade21d319f296c38d0d5080d37cb34a5`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `2f1169e7ade`
+
+The table below accounts for all **14 non-merge commits** (**21 commits total** including **7 merge commits**: `2f1169e7ade` PR #171341, `22370eea095` PR #171350, `89d407d9f25` PR #171370, `4fd21337dfb` PR #171371, `7c93de5b859` PR #171377, `9a919712bf7` PR #171392, `821eadfc3eb` PR #171425) in `2304f53719e912da3346e6bf9aac0597cc0a1e2e..2f1169e7ade21d319f296c38d0d5080d37cb34a5`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..2f1169e7ade21d319f296c38d0d5080d37cb34a5` to **813 non-merge commits** (**897 total** including **84 merge commits**).
+
+Two commits (`24a8346604d` and `69c61452159`, CodeQL #2541) updated `optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py` to stage refreshed OAuth tokens in a `0600` `NamedTemporaryFile` with `os.fchmod(0o600)` and cleanup on failure; synced verbatim in `e9596bec9e9`. The remaining 12 non-merge commits are Python-only, Electron Desktop, CI, or test-only CodeQL alert fixes (`git diff HEAD 2f1169e7ade -- skills/ optional-skills/ locales/` contains only the unreferenced Electron-only `locales/_keys.desktop.json`). Spot-checks confirm Rust `crates/hermes-core/src/paths.rs::validate_profile_name` restricts names byte-by-byte to `[A-Za-z0-9_-]` (rejecting trailing `\n`), and `crates/hermes-providers/src/` has zero `danger_accept_invalid_certs` / disabled-TLS code.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `24a8346604d49957e5a3272efdf945b24502c482` | Synced (`e9596bec9e9`) | CodeQL #2541 (`optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py`): create refreshed token staging file privately via `NamedTemporaryFile`. Python test-only file is N/A. |
+| `69c61452159ea094f71d36e225937bf6af8245dc` | Synced (`e9596bec9e9`) | Follow-up to #2541 (`os.fchmod(tmp.fileno(), 0o600)` under restrictive umasks). Synced verbatim in `e9596bec9e9`; test-only file is N/A. |
+| `82725400ba2352298b215f3a60f385b5dabfd9a6` | N/A | CodeQL #2648 (`hermes_cli/web_routers/profiles.py`, `hermes_constants.py`): reject trailing newline in Python profile IDs; Rust `validate_profile_name` already allows only `[A-Za-z0-9_-]`. |
+| `a71e77abc4d49b63e53e9aff1f34eb2c51075d05` | N/A | CI-only `.github/codeql/trusted-functions.json` re-pin for #2648. |
+| `e6d8ddddf68cef18be898aa34d3f8c7f79544e6b` | N/A | Python test-only follow-up to #2648 (`tests/hermes_cli/test_web_profiles_setup_command.py`). |
+| `c1135538714cd75ad3bee1edb29a4a78e9c85249` | N/A | CodeQL #2468 (`apps/desktop/src/app/contrib/hooks/use-desktop-integrations.ts`): Electron Desktop only. |
+| `ce08430d42830f75a2b2197ef448c452662138a4` | N/A | Electron Desktop test-only follow-up to #2468 (`use-desktop-integrations.test.tsx`). |
+| `bc2b510d117685e3f1561ac6f73f6f046301bfeb` | N/A | CodeQL #2537 (`hermes_cli/model_setup_flows_custom.py`): absent Python interactive setup wizard. |
+| `a4f58e4f5869643170987f5ad9c0bbfa646dc441` | N/A | CodeQL #2550 (`hermes_cli/web_server_dashboard.py`): absent Python dashboard CSS loader. |
+| `bf7cd7019b745960e4b34756113cf5a9a0bc33a4` | N/A | Python test-only follow-up to #2550 (`tests/hermes_cli/test_dashboard_css_assets.py`). |
+| `72100f68163f7ac7b2074bde4f615bf716e7f0ab` | N/A | CodeQL #2502 (`agent/ssl_verify.py`): absent Python SSL helper; Rust `hermes-providers` has no disabled-TLS warning path. |
+| `626cee8cc6d9ac6abc86d86f2edae4288f75ca77` | N/A | Python test-only follow-up to #2502 (`tests/agent/test_ssl_verify.py`). |
+| `4c1f702f32c3f14c25c426d982c8f215b6128814` | N/A | CodeQL #2561 (`hermes_cli/web_server_files.py`): absent Python dashboard files write route. |
+| `57c03b6fb0f28a3b059419baf6a81bad3db51bf4` | N/A | Python test-only follow-up to #2561 (`tests/hermes_cli/test_web_server_files.py`). |
 
 ## Synchronization through `2304f53719e`
 
@@ -57,9 +80,9 @@ All 7 non-merge commits are Python-only CodeQL log-redaction fixes in absent CLI
 | `8c84f3ee8c457d053cfa270b57aff678fdb236f2` | N/A | CodeQL #2530 (`fix(cli): omit the Bedrock API key prefix from setup output`). Python CLI Bedrock setup wizard does not exist in Rust. |
 | `96ed37bc50d0cb7a7dc68ef84108da9522115b6e` | N/A | CodeQL #2536 (`fix(cli): omit endpoint details from custom pool lookup logs`). Python CLI custom pool lookup path does not exist in Rust. |
 
-### Local `mad-hermes` Parity & Hardening Status (Since `59b30e028d9`, 117 local commits)
+### Local `mad-hermes` Parity & Hardening Status (Since `59b30e028d9`, 124 local commits)
 
-Separately from the 799 upstream commits in `580460aaab9..2304f53719e`, `HEAD` `b02b4fb7359` has landed the following parity and hardening items (pure Rust, zero runtime `.py` files outside bundled `skills/` and `optional-skills/`):
+Separately from the 813 upstream commits in `580460aaab9..2f1169e7ade`, `HEAD` `e6492f6f4a6` has landed the following parity and hardening items (pure Rust, zero runtime `.py` files outside bundled `skills/` and `optional-skills/`):
 
 | Local commit | Parity item | Status | Scope actually shipped |
 |---|---|---|---|
@@ -82,10 +105,16 @@ Separately from the 799 upstream commits in `580460aaab9..2304f53719e`, `HEAD` `
 | `880da4cb940` | `HP-15a` (skill rollback ledger & linter) | **Done** | Added SHA-256 content-addressed `SkillLedger` (refusing corrupt blobs `6fbc2d59613`, `0o600` atomic writes with `TempFileGuard`, per-skill `.ledger.lock` exclusive advisory lock with `O_NOFOLLOW` and `O_NONBLOCK` + post-lock `(dev, ino)` verification, `split_trusted_os_prefix` ancestor symlink checks) and static `lint_skill_markdown`/`lint_skill_dir` (`MAX_SKILL_FILE_BYTES = 256 KiB`, depth-7 warning). |
 | `63c7a1fe463` | `HP-10a` (`PlanMode`, hooks, fork/rewind) | **Done** | Added `PlanMode` (fail-closed read-only builtin allowlist + finite call limit), `ShellHookInterceptor` (pre-serialization `redact_json_value` + 256 KiB `BoundedJsonWriter`, concurrent stdin/stdout, `HookProcessGuard` + exported `wait_and_cleanup_group`, `try_update`, explicit consent/exit-2/JSON block), and `AIAgent` fork/rewind helpers. |
 | `b02b4fb7359` | `HP-08b` (`/v1/responses` & dashboard CRUD) | **Done** | Added authenticated `POST /v1/responses` and `GET`/`DELETE /v1/responses/{id}` (pre-construction `Redactor::redact_text`, byte-identical stored `POST`/`GET` up to 2 MiB, `store: false` and `/approve` skip persistence, explicit rejection of `stream: true`, NUL/whitespace validation), `POST /api/jobs`, `DELETE /api/jobs/{id}`, `GET /api/jobs/{id}/runs`, `GET`/`PUT /api/memory` + `DELETE /api/memory/{scope}/{key}` (`list_memory_bounded`, `upsert_memory_bounded`, `memory_enabled()` `404`), and `GET /api/pairing` counts-only summary. |
+| `26ae77ab798` | `HP-08c` (job run, config & memory search) | **Done** | Added `POST /api/jobs/{id}/run` (managed-lock `409`, `turn_permits` `429`, static error mapping, redacted `CronRunRecord` summary), read-only sanitized `GET /api/config` (12 non-secret fields, fail-closed `managed_locked`), `GET /api/memory/search` (validated query `<= 256` bytes, scope filter, `SESSION_HISTORY_MAX_BYTES` cap, `memory_enabled()` `404`), and updated `/v1/capabilities`. |
+| `b5fe7fb5aca` | `HP-12a` (TUI slash commands & plan mode) | **Done** | Added 7 TUI slash commands (`/compact`, `/undo`, `/fork`, `/plan`, `/status`, `/cron`, `/hooks`; 18 total) with `UiAction` variants, default `TuiDriver` methods (fail-closed `set_plan_mode` returning `Err` until confirmed by driver), `PLAN` header badge (`NO_COLOR`-safe), dynamic 2-column help modal, C0/C1 control & Unicode Bidi sanitization (`sanitize_terminal_inline`), and Bidi/control rejection on `/fork <label>`. |
+| `de42e2289ed` | `HP-22a` (canonical tool aliases & `workdir`) | **Done** | Added 10 `CANONICAL_TOOL_ALIASES` (`patch`, `web_extract`, `execute_code`, `image_generate`, `video_generate`, `text_to_speech`, `todo_list`, `cronjob_manage`, `skills_list`, `skill_manage`), unconditional alias rejection in `ToolRegistry::try_register`, symmetric `ToolRegistry::policy_name` across `execute`/`AIAgent`/`ApprovalRequested.tool`/`before_tool_call`/`after_tool_call` (preserving raw `call.name` on `ToolStarted`/`ToolCompleted`/`Message::tool_result`), `PlanModeInterceptor` canonicalization, case-insensitive MCP alias rejection, and `TerminalTool` `workdir` alias (rejecting simultaneous `cwd` + `workdir`). |
+| `5a9665a8af8` | `HP-09a` (React 19 `web/` admin parity) | **Done** | Added 12 typed REST methods in `GatewayClient` (`requirePathSegment`, raw + URL-encoded bearer token redaction, 16 KiB bounded error reads, narrowed `409` `isManagedLocked`), connection-epoch & request-sequence guards plus unexpected-disconnect reset in `useGatewayDashboard`, and interactive session fork/delete, cron create/pause/resume/runs/delete, memory CRUD/filter/`404`, pairing counts badges, inline two-step delete confirmation, and non-lock error visibility in `SessionsView` & `OperationsView` (`39/39` vitest, `6/6` `axe-core` a11y). |
+| `e9596bec9e9` | Skill asset sync (`CodeQL #2541`) | **Done** | Synced `optional-skills/mcp/mcp-oauth-remote-gateway/scripts/diagnose-oauth-mcp.py` from `2f1169e7ade` (`NamedTemporaryFile` + `os.fchmod(0o600)` + cleanup on failure; commits `24a8346604d` & `69c61452159`). |
+| `e6492f6f4a6` | `HP-10b` (`child_brief` & parallel subagents) | **Done** | Added `format_child_brief` / `extract_child_brief` (C0/C1 stripping, ASCII-case-insensitive tag neutralization, `MAX_CHILD_BRIEF_CHARS = 2_000`, `O(N)` `matched_compressed_context_spans` skipping, fixed-point leading/trailing `strip_summary_envelopes`, exact-brief retention across repeated deterministic/provider compactions) and `run_subagents_parallel` / `run_subagents_parallel_with_secrets` (`MAX_PARALLEL_SUBAGENTS = 8`, `JoinSet` task-ID slot attribution, order-preserving per-slot results). |
 | — | `HP-05b` (Telegram streaming/media polish) | **Queued** | Remaining Telegram streaming draft/media handback/topic polish and `HP-05` edge-case commits. |
-| — | `HP-08c` (remaining REST endpoints) | **Queued** | `/v1/responses` SSE streaming, `/api/sessions/{id}/{chat/stream,model}`, `/api/jobs/{id}/run`, and admin config/env/skills/MCP/logs routes. |
-| — | `HP-10b`, `HP-11b`, `HP-15b` | **Queued** | Parallel/bg `delegate_task` + child-brief retention (`HP-10b`); `user_device` / CLI wiring (`HP-11b`); deferred `tool_search` catalog & `execute_code` `next_offset` RPC (`HP-15b`). |
-| — | `HP-07`, `HP-09`, `HP-12`–`HP-14`, `HP-16`–`HP-22` | **Queued** | Remaining feature-parity roadmap items (multimodal/vision, React `web/` admin parity, CLI/TUI/ACP, Discord/Slack/self-hosted platforms, OAuth pool wiring, LSP diagnostics, FAL media presets, `ENOSPC`/multi-profile, long-reply fallback, live voice/STT, canonical tool aliases & external secret sources). |
+| — | `HP-08d` (remaining REST/SSE endpoints) | **Queued** | `/v1/responses` SSE streaming, `/api/sessions/{id}/{chat/stream,model}`, `/v1/skills`, `/v1/toolsets`, and admin env/skills/MCP/logs routes. |
+| — | `HP-09b`, `HP-10c`, `HP-11b`, `HP-15b`, `HP-22b` | **Queued** | Wire `HP-08c` job-run/config/memory-search + `ChatView` enhancements in `web/`; background `delegate_task` + `worktree`/`output_schema`; `user_device` / CLI wiring; deferred `tool_search` catalog & `execute_code` `next_offset` RPC; outbound webhooks & external secret sources. |
+| — | `HP-07`, `HP-12b`, `HP-13`–`HP-14`, `HP-16`–`HP-21` | **Queued** | Remaining feature-parity roadmap items (multimodal/vision, CLI/ACP & live `AgentTuiDriver` command wiring, Discord/Slack/self-hosted platforms, OAuth pool wiring, LSP diagnostics, FAL media presets, `ENOSPC`/multi-profile, long-reply fallback, live voice/STT). |
 
 ## Synchronization through `92e64d35744`
 
@@ -95,12 +124,12 @@ Every non-merge commit is assigned to **exactly one** mutually exclusive bucket 
 
 ### Bucket Reconciliation (766 non-merge commits; 819 total)
 
-| Bucket | Non-merge commits | Status at `b02b4fb7359` |
+| Bucket | Non-merge commits | Status at `e6492f6f4a6` |
 |---|---:|---|
 | 1. Shared assets synced (`skills/`, `optional-skills/`, non-desktop `locales/`) | 4 | **Synced** in `5847d5c2aa0` |
 | 2. Core / security / bugfix commits already ported or covered | 5 | **Done / Covered** |
 | 3. Actionable new core / security bugfixes (`HP-23`) | 2 | **Done** (`77925b4ebc7` + `5d20e74267b`) |
-| 4. Feature-parity commits mapped to `HP-01`–`HP-22` | 212 | **Core subsystems shipped for `HP-02`/`04`/`05a`/`06`/`08a`–`b`/`10a`/`11a`/`15a`/`18a`–`b`; remaining commits Queued** |
+| 4. Feature-parity commits mapped to `HP-01`–`HP-22` | 212 | **Core subsystems shipped for `HP-02`/`04`/`05a`/`06`/`08a`–`c`/`09a`/`10a`–`b`/`11a`/`12a`/`15a`/`18a`–`b`/`22a`; remaining commits Queued** |
 | 5. Non-applicable (`N/A`) commits (see 12 sub-buckets below) | 543 | **N/A** (no Rust counterpart) |
 | **Total non-merge commits (`580460aaab9..92e64d35744`)** | **766** | `4 + 5 + 2 + 212 + 543 = 766` |
 | Merge commits (`--merges`) | 53 | — |
@@ -161,10 +190,10 @@ These upstream commits live inside subsystems tracked by the parity roadmap (`HP
 | `HP-05` (Telegram rich HTML, streaming, media, approvals) | 22 | `HP-05a` Done (`58c9ec618f0`); `HP-05b` Queued | 6 `agent/markdown_tables.py` pipe/backtick fixes (`1cbba26be96`..`17f51f497b1`), 3 `base_chunking.py` table-header split fixes (`ed04b4c8df0`, `02bec43f690`, `d7870a20ab0`), 4 `MEDIA:` handback/suffix fixes (`d347a839c79`, `a4353ef2bef`, `56a26c2374e`, `063849eca4d`), 7 Telegram media/topic/menu/wake fixes (`a8415593eb5`, `da789c0d009`, `339909f3da3`, `0d71e1be5d4`, `201868b4cb7`, `b984948463b`, `5675460a591`), 2 approval card/text fixes (`ec37acb8dde`, `f7ca0ca1be2`). |
 | `HP-06` (Cron delivery queue & replay markers) | 9 | Core Done (`56850e516d9`); upstream delta audit Queued | `ae949fb7d81`, `375fa55fd01`, `6893e03b85e`, `ca1104b857d`, `f49756e85fe`, `f89adddce43`, `0d359780451`, `399d0a71be2`, `32f3501aae8`. |
 | `HP-07` (Multimodal `Message` & vision) | 1 | Queued | `3978ef6f90b` (shrink inline images and guard session reset on HTTP 413; PR #167519). *(Note: Rust `failure.rs:480` already maps HTTP 413 to `ContextOverflow` without auto-resetting sessions.)* |
-| `HP-08` (Gateway REST API & 409 lock guard) | 3 | `HP-08a` (`b2b5af51aad`) & `HP-08b` (`b02b4fb7359`) Done; `HP-08c` Queued | `8b5f08448e9` (409 on locked `.managed`/pinned-env writes before side effects), `d90d0eb8d8e` (dashboard SSH save resolved-destination check), `b98c1a184f9` (keep inherited launch secrets across branch commit). |
-| `HP-10` (PlanMode, hooks, parallel/bg delegation & child-brief) | 14 | `HP-10a` Done (`63c7a1fe463`); `HP-10b` Queued | `911a39abe25`, `89b05abd068`, `f8f00736d8d`, `8f874dca727` (child-brief retention across compaction/Responses), `aae8451e5f4`, `d0701f9c43b`, `04c7f9ea0a3`, `86b406538cc`, `3011087773d`, `9e86784a5e6`, `10f1e4a7c3a`, `b5ee9923161` (delegation auto-resume/batch), `41ded8e316e`, `9da81b60af4` (subagent `execute_code` kernel ownership). |
+| `HP-08` (Gateway REST API & 409 lock guard) | 3 | `HP-08a` (`b2b5af51aad`), `HP-08b` (`b02b4fb7359`) & `HP-08c` (`26ae77ab798`) Done; `HP-08d` Queued | `8b5f08448e9` (409 on locked `.managed`/pinned-env writes before side effects), `d90d0eb8d8e` (dashboard SSH save resolved-destination check), `b98c1a184f9` (keep inherited launch secrets across branch commit). |
+| `HP-10` (PlanMode, hooks, parallel/bg delegation & child-brief) | 14 | `HP-10a` (`63c7a1fe463`) & `HP-10b` (`e6492f6f4a6`) Done; `HP-10c` Queued | `911a39abe25`, `89b05abd068`, `f8f00736d8d`, `8f874dca727` (child-brief retention across compaction — local compaction covered in `e6492f6f4a6`), `aae8451e5f4`, `d0701f9c43b`, `04c7f9ea0a3`, `86b406538cc`, `3011087773d`, `9e86784a5e6`, `10f1e4a7c3a`, `b5ee9923161` (delegation auto-resume/batch), `41ded8e316e`, `9da81b60af4` (subagent `execute_code` kernel ownership). |
 | `HP-11` (SSH named machines & `user_device`) | 5 | `HP-11a` Done (`bff644d2185`); `HP-11b` Queued | `8c3de149ed0` (named SSH machines feature), `950e9bd53df` (scoped SSH exec lookup — covered in `bff644d2185`), `7e8a96e4c5b` (discard late `cwd` — covered in `bff644d2185`), `0d7dc6a4610`, `478e2f54ec4`. |
-| `HP-12` (CLI, backup/import & gateway restart) | 41 | Queued | 32 `backup_keep_host`/transfer commits (low-priority Python keep-host profile transfer hardening, incl. `7899b2e42aa`, `9555cafdf3e`), 5 import/backup commits (`7c5b12ac20c`, `624a841ad68`, `73ea6a5503b`, `c3acf684025`, `b1523fddc35`), 3 gateway restart handoff commits (`de278fcc638`, `eae68b2d2ab`, `3db6d9d5ae7`), and `9b712e5010f` (`/reload mcp`). |
+| `HP-12` (CLI, TUI, backup/import & gateway restart) | 41 | `HP-12a` TUI Done (`b5fe7fb5aca`); `HP-12b` Queued | 32 `backup_keep_host`/transfer commits (low-priority Python keep-host profile transfer hardening, incl. `7899b2e42aa`, `9555cafdf3e`), 5 import/backup commits (`7c5b12ac20c`, `624a841ad68`, `73ea6a5503b`, `c3acf684025`, `b1523fddc35`), 3 gateway restart handoff commits (`de278fcc638`, `eae68b2d2ab`, `3db6d9d5ae7`), and `9b712e5010f` (`/reload mcp`). |
 | `HP-13` (Bi-directional Discord bot) | 3 | Queued | `b56618d2550`, `7fb7c9eedf8`, `5632729664a` (Discord standalone REST/forum fallback). |
 | `HP-15` (Deferred `tool_search`, `execute_code` RPC, skill ledger) | 4 | `HP-15a` Done (`880da4cb940`); `HP-15b` Queued | `b6ab4fb097d` (`next_offset` for programmatic `execute_code`), `6fbc2d59613` (corrupt skill ledger blob refusal — covered in `880da4cb940`), `3276cd5b54d`, `8dd0b8d93bc` (`tool_search_catalog` / `deferral.py` — managed connector parts N/A). |
 | `HP-16` (OAuth pool wiring & recovery) | 16 | Queued | `fceb9e7eae4`, `2c99b12ea45`, `d57ce9736aa` (expired OAuth pool / Foundry), `72b477034c1`, `7ddeaba5842`, `f93e1638bae`, `e715c499766`, `5f77e8902a4` (Codex token/quota rotation), `420c68636a0`, `ff014f8522e`, `ba02a10ce20`, `6298314b118`, `a56c339f84b`, `7408914dd96`, `fddaaff44b0` (Anthropic bound pool refresh), `b2e75613a65` (pool package split). |

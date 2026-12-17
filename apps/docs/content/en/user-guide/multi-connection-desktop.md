@@ -103,6 +103,12 @@ calls, socket reconnects, refresh), its open live connections close, and the
 sign-in provider is asked to end the session too. Every other device, the runs
 they are watching, and the machine's saved connections are untouched.
 
+In Desktop, open **Settings → Web access** on the machine itself: **Signed-in
+devices** lists each one with its account, access and last contact. **Sign
+out** asks first and signs out that device only; if the gateway refuses, the
+dialog stays open with the reason. Sign-in methods whose devices share one
+credential are named there with why none can be signed out alone.
+
 - Listing and revoking are owner-only: `GET /api/webapp-access/viewers` and
   `POST /api/webapp-access/viewers/<id>/revoke` answer only the Hermes app on
   the machine itself (the same authority as Web Access); a remote viewer gets

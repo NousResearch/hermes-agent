@@ -819,7 +819,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have read this exact file region {count} times in a row. "
-                "The content has NOT changed. You already have this information. "
+                "No content is returned for this repeated request. "
                 "STOP re-reading and proceed with your task.",
                 path=path,
                 already_read=count,
@@ -827,7 +827,7 @@ def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, 
         if count >= 3:
             result_dict["_warning"] = (
                 f"You have read this exact file region {count} times consecutively. "
-                "The content has not changed since your last read. Use the information you already have. "
+                "Use the content returned by this read. "
                 "If you are stuck in a loop, stop reading and proceed with writing or responding.")
         return json.dumps(result_dict, ensure_ascii=False)
     except Exception as e:
@@ -1236,7 +1236,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         if count >= 4:
             return tool_error(
                 f"BLOCKED: You have run this exact search {count} times in a row. "
-                "The results have NOT changed. You already have this information. "
+                "This search was not run again. "
                 "STOP re-searching and proceed with your task.",
                 pattern=pattern,
                 already_searched=count,
@@ -1298,7 +1298,7 @@ def search_tool(pattern: str, target: str = "content", path: str = ".",
         if count >= 3:
             result_dict["_warning"] = (
                 f"You have run this exact search {count} times consecutively. "
-                "The results have not changed. Use the information you already have.")
+                "Use the results returned by this search.")
 
         # Structured like ``_warning`` above: text appended after the JSON
         # breaks every json.loads consumer (execute_code RPC, strict tool-message

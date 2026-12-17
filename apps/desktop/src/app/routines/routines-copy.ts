@@ -159,6 +159,15 @@ export interface RoutinesCopy {
   hostLacksChannels: (channels: string, machine: string) => string
   stopSending: string
   hostLocalOnly: (machine: string) => string
+  /** The chosen machine stopped answering: nothing about it (its agents included) can be checked. */
+  hostUnreachable: (machine: string) => string
+  /** The machine answers but has no agent by the routine's name. */
+  hostLacksAgent: (agent: string, machine: string) => string
+  /** The machine answers but lists no agents at all. */
+  hostNoAgents: (machine: string) => string
+  useAgent: (agent: string) => string
+  /** A failure-only channel the machine cannot send to; the sheet has no fix for it. */
+  hostLacksFailureChannels: (channels: string, machine: string) => string
   copyWithout: string
   optional: string
   firstRun: (when: string) => string
@@ -328,6 +337,11 @@ const en: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} can’t send to ${channels}.`,
   stopSending: 'Stop sending there',
   hostLocalOnly: machine => `It uses a folder or other routines’ results that only ${machine} has.`,
+  hostUnreachable: machine => `${machine} isn’t answering, so the routine can’t be saved there.`,
+  hostLacksAgent: (agent, machine) => `${machine} has no agent named ${agent}.`,
+  hostNoAgents: machine => `${machine} doesn’t list any agents, so the routine can’t run there.`,
+  useAgent: agent => `Use ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `This routine reports failures to ${channels}, which ${machine} can’t send to. Set that up on ${machine} to save the copy there.`,
   copyWithout: 'Copy without them',
   optional: '(optional)',
   firstRun: when => `First run: ${when}`,
@@ -493,6 +507,11 @@ const fr: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} ne peut pas envoyer vers ${channels}.`,
   stopSending: 'Ne plus y envoyer',
   hostLocalOnly: machine => `Elle utilise un dossier ou les résultats d’autres routines que seule ${machine} possède.`,
+  hostUnreachable: machine => `${machine} ne répond pas : la routine ne peut pas y être enregistrée.`,
+  hostLacksAgent: (agent, machine) => `${machine} n’a pas d’agent nommé ${agent}.`,
+  hostNoAgents: machine => `${machine} n’indique aucun agent : la routine ne peut pas s’y exécuter.`,
+  useAgent: agent => `Utiliser ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `Cette routine signale ses échecs vers ${channels}, où ${machine} ne peut pas envoyer. Configurez-le sur ${machine} pour y enregistrer la copie.`,
   copyWithout: 'Copier sans',
   optional: '(facultatif)',
   firstRun: when => `Première exécution : ${when}`,
@@ -658,6 +677,11 @@ const de: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} kann nicht an ${channels} senden.`,
   stopSending: 'Nicht mehr dorthin senden',
   hostLocalOnly: machine => `Sie nutzt einen Ordner oder Ergebnisse anderer Routinen, die nur ${machine} hat.`,
+  hostUnreachable: machine => `${machine} antwortet nicht, daher kann die Routine dort nicht gespeichert werden.`,
+  hostLacksAgent: (agent, machine) => `${machine} hat keinen Agenten namens ${agent}.`,
+  hostNoAgents: machine => `${machine} listet keine Agenten, daher kann die Routine dort nicht laufen.`,
+  useAgent: agent => `${agent} verwenden`,
+  hostLacksFailureChannels: (channels, machine) => `Diese Routine meldet Fehler an ${channels}, wohin ${machine} nicht senden kann. Richte das auf ${machine} ein, um die Kopie dort zu speichern.`,
   copyWithout: 'Ohne sie kopieren',
   optional: '(optional)',
   firstRun: when => `Erster Lauf: ${when}`,
@@ -823,6 +847,11 @@ const es: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} no puede enviar a ${channels}.`,
   stopSending: 'Dejar de enviar allí',
   hostLocalOnly: machine => `Usa una carpeta o resultados de otras rutinas que solo tiene ${machine}.`,
+  hostUnreachable: machine => `${machine} no responde, así que la rutina no se puede guardar allí.`,
+  hostLacksAgent: (agent, machine) => `${machine} no tiene ningún agente llamado ${agent}.`,
+  hostNoAgents: machine => `${machine} no muestra ningún agente, así que la rutina no puede ejecutarse allí.`,
+  useAgent: agent => `Usar ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `Esta rutina avisa de los fallos en ${channels}, adonde ${machine} no puede enviar. Configúralo en ${machine} para guardar allí la copia.`,
   copyWithout: 'Copiar sin ellos',
   optional: '(opcional)',
   firstRun: when => `Primera ejecución: ${when}`,
@@ -988,6 +1017,11 @@ const ja: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} は ${channels} に送信できません。`,
   stopSending: 'そこへの送信をやめる',
   hostLocalOnly: machine => `${machine} にしかないフォルダーや他のルーティンの結果を使っています。`,
+  hostUnreachable: machine => `${machine} が応答しないため、ルーティンをそこに保存できません。`,
+  hostLacksAgent: (agent, machine) => `${machine} には ${agent} という名前のエージェントがありません。`,
+  hostNoAgents: machine => `${machine} にはエージェントがないため、ルーティンをそこで実行できません。`,
+  useAgent: agent => `${agent} を使用`,
+  hostLacksFailureChannels: (channels, machine) => `このルーティンは失敗を ${channels} に通知しますが、${machine} はそこに送信できません。コピーを保存するには ${machine} で設定してください。`,
   copyWithout: 'それらなしでコピー',
   optional: '（任意）',
   firstRun: when => `初回の実行: ${when}`,
@@ -1153,6 +1187,11 @@ const zh: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} 无法发送到 ${channels}。`,
   stopSending: '不再发送到那里',
   hostLocalOnly: machine => `它使用了只有 ${machine} 才有的文件夹或其他例行任务的结果。`,
+  hostUnreachable: machine => `${machine} 没有响应，因此无法在那里保存该例程。`,
+  hostLacksAgent: (agent, machine) => `${machine} 上没有名为 ${agent} 的智能体。`,
+  hostNoAgents: machine => `${machine} 没有列出任何智能体，因此该例程无法在那里运行。`,
+  useAgent: agent => `使用 ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `该例程会将失败通知发送到 ${channels}，但 ${machine} 无法发送到那里。请先在 ${machine} 上完成设置，再在那里保存副本。`,
   copyWithout: '不带它们复制',
   optional: '（可选）',
   firstRun: when => `首次运行：${when}`,
@@ -1318,6 +1357,11 @@ const zhHant: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} 無法傳送到 ${channels}。`,
   stopSending: '不再傳送到那裡',
   hostLocalOnly: machine => `它使用了只有 ${machine} 才有的資料夾或其他例行工作的結果。`,
+  hostUnreachable: machine => `${machine} 沒有回應，因此無法在那裡儲存該例行程序。`,
+  hostLacksAgent: (agent, machine) => `${machine} 上沒有名為 ${agent} 的代理。`,
+  hostNoAgents: machine => `${machine} 沒有列出任何代理，因此該例行程序無法在那裡執行。`,
+  useAgent: agent => `使用 ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `該例行程序會將失敗通知傳送到 ${channels}，但 ${machine} 無法傳送到那裡。請先在 ${machine} 上完成設定，再於該處儲存副本。`,
   copyWithout: '不帶它們複製',
   optional: '（選填）',
   firstRun: when => `首次執行：${when}`,
@@ -1500,6 +1544,11 @@ const ru: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `${machine} не может отправлять в ${channels}.`,
   stopSending: 'Не отправлять туда',
   hostLocalOnly: machine => `Она использует папку или результаты других рутин, которые есть только на ${machine}.`,
+  hostUnreachable: machine => `${machine} не отвечает, поэтому сохранить там рутину нельзя.`,
+  hostLacksAgent: (agent, machine) => `На ${machine} нет агента с именем ${agent}.`,
+  hostNoAgents: machine => `На ${machine} нет ни одного агента, поэтому рутина не может там выполняться.`,
+  useAgent: agent => `Использовать ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `Эта рутина сообщает о сбоях в ${channels}, а ${machine} не может туда отправлять. Настройте это на ${machine}, чтобы сохранить там копию.`,
   copyWithout: 'Копировать без них',
   optional: '(необязательно)',
   firstRun: when => `Первый запуск: ${when}`,
@@ -1665,6 +1714,11 @@ const ar: RoutinesCopy = {
   hostLacksChannels: (channels, machine) => `لا يستطيع ${machine} الإرسال إلى ${channels}.`,
   stopSending: 'إيقاف الإرسال إلى هناك',
   hostLocalOnly: machine => `يستخدم مجلدًا أو نتائج روتينات أخرى لا توجد إلا على ${machine}.`,
+  hostUnreachable: machine => `${machine} لا يستجيب، لذا لا يمكن حفظ الروتين هناك.`,
+  hostLacksAgent: (agent, machine) => `لا يوجد على ${machine} وكيل باسم ${agent}.`,
+  hostNoAgents: machine => `لا يعرض ${machine} أي وكلاء، لذا لا يمكن تشغيل الروتين هناك.`,
+  useAgent: agent => `استخدام ${agent}`,
+  hostLacksFailureChannels: (channels, machine) => `يبلّغ هذا الروتين عن الإخفاقات إلى ${channels}، ولا يستطيع ${machine} الإرسال إليها. اضبط ذلك على ${machine} لحفظ النسخة هناك.`,
   copyWithout: 'النسخ من دونها',
   optional: '(اختياري)',
   firstRun: when => `أول تشغيل: ${when}`,

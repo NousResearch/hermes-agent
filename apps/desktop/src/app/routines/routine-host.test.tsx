@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,7 +11,8 @@ import type * as FleetRoster from '@/store/fleet-roster'
 import { $fleetRoster } from '@/store/fleet-roster'
 
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
-import { askedState, hasGaps, hostGaps, runOnChoices, useRunOn } from './routine-host'
+import { askedState, hasGaps, type HostCheck, type HostGaps, hostGaps, runOnChoices, useRunOn } from './routine-host'
+import { HostNotice } from './routine-host-fields'
 
 const api = vi.hoisted(() => ({
   getGlobalModelOptions: vi.fn(async () => ({ providers: [] })),
@@ -74,6 +75,24 @@ describe('host gaps', () => {
     )
 
     expect([gaps.profile, gaps.skills, hasGaps(gaps)]).toEqual(['writer', ['triage'], true])
+  })
+
+  it('names the agent the machine has instead, and a machine with none', () => {
+    const local = { chained: [], workdir: null }
+    const writer = draft({ connectionId: 'cloud', profile: 'writer' })
+
+    expect(hostGaps(writer, { profiles: ['ops', 'default'] }, local)).toMatchObject({ profile: 'writer', profileSwap: 'default' })
+    expect(hostGaps(writer, { profiles: [] }, local)).toMatchObject({ profile: 'writer', profileSwap: null })
+  })
+
+  it('blocks on a failure-only channel the machine cannot send to', () => {
+    const ready = [{ home_target_set: true, id: 'discord' }] as HermesApi.CronDeliveryTarget[]
+    const gaps = hostGaps(draft({ connectionId: 'cloud' }), { targets: ready }, { chained: [], workdir: null }, [
+      'telegram',
+      'discord'
+    ])
+
+    expect([gaps.channels, gaps.failureChannels, hasGaps(gaps)]).toEqual([[], ['telegram'], true])
   })
 
   it('never authorizes from a refreshing or failed answer', () => {
@@ -140,6 +159,8 @@ describe('useRunOn', () => {
 
     expect(result.current.host).toMatchObject({ connectionId: 'cloud', label: 'Cloud box', unavailable: true })
     expect([result.current.unavailable, result.current.blocked]).toEqual([true, true])
+    // Unreachable, never read as "that machine has no such agent".
+    expect(result.current.check.state).toBe('unreachable')
 
     act(() => $fleetRoster.set(roster([source('home', 'Home'), source('cloud', 'Cloud box'), source('lab', 'Lab')])))
     value = draft({ connectionId: 'lab' })
@@ -147,5 +168,72 @@ describe('useRunOn', () => {
     await waitFor(() => expect(result.current.check.state).toBe('checked'))
     expect(result.current.check).toMatchObject({ gaps: { localOnly: true } })
     expect(result.current.blocked).toBe(true)
+  })
+
+  it('validates failure-only channels after Stop sending there and while the destination changes', async () => {
+    const job = { context_from: [], failure_deliver: 'telegram', id: 'j' } as unknown as HermesApi.CronJob
+    let value = draft({ connectionId: 'cloud', deliver: 'telegram' })
+    const { rerender, result } = renderHook(() => useRunOn(job, value, () => undefined, 'Hermes host'), { wrapper })
+
+    await waitFor(() => expect(result.current.check.state).toBe('checked'))
+    expect(result.current.check).toMatchObject({ gaps: { channels: ['telegram'], failureChannels: [] } })
+
+    // "Stop sending there" drops it from results only: failures still go there, so it stays checked.
+    value = draft({ connectionId: 'cloud', deliver: 'local' })
+    rerender()
+    await waitFor(() => expect(result.current.check).toMatchObject({ gaps: { failureChannels: ['telegram'] } }))
+    expect(result.current.blocked).toBe(true)
+    expect(api.getOwnerCronDeliveryTargets).toHaveBeenLastCalledWith({ connectionId: 'cloud', profile: 'default' })
+
+    api.getOwnerCronDeliveryTargets.mockResolvedValue([{ home_target_set: true, id: 'telegram' }] as never)
+    act(() => $fleetRoster.set(roster([source('home', 'Home'), source('cloud', 'Cloud box'), source('lab', 'Lab')])))
+    value = draft({ connectionId: 'lab', deliver: 'local' })
+    rerender()
+    await waitFor(() => expect(result.current.check).toMatchObject({ gaps: { failureChannels: [] } }))
+    expect(result.current.blocked).toBe(false)
+    api.getOwnerCronDeliveryTargets.mockResolvedValue([])
+  })
+})
+
+describe('HostNotice', () => {
+  const gaps = (patch: Partial<HostGaps>): HostCheck => ({
+    gaps: {
+      channels: [],
+      failureChannels: [],
+      localOnly: false,
+      model: null,
+      profile: null,
+      profileSwap: null,
+      skills: [],
+      ...patch
+    },
+    state: 'checked'
+  })
+
+  const show = (check: HostCheck, set = vi.fn()) =>
+    render(<HostNotice check={check} draft={draft()} here="Home" host="Cloud box" onDropLocalOnly={vi.fn()} set={set} />)
+
+  afterEach(cleanup)
+
+  it('shows a failure-only channel with no fix, and the missing agent with the one there', () => {
+    const set = vi.fn()
+
+    show(gaps({ failureChannels: ['telegram'], profile: 'writer', profileSwap: 'default' }), set)
+
+    expect(screen.getByText(/reports failures to/)).toBeTruthy()
+    expect(screen.getByText('Cloud box has no agent named writer.')).toBeTruthy()
+    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Use default'])
+    act(() => screen.getByRole('button').click())
+    expect(set).toHaveBeenCalledWith({ profile: 'default' })
+  })
+
+  it('tells an unreachable machine apart from one with no agents', () => {
+    show({ state: 'unreachable' })
+    expect(screen.getByRole('alert').textContent).toBe('Cloud box isn’t answering, so the routine can’t be saved there.')
+    cleanup()
+
+    show(gaps({ profile: 'writer' }))
+    expect(screen.getByRole('alert').textContent).toBe('Cloud box doesn’t list any agents, so the routine can’t run there.')
+    expect(screen.queryByRole('button')).toBeNull()
   })
 })

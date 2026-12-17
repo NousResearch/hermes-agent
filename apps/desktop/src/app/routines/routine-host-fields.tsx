@@ -41,7 +41,9 @@ export function RunOnField({ choices, copying, locked = false, onChange, pinnedB
     )
   }
 
-  const chosen = choices.find(choice => choice.connectionId === value) ?? own
+  // The chosen machine is always among the choices (a vanished one stays, marked unavailable): never
+  // name another machine in its place.
+  const chosen = value === null ? undefined : choices.find(choice => choice.connectionId === value)
 
   return (
     <Field htmlFor="routine-run-on" label={copy.runOn}>
@@ -67,7 +69,7 @@ export function RunOnField({ choices, copying, locked = false, onChange, pinnedB
           ))}
         </SelectContent>
       </Select>
-      {copying && value !== null && <FieldHint>{copy.copyNote(chosen.label)}</FieldHint>}
+      {copying && chosen && <FieldHint>{copy.copyNote(chosen.label)}</FieldHint>}
     </Field>
   )
 }
@@ -83,8 +85,8 @@ interface HostNoticeProps {
   onDropLocalOnly: () => void
 }
 
-/** What the chosen machine lacks, each with the one change that corrects it. Save stays blocked while
- *  any is listed (routine-host.ts::hostBlocksSave). */
+/** What the chosen machine lacks, each with the one change that corrects it here when there is one.
+ *  Save stays blocked while any is listed (routine-host.ts::hostBlocksSave). */
 export function HostNotice({ check, draft, here, host, onDropLocalOnly, set }: HostNoticeProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
@@ -101,6 +103,14 @@ export function HostNotice({ check, draft, here, host, onDropLocalOnly, set }: H
     )
   }
 
+  if (check.state === 'unreachable') {
+    return (
+      <div className="routines-host-gaps" role="alert">
+        <FieldHint error>{copy.hostUnreachable(host)}</FieldHint>
+      </div>
+    )
+  }
+
   if (check.state === 'failed') {
     return (
       <div className="routines-host-gaps" role="alert">
@@ -112,15 +122,36 @@ export function HostNotice({ check, draft, here, host, onDropLocalOnly, set }: H
     )
   }
 
-  const { channels, localOnly, model, skills } = check.gaps
+  const { channels, failureChannels, localOnly, model, profile, profileSwap, skills } = check.gaps
+  const channelNames = (ids: readonly string[]) => ids.map(id => t.cron.deliveryLabels[id] ?? id).join(', ')
 
-  const gaps: { key: string; text: string; fix: string; apply: () => void }[] = [
-    ...(model ? [{ apply: () => set({ model: MODEL_DEFAULT }), fix: copy.useDefaultModel, key: 'model', text: copy.hostLacksModel(model, host) }] : []),
+  // A gap without `fix` has no change this sheet can make: it is shown, and Save stays blocked.
+  const gaps: { key: string; text: string; fix?: { label: string; apply: () => void } }[] = [
+    ...(profile
+      ? [
+          {
+            fix: profileSwap ? { apply: () => set({ profile: profileSwap }), label: copy.useAgent(profileSwap) } : undefined,
+            key: 'profile',
+            text: profileSwap ? copy.hostLacksAgent(profile, host) : copy.hostNoAgents(host)
+          }
+        ]
+      : []),
+    ...(model
+      ? [
+          {
+            fix: { apply: () => set({ model: MODEL_DEFAULT }), label: copy.useDefaultModel },
+            key: 'model',
+            text: copy.hostLacksModel(model, host)
+          }
+        ]
+      : []),
     ...(skills.length
       ? [
           {
-            apply: () => set({ skills: draft.skills.filter(skill => !skills.includes(skill)) }),
-            fix: copy.runWithoutSkills,
+            fix: {
+              apply: () => set({ skills: draft.skills.filter(skill => !skills.includes(skill)) }),
+              label: copy.runWithoutSkills
+            },
             key: 'skills',
             text: copy.hostLacksSkills(skills.join(', '), host)
           }
@@ -129,15 +160,23 @@ export function HostNotice({ check, draft, here, host, onDropLocalOnly, set }: H
     ...(channels.length
       ? [
           {
-            apply: () =>
-              set({ deliver: deliveryTargets(draft.deliver).filter(id => !channels.includes(id)).join(',') || 'local' }),
-            fix: copy.stopSending,
+            fix: {
+              apply: () =>
+                set({ deliver: deliveryTargets(draft.deliver).filter(id => !channels.includes(id)).join(',') || 'local' }),
+              label: copy.stopSending
+            },
             key: 'channels',
-            text: copy.hostLacksChannels(channels.map(id => t.cron.deliveryLabels[id] ?? id).join(', '), host)
+            text: copy.hostLacksChannels(channelNames(channels), host)
           }
         ]
       : []),
-    ...(localOnly ? [{ apply: onDropLocalOnly, fix: copy.copyWithout, key: 'local', text: copy.hostLocalOnly(here) }] : [])
+    // Failures keep going where the source sends them (copyPayload): no change here reroutes them.
+    ...(failureChannels.length
+      ? [{ key: 'failure', text: copy.hostLacksFailureChannels(channelNames(failureChannels), host) }]
+      : []),
+    ...(localOnly
+      ? [{ fix: { apply: onDropLocalOnly, label: copy.copyWithout }, key: 'local', text: copy.hostLocalOnly(here) }]
+      : [])
   ]
 
   if (!gaps.length) {
@@ -149,9 +188,11 @@ export function HostNotice({ check, draft, here, host, onDropLocalOnly, set }: H
       {gaps.map(gap => (
         <li key={gap.key}>
           <FieldHint error>{gap.text}</FieldHint>
-          <Button onClick={gap.apply} size="inline" type="button" variant="textStrong">
-            {gap.fix}
-          </Button>
+          {gap.fix && (
+            <Button onClick={gap.fix.apply} size="inline" type="button" variant="textStrong">
+              {gap.fix.label}
+            </Button>
+          )}
         </li>
       ))}
     </ul>

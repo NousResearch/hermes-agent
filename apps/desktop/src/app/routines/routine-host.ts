@@ -18,7 +18,7 @@ import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 import { useSimplifiedOwner } from '../chat/sidebar/use-simplified-agents'
 import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-job-model'
 
-import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
+import { failureOnlyTargets, MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { agentChatTarget, deliveryTargets } from './routine-model'
 
 // "Run on": the machine a routine runs on. The sheet's origin machine is `connectionId: null`; another is
@@ -179,10 +179,15 @@ export function localOnlyOf(job: CronJob | null): LocalOnly {
 export interface HostGaps {
   /** The routine's agent, when the machine does not list it. */
   profile: null | string
+  /** The agent the machine has instead (agentOnHost), or null when it lists none. */
+  profileSwap: null | string
   /** The pinned model, when the machine's signed-in providers do not offer it. */
   model: null | string
   skills: string[]
   channels: string[]
+  /** Channels only failures go to (failureOnlyTargets) that the machine cannot send to. The sheet does
+   *  not edit failure routing, so this gap has no fix here: it blocks until that machine can send there. */
+  failureChannels: string[]
   localOnly: boolean
 }
 
@@ -194,8 +199,14 @@ export interface HostFacts {
   targets?: CronDeliveryTarget[]
 }
 
-/** What the chosen machine lacks for `draft`, from what it answered. Pure: tested as data. */
-export function hostGaps(draft: RoutineDraft, facts: HostFacts, localOnly: LocalOnly): HostGaps {
+/** What the chosen machine lacks for `draft`, from what it answered. `failureOnly`: channels only
+ *  failures go to, checked the same way. Pure: tested as data. */
+export function hostGaps(
+  draft: RoutineDraft,
+  facts: HostFacts,
+  localOnly: LocalOnly,
+  failureOnly: readonly string[] = []
+): HostGaps {
   const offered = (facts.models?.providers ?? []).filter(provider => provider.authenticated !== false)
 
   const modelOffered =
@@ -208,15 +219,22 @@ export function hostGaps(draft: RoutineDraft, facts: HostFacts, localOnly: Local
   const skillNames = new Set((facts.skills ?? []).filter(skill => skill.enabled !== false).map(skill => skill.name))
   const ready = new Set((facts.targets ?? []).filter(target => target.home_target_set).map(target => target.id))
 
-  return {
-    channels: deliveryTargets(draft.deliver).filter(id => {
-      const chat = agentChatTarget(id)
+  const missing = (id: string) => {
+    const chat = agentChatTarget(id)
 
-      return chat === null ? !ready.has(id) : chat !== '' && chat !== draft.profile
-    }),
+    return chat === null ? !ready.has(id) : chat !== '' && chat !== draft.profile
+  }
+
+  const profile = facts.profiles && !facts.profiles.includes(draft.profile) ? draft.profile : null
+  const swap = profile && facts.profiles?.length ? agentOnHost(profile, facts.profiles) : null
+
+  return {
+    channels: deliveryTargets(draft.deliver).filter(missing),
+    failureChannels: failureOnly.filter(missing),
     localOnly: Boolean(localOnly.workdir || localOnly.chained.length),
     model: modelOffered ? null : modelName(draft.model),
-    profile: facts.profiles && !facts.profiles.includes(draft.profile) ? draft.profile : null,
+    profile,
+    profileSwap: swap && facts.profiles?.includes(swap) ? swap : null,
     skills: draft.skills.filter(skill => !skillNames.has(skill))
   }
 }
@@ -229,12 +247,21 @@ function modelName(value: string): string {
 }
 
 export function hasGaps(gaps: HostGaps): boolean {
-  return Boolean(gaps.profile || gaps.model || gaps.skills.length || gaps.channels.length || gaps.localOnly)
+  return Boolean(
+    gaps.profile ||
+    gaps.model ||
+    gaps.skills.length ||
+    gaps.channels.length ||
+    gaps.failureChannels.length ||
+    gaps.localOnly
+  )
 }
 
 export type HostCheck =
   | { state: 'here' }
   | { state: 'checking' }
+  /** The chosen machine no longer answers: nothing about it can be checked, its agents included. */
+  | { state: 'unreachable' }
   | { state: 'failed'; retry: () => void }
   | { state: 'checked'; gaps: HostGaps }
 
@@ -245,6 +272,8 @@ export interface HostTarget {
   here: boolean
   /** The target's agents when known (the profile gap), else null. */
   profiles: null | readonly string[]
+  /** The chosen machine no longer answers: not asked anything, and never read as "has no agents". */
+  unreachable: boolean
 }
 
 export function hostTarget(
@@ -254,12 +283,22 @@ export function hostTarget(
   host: RunOnChoice | undefined
 ): HostTarget {
   if (draft.connectionId !== null) {
-    return { connectionId: draft.connectionId, here: false, profiles: host?.profiles ?? [] }
+    return {
+      connectionId: draft.connectionId,
+      here: false,
+      profiles: host?.profiles ?? [],
+      unreachable: Boolean(host?.unavailable)
+    }
   }
 
   const moved = origin !== null && origin !== windowId
 
-  return { connectionId: origin, here: !moved, profiles: moved && host?.profiles.length ? host.profiles : null }
+  return {
+    connectionId: origin,
+    here: !moved,
+    profiles: moved && host?.profiles.length ? host.profiles : null,
+    unreachable: false
+  }
 }
 
 /** The model catalog of the agent a routine runs as, on the machine it runs on. */
@@ -288,13 +327,19 @@ export function askedState(asked: readonly Asked[]): 'checking' | 'failed' | 'se
 }
 
 /** Asks the target machine what it has, only for what the routine relies on. `here` for the sheet's
- *  own machine while the window still shows it: its routines save exactly as before. */
-export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly, target: HostTarget): HostCheck {
-  const remote = !target.here
+ *  own machine while the window still shows it: its routines save exactly as before. `failureOnly`:
+ *  channels only failures go to, checked even once the draft stops sending results there. */
+export function useHostCheck(
+  draft: RoutineDraft,
+  localOnly: LocalOnly,
+  target: HostTarget,
+  failureOnly: readonly string[] = []
+): HostCheck {
+  const remote = !target.here && !target.unreachable
   const scope = { connectionId: target.connectionId, profile: draft.profile }
   const needsModel = remote && draft.model !== MODEL_DEFAULT
   const needsSkills = remote && draft.skills.length > 0
-  const needsTargets = remote && deliveryTargets(draft.deliver).length > 0
+  const needsTargets = remote && (deliveryTargets(draft.deliver).length > 0 || failureOnly.length > 0)
 
   const models = useQuery({ ...hostModelsQuery(target.connectionId, draft.profile), enabled: needsModel })
 
@@ -310,6 +355,10 @@ export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly, target: 
     queryFn: () => getOwnerCronDeliveryTargets(scope),
     queryKey: ['cron-delivery-targets', target.connectionId ?? '', draft.profile]
   })
+
+  if (target.unreachable) {
+    return { state: 'unreachable' }
+  }
 
   if (!remote) {
     return { state: 'here' }
@@ -333,14 +382,22 @@ export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly, target: 
     targets: targets.data
   }
 
-  return { gaps: hostGaps(draft, facts, draft.connectionId === null ? NO_LOCAL_ONLY : localOnly), state: 'checked' }
+  const gaps = hostGaps(draft, facts, draft.connectionId === null ? NO_LOCAL_ONLY : localOnly, failureOnly)
+
+  return { gaps, state: 'checked' }
 }
 
 const NO_LOCAL_ONLY: LocalOnly = { chained: [], workdir: null }
+const NO_TARGETS: readonly string[] = []
 
 /** Save goes ahead only on the sheet's own machine or once the chosen one has answered with no gaps. */
 export function hostBlocksSave(check: HostCheck): boolean {
-  return check.state === 'checking' || check.state === 'failed' || (check.state === 'checked' && hasGaps(check.gaps))
+  return (
+    check.state === 'checking' ||
+    check.state === 'failed' ||
+    check.state === 'unreachable' ||
+    (check.state === 'checked' && hasGaps(check.gaps))
+  )
 }
 
 export interface RunOn {
@@ -381,7 +438,10 @@ export function useRunOn(
   const localOnly = useMemo(() => (droppedFor ? NO_LOCAL_ONLY : localOnlyOf(job)), [droppedFor, job])
   const host = choices.find(choice => choice.connectionId === draft.connectionId) ?? choices[0]
   const unavailable = Boolean(host?.unavailable)
-  const check = useHostCheck(draft, localOnly, hostTarget(draft, origin, windowId, host))
+  // A copy keeps the source's failure route (routine-draft.ts::copyPayload): its failure-only channels
+  // must work on the chosen machine too. In place, the routine already sends failures from where it is.
+  const failureOnly = job && draft.connectionId !== null ? failureOnlyTargets(draft, job) : NO_TARGETS
+  const check = useHostCheck(draft, localOnly, hostTarget(draft, origin, windowId, host), failureOnly)
 
   return {
     blocked: unavailable || hostBlocksSave(check),

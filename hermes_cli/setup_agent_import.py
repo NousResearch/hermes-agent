@@ -121,7 +121,12 @@ def _ensure_plugin(hermes_home: Path) -> bool:
     except (SystemExit, AdmissionRefused):
         pass
     else:
-        if plugin_present(PLUGIN, hermes_home):
+        # ``cmd_install`` reports an admission refusal but returns normally, leaving
+        # the cloned plugin directory behind. A directory is not evidence that the
+        # plugin was enabled; check the same enable/disable lists the loader reads.
+        from hermes_cli.left_core_migration.homes import _tree_lists
+        enabled, disabled = _tree_lists(hermes_home, PLUGIN)
+        if plugin_present(PLUGIN, hermes_home) and enabled and not disabled:
             return True
     verb = "enabled" if present else "installed"
     print_warning(f"The '{PLUGIN}' plugin could not be {verb}, so nothing was imported. "

@@ -109,20 +109,23 @@ def _html(view, server):
     return None
 
 
+def _view_payload(view):
+    """``mcp.app.view``'s result (both hosts: this legacy table and ``gateway/session_mcp_apps.py``)."""
+    from tools.mcp import app_host
+
+    server = _server(view)
+    tool = app_host.live_tool(server, view["tool"])
+    return {"status": view["status"], "resource_uri": view["resource_uri"],
+            "html": _html(view, server) if view["status"] != "cancelled" else None,
+            "tool": app_host.wire(tool) if tool is not None else {"name": view["tool"]},
+            "arguments": view["arguments"], "result": view["result"]}
+
+
 @method("mcp.app.view")
 def _(rid, params):
     from tui_gateway.contracts.mcp_apps import McpAppViewParams
 
-    def view_of(session, view, request):
-        from tools.mcp import app_host
-
-        server = _server(view)
-        tool = app_host.live_tool(server, view["tool"])
-        return {"status": view["status"], "resource_uri": view["resource_uri"],
-                "html": _html(view, server) if view["status"] != "cancelled" else None,
-                "tool": app_host.wire(tool) if tool is not None else {"name": view["tool"]},
-                "arguments": view["arguments"], "result": view["result"]}
-    return _app_rpc(rid, params, McpAppViewParams, view_of)
+    return _app_rpc(rid, params, McpAppViewParams, lambda session, view, request: _view_payload(view))
 
 
 @method("mcp.app.read_resource")

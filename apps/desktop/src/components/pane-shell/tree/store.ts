@@ -993,9 +993,21 @@ export function closeTreePane(paneId: string) {
     // A single-pane plugin keeps the existing symmetric behavior: Close uses
     // the same switch as Capabilities → Plugins. Its contribution unregisters but
     // the pane id stays in the tree, so re-enabling restores its exact place.
+    // The toast carries that switch back: disabling also unregisters the
+    // plugin's own status-bar chip and ⌘K rows, so once the toast is gone
+    // nothing in the UI points at the plugin any more — Re-enable is the only
+    // route back that does not require knowing where Capabilities → Plugins is.
     const pluginId = source.slice('plugin:'.length)
+
     void setPluginEnabled(pluginId, false)
     notify({
+      action: {
+        label: translateNow('zones.pluginDisabledUndo'),
+        onClick: () => void setPluginEnabled(pluginId, true)
+      },
+      // Same 8 s undo window as every other undoable toast (deleted roster
+      // section, hidden project), not the 5 s default an info toast gets.
+      durationMs: 8_000,
       kind: 'info',
       title: translateNow('zones.pluginDisabled', pluginId),
       message: translateNow('zones.pluginDisabledBody')

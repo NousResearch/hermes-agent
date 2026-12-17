@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setPluginEnabled } from '@/contrib/plugins-store'
 import { registry } from '@/contrib/registry'
+import { notify } from '@/store/notifications'
 
 import { allPaneIds, group, split } from './model'
 import { $dismissedPanes, $layoutTree, closeTreePane } from './store'
@@ -29,6 +30,7 @@ beforeEach(() => {
   window.localStorage.clear()
   $dismissedPanes.set(new Set())
   vi.mocked(setPluginEnabled).mockReset()
+  vi.mocked(notify).mockReset()
 })
 
 afterEach(() => {
@@ -68,5 +70,30 @@ describe('closing plugin panes', () => {
 
     expect(setPluginEnabled).toHaveBeenCalledWith('single', false)
     expect(allPaneIds($layoutTree.get()!)).toContain('single:pane')
+  })
+
+  it('offers Re-enable on the disabled toast, and clicking it re-enables the plugin', () => {
+    registerPluginPane('single', 'single:pane')
+    $layoutTree.set(group(['single:pane'], { active: 'single:pane', id: 'g-single' }))
+
+    closeTreePane('single:pane')
+
+    // One toast, still disabled: the action is additive, not a behaviour change.
+    expect(notify).toHaveBeenCalledTimes(1)
+
+    const toast = vi.mocked(notify).mock.calls[0]![0]
+
+    expect(toast).toMatchObject({
+      kind: 'info',
+      // The undo window every other undoable toast gets, not the 5 s info default.
+      durationMs: 8_000,
+      title: 'Plugin "single" disabled'
+    })
+    expect(toast.action?.label).toBe('Re-enable')
+
+    // Re-enable is the same switch Capabilities → Plugins pulls.
+    toast.action!.onClick()
+
+    expect(setPluginEnabled).toHaveBeenLastCalledWith('single', true)
   })
 })

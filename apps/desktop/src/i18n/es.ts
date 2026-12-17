@@ -5275,6 +5275,7 @@ export const esOverrides = {
     newTab: 'Nueva pestaña',
     pluginDisabled: pluginId => `Plugin "${pluginId}" desactivado`,
     pluginDisabledBody: 'Vuelve a activarlo en Capacidades → Plugins para recuperar el panel.',
+    pluginDisabledUndo: 'Reactivar',
     missingPane: paneId => `Falta el panel: ${paneId}`,
     editTitle: 'Diseños',
     editHint: 'Elige una disposición, o arrastra paneles entre zonas.',

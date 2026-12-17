@@ -5299,6 +5299,7 @@ export const frOverrides = {
     newTab: 'Nouvel onglet',
     pluginDisabled: pluginId => `Plugin « ${pluginId} » désactivé`,
     pluginDisabledBody: 'Réactivez-le dans Paramètres → Plugins pour faire revenir le panneau.',
+    pluginDisabledUndo: 'Réactiver',
     missingPane: paneId => `panneau manquant : ${paneId}`,
     editTitle: 'Mises en page',
     editHint:

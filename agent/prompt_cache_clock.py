@@ -100,6 +100,7 @@ class CacheEvent:
     confidence: str
     reason: str
     coverage: dict[str, float] = field(default_factory=dict)  # tier -> deadline, every tier still covered
+    tier_confidence: dict[str, str] = field(default_factory=dict)  # tier -> confidence for that tier's deadline
     guaranteed_until: Optional[float] = None
     estimated_until: Optional[float] = None
     session_id: str = ""
@@ -269,26 +270,40 @@ _REFRESH: dict[str, Callable[[float, str, float, _Ctx], float]] = {
 
 
 def _fold_coverage(previous: Optional[CacheEvent], verdict: _Verdict, route_class: str, at: float,
-                   read: int, write: int, ctx: _Ctx) -> tuple[dict[str, float], bool, bool]:
-    """``(coverage after this response, whether any earlier coverage carried over, whether a carried
-    tier was relabelled to the route's configured implicit_ttl)``. A read refreshes every still-live
-    tier by the route's rule; a write (or a read with nothing carried) adds the tiers it guarantees.
-    A tier present twice keeps the EARLIER deadline."""
+                   read: int, write: int, ctx: _Ctx) -> tuple[dict[str, float], dict[str, str], bool, bool]:
+    """``(coverage after this response, per-tier confidence, whether any earlier coverage carried over,
+    whether a carried tier was relabelled to the route's configured implicit_ttl)``. A read refreshes
+    every still-live tier by the route's rule; a write (or a read with nothing carried) adds the tiers
+    it guarantees. A tier present twice keeps the EARLIER deadline."""
     refresh = _REFRESH.get(route_class)
     if refresh is None:
-        return {}, False, False
+        return {}, {}, False, False
     coverage: dict[str, float] = {}
+    tier_confidence: dict[str, str] = {}
+
+    def add(label: str, deadline: float, confidence: str) -> None:
+        current = coverage.get(label)
+        if current is None or deadline < current:
+            coverage[label], tier_confidence[label] = deadline, confidence
+        elif deadline == current and (_CONFIDENCE_RANK.get(confidence, 0)
+                                      > _CONFIDENCE_RANK.get(tier_confidence.get(label, ""), 0)):
+            tier_confidence[label] = confidence
+
     relabelled = False
     if read > 0 and previous is not None:
         target = (ctx.implicit_ttl or _OPENAI_READ_FLOOR) if route_class == "openai_spec" else None
+        previous_sources = previous.tier_confidence if isinstance(previous.tier_confidence, dict) else {}
         for tier, deadline in previous.coverage.items():
             if ttl_seconds(tier) is None or deadline <= at:
                 continue
+            source = previous_sources.get(tier) or previous.confidence
             label = tier
-            # The route's configured automatic lifetime is authoritative: a session whose stored
-            # coverage was recorded at the 30m floor or at a previously configured tier (72h -> 24h)
-            # carries at the current tier. A proven provider split (12h write) keeps its own tier.
-            if target is not None and (previous.confidence != PROVEN or tier == _OPENAI_READ_FLOOR):
+            # The route's configured automatic lifetime is authoritative for a declared automatic tier:
+            # a session whose stored coverage was recorded at the 30m floor or at a previously configured
+            # tier (72h -> 24h) carries at the current tier. A proven provider split (12h write) keeps
+            # its own tier even when the event also carries a declared tier (aggregate confidence is
+            # then declared, so provenance has to be read per tier).
+            if target is not None and (source != PROVEN or tier == _OPENAI_READ_FLOOR):
                 label = target
             changed = label != tier
             relabelled = relabelled or changed
@@ -298,16 +313,15 @@ def _fold_coverage(previous: Optional[CacheEvent], verdict: _Verdict, route_clas
                 deadline = at + (ttl_seconds(label) or 0)
             else:
                 deadline = refresh(deadline, label, at, ctx)
-            coverage[label] = min(coverage.get(label, deadline), deadline)
+            add(label, deadline, source)
     carried = bool(coverage)
     if write > 0 or not carried:
         for tier in verdict.tiers:
             seconds = ttl_seconds(tier)
             if seconds is None:
                 continue
-            deadline = at + seconds
-            coverage[tier] = min(coverage.get(tier, deadline), deadline)
-    return coverage, carried, relabelled
+            add(tier, at + seconds, verdict.confidence)
+    return coverage, tier_confidence, carried, relabelled
 
 
 def _ends(coverage: dict[str, float]) -> tuple[Optional[float], Optional[float]]:
@@ -587,7 +601,8 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         previous = None
     at = float(attempt.get("sent_at") or time.time())
     _learn(previous, provider, base_url, model, attempt, read, write, at, upstream=upstream, session_id=session_id)
-    coverage, carried, relabelled = _fold_coverage(previous, verdict, ctx.route_class, at, read, write, ctx)
+    coverage, tier_confidence, carried, relabelled = _fold_coverage(previous, verdict, ctx.route_class, at,
+                                                                   read, write, ctx)
     guaranteed = _ends(coverage)[0]
     estimated = _estimated_end(coverage, provider=provider, base_url=base_url, retention=ctx.retention, at=at,
                                previous=previous, carried=carried, idle_from=time.time(), relabelled=relabelled)
@@ -599,7 +614,8 @@ def record_cache_response(agent: Any, usage: Any, *, model: str, provider: str, 
         requested_ttl=ctx.requested_ttl, sent_at=at, read_tokens=read, write_tokens=write,
         tier=min(coverage, key=coverage.__getitem__) if coverage else None,
         confidence=confidence if coverage else UNKNOWN, reason=reason, coverage=coverage,
-        guaranteed_until=guaranteed, estimated_until=estimated, session_id=session_id, generation=generation,
+        tier_confidence=tier_confidence, guaranteed_until=guaranteed, estimated_until=estimated,
+        session_id=session_id, generation=generation,
         upstream=upstream,
     )
     agent._prompt_cache_clock_restored = True  # a live event supersedes a store that could not be read
@@ -679,6 +695,8 @@ def event_from_json(raw: Any) -> Optional[CacheEvent]:
             return None
         # Saved by an earlier build: its per-vendor classes are the API spec they were sent on.
         data["route_class"] = _LEGACY_CLASSES.get(data.get("route_class"), data.get("route_class"))
+        if not isinstance(data.get("tier_confidence"), dict):
+            data.pop("tier_confidence", None)  # old rows fall back to the event-level confidence
         return CacheEvent(**{**data, "route": tuple(data["route"]), "destination": tuple(data["destination"])})
     except (TypeError, ValueError, KeyError):  # a column written by a different build: no clock
         return None

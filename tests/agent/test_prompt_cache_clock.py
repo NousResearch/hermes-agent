@@ -190,6 +190,28 @@ def test_configured_implicit_ttl_accepts_any_parsed_duration(tmp_path, monkeypat
     assert (window.tier, window.guaranteed_until) == ("2d", 3_000.0 + 172_800)
 
 
+def test_a_mixed_declared_tier_and_proven_12h_write_keeps_the_proven_tier(monkeypatch):
+    """A response can carry an earlier declared automatic tier and prove a 12h write at once (aggregate
+    confidence then reads declared). The next read must relabel only the automatic tier and keep the
+    proven 12h coverage/deadline instead of collapsing it to the 30m floor."""
+    agent = _agent("openai-api", "https://api.openai.com/v1", "gpt-5.6-luna", api_mode="codex_responses")
+    read = {"input_tokens": 4000, "output_tokens": 2, "input_tokens_details": {"cached_tokens": 3000}}
+    _turn(agent, _openai_request("12h"), read, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(agent)[:3] == ("30m", "declared", 2_800.0)
+    mixed = {"input_tokens": 4000, "output_tokens": 2, "input_tokens_details": {
+        "cached_tokens": 3000, "cache_write_tokens": 3640,
+        "cache_write_tokens_details": {"ttl_30m_tokens": 0, "ttl_12h_tokens": 3640}}}
+    _turn(agent, _openai_request("12h"), mixed, sent_at=2_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert window is not None
+    assert (window.coverage, window.confidence) == ({"30m": 3_800.0, "12h": 45_200.0}, "declared")
+    _turn(agent, _openai_request("12h"), read, sent_at=2_300.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert window is not None
+    assert window.coverage == {"30m": 4_100.0, "12h": 45_200.0}
+    assert window.estimated_until == 45_200.0
+
+
 def test_a_carried_configured_ttl_entry_is_relabelled_and_shortened_on_config_change(tmp_path, monkeypatch):
     """Changing ``implicit_ttl`` from 72h to 24h: a stored 72h coverage entry is relabelled to 24h on
     the next read and its deadline restarted at read + 24h (not kept at the old 72h deadline)."""

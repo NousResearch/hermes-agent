@@ -37,7 +37,6 @@ from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
-_DEFAULTS = {"coalesce_seconds": 2.0, "max_hops": 1, "max_wakes_per_target": 3}
 _RECEIPTS_KEPT = 20
 
 
@@ -63,9 +62,11 @@ _owners: weakref.WeakKeyDictionary[Any, _OwnerState] = weakref.WeakKeyDictionary
 
 def _settings() -> dict[str, float]:
     from agent.subagents.config import _load_config
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
     raw = _load_config().get("peer_wake")
-    out = dict(_DEFAULTS)
-    for key, default in _DEFAULTS.items():
+    defaults = DEFAULT_CONFIG["delegation"]["peer_wake"]
+    out = dict(defaults)
+    for key, default in defaults.items():
         try:
             out[key] = max(0, type(default)(raw.get(key, default))) if isinstance(raw, dict) else default
         except (TypeError, ValueError):
@@ -187,7 +188,11 @@ def handle_peer_action(action: str, subagent_id: Optional[str], message: Optiona
 def peer_wake_receipts(owner: Any) -> list[dict[str, Any]]:
     """The owner's most recent drained peer asks, oldest first (``delegate_task(action='list')``)."""
     with _lock:
-        st = _owners.get(owner)
+        try:
+            st = _owners.get(owner)
+        except TypeError:
+            # Read-only monitor proxies cannot be weak keys and never own an inbox.
+            return []
         return [dict(r) for r in st.receipts] if st is not None else []
 
 

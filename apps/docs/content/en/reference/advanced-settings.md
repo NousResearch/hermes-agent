@@ -44,7 +44,7 @@ The second command changes the number of saved output files per job. Use `hermes
 | `cron.output_retention` | `50` | Markdown output files retained per job, newest first. Nonpositive disables pruning; execution history is separate. |
 | `cron.session_db_timeout_seconds` | `10` | Seconds allowed per post-run cleanup operation. Zero removes the timeout. |
 | `delegation.inherit_mcp_toolsets` | `true` | Keep parental MCP toolsets when an integration narrows the child's tool list. |
-| `delegation.peer_wake.coalesce_seconds` | `2` | Window in which peer questions to one finished child are merged into one follow-up turn. |
+| `delegation.peer_wake.coalesce_seconds` | `2.0` | Window in which peer questions to one finished child are merged into one follow-up turn. |
 | `delegation.peer_wake.max_hops` | `1` | How far peer wakes may chain. With 1, a child woken by peers cannot wake another. |
 | `delegation.peer_wake.max_wakes_per_target` | `3` | Peer follow-ups allowed per child per parent. |
 | `delegation.max_summary_chars` | `24000` | Static limit on returned summary characters. Zero removes this limit, not the parent's context budget. |

@@ -139,6 +139,10 @@ VALID_HOOKS: set[str] = {
     "on_session_finalize", "on_session_reset", "on_session_delete",
     # on_session_open: local session created/opened, before its first turn. Kwargs: session_id, platform, reason.
     "on_session_open",
+    # Workspace change observers (agent/workspace_events.py), metadata only. on_cwd_changed: a local session's
+    # workspace root moved; kwargs session_id, old_cwd, new_cwd. on_file_changed: opt-in (hooks_watch.files)
+    # file under that root created/modified/deleted; kwargs session_id, root, path (relative), change.
+    "on_cwd_changed", "on_file_changed",
     # on_skill_lifecycle: successful skill lifecycle facts (local skill name visible to plugins).
     "on_skill_lifecycle", "subagent_start", "subagent_stop",
     # pre_gateway_dispatch: once per incoming MessageEvent, after the internal-event guard, BEFORE

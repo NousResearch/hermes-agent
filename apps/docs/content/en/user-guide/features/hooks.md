@@ -474,6 +474,8 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `transform_api_error_classification` | Transform | On each failed provider attempt, at the top of the built-in classifier; all callbacks run, then the first dict with a valid `reason` wins (run-all-then-pick-first), and skipped valid results log a runtime warning. Python plugins only. | `provider`, `model`, `status_code`, `error_type`, `error_code`, `error_message`, `error_body`, `error`, `approx_tokens`, `context_length`, `num_messages` | `error_message` and `error_body` may contain raw provider/user data. |
 | `on_session_start` | Observer | First turn of a new session; return ignored. | `session_id`, `model`, `platform` | Identifiers and routing metadata only. |
 | `on_session_open` | Observer | Once each time a client creates or opens a local session (CLI, TUI, Desktop, ACP, kanban/A2A workers), in the gateway under the session's agent, before its first turn; never for messaging chats. Timeout-bounded; return ignored. | `session_id`, `platform`, `reason` (`create` or `resume`) | Session identifiers only. |
+| `on_cwd_changed` | Observer | A TUI/Desktop session's workspace folder changed (a project or worktree switch, or the session settling into another checkout); never for the first folder it opens in. Timeout-bounded; return ignored. | `session_id`, `old_cwd`, `new_cwd` | Folder paths only. |
+| `on_file_changed` | Observer | Opt-in (`hooks_watch.files`): a matching file under a TUI/Desktop session's current workspace folder was created, modified or deleted. Timeout-bounded; return ignored. | `session_id`, `root`, `path` (relative to `root`), `change` (`created`, `modified`, `deleted`) | Paths only, never file contents. |
 | `on_session_end` | Observer | Canonically at each turn finalization; CLI/TUI exits have additional reduced legacy shapes. Return ignored. | Canonical: `session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`, plus `failure_class`, `failure_retryable`, `failure_resets_at`, `failure_attempts` (set only when the provider kept failing, else `null`); exit paths may add `reason`/`api_request_id` and omit fields. | IDs, model/platform, and outcome; canonical payload has no message body. |
 | `on_session_finalize` | Observer | CLI/TUI/gateway teardown through `finalize_session`; gateway shutdown may finalize without a reset. Return ignored. | Surface-dependent `session_id`, `platform`, optionally `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
@@ -1031,6 +1033,48 @@ def warm(session_id, platform, reason, **kwargs):
 def register(ctx):
     ctx.register_hook("on_session_open", warm)
 ```
+
+---
+
+### `on_cwd_changed` and `on_file_changed`
+
+React to the workspace a TUI or Desktop chat is working in, for example to restart a dev server when you switch the chat to another git worktree, or to rebuild when you save a config file from your editor. Both carry paths only, never file contents.
+
+`on_cwd_changed` fires once each time a session's workspace folder moves to a different folder: you pick another project or worktree for the chat, or the chat settles into another checkout the agent was working in. The folder a session first opens in is not a change.
+
+`on_file_changed` is off until you list the files to watch. Patterns are relative to each session's current workspace folder:
+
+```yaml
+hooks_watch:
+  files: ["*.toml", "config/**/*.yaml"]   # empty (the default) = no watcher
+  debounce_ms: 300                        # changes to one file within this window fire once
+```
+
+- One event per changed file per burst: an editor's save-by-rename (write a temp file, rename it over the original) is one `modified` event, and a temp file created and removed inside the window is never reported.
+- Only the session's current folder is watched. After a folder change, files in the old folder are silent, and the new folder is watched from that moment.
+- Patterns stay inside the folder: absolute patterns and `..` are ignored, and a match whose real location is outside the folder (through a symlink) is never reported.
+- A hook rewriting the file it was told about (a formatter reformatting the saved file) does not fire again for that rewrite. Other watched files changed meanwhile are still reported.
+- Closing the session stops its watcher; nothing fires for it afterwards.
+- The watcher polls about four times a second and stops at 5,000 matching files per folder, so keep patterns narrow. A changed `hooks_watch` takes effect on the session's next folder change or for new sessions.
+
+**Callback signatures:**
+
+```python
+def on_cwd(session_id: str, old_cwd: str, new_cwd: str, **kwargs): ...
+def on_file(session_id: str, root: str, path: str, change: str, **kwargs): ...
+```
+
+As shell hooks, the fields arrive under `extra` in the [JSON payload](#json-wire-protocol):
+
+```yaml
+hooks:
+  on_file_changed:
+    - command: "~/.hermes/agent-hooks/rebuild.sh"
+```
+
+**Fires:** In the TUI/Desktop gateway, under the session's own profile. Messaging chats and the classic CLI do not fire either event.
+
+**Return value:** Ignored.
 
 ---
 

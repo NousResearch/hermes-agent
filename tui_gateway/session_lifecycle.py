@@ -506,6 +506,9 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
         _release_active_session_slot(session)
     if (stop_event := session.get("_notif_stop")) is not None:
         stop_event.set()
+    with contextlib.suppress(Exception):
+        from agent.workspace_events import close_session
+        close_session(session.get("session_key"))  # a closed session's workspace watcher fires nothing more
     agent = session.get("agent")
     with (session.get("history_lock") or contextlib.nullcontext()):
         history = list(session.get("history", []))

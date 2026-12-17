@@ -100,6 +100,47 @@ class TestCloneDropsTheCuratorArchive:
         assert not (profile_dir / "skills" / ".archive").exists()
         assert (profile_dir / "skills" / "live-skill" / "scripts" / ".archive" / "old-script.sh").is_file()
 
+    @pytest.mark.platforms("any")
+    @pytest.mark.parametrize("target", ["workspace", "workspace/portable-skills"])
+    def test_clone_all_keeps_the_physical_archive_when_skills_is_a_link(self, profile_env, target):
+        """The same directory is reached as both a workspace path and a linked skills root."""
+        home = profile_env / ".hermes"
+        (home / "config.yaml").write_text("model: test", encoding="utf-8")
+        archive = Path(target) / ".archive" / "notes.md"
+        (home / archive).parent.mkdir(parents=True)
+        (home / archive).write_text("keep me", encoding="utf-8")
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(home / target), str(home / "skills"))
+        else:
+            (home / "skills").symlink_to(home / target, target_is_directory=True)
+
+        clone = create_profile("coder", clone_all=True, no_alias=True)
+
+        assert (clone / archive).read_text(encoding="utf-8") == "keep me"
+        assert (home / archive).read_text(encoding="utf-8") == "keep me"
+        assert (clone / "skills").resolve() == (home / target).resolve()
+
+    @pytest.mark.platforms("any")
+    @pytest.mark.parametrize("options", [{"clone_config": True}, {"clone_all": True}])
+    def test_archive_spelling_follows_the_filesystem(self, profile_env, options):
+        home = profile_env / ".hermes"
+        (home / "config.yaml").write_text("model: test", encoding="utf-8")
+        archive = home / "skills" / ".ARCHIVE"
+        archive.mkdir(parents=True)
+        (archive / "notes.md").write_text("original", encoding="utf-8")
+        canonical = home / "skills" / ".archive"
+        case_sensitive = not canonical.exists()
+        if case_sensitive:
+            canonical.mkdir()
+
+        clone = create_profile("coder", no_alias=True, **options)
+
+        assert not (clone / "skills" / ".archive").exists()
+        if case_sensitive:
+            assert (clone / "skills" / ".ARCHIVE" / "notes.md").read_text(encoding="utf-8") == "original"
+        assert (archive / "notes.md").read_text(encoding="utf-8") == "original"
+
     @pytest.mark.platforms("windows")
     def test_clone_survives_an_archived_path_past_max_path(self, profile_env):
         """The reported failure: the staging prefix pushes an archived path past MAX_PATH."""

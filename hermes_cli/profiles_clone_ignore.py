@@ -51,19 +51,18 @@ def _clone_skills_ignore(skills_root: Path):
     and travels with it. ``_non_exportable_entries`` is not changed here because profile export
     and the plugins copy share it, and both deliberately keep archived skills.
     """
-    try:
-        root_resolved = skills_root.resolve()
-    except (OSError, ValueError):
-        return _non_exportable_entries  # odd layout: fall back to today's behaviour
-
     def _ignore(directory: str, names: list) -> set:
         ignored = _non_exportable_entries(directory, names)
-        try:
-            at_skills_root = Path(directory).resolve() == root_resolved
-        except (OSError, ValueError):
-            at_skills_root = False  # fail open — copy rather than silently drop user data
-        if at_skills_root:
-            ignored.update(_CLONE_SKILL_ROOT_EXCLUDE & set(names))
+        # Compare the path copytree is visiting, not the target of a skills link.
+        # --clone-all may also visit that target under its own workspace path.
+        if Path(directory) != skills_root:
+            return ignored
+        for entry in _CLONE_SKILL_ROOT_EXCLUDE:
+            if entry in names:
+                ignored.add(entry)
+            elif os.path.lexists(skills_root / entry):
+                # A case-insensitive volume can list .ARCHIVE for the same entry.
+                ignored.update(name for name in names if name.casefold() == entry.casefold())
         return ignored
 
     return _ignore

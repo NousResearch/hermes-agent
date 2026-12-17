@@ -333,3 +333,30 @@ async def test_attachment_interrupt_runs_before_existing_queue_without_replacing
             await asyncio.wait_for(authority.sessions['s'].task, 30)
         assert turn.ran == ['A', '@file:layout.txt', 'B', 'C']
         assert [db.admissions.get(admission_id=r.admission_id).request_id for r in waiting] == ['B', 'C']
+
+
+@pytest.mark.asyncio
+async def test_a_managed_turn_replaced_by_an_interrupting_message_is_never_resumed_at_boot(tmp_path, monkeypatch):
+    from gateway import session_managed_worker
+    from gateway.session_crash_resume import declined_by_a_person
+    db, authority = _authority(tmp_path, monkeypatch)
+    interactive(authority.persistence)
+    turn, conn = StoppableTurn(monkeypatch), _connection(authority)
+    declined = []
+
+    def stop_worker(*_args):
+        declined.extend(declined_by_a_person(authority.persistence))
+        turn.release.set()
+        return True
+    monkeypatch.setattr(session_managed_worker, 'interrupt_managed', stop_worker)
+    with db:
+        current = await _submit(authority, 'A')
+        await asyncio.wait_for(turn.claimed.wait(), 30)
+        try:
+            reply = await _call(conn, 'prompt.submit', submission_id='B', text='B',
+                                interrupt_admission_id=current.admission_id)
+            assert 'error' not in reply, reply
+        finally:
+            turn.release.set()
+            await asyncio.wait_for(authority.sessions['s'].task, 30)
+    assert declined == [current.admission_id]

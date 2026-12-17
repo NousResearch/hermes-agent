@@ -444,7 +444,7 @@ Security notes:
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
   pinned `actions/create-github-app-token`. Adding Members: Read-only to the App also gives that
   read to every other workflow's token from that App (`catalog-core-imports.yml`,
-  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `skills-index.yml`,
+  `catalog-dead-repos.yml`, `deploy-site.yml`, `js-autofix.yml`, `language-packs-pin.yml`, `skills-index.yml`,
   `skills-index-freshness.yml`); the org owner should know this before accepting it.
 - Each `auth` and `publish` run records a deployment in `trusted-automation` and
   `container-publish` next to the release deployments; nothing reads them.
@@ -565,7 +565,7 @@ merge:
 `language-packs-pin.yml` checks the public `NousResearch/hermes-language-packs` main
 manifest every eight hours. Enable `LANGUAGE_PACKS_PIN=on` in core only after the
 initial catalog entry lands and the packs are public. The main-only `trusted-automation`
-App opens or updates `i18n/pin-language-packs` for review; it never merges. The job
+App opens or updates `i18n/pin-language-packs-<current-pin>` for review; it never merges. The job
 reads metadata only, not remote scripts. Preview against the local catalog with
 `python3 scripts/ci/language_packs_pin.py --dry-run` from the repository root.
 

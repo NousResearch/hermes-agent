@@ -11,20 +11,29 @@ concurrency:
 jobs:
   propose:
     if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.LANGUAGE_PACKS_PIN == 'on'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     environment: trusted-automation
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         with:
           persist-credentials: false
+          sparse-checkout: |
+            .github/actions/get-app-token
+            scripts/ci/language_packs_pin.py
+          sparse-checkout-cone-mode: false
+      - name: Require the protected App
+        env:
+          APP_CLIENT_ID: ${{ vars.APP_CLIENT_ID }}
+        run: ': "${APP_CLIENT_ID:?Missing trusted-automation App client ID}"'
       - name: Get GitHub App token
-        if: hashFiles('plugin-catalog/hermes-language-packs.yaml') != ''
         id: app-token
         uses: ./.github/actions/get-app-token
         with:
           client-id: ${{ vars.APP_CLIENT_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: NousResearch
+          repositories: hermes-agent
       - name: Propose a newer public catalog version
         if: steps.app-token.outcome == 'success'
         env:

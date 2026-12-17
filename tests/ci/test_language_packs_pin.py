@@ -20,8 +20,8 @@ class FakeGh:
             return {"content": base64.b64encode(ENTRY.encode()).decode(), "sha": "blobsha"}
         if method == "GET" and "git/ref/heads/main" in path:
             return {"object": {"sha": "m" * 40}}
-        if method == "POST" and path.endswith("/git/refs") and self.branch_exists:
-            raise subprocess.CalledProcessError(422, "gh")
+        if method == "GET" and "/git/matching-refs/" in path:
+            return [{"ref": f"refs/heads/{pin.BRANCH}-{OLD}"}] if self.branch_exists else []
         if method == "GET" and "/compare/" in path:
             return {"files": [{"filename": pin.ENTRY, "status": "modified"}]}
         if method == "GET" and path.endswith("/pulls"):
@@ -44,7 +44,8 @@ def test_opens_a_pr_with_one_commit_on_the_fixed_branch():
     gh = FakeGh()
     assert pin.open_pin_pr(gh, NEW, "0.1.1", "+288 translated") == "opened PR #9"
     put = next(c for c in gh.calls if c[0] == "PUT")
-    assert put[2]["branch"] == pin.BRANCH and put[2]["sha"] == "blobsha"
+    assert put[2]["branch"] == f"{pin.BRANCH}-{OLD}" and put[2]["sha"] == "blobsha"
+    assert f"compare/{OLD}...{NEW}" in gh.calls[-1][2]["body"]
     assert base64.b64decode(put[2]["content"]).decode() == ENTRY.replace(OLD, NEW).replace("0.1.0", "0.1.1")
     created = next(c for c in gh.calls if c[0] == "POST" and c[1].endswith("/pulls"))
     assert "+288 translated" in created[2]["body"] and created[2]["base"] == "main"
@@ -55,6 +56,19 @@ def test_a_rerun_preserves_the_branch_and_updates_the_open_pr():
     assert pin.open_pin_pr(gh, NEW, "0.1.1", "") == "updated PR #7"
     assert not any(c[0] == "PATCH" and "git/refs" in c[1] for c in gh.calls)
     assert not any(c[0] == "POST" and c[1].endswith("/pulls") for c in gh.calls)
+
+
+def test_branch_creation_failure_is_not_a_reuse_signal():
+    core = FakeGh()
+
+    def gh(method, path, **fields):
+        if method == "POST" and path.endswith("/git/refs"):
+            raise subprocess.CalledProcessError(1, "gh")
+        return core(method, path, **fields)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        pin.open_pin_pr(gh, NEW, "0.1.1", "")
+    assert all(method == "GET" for method, _, _ in core.calls)
 
 
 def test_refuses_unrelated_branch_edits():

@@ -71,12 +71,12 @@ export const trOverrides: TranslationOverrides = {
       loading: 'Kataloğu ve bu bilgisayardaki sunucuları okuyor',
       emptyTitle: 'Bu alanda henüz uygulama yok. Başlamak için bilgisayarda bir sunucu ekleyin.',
       noMatchTitle: 'Eşleşen uygulama yok',
-      noMatchBody: 'Burada eşleşen yok. Sunucunuzu eklemek için Hermes\'e kendi MCP sunucunuzu verin.',
+      noMatchBody: 'Burada eşleşen yok. Sunucunuzu eklemek için Hermes\'e kendi MCP sunucununu verin.',
       clearSearch: 'Aramayı temizle',
       hostedFailedTitle: 'Barındırılan uygulamalara ulaşılamadı.',
       hostedFailedBody: 'Bu bilgisayardaki sunucular etkilenmedi ve hâlâ çalışıyor. Hiçbir şey kapalı olmadı.',
       retry: 'Tekrar dene',
-      matchesElsewhere: (count: number) => `${count} uygulama başka gruplarda da eşleşiyor.',
+      matchesElsewhere: (count: number) => `${count} uygulama başka gruplarda da eşleşiyor.`,
       showAllMatches: 'Tüm eşleşmeleri göster',
       segmentNoMatch: (segment: string) => `${segment} içinde eşleşme olmadığı için tüm eşleşmeler gösteriliyor.`,
       freeTierNote: 'Bağlantılar oturum açana kadar bu bilgisayarda kalır.',
@@ -127,12 +127,11 @@ export const trOverrides: TranslationOverrides = {
       disconnectBody: 'Hermes bu hesabın olarak hareket etmeyi durdurur. Her zaman tekrar bağlanabilirsiniz.',
       menuRefreshTools: 'Araçları yenile',
       moreActions: 'Diğer eylemler'
-    },
+    }
   },
   gatewayDevices: 'Kayıtlı bağlantılar',
   gatewayManagedUpdatesEmpty: 'Güncellemelerini buradan yönetmek için Kayıtlı bağlantılar\'a bir SSH bağlantısı ekleyin.',
 
-  // Messaging section - critical UI strings
   messaging: {
     title: 'Mesajlaşma',
     detail: 'Telegram, Slack, Discord ve daha fazlasını ayarlayın',
@@ -142,8 +141,8 @@ export const trOverrides: TranslationOverrides = {
     },
     sectionEntries: {
       sessions: {
-        title: 'Sessions panel',
-        detail: 'Sessions aralayın, pinleyin ve yönetin'
+        title: 'Session panel',
+        detail: 'Session'ları yönetin, pinleyin ve düzenleyin'
       },
       system: {
         title: 'Sistem panel',
@@ -155,19 +154,19 @@ export const trOverrides: TranslationOverrides = {
       }
     },
     providerNavigate: 'Gezin',
-    providerSessions: 'Sessions',
+    providerSessions: 'Session',
     refresh: 'Yenile',
     refreshing: 'Yenileniyor...',
     noResults: 'Eşleşen sonuç bulunamadı.',
-    pinSession: 'Sessiği pinle',
+    pinSession: 'Session"ı pinle',
     unpinSession: 'Pin iptali',
-    exportSession: 'Sessiği dışa aktar',
-    deleteSession: 'Sessiği sil',
+    exportSession: 'Session"ı dışa aktar',
+    deleteSession: 'Session"ı sil',
     noSessions: 'Henüz session yok',
-    gatewayRunning: 'Mesajlaşma gateway\'ı çalışıyor',
-    gatewayStopped: 'Mesajlash gateway\'ı durdu',
+    gatewayRunning: 'Mesajlaşma gateway'ı çalışıyor',
+    gatewayStopped: 'Mesajlaşma gateway'ı durdu',
     hermesActiveSessions: (version: string, count: number) => `Hermes ${version} · Aktif session ${count}`,
-    restartGateway: 'Gatewayı yeniden başlat',
+    restartGateway: 'Gateway'ı yeniden başlat',
     openBrowser: 'Tarayıcıyı aç',
     toggleBrowser: 'Tarayıcıyı aç/Kapat',
     gatewayRestartFailed: 'Gateway yeniden başlatma hatası',
@@ -183,7 +182,7 @@ export const trOverrides: TranslationOverrides = {
     filterShow: 'Göster',
     clearSearch: 'Aramayı temizle',
     waitingChip: (count: number) => `${count} bekliyor`,
-    turnOn: (name: string) => `${name`ı`} aç`,
+    turnOn: (name: string) => `${name} aç`,
     noChanges: 'Kaydedilecek değişiklik yok',
     emptyTitle: 'Mesajlaşma platformu bulunamadı',
     emptyQuery: (query: string) => `“${query}” eşleşmeyen platform yok`,
@@ -195,28 +194,28 @@ export const trOverrides: TranslationOverrides = {
         verified: 'Onaylı'
       },
       notInstalled: 'Yüklenmedi',
-      intro: (name: string) => `${name` bir Hermes eklentisi.`} Yükleyerek devre dışı bırakın, ardından burada kimlik bilgilerini girin.`,
+      intro: (name: string) => `${name} bir Hermes eklentisi. Yükleyerek devre dışı bırakın, ardından burada kimlik bilgilerini girin.`,
       disclosure: 'Açıklama:',
       install: 'Yükle',
       installing: 'Yükleniyor...'
     },
-    searchAria: 'Sessions ara',
-    searchPlaceholder: 'Sessions ara…',
+    searchAria: 'Session'ları ara',
+    searchPlaceholder: 'Session ara…',
     noMatch: (query: string) => `“${query}” eşleşen session yok`,
     results: 'Sonuçlar',
     pinned: 'Pinli',
     resizePinned: 'Pin boyutunu değiştir (sıfırlamak için çift tıkla)',
-    hidePinnedDetails: 'Pinli profili ve gateway\'ı gizle',
-    showPinnedDetails: 'Pinli profili ve gateway\'ı göster',
+    hidePinnedDetails: 'Pinli profili ve gateway'ı gizle',
+    showPinnedDetails: 'Pinli profili ve gateway'ı göster',
     sessions: 'Session',
     terminal: 'Terminal',
     files: 'Dosyalar',
     review: 'Gözden geçir',
     logs: 'Loglar',
     cronJobs: 'Cron görevleri',
-    groupAriaGrouped: 'Tek liste olarak sessions göster',
+    groupAriaGrouped: 'Tek liste olarak sessionlar göster',
     messaging: {
-      title: 'Hermes\'in masa başında olmama vakti',
+      title: 'Hermes'in masa başında olmama vakti',
       text: 'Telegram, Discord, Slack ve daha fazlası — aynı agent, aynı memory'
     },
     artifacts: {
@@ -234,9 +233,6 @@ export const trOverrides: TranslationOverrides = {
     profiles: {
       title: 'Profiller ayrı',
       text: 'Her birinin kendi Hermes'sı — kendi anahtarları, kendi memory, kendi sessionlar'
-    },
-    'composer-mentions': {
-      // placeholder for now
     }
   },
 

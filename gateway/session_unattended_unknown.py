@@ -71,6 +71,17 @@ def _self_settling_unknown(records):
     return [(group[0], _notice(group)) for group in groups.values() if all(map(_settles_itself, group))]
 
 
+def _end_cron_run_session(store, session_id: str, outcome: str | None) -> None:
+    """Close a cron run's own session once its lost admission settles terminal, so Inbox
+    does not leave a finished or interrupted run badged as running (#171478)."""
+    record = store.sessions.get(session_id)
+    if record is None or (record.user_id != CRON_PRINCIPAL_ID and record.created_source != 'cron'):
+        return
+    tip = store.lineage.tip(session_id) or session_id
+    end_reason = 'cron_complete' if outcome == 'completed' else 'cron_incomplete_no_output'
+    store.sessions.end(tip, end_reason)
+
+
 def settle_recovered_unattended(store, epoch) -> int:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before
     any FIFO is scheduled: settle every unattended one and warn about each person's lost turn that
@@ -98,11 +109,15 @@ def settle_recovered_unattended(store, epoch) -> int:
     settled = 0
     for row in unattended:
         try:
-            store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
+            resolved = store.admissions.resolve_unknown(
+                epoch=epoch, admission_id=row['admission_id'],
+                generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE,
+            )
         except AuthorityRefusal as exc:
             logger.warning('Lost automation admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
+        if row.get('principal_id') == CRON_PRINCIPAL_ID:
+            _end_cron_run_session(store, row['target_session_id'], resolved.outcome)
         release_admission_media(store, row['admission_id'])
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
@@ -232,7 +247,7 @@ async def settle_unattended_unknown(authority, ref) -> bool:
         try:
             # The single notice is scheduled from the shielded commit callback, with the committed
             # record, so cancelling this caller can never leave a settled turn with no notice.
-            await authority.resolve_unknown_as_owner(
+            resolved = await authority.resolve_unknown_as_owner(
                 ref, row['admission_id'], row['generation'], notice=notice, owner_settle=chat,
                 on_commit=partial(_notify_committed, authority, ref, row, notice) if chat else None)
         except AuthorityRefusal as exc:
@@ -241,5 +256,7 @@ async def settle_unattended_unknown(authority, ref) -> bool:
                 continue
             logger.warning('Lost admission %s left unknown: %s', row['admission_id'], exc.reason)
             continue
+        if row.get('principal_id') == CRON_PRINCIPAL_ID:
+            await asyncio.to_thread(_end_cron_run_session, store, row['target_session_id'], resolved.outcome)
         settled = True
     return settled

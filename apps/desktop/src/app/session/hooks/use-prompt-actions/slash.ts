@@ -14,6 +14,7 @@ import {
   type CommandsCatalogLike,
   type DesktopActionId,
   desktopCatalogAdvertises,
+  desktopCatalogUserCommand,
   type DesktopCommandSurface,
   type DesktopPickerId,
   desktopRetiredSlashNotice,
@@ -157,6 +158,8 @@ interface SlashActionCtx {
   name: string
   recordInput: boolean
   sessionHint?: string
+  /** A user quick command (catalog-listed, not a registry name): it may alias /review or /refine. */
+  userCommand?: boolean
 }
 
 interface SlashCommandDeps {
@@ -264,6 +267,13 @@ const BUSY_KICKOFF_TEXT = {
 } as const
 
 const isAttachedFork = (ctx: SlashActionCtx) => ctx.attachments?.length && ['review', 'refine'].includes(ctx.name)
+
+// The gateway resolves a quick alias itself (`/rv` -> `/review`); Desktop only sees the typed name. An
+// attached user command therefore asks first, carrying its files: any command but /review or /refine
+// refuses them before anything runs, and the invocation continues down the plain path.
+const mayAliasAttachedFork = (ctx: SlashActionCtx) => Boolean(ctx.attachments?.length && ctx.userCommand)
+
+const ATTACHMENTS_REFUSED = /does not take attachments/i
 
 function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmentsForSubmit: SlashCommandDeps['syncAttachmentsForSubmit'], copy: SlashCommandDeps['copy']) {
   const invocationAttachments = options?.attachments?.length ? options.attachments : undefined
@@ -510,21 +520,37 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       }
 
       // These forks consume the files in slash.exec itself. Never retry them as a text-only command.
-      async function runAttachedFork({ name, arg }: SlashActionCtx, resolved: NonNullable<Awaited<ReturnType<typeof withSlashOutput>>>) {
+      /** Runs an attached /review or /refine. `probe` (a quick alias that may resolve to one): always send
+       *  `attachments` (`[]` when every file is an `@file:` ref) so the gateway refuses them for any other
+       *  command; that refusal returns false, having run and rendered nothing. */
+      async function runAttachedFork(
+        { name, arg }: SlashActionCtx,
+        resolved: NonNullable<Awaited<ReturnType<typeof withSlashOutput>>>,
+        probe = false
+      ): Promise<boolean> {
         const { sessionId, storedSessionId, render: renderSlashOutput } = resolved
         try {
           const fork = await prepareSlashMessage(arg, sessionId, storedSessionId, requestGateway)
+          const files = 'attachments' in fork ? fork.attachments : probe ? [] : undefined
           const result = await requestGateway<{ output?: string; attachments_used?: boolean }>('slash.exec', {
             session_id: fork.session_id, command: `${name} ${fork.text}`.trim(),
-            ...('attachments' in fork && { attachments: fork.attachments })
+            ...(files && { attachments: files })
           })
           if (result.attachments_used) {
             markAttachmentsConsumed()
           }
           renderSlashOutput(result.output || `/${name}: no output`)
         } catch (error) {
-          renderSlashOutput(`error: ${error instanceof Error ? error.message : String(error)}`)
+          const message = error instanceof Error ? error.message : String(error)
+
+          if (probe && ATTACHMENTS_REFUSED.test(message)) {
+            return false
+          }
+
+          renderSlashOutput(`error: ${message}`)
         }
+
+        return true
       }
 
       async function runExec(ctx: SlashActionCtx): Promise<void> {
@@ -699,7 +725,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         }
 
         if (isAttachedFork(ctx)) {
-          return runAttachedFork(ctx, resolved)
+          await runAttachedFork(ctx, resolved)
+
+          return
+        }
+
+        if (mayAliasAttachedFork(ctx) && (await runAttachedFork(ctx, resolved, true))) {
+          return
         }
 
         try {
@@ -1705,7 +1737,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         const submittingSession = sessionHint || initialRuntimeId
         const name = submittedDesktopSlashName(`/${typedName}`, submittingSession).slice(1)
         const command = name === typedName ? typedCommand : `/${name}${typedCommand.replace(/^\/+\S+/, '')}`
-        const ctx: SlashActionCtx = { arg, attachments, command, name, recordInput, sessionHint }
+        const userCommand = desktopCatalogUserCommand(`/${name}`, submittingSession)
+        const ctx: SlashActionCtx = { arg, attachments, command, name, recordInput, sessionHint, userCommand }
         // A retired name answers with the catalog's notice and runs nothing: no alias rewrite, no
         // skill routing. Without a catalog, slash.exec answers it the same way.
         const retiredNotice = desktopRetiredSlashNotice(`/${name}`, submittingSession)

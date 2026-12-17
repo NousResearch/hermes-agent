@@ -164,7 +164,9 @@ def command_verdict(name, arg=''):
 # Commands whose handler runs an agent on the command's own text inside ``slash.exec`` (not a ``send``
 # the client submits): only these take ``attachments``, and their result always says whether that agent
 # took what the command carried (``attachments_used``: its files, or its expanded ``@`` references).
-# /review hands images to the reviewer natively; /refine's fork reads every file as a path note.
+# /review hands images to the reviewer natively; /refine's fork takes images, audio and video natively (it
+# has no tools to inspect them) and reads other files as path notes. A client that cannot see what a quick
+# alias resolves to sends its files anyway: any other command refuses them before anything runs.
 _ATTACHMENT_COMMANDS = frozenset({'review', 'refine'})
 
 
@@ -479,12 +481,15 @@ async def _command_files(authority, params, canonical, registered):
     own validation (``session_ingress_media.admit_attachments``, as ``/steer`` does) so no later change to
     a staging file reaches the agent. Only for a command in ``_ATTACHMENT_COMMANDS``; refused for any
     other command, so a named file is never dropped silently. Never the session's staged queue.
-    Non-media files ride the command text as ``@file:`` refs."""
+    Non-media files ride the command text as ``@file:`` refs; an empty list (a client whose files are all
+    such refs) asks the same question — does the resolved command take files — and carries none."""
     if params.get('attachments') is None:
         return []
     if not registered or canonical not in _ATTACHMENT_COMMANDS:
         raise AuthorityRefusal('invalid_params', field='attachments',
                                detail=f'/{canonical} does not take attachments')
+    if params['attachments'] == []:
+        return []
     from gateway.session_busy_controls import steer_attachments
     paths, mimes = await steer_attachments(authority, params['attachments'])
     return list(zip(paths, mimes))

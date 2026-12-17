@@ -1318,10 +1318,81 @@ def _plugin_skips_skill_review(
     return any(isinstance(r, dict) and r.get("action") == "skip_skills" for r in results or [])
 
 
+_NATIVE_MEDIA_KINDS = ("image", "audio", "video")
+
+
+class ReviewMediaUnsupported(ValueError):
+    """The review fork's model cannot take a ``/refine`` attachment natively. The fork has no
+    vision/transcription tools (its whitelist is skills/memory plus read-only file tools), so a
+    path note would reach an agent that cannot look at the file: the caller refuses instead."""
+
+
+def _media_kind_of(mime: str) -> Optional[str]:
+    return next((kind for kind in _NATIVE_MEDIA_KINDS if (mime or "").lower().startswith(f"{kind}/")), None)
+
+
+def _review_media_modes(provider: str, model: str, api_mode: str, requested_provider: str) -> dict[str, str]:
+    """``{kind: "native"|"text"}`` for a review fork on this route — the decision a turn on the same
+    route gets (``agent/image_routing.py``, ``agent/media_input.py``). Fails closed to ``text``."""
+    modes = dict.fromkeys(_NATIVE_MEDIA_KINDS, "text")
+    if api_mode == "codex_app_server":
+        return modes
+    try:
+        from agent.image_routing import decide_image_input_mode
+        from agent.media_input import decide_media_input_mode
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        modes["image"] = decide_image_input_mode(provider, model, cfg, requested_provider=requested_provider)
+        for kind in ("audio", "video"):
+            modes[kind] = decide_media_input_mode(kind, provider, model, cfg, requested_provider=requested_provider,
+                                                  api_mode=api_mode)
+    except Exception:
+        logger.debug("review fork media routing decision failed; treating media as unsupported", exc_info=True)
+    return modes
+
+
+def check_review_media(agent: Any, media: list[tuple[str, str]], task_cfg: Optional[dict[str, Any]] = None) -> None:
+    """Raise :class:`ReviewMediaUnsupported` unless the review fork ``agent`` would spawn takes every
+    image/audio/video in ``media`` (``(path, mime)`` pairs) natively. Other files stay path notes the
+    fork reads with ``read_file``. Resolves the same runtime the fork does (a routed
+    ``auxiliary.background_review`` model is the one that must see the evidence)."""
+    kinds = sorted({k for _p, mime in media or [] if (k := _media_kind_of(mime))})
+    if not kinds:
+        return
+    rt = _resolve_review_runtime(agent, task_cfg)
+    requested = "" if rt.get("routed") else (getattr(agent, "requested_provider", "") or "")
+    modes = _review_media_modes(rt.get("provider") or "", rt.get("model") or "", rt.get("api_mode") or "", requested)
+    missing = [kind for kind in kinds if modes[kind] != "native"]
+    if missing:
+        raise ReviewMediaUnsupported(
+            f"the review model {rt.get('provider') or '?'}/{rt.get('model') or '?'} cannot take "
+            f"{', '.join(missing)} attachments, and the review fork has no tools to inspect them — "
+            "nothing was started; send the files in a normal turn or switch to a model that accepts them")
+
+
+def _review_user_message(review_agent: Any, text: str, media: Optional[list[tuple[str, str]]]) -> Any:
+    """The fork's user message: ``text``, plus native parts for ``/refine`` evidence (``media``,
+    pre-checked by :func:`check_review_media`). A clip that cannot be prepared is named in the text."""
+    natives = {kind: [p for p, mime in media or [] if _media_kind_of(mime) == kind] for kind in _NATIVE_MEDIA_KINDS}
+    if not any(natives.values()):
+        return text
+    modes = _review_media_modes(getattr(review_agent, "provider", "") or "", getattr(review_agent, "model", "") or "",
+                                getattr(review_agent, "api_mode", "") or "",
+                                getattr(review_agent, "requested_provider", "") or "")
+    from agent.media_input import build_native_media_parts
+    parts, skipped = build_native_media_parts(
+        text, natives["image"], audio_paths=natives["audio"], video_paths=natives["video"],
+        video_audio=modes["audio"] == "native")
+    if skipped and parts and parts[0].get("type") == "text":
+        notes = "\n".join(f"[An attached file could not be sent ({reason}): {path}]" for path, reason in skipped)
+        parts[0] = {"type": "text", "text": f"{notes}\n\n{parts[0]['text']}"}
+    return parts if any(p.get("type") != "text" for p in parts) else (parts[0]["text"] if parts else text)
+
+
 def _run_review_fork(
     agent: Any, messages_snapshot: list[dict], prompt: str, task_cfg: Optional[dict[str, Any]],
     review_run: Optional[_BackgroundReviewRun], st: _ReviewForkState, review_memory: bool = False,
-    explicit: bool = False,
+    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
 ) -> None:
     """Fork phase (inside thread-scoped silence): build the fork, run the prompt under the tool
     whitelist, snapshot its messages/usage, release its clients. Partial progress lands on ``st``
@@ -1377,11 +1448,11 @@ def _run_review_fork(
         if review_run is None or review_run.begin_request(st.review_agent):
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
             st.review_agent.run_conversation(
-                user_message=(
+                user_message=_review_user_message(st.review_agent, (
                     prompt + "\n\nYou can only call " + memory_phrase_prompt +
                     "management tools. Other tools will be denied "
                     "at runtime — do not attempt them." + prompt_extra
-                ),
+                ), media),
                 conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
             )
     finally:
@@ -1412,7 +1483,7 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
 def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    review_memory: bool = False, explicit: bool = False,
+    review_memory: bool = False, explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
     ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
@@ -1455,7 +1526,8 @@ def _run_review_in_thread(
         # to devnull and leaves all other threads on the real streams.
         from tools.skills_tool import bind_turn_secret_capture
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
-            _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit)
+            _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit,
+                             media=media)
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1515,14 +1587,15 @@ def spawn_background_review_thread(
     agent: Any, messages_snapshot: list[dict], review_memory: bool = False,
     review_skills: bool = False, focus: Optional[str] = None,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    explicit: bool = False,
+    explicit: bool = False, media: Optional[list[tuple[str, str]]] = None,
 ):
     """Return ``(target, prompt)``; the caller builds the ``threading.Thread`` so test patches of
     ``run_agent.threading.Thread`` keep working. ``focus`` (``/refine [instructions]``) is appended
     to the chosen prompt; automatic reviews pass ``None``. ``task_cfg`` is the pre-loaded
     ``auxiliary.background_review`` block; when omitted it is read once here. ``explicit``
     (/refine) propagates to the fork's write origin so user-requested reviews keep the full
-    memory operation set."""
+    memory operation set. ``media`` (/refine evidence, ``(path, mime)`` pairs) rides the fork's
+    request as native parts; callers check it first with :func:`check_review_media`."""
     if task_cfg is None:
         task_cfg = _background_review_task_config()
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
@@ -1535,9 +1608,10 @@ def spawn_background_review_thread(
         )
 
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
+        kwargs = {"media": list(media)} if media else {}  # (tests patch with the historical signature)
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
-            review_memory=review_memory, explicit=explicit)
+            review_memory=review_memory, explicit=explicit, **kwargs)
 
     return _target, prompt
 
@@ -1546,7 +1620,9 @@ __all__ = [
     "_COMBINED_REVIEW_PROMPT",
     "_MEMORY_REVIEW_PROMPT",
     "_SKILL_REVIEW_PROMPT",
+    "ReviewMediaUnsupported",
     "build_memory_write_metadata",
+    "check_review_media",
     "load_background_review_settings",
     "spawn_background_review_thread",
     "summarize_background_review_actions",

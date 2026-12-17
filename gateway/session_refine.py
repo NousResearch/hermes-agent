@@ -8,6 +8,7 @@ summary lands on the session's event stream as ``review.summary``, as a turn-tim
 Messaging sessions keep the cached-agent path unchanged.
 """
 import asyncio
+import concurrent.futures
 import contextlib
 import uuid
 
@@ -22,10 +23,12 @@ def _local_session(runner, source):
     return local_authority_live(runner, source)
 
 
-async def refine_local_session(runner, source, focus, *, focus_text=None, on_start=None):
+async def refine_local_session(runner, source, focus, *, focus_text=None, on_start=None, media=None):
     """The ``/refine`` reply for a local session, or None when ``source`` is not one. ``focus`` is the
     focus as typed (the reply's); ``focus_text`` what the fork reads (its expanded references and media
-    notes), default ``focus``. ``on_start()`` runs once a new review started (not a joined one)."""
+    notes), default ``focus``. ``on_start()`` runs once a new review started (not a joined one). ``media``
+    (``(path, mime)`` evidence) rides the fork natively; the reply waits for the side agent's route check,
+    and a route that cannot take it refuses (``start_failed``) before the review runs."""
     authority, live = _local_session(runner, source)
     if live is None:
         return None
@@ -57,6 +60,7 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
         return t('gateway.refine.started', focus_suffix=tail)
     task_id = f'refine_{uuid.uuid4().hex[:6]}'
     holder = [None]
+    checked = concurrent.futures.Future()  # set once the side agent's route accepted ``media`` (or failed)
     loop = asyncio.get_running_loop()
 
     def publish(message):
@@ -67,6 +71,11 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
     def body():
         try:
             review_body()
+        except BaseException as exc:
+            if media and not checked.done():
+                checked.set_exception(exc if isinstance(exc, Exception) else RuntimeError(str(exc)))
+                return ''  # the refusal is the /refine reply, not a review.summary error
+            raise
         finally:  # whatever raised first, the session's guard is released
             finish_background_review_run(live.review, run)
             from gateway.session_retirement import retire_after_review
@@ -89,10 +98,15 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
             agent.background_review_callback = publish
             agent._print_fn = lambda *_a, **_k: None
             try:
+                if media:
+                    from agent.background_review import check_review_media
+                    check_review_media(agent, media)
+                checked.set_result(None)
                 review, _prompt = spawn_background_review_thread(
                     agent, _clone_background_review_messages(history), review_memory=True,
                     review_skills='skill_manage' in getattr(agent, 'valid_tool_names', set()),
-                    focus=(focus if focus_text is None else focus_text) or None, review_run=run, explicit=True)
+                    focus=(focus if focus_text is None else focus_text) or None, review_run=run, explicit=True,
+                    **({'media': list(media)} if media else {}))
                 review()
             finally:
                 with contextlib.suppress(Exception):
@@ -103,6 +117,11 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
     except RuntimeError as exc:  # the review thread could not start
         finish_background_review_run(live.review, run)
         return t('gateway.refine.start_failed', error=exc)
+    if media:  # the files stay attached unless the review can actually see them
+        try:
+            await asyncio.wrap_future(checked)
+        except Exception as exc:
+            return t('gateway.refine.start_failed', error=exc)
     if on_start is not None:
         on_start()
     return t('gateway.refine.started', focus_suffix=tail)

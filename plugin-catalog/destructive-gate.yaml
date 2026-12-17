@@ -1,6 +1,6 @@
 name: destructive-gate
 repo: https://github.com/ohtokaah-sys/qing-plugins
-sha: dc276196318dc12606b7e065a2d4102dc820aa2a
+sha: ff807f595d91825f22a9d171349382d5e878a406
 subdir: packages/destructive-gate
 title: Destructive-command gate
 description: "Hook-layer hard gate that blocks destructive shell and file operations before they execute (rm -rf, force-push, recursive directory replacement, credential spills). Rules live in a JSON/YAML rule table inside the repository, not in the prompt: the model cannot read or edit them. Fail-closed when the rule table is missing, and the table itself is locked by a mutant test that turns red if a rule is loosened."

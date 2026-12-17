@@ -51,7 +51,11 @@ interface SimplifiedAgentListProps {
   onResumeSession: (id: string, row?: SessionInfo) => void
   /** Create a new chat as its own tab when main already holds one (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
-  renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  renderSessions: (
+    sessions: SessionInfo[],
+    agent: SimplifiedAgent,
+    onRenameActiveChange: (active: boolean) => void
+  ) => ReactNode
   hasMore?: (agent: SimplifiedAgent) => boolean
 }
 
@@ -292,6 +296,9 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   // so only a search needs a match to draw one.
   const rowsShown =
     emptyMachine || (query ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query)) : listed > 0)
+  // A lone machine's agents flatten under this heading (PortalAgentGroups), so the machine row that
+  // carried New agent is gone: the heading keeps that action instead.
+  const singleDevice = offers.length === 1
 
   return (
     <section
@@ -307,7 +314,9 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
         action={
           <>
             {props.headerAction}
-            {!rowsShown && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
+            {(!rowsShown || singleDevice) && offers.length > 0 && (
+              <NewAgentFallback offers={offers} onPick={setCreating} />
+            )}
           </>
         }
         count={listed}

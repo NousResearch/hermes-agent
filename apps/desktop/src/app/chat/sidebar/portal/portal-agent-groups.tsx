@@ -100,7 +100,13 @@ interface PortalAgentGroupsProps {
   hideMessaging?: boolean
   pinnedKeys?: ReadonlySet<string>
   onToggle: (id: string, open: boolean) => void
-  renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
+  /** The agent's rows. A project row reports its inline rename lifetime through the third argument,
+   *  so the machine holding it can defer a fold instead of unmounting the editor. */
+  renderSessions: (
+    sessions: SessionInfo[],
+    agent: SimplifiedAgent,
+    onRenameActiveChange: (active: boolean) => void
+  ) => ReactNode
   /** Whether the backend holds older chats of the agent's that its list pages in: content to fold
    *  even while none of its chats is loaded unpinned (HADESK-268). */
   hasMore?: (agent: SimplifiedAgent) => boolean
@@ -669,6 +675,8 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   // A card states its chats, never its open unsent drafts: those are views of a
   // draft tab, so counting one would make an agent with no history read "1 chat".
   const storedChatsOf = (agent: SimplifiedAgent) => chatsOf(agent).filter(row => !row.provisional)
+  // A machine with a project rename running; see the lone-device fold below.
+  const [editingMachine, setEditingMachine] = useState<string | null>(null)
   const [armedMachine, setArmedMachine] = useState<null | string>(null)
   const machineDragOrigin = useRef<MachineDragOrigin | null>(null)
   const [dragMachine, setDragMachine] = useState<null | string>(null)
@@ -758,6 +766,12 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     .map(([key]) => key)
   const shownMachines = new Set(machineKeys)
 
+  // A lone machine's own heading is one click that reveals nothing a single-device setup does not
+  // already show: its agents sit directly under the Agents section, and only a fleet earns device
+  // rows. Offers count every machine the sidebar lists (saved or unreachable ones included), so a
+  // search or filter hiding a second machine never flattens a multi-device list.
+  const singleDevice = props.newAgent.length === 1
+
   const moveMachine = (machineKey: string, delta: -1 | 1) => {
     const next = moveMachineOrder(machineKeys, machineKey, delta)
 
@@ -794,7 +808,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             {botMode && machineOrderKey(agent.connectionId) === machineOrderKey(owner) && (
               <AgentScreenRow agent={agent} />
             )}
-            {props.renderSessions(chatsOf(agent), agent)}
+            {props.renderSessions(chatsOf(agent), agent, active =>
+              setEditingMachine(current => (active ? machineKey : current === machineKey ? null : current))
+            )}
           </>
         )}
         collapsedSessions={collapsedSessions}
@@ -866,6 +882,31 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     })
   }
 
+  const renderMachineContent = (
+    connectionId: null | string,
+    machineKey: string,
+    group: SimplifiedAgent[],
+    total: number,
+    deviceOpen: boolean
+  ) => (
+    <div className="portal-machine-agents">
+      {group.length > 0 ? (
+        renderMachineAgents(connectionId, machineKey, group, deviceOpen)
+      ) : (
+        <div className="portal-machine-empty" data-slot="gateway-empty">
+          <p className="portal-sidebar-empty">
+            {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}
+          </p>
+          {props.filtering && total > 0 && (
+            <Button onClick={() => resetPortalSidebarFilters('click')} size="xs" type="button" variant="ghost">
+              {t.sidebar.filter.resetToDefaults}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
@@ -879,23 +920,31 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           const gatewayId = JSON.stringify(['gateway', machineKey])
           const legacyLocalId = machineKey === 'local' ? JSON.stringify(['gateway', null]) : null
           const expandedOpen = props.expanded[gatewayId] ?? (legacyLocalId ? props.expanded[legacyLocalId] : undefined)
-          const open = Boolean(query) || (expandedOpen ?? true)
+          // A lone device's agents ARE the list: keep the SAME keyed wrapper and disclosure mounted
+          // across a 1 ↔ 2 machine flip, only dropping the row that would fold it. Adding a saved
+          // remote must not remount the agent cards (an unfinished project rename would be wiped).
+          // A saved-closed device would also fold the moment a remote arrives, so a machine whose
+          // project row is being renamed stays open until that row reports the rename is over. The
+          // saved preference is never rewritten, so the fold happens then.
+          const open =
+            singleDevice || editingMachine === machineKey || Boolean(query) || (expandedOpen ?? true)
           const machine = props.newAgent.find(offer => machineOrderKey(offer.connectionId) === machineKey)!
           const machineIndex = machineKeys.indexOf(machineKey)
-          const machineDragging = dragMachine === machineKey
-          const machineDropHover = dragOverMachine === machineKey && !machineDragging
+          // A lone device has no row to grab or fold, so drag state belongs to a fleet only.
+          const machineDragging = !singleDevice && dragMachine === machineKey
+          const machineDropHover = !singleDevice && dragOverMachine === machineKey && !machineDragging
 
           return (
             <div
               className={cn(DROP_TARGET, machineDragging && DRAGGING)}
               data-drop-hover={machineDropHover ? 'true' : undefined}
               data-open={open}
-              data-slot="gateway-group"
-              draggable={armedMachine === machineKey}
-              key={JSON.stringify(['gateway', machineKey])}
+              data-slot={singleDevice ? undefined : 'gateway-group'}
+              draggable={!singleDevice && armedMachine === machineKey}
+              key={gatewayId}
               onDragEnd={() => {
                 const origin = machineDragOrigin.current
-                const foldsRow = !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
+                const foldsRow = !singleDevice && !query && Boolean(origin?.dragging && origin.travelled <= MACHINE_CLICK_SLOP)
 
                 machineDragOrigin.current = null
                 setArmedMachine(null)
@@ -997,44 +1046,33 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 setArmedMachine(current => (current === machineKey ? null : current))
               }}
             >
-              <SimplifiedGatewayHeader
-                agentCount={listedAgentCounts.get(machineKey) ?? 0}
-                machine={machine}
-                moveDownDisabled={machineIndex >= machineKeys.length - 1}
-                moveUpDisabled={machineIndex <= 0}
-                onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
-                onNewAgent={props.onNewAgent}
-                onToggle={query ? undefined : () => props.onToggle(gatewayId, open)}
-                open={open}
-              />
+              {!singleDevice && (
+                <SimplifiedGatewayHeader
+                  agentCount={listedAgentCounts.get(machineKey) ?? 0}
+                  machine={machine}
+                  moveDownDisabled={machineIndex >= machineKeys.length - 1}
+                  moveUpDisabled={machineIndex <= 0}
+                  onMove={machineKeys.length > 1 ? delta => moveMachine(machineKey, delta) : undefined}
+                  onNewAgent={props.onNewAgent}
+                  onToggle={
+                    query
+                      ? undefined
+                      : () => {
+                          // An explicit fold outranks a running rename: dropping the hold lets the
+                          // saved preference answer again, and the editor folds away with it.
+                          setEditingMachine(current => (current === machineKey ? null : current))
+                          props.onToggle(gatewayId, open)
+                        }
+                  }
+                  open={open}
+                />
+              )}
               <PortalDisclosure
                 className="portal-machine-agents-clip"
                 open={open}
                 ownerSelector=".portal-machine-row"
               >
-                {() => (
-                  <div className="portal-machine-agents">
-                    {group.length > 0 ? (
-                      renderMachineAgents(connectionId, machineKey, group, open)
-                    ) : (
-                      <div className="portal-machine-empty" data-slot="gateway-empty">
-                        <p className="portal-sidebar-empty">
-                          {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}
-                        </p>
-                        {props.filtering && total > 0 && (
-                          <Button
-                            onClick={() => resetPortalSidebarFilters('click')}
-                            size="xs"
-                            type="button"
-                            variant="ghost"
-                          >
-                            {t.sidebar.filter.resetToDefaults}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
+                {() => renderMachineContent(connectionId, machineKey, group, total, open)}
               </PortalDisclosure>
             </div>
           )

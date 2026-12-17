@@ -107,6 +107,8 @@ interface ProjectRowProps {
   worktreeTags?: PortalWorktreeTags
   open: boolean
   onToggleOpen: () => void
+  /** Reports this row's inline rename lifetime to the list that may defer a device fold for it. */
+  onRenameActiveChange?: (active: boolean) => void
   /** Create the project's New chat as its own tab when main already holds a chat (classic's
    *  rule); a ⌘/⌃-click always stacks (HADESK-437). */
   onNewSessionSplit?: NewSessionSplitHandler
@@ -278,6 +280,8 @@ interface ProjectRowHeaderProps {
   onCancelRename: () => void
   onCommitRename: () => void
   onDraftChange: (value: string) => void
+  /** Reports the inline rename's lifetime, so a container can defer a fold it would otherwise take. */
+  onRenameActiveChange?: (active: boolean) => void
   onToggle: () => void
   open: boolean
   project: PortalProject
@@ -296,6 +300,7 @@ function ProjectRowHeader({
   onCancelRename,
   onCommitRename,
   onDraftChange,
+  onRenameActiveChange,
   onToggle,
   open,
   project,
@@ -306,6 +311,17 @@ function ProjectRowHeader({
 }: ProjectRowHeaderProps) {
   const { t } = useI18n()
   const cancelMenuFocusRestoreRef = useRef<(() => void) | null>(null)
+  // The row owns the rename's lifetime; the list hears when it starts and ends, including when the
+  // row itself goes away mid-edit.
+  useEffect(() => {
+    if (!renaming) {
+      return
+    }
+
+    onRenameActiveChange?.(true)
+
+    return () => onRenameActiveChange?.(false)
+  }, [renaming, onRenameActiveChange])
   const iconName = drawableProjectIcon(project.icon) ?? DEFAULT_PROJECT_ICON
   const iconStyle = project.color ? { color: project.color } : undefined
   const rollupSpoken = formatCollapsedRollupSpoken(collapsedLive.summary, t.sidebar.row)
@@ -537,6 +553,7 @@ function PortalProjectRow({
   sessions,
   worktreeTags,
   onNewSessionSplit,
+  onRenameActiveChange,
   dragging = false,
   dropHover = false,
   moveDownDisabled = false,
@@ -721,6 +738,7 @@ function PortalProjectRow({
             onCancelRename={cancelRename}
             onCommitRename={commitRename}
             onDraftChange={setDraft}
+            onRenameActiveChange={onRenameActiveChange}
             onToggle={onToggleOpen}
             open={open}
             project={project}
@@ -779,6 +797,8 @@ export interface PortalAgentProjectsProps {
   onLoadOlderProject?: (projectId: string) => void
   /** Create a new chat as its own tab (classic's occupied-"+" rule; ⌘/⌃ always). */
   onNewSessionSplit?: NewSessionSplitHandler
+  /** Reports a row's inline rename lifetime to the list that may defer a device fold for it. */
+  onRenameActiveChange?: (active: boolean) => void
   owner: AgentSidebarOwner
   projects: readonly PortalProject[]
   projectCounts?: ReadonlyMap<string, number>
@@ -825,6 +845,7 @@ export function PortalAgentProjects({
   gatewayOpen,
   onLoadOlderProject,
   onNewSessionSplit,
+  onRenameActiveChange,
   owner,
   projectCounts,
   projectFailed,
@@ -1026,6 +1047,7 @@ export function PortalAgentProjects({
             }}
             onMove={order.onMove}
             onNewSessionSplit={onNewSessionSplit}
+            onRenameActiveChange={onRenameActiveChange}
             onToggleOpen={() =>
               searching ? resultsView.toggle(project.id) : setPortalProjectExpanded(project.id, !open)
             }

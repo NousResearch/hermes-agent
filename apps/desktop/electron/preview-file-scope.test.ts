@@ -243,7 +243,7 @@ describe('preview file:// gate', () => {
 
   it('never resolves a file:// URL on another host for a local page, so no share is contacted', async () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
-    const realpath = vi.spyOn(fs.realpathSync, 'native')
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target => String(target))
     windowsUnc.on = true
 
     try {
@@ -261,7 +261,7 @@ describe('preview file:// gate', () => {
 
   it('never resolves a top-level load onto another host from a local page, yet a new tab opens one', async () => {
     const { guest, load } = await openedAt(at('A', 'index.html'))
-    const realpath = vi.spyOn(fs.realpathSync, 'native')
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(target => String(target))
     windowsUnc.on = true
 
     try {
@@ -270,7 +270,6 @@ describe('preview file:// gate', () => {
       expect(await load(at('B', 'page.html'), 'mainFrame', guest)).toBe(true)
 
       // A fresh tab has no document yet: opening a page from a share stays the user's choice.
-      realpath.mockImplementation(target => String(target))
       expect(await load('file://share-host.test/share/x.html', 'mainFrame', fakeGuest())).toBe(true)
       expect(realpath.mock.calls.some(([target]) => String(target).includes('share-host.test'))).toBe(true)
     } finally {

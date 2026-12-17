@@ -39,6 +39,7 @@ from agent.turn_failure_copy import (
     provider_label_for, site_copy, stamp_failure,
 )
 from agent.route_verdicts import route_visit
+from agent.turn_interrupt_exit import end_turn_on_interrupt, is_interrupt_requested, restart_after_compression
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
@@ -1407,12 +1408,6 @@ def log_api_error_attempt(
             f"      Did you mean '{_suggestion}'?  Re-pick it with /model.",
         )
     return error_type, error_msg, _provider, _base, _model
-
-
-from agent.turn_interrupt_exit import (  # re-exported for callers & tests
-    abort_turn_on_interrupt, end_turn_on_interrupt, interruptible_backoff_sleep,
-    is_interrupt_requested, restart_after_compression,
-)
 
 
 _ZAI_POLICY_NOTES = {

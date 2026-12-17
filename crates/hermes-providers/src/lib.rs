@@ -37,7 +37,8 @@ pub use failure::{
 };
 pub use openai::OpenAiCompatibleProvider;
 pub use pool::{
-    CredentialPool, LIVE_RETRY_WAIT_CAP, PooledCredential, RetryConfig, compute_backoff,
+    CredentialAuthError, CredentialAuthType, CredentialPool, CredentialPoolSummary,
+    CredentialState, LIVE_RETRY_WAIT_CAP, PooledCredential, RetryConfig, compute_backoff,
     is_retryable_status,
 };
 pub use responses::OpenAiResponsesProvider;

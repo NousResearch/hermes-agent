@@ -43,6 +43,10 @@ export interface PetInfo {
   stateRows?: string[]
 }
 
+export function petFrameWidth(info: PetInfo): number {
+  return (info.frameW ?? 192) * (info.renderer === 'vrm' ? 0.95 : 1)
+}
+
 export interface PetInfoMeta {
   enabled: boolean
   slug?: string

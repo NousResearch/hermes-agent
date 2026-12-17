@@ -9,13 +9,12 @@ import { createPetDragMotion } from '@/components/pet/pet-vrm-animation'
 import { type PetZoomAnchor, usePetZoomGesture } from '@/components/pet/use-pet-zoom-gesture'
 import { Mail } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
-import { $petActivity, $petInfo, $petModel, setPetInfo, setPetModel } from '@/store/pet'
+import { $petActivity, $petInfo, $petModel, petFrameWidth, setPetInfo, setPetModel } from '@/store/pet'
 import { overlayWindowSize } from '@/store/pet-overlay'
 import { mirrorPetPluginMessages } from '@/store/pet-plugin-messages'
 import { setAwaitingResponse, setBusy } from '@/store/session'
 
 // Fallbacks mirror pet-sprite's defaults; the gateway normally sends real values.
-const DEFAULT_FRAME_W = 192
 const DEFAULT_FRAME_H = 208
 const DEFAULT_SCALE = 0.33
 
@@ -67,6 +66,7 @@ interface DragState {
 export function PetOverlayApp() {
   const info = useStore($petInfo)
   const model = useStore($petModel)
+  const frameWidth = petFrameWidth(info)
   const [composerOpen, setComposerOpen] = useState(false)
   const [draft, setDraft] = useState('')
   // Mirrored from the main renderer: a finish landed while you were away.
@@ -353,7 +353,7 @@ export function PetOverlayApp() {
     }
 
     const { width, height } = overlayWindowSize(
-      info.frameW ?? DEFAULT_FRAME_W,
+      frameWidth,
       info.frameH ?? DEFAULT_FRAME_H,
       info.scale ?? DEFAULT_SCALE
     )
@@ -386,7 +386,7 @@ export function PetOverlayApp() {
 
     window.hermesDesktop?.petOverlay?.setBounds(bounds)
     window.hermesDesktop?.petOverlay?.control({ bounds, type: 'bounds' })
-  }, [hasPetAsset, info.scale, info.frameW, info.frameH])
+  }, [hasPetAsset, info.scale, frameWidth, info.frameH])
 
   if (!hasPetAsset) {
     return null
@@ -476,7 +476,7 @@ export function PetOverlayApp() {
           {/* Hearts on the popped-out pet — identical to in-window. */}
           <PetHeartField
             petH={(info.frameH ?? DEFAULT_FRAME_H) * (info.scale ?? DEFAULT_SCALE)}
-            petW={(info.frameW ?? DEFAULT_FRAME_W) * (info.scale ?? DEFAULT_SCALE)}
+            petW={frameWidth * (info.scale ?? DEFAULT_SCALE)}
           />
 
           {/* Mail icon: only when a finish landed while you were away. Jumps to

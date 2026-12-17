@@ -15,6 +15,7 @@ import {
   hasPetRendererForMeta,
   hasPetSpriteForMeta,
   mergePetInfoMeta,
+  petFrameWidth,
   petProfile,
   setPetActivity,
   setPetModel
@@ -22,6 +23,17 @@ import {
 import { $activeGatewayProfile, $newChatProfile, $newChatRoute, pinNewChatProfile } from './profile'
 import { $activeSessionId, $busy, $selectedStoredSessionId, $sessions, setConnection } from './session'
 import { clearAllSessionStates, publishSessionState } from './session-states'
+
+describe('petFrameWidth', () => {
+  it.each([0.1, 0.33, 1, 3])('narrows only VRM drawing surfaces by 5% at scale %s', scale => {
+    const sprite = { enabled: true, frameW: 192, frameH: 208, scale }
+    const vrm = { ...sprite, renderer: 'vrm' as const }
+
+    expect(petFrameWidth(vrm) * scale).toBeCloseTo(petFrameWidth(sprite) * scale * 0.95)
+    expect(petFrameWidth(sprite)).toBe(192)
+    expect(petFrameWidth({ enabled: true, renderer: 'vrm' })).toBeCloseTo(192 * 0.95)
+  })
+})
 
 describe('derivePetState', () => {
   it('rests at idle by default and uses waiting when awaiting input', () => {

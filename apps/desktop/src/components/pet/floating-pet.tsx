@@ -19,6 +19,7 @@ import {
   clearPetUnread,
   hasPetRendererForMeta,
   mergePetInfoMeta,
+  petFrameWidth,
   type PetInfo,
   type PetInfoMeta,
   petProfile,
@@ -100,7 +101,8 @@ export function FloatingPet() {
   // The facing mirror lives on the sprite wrapper, not the container, so the
   // speech bubble (a container child) never renders flipped/backwards.
   const spriteWrapRef = useRef<HTMLDivElement | null>(null)
-  const petW = (info.frameW ?? 192) * (info.scale ?? 0.33)
+  const frameWidth = petFrameWidth(info)
+  const petW = frameWidth * (info.scale ?? 0.33)
   const petH = (info.frameH ?? 208) * (info.scale ?? 0.33)
   // Soft contact shadow, sized off the pet so every scale/species grounds the
   // same way (cf. lairp's per-actor feet ellipse). Lighter on light backgrounds.
@@ -500,7 +502,7 @@ export function FloatingPet() {
         const at = clampPetPoint(
           clientX - (clientX - prev.x) * ratio,
           clientY - (clientY - prev.y) * ratio,
-          (info.frameW ?? 192) * next,
+          frameWidth * next,
           (info.frameH ?? 208) * next,
           topInset
         )
@@ -510,7 +512,7 @@ export function FloatingPet() {
         return at
       })
     },
-    [requestGateway, info.frameW, info.frameH, topInset]
+    [requestGateway, frameWidth, info.frameH, topInset]
   )
 
   usePetZoomGesture(containerRef, onScale, active && !overlayActive)

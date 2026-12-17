@@ -5,7 +5,7 @@ import { type AnimationAction, type AnimationMixer, LoopOnce, LoopRepeat, type M
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
-import { $petRoamDir, $petState, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
+import { $petRoamDir, $petState, petFrameWidth, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
 
 import { PetSprite } from './pet-sprite'
 import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, spineGazeRotation, vrmPetPoseAt } from './pet-vrm-animation'
@@ -73,6 +73,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
   const [ready, setReady] = useState(false)
   const [failed, setFailed] = useState(false)
   const currentModel = model?.modelRevision === info.modelRevision ? model : null
+  const frameWidth = petFrameWidth(info)
 
   // The animation callback reads the current atom per frame; it intentionally does not mirror it into React state.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- renderer reads live state directly.
@@ -121,7 +122,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
     const cameraRef: { current: PerspectiveCamera | null } = { current: null }
     const baseRotations = new Map<VrmPetBone, VrmPetRotation>()
     const scale = info.scale ?? 0.33
-    const width = (info.frameW ?? 192) * scale
+    const width = frameWidth * scale
     const height = (info.frameH ?? 208) * scale
 
     setReady(false)
@@ -488,7 +489,9 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
           const bounds = new THREE.Box3().setFromObject(vrm.scene)
           const size = bounds.getSize(new THREE.Vector3())
           const center = bounds.getCenter(new THREE.Vector3())
-          const frameHeight = Math.max(size.y, size.x / camera.aspect, size.z)
+          // Trim horizontal space without moving the camera back or shrinking the avatar.
+          const framingAspect = (info.frameW ?? 192) / (info.frameH ?? 208)
+          const frameHeight = Math.max(size.y, size.x / framingAspect, size.z)
 
           if (Number.isFinite(frameHeight) && frameHeight > 0) {
             const distance = (frameHeight * 0.6) / Math.tan((camera.fov * Math.PI) / 360)
@@ -549,13 +552,13 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
       }
       renderer?.dispose()
     }
-  }, [currentModel, dragMotion, info.frameH, info.frameW, info.modelRevision, info.scale, pauseWhenUnfocused])
+  }, [currentModel, dragMotion, frameWidth, info.frameH, info.frameW, info.modelRevision, info.scale, pauseWhenUnfocused])
 
   if (failed && !info.spritesheetBase64) {
     return null
   }
 
-  const width = (info.frameW ?? 192) * (info.scale ?? 0.33)
+  const width = frameWidth * (info.scale ?? 0.33)
   const height = (info.frameH ?? 208) * (info.scale ?? 0.33)
 
   return (

@@ -657,7 +657,7 @@ class BotRelayOutboxDrainResult(Result):
 
 
 method("bot_relay.outbox.drain", params=BotRelayOutboxDrainParams, result=BotRelayOutboxDrainResult,
-       doc="Atomically claim every pending cross-connection envelope queued on this gateway.")
+       doc="Atomically claim the pending cross-connection envelopes the calling Desktop may carry: unstamped ones and its own.")
 
 
 class BotRelayDeliverParams(Params):

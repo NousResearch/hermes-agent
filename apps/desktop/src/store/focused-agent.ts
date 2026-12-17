@@ -110,6 +110,10 @@ function draftOwner(
     : { connectionId: activeConnectionId, profile: normalizeProfileKey(pinned || activeProfile) }
 }
 
+/** The agent a fresh draft's Send goes to right now, whatever chat holds focus. */
+export const newChatDraftOwner = (): FocusedAgentOwner =>
+  draftOwner($newChatProfile.get(), $activeGatewayProfile.get(), $connection.get())
+
 /** The focused agent's profile: the owner's, else the focused row's stamp, else the window's agent. */
 export const $focusedAgentProfile = computed(
   [$focusedAgentOwner, $focusedStoredSessionId, $sessions, $activeGatewayProfile],

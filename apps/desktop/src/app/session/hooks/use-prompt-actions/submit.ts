@@ -1,6 +1,7 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { dispatchSignal } from '@/api/dispatch-signal'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -57,6 +58,12 @@ import { routeTargetFromToken, sessionContextDrift } from '../session-context-dr
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
 import { resolveSessionOwner, resolveSessionProfile } from '../use-session-actions/utils'
 
+import {
+  refuseConfirmedBusy,
+  refuseConfirmedDelivery,
+  refuseConfirmedExistingChat,
+  settleConfirmedReceipt
+} from './confirmed-delivery'
 import {
   adoptPreparedSubmission,
   journalPreparedSubmission,
@@ -368,6 +375,17 @@ function retainForStaging(owner: SessionOwnerScope) {
     : undefined
 }
 
+function submitAttachments(options: SubmitTextOptions | undefined, scope: NonNullable<SubmitPromptDeps['scope']>) {
+  // A confirmed send never owns the foreground draft, even if middleware omitted the array.
+  const supplied = options?.confirmed ? (options.attachments ?? []) : options?.attachments
+
+  return {
+    // Draft restores can leave holes. Filter before reading attachment properties.
+    attachments: (supplied ?? scope.readAttachments()).filter((a): a is ComposerAttachment => Boolean(a)),
+    usingComposerAttachments: !supplied
+  }
+}
+
 // Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
 // an await, so a text-only send leaves in the Enter task ahead of the render it queued (an await
 // hands React the floor first). Null: something to upload (syncAttachmentsForSubmit).
@@ -538,6 +556,131 @@ function firstTitlePreview(attachments: ComposerAttachment[]): string | undefine
   return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
 }
 
+/** Freeze `@terminal:` chips into transport text before send. Queue drains already carry frozen
+ *  transport (tokens stripped at enqueue): never re-resolve against the live selection map, or a later
+ *  Cmd+L that reused the same shell:row label silently injects unrelated output (#77078). Null: a
+ *  chip's selection is gone (warned; the draft stays). */
+function freezeSubmitTransport(
+  rawText: string,
+  options: SubmitTextOptions | undefined
+): { bubbleOverride: string | undefined; transportRaw: string } | null {
+  let bubbleOverride = options?.displayText
+
+  if (options?.fromQueue) {
+    return { bubbleOverride, transportRaw: rawText }
+  }
+
+  const frozen = freezeComposerTransportPayload(rawText)
+
+  if (frozen.missingLabels.length > 0) {
+    notify({
+      kind: 'warning',
+      title: translateNow('composer.terminalSelectionMissingTitle'),
+      message: translateNow('composer.terminalSelectionMissingBody')
+    })
+
+    return null
+  }
+
+  if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
+    bubbleOverride = frozen.displayText
+  }
+
+  return { bubbleOverride, transportRaw: frozen.transportText }
+}
+
+/** Typing barge-in: a new send silences any in-flight spoken reply. */
+function bargeInSpokenReply(): void {
+  if (isVoicePlaybackActive()) {
+    markVoicePlaybackInterrupted()
+    stopVoicePlayback()
+  }
+}
+
+/** The gateway already told us this profile has no usable provider (a credential warning arrived with
+ *  the session's runtime info, deferred instead of popping onboarding on the mere profile switch). The
+ *  user is now actually trying to chat: THIS is the moment to open onboarding, before a send the
+ *  gateway said will fail. The draft stays in the composer; once a provider is configured they just
+ *  hit Enter again. True when onboarding took the send. */
+function openDeferredOnboarding(options: SubmitTextOptions | undefined): boolean {
+  if (options?.fromQueue) {
+    return false
+  }
+
+  const deferredCredentialWarning = consumePendingCredentialWarning()
+
+  if (deferredCredentialWarning) {
+    requestDesktopOnboarding(deferredCredentialWarning)
+  }
+
+  return Boolean(deferredCredentialWarning)
+}
+
+/** A cron run's write gate is re-evaluated against its authoritative row (#88443): a verdict recorded
+ *  when the run looked idle must not outlive the run ticking or closing, and a tab restored after a
+ *  restart (no verdict yet) is gated too. True when the user moved to another chat meanwhile: drop the
+ *  send rather than route it on a stale target (the draft stays). */
+async function cronGateMovedView(
+  storedSessionId: null | string,
+  selectedStoredSessionIdRef: MutableRefObject<string | null>
+): Promise<boolean> {
+  const viewBeforeGate = selectedStoredSessionIdRef.current
+
+  await refreshCronRunWriteGate(storedSessionId, id =>
+    resolveSessionOwner(id).then(owner => getSession(id, profileScopeForSessionOwner(owner)))
+  )
+
+  return selectedStoredSessionIdRef.current !== viewBeforeGate
+}
+
+/** A read-only stored-transcript open (#94724: owner unresolvable under registry topology, or a
+ *  never-closed cron run the scheduler no longer owns) has no routable live runtime: refuse the send
+ *  with the explanation rather than minting a prompt on a backend that never owned the session. */
+function refuseReadOnlyTranscript(storedSessionId: null | string, copy: SubmitPromptDeps['copy']): boolean {
+  if (!isStoredTranscriptReadOnly(storedSessionId)) {
+    return false
+  }
+
+  notify({ kind: 'info', message: copy.readOnlyTranscriptSendBlocked })
+
+  return true
+}
+
+// A QUEUED runtime id is authoritative ONLY while it still belongs to its stored session. On a
+// session switch the composer's queue key flips with the route while the foreground runtime id lags a
+// resume behind, so a drain can fire with storedSessionId=B but sessionId=A-runtime, and the
+// prompt.submit would land B's queued prompt (and its whole answer turn) inside A. Verify the pair
+// against the central binding and drop a stale queued id: the targetStoredSessionId resume path then
+// rebinds the right runtime, exactly as a background drain with an unknown binding does.
+//
+// Scoped to fromQueue on purpose. Only a drain pairs identifiers from two different clocks; every
+// other explicit-target caller resolves both ids in the same tick and is authoritative by
+// construction. A slash skill dispatch into a fresh ⌘T tab (slash.ts) passes exactly this shape
+// (sessionId=tab-runtime, storedSessionId=tab-stored, no central binding recorded yet), so an
+// unscoped check would null the target and silently drop the kickoff.
+//
+// The identity pair (storedSessionId === sessionId) is the fresh-chat fallback: an unpersisted
+// conversation's queue key IS its runtime id, so it has no central binding to check against and is
+// left untouched.
+function drainBoundRuntimeId(
+  options: SubmitTextOptions | undefined,
+  sessionId: null | string,
+  getRuntimeIdForStoredSession: SubmitPromptDeps['getRuntimeIdForStoredSession']
+): null | string {
+  if (
+    !options?.fromQueue ||
+    !options.sessionId ||
+    !options.storedSessionId ||
+    options.storedSessionId === options.sessionId
+  ) {
+    return sessionId
+  }
+
+  const boundRuntimeId = getRuntimeIdForStoredSession(options.storedSessionId)
+
+  return boundRuntimeId !== options.sessionId ? boundRuntimeId : sessionId
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -561,46 +704,17 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
     async (rawText: string, options?: SubmitTextOptions) => {
       // The turn clock starts at Enter (client clock), not at session.create's reply or message.start.
       const enteredAt = Date.now()
-      const usingComposerAttachments = !options?.attachments
-
-      // Drop undefined/null holes a session switch or draft restore can leave in
-      // the attachments array (same bug class as AttachmentList #49624). Without
-      // this, the sibling iterations below (a.kind / a.label / a.refText, and the
-      // sync step) throw "Cannot read properties of undefined (reading 'refText')"
-      // and break the chat surface.
-      const attachments = (options?.attachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
+      const { attachments, usingComposerAttachments } = submitAttachments(options, scope)
 
       const titlePreview = firstTitlePreview(attachments)
 
-      // Freeze `@terminal:` chips into transport text before send. Queue drains
-      // already carry frozen transport (tokens stripped at enqueue) — never
-      // re-resolve against the live selection map, or a later Cmd+L that reused
-      // the same shell:row label silently injects unrelated output (#77078).
-      let transportRaw = rawText
-      let bubbleOverride = options?.displayText
+      const frozenTransport = freezeSubmitTransport(rawText, options)
 
-      if (!options?.fromQueue) {
-        const frozen = freezeComposerTransportPayload(rawText)
-
-        if (frozen.missingLabels.length > 0) {
-          notify({
-            kind: 'warning',
-            title: translateNow('composer.terminalSelectionMissingTitle'),
-            message: translateNow('composer.terminalSelectionMissingBody')
-          })
-
-          return false
-        }
-
-        transportRaw = frozen.transportText
-
-        if (!bubbleOverride && frozen.displayText !== frozen.transportText) {
-          bubbleOverride = frozen.displayText
-        }
+      if (!frozenTransport) {
+        return false
       }
 
+      const { bubbleOverride, transportRaw } = frozenTransport
       const visibleText = sanitizeComposerInput(transportRaw).trim()
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -643,31 +757,18 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
       )
 
+      if (refuseConfirmedBusy(options?.confirmed, () => Boolean(options?.fromQueue || queueAdmission || blocked))) {
+        return false
+      }
+
       if (blocked || (!visibleText && !attachments.length)) {
         return false
       }
 
-      // Typing barge-in: a new send silences any in-flight spoken reply.
-      if (isVoicePlaybackActive()) {
-        markVoicePlaybackInterrupted()
-        stopVoicePlayback()
-      }
+      bargeInSpokenReply()
 
-      // The gateway already told us this profile has no usable provider (a
-      // credential warning arrived with the session's runtime info, deferred
-      // instead of popping onboarding on the mere profile switch). The user
-      // is now actually trying to chat — THIS is the moment to open
-      // onboarding, before a send the gateway said will fail. The draft
-      // stays in the composer; once a provider is configured they just hit
-      // Enter again.
-      if (!options?.fromQueue) {
-        const deferredCredentialWarning = consumePendingCredentialWarning()
-
-        if (deferredCredentialWarning) {
-          requestDesktopOnboarding(deferredCredentialWarning)
-
-          return false
-        }
+      if (openDeferredOnboarding(options)) {
+        return false
       }
 
       // Barged mid-speech (here or via the voice loop's VAD)? Flag the submit
@@ -679,32 +780,15 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // to another chat.
       let targetStoredSessionId = options?.storedSessionId ?? selectedStoredSessionIdRef.current
 
-      // A cron run's write gate is re-evaluated against its authoritative row
-      // right here (#88443): a verdict recorded when the run looked idle
-      // must not outlive the run ticking or closing, and a tab restored
-      // after a restart (no verdict yet) is gated too. No-op for non-cron
-      // sessions. If the user moved to another chat meanwhile, drop the send
-      // rather than route it on a stale target — the draft stays.
-      if (cronRunWriteGateApplies(targetStoredSessionId)) {
-        const viewBeforeGate = selectedStoredSessionIdRef.current
-
-        await refreshCronRunWriteGate(targetStoredSessionId, id =>
-          resolveSessionOwner(id).then(owner => getSession(id, profileScopeForSessionOwner(owner)))
-        )
-
-        if (selectedStoredSessionIdRef.current !== viewBeforeGate) {
-          return false
-        }
+      // No-op (and no await) for non-cron sessions.
+      if (
+        cronRunWriteGateApplies(targetStoredSessionId) &&
+        (await cronGateMovedView(targetStoredSessionId, selectedStoredSessionIdRef))
+      ) {
+        return false
       }
 
-      // A read-only stored-transcript open (#94724: owner unresolvable under
-      // registry topology, or a never-closed cron run the scheduler no longer
-      // owns) has no routable live runtime — refuse the send with the
-      // explanation rather than minting a prompt on a backend that never owned
-      // the session.
-      if (isStoredTranscriptReadOnly(targetStoredSessionId)) {
-        notify({ kind: 'info', message: copy.readOnlyTranscriptSendBlocked })
-
+      if (refuseReadOnlyTranscript(targetStoredSessionId, copy)) {
         return false
       }
 
@@ -723,39 +807,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
       let sessionId: null | string = options?.sessionId ?? (isBackgroundQueueDrain ? null : activeSessionIdRef.current)
 
-      // A QUEUED runtime id is authoritative ONLY while it still belongs to its
-      // stored session. On a session switch the composer's queue key flips with
-      // the route while the foreground runtime id lags a resume behind, so a
-      // drain can fire with storedSessionId=B but sessionId=A-runtime — and the
-      // prompt.submit below would land B's queued prompt (and its whole answer
-      // turn) inside A. Verify the pair against the central binding and drop a
-      // stale queued id: the targetStoredSessionId resume path below then
-      // rebinds the right runtime, exactly as a background drain with an
-      // unknown binding does.
-      //
-      // Scoped to fromQueue on purpose. Only a drain pairs identifiers from two
-      // different clocks; every other explicit-target caller resolves both ids
-      // in the same tick and is authoritative by construction. A slash skill
-      // dispatch into a fresh ⌘T tab (slash.ts) passes exactly this shape —
-      // sessionId=tab-runtime, storedSessionId=tab-stored, no central binding
-      // recorded yet — so an unscoped check would null the target and silently
-      // drop the kickoff.
-      //
-      // The identity pair (storedSessionId === sessionId) is the fresh-chat
-      // fallback — an unpersisted conversation's queue key IS its runtime id,
-      // so it has no central binding to check against and is left untouched.
-      if (
-        options?.fromQueue &&
-        options.sessionId &&
-        options.storedSessionId &&
-        options.storedSessionId !== options.sessionId
-      ) {
-        const boundRuntimeId = getRuntimeIdForStoredSession(options.storedSessionId)
-
-        if (boundRuntimeId !== options.sessionId) {
-          sessionId = boundRuntimeId
-        }
-      }
+      // A drain's stale queued runtime id is dropped (drainBoundRuntimeId).
+      sessionId = drainBoundRuntimeId(options, sessionId, getRuntimeIdForStoredSession)
 
       // Pin the foreground session context for the whole async submit pipeline.
       // Without this, a fast session switch during session.resume / file.attach
@@ -787,6 +840,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const captured =
         options?.destination ?? captureSubmissionDestination(targetStoredSessionId ?? sessionId, ambientRequestGateway)
 
+      if (
+        refuseConfirmedExistingChat(options?.confirmed, options?.sessionId, [
+          sessionId,
+          targetStoredSessionId,
+          routedStoredSessionId
+        ])
+      ) {
+        return false
+      }
+
       const retryKeyForTarget = () =>
         preparedSubmissionKey(
           resolveComposerSessionKey(targetStoredSessionId ?? sessionId, $sessions.get()),
@@ -801,7 +864,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       let retainedKey: string | undefined
 
       try {
-        const adoption = adoptionForRetry(options?.submission_id, retryKeyForTarget)
+        // A confirmed send is always a new admission under its own id, never a replayed entry.
+        const adoption = options?.confirmed ? undefined : adoptionForRetry(options?.submission_id, retryKeyForTarget)
         const adopted = adoption && (await adoption)
 
         retained = adopted?.entry
@@ -1216,6 +1280,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         try {
           createdId = await createBackendSessionForSend(bubbleText, {
             onComposerScopeAssigned: options?.onComposerScopeAssigned,
+            confirmed: options?.confirmed,
             // Carry the draft's pending turn onto the new runtime before the view moves to it,
             // so the waiting row stays mounted across the handoff instead of blinking out.
             onRuntimeCreated: queueAdmission ? undefined : (sid, stored) => updateSessionState(sid, seedTurn, stored),
@@ -1316,6 +1381,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return createdId
       }
 
+      // The runtime a confirmed send is bound to from here on: what create minted, else the follow-up's.
+      let createdHere = false
+
       if (!sessionId) {
         const createdRuntimeId = await createSessionForSubmit()
 
@@ -1324,10 +1392,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         sessionId = createdRuntimeId
+        createdHere = true
         destination = destinationAfterCreate(destination, targetStoredSessionId ?? sessionId, ambientRequestGateway)
         requestGateway = destination.requestGateway
       }
 
+      const confirmedRuntimeId = sessionId
       let acceptedByServer = false
       let releaseStaging: (() => void) | undefined
       try {
@@ -1423,14 +1493,35 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           return abortForSessionSwitch(liveSessionId)
         }
 
+        // The confirmed send's linearization point: nothing awaits between this and prompt.submit.
+        if (
+          refuseConfirmedDelivery(options?.confirmed, {
+            destination,
+            optimisticId,
+            pinnedRuntimeId: confirmedRuntimeId,
+            requireModel: !createdHere,
+            runtimeId: liveSessionId
+          })
+        ) {
+          return abortForSessionSwitch(liveSessionId)
+        }
+
         // Mark ambiguous transport failures only at the prompt boundary, never during staging.
-        const sendPrompt = (sent: Record<string, unknown>) =>
-          requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
-            reportUncertainDelivery(error, options)
+        const sendPrompt = (sent: Record<string, unknown>, signal?: AbortSignal) =>
+          (signal
+            ? requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS, signal)
+            : requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+          ).catch(error => {
+            // The dispatch guard refused before the wire: a known non-delivery, not an uncertain one.
+            if (!(signal && error instanceof DOMException && error.name === 'AbortError')) {
+              reportUncertainDelivery(error, options)
+            }
+
             throw error
           })
         let submitErr: unknown = null
         let legacyAccepted = false
+        let confirmedNotAdmitted: ReturnType<typeof settleConfirmedReceipt> = null
         // The identity the backend actually accepted: the live runtime id,
         // replaced below when a stale binding was recovered.
         let acceptedRuntimeSessionId = liveSessionId
@@ -1440,7 +1531,21 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         const recoverStoredSessionId = targetStoredSessionId
 
         try {
-          const submitted = withSessionNotFoundResume<SubmitReceipt>(
+          // A confirmed send goes out once, on the runtime it was verified for: no stale-runtime
+          // recovery, busy retry or identityless replay may move or repeat it.
+          const submitted = options?.confirmed
+            ? submitWithAgentNoteFallback<SubmitReceipt>({ ...prepared.params, session_id: liveSessionId }, sent => {
+                // An older gateway can refuse api_text before admission. Do not retry after timeout.
+                if (options.confirmed?.isSettled?.()) {
+                  throw new Error('Confirmed submission expired before delivery')
+                }
+
+                // Each send (the api_text fallback too) is refused at the wire if settled while routing.
+                return sendPrompt(sent, dispatchSignal(options.confirmed?.isSettled))
+              }).then(
+                result => ({ result, sessionId: liveSessionId })
+              )
+            : withSessionNotFoundResume<SubmitReceipt>(
             sessionId,
             recoverStoredSessionId,
             liveId =>
@@ -1627,6 +1732,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
             return false
           }
 
+          // Settled first, so the composer's own admission callback below can no longer report it.
+          confirmedNotAdmitted = settleConfirmedReceipt(options?.confirmed, result)
+
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
           showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
@@ -1660,10 +1768,12 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         // Quick Entry bridge — never guesses the foreground session. Fires
         // before the local cleanup below: acceptance is already true even if a
         // later local step throws.
-        options?.onAccepted?.({
-          runtimeSessionId: acceptedRuntimeSessionId,
-          storedSessionId: recoverStoredSessionId ?? null
-        })
+        if (!confirmedNotAdmitted) {
+          options?.onAccepted?.({
+            runtimeSessionId: acceptedRuntimeSessionId,
+            storedSessionId: recoverStoredSessionId ?? null
+          })
+        }
 
         if (usingComposerAttachments) {
           // A submit owns only the occurrences that actually reached the

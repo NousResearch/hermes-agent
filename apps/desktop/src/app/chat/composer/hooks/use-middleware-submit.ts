@@ -45,12 +45,15 @@ export function useMiddlewareSubmit(onSubmitProp: ChatBarProps['onSubmit']) {
 
       // Agent-only context rides on the model's copy of the message; the chat keeps what was typed.
       const agentNote = agentOnlyNote(draft)
+      // Undefined asks the submit engine to take the open draft’s files. A text-only
+      // middleware result must not grant a confirmed plugin send that access.
+      const attachments = draft.attachments ?? (options?.confirmed ? [] : undefined)
 
       if (agentNote) {
-        return onSubmitProp(draft.userText!, { ...options, attachments: draft.attachments, agentNote })
+        return onSubmitProp(draft.userText!, { ...options, attachments, agentNote })
       }
 
-      return onSubmitProp(draft.text, { ...options, attachments: draft.attachments })
+      return onSubmitProp(draft.text, { ...options, attachments })
     },
     [onSubmitProp]
   )

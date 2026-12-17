@@ -1,6 +1,7 @@
 import type { AppendMessage } from '@assistant-ui/react'
 import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
+import type { ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
@@ -16,7 +17,28 @@ import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRunti
 import type { SlashAttachmentSync } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
 
-export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+export type GatewayRequest = <T>(
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+) => Promise<T>
+
+/** Forward a request with the caller's own arity: trailing `timeoutMs`/`signal` only when supplied,
+ *  so wrappers stay call-shape transparent for the many callers that pass neither. */
+export function forwardGatewayRequest<T>(
+  request: GatewayRequest,
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal !== undefined) {
+    return request<T>(method, params, timeoutMs, signal)
+  }
+
+  return timeoutMs === undefined ? request<T>(method, params) : request<T>(method, params, timeoutMs)
+}
 
 export function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -856,6 +878,8 @@ export function visibleUserIndexAtOrdinal(messages: readonly ChatMessage[], targ
 }
 
 export interface SubmitTextOptions {
+  /** In-memory only. Never persisted, queued or replayed as an ordinary send. */
+  confirmed?: ConfirmedSubmitGuard
   /** A split pane stages and submits through its own session, never the foreground composer. */
   submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
   syncSlashAttachments?: SlashAttachmentSync

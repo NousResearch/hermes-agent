@@ -1,3 +1,4 @@
+import { checkDispatch, dispatchSignal } from '@/api/dispatch-signal'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
@@ -19,7 +20,12 @@ import {
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
-type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
+type RequestGateway = <T>(
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+) => Promise<T>
 
 /** A backend predating a `session.create` field rejects the whole create at
  *  admission (`tui_gateway/contracts/registry.py::validate_params`, code 4000,
@@ -86,13 +92,18 @@ function rejectedField(params: Record<string, unknown>, error: unknown): Droppab
   return undefined
 }
 
-/** `session.create` on the captured owner route (or the window's gateway). */
+/** `session.create` on the captured owner route (or the window's gateway). `isSettled` (a
+ *  confirmed submit's barrier) rides as the request's dispatch signal: checked on the wire
+ *  before every send, field-drop resends included, never aborting a create already sent, so a
+ *  late minted session still reaches the caller's cleanup. */
 export async function createGatewaySession(
   route: AgentProfileRoute | null,
   params: Record<string, unknown>,
   requestGateway: RequestGateway,
-  options?: { onFieldDropped?: (field: DroppableCreateField) => void }
+  options?: { onFieldDropped?: (field: DroppableCreateField) => void; isSettled?: () => boolean }
 ): Promise<SessionCreateResponse> {
+  const signal = dispatchSignal(options?.isSettled)
+
   const send = (requestParams: Record<string, unknown>) =>
     route
       ? requestGatewayForAgent<SessionCreateResponse>(
@@ -101,10 +112,12 @@ export async function createGatewaySession(
           'session.create',
           requestParams,
           undefined,
-          undefined,
+          signal,
           { spawnPriority: 'foreground' }
         )
-      : requestGateway<SessionCreateResponse>('session.create', requestParams)
+      : signal
+        ? requestGateway<SessionCreateResponse>('session.create', requestParams, undefined, signal)
+        : requestGateway<SessionCreateResponse>('session.create', requestParams)
 
   // One resend per dropped field: a backend predating them rejects them one at a time.
   const create = async (requestParams: Record<string, unknown>): Promise<SessionCreateResponse> => {
@@ -116,6 +129,9 @@ export async function createGatewaySession(
       if (!field) {
         throw error
       }
+
+      // The refused create minted nothing: a barrier settled meanwhile sends no resend.
+      checkDispatch(signal)
 
       options?.onFieldDropped?.(field)
       const { [field]: _dropped, ...compatible } = requestParams
@@ -129,7 +145,8 @@ export async function createGatewaySession(
 
 // Snapshot the destination owner's saved composer pick before Send awaits
 // gateway activation (or when a multiplexed profile rides the primary socket).
-function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+// Also what a confirmed plugin submit checks its expected model against.
+export function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
     return getComposerModelSelection()
   }

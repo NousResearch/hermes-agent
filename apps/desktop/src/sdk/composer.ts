@@ -1,3 +1,4 @@
+import type { ComposerConfirmedResult, ConfirmedSubmitHandle } from '@/app/chat/composer/confirmed-submit'
 import {
   type ComposerInsertMode,
   type ComposerTarget,
@@ -5,11 +6,36 @@ import {
   requestComposerGetDraft,
   requestComposerInsertAcked,
   requestComposerSetDraft,
-  requestComposerSubmit
+  requestComposerSubmit,
+  requestComposerSubmitConfirmed
 } from '@/app/chat/composer/focus'
+import { composerPickForCreate } from '@/app/session/hooks/use-session-actions/session-create-request'
 import { freshDraftScope, takeSessionDraft } from '@/store/composer'
+import { newChatDraftOwner } from '@/store/focused-agent'
+import { resolveNewChatOwnerRoute } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
+
+export type { ComposerConfirmedResult } from '@/app/chat/composer/confirmed-submit'
+
+/** Run by the claiming composer right before it sends a confirmed `'new'` submit: the fresh
+ *  draft's agent and the model its chat would be created with must be the ones the caller
+ *  names. `connectionId` '' matches only an owner that has none (no wildcard). */
+const confirmedSubmitRefusal = (expect: {
+  connectionId: string
+  model: string
+  profile: string
+}): ComposerConfirmedResult | null => {
+  const owner = newChatDraftOwner()
+
+  if (owner.profile !== expect.profile.trim() || owner.connectionId !== String(expect.connectionId ?? '').trim()) {
+    return { actual: { connectionId: owner.connectionId, profile: owner.profile }, reason: 'route', status: 'mismatch' }
+  }
+
+  const model = composerPickForCreate(resolveNewChatOwnerRoute()).model.trim()
+
+  return model && model === expect.model.trim() ? null : { actual: { model }, reason: 'model', status: 'mismatch' }
+}
 
 /**
  * A plugin's session address resolved for the two composer buses. `target` is
@@ -125,6 +151,76 @@ export const composerHost = {
 
     return target !== null && requestComposerSubmit(text, { target })
   },
+
+  /** `submit` for a caller that must know the prompt was taken by the agent it named, on the model
+   *  it showed the user. Opt-in and narrow: only `'new'` (the fresh draft on screen), and the
+   *  request fails closed before sending when the draft's agent (`profile` + `connectionId`) or
+   *  the model a new chat would be created with differs from `expect`. Resolves exactly once:
+   *  - `accepted`: the backend admitted THIS prompt (its exact admission callback, never a busy
+   *    flag or a session appearing), with the session it landed in;
+   *  - `mismatch` / `unavailable`: nothing was sent (wrong route or model; busy, paused, no
+   *    visible composer, unsupported address);
+   *  - `unconfirmed`: the text may have left but no admission came back (`timeoutMs`, default
+   *    60 s, included). Never retried, never steered into a running turn, never queued: sending
+   *    again is the user's call. */
+  submitConfirmed: (
+    sessionId: null | string,
+    text: string,
+    expect: { connectionId: string; model: string; profile: string },
+    opts?: { timeoutMs?: number }
+  ): Promise<ComposerConfirmedResult> =>
+    new Promise<ComposerConfirmedResult>(resolve => {
+      let done = false
+      let clear = () => {}
+
+      const settle = (result: ComposerConfirmedResult) => {
+        if (!done) {
+          done = true
+          clear()
+          resolve(result)
+        }
+      }
+
+      if (sessionId !== 'new') {
+        return settle({ reason: 'unsupported-address', status: 'unavailable' })
+      }
+
+      const valid = (value: unknown) => typeof value === 'string' && value.trim() !== ''
+
+      if (typeof text !== 'string' || !text.trim() || ![expect?.profile, expect?.model].every(valid)) {
+        return settle({ reason: 'invalid', status: 'unavailable' })
+      }
+
+      const { target, stored } = resolveComposerAddress('new')
+      const identity = Object.freeze({
+        connectionId: String(expect.connectionId ?? '').trim(),
+        model: expect.model.trim(),
+        profile: expect.profile.trim()
+      })
+      const handle: ConfirmedSubmitHandle = {
+        expect: identity,
+        isSettled: () => done,
+        settle,
+        verify: () => {
+          const draft = resolveComposerAddress('new')
+
+          if (done || draft.target !== target || draft.stored !== stored) {
+            return { reason: 'route', status: 'mismatch' }
+          }
+
+          return confirmedSubmitRefusal(identity)
+        }
+      }
+
+      if (target === null || target === 'active' || !requestComposerSubmitConfirmed(text, target, handle)) {
+        return settle({ reason: 'no-composer', status: 'unavailable' })
+      }
+
+      if (!done) {
+        const id = setTimeout(() => settle({ reason: 'timeout', status: 'unconfirmed' }), opts?.timeoutMs ?? 60_000)
+        clear = () => clearTimeout(id)
+      }
+    }),
 
   /** Put the caret in a composer — the app's own focus bus, same address
    *  resolution as the verbs above. `insertText`/`setDraft` already focus a

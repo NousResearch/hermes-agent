@@ -2,6 +2,7 @@ import { JsonRpcGatewayClient } from '@hermes/shared'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { HermesGateway } from './client'
+import { dispatchSignal } from './dispatch-signal'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -49,6 +50,31 @@ test.each([60, 120])('compress follow-up spends only the remaining caller budget
   }
 
   client.close()
+})
+
+test('a confirmation that expired during attach cannot send the prompt or start another request', async () => {
+  let settled = false
+  const signal = dispatchSignal(() => settled)
+  vi.spyOn(JsonRpcGatewayClient.prototype, 'connect').mockResolvedValue()
+  const wire = vi.spyOn(JsonRpcGatewayClient.prototype, 'request').mockImplementation(async () => {
+    settled = true
+
+    return { session_id: 's', revision: 1, execution_generation: 2, messages: [], info: {} } as never
+  })
+  const client = new HermesGateway()
+  await client.connect('ws://localhost/api/ws?native_dial=fixture&ticket=fixture')
+
+  try {
+    const submit = { session_id: 's', submission_id: 'one', text: 'hello' }
+    await expect(client.request('prompt.submit', submit, undefined, signal)).rejects.toMatchObject({ name: 'AbortError' })
+    for (const method of ['session.create', 'command.learn_prompt']) {
+      await expect(client.request(method, {}, undefined, signal)).rejects.toMatchObject({ name: 'AbortError' })
+    }
+    expect(wire.mock.calls.map(([method]) => method)).toEqual(['session.resume'])
+    expect(signal?.aborted).toBe(false)
+  } finally {
+    client.close()
+  }
 })
 
 test('the prerequisite attachment shares the caller deadline and cancellation', async () => {

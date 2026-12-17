@@ -57,7 +57,8 @@ interface SlashOutput {
 export interface SessionCommandEnv<C extends { arg: string }> {
   activeSessionIdRef: MutableRefObject<null | string>
   busyRef: MutableRefObject<boolean>
-  destination: SubmissionDestination
+  /** Read when used: the slash may rebind it onto a chat its own create minted. */
+  readonly destination: SubmissionDestination
   attachments?: SubmitTextOptions['attachments']
   prepareSlashMessage?: ReturnType<typeof createSlashMessage>
   onMessageAccepted?: () => void
@@ -166,7 +167,7 @@ export function truncateRewoundMessages(messages: ChatMessage[], rowId: number, 
 }
 
 export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCommandEnv<C>) {
-  const { activeSessionIdRef, busyRef, destination, requestGateway, submitPromptText, updateSessionState } = env
+  const { activeSessionIdRef, busyRef, requestGateway, submitPromptText, updateSessionState } = env
 
   // Rewind the Nth newest user turn on the owner. Resolves to the receipt's rewound text, or
   // undefined after it already rendered why nothing was rewound.
@@ -296,7 +297,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
 
     const accepted = serverOwnsComposerQueue(storedSessionId ?? sessionId)
       ? await submitPromptText(text, {
-          destination,
+          destination: env.destination,
           fromQueue: true,
           sessionId,
           storedSessionId,
@@ -390,7 +391,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
         // a refused upload or admission would already have destroyed the turn). The resend is therefore
         // a plain, non-destructive new turn: the old turn stays, and a refusal loses nothing.
         const accepted = await submitPromptText(text, {
-          destination,
+          destination: env.destination,
           sessionId: out.sessionId,
           storedSessionId: out.storedSessionId,
           ...(env.attachments?.length ? { attachments: env.attachments } : {})

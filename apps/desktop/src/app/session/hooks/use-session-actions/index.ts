@@ -136,6 +136,7 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
+import { closeCreatedSession, confirmCreatedModel, confirmCreateRequest, createAfterLease } from './confirmed-create'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
@@ -147,7 +148,6 @@ import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } 
 import {
   buildNewSessionTileCreate,
   buildSendSessionCreate,
-  createGatewaySessionForSend,
   createNewSessionTile,
   settlePendingProjectAfterCreate
 } from './pending-project-create'
@@ -562,6 +562,11 @@ export function useSessionActions({
           isLegacyNewChatProfile(capturedProfile),
           createIntent
         )
+
+        if (!confirmCreateRequest(createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject)) {
+          return null
+        }
+
         const releaseCreateLease = capturedRoute
           ? await retainGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, {
               spawnPriority: 'foreground'
@@ -572,19 +577,18 @@ export function useSessionActions({
         let stored: null | string
 
         try {
-          created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
-
+          const result = await createAfterLease(
+            createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject, requestGateway
+          )
+          if (!result) {
+            return null
+          }
+          created = result
           stored = created.stored_session_id ?? null
 
-          // Record the EXACT owner the moment a routed create returns a stored
-          // id — before the drift check, the optimistic row, navigation, or any
-          // session-scoped RPC can resolve this session's owner. The route is
-          // the only authority: in All-profiles / Bot routing the ambient
-          // $activeGatewayProfile stays on `default` while the session lives on
-          // `capturedRoute` (e.g. local::omar). Without this hint the optimistic
-          // row (stamped from ambient) was the only owner record, so the first
-          // turn ran on omar and every later session-scoped RPC resolved the row
-          // as `default` and 4001'd "session not found".
+          // Record the routed owner before drift checks, navigation or a session RPC.
+          // In All-profiles / Bot routing the ambient profile can still be `default`;
+          // trusting it instead would send later turns to the wrong gateway (4001).
           if (stored && capturedRoute) {
             setSessionOwnerHint(stored, capturedRoute)
             // Pin the owner socket until the foreground publication (route →
@@ -612,19 +616,23 @@ export function useSessionActions({
           submitTargetStoredId: stored
         })
 
-        if (drift) {
-          console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })
+        // A confirmed submit refuses a chat not starting on the model it showed (before activation).
+        const unconfirmed = !confirmCreatedModel(createOverrides?.confirmed, created, pendingProject)
+
+        // The backend minted a session for this intent: spent even if we reject it, or the next create replays it.
+        if (createIntentRef.current === createIntent) {
+          createIntentRef.current = null
+        }
+
+        if (drift || unconfirmed) {
+          if (drift) {
+            console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })
+          }
 
           // Close on the backend that minted the session: the ambient socket
           // is a different machine/profile for a routed create and would
           // 4001 while the orphan lives on (and later ws-orphan-reaps) there.
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          await closeCreatedSession(created, capturedRoute, requestGateway)
 
           if (stored) {
             releaseSessionOwnerHold(stored)
@@ -634,11 +642,6 @@ export function useSessionActions({
         }
 
         resetViewSync()
-
-        if (createIntentRef.current === createIntent) {
-          createIntentRef.current = null
-        }
-
         activeSessionIdRef.current = created.session_id
         selectedStoredSessionIdRef.current = stored
         ensureSessionState(created.session_id, stored)
@@ -993,13 +996,7 @@ export function useSessionActions({
         }
 
         if (!stored) {
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          await closeCreatedSession(created, capturedRoute, requestGateway)
           notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
           return

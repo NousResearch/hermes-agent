@@ -17,7 +17,12 @@ import type { AgentProfileRoute } from '@/store/profile'
 
 import { createGatewaySession, desktopSessionCreateParams, type DroppableCreateField } from './session-create-request'
 
-type RequestGateway = <T = unknown>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+type RequestGateway = <T = unknown>(
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+) => Promise<T>
 
 export interface PreparedPendingProjectCreate {
   pending: PendingPortalProjectNewChat | null
@@ -150,9 +155,11 @@ export function createGatewaySessionForSend(
   capturedRoute: AgentProfileRoute | null,
   params: Record<string, unknown>,
   requestGateway: RequestGateway,
-  pendingProject: PreparedPendingProjectCreate
+  pendingProject: PreparedPendingProjectCreate,
+  isSettled?: () => boolean
 ): Promise<SessionCreateResponse> {
   return createGatewaySession(capturedRoute, params, requestGateway, {
+    isSettled,
     onFieldDropped: field => handlePendingProjectCreateFieldDropped(pendingProject, field)
   })
 }

@@ -1003,6 +1003,13 @@ _SLASH_BUILTINS = {
     "compress": _cmd_compress, "compact": _cmd_compress,
     "memory": _cmd_memory, "skills": _cmd_skills}
 
+@method("command.learn_prompt")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    """Build only the built-in learn prompt. Never invoke an overriding quick command or plugin."""
+    return _cmd_learn(rid, params, None, "learn", _str_arg(params, "arg"))
+
+
 @method("command.dispatch")
 def _(rid, params: dict) -> dict:
     name, arg = _resolve_name(params.get("name", "").lstrip("/")), params.get("arg", "")

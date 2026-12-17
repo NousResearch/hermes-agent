@@ -1,4 +1,9 @@
+import type { ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
+
 export interface SessionCreateOverrides {
+  /** A confirmed submit's create barrier (confirmed-create.ts): the captured route and the
+   *  created chat's initial model must match, else it settles `mismatch` and nothing is sent. */
+  confirmed?: ConfirmedSubmitGuard
   /** Renderer-only handoff, fired at the stored-id assignment before navigation. */
   onComposerScopeAssigned?: (scope: string) => void
   /** Fired once the created runtime has its state slice, before the view moves onto it. */

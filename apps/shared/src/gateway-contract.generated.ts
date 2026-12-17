@@ -4262,6 +4262,10 @@ export interface CommandDispatchResult {
 }
 /** ``apps/shared/src/slash.ts::parseCommandDispatch`` branches on this. */
 export type DispatchType = 'exec' | 'alias' | 'plugin' | 'send' | 'skill' | 'prefill'
+export interface LearnPromptParams {
+  arg: string
+  profile?: string | null
+}
 export interface SlashExecParams {
   session_id: string
   command: string
@@ -6961,6 +6965,8 @@ export interface RpcMethods {
   'clipboard.paste': { params: ClipboardPasteParams; result: AttachedImageResult }
   /** Run a quick/plugin/bundle/skill/built-in slash command and answer a structured directive. */
   'command.dispatch': { params: CommandDispatchParams; result: CommandDispatchResult }
+  /** Build the built-in /learn prompt without dispatching a command or starting a turn. */
+  'command.learn_prompt': { params: LearnPromptParams; result: CommandDispatchResult }
   /** Canonical registry command for a name or alias. */
   'command.resolve': { params: CommandResolveParams; result: CommandResolveResult }
   /** Categorized slash metadata (registry, quick, plugin, skill) for completion menus. */
@@ -7484,6 +7490,7 @@ export const RPC_METHODS = [
   'client.capabilities',
   'clipboard.paste',
   'command.dispatch',
+  'command.learn_prompt',
   'command.resolve',
   'commands.catalog',
   'complete.path',

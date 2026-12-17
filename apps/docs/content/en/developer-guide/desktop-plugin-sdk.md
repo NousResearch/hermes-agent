@@ -726,6 +726,11 @@ const text = await host.composer.getDraft('sess-1')
 // panels: no visible surface for the address → false, never a broadcast.
 const sent = host.composer.submit('sess-1', 'ship it')
 
+// `submit`'s true only means a composer took the text. When you must know the
+// agent you named accepted it, on the model you showed the user, use
+// submitConfirmed (fresh draft only). See "Confirmed submit" below.
+const out = await host.composer.submitConfirmed('new', '/learn …', { profile, connectionId, model })
+
 // Put the caret in a composer (same addressing). insertText/setDraft already
 // focus a visible surface they paint; use this to return the caret after a
 // plugin popover closes or from a "go to input" keybind.
@@ -738,9 +743,45 @@ host.composer: {
   setDraft(sessionId: string | null, text: string): Promise<boolean>
   insertText(sessionId: string | null, text: string, opts?: { mode?: 'block' | 'inline' | 'prefix' }): Promise<boolean>
   submit(sessionId: string | null, text: string): boolean
+  submitConfirmed(
+    sessionId: 'new',
+    text: string,
+    expect: { profile: string; connectionId: string; model: string },
+    opts?: { timeoutMs?: number }
+  ): Promise<
+    | { status: 'accepted'; runtimeSessionId: string; storedSessionId: string | null }
+    | { status: 'mismatch'; reason: 'route' | 'model'; actual?: { profile?: string; connectionId?: string; model?: string } }
+    | { status: 'unavailable'; reason: 'busy' | 'invalid' | 'no-composer' | 'unsupported-address' }
+    | { status: 'unconfirmed'; reason: 'not-admitted' | 'rejected' | 'delivery-unknown' | 'timeout' }
+  >
   focus(sessionId: string | null): void
 }
 ```
+
+**Confirmed submit.** `submitConfirmed` is the opt-in variant for a plugin that
+hands a chat work on the user's behalf and must report what happened (a "Send to
+/learn" button). It only takes `'new'`, the fresh draft on screen. Send plain text
+or the built-in `/learn` prompt. Other slash commands are refused before dispatch;
+`/learn` bypasses quick commands and plugins with the same name and requires a
+gateway with `command.learn_prompt`. The request resolves exactly once:
+
+- `accepted`: the backend admitted this prompt. The result comes from the
+  send's own admission, never from a busy flag or a new session appearing, so
+  another chat's turn can't fake it.
+- `mismatch`: nothing was sent. The draft's agent (`profile` +
+  `connectionId`, exact, `''` matches only an owner with no connection id) or
+  the model a new chat would be created with is not the one you named. Read
+  `expect` from what you showed the user (`host.state.focusedSessionOwner`,
+  `host.state.model`) and compare `actual` to explain.
+- `unavailable`: nothing was sent. The chat is mid-turn or its reply is
+  paused (a confirmed submit is never steered into a running turn nor queued),
+  no visible fresh-draft composer took it, or the arguments are invalid.
+- `unconfirmed`: the text may have left, but no admission came back (a slash
+  command answered locally, a queued kickoff, a refusal after an uncertain
+  delivery, or `timeoutMs`, default 60 s). It is never retried: tell the user
+  and let them check the chat before sending again.
+
+Plain `submit` is unchanged.
 
 **Arbitration.** Every verb is fail-closed on its address: a request is
 answered only by the mounted composer that owns that session (its tile, or the

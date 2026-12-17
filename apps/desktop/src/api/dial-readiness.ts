@@ -6,6 +6,8 @@ import { type ConnectionState, GatewayTransportError } from '@hermes/shared'
 
 import { TimeoutError } from '@/lib/with-timeout'
 
+import { checkDispatch } from './dispatch-signal'
+
 export const GATEWAY_NOT_CONNECTED_MESSAGE = 'Hermes gateway is not connected'
 
 // A public dial counts its readiness wait inside the shared client's 15 s connect budget, so a
@@ -49,6 +51,7 @@ function createDial(generation: number, ready: boolean): Dial {
 
 export function remainingRequestBudget(deadline: number, signal?: AbortSignal): number {
   signal?.throwIfAborted()
+  checkDispatch(signal)
 
   if (deadline === Number.POSITIVE_INFINITY) { return 0 }
   const remaining = deadline - Date.now()

@@ -7,7 +7,7 @@ import {
 } from '@/store/session-request-router'
 import { knownOwnerForSession } from '@/store/session-states'
 
-import type { GatewayRequest } from './utils'
+import { forwardGatewayRequest, type GatewayRequest } from './utils'
 
 const capturedRequests = new WeakMap<GatewayRequest, SubmissionDestination>()
 
@@ -61,12 +61,12 @@ export function captureSubmissionDestination(
   const connectionAuthority = connectionAuthorityKey()
   const profile = $activeGatewayProfile.get()
 
-  const guardedRequest: GatewayRequest = (method, params, timeoutMs) => {
+  const guardedRequest: GatewayRequest = (method, params, timeoutMs, signal) => {
     if (connectionAuthority !== connectionAuthorityKey() || profile !== $activeGatewayProfile.get()) {
       return Promise.reject(new Error('Submission destination changed; retry from the original session'))
     }
 
-    return timeoutMs === undefined ? request(method, params) : request(method, params, timeoutMs)
+    return forwardGatewayRequest(request, method, params, timeoutMs, signal)
   }
 
   const connection = $connection.get()
@@ -89,10 +89,14 @@ export function captureSubmissionDestination(
     source,
     connectionAuthority,
     connectionMode: connection?.mode,
-    requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
+    // `signal` (a confirmed send's dispatch guard) rides through routing to the wire; absent, the
+    // call keeps its unguarded arity.
+    requestGateway: <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number, signal?: AbortSignal) =>
       typeof owner === 'object' && owner !== null
-        ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)
-        : guardedRequest<T>(method, params, timeoutMs)
+        ? signal === undefined
+          ? requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs)
+          : requestForSessionProfile<T>(owner, guardedRequest, method, params, timeoutMs, signal)
+        : forwardGatewayRequest<T>(guardedRequest, method, params, timeoutMs, signal)
   })
 
   capturedRequests.set(destination.requestGateway, destination)

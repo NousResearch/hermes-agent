@@ -308,6 +308,16 @@ method("command.dispatch", params=CommandDispatchParams, result=CommandDispatchR
        doc="Run a quick/plugin/bundle/skill/built-in slash command and answer a structured directive.")
 
 
+class LearnPromptParams(Params):
+    arg: str
+    # A multiplexed client names the profile whose ``skills.index_desc_limit`` shapes the prompt.
+    profile: str | None = None
+
+
+method("command.learn_prompt", params=LearnPromptParams, result=CommandDispatchResult,
+       doc="Build the built-in /learn prompt without dispatching a command or starting a turn.")
+
+
 class SlashExecParams(Params):
     session_id: str
     command: str

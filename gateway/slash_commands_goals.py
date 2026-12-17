@@ -224,8 +224,18 @@ class GatewayGoalCommandsMixin:
         """Handle /execute — propose, accept, reject or check a plan handoff to a named executor
         (``agent/plan_execution.py``). Accept spawns the executor like /review spawns its reviewer."""
         args = (event.get_command_args() or "").strip()
+        from gateway.config import Platform
         runner: Any = self  # the GatewayRunner this mixin is part of
-        quick_key = (runner._session_key_for_source(event.source) if event.source else None) or ""
+        source = event.source
+        if source is None:
+            return "No chat for this handoff."
+        messaging = source.platform != Platform.LOCAL
+        sender = ""
+        if messaging and source.chat_type != "dm":
+            sender = source.user_id or ""
+            if not sender:
+                return "A verified sender is required for a group handoff."
+        quick_key = runner._session_key_for_source(source) or ""
         if quick_key in runner._running_agents:
             return t("gateway.shared.agent_running_retry_later", command="execute")
         agent = runner._cached_agent_for(quick_key) if quick_key else None
@@ -249,9 +259,9 @@ class GatewayGoalCommandsMixin:
             token = set_current_session_key(quick_key)
             try:
                 if cold_session_id is None:
-                    return execute_for_agent(agent, args, quick_key)
+                    return execute_for_agent(agent, args, quick_key, sender=sender, saved_only=messaging)
                 with cold_review_parent(runner, event.source, quick_key, cold_session_id) as parent:
-                    return execute_for_agent(parent, args, quick_key)
+                    return execute_for_agent(parent, args, quick_key, sender=sender, saved_only=messaging)
             finally:
                 reset_current_session_key(token)
 

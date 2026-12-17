@@ -383,6 +383,8 @@ Credentials resolve exactly like a `delegation.provider` pin (full runtime-provi
 
 ## Planner and executor (`/execute`)
 
+In messaging chats, choose a saved Markdown plan from the workspace’s `.hermes/plans/` directory. In a group, only the participant who proposed a handoff can accept or reject it. Other participants can still see the messages posted to that group. A second acceptance cannot start another executor while the first one is running.
+
 Your chat's model plans; a model you name does the work. Write a plan with `/plan <task>` (it lands in `.hermes/plans/`), read it, then hand it to an executor preset:
 
 ```yaml

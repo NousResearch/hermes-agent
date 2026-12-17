@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
 
 from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +72,7 @@ class Requirement:
 
 
 def _digest(text: str) -> str:
-    return hashlib.sha256(" ".join(text.split()).encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
 def parse_requirements(plan_text: str) -> list[Requirement]:
@@ -101,10 +102,11 @@ class ExecutionRecord:
     claims: list[dict[str, str]] = field(default_factory=list)
     executor_cost: dict[str, Any] = field(default_factory=dict)
     created_at: float = 0.0
+    proposer: str = ""
 
 
 def _store_path(session_id: str) -> Path:
-    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", session_id or "default")
+    safe = _digest(session_id)
     return get_hermes_home() / "plan_executions" / f"{safe}.json"
 
 
@@ -118,10 +120,8 @@ def load_record(session_id: str) -> Optional[ExecutionRecord]:
 
 def save_record(session_id: str, record: ExecutionRecord) -> None:
     path = _store_path(session_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(asdict(record), indent=2), encoding="utf-8")
-    tmp.replace(path)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    atomic_json_write(path, asdict(record), mode=0o600)
 
 
 def find_plan(cwd: Path, arg: str) -> Path:
@@ -173,6 +173,14 @@ def _parse_propose_args(arg: str) -> tuple[str, str]:
     return " ".join(rest), executor
 
 
+def _read_plan(ctx: ExecuteContext, plan: Path) -> str:
+    if ctx.saved_only:
+        directory = ctx.cwd.resolve() / ".hermes" / "plans"
+        if plan.resolve().parent != directory or plan.suffix.lower() != ".md" or plan.is_symlink():
+            raise ValueError("In messaging chats, choose a saved Markdown plan from .hermes/plans/.")
+    return plan.read_text(encoding="utf-8-sig")
+
+
 def _propose(ctx: ExecuteContext, arg: str) -> str:
     plan_arg, executor = _parse_propose_args(arg)
     presets = executor_presets(ctx.config)
@@ -186,7 +194,7 @@ def _propose(ctx: ExecuteContext, arg: str) -> str:
     if executor not in presets:
         raise ValueError(f"Unknown executor '{executor}'. Configured: {', '.join(sorted(presets))}")
     plan = find_plan(ctx.cwd, plan_arg)
-    text = plan.read_text(encoding="utf-8-sig")
+    text = _read_plan(ctx, plan)
     requirements = parse_requirements(text)
     if not requirements:
         raise ValueError(f"{plan} has no list items to check off, so nothing could be verified. "
@@ -194,7 +202,7 @@ def _propose(ctx: ExecuteContext, arg: str) -> str:
     record = ExecutionRecord(
         plan_path=str(plan), plan_digest=_digest(text), requirements=[asdict(r) for r in requirements],
         executor=executor, executor_route={k: v for k, v in presets[executor].items() if k != "api_key"},
-        planner_route=dict(ctx.planner_route), created_at=time.time())
+        planner_route=dict(ctx.planner_route), created_at=time.time(), proposer=ctx.proposer)
     save_record(ctx.session_id, record)
     lines = [
         f"Proposed: run {plan.name} on executor '{executor}' ({_route_label(record.executor_route)}).",
@@ -221,7 +229,7 @@ def _require(ctx: ExecuteContext) -> ExecutionRecord:
 
 def _reject(ctx: ExecuteContext, _arg: str) -> str:
     record = _require(ctx)
-    if record.state != "proposed":
+    if record.state not in ("proposed", "failed"):
         raise ValueError(f"Nothing to reject: the handoff is {record.state}.")
     record.state = "rejected"
     save_record(ctx.session_id, record)
@@ -247,7 +255,7 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
     if record.state not in ("proposed", "failed"):
         raise ValueError(f"Nothing to accept: the handoff is {record.state}.")
     plan = Path(record.plan_path)
-    text = plan.read_text(encoding="utf-8-sig")
+    text = _read_plan(ctx, plan)
     if _digest(text) != record.plan_digest:
         raise ValueError(f"{plan.name} changed after it was proposed. Review it and propose again with "
                          f"/execute {plan.name} --with {record.executor}.")
@@ -378,7 +386,7 @@ def _status(ctx: ExecuteContext, _arg: str) -> str:
     if record.state in ("proposed", "rejected"):
         return "\n".join(head)
     try:
-        plan_text: Optional[str] = plan.read_text(encoding="utf-8-sig")
+        plan_text: Optional[str] = _read_plan(ctx, plan)
     except OSError:
         plan_text = None
     return "\n".join(head + ["Requirements:"] + claim_report(record, plan_text) + _cost_lines(record, ctx.chat_usage()))
@@ -394,6 +402,8 @@ class ExecuteContext:
     spawn: Callable[..., dict[str, Any]]
     lookup: Callable[[str], Optional[dict[str, Any]]]
     chat_usage: Callable[[], Mapping[str, Any]] = dict
+    proposer: str = ""
+    saved_only: bool = False
 
 
 _VERBS: dict[str, Callable[[ExecuteContext, str], str]] = {
@@ -403,20 +413,42 @@ _VERBS: dict[str, Callable[[ExecuteContext, str], str]] = {
 
 def run_execute_command(ctx: ExecuteContext, arg: str) -> str:
     """Dispatch ``/execute`` text. Errors a user can act on come back as text, not exceptions."""
-    arg = (arg or "").strip()
+    if not ctx.session_id:
+        return "Send a message first: /execute needs an existing chat."
+    from gateway.status import _try_acquire_file_lock
+    path = _store_path(ctx.session_id)
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with path.with_suffix(".lock").open("a+", encoding="utf-8") as lock:
+            if not _try_acquire_file_lock(lock):
+                return "A handoff update is in progress in this chat. Check /execute status before retrying."
+            return _run_locked(ctx, (arg or "").strip())
+    except OSError:
+        logger.debug("Plan handoff I/O failed", exc_info=True)
+        return "Could not read or save this handoff. Check the plan and /execute status before retrying."
+
+
+def _run_locked(ctx: ExecuteContext, arg: str) -> str:
     verb, _, rest = arg.partition(" ")
     handler = _VERBS.get(verb.lower())
+    previous = load_record(ctx.session_id)
+    if previous and previous.proposer != ctx.proposer and (handler or not arg or previous.state in ("proposed", "running")):
+        return "This handoff belongs to another participant. Ask them to finish or reject it first."
     try:
         if handler is not None:
             return handler(ctx, rest)
         if not arg:
             return _status(ctx, "") if load_record(ctx.session_id) else USAGE
+        if previous and previous.state == "running":
+            _status(ctx, "")
+            if _require(ctx).state == "running":
+                return "An executor is still running in this chat. Check /execute status before starting another."
         return _propose(ctx, arg)
     except ValueError as exc:
         return str(exc)
 
 
-def execute_for_agent(agent: Any, arg: str, session_key: Optional[str]) -> str:
+def execute_for_agent(agent: Any, arg: str, session_key: Optional[str], *, sender: str = "", saved_only: bool = False) -> str:
     """``/execute`` for a live chat agent, from any surface: the session's own workspace and profile config.
 
     ``session_key`` is the surface's key for the session's terminal cwd record (``""`` = the CLI's default)."""
@@ -425,6 +457,8 @@ def execute_for_agent(agent: Any, arg: str, session_key: Optional[str]) -> str:
     from hermes_cli.config import load_config_readonly
     from hermes_cli.init_command import _resolve_session_cwd
     ctx = context_for_agent(agent, Path(_resolve_session_cwd(session_key)), load_config_readonly() or {})
+    ctx.proposer = _digest(sender) if sender else ""
+    ctx.saved_only = saved_only
     return run_execute_command(ctx, arg)
 
 

@@ -31,6 +31,29 @@ def _write_plan(tmp_path, text=PLAN):
     return plans / "2026-12-14_120000-greet.md"
 
 
+def test_accept_is_exclusive_and_bound_to_exact_plan_and_session(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    plan = _write_plan(tmp_path)
+    ctx, calls = _ctx(tmp_path)
+    ctx = replace(ctx, session_id="chat:1")
+    run_execute_command(ctx, "--with fast")
+    plan.write_text(PLAN.replace("Add greet", "Add  greet"), encoding="utf-8")
+    assert "changed" in run_execute_command(ctx, "accept")
+    assert not calls
+    assert load_record("chat_1") is None
+    run_execute_command(ctx, "--with fast")
+
+    def dispatch(**kwargs):
+        # A second window accepts while the first dispatch has not returned yet.
+        assert "in progress" in run_execute_command(ctx, "accept")
+        return ctx.spawn(**kwargs)
+
+    assert "started" in run_execute_command(replace(ctx, spawn=dispatch), "accept")
+    assert "running" in run_execute_command(ctx, "--with fast")
+    assert "running" in run_execute_command(ctx, "accept")
+    assert len(calls) == 1
+
+
 def test_changed_executor_destination_requires_a_new_proposal(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
     _write_plan(tmp_path)

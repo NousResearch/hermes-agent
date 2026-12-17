@@ -13,6 +13,8 @@ from unittest.mock import MagicMock
 import pytest
 
 from agent.subagents import background as ad
+from gateway.config import Platform
+from gateway.session import SessionSource
 from terminal_backends.process_registry import process_registry
 
 SESSION_KEY = "agent:main:local:dm:planner"
@@ -59,7 +61,7 @@ def _runner(cached):
 
 
 class _Event:
-    source = object()
+    source = SessionSource(platform=Platform.LOCAL, chat_id="planner")
 
     def __init__(self, args):
         self._args = args

@@ -16,7 +16,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from scripts.bundles import native
+from scripts.bundles import language_packs, native
+from tests.scripts.test_bundle_language_packs import _commit, _pack_files, _payload
 
 
 def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_path, monkeypatch):
@@ -50,8 +51,12 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
     else:
         shutil.copytree(Path(sys._base_executable).resolve().parents[1],
                         source_python.parents[1], dirs_exist_ok=True)
-    repo = tmp_path / "repo"
-    repo.mkdir()
+    # Exercise the real pinned fetch and staging without contacting GitHub.
+    pack_repo = tmp_path / "pack"
+    pack_files = _pack_files()
+    repo = _payload(tmp_path, _commit(pack_repo, pack_files))
+    monkeypatch.setattr(language_packs, "stage_language_packs",
+                        partial(language_packs.stage_language_packs, remote=str(pack_repo)))
     source = Path(__file__).resolve().parents[2]
     shutil.copytree(source / "pm", repo / "pm", ignore=shutil.ignore_patterns("__pycache__"))
     (repo / "hermes_cli").mkdir()
@@ -92,7 +97,7 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
 
     from scripts.build.inputs import RESOURCE_ENV
     for name in RESOURCE_ENV:
-        (repo / name).mkdir()
+        (repo / name).mkdir(exist_ok=True)
         (repo / name / "asset").write_text("required", encoding="utf-8")
     (repo / "entry.py").write_text("import bundle_probe\ndef main(): print(bundle_probe.__version__); return 7\n", encoding="utf-8")
     uv = shutil.which("uv")
@@ -248,6 +253,8 @@ def test_bundle_stages_git_tree_and_runs_native_children_before_manifest(tmp_pat
         assert native.finish_native(prepared, {"web": frontend, "webapp": webapp}) == 0
     assert (output / "hermes-agent/hermes_cli/web_dist/index.html").read_text() == "store web"
     assert (output / "hermes-agent/apps/desktop/dist-webapp/index.html").read_text() == "store webapp"
+    staged = output / "hermes-agent" / language_packs.DESTINATION
+    assert (staged / "locales/de.yaml").read_text(encoding="utf-8") == pack_files["locales/de.yaml"]
     assert calls[0]["all_extras"] is True
     assert calls[0]["cache"] == tmp_path / "cache"
     assert (output / "hermes-agent/pyproject.toml").is_file()

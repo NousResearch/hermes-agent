@@ -106,9 +106,26 @@ def _log_view(units: list[dict]) -> str:
                      for u in units if isinstance(u, dict)) or "nothing"
 
 
-def _idle(runner) -> bool:
-    """No awaitable foreground work and no background work that will deliver a turn later."""
-    return runner._awaitable_work_count() <= 0 and not background_units(runner)
+def unavailable_platforms(runner) -> list[str]:
+    """Enabled platforms currently down without an adapter or in a fatal state (#168535)."""
+    names: set[str] = set()
+    for key in getattr(runner, "_unavailable_platform_keys", None) or ():
+        if key:
+            names.add(str(key))
+    for platform, info in (getattr(runner, "_failed_platforms", None) or {}).items():
+        if isinstance(info, dict) and info.get("adapter") is None and not info.get("paused"):
+            names.add(getattr(platform, "value", str(platform)))
+    for name in getattr(runner, "_primary_blocked_platforms", None) or ():
+        if name:
+            names.add(str(name))
+    return sorted(names)
+
+
+def _idle(runner, *, ignore_background: bool = False) -> bool:
+    """No awaitable foreground work and (unless an outage skips it) no background work."""
+    if runner._awaitable_work_count() > 0:
+        return False
+    return True if ignore_background else not background_units(runner)
 
 
 def _restart_ingress_adapters(runner) -> list:
@@ -186,7 +203,8 @@ async def _try_idle_cutover(runner) -> bool:
         # The fresh verdict reads every adapter's buffers, not only the settled ones.
         if (getattr(runner, "_stop_task", None) is not None or runner._restart_force_event.is_set()
                 or _ingress_recovering(runner) or adapters != _restart_ingress_adapters(runner)
-                or not _idle(runner) or any_buffered_input(runner, admitted=_admitted_turn_keys(runner))):
+                or not _idle(runner, ignore_background=bool(unavailable_platforms(runner)))
+                or any_buffered_input(runner, admitted=_admitted_turn_keys(runner))):
             return False
         runner._draining = committed = True
         return True
@@ -200,26 +218,67 @@ async def _try_idle_cutover(runner) -> bool:
 
 
 async def await_idle(runner) -> bool:
-    """Keep serving until the gateway is idle (True) or a force arrives (False).
+    """Keep serving until the gateway is idle (True) or a force/outage cap arrives (False).
 
     ``agent.restart_after_turn_timeout`` is a warning interval: each time it elapses with work
     still live, a WARNING names every unit and the wait continues. Wedged chat turns (no activity
     past ``agent.gateway_timeout``) and restart-safe external cron runs never hold it.
+
+    When an enabled platform has no adapter or is fatal (``unavailable_platforms``), the restart
+    itself is what repairs the outage (#168535): log a WARNING immediately, do not wait on
+    background delegations, and cap any foreground-turn wait at ``agent.restart_drain_timeout``.
     """
     force = getattr(runner, "_restart_force_event", None)
     if force is None:
         force = runner._restart_force_event = asyncio.Event()
-    if _idle(runner) or force.is_set():
-        return not force.is_set()
+    if force.is_set():
+        return False
+    outage = unavailable_platforms(runner)
+    if _idle(runner, ignore_background=bool(outage)):
+        if outage and background_units(runner):
+            logger.warning(
+                "Restart wait would prolong a platform outage (%s unavailable); not waiting on "
+                "background work: %s",
+                ", ".join(outage), _log_view(runner._describe_active_work()),
+            )
+        return True
     warn_every = float(getattr(runner, "_restart_after_turn_timeout", 0.0) or 0.0)
-    logger.info("Restart requested; waiting for idle while serving normally (warn after %.0fs): %s",
-                warn_every, _log_view(runner._describe_active_work()))
+    drain_cap = max(0.0, float(getattr(runner, "_restart_drain_timeout", 0.0) or 0.0))
     loop = asyncio.get_running_loop()
     started = loop.time()
+    outage_deadline: float | None = None
+    if outage:
+        outage_deadline = started + drain_cap
+        logger.warning(
+            "Restart wait is prolonging a platform outage (%s unavailable); not waiting on "
+            "background work and capping wait at %.0fs: %s",
+            ", ".join(outage), drain_cap, _log_view(runner._describe_active_work()),
+        )
+    else:
+        logger.info("Restart requested; waiting for idle while serving normally (warn after %.0fs): %s",
+                    warn_every, _log_view(runner._describe_active_work()))
     next_warn = started + warn_every
     last_status = 0.0
-    while not _idle(runner):
+    while True:
+        outage = unavailable_platforms(runner)
         now = loop.time()
+        if outage and outage_deadline is None:
+            outage_deadline = now + drain_cap
+            logger.warning(
+                "Restart wait is prolonging a platform outage (%s unavailable); not waiting on "
+                "background work and capping wait at %.0fs: %s",
+                ", ".join(outage), drain_cap, _log_view(runner._describe_active_work()),
+            )
+        elif not outage and outage_deadline is not None:
+            outage_deadline = None
+        if _idle(runner, ignore_background=bool(outage)):
+            break
+        if outage_deadline is not None and now >= outage_deadline:
+            logger.warning(
+                "Restart outage wait cap (%.0fs) reached while %s unavailable; proceeding to stop: %s",
+                drain_cap, ", ".join(outage), _log_view(runner._describe_active_work()),
+            )
+            return False
         if now >= next_warn:
             logger.warning(
                 "Restart still waiting after %.0fs; live work is NOT interrupted (only a forced "
@@ -228,8 +287,11 @@ async def await_idle(runner) -> bool:
         if now - last_status >= _STATUS_EVERY_S:
             runner._scale_to_zero_status("draining", "restart wait: status mark failed")
             last_status = now
+        poll_timeout = _POLL_S
+        if outage_deadline is not None:
+            poll_timeout = min(_POLL_S, max(0.0, outage_deadline - now))
         try:
-            await asyncio.wait_for(force.wait(), timeout=_POLL_S)
+            await asyncio.wait_for(force.wait(), timeout=poll_timeout)
         except TimeoutError:
             continue
         logger.warning("Forced restart: stopping now and interrupting: %s", _log_view(runner._describe_active_work()))

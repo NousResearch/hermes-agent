@@ -73,12 +73,12 @@ _BACKEND_PLACES = {
     "modal": Place.CLOUD, "daytona": Place.CLOUD, "vercel_sandbox": Place.CLOUD,
 }
 # Tools that run on the session's terminal backend.
-HOST_TOOLS = frozenset({"terminal", "process", "execute_code", "read_file", "write_file", "patch", "search_files"})
+HOST_TOOLS = frozenset({"terminal", "process_manage", "execute_code", "read_file", "write_file", "patch", "search_files"})
 # Tools that only touch Hermes's own state in this process: no step of their own.
 _IN_PROCESS_TOOLS = frozenset({
-    "todo", "memory", "clarify", "session_search", "skill_view", "skills_list", "skill_manage", "delegate_task",
+    "todo_list", "memory", "clarify", "session_search", "skill_view", "skills_list", "skill_manage", "delegate_task",
 })
-_WEB_PREFIXES = ("web_", "browser_")
+_BROWSER_PLACES = {"local": Place.DEVICE, "cloud": Place.CLOUD}
 
 
 @dataclass
@@ -101,6 +101,8 @@ class Step:
 class _Ledger:
     steps: OrderedDict[tuple, Step] = field(default_factory=OrderedDict)
     children: list[str] = field(default_factory=list)
+    observed_tools: int = 0
+    browser_routes: OrderedDict[str, str] = field(default_factory=OrderedDict)
 
 
 @dataclass(frozen=True)
@@ -191,7 +193,19 @@ def note_unseen_failure(agent: Any, result: dict, retry: bool) -> bool:
     return retry
 
 
-def note_tool_place(agent: Any, tool_name: str, args: dict, task_id: str) -> None:
+def note_browser_route(backend: str) -> None:
+    """Keep the actual browser choice across parallel tool completion, never a configured default."""
+    from approval.context import _approval_session_id, _approval_tool_call_id
+    sid, call_id = _approval_session_id.get(), _approval_tool_call_id.get()
+    if sid and call_id:
+        with _lock:
+            routes = _ledger(sid).browser_routes
+            routes[call_id] = backend
+            if len(routes) > 512:
+                routes.popitem(last=False)
+
+
+def note_tool_place(agent: Any, tool_name: str, args: dict, task_id: str, call_id: str = "") -> None:
     """One tool call *agent* ran: a host tool's terminal backend (``device="user"`` is the user's computer),
     else the kind of service the tool reaches."""
     backend = None
@@ -201,7 +215,11 @@ def note_tool_place(agent: Any, tool_name: str, args: dict, task_id: str) -> Non
         else:
             from terminal_backends.workspace_paths import _terminal_env_type_for_task  # health: allow PLC0415 -- terminal backends import the tools layer
             backend = _terminal_env_type_for_task(task_id or "default")
-    note_tool_call(str(getattr(agent, "session_id", "") or ""), tool_name, backend)
+    sid = str(getattr(agent, "session_id", "") or "")
+    if sid and tool_name == "browser_exec":
+        with _lock:
+            backend = _ledger(sid).browser_routes.pop(call_id, None)
+    note_tool_call(sid, tool_name, backend)
 
 
 def tool_step(tool_name: str, backend: Optional[str]) -> Optional[tuple[str, str, Place]]:
@@ -211,21 +229,29 @@ def tool_step(tool_name: str, backend: Optional[str]) -> Optional[tuple[str, str
     if tool_name in HOST_TOOLS:
         name = (backend or "").lower()
         return ("tools", name, _BACKEND_PLACES.get(name, Place.UNKNOWN)) if name else ("tools", "", Place.UNKNOWN)
-    if tool_name.startswith(_WEB_PREFIXES):
+    if tool_name == "browser_exec":
+        return ("web", tool_name, _BROWSER_PLACES.get(backend or "", Place.UNKNOWN))
+    if tool_name.startswith("web_"):
         return ("web", tool_name, Place.CLOUD)
     return ("other", tool_name, Place.UNKNOWN)
 
 
-def note_tool_call(session_id: str, tool_name: str, backend: Optional[str] = None) -> None:
+def note_tool_call(session_id: str, tool_name: str, backend: Optional[str] = None, *, nested: bool = False) -> None:
     """One tool call for *session_id*; *backend* is the terminal backend a host tool ran on."""
-    if not session_id or (step := tool_step(tool_name, backend)) is None:
+    if not session_id:
         return
-    kind, name, place = step
+    step = tool_step(tool_name, backend)
     with _lock:
-        steps = _ledger(session_id).steps
-        entry = steps.get((kind, "", name, ""))
+        ledger = _ledger(session_id)
+        # In-process tools have transcript rows but no destination. Nested calls have the reverse.
+        if not nested:
+            ledger.observed_tools += 1
+        if step is None:
+            return
+        kind, name, place = step
+        entry = ledger.steps.get(step)
         if entry is None:
-            entry = steps[(kind, "", name, "")] = Step(kind=kind, name=name, host="", place=place)
+            entry = ledger.steps[step] = Step(kind=kind, name=name, host="", place=place)
         entry.calls += 1
 
 
@@ -270,9 +296,10 @@ def receipt(session_id: str, *, transcript_model_calls: int = 0, transcript_tool
     with _lock:
         steps = _collect(session_id)
         own = _ledgers.get(session_id)
+        seen_tools = own.observed_tools if own else 0
         own_steps = list(own.steps.values()) if own is not None else []
     seen_model = sum(s.calls for s in own_steps if s.kind == "planner")
-    seen_tools = sum(s.calls for s in own_steps if s.kind in {"tools", "web", "other"})
+
     model_gap = max(0, transcript_model_calls - seen_model)
     tool_gap = max(0, transcript_tool_calls - seen_tools)
     return Receipt(steps=tuple(steps), unrecorded_model_calls=model_gap, unrecorded_tool_calls=tool_gap,

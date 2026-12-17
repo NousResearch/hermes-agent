@@ -90,3 +90,38 @@ def test_failed_paid_attempt_stays_visible_without_a_charge_and_unrecorded_work_
     rec = session_receipt(local, history)
     assert (rec.unrecorded_model_calls, rec.unrecorded_tool_calls, rec.verdict) == (1, 1, Verdict.UNKNOWN)
     assert session_receipt(local, history[:2]).verdict is Verdict.LOCAL
+
+
+def test_observed_internal_tools_and_nested_web_calls_do_not_distort_transcript_coverage():
+    from agent.tool_executor import _ToolCallRef, _emit_tool_complete_and_risk
+
+    sid = _sid()
+    agent = SimpleNamespace(session_id=sid, tool_complete_callback=None)
+    for name in ("process_manage", "todo_list", "memory", "delegate_task"):
+        ref = _ToolCallRef(name, {"device": "user"}, sid, _sid(), [])
+        _emit_tool_complete_and_risk(agent, ref, "ok", None, False)
+    observed = receipt(sid, transcript_tool_calls=4)
+    assert observed.verdict is Verdict.LOCAL and observed.unrecorded_tool_calls == 0
+    note_tool_call(sid, "web_search", nested=True)
+    after = receipt(sid, transcript_tool_calls=5)
+    assert after.verdict is Verdict.CLOUD and after.unrecorded_tool_calls == 1
+
+
+def test_browser_location_requires_a_route_not_a_tool_prefix():
+    from agent.where_ran import note_browser_route, note_tool_place
+    from approval.context import reset_current_observability_context, set_current_observability_context
+
+    sid = _sid()
+    agent = SimpleNamespace(session_id=sid)
+    for backend in ("local", "cloud"):
+        tokens = set_current_observability_context(session_id=sid, tool_call_id=backend)
+        try:
+            note_browser_route(backend)
+        finally:
+            reset_current_observability_context(tokens)
+    note_tool_place(agent, "browser_exec", {}, sid, "local")
+    assert receipt(sid).verdict is Verdict.LOCAL
+    note_tool_place(agent, "browser_exec", {}, sid, "unresolved")
+    assert receipt(sid).verdict is Verdict.UNKNOWN
+    note_tool_place(agent, "browser_exec", {}, sid, "cloud")
+    assert receipt(sid).verdict is Verdict.CLOUD

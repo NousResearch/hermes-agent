@@ -1074,7 +1074,7 @@ def _emit_tool_complete_and_risk(agent, ref: _ToolCallRef, result, risk_metadata
     """Fire ``tool_complete_callback`` (unless blocked) then the ``tool.output_risk`` projection; a call
     that ran goes on the session's "where it ran" receipt."""
     if not blocked:
-        note_tool_place(agent, ref.name, ref.args, ref.task_id)
+        note_tool_place(agent, ref.name, ref.args, ref.task_id, ref.call_id)
     if not blocked and agent.tool_complete_callback:
         try:
             display_args = _redact_tool_args_for_display(ref.name, ref.args) or ref.args

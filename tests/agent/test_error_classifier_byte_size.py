@@ -184,10 +184,15 @@ def test_explicit_token_cap_400_is_context_overflow(message):
     "Response payload too large",
     "Response: body size exceeds 50331648 bytes",
     "Response content-length exceeds 50331648 bytes",
+    "Response content-length exceeds the limit of 50331648 bytes",
+    "Response content-length 50331649 exceeds 50331648 bytes",
     "Response  decoded body exceeds 50331648 bytes",
 ])
 def test_response_size_does_not_trigger_request_compression(message, status):
-    assert not classify_api_error(_APIError(message, status_code=status)).should_compress
+    for count in (1, 100):
+        assert not classify_api_error(_APIError(message, status_code=status), num_messages=count).should_compress
+    token = message + "; prompt is too long"
+    assert classify_api_error(_APIError(token, status_code=status)).reason == FailoverReason.context_overflow
     mixed = message + "; request body too large"
     assert classify_api_error(_APIError(mixed, status_code=status)).reason == FailoverReason.payload_too_large
 

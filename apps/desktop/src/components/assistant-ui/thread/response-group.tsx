@@ -259,6 +259,8 @@ export const ResponseMessages = memo(
  * notice) joins the section, but the turn it wakes is new work. Each stretch
  * between deliveries folds on its own, so the answer written before a delivery
  * stays visible, and the stretches share the section's one "Worked for" line.
+ * A reply behind a hidden prompt (ChatMessage.afterHiddenPrompt) starts a
+ * stretch the same way: its prompt draws no row, but it is another turn.
  */
 export function responseTurnWorkFoldSignature(
   messages: ThreadMessages,
@@ -286,6 +288,10 @@ export function responseTurnWorkFoldSignature(
     // Live, nothing folds: every thought and tool call stays its own row.
     if (id === tail || message.status?.type === 'running') {
       return ''
+    }
+
+    if (message.metadata?.custom?.afterHiddenPrompt === true) {
+      stretches.push({ rows: [], start: message })
     }
 
     stretches

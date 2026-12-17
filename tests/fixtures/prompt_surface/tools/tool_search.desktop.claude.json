@@ -8,7 +8,7 @@
         "type": "integer"
       },
       "queries": {
-        "description": "One query per capability: service + action + object keywords (e.g. ['gmail send email', 'github create issue']), never a question; every word must match tool text. Searched in parallel.",
+        "description": "One query per capability. App or server name if you know it, plus action and object. Extra words are fine.",
         "items": {
           "type": "string"
         },

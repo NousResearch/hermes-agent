@@ -4,6 +4,7 @@
     "cli",
     "tui",
     "desktop",
+    "mobile",
     "features/webapp-auth",
     "bot-mode",
     "windows-native",

@@ -35,7 +35,7 @@ from tools.fal_common import (
     _normalize_fal_queue_url_format, submit_managed_fal_with_rate_limit_retry, wait_fal_queue_result,
 )
 from tools.image_generation_catalog import (
-    DEFAULT_ASPECT_RATIO, DEFAULT_MODEL, FAL_MODELS, UPSCALER_CREATIVITY, UPSCALER_DEFAULT_PROMPT,
+    DEFAULT_ASPECT_RATIO, DEFAULT_MODEL, FAL_MODELS, UPSCALER_CREATIVITY, UPSCALER_DEFAULT_PROMPT, current_model_id,
     UPSCALER_FACTOR, UPSCALER_GUIDANCE_SCALE, UPSCALER_MODEL, UPSCALER_NEGATIVE_PROMPT,
     UPSCALER_NUM_INFERENCE_STEPS, UPSCALER_RESEMBLANCE, UPSCALER_SAFETY_CHECKER, VALID_ASPECT_RATIOS,
 )
@@ -171,8 +171,10 @@ def _read_image_gen_key(key: str) -> Optional[str]:
 
 
 def _read_configured_image_model():
-    """``image_gen.model`` from config.yaml, or None."""
-    return _read_image_gen_key("model")
+    """``image_gen.model`` from config.yaml (a retired FAL id read as its current one), or None."""
+    model_id = _read_image_gen_key("model")
+    current = current_model_id(model_id)
+    return model_id if current != model_id and _plugin_provider_name() else current
 
 
 def _read_configured_image_provider():
@@ -199,7 +201,7 @@ def _plugin_provider_name() -> Optional[str]:
 def _resolve_fal_model() -> tuple:
     """Return ``(model_id, meta)`` for the configured FAL model, falling back to DEFAULT_MODEL (warned) when unknown."""
     # FAL_IMAGE_MODEL is an undocumented escape hatch (backward-compat for tests/scripts).
-    model_id = _read_image_gen_key("model") or os.getenv("FAL_IMAGE_MODEL", "").strip()
+    model_id = current_model_id(_read_image_gen_key("model") or os.getenv("FAL_IMAGE_MODEL"))
     if model_id and model_id not in FAL_MODELS:
         logger.warning("Unknown FAL model '%s' in config; falling back to %s", model_id, DEFAULT_MODEL)
         model_id = None
@@ -207,8 +209,7 @@ def _resolve_fal_model() -> tuple:
     return model_id, FAL_MODELS[model_id]
 
 
-_SIZE_KEY_BY_STYLE = {"image_size_preset": "image_size", "gpt_literal": "image_size",
-                      "aspect_ratio": "aspect_ratio"}
+_SIZE_KEY_BY_STYLE = {"image_size_preset": "image_size", "aspect_ratio": "aspect_ratio"}
 
 
 def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=None) -> dict[str, Any]:
@@ -433,6 +434,7 @@ def image_generate_tool(
     silently so callers survive model switches). Returns JSON ``{"success", "image", "modality",
     "error", "error_type"}``.
     """
+    fal_model = current_model_id(fal_model)
     if fal_model in FAL_MODELS:
         model_id, meta = fal_model, FAL_MODELS[fal_model]
     else:
@@ -847,14 +849,9 @@ def _active_image_capabilities() -> dict[str, Any]:
     Fail-closed: an undeclared capability is advertised as absent.
     """
     info: dict[str, Any] = dict(_NO_CAPABILITIES)
-    configured_provider = _read_configured_image_provider()
+    # Same selection as _handle_image_generate: a managed FAL model ("nous" + FAL id) is served by FAL.
     managed = _managed_model_plugin()
-    if managed is not None:
-        plugin_name = managed[0]
-    elif configured_provider and configured_provider != "fal":
-        plugin_name = configured_provider
-    else:
-        plugin_name = None
+    plugin_name = managed[0] if managed is not None else _plugin_provider_name()
     if plugin_name:
         try:
             provider = _get_plugin_provider(plugin_name)

@@ -14,6 +14,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -21,7 +22,7 @@ from typing import Any, Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from agent.redact import redact_sensitive_text
-from cron.executions import _owner_is_live, _process_start_time
+from cron.executions import _owner_is_live, _process_start_time, touch_execution_progress
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
@@ -408,6 +409,20 @@ def _terminalize_wait_timeout(execution_id: str) -> str:
     return str(row["error"] or f"delivery {row['status']}")
 
 
+def enqueue_worker_delivery(execution_id: str, job: dict, content: str, *, for_failure: bool,
+                            target_count: int) -> Optional[str]:
+    # Keep the queue pickup budget separate from sequential per-target attachment sends.
+    from cron.scheduler_script import _media_send_timeout_for
+    from gateway.platforms.base import BasePlatformAdapter
+
+    media, _ = BasePlatformAdapter.extract_media(content)
+    if not media:
+        return enqueue_and_wait(execution_id, job, content, for_failure=for_failure)
+    uploads = sum(_media_send_timeout_for(path) for path, _ in BasePlatformAdapter.filter_media_delivery_paths(media))
+    return enqueue_and_wait(execution_id, job, content, for_failure=for_failure,
+                            upload_timeout=target_count * uploads)
+
+
 def enqueue_and_wait(
     execution_id: str,
     job: dict,
@@ -415,6 +430,7 @@ def enqueue_and_wait(
     *,
     for_failure: bool = False,
     timeout: Optional[float] = None,
+    upload_timeout: float = 0.0,
 ) -> Optional[str]:
     """Queue delivery and wait for a gateway's terminal at-most-once outcome."""
     queued = enqueue(execution_id, job, content, for_failure=for_failure)
@@ -425,11 +441,29 @@ def enqueue_and_wait(
     wait_timeout = (
         DEFAULT_DELIVERY_WAIT_TIMEOUT_SECONDS if timeout is None else max(0.0, timeout)
     )
+    next_stamp = 0.0
+
     def _terminal_row() -> Optional[dict]:
+        nonlocal next_stamp
         row = get_status(execution_id)
+        # Only the owning worker can stamp the execution. Keep it live during a bounded
+        # multi-upload wait; the gateway's claim and the job heartbeat do not refresh it.
+        if row and row["status"] == "delivering" and time.monotonic() >= next_stamp:
+            next_stamp = time.monotonic() + 60
+            try:
+                touch_execution_progress(execution_id)
+            except Exception:
+                logger.debug("Cron delivery %s: progress stamp failed", execution_id, exc_info=True)
         return row if row and row["status"] in _TERMINAL else None
 
     row = poll_until(_terminal_row, wait_timeout, 1.0)
+    if row is None and upload_timeout > 0:
+        # An offline gateway still gets only the normal pickup window. A pending row
+        # stays queued; never fence a claim racing this last read.
+        current = get_status(execution_id)
+        if current and current["status"] == "pending":
+            return None
+        row = poll_until(_terminal_row, upload_timeout, 1.0)
     if row is None:
         return _terminalize_wait_timeout(execution_id) or None
     return None if row["status"] in {"delivered", "suppressed"} else str(

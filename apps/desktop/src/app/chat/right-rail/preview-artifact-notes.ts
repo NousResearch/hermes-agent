@@ -32,13 +32,24 @@ export interface ArtifactNoteRect {
   y: number
 }
 
+export interface ArtifactNoteScroll {
+  x: number
+  y: number
+}
+
 export interface ArtifactNotePick {
   kind: ArtifactNoteKind
-  /** Short CSS-ish path of the picked element (element/text picks). */
+  /**
+   * Shortest CSS path that matches only the picked node (element/text picks).
+   * Identical siblings carry `:nth-of-type(n)`, so they never share a label.
+   */
   label: string
   /** Selected text (text picks only). */
   quote: string
+  /** Viewport-relative box of the pick. */
   rect: ArtifactNoteRect
+  /** Document scroll offset when an area was drawn (area picks only). */
+  scroll?: ArtifactNoteScroll
 }
 
 export interface ArtifactNote extends ArtifactNotePick {
@@ -88,6 +99,16 @@ function readRect(value: unknown): ArtifactNoteRect | null {
   }
 }
 
+function readScroll(value: unknown): ArtifactNoteScroll | null {
+  if (!value || typeof value !== 'object') {
+    return null
+  }
+
+  const row = value as Record<string, unknown>
+
+  return finite(row.x) && finite(row.y) ? { x: Math.round(row.x), y: Math.round(row.y) } : null
+}
+
 const KINDS = new Set<ArtifactNoteKind>(['area', 'element', 'text'])
 
 /** Judge one inbound frame message against the currently mounted channel. */
@@ -128,7 +149,13 @@ export function validateArtifactNoteMessage(
     return { ok: false, reason: 'malformed' }
   }
 
-  return { ok: true, pick: { kind, label, quote: kind === 'text' ? quote : '', rect } }
+  if (kind !== 'area') {
+    return { ok: true, pick: { kind, label, quote: kind === 'text' ? quote : '', rect } }
+  }
+
+  const scroll = readScroll(row.scroll)
+
+  return scroll ? { ok: true, pick: { kind, label: '', quote: '', rect, scroll } } : { ok: false, reason: 'malformed' }
 }
 
 export const createArtifactNoteNonce = () => randomUuid()
@@ -139,6 +166,11 @@ export const createArtifactNoteNonce = () => randomUuid()
  * element, a non-empty selection picks text, Shift+drag picks an area. The
  * script removes its own element so later page code cannot read the nonce
  * from the DOM.
+ *
+ * Element labels walk up from the target until the path matches exactly one
+ * node (or an id anchors it); a segment with same-tag siblings carries
+ * `:nth-of-type(n)`, so two identical cards never yield the same label. Area
+ * picks carry the document scroll offset, since their rect is viewport-relative.
  */
 export function artifactNotePickerScript(nonce: string, hash: string): string {
   const meta = JSON.stringify({ hash, nonce, type: ARTIFACT_NOTE_MESSAGE })
@@ -149,17 +181,27 @@ export function artifactNotePickerScript(nonce: string, hash: string): string {
     meta.replace(/</g, '\\u003c') +
     ';' +
     'try{document.currentScript&&document.currentScript.remove();}catch(e){}' +
-    'function path(el){var out=[];while(el&&el.nodeType===1&&out.length<4){var s=el.tagName.toLowerCase();' +
-    "if(el.id){s+='#'+el.id;out.unshift(s);break;}" +
-    "if(el.classList&&el.classList.length){s+='.'+Array.prototype.slice.call(el.classList,0,2).join('.');}" +
-    "out.unshift(s);el=el.parentElement;}return out.join(' > ');}" +
+    // CSS.escape keeps page-chosen ids/classes from breaking the uniqueness query.
+    "function esc(v){v=String(v);return window.CSS&&CSS.escape?CSS.escape(v):v.replace(/[^a-zA-Z0-9_-]/g,function(c){return '\\\\'+c;});}" +
+    "function seg(el){var s=el.tagName.toLowerCase();if(el.id)return s+'#'+esc(el.id);" +
+    "if(el.classList&&el.classList.length){s+='.'+Array.prototype.slice.call(el.classList,0,2).map(esc).join('.');}" +
+    'var p=el.parentElement,n=0,i=0;if(p){for(var c=p.firstElementChild;c;c=c.nextElementSibling){if(c.tagName===el.tagName){n++;if(c===el)i=n;}}}' +
+    "if(n>1)s+=':nth-of-type('+i+')';return s;}" +
+    'function unique(q){try{return document.querySelectorAll(q).length===1;}catch(e){return false;}}' +
+    'function path(el){var out=[];while(el&&el.nodeType===1&&out.length<12){out.unshift(seg(el));' +
+    "if(el.id||el===document.documentElement||unique(out.join(' > ')))break;el=el.parentElement;}" +
+    "var q=out.join(' > ');while(q.length>" +
+    MAX_LABEL +
+    "&&out.length>1){out.shift();q='… > '+out.join(' > ');}return q.slice(-" +
+    MAX_LABEL +
+    ');}' +
     'function box(r){return {x:r.left,y:r.top,width:r.width,height:r.height};}' +
-    'function post(kind,label,quote,rect){parent.postMessage({type:meta.type,nonce:meta.nonce,hash:meta.hash,kind:kind,label:label,quote:quote,rect:rect},"*");}' +
+    'function post(kind,label,quote,rect,scroll){parent.postMessage({type:meta.type,nonce:meta.nonce,hash:meta.hash,kind:kind,label:label,quote:quote,rect:rect,scroll:scroll},"*");}' +
     'var drag=null;' +
     "document.addEventListener('mousedown',function(e){if(e.shiftKey){drag={x:e.clientX,y:e.clientY};e.preventDefault();}},true);" +
     "document.addEventListener('mouseup',function(e){if(!drag)return;var d=drag;drag=null;" +
     'var r={x:Math.min(d.x,e.clientX),y:Math.min(d.y,e.clientY),width:Math.abs(e.clientX-d.x),height:Math.abs(e.clientY-d.y)};' +
-    "if(r.width>4&&r.height>4){post('area','','',r);}},true);" +
+    "if(r.width>4&&r.height>4){post('area','','',r,{x:window.pageXOffset||0,y:window.pageYOffset||0});}},true);" +
     "document.addEventListener('click',function(e){if(e.shiftKey)return;e.preventDefault();e.stopPropagation();" +
     'var sel=window.getSelection&&window.getSelection();var text=sel?String(sel).trim():"";' +
     "if(text&&sel.rangeCount){post('text',path(sel.anchorNode&&sel.anchorNode.parentElement),text,box(sel.getRangeAt(0).getBoundingClientRect()));return;}" +
@@ -413,7 +455,13 @@ const describeTarget = (note: ArtifactNote): string => {
   if (note.kind === 'area') {
     const { height, width, x, y } = note.rect
 
-    return `area ${width}×${height} at (${x}, ${y})`
+    if (!note.scroll) {
+      return `area ${width}×${height} at (${x}, ${y})`
+    }
+
+    const { x: sx, y: sy } = note.scroll
+
+    return `area ${width}×${height} at page (${x + sx}, ${y + sy}) (viewport (${x}, ${y}), scrolled to (${sx}, ${sy}))`
   }
 
   return `element \`${label || 'unknown'}\``

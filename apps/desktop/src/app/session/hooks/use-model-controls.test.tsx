@@ -34,6 +34,12 @@ import { handleSessionInfoEvent, handleSessionUpdatedEvent } from './use-message
 import type { GatewayEventContext } from './use-message-stream/gateway-event/types'
 import { useModelControls } from './use-model-controls'
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({
+  requestDesktopOnboardingForCredentialWarning: vi.fn(),
+  startManualProviderOAuth
+}))
+
 const setGlobalModel = vi.fn()
 const tile = vi.hoisted(() => ({ delegate: null as unknown }))
 const confirmMock = vi.fn()
@@ -539,6 +545,77 @@ describe('useModelControls', () => {
       expect(getComposerModelSelection()).toMatchObject(applied ? canonical : previous)
     }
   )
+
+  it.each(['immediate', 'confirmed'] as const)('offers sign-in on the original owner after an %s OAuth refusal', async phase => {
+    notify.mockClear()
+    startManualProviderOAuth.mockClear()
+    setCurrentModel('previous')
+    setCurrentProvider('openrouter')
+    const previous = getComposerModelSelection()
+    $activeSessionId.set('session-1')
+    const detail = 'Session for test@gmail.com expired. Reconnect to resume.'
+    const reason = 'provider_reauth_required'
+    const error = Object.assign(new Error(reason), { data: { detail, field: 'google-ai-ultra', reason } })
+    const requestGateway = vi.fn().mockRejectedValue(error)
+    if (phase === 'confirmed') {
+      confirmMock.mockResolvedValueOnce(true)
+      requestGateway.mockResolvedValueOnce({ confirm_required: true })
+    }
+    const { result } = renderHook(() => useModelControls({
+      cacheOwnerConnectionId: 'machine-b',
+      cacheProfile: 'target',
+      setupProfile: 'beta',
+      queryClient: new QueryClient(),
+      requestGateway
+    }))
+    const selection = { model: 'gemini', provider: 'alias' }
+    await expect(result.current.selectModel(selection)).resolves.toBe(false)
+    if (phase === 'confirmed') {
+      const key = modelPickKey('session-1', 'machine-b', 'target')
+      await expect(QueuedPicks.consumePendingConfirmCommit(key, selection)).resolves.toBeNull()
+    }
+    expect([$currentModel.get(), $currentProvider.get()]).toEqual(['previous', 'openrouter'])
+    expect(getComposerModelSelection()).toEqual(previous)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    const toast = notify.mock.lastCall?.[0]
+    expect(toast).toMatchObject({ action: { label: 'Sign in again' }, message: detail, title: 'Google AI Ultra plan sign-in expired' })
+    toast.action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', { connectionId: 'machine-b', profile: 'beta' })
+  })
+
+  it.each(['throw', 'receipt'])('rolls back a deferred confirmation OAuth refusal once (%s)', async mode => {
+    const sessionId = 'deferred-confirm'
+    const selection = { model: 'guarded', provider: 'nous' }
+    const previous = { model: 'previous', provider: 'openrouter' }
+    const refusal = { status: 'refused', reason: 'provider_reauth_required', field: 'nous' }
+    const retry = vi.spyOn(Gateway, 'requestGatewayForAgent')
+    if (mode === 'throw') {
+      retry.mockRejectedValueOnce(Object.assign(new Error(refusal.reason), { data: refusal }))
+    } else {
+      retry.mockResolvedValueOnce(refusal)
+    }
+    $activeSessionId.set(sessionId)
+    saveComposerModelSelection(previous.model, previous.provider)
+    confirmMock.mockResolvedValueOnce(true)
+    const queryClient = new QueryClient()
+    const { result } = renderHook(() => useModelControls({
+      queryClient, requestGateway: vi.fn().mockResolvedValue({ deferred: true })
+    }))
+    const answer = await result.current.selectModel(selection)
+    notify.mockClear()
+    emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', {
+      operation: 'model', status: 'confirmation_required', payload: selection, confirm: 'token',
+      committed_model: previous.model, committed_provider: previous.provider
+    })
+    await expect(typeof answer === 'object' && answer.committed).resolves.toBeNull()
+    expect([$currentModel.get(), $currentProvider.get()]).toEqual([previous.model, previous.provider])
+    expect(getComposerModelSelection()).toMatchObject(previous)
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    notify.mock.lastCall?.[0].action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: null, profile: 'default' })
+  })
 
   it('names the owner refusal of a pick in the failure toast', async () => {
     $activeSessionId.set('session-1')

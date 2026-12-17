@@ -1444,10 +1444,16 @@ async def fs_write_text(payload: FsWriteText, profile: Optional[str] = None):
             _raise_fs_backend_error(exc)
         if _is_sensitive_path(Path(target)):
             raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+        # mv follows a linked parent directory, so judge and write where the save lands, as reads judge the realpath.
         try:
-            target, byte_size = await asyncio.to_thread(
+            destination = await asyncio.to_thread(backend.resolve_write_target, target)
+        except SshWorkspaceFsError as exc:
+            _raise_fs_backend_error(exc)
+        _guard_remote_target_path(backend, payload.path, destination)
+        try:
+            _, byte_size = await asyncio.to_thread(
                 backend.write_text,
-                target,
+                destination,
                 text,
                 max_bytes=_FS_TEXT_WRITE_MAX_BYTES,
             )

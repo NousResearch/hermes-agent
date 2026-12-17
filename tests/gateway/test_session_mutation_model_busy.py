@@ -111,11 +111,12 @@ async def test_revision_conflict_refusal_carries_the_fresh_fences(tmp_path, monk
         store.close_all_db_handles()
 
 
-async def _mutate(owner, db, ref, rid, model, snap=None, *, call=1):
+async def _mutate(owner, db, ref, rid, model, snap=None, *, call=1, provider=None):
     snap = snap or session_row(db, ref.session_id)
     return await owner.dispatch({'id': call, 'method': 'session.mutate', 'params': {
         'session_id': ref.session_id, 'request_id': rid, 'expected_revision': snap['runtime_revision'],
-        'expected_generation': snap['runtime_generation'], 'operation': 'model', 'payload': {'model': model}}})
+        'expected_generation': snap['runtime_generation'], 'operation': 'model',
+        'payload': {'model': model, **({'provider': provider} if provider else {})}}})
 
 
 async def _run_turn(authority, owner, db, ref, name):
@@ -293,7 +294,10 @@ async def test_a_guarded_deferred_pick_asks_for_confirmation_instead_of_being_dr
 
 
 @pytest.mark.asyncio
-async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(tmp_path, monkeypatch):
+@pytest.mark.parametrize('expired', [False, True])
+async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(tmp_path, monkeypatch, expired):
+    import json
+    from hermes_constants import get_hermes_home
     from gateway.session_contract import Submission
     from hermes_cli import model_switch
     started, release = threading.Event(), asyncio.Event()
@@ -306,8 +310,13 @@ async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(
         return 'ok'
     store, db, authority, owner, ref = _owner(tmp_path, monkeypatch, handle)
     switch = model_switch.switch_model
+    slug = 'google-ai-ultra'
+    if expired:
+        (get_hermes_home() / 'auth.json').write_text(json.dumps({'credential_pool': {slug: [
+            {'id': 'a', 'auth_type': 'oauth', 'last_error_reason': 'unauthorized_client'}]}}))
     monkeypatch.setattr(model_switch, 'switch_model', lambda **k: model_switch.ModelSwitchResult(
-        success=False, new_model='', target_provider='') if k['raw_input'] == 'gone' else switch(**k))
+        success=False, target_provider=slug, provider_label='Google AI Ultra',
+        error_message='Model unavailable.\n' + 'x' * 200) if k['raw_input'] == 'gone' else switch(**k))
     stream = authority.sessions[ref.session_id].event_stream
     publish = stream.publish
     monkeypatch.setattr(stream, 'publish', lambda sid, payload, **k: (
@@ -315,14 +324,22 @@ async def test_a_refused_deferred_pick_names_the_reason_and_the_committed_model(
     try:
         await authority.submit(owner.actor, Submission('running', ref, {'text': 'RUNNING'}, 'queue'))
         await async_wait_until(started.is_set, timeout=10, what='the first turn is running')
-        assert (await _mutate(owner, db, ref, 'pick', 'gone'))['result']['status'] == 'deferred'
+        assert (await _mutate(owner, db, ref, 'pick', 'gone', provider='alias'))['result']['status'] == 'deferred'
         release.set()
 
         def refused():
             return [p for t, p in events if t == 'session.updated' and p.get('status') == 'refused']
         await async_wait_until(lambda: refused(), timeout=10, what='the refusal was announced')
-        assert refused()[0].items() >= {'operation': 'model', 'reason': 'model_resolution_failed',
-                                     'target_model': 'gone', 'model': 'frozen'}.items()
+        event = refused()[0]
+        assert event.items() >= {'operation': 'model', 'target_model': 'gone', 'model': 'frozen'}.items()
+        assert event['target_provider'] == 'alias'
+        assert session_row(db, ref.session_id)['model'] == 'frozen'
+        if expired:
+            assert event['reason'] == 'provider_reauth_required' and event['field'] == slug
+            assert event['detail'] == 'Your session expired. Reconnect to resume.'
+        else:
+            assert event['reason'] == 'model_resolution_failed'
+            assert event['detail'] == ('Model unavailable. ' + 'x' * 200)[:160]
     finally:
         release.set()
         await owner.close()

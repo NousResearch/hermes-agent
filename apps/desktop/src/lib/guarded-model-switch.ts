@@ -1,6 +1,8 @@
+import type { ProfileScope } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { confirm } from '@/store/confirm'
-import { notify, notifyError } from '@/store/notifications'
+import { notify } from '@/store/notifications'
 
 /** The gateway's model-switch handshake shape — shared by `config.set model`
  *  and `profiles.configure` (Bots editor). `confirm_required: true` means the
@@ -10,6 +12,8 @@ export interface GuardedModelSwitchResult {
   confirm_message?: string
   confirm_required?: boolean
   deferred?: boolean
+  reason?: string
+  status?: string
 }
 
 export interface SurfaceModelSwitchConfirmOptions<T extends GuardedModelSwitchResult> {
@@ -25,6 +29,8 @@ export interface SurfaceModelSwitchConfirmOptions<T extends GuardedModelSwitchRe
   isStale?: () => boolean
   /** The model the switch targets — named in the dialog title when known. */
   model?: string
+  /** Keep any sign-in recovery on the gateway that refused the request. */
+  owner?: ProfileScope
   /** Optimistically repaint the pending selection before the resend. */
   repaint?: () => void
   /** Resend the switch WITH `confirm_expensive_model: true`. */
@@ -83,6 +89,10 @@ export async function surfaceModelSwitchConfirm<T extends GuardedModelSwitchResu
   try {
     const result = await options.requestConfirmed()
 
+    if (result?.status === 'refused') {
+      throw Object.assign(new Error(result.reason ?? 'refused'), { data: result })
+    }
+
     if (result?.confirm_required) {
       throw new Error(result.confirm_message?.trim() || options.failureMessage)
     }
@@ -92,7 +102,7 @@ export async function surfaceModelSwitchConfirm<T extends GuardedModelSwitchResu
     return true
   } catch (err) {
     if (options.rollback?.(err) !== 'confirmed') {
-      notifyError(err, options.failureMessage)
+      notifyModelSwitchError(err, options.failureMessage, options.owner)
     }
 
     return false

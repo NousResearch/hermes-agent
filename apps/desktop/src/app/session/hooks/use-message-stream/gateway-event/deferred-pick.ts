@@ -1,6 +1,7 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
+import { notifyModelSwitchError } from '@/lib/model-switch-error'
 import { clearPendingModelPick, getPendingModelPick, getPendingModelPicks, releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -12,6 +13,8 @@ import {
   setCurrentModelTransient,
   setCurrentProviderTransient
 } from '@/store/session'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 
 import { matchesCommittedModelPick, modelPickKey } from '../../model-pick-ledger'
 
@@ -29,12 +32,17 @@ import type { GatewayEventContext } from './types'
 function repaintCommitted(
   { deps, sessionId }: Pick<GatewayEventContext, 'deps' | 'sessionId'>,
   target: unknown,
+  targetProvider: unknown,
   model: string,
   provider: string
 ) {
-  deps.updateSessionState(sessionId!, state => ({ ...state, model, ...(provider ? { provider } : {}) }))
+  const matches = (shownModel: unknown, shownProvider: unknown) =>
+    shownModel === target && (!targetProvider || shownProvider === targetProvider)
+  deps.updateSessionState(sessionId!, state =>
+    matches(state.model, state.provider) ? { ...state, model, ...(provider ? { provider } : {}) } : state
+  )
 
-  if (deps.activeSessionIdRef.current === sessionId && $currentModel.get() === target) {
+  if (deps.activeSessionIdRef.current === sessionId && matches($currentModel.get(), $currentProvider.get())) {
     setCurrentModelTransient(model)
 
     if (provider) {
@@ -43,13 +51,27 @@ function repaintCommitted(
   }
 }
 
+// Classic and canonical events may name opposite sides of a remote profile alias.
+// The catalog and pending picks use the backend target. RPC and login use the Desktop route.
+function pickOwner({ deps, event, sessionId, fromActiveSource }: GatewayEventContext) {
+  const profile = event.profile ?? deps.activeGatewayProfile
+  const route = knownOwnerForSession(sessionId)
+  const remote = isSessionOwnerRoute(route) && route.connectionId === event.connectionId &&
+    (profile === route.profile || profile === route.targetProfile) ? route : undefined
+  const catalogProfile = remote?.targetProfile || profile
+  const setupProfile = remote?.profile ?? profile
+  const key = modelPickKey(sessionId!, event.connectionId, catalogProfile, remote?.targetProfile ? undefined : fromActiveSource())
+
+  return { catalogProfile, key, setupProfile }
+}
+
 // The queued-pick record lives with the owner whose composer saved it: another owner's event names its own.
-function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']): null | string {
+function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event'], profile: string): null | string {
   if (ownSource) {
     return getComposerSelectionScope()
   }
 
-  return event.connectionId ? composerScopeForOwner(event.connectionId, event.profile ?? '') : null
+  return event.connectionId ? composerScopeForOwner(event.connectionId, profile) : null
 }
 
 /** Classic session.info can echo the queue before the old turn finishes. */
@@ -77,7 +99,8 @@ export function observeClassicModelPick(key: string, payload: NonNullable<Gatewa
   applied?.finish({ model, provider })
 }
 
-function dropClassicModelPick(ctx: GatewayEventContext, key: string, payload: NonNullable<GatewayEventContext['payload']>): void {
+function dropClassicModelPick(ctx: GatewayEventContext, payload: NonNullable<GatewayEventContext['payload']>): void {
+  const { catalogProfile, key } = pickOwner(ctx)
   const picks = getPendingModelPicks(key)
   const { target_model: model, target_provider: provider } = payload
   const targetProvider = typeof provider === 'string' && provider ? provider : undefined
@@ -87,26 +110,27 @@ function dropClassicModelPick(ctx: GatewayEventContext, key: string, payload: No
 
   if (dropped) {
     dropped.finish(null)
-    releaseAndInvalidateCatalog(ctx, dropped.target.model, dropped.target.provider)
+    releaseAndInvalidateCatalog(ctx, catalogProfile, dropped.target.model, dropped.target.provider)
   } else if (typeof model === 'string' && model) {
     // The catalog can outlive the component that tracked the pick.
-    releaseAndInvalidateCatalog(ctx, model, targetProvider)
+    releaseAndInvalidateCatalog(ctx, catalogProfile, model, targetProvider)
   }
 }
 
 function releaseAndInvalidateCatalog(
   { deps, event, sessionId }: GatewayEventContext,
+  profile: string,
   model: unknown,
   provider?: unknown
 ): void {
-  const profile = event.profile ?? deps.activeGatewayProfile
   const filters = { queryKey: modelOptionsQueryKey(profile, sessionId, event.connectionId), exact: true }
   releaseCatalogPick(deps.queryClient.getQueryCache?.().find(filters), model, provider)
   void deps.queryClient.invalidateQueries(filters)
 }
 
-function refuseDeferredModelPick(ctx: GatewayEventContext, key: string, update: Record<string, unknown>): void {
+function refuseDeferredModelPick(ctx: GatewayEventContext, update: Record<string, unknown>): void {
   const { event, sessionId } = ctx
+  const { catalogProfile, key, setupProfile } = pickOwner(ctx)
   const ownSource = ctx.fromActiveSource()
   const picks = getPendingModelPicks(key)
   const refused = picks.find(pick => pick.target.model === update.target_model &&
@@ -114,18 +138,20 @@ function refuseDeferredModelPick(ctx: GatewayEventContext, key: string, update: 
 
   refused?.finish(null)
 
-  releaseQueuedLaunchPick(sessionId!, update.target_model, queuedPickScope(ownSource, event))
+  releaseQueuedLaunchPick(sessionId!, update.target_model, queuedPickScope(ownSource, event, setupProfile), update.target_provider)
 
-  if (typeof update.model === 'string' && ownSource && refused === picks[0]) {
-    repaintCommitted(ctx, update.target_model, update.model, typeof update.provider === 'string' ? update.provider : '')
+  if (typeof update.model === 'string' && ownSource && (!picks.length || (refused && refused === picks[0]))) {
+    repaintCommitted(ctx, update.target_model, update.target_provider, update.model, typeof update.provider === 'string' ? update.provider : '')
   }
 
-  releaseAndInvalidateCatalog(ctx, update.target_model, update.target_provider)
-  notifyError(new Error(String(update.reason ?? 'refused')), translateNow('desktop.modelSwitchFailed'))
+  releaseAndInvalidateCatalog(ctx, catalogProfile, update.target_model, update.target_provider)
+  const error = Object.assign(new Error(String(update.reason ?? 'refused')), { data: update })
+  notifyModelSwitchError(error, translateNow('desktop.modelSwitchFailed'), { connectionId: event.connectionId, profile: setupProfile })
 }
 
-function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update: Record<string, unknown>): void {
-  const { deps, event, sessionId } = ctx
+function confirmDeferredModelPick(ctx: GatewayEventContext, update: Record<string, unknown>): void {
+  const { event, sessionId } = ctx
+  const { catalogProfile, key, setupProfile: profile } = pickOwner(ctx)
   const pending = getPendingModelPick(key)
   const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string }
   const target = String(update.target_model ?? pick.model ?? '')
@@ -136,11 +162,10 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
   }
 
   const connectionId = event.connectionId ?? activeGatewayConnectionId()
-  const profile = event.profile ?? deps.activeGatewayProfile
   const ownSource = ctx.fromActiveSource()
-  const scope = queuedPickScope(ownSource, event)
+  const scope = queuedPickScope(ownSource, event, profile)
   const before = { model: $currentModel.get(), provider: $currentProvider.get() }
-  const invalidate = () => releaseAndInvalidateCatalog(ctx, requestedModel, pick.provider)
+  const invalidate = () => releaseAndInvalidateCatalog(ctx, catalogProfile, requestedModel, pick.provider)
   const isStale = () => pending
     ? getPendingModelPick(key) !== pending
     : $currentModel.get() !== before.model || $currentProvider.get() !== before.provider
@@ -150,6 +175,7 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
     failureMessage: translateNow('desktop.modelSwitchFailed'),
     isStale,
     model: target,
+    owner: { connectionId, profile },
     // The resend includes the owner's token and the whole selection, including reasoning.
     requestConfirmed: () =>
       requestGatewayForAgent<{
@@ -160,9 +186,7 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
         status?: string
       }>(connectionId, profile, 'session.model', { confirm: update.confirm, payload: pick, session_id: sessionId }),
     finish: result => {
-      if (result?.status === 'refused') {
-        pending?.finish(null)
-      } else if (result?.model && result.provider && !result.deferred) {
+      if (result?.model && result.provider && !result.deferred) {
         pending?.finish({ model: result.model, provider: result.provider })
       }
 
@@ -175,10 +199,10 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, key: string, update:
 
     const repaint = !isStale()
     pending?.finish(null)
-    releaseQueuedLaunchPick(sessionId!, requestedModel, scope)
+    releaseQueuedLaunchPick(sessionId!, requestedModel, scope, pick.provider)
 
     if (typeof update.committed_model === 'string' && ownSource && repaint) {
-      repaintCommitted(ctx, requestedModel, update.committed_model,
+      repaintCommitted(ctx, requestedModel, pick.provider, update.committed_model,
         typeof update.committed_provider === 'string' ? update.committed_provider : '')
     }
     if (repaint) {
@@ -209,7 +233,7 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'notification.show' && (payload?.key === 'model_switch.dropped' || payload?.id === 'model_switch.dropped')) {
-    dropClassicModelPick(ctx, modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource()), payload)
+    dropClassicModelPick(ctx, payload)
 
     return false // The status handler still shows the gateway's warning.
   }
@@ -222,10 +246,8 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
     return false
   }
 
-  const key = modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource())
-
   if (update.operation === 'delete') {
-    clearPendingModelPick(key)
+    clearPendingModelPick(pickOwner(ctx).key)
 
     return false
   }
@@ -235,13 +257,13 @@ export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (update.status === 'refused') {
-    refuseDeferredModelPick(ctx, key, update)
+    refuseDeferredModelPick(ctx, update)
 
     return true
   }
 
   if (update.status === 'confirmation_required' && typeof update.confirm === 'string') {
-    confirmDeferredModelPick(ctx, key, update)
+    confirmDeferredModelPick(ctx, update)
 
     return true
   }

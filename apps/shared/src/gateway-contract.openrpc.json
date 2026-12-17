@@ -35176,6 +35176,21 @@
             "title": "Isnoproject",
             "type": "boolean"
           },
+          "folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Folders"
+          },
           "sessionCount": {
             "default": 0,
             "title": "Sessioncount",
@@ -40796,6 +40811,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -42105,6 +42132,18 @@
             ],
             "default": null,
             "title": "End Reason"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [

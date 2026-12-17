@@ -5,8 +5,10 @@ import {
   type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
+  GatewayTransportError,
   isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
+  requestTimedOutText,
   type ServerRequest,
   type ServerRequestHandler,
   type UserDeviceDeclaration
@@ -624,7 +626,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     if (!this.readiness.ready) {
       // The channel's own timeout text, which callers match (`plugins.manage`'s timedOut).
       const seconds = Math.round((timeoutMs ?? DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS) / 1000)
-      await this.readiness.wait(deadline, signal, () => new Error(`request timed out after ${seconds}s: ${method}`))
+      await this.readiness.wait(
+        deadline,
+        signal,
+        () => new GatewayTransportError('no_reply', requestTimedOutText(seconds, method))
+      )
       this.requireConnectionGeneration(generation)
     }
 
@@ -767,7 +773,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
   private requireConnectionGeneration(generation: number): void {
     if (generation !== this.connectionGeneration) {
-      throw new Error('Hermes gateway connection changed; reopen the session')
+      throw new GatewayTransportError('connection_changed', 'Hermes gateway connection changed; reopen the session')
     }
   }
 

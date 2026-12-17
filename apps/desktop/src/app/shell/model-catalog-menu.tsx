@@ -23,6 +23,7 @@ import {
   useState
 } from 'react'
 
+import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
 import { PersistentUsageHeading } from '@/components/provider-usage-heading'
@@ -52,6 +53,7 @@ import {
   catalogProviderMatches,
   compareCatalogProviders,
   modelOptionsQueryKey,
+  modelSetupOwner,
   persistentReasoningOffered,
   requestModelOptions
 } from '@/lib/model-options'
@@ -83,6 +85,7 @@ import {
   seedKnownModels,
   setModelVisibilityOpen
 } from '@/store/model-visibility'
+import { startManualProviderOAuth } from '@/store/onboarding'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
 import { $defaultReasoningEffort } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
@@ -236,6 +239,7 @@ interface ModelCatalogMenuProps {
    * across sources, so this participates in the React Query cache key. */
   ownerConnectionId?: string
   profile?: string
+  setupProfile?: string
   /** Session whose catalog to fetch. A live session's catalog can differ from
    *  the profile-global one, and the app invalidates the SESSION-scoped query
    *  key on model changes — a surface bound to a session must pass it or its
@@ -347,6 +351,7 @@ export function ModelCatalogMenu({
   ownerConnectionId,
   profile = 'default',
   request,
+  setupProfile,
   sessionId = null
 }: ModelCatalogMenuProps): ReactElement {
   const { t } = useI18n()
@@ -449,7 +454,11 @@ export function ModelCatalogMenu({
   const favoriteKeys = useFavoriteKeys(pickerProviders)
 
   // Portal only. Classic renders the full catalog exactly as before.
-  const displayedProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
+  const filteredProviders = useFilteredPickerProviders({ favoriteKeys, portal, providers: pickerProviders, state: filterState })
+  const { available: displayedProviders, expired } = useMemo(
+    () => splitExpiredProviders(filteredProviders, q),
+    [filteredProviders, q]
+  )
 
   const favoriteRows = useMemo(
     () => (q ? [] : resolveFavoriteRows(displayedProviders, favoriteKeys, portal && (filterState.favoritesOnly || filterState.sort !== 'alphabetical'))),
@@ -484,7 +493,8 @@ export function ModelCatalogMenu({
   // section below it (custom slug) would sit under two separators.
   // Favorites count: a catalog whose every curated family is starred has
   // groups but no group rows, and the section must still paint.
-  const hasList = !hideCatalog && (groups.length > 0 || shownDownloads.length > 0 || favoriteRows.length > 0)
+  const hasSections = [groups, shownDownloads, favoriteRows].some(rows => rows.length > 0)
+  const hasList = !hideCatalog && (hasSections || expired.length > 0)
 
   // A typed id no provider lists is still a model to the backend. Offer it as
   // a row per configured provider (the current one first) so a slug the
@@ -492,7 +502,9 @@ export function ModelCatalogMenu({
   // the query still matches catalog rows the section stays out of the way
   // unless the user asked for it via "Add custom model…".
   const customSlug =
-    slugEntry || !hasList ? customModelCandidate(search, pickerProviders) : null
+    slugEntry || !hasList
+      ? customModelCandidate(search, pickerProviders.filter(provider => provider.reauth_required !== true))
+      : null
 
   const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
 
@@ -516,15 +528,22 @@ export function ModelCatalogMenu({
     }
   }
 
+  const reauthenticate = (provider: ModelOptionProvider) => {
+    closeMenu()
+    startManualProviderOAuth(provider.slug, modelSetupOwner(ownerConnectionId, profile, setupProfile))
+  }
+
   // ── Keyboard selection (cmdk semantics on a Radix menu) ───────────────────
   // One flat list mirroring EXACTLY what's rendered (Favorites section,
   // collapse, filter), so the selection can never sit on a hidden row.
   type KbRow =
+    | { key: string; kind: 'reauth'; provider: ModelOptionProvider }
     | { key: string; kind: 'custom'; provider: ModelOptionProvider; slug: string }
     | { family: ModelFamily; key: string; kind: 'family'; provider: ModelOptionProvider }
 
   const kbRows = useMemo<KbRow[]>(
     () => [
+      ...expired.map((provider): KbRow => ({ key: `reauth:${provider.slug}`, kind: 'reauth', provider })),
       ...favoriteRows.map(({ family, provider }): KbRow => ({
         family,
         key: `${provider.slug}:${family.id}`,
@@ -550,7 +569,7 @@ export function ModelCatalogMenu({
           }))
         : [])
     ],
-    [favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
+    [expired, favoriteRows, groups, collapsedProviders, search, customSlug, customProviders]
   )
 
   useModelPickerSearchTelemetry({ pickerOpenId, portal, resultCount: kbRows.length, search })
@@ -585,6 +604,12 @@ export function ModelCatalogMenu({
     const row = kbIndex >= 0 ? kbRows[kbIndex] : undefined
 
     if (!row) {
+      return
+    }
+
+    if (row.kind === 'reauth') {
+      reauthenticate(row.provider)
+
       return
     }
 
@@ -695,11 +720,11 @@ export function ModelCatalogMenu({
     })
   }
 
-  // Keep the selected row in view while arrowing through the scrollable list. Window plans open at
-  // the top (their Recommended picks); the current row stays highlighted and is scrolled to once the
+  // Keep the selected row in view while arrowing through the scrollable list. Recovery rows and window plans open at
+  // the top; the current row stays highlighted and is scrolled to once the
   // user arrows or searches. Every other account keeps opening on the current model.
   const listRef = useRef<HTMLDivElement>(null)
-  const opensAtTop = Boolean(providers?.some(p => p.plan_usage))
+  const opensAtTop = expired.length > 0 || Boolean(providers?.some(p => p.plan_usage))
   const followKb = !opensAtTop || kbOverride !== null || Boolean(q)
 
   useEffect(() => {
@@ -791,15 +816,22 @@ export function ModelCatalogMenu({
         <DropdownMenuItem className={dropdownMenuRow} disabled>
           {error}
         </DropdownMenuItem>
-      ) : groups.length === 0 &&
-        favoriteRows.length === 0 &&
-        shownDownloads.length === 0 &&
-        !customSlug ? (
+      ) : !hasList && !customSlug ? (
         <DropdownMenuItem className={dropdownMenuRow} disabled>
           {copy.noModels}
         </DropdownMenuItem>
       ) : hasList ? (
         <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
+          {expired.map(provider => (
+            <DropdownMenuItem
+              key={provider.slug}
+              onSelect={() => reauthenticate(provider)}
+              {...kbRowProps(`reauth:${provider.slug}`)}
+            >
+              <ExpiredProviderLabel provider={provider} />
+            </DropdownMenuItem>
+          ))}
+          {expired.length > 0 && hasSections && <DropdownMenuSeparator className="mx-0" />}
           {/* Favorites first — the shortcut the star exists for. The section
               paints nothing with no favorites, and nothing while searching,
               where every match is listed in its provider's place instead. */}

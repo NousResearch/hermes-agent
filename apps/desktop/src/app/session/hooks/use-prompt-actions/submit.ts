@@ -29,7 +29,7 @@ import { retainGatewayForAgent } from '@/store/gateway'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { noteDesktopChatSession } from '@/store/native-notifications'
-import { clearNotifications, notify, notifyError } from '@/store/notifications'
+import { clearNotifications, diskFullNotificationKey, isDiskFullError, notify, notifyError } from '@/store/notifications'
 import { consumePendingCredentialWarning, requestDesktopOnboarding } from '@/store/onboarding'
 import { trackPendingSubmission } from '@/store/pending-submissions'
 import { isStoredTranscriptReadOnly } from '@/store/read-only-transcript'
@@ -47,7 +47,7 @@ import {
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { recordSessionSubmitScope } from '@/store/session-live-source'
 import { isSessionOwnerRoute, profileScopeForSessionOwner, type SessionOwnerScope } from '@/store/session-request-router'
-import { $sessionStates, $sessionTiles } from '@/store/session-states'
+import { $sessionStates, $sessionTiles, knownOwnerForSession } from '@/store/session-states'
 import { $failedSendRollsBack } from '@/store/shell-policy'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -281,8 +281,17 @@ function handleSubmitCatch(params: {
     return false
   }
 
+  // A refused send on a full disk replaces the toast that session's terminal failure already
+  // raised on its backend, instead of stacking one per retry beside it. An unknown owner falls
+  // to notifyError's own backend default.
+  const owner = knownOwnerForSession(params.failedSessionId)
+  const refusal =
+    isSessionOwnerRoute(owner) && isDiskFullError(params.err, params.copy.promptFailed)
+      ? { id: diskFullNotificationKey(owner.connectionId, owner.profile) }
+      : undefined
+
   if (params.queueAdmission) {
-    notifyError(params.err, params.copy.promptFailed)
+    notifyError(params.err, params.copy.promptFailed, refusal)
 
     return false
   }
@@ -304,7 +313,7 @@ function handleSubmitCatch(params: {
   }
 
   if (params.targetIsCurrentView()) {
-    notifyError(params.err, params.copy.promptFailed)
+    notifyError(params.err, params.copy.promptFailed, refusal)
   }
 
   return false

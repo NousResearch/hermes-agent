@@ -8,11 +8,15 @@ import { modelPickKey } from '../../model-pick-ledger'
 import { handleDeferredPickEvent } from './deferred-pick'
 import type { GatewayEventContext } from './types'
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+
+const notify = vi.hoisted(() => vi.fn())
 const notifyError = vi.hoisted(() => vi.fn())
 const surfaceModelSwitchConfirm = vi.hoisted(() => vi.fn(async () => true))
 const requestGatewayForAgent = vi.hoisted(() => vi.fn(async () => ({})))
 
-vi.mock('@/store/notifications', async importOriginal => ({ ...(await importOriginal<object>()), notifyError }))
+vi.mock('@/store/notifications', async importOriginal => ({ ...(await importOriginal<object>()), notify, notifyError }))
 vi.mock('@/lib/guarded-model-switch', () => ({ surfaceModelSwitchConfirm }))
 vi.mock('@/store/gateway', async importOriginal => ({ ...(await importOriginal<object>()), requestGatewayForAgent }))
 
@@ -75,6 +79,80 @@ describe('handleDeferredPickEvent', () => {
     expect(handleDeferredPickEvent(ctx)).toBe(false)
     expect(notifyError).not.toHaveBeenCalled()
     expect(ctx.deps.queryClient.invalidateQueries).not.toHaveBeenCalled()
+  })
+
+  it('settles a queued OAuth refusal by requested route and reconnects the resolved provider', async () => {
+    const target = { model: 'picked', provider: 'nous-portal' }
+    const key = modelPickKey('s', 'remote', 'beta', true)
+    const pick = trackPendingModelPick(key, 's', target, 1, new AbortController().signal)
+    pick.acknowledgeDeferred(1)
+    setCurrentModelTransient(target.model)
+    setCurrentProviderTransient(target.provider)
+    const { ctx, states } = context({
+      operation: 'model', status: 'refused', reason: 'provider_reauth_required', field: 'nous',
+      target_model: target.model, target_provider: target.provider, model: 'previous', provider: 'openrouter'
+    }, { event: { connectionId: 'remote', profile: 'beta', type: 'session.updated' } })
+    states.s = target
+
+    expect(handleDeferredPickEvent(ctx)).toBe(true)
+    await expect(pick.committed).resolves.toBeNull()
+    expect(states.s).toMatchObject({ model: 'previous', provider: 'openrouter' })
+    expect([$currentModel.get(), $currentProvider.get()]).toEqual(['previous', 'openrouter'])
+    expect(ctx.deps.queryClient.invalidateQueries).toHaveBeenCalledOnce()
+    expect(notifyError).not.toHaveBeenCalled()
+    expect(notify).toHaveBeenCalledOnce()
+    notify.mock.lastCall?.[0].action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'remote', profile: 'beta' })
+  })
+
+  it.each(['sending', 'queued', 'restored'])('ignores a late refusal for the same model on a different provider (%s)', phase => {
+    const target = { model: 'picked', provider: 'provider-b' }
+    const key = modelPickKey('s', undefined, undefined, true)
+    const lifetime = new AbortController()
+    const first = trackPendingModelPick(key, 's', { ...target, provider: 'provider-a' }, 1, lifetime.signal)
+    first.acknowledgeDeferred(1)
+    const next = trackPendingModelPick(key, 's', target, 1, lifetime.signal)
+    if (phase !== 'sending') {
+      next.acknowledgeDeferred(1)
+    }
+    if (phase === 'restored') {
+      lifetime.abort()
+    }
+    setCurrentModelTransient(target.model)
+    setCurrentProviderTransient(target.provider)
+    const { ctx, states } = context({
+      operation: 'model', status: 'refused', target_model: target.model, target_provider: 'provider-a',
+      model: 'previous', provider: 'openrouter', reason: 'provider_reauth_required', field: 'provider-a'
+    })
+    states.s = target
+    try {
+      handleDeferredPickEvent(ctx)
+      expect(states.s).toEqual(target)
+      expect([$currentModel.get(), $currentProvider.get()]).toEqual([target.model, target.provider])
+      expect(first.settled).toBe(true)
+      if (phase !== 'restored') {
+        expect(next.settled).toBe(false)
+      }
+    } finally {
+      lifetime.abort()
+    }
+  })
+
+  it.each(['Revoked', undefined])('reconnects the refused provider on a deferred pick with detail %s', detail => {
+    const { ctx } = context({ operation: 'model', status: 'refused', reason: 'provider_reauth_required',
+      detail, field: 'nous', provider: 'openrouter' },
+    { event: { connectionId: 'remote', profile: 'beta', type: 'session.updated' } })
+    handleDeferredPickEvent(ctx)
+    const toast = notify.mock.lastCall?.[0]
+    expect(toast).toMatchObject({ message: detail ?? 'Your session expired. Reconnect to resume.', title: 'Nous Portal sign-in expired' })
+    toast.action.onClick()
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('nous', { connectionId: 'remote', profile: 'beta' })
+  })
+
+  it('shows the model resolution detail instead of its wire code', () => {
+    handleDeferredPickEvent(context({ operation: 'model', status: 'refused', reason: 'model_resolution_failed',
+      detail: 'Unknown deployment' }).ctx)
+    expect(notify).toHaveBeenCalledWith({ kind: 'error', message: 'Unknown deployment', title: 'Model switch failed' })
   })
 
   it('shows a refused next-turn pick by name and repaints the committed model', () => {

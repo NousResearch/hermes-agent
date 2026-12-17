@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider } from '@/i18n'
 import { requestModelOptions } from '@/lib/model-options'
-import { startManualOnboarding } from '@/store/onboarding'
+import { startManualOnboarding, startManualProviderOAuth } from '@/store/onboarding'
 import { $gatewayState, $modelPickerOpen, $selectedStoredSessionId } from '@/store/session'
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
@@ -42,7 +42,8 @@ vi.mock('@/lib/model-options', async importOriginal => ({
 }))
 vi.mock('@/store/onboarding', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
-  startManualOnboarding: vi.fn()
+  startManualOnboarding: vi.fn(),
+  startManualProviderOAuth: vi.fn()
 }))
 
 stubResizeObserver()
@@ -58,7 +59,13 @@ afterEach(() => {
   $gatewayState.set('idle')
 })
 
-it('reads the catalog from the backend profile but hands the Desktop alias to provider setup', async () => {
+it.each(['add', 'reauth'])('reads the backend catalog but hands the Desktop alias to provider setup (%s)', async action => {
+  if (action === 'reauth') {
+    vi.mocked(requestModelOptions).mockResolvedValueOnce({
+      providers: [{ name: 'Example', reauth_required: true, slug: 'example' }]
+    })
+  }
+  const onSelect = vi.fn()
   $gatewayState.set('open')
   $modelPickerOpen.set(true)
   $selectedStoredSessionId.set('primary-a')
@@ -75,7 +82,7 @@ it('reads the catalog from the backend profile but hands the Desktop alias to pr
     <QueryClientProvider client={client}>
       <I18nProvider>
         <ModelPickerOverlay
-          onSelect={() => undefined}
+          onSelect={onSelect}
           ownerConnectionId="connection-a"
           profile="default"
           requestGateway={async () => undefined as never}
@@ -87,7 +94,14 @@ it('reads the catalog from the backend profile but hands the Desktop alias to pr
   await waitFor(() => expect(requestModelOptions).toHaveBeenCalled())
   expect(vi.mocked(requestModelOptions).mock.calls.every(([options]) => options.profile === 'backend-b')).toBe(true)
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }))
-  expect(startManualOnboarding).toHaveBeenCalledWith(undefined, { connectionId: 'connection-b', profile: 'desktop-b' })
+  const owner = { connectionId: 'connection-b', profile: 'desktop-b' }
+  if (action === 'reauth') {
+    fireEvent.click(await screen.findByText('Sign in again'))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('example', owner)
+  } else {
+    fireEvent.click(await screen.findByRole('button', { name: 'Add provider' }))
+    expect(startManualOnboarding).toHaveBeenCalledWith(undefined, owner)
+  }
+  expect(onSelect).not.toHaveBeenCalled()
   client.clear()
 })

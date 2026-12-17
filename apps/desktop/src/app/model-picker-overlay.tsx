@@ -74,6 +74,7 @@ export function ModelPickerOverlay({
 
   const { selectModel: selectFocusedModel } = useModelControls({
     cacheOwnerConnectionId: pickerOwner.connectionId,
+    setupProfile: pickerOwner.route?.profile,
     cacheProfile: pickerOwner.profile,
     queryClient,
     requestGateway: requestPickerGateway

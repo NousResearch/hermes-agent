@@ -903,7 +903,7 @@ class AuthorityConnection:
         task.add_done_callback(tasks.discard)
 
     async def detach(self, ref, params):
-        if set(params) - {'end_reason'} != {'session_id', 'subscription_id'}:
+        if set(params) - {'end_reason', 'reset_to_session_id'} != {'session_id', 'subscription_id'}:
             raise AuthorityRefusal('invalid_params')
         session_id = params['session_id']
         subscription_id = params['subscription_id']
@@ -916,11 +916,17 @@ class AuthorityConnection:
                 or (end_reason is not None
                     and not (isinstance(end_reason, str) and _END_REASON.fullmatch(end_reason)))):
             raise AuthorityRefusal('invalid_params')
+        # ``reset_to_session_id``: an explicit /new names the replacement it opened first. Only a
+        # closing detach may carry one, and only toward a different session this connection holds.
+        reset_to = params.get('reset_to_session_id')
+        if reset_to is not None and (not end_reason or not isinstance(reset_to, str) or not reset_to
+                                     or reset_to == session_id or reset_to not in self.subscriptions):
+            raise AuthorityRefusal('invalid_params')
         result = {'session_id': session_id, 'subscription_id': subscription_id,
                   'detached': False}
         if self.subscriptions.get(session_id) != subscription_id:
             return result
-        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason)
+        await self.authority.detach(self.actor, subscription_id, end_reason=end_reason, reset_to=reset_to)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
         self.staged_images.pop(session_id, None)

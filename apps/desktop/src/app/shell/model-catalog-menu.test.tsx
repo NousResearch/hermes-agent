@@ -44,6 +44,9 @@ beforeAll(() => {
   Element.prototype.releasePointerCapture = vi.fn()
 })
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+
 const getGlobalModelOptions = vi.fn()
 const closeMenu = vi.fn()
 
@@ -549,6 +552,48 @@ it.each([null, { model: 'google/guarded-custom-model', provider: 'google' }])(
     }
   }
 )
+
+it('allows an active provider to reuse a custom ID saved on an expired provider', async () => {
+  const model = 'claude-opus-5-5'
+  const saved = { model, provider: 'anthropic' }
+  $customModels.set([saved])
+  getGlobalModelOptions.mockResolvedValue({ providers: [
+    { models: [], name: 'Anthropic', slug: 'anthropic', reauth_required: true },
+    { models: ['deepseek/v4'], name: 'Nous', slug: 'nous' }
+  ] })
+  const select = renderMenu()
+  try {
+    await screen.findByText('Sign in again')
+    fireEvent.click(screen.getByText('Add custom model…'))
+    fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), { target: { value: model } })
+    expect(screen.queryByText(/custom model on Anthropic/)).toBeNull()
+    fireEvent.click(screen.getByText(/custom model on Nous/))
+    await waitFor(() => expect($customModels.get()).toEqual([saved, { model, provider: 'nous' }]))
+    expect(select).toHaveBeenCalledWith(model, 'nous', undefined)
+    expect(startManualProviderOAuth).not.toHaveBeenCalled()
+  } finally {
+    $customModels.set([])
+  }
+})
+
+it.each(['click', 'keyboard'])('replaces expired models and favorites with a sign-in action via %s', async input => {
+  $favoriteModels.set([favoriteModelKey('google-ai-ultra', 'gemini-3.1-pro')])
+  getGlobalModelOptions.mockResolvedValue({ providers: [{ models: ['gemini-3.1-pro'], name: 'Google AI Ultra plan',
+    reauth_email: 'test@gmail.com', reauth_required: true, slug: 'google-ai-ultra' }] })
+  const select = renderMenu()
+  const action = await screen.findByRole('menuitem', { name: /Session expired.*Sign in again/ })
+  expect(action.textContent).toContain('test@gmail.com')
+  expect(screen.queryByText('Gemini 3.1 Pro')).toBeNull()
+  if (input === 'click') {
+    fireEvent.click(action)
+  } else {
+    const search = screen.getByRole('textbox', { name: 'Search models' })
+    fireEvent.change(search, { target: { value: 'google' } })
+    fireEvent.keyDown(search, { key: 'Enter' })
+  }
+  expect(select).not.toHaveBeenCalled()
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('google-ai-ultra', expect.objectContaining({ profile: 'default' }))
+})
 
 // Curation is ONE global preference, so it belongs to the catalog rather than
 // to whichever surface mounted it. If a host had to opt in, the composer and

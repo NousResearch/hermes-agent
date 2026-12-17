@@ -262,6 +262,11 @@ export interface ModelOptionsRequest {
   sessionId?: null | string
 }
 
+/** Provider setup needs the Desktop route alias, not the gateway's resolved catalog profile. */
+export function modelSetupOwner(connectionId: null | string | undefined, catalogProfile: string, setupProfile?: string) {
+  return { connectionId, profile: setupProfile ?? catalogProfile }
+}
+
 export function modelOptionsQueryKey(
   profile: null | string | undefined,
   sessionId?: null | string,
@@ -273,8 +278,8 @@ export function modelOptionsQueryKey(
   return ['model-options', profileKey, sessionId || 'global', ...(ownerKey ? ['owner', ownerKey] : [])] as const
 }
 
-function hasSelectableModels(options: ModelOptionsResult | null | undefined): boolean {
-  return options?.providers?.some(provider => (provider.models?.length ?? 0) > 0) ?? false
+function hasPickerRows(options: ModelOptionsResult | null | undefined): boolean {
+  return options?.providers?.some(provider => provider.reauth_required === true || (provider.models?.length ?? 0) > 0) ?? false
 }
 
 function restModelOptions(
@@ -356,7 +361,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && (pickerUsage || hasSelectableModels(gatewayOptions))) {
+    if (gatewayOptions && (pickerUsage || hasPickerRows(gatewayOptions))) {
       return gatewayOptions
     }
 
@@ -369,7 +374,7 @@ export async function requestModelOptions({
       try {
         const restOptions = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 
-        if (hasSelectableModels(restOptions)) {
+        if (hasPickerRows(restOptions)) {
           return {
             ...restOptions,
             ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),

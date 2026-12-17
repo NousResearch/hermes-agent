@@ -242,10 +242,10 @@ export const noteQueuedLaunchPick = (
 }
 
 /** The session's queued pick of `model` was refused or declined: release the route it saved for owner `scope`. */
-export const releaseQueuedLaunchPick = (sessionId: string, model: unknown, scope: null | string): void => {
+export const releaseQueuedLaunchPick = (sessionId: string, model: unknown, scope: null | string, provider?: unknown): void => {
   const queued = scope === null ? null : storedQueuedLaunchPick(scope)
 
-  if (queued?.sessionId === sessionId && queued.model === model) {
+  if (queued?.sessionId === sessionId && queued.model === model && (!provider || queued.provider === provider)) {
     noteQueuedLaunchPick(sessionId, null, scope)
     releaseComposerModelSelection(queued, scope)
   }

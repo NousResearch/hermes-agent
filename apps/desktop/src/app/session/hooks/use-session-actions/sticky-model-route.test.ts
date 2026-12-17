@@ -316,6 +316,9 @@ describe('a pick queued for the next turn leaves new-chat intent alone', () => {
     refuse('another-session')
     expect(await launched()).toBe('queued')
 
+    verdict({ status: 'refused', target_provider: 'older-provider' })
+    expect(await launched()).toBe('queued')
+
     refuse()
     expect(await launched()).toBeUndefined()
   })

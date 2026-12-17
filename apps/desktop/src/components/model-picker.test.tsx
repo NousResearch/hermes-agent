@@ -18,6 +18,9 @@ import { ModelPickerDialog } from './model-picker'
 // whatever the backend answers; answering with the seeded jobs keeps the two equal.
 const seededJobs: { current: readonly LocalRuntimeJob[] } = vi.hoisted(() => ({ current: [] }))
 
+const startManualProviderOAuth = vi.hoisted(() => vi.fn())
+vi.mock('@/store/onboarding', () => ({ startManualProviderOAuth }))
+
 vi.mock('@/hermes', () => ({
   getLocalModelsJobs: vi.fn(async () => ({ jobs: [...seededJobs.current] })),
   getLocalModelsStatus: vi.fn().mockResolvedValue({ loading: {} })
@@ -107,6 +110,15 @@ beforeEach(() => {
 afterEach(() => {
   cleanup()
   vi.clearAllMocks()
+})
+
+it('offers sign-in for a model-less expired provider on the dialog owner', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ name: 'Example', reauth_required: true, slug: 'example' }] })
+  const onOpenChange = vi.fn()
+  renderPicker({ onOpenChange, ownerConnectionId: 'remote', profile: 'target', setupProfile: 'alias' })
+  fireEvent.click(await screen.findByText('Sign in again'))
+  expect(onOpenChange).toHaveBeenCalledWith(false)
+  expect(startManualProviderOAuth).toHaveBeenCalledWith('example', { connectionId: 'remote', profile: 'alias' })
 })
 
 describe('persistent pooled usage in the dialog', () => {
@@ -290,6 +302,21 @@ describe('confirmed custom model selection', () => {
       expect($customModels.get()).toEqual(route ? [route] : [])
     }
   )
+
+  it('skips expired Anthropic for a bare Claude ID and keeps sign-in separate from selection', async () => {
+    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [
+      { slug: 'nous', name: 'Nous', models: ['deepseek/v4'] },
+      { slug: 'anthropic', name: 'Anthropic', models: [slug], reauth_required: true }
+    ] })
+    const onSelect = vi.fn()
+    renderPicker({ onSelect })
+    const options = await offerCustom()
+    expect(options.map(option => option.textContent)).toEqual([`Use “${slug}” as a custom model on Nous`])
+    fireEvent.click(screen.getByText('Sign in again'))
+    expect(startManualProviderOAuth).toHaveBeenCalledWith('anthropic', 'default')
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(localStorage.getItem(storageKey)).toBeNull()
+  })
 
   it('offers the native Anthropic row first for a bare Claude ID', async () => {
     renderPicker({ currentModel: 'deepseek/v4', currentProvider: 'nous' })

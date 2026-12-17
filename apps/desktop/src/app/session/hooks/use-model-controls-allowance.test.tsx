@@ -7,7 +7,10 @@ import { useChatBarState } from '@/app/chat/use-chat-bar-state'
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { routeAllowance } from '@/lib/route-allowance'
 import type { DeferredModelPick } from '@/store/composer-queued-pick'
+import { notify } from '@/store/notifications'
+import { startManualProviderOAuth } from '@/store/onboarding'
 import { $activeSessionId } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { deferred } from '@/test/deferred'
 
 import { A, B, C, cleanupRevisionFenceState, resetRevisionFenceState } from './model-controls-revision-fence-harness'
@@ -17,6 +20,9 @@ import type { GatewayEventContext } from './use-message-stream/gateway-event/typ
 import { useModelControls } from './use-model-controls'
 
 vi.mock('@/store/notifications', () => ({ dismissNotification: vi.fn(), notify: vi.fn(), notifyError: vi.fn() }))
+vi.mock('@/store/onboarding', async original => ({
+  ...(await original<object>()), startManualProviderOAuth: vi.fn()
+}))
 vi.mock('@/store/confirm', () => ({ confirm: vi.fn() }))
 
 beforeEach(resetRevisionFenceState)
@@ -36,7 +42,7 @@ function catalog(route: typeof A, percent: number): ModelOptionsResult {
   }
 }
 
-function setup(sid: string) {
+function setup(sid: string, setupProfile?: string) {
   $activeSessionId.set(sid)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   const key = modelOptionsQueryKey('beta', sid, 'source')
@@ -61,6 +67,7 @@ function setup(sid: string) {
       const controls = useModelControls({
         cacheOwnerConnectionId: 'source',
         cacheProfile: 'beta',
+        setupProfile,
         queryClient: client,
         requestGateway
       })
@@ -107,7 +114,7 @@ function setup(sid: string) {
     act(() => $activeSessionId.set(session))
     rerender(session)
   }
-  return { client, current, key, move, newer, reads, result, settle, start, unmount }
+  return { client, current, key, move, newer, pick: () => pick, reads, result, settle, start, unmount }
 }
 
 it('reads the restored session again after rejection, never restoring cached quota', async () => {
@@ -260,6 +267,41 @@ it('releases the queued catalog on an explicit drop after unmount', async () => 
   await refresh
   expect(h.current()).toMatchObject(A)
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.22 }] })
+})
+
+it.each(['beta', 'desktop-alias'])('settles a remote OAuth refusal from %s against the backend catalog', async profile => {
+  const sid = 'remote-queued'
+  const ownerRoute = { connectionId: 'source', profile: 'desktop-alias', targetProfile: 'beta' }
+  $sessionTiles.set([{ ownerRoute, storedSessionId: sid }])
+  const h = setup(sid, ownerRoute.profile)
+  try {
+    await act(async () => h.reads[0].resolve(catalog(A, 61)))
+    h.start()
+    await h.settle(true, true)
+    const answer = await h.pick()
+    const settled = vi.fn()
+    if (typeof answer === 'object') {
+      void answer.committed?.then(settled)
+    }
+    const refusal = { ...A, operation: 'model', status: 'refused', target_model: B.model,
+      target_provider: B.provider, reason: 'provider_reauth_required', field: 'nous' }
+    receipt(h.client, sid, refusal, 'another', profile)
+    receipt(h.client, sid, { ...refusal, target_provider: 'older' }, 'source', profile)
+    await Promise.resolve()
+    expect(settled).not.toHaveBeenCalled()
+    expect(h.reads).toHaveLength(1)
+    await act(async () => { receipt(h.client, sid, refusal, 'source', profile) })
+    expect(settled).toHaveBeenCalledWith(null)
+    expect(h.reads).toHaveLength(2)
+    await act(async () => h.reads[1].resolve(catalog(A, 22)))
+    expect(h.current()).toMatchObject(A)
+    const toast = vi.mocked(notify).mock.lastCall?.[0]
+    toast?.action?.onClick()
+    expect(startManualProviderOAuth).toHaveBeenLastCalledWith('nous', { connectionId: 'source', profile: 'desktop-alias' })
+  } finally {
+    h.unmount()
+    $sessionTiles.set([])
+  }
 })
 
 it('refetches the committed route after refusal of the queued pick', async () => {

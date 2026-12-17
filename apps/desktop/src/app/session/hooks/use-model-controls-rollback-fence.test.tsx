@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { modelOptionsQueryKey } from '@/lib/model-options'
-import type { DeferredModelPick } from '@/store/composer-queued-pick'
+import { consumePendingConfirmCommit, type DeferredModelPick } from '@/store/composer-queued-pick'
 import { confirm } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
 import {
@@ -28,6 +28,7 @@ import {
   resetRevisionFenceState,
   X
 } from './model-controls-revision-fence-harness'
+import { modelPickKey } from './model-pick-ledger'
 
 vi.mock('@/store/notifications', () => ({ dismissNotification: vi.fn(), notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/store/confirm', () => ({ confirm: vi.fn() }))
@@ -484,6 +485,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     })
 
     await waitFor(() => expect(h.pendingModelReplies).toHaveLength(2))
+    const committed = consumePendingConfirmCommit(modelPickKey(h.sid, undefined, 'default'), B)
 
     h.owner.model = B.model
     h.owner.provider = B.provider
@@ -507,6 +509,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
       h.pendingModelReplies[1].reply.reject(new Error('request timed out after 30s: session.mutate'))
     })
 
+    await expect(committed).resolves.toEqual(B)
     expect(PRIMARY_SESSION_VIEW.$model.get()).toBe(B.model)
     expect(PRIMARY_SESSION_VIEW.$provider.get()).toBe(B.provider)
     expect($currentModel.get()).toBe(B.model)

@@ -1,3 +1,4 @@
+import { tileOwnerRoute } from '@/app/chat/session-tile-owner'
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
 import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
@@ -6,17 +7,20 @@ import { clearPendingModelPick, getPendingModelPick, getPendingModelPicks, relea
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import {
+  $cronSessions,
   $currentModel,
   $currentProvider,
+  $messagingSessions,
+  $sessions,
   composerScopeForOwner,
   getComposerSelectionScope,
   setCurrentModelTransient,
   setCurrentProviderTransient
 } from '@/store/session'
 import { isSessionOwnerRoute } from '@/store/session-request-router'
-import { knownOwnerForSession } from '@/store/session-states'
+import { $sessionTiles, knownOwnerForSession, storedSessionIdForRuntimeId } from '@/store/session-states'
 
-import { matchesCommittedModelPick, modelPickKey } from '../../model-pick-ledger'
+import { isActiveModelPickOwner, matchesCommittedModelPick, modelPickKey } from '../../model-pick-ledger'
 
 import type { GatewayEventContext } from './types'
 
@@ -52,17 +56,27 @@ function repaintCommitted(
 }
 
 // Classic and canonical events may name opposite sides of a remote profile alias.
-// The catalog and pending picks use the backend target. RPC and login use the Desktop route.
-function pickOwner({ deps, event, sessionId, fromActiveSource }: GatewayEventContext) {
+// Only split tiles key picks and catalogs by backend target. Primary, RPC and login use the Desktop alias.
+export function pickOwner({ deps, event, sessionId, fromActiveSource }: GatewayEventContext) {
   const profile = event.profile ?? deps.activeGatewayProfile
-  const route = knownOwnerForSession(sessionId)
+  const tiles = $sessionTiles.get()
+  const storedId = event.connectionId && sessionId ? storedSessionIdForRuntimeId(sessionId) : null
+  // tileOwnerRoute also resolves rows and hints for sessions that aren't open tiles.
+  const isTile = storedId !== null && tiles.some(tile => tile.storedSessionId === storedId)
+  const route = isTile
+    ? tileOwnerRoute(tiles, [...$sessions.get(), ...$cronSessions.get(), ...$messagingSessions.get()], storedId)
+    : event.connectionId ? knownOwnerForSession(sessionId) : undefined
   const remote = isSessionOwnerRoute(route) && route.connectionId === event.connectionId &&
     (profile === route.profile || profile === route.targetProfile) ? route : undefined
-  const catalogProfile = remote?.targetProfile || profile
+  const tileRoute = isTile ? remote : undefined
   const setupProfile = remote?.profile ?? profile
-  const key = modelPickKey(sessionId!, event.connectionId, catalogProfile, remote?.targetProfile ? undefined : fromActiveSource())
+  const catalogProfile = tileRoute?.targetProfile || setupProfile
+  const ownSource = remote && !tileRoute ? isActiveModelPickOwner(event.connectionId, setupProfile) : fromActiveSource()
+  const key = sessionId
+    ? modelPickKey(sessionId, event.connectionId, catalogProfile, tileRoute?.targetProfile ? undefined : ownSource)
+    : ''
 
-  return { catalogProfile, key, setupProfile }
+  return { catalogProfile, key, ownSource, setupProfile }
 }
 
 // The queued-pick record lives with the owner whose composer saved it: another owner's event names its own.
@@ -75,10 +89,14 @@ function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']
 }
 
 /** Classic session.info can echo the queue before the old turn finishes. */
-export function observeClassicModelPick(key: string, payload: NonNullable<GatewayEventContext['payload']>): void {
-  const { model, provider, model_switch_pending: queued, running } = payload
+export function observeSessionInfoModelPick(
+  key: string,
+  payload: NonNullable<GatewayEventContext['payload']>,
+  canConfirmRoute: boolean
+): void {
+  const { model, provider, model_switch_pending: queued, revision, running } = payload
 
-  if (!model || !provider || queued) {
+  if (!model || !provider || queued || (revision !== undefined && !canConfirmRoute)) {
     return
   }
 
@@ -93,7 +111,9 @@ export function observeClassicModelPick(key: string, payload: NonNullable<Gatewa
   }
 
   const applied = picks.find(pick =>
-    (queued === false || running === undefined || pick.sawClassicTurnEnd) &&
+    (revision === undefined
+      ? queued === false || running === undefined || pick.sawClassicTurnEnd
+      : revision > (pick.baseRevision ?? -1)) &&
     matchesCommittedModelPick(pick.target, model, provider, payload)
   )
   applied?.finish({ model, provider })
@@ -130,8 +150,7 @@ function releaseAndInvalidateCatalog(
 
 function refuseDeferredModelPick(ctx: GatewayEventContext, update: Record<string, unknown>): void {
   const { event, sessionId } = ctx
-  const { catalogProfile, key, setupProfile } = pickOwner(ctx)
-  const ownSource = ctx.fromActiveSource()
+  const { catalogProfile, key, ownSource, setupProfile } = pickOwner(ctx)
   const picks = getPendingModelPicks(key)
   const refused = picks.find(pick => pick.target.model === update.target_model &&
     (typeof update.target_provider !== 'string' || pick.target.provider === update.target_provider))
@@ -151,7 +170,7 @@ function refuseDeferredModelPick(ctx: GatewayEventContext, update: Record<string
 
 function confirmDeferredModelPick(ctx: GatewayEventContext, update: Record<string, unknown>): void {
   const { event, sessionId } = ctx
-  const { catalogProfile, key, setupProfile: profile } = pickOwner(ctx)
+  const { catalogProfile, key, ownSource, setupProfile: profile } = pickOwner(ctx)
   const pending = getPendingModelPick(key)
   const pick = (update.payload ?? {}) as { model?: string; provider?: string; reasoning?: string }
   const target = String(update.target_model ?? pick.model ?? '')
@@ -162,7 +181,6 @@ function confirmDeferredModelPick(ctx: GatewayEventContext, update: Record<strin
   }
 
   const connectionId = event.connectionId ?? activeGatewayConnectionId()
-  const ownSource = ctx.fromActiveSource()
   const scope = queuedPickScope(ownSource, event, profile)
   const before = { model: $currentModel.get(), provider: $currentProvider.get() }
   const invalidate = () => releaseAndInvalidateCatalog(ctx, catalogProfile, requestedModel, pick.provider)

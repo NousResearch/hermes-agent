@@ -503,6 +503,76 @@ describe('useModelControls', () => {
     }
   )
 
+  it.each(['fails first', 'fails later', 'is declined'])(
+    'adopts the earlier deferred pick when an overlapping replacement %s',
+    async outcome => {
+      const sessionId = 'overlapping-picks'
+      const first = { model: 'first', provider: 'nous' }
+      const second = { model: 'second', provider: 'nous' }
+      const earlier = deferred<unknown>()
+      const later = deferred<unknown>()
+      const queryClient = new QueryClient()
+      const requestGateway = vi.fn().mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise)
+      $activeSessionId.set(sessionId)
+      saveComposerModelSelection('previous', 'openrouter')
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+      const a = result.current.selectModel(first)
+      const b = result.current.selectModel(second)
+      if (outcome === 'fails first') {
+        later.reject(new Error('rejected'))
+        await expect(b).resolves.toBe(false)
+      }
+      earlier.resolve({ deferred: true, revision: 1 })
+      const answer = await a
+      if (outcome === 'is declined') {
+        confirmMock.mockResolvedValueOnce(false)
+        later.resolve({ confirm_required: true })
+        await expect(b).resolves.toBe(false)
+        const key = modelPickKey(sessionId, undefined, undefined)
+        await expect(QueuedPicks.consumePendingConfirmCommit(key, second)).resolves.toBeNull()
+      } else if (outcome === 'fails later') {
+        later.reject(new Error('rejected'))
+        await expect(b).resolves.toBe(false)
+      }
+      expect(getComposerModelSelection()?.model).toBe('previous')
+      emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', { ...first, operation: 'model', revision: 2 })
+      await expect(typeof answer === 'object' && answer.committed).resolves.toEqual(first)
+      expect(getComposerModelSelection()).toMatchObject(first)
+    }
+  )
+
+  it.each([false, true])(
+    'adopts the second of two overlapping deferred picks unless the user follows the default (%s)',
+    async followDefault => {
+      const sessionId = 'overlapping-deferred'
+      const first = { model: 'first', provider: 'nous' }
+      const second = { model: 'second', provider: 'nous' }
+      const earlier = deferred<unknown>()
+      const later = deferred<unknown>()
+      const queryClient = new QueryClient()
+      const requestGateway = vi.fn().mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise)
+      $activeSessionId.set(sessionId)
+      saveComposerModelSelection('previous', 'openrouter')
+      const { result } = renderHook(() => useModelControls({ queryClient, requestGateway }))
+      const a = result.current.selectModel(first)
+      const b = result.current.selectModel(second)
+
+      earlier.resolve({ deferred: true, revision: 1 })
+      const firstAnswer = await a
+      if (followDefault) {
+        result.current.followDefaultModel()
+      }
+      const beforeCommit = getComposerModelSelection()
+      later.resolve({ deferred: true, revision: 1 })
+      const secondAnswer = await b
+      await expect(typeof firstAnswer === 'object' && firstAnswer.committed).resolves.toBeNull()
+      expect(getComposerModelSelection()).toEqual(beforeCommit)
+      emitModelEvent(queryClient, sessionId, sessionId, 'session.updated', { ...second, operation: 'model', revision: 2 })
+      await expect(typeof secondAnswer === 'object' && secondAnswer.committed).resolves.toEqual(second)
+      expect(getComposerModelSelection()).toEqual(followDefault ? beforeCommit : { ...second, source: 'manual' })
+    }
+  )
+
   it.each(['applied', 'declined', 'refused', 'retry failed', 'immediate'] as const)(
     'hands off the guarded model pick when confirmation is %s',
     async outcome => {

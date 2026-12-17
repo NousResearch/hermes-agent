@@ -7,9 +7,11 @@ import { useChatBarState } from '@/app/chat/use-chat-bar-state'
 import { modelOptionsQueryKey } from '@/lib/model-options'
 import { routeAllowance } from '@/lib/route-allowance'
 import type { DeferredModelPick } from '@/store/composer-queued-pick'
+import * as Gateway from '@/store/gateway'
 import { notify } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
-import { $activeSessionId } from '@/store/session'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $activeSessionId, forgetSessionOwnerHintsForSession, setSessionOwnerHint } from '@/store/session'
 import { $sessionTiles } from '@/store/session-states'
 import { deferred } from '@/test/deferred'
 
@@ -42,10 +44,10 @@ function catalog(route: typeof A, percent: number): ModelOptionsResult {
   }
 }
 
-function setup(sid: string, setupProfile?: string) {
+function setup(sid: string, setupProfile?: string, cacheProfile = 'beta') {
   $activeSessionId.set(sid)
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
-  const key = modelOptionsQueryKey('beta', sid, 'source')
+  const key = modelOptionsQueryKey(cacheProfile, sid, 'source')
   const reads: Array<ReturnType<typeof deferred<ModelOptionsResult>>> = []
   const mutation = deferred<Record<string, unknown>>()
   const newer = deferred<Record<string, unknown>>()
@@ -66,13 +68,13 @@ function setup(sid: string, setupProfile?: string) {
     (active: string) => {
       const controls = useModelControls({
         cacheOwnerConnectionId: 'source',
-        cacheProfile: 'beta',
+        cacheProfile,
         setupProfile,
         queryClient: client,
         requestGateway
       })
       useChatBarState({
-        activeGatewayProfile: 'beta',
+        activeGatewayProfile: cacheProfile,
         activeSessionId: active,
         contextSuggestions: [],
         currentModel: A.model,
@@ -269,11 +271,26 @@ it('releases the queued catalog on an explicit drop after unmount', async () => 
   expect(routeAllowance(h.current())).toMatchObject({ windows: [{ usedFraction: 0.22 }] })
 })
 
-it.each(['beta', 'desktop-alias'])('settles a remote OAuth refusal from %s against the backend catalog', async profile => {
-  const sid = 'remote-queued'
-  const ownerRoute = { connectionId: 'source', profile: 'desktop-alias', targetProfile: 'beta' }
-  $sessionTiles.set([{ ownerRoute, storedSessionId: sid }])
-  const h = setup(sid, ownerRoute.profile)
+const ownerRoute = { connectionId: 'source', profile: 'desktop-alias', targetProfile: 'beta' }
+
+it.each([
+  ['primary', 'beta'], ['primary', 'desktop-alias'], ['tile', 'beta'], ['tile', 'desktop-alias'], ['hinted tile', 'beta']
+])('settles a remote OAuth refusal on the %s catalog from %s', async (pane, profile) => {
+  const sid = `remote-${pane}-${profile}`
+  if (pane === 'tile') {
+    $sessionTiles.set([{ ownerRoute, storedSessionId: sid }])
+  } else {
+    setSessionOwnerHint(sid, ownerRoute)
+    if (pane === 'hinted tile') {
+      $sessionTiles.set([{ storedSessionId: sid }])
+    }
+  }
+  const connection = vi.spyOn(Gateway, 'activeGatewayConnectionId')
+  if (pane === 'primary' && profile === 'beta') {
+    connection.mockReturnValue(ownerRoute.connectionId)
+    $activeGatewayProfile.set(ownerRoute.profile)
+  }
+  const h = pane === 'primary' ? setup(sid, undefined, ownerRoute.profile) : setup(sid, ownerRoute.profile)
   try {
     await act(async () => h.reads[0].resolve(catalog(A, 61)))
     h.start()
@@ -300,7 +317,50 @@ it.each(['beta', 'desktop-alias'])('settles a remote OAuth refusal from %s again
     expect(startManualProviderOAuth).toHaveBeenLastCalledWith('nous', { connectionId: 'source', profile: 'desktop-alias' })
   } finally {
     h.unmount()
+    connection.mockRestore()
+    $activeGatewayProfile.set('default')
     $sessionTiles.set([])
+    forgetSessionOwnerHintsForSession(sid)
+  }
+})
+
+it.each([
+  ['explicit', { operation: 'model', revision: 8 }],
+  ['explicit', { operation: 'model', revision: 7 }],
+  ['explicit', { model_switch_pending: false }],
+  ['explicit', { running: true, model_switch_pending: false }],
+  ['explicit', { running: true, revision: 8 }],
+  ['hinted', { operation: 'model', revision: 8 }]
+] as const)('commits a remote tile pick with a %s route and releases its target catalog on an alias event %j', async (source, frame) => {
+  const sid = 'tile-runtime'
+  const tile = { runtimeId: sid, storedSessionId: 'tile-stored' }
+  if (source === 'hinted') {
+    setSessionOwnerHint(tile.storedSessionId, ownerRoute)
+    $sessionTiles.set([tile])
+  } else {
+    $sessionTiles.set([{ ...tile, ownerRoute }])
+  }
+  const h = setup(sid, ownerRoute.profile)
+  try {
+    await act(async () => h.reads[0].resolve(catalog(A, 61)))
+    h.start()
+    await h.settle(true, true, 6)
+    const answer = await h.pick()
+    const settled = vi.fn()
+    if (typeof answer === 'object') {
+      void answer.committed?.then(settled)
+    }
+    await act(async () => {
+      receipt(h.client, sid, { ...B, ...frame, session_id: sid }, 'source', ownerRoute.profile)
+    })
+    expect(settled).toHaveBeenCalledWith(B)
+    expect(h.reads).toHaveLength(2)
+    await act(async () => h.reads[1].resolve(catalog(B, 33)))
+    expect(h.current()).toMatchObject(B)
+  } finally {
+    h.unmount()
+    $sessionTiles.set([])
+    forgetSessionOwnerHintsForSession(tile.storedSessionId)
   }
 })
 

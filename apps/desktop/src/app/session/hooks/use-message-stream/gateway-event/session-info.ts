@@ -39,7 +39,6 @@ import { reportInstallMethodWarning } from '@/store/updates'
 import type { ClientSessionState } from '../../../../types'
 import {
   matchesCommittedModelPick,
-  modelPickKey,
   noteAuthoritativeModel,
   noteHeldConfirmedPolicy,
   shouldHoldBackSessionInfoModel
@@ -57,7 +56,7 @@ import {
   stripPatchKeys
 } from '../utils'
 
-import { observeClassicModelPick } from './deferred-pick'
+import { observeSessionInfoModelPick, pickOwner } from './deferred-pick'
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
@@ -173,6 +172,7 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void 
 }
 
 interface SessionInfoModelPatchResult {
+  canConfirmRoute: boolean
   hasStatePatch: boolean
   holdModel: boolean
   invalidateModelOptions: boolean
@@ -246,9 +246,10 @@ function recordHeldSessionInfoPolicy(
  *  in-flight optimistic model picks, and record newer authoritative routes. */
 function resolveSessionInfoModelPatch(
   ctx: GatewayEventContext,
-  knownState: ClientSessionState | undefined
+  knownState: ClientSessionState | undefined,
+  pickKey: string
 ): SessionInfoModelPatchResult {
-  const { event, fromActiveSource, payload, sessionId } = ctx
+  const { payload, sessionId } = ctx
   const statePatch = sessionInfoStatePatch(payload)
   const payloadRevision = typeof payload?.revision === 'number' ? payload.revision : undefined
 
@@ -257,7 +258,6 @@ function resolveSessionInfoModelPatch(
 
   const incomingModel = typeof payload?.model === 'string' ? payload.model : undefined
   const incomingProvider = typeof payload?.provider === 'string' ? payload.provider : undefined
-  const pickKey = sessionId ? modelPickKey(sessionId, event.connectionId, event.profile, fromActiveSource()) : ''
 
   const holdModel =
     Boolean(sessionId) &&
@@ -268,8 +268,13 @@ function resolveSessionInfoModelPatch(
         revision: payloadRevision
       }))
 
-  if (sessionId && payload && payloadRevision === undefined) {
-    observeClassicModelPick(pickKey, payload)
+  // Turn-end reports can still echo the queued target. Classic confirmations
+  // can explicitly clear the pending flag without sending a running state.
+  const canConfirmRoute = !holdModel && payload?.model_switch_pending !== true &&
+    (payload?.running === true || (payload?.running === undefined && payload?.model_switch_pending === false))
+
+  if (sessionId && payload) {
+    observeSessionInfoModelPick(pickKey, payload, canConfirmRoute)
   }
 
   if (staleRevision) {
@@ -284,6 +289,7 @@ function resolveSessionInfoModelPatch(
   const invalidateModelOptions = !holdModel && sessionInfoRouteChanged(incomingModel, incomingProvider, knownState)
 
   return {
+    canConfirmRoute,
     hasStatePatch: hasSessionInfoStatePatch(statePatch),
     holdModel,
     invalidateModelOptions,
@@ -337,11 +343,11 @@ function applyCommittedModelUpdate(
   record: Record<string, unknown>,
   revision: number
 ): void {
-  const { deps, event, fromActiveSource, isActiveEvent } = ctx
+  const { deps, event, isActiveEvent } = ctx
   const nextModel = record.model as string
   const nextProvider = typeof record.provider === 'string' ? record.provider : undefined
   const nextEffort = typeof record.effort === 'string' ? record.effort : undefined
-  const pickKey = modelPickKey(sessionId, event.connectionId, event.profile, fromActiveSource())
+  const { key: pickKey, catalogProfile } = pickOwner(ctx)
 
   if (
     shouldHoldBackSessionInfoModel(pickKey, {
@@ -387,23 +393,21 @@ function applyCommittedModelUpdate(
     setCurrentReasoningEffort(nextEffort)
   }
 
-  if (!confirmCommittedCatalog(ctx, record, revision, knownState) && routeChanged) {
+  if (!confirmCommittedCatalog(ctx, catalogProfile, record, revision, knownState) && routeChanged) {
     void deps.queryClient.invalidateQueries({
       exact: true,
-      queryKey: modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
+      queryKey: modelOptionsQueryKey(catalogProfile, sessionId, event.connectionId)
     })
   }
 }
 
 function recordRedundantModelCommit(
   ctx: GatewayEventContext,
-  sessionId: string,
   knownState: ClientSessionState | undefined,
   record: Record<string, unknown>,
   revision: number
 ): void {
-  const { event, fromActiveSource } = ctx
-  const pickKey = modelPickKey(sessionId, event.connectionId, event.profile, fromActiveSource())
+  const { key: pickKey, catalogProfile } = pickOwner(ctx)
 
   noteAuthoritativeModel(pickKey, {
     explicitModelMutation: true,
@@ -415,7 +419,7 @@ function recordRedundantModelCommit(
   // The owner projects model-only session.info before it publishes session.updated
   // at the SAME revision. The slice already changed, but the catalog is still held.
   if (record.model === knownState?.model && record.provider === knownState?.provider) {
-    confirmCommittedCatalog(ctx, record, revision, knownState)
+    confirmCommittedCatalog(ctx, catalogProfile, record, revision, knownState)
   }
 }
 
@@ -467,7 +471,7 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
 
     if (knownModelRev !== undefined && revision <= knownModelRev) {
       if (revision === knownModelRev) {
-        recordRedundantModelCommit(ctx, sessionId, knownState, record, revision)
+        recordRedundantModelCommit(ctx, knownState, record, revision)
       }
 
       return true
@@ -483,8 +487,7 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (record?.operation === 'reasoning' && typeof record.effort === 'string') {
-    const pickKey = modelPickKey(sessionId, event.connectionId, event.profile, ctx.fromActiveSource())
-    noteHeldConfirmedPolicy(pickKey, revision, { reasoningEffort: record.effort, reasoningEffortWire: '' })
+    noteHeldConfirmedPolicy(pickOwner(ctx).key, revision, { reasoningEffort: record.effort, reasoningEffortWire: '' })
   }
 
   deps.updateSessionState(sessionId, state => {
@@ -518,6 +521,7 @@ function reconcileSessionInfoApprovalMode({
 
 function confirmCommittedCatalog(
   ctx: GatewayEventContext,
+  catalogProfile: string,
   record: Record<string, unknown>,
   revision: number,
   knownState: ClientSessionState | undefined
@@ -533,31 +537,33 @@ function confirmCommittedCatalog(
   ) {
     return false
   }
-  return confirmQueuedCatalog(ctx)
+  return confirmQueuedCatalog(ctx, catalogProfile)
 }
 
-function refreshSessionCatalog(ctx: GatewayEventContext, holdModel: boolean, invalidateModelOptions: boolean) {
-  const { deps: { queryClient, activeGatewayProfile }, explicitSid, sessionId, event, payload } = ctx
-  // Both turn-end reports and running heartbeats with a pending switch can
-  // name the queued target while model.options still serves the previous agent.
-  if (!holdModel && payload?.running === true && payload.model_switch_pending !== true && confirmQueuedCatalog(ctx)) {
+function refreshSessionCatalog(
+  ctx: GatewayEventContext,
+  catalogProfile: string,
+  { canConfirmRoute, invalidateModelOptions }: SessionInfoModelPatchResult
+) {
+  const { deps: { queryClient }, explicitSid, sessionId, event } = ctx
+  if (canConfirmRoute && confirmQueuedCatalog(ctx, catalogProfile)) {
     return
   }
   if (invalidateModelOptions) {
     void queryClient.invalidateQueries({
       queryKey:
         explicitSid && sessionId
-          ? modelOptionsQueryKey(event.profile || activeGatewayProfile, sessionId)
+          ? modelOptionsQueryKey(catalogProfile, sessionId, event.connectionId)
           : ['model-options']
     })
   }
 }
 
-function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext) {
+function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: GatewayEventContext, catalogProfile: string) {
   if (!sessionId || explicitSid !== sessionId || !payload) {
     return false
   }
-  const queryKey = modelOptionsQueryKey(event.profile || deps.activeGatewayProfile, sessionId, event.connectionId)
+  const queryKey = modelOptionsQueryKey(catalogProfile, sessionId, event.connectionId)
   const filters = { queryKey, exact: true }
   const query = deps.queryClient.getQueryCache?.().find(filters)
   const released = releaseCatalogPick(query, payload.model, payload.provider, payload.revision, (target, model, provider) =>
@@ -571,7 +577,7 @@ function confirmQueuedCatalog({ deps, event, explicitSid, payload, sessionId }: 
 }
 
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
-  const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
+  const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt } = ctx
 
   const {
     activeSessionIdRef,
@@ -598,8 +604,9 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     const runningChanged = typeof payload?.running === 'boolean'
     const knownState = sessionId ? sessionStateByRuntimeIdRef.current.get(sessionId) : undefined
 
-    const { hasStatePatch, holdModel, invalidateModelOptions, staleRevision, statePatch } =
-      resolveSessionInfoModelPatch(ctx, knownState)
+    const { key, catalogProfile } = pickOwner(ctx)
+    const patch = resolveSessionInfoModelPatch(ctx, knownState, key)
+    const { hasStatePatch, holdModel, staleRevision, statePatch } = patch
 
     reconcileSessionInfoApprovalMode(ctx)
 
@@ -908,7 +915,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
       ctx.scheduleConfigRefresh()
     }
 
-    refreshSessionCatalog(ctx, holdModel, invalidateModelOptions)
+    refreshSessionCatalog(ctx, catalogProfile, patch)
 
     return true
   }

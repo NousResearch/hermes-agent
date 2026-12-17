@@ -160,23 +160,23 @@ export function readReconciledPickRoute(
   return entry.resolved
 }
 
+export function isActiveModelPickOwner(
+  connectionId: null | string | undefined,
+  profile: null | string | undefined
+): boolean {
+  return (!connectionId || connectionId === activeGatewayConnectionId()) &&
+    (!profile || normalizeProfileKey(profile) === normalizeProfileKey($activeGatewayProfile.get()))
+}
+
 export function modelPickKey(
   sessionId: string,
   connectionId: null | string | undefined,
   profile: null | string | undefined,
-  isActiveSource?: boolean
+  isActiveSource = isActiveModelPickOwner(connectionId, profile)
 ): string {
-  const activeConn = activeGatewayConnectionId()
-  const activeProfile = $activeGatewayProfile.get()
-
-  const active =
-    isActiveSource ??
-    ((!connectionId || connectionId === activeConn) &&
-      (!profile || normalizeProfileKey(profile) === normalizeProfileKey(activeProfile)))
-
-  const owner = active
+  const owner = isActiveSource
     ? getComposerSelectionScope()
-    : composerScopeForOwner(connectionId || activeConn || 'local', profile || activeProfile)
+    : composerScopeForOwner(connectionId || activeGatewayConnectionId() || 'local', profile || $activeGatewayProfile.get())
 
   return `${owner}\n${sessionId}`
 }

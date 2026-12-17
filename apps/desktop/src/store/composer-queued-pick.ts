@@ -3,7 +3,13 @@ import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { connectionScopeSuffix } from '@/lib/connection-scoped'
 import { persistString, storedString } from '@/lib/storage'
 
-import { $connection, composerScopeForOwner, releaseComposerModelSelection } from './session'
+import {
+  $connection,
+  composerScopeForOwner,
+  getComposerSelectionGeneration,
+  noteComposerSelectionIntent,
+  releaseComposerModelSelection
+} from './session'
 
 const QUEUED_PICK_KEY = 'hermes.desktop.composer.queued-pick'
 
@@ -22,10 +28,11 @@ export type ConsumeModelConfirmation = (route: ModelRoute) => DeferredModelPick[
 interface PendingModelPick {
   target: ModelRoute
   baseRevision: number | undefined
+  intentGeneration?: number
   sawClassicTurnEnd: boolean
   settled: boolean
   committed: Promise<ModelRoute | null>
-  acknowledgeDeferred: (revision: number | undefined) => boolean
+  acknowledgeDeferred: (revision: number | undefined, composerGeneration?: number) => boolean
   acknowledgeApplied: () => void
   noteCompetingCommit: (revision: number) => void
   fail: () => void
@@ -34,7 +41,7 @@ interface PendingModelPick {
 
 interface SessionModelPicks {
   sessionId: string
-  attempt?: PendingModelPick
+  attempts: PendingModelPick[]
   queued?: PendingModelPick
 }
 
@@ -43,9 +50,15 @@ const pendingModelPicks = new Map<string, SessionModelPicks>()
 export function getPendingModelPicks(key: string): PendingModelPick[] {
   const picks = pendingModelPicks.get(key)
 
-  return [picks?.attempt, picks?.queued].filter(
-    (pick): pick is PendingModelPick => pick !== undefined && !pick.settled
-  )
+  if (!picks) {
+    return []
+  }
+
+  const pending = [...picks.attempts].reverse()
+  if (picks.queued) {
+    pending.push(picks.queued)
+  }
+  return pending.filter(pick => !pick.settled)
 }
 
 export const getPendingModelPick = (key: string): PendingModelPick | undefined => getPendingModelPicks(key)[0]
@@ -58,14 +71,14 @@ export function trackPendingModelPick(
   baseRevision: number | undefined,
   lifetime: AbortSignal
 ): PendingModelPick {
-  const picks = pendingModelPicks.get(key) ?? { sessionId }
-  picks.attempt?.fail()
+  const picks: SessionModelPicks = pendingModelPicks.get(key) ?? { sessionId, attempts: [] }
   const { promise, resolve } = Promise.withResolvers<ModelRoute | null>()
   let competingRevision: number | undefined
 
   const finish = (route: ModelRoute | null) => {
     if (!pick.settled) {
       pick.settled = true
+      lifetime.removeEventListener('abort', fail)
       resolve(route)
     }
 
@@ -73,30 +86,31 @@ export function trackPendingModelPick(
       picks.queued = undefined
     }
 
-    if (picks.attempt !== pick) {
-      lifetime.removeEventListener('abort', fail)
-    }
-
-    if (!picks.attempt && !picks.queued && pendingModelPicks.get(key) === picks) {
+    if (!picks.attempts.length && !picks.queued && pendingModelPicks.get(key) === picks) {
       pendingModelPicks.delete(key)
     }
   }
 
   const fail = () => {
-    if (picks.attempt === pick) {
-      picks.attempt = undefined
+    const index = picks.attempts.indexOf(pick)
+    if (index !== -1) {
+      picks.attempts.splice(index, 1)
     }
 
     finish(null)
   }
 
   const accept = () => {
-    if (picks.attempt !== pick) {
+    const index = picks.attempts.indexOf(pick)
+    if (index === -1) {
       return false
     }
 
     picks.queued?.finish(null)
-    picks.attempt = undefined
+    for (const older of picks.attempts.splice(0, index)) {
+      older.finish(null)
+    }
+    picks.attempts.shift()
 
     return true
   }
@@ -107,9 +121,18 @@ export function trackPendingModelPick(
     sawClassicTurnEnd: false,
     settled: false,
     committed: promise,
-    acknowledgeDeferred: revision => {
+    acknowledgeDeferred: (revision, composerGeneration) => {
+      const retiredGeneration = picks.queued?.intentGeneration
       if (!accept()) {
         return false
+      }
+
+      // Overlapping RPCs can start at the same generation. Only the queue
+      // this pick replaced can pass its newer composer intent on to it.
+      const currentGeneration = getComposerSelectionGeneration()
+      if (composerGeneration !== undefined &&
+          (currentGeneration === composerGeneration || currentGeneration === retiredGeneration)) {
+        pick.intentGeneration = noteComposerSelectionIntent()
       }
 
       pick.baseRevision = revision ?? baseRevision
@@ -139,7 +162,7 @@ export function trackPendingModelPick(
     fail,
     finish
   }
-  picks.attempt = pick
+  picks.attempts.push(pick)
   pendingModelPicks.set(key, picks)
   lifetime.addEventListener('abort', fail)
 
@@ -168,8 +191,12 @@ export function clearPendingConfirmCommit(key: string): void {
 
 export function clearPendingModelPick(key: string): void {
   const picks = pendingModelPicks.get(key)
-  picks?.attempt?.fail()
-  picks?.queued?.fail()
+  if (picks) {
+    for (const attempt of [...picks.attempts]) {
+      attempt.fail()
+    }
+    picks.queued?.fail()
+  }
   clearPendingConfirmCommit(key)
 }
 

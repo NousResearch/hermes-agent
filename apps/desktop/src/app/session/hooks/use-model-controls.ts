@@ -705,29 +705,27 @@ export function useModelControls({
             }
           }
 
-          if (isConfirmedRouteTimeout(confirmedSameRoute, error)) {
-            saveAcceptedPick(auth.model, auth.provider)
+          const confirmedRoute = isConfirmedRouteTimeout(confirmedSameRoute, error)
+            ? { model: auth.model, provider: auth.provider }
+            : null
+          if (confirmedRoute) {
+            saveAcceptedPick(confirmedRoute.model, confirmedRoute.provider)
           }
 
           return {
-            confirmedSameRoute,
-            restored: null as null | {
-              policy?: AuthoritativePolicySnapshot
-              repaintUi: boolean
-              revision?: number
-              snapshot: ModelPickSnapshot
-            }
+            confirmedRoute,
+            restored: null
           }
         }
 
         if (settlement.kind !== 'rollback') {
-          return { confirmedSameRoute: false, restored: null }
+          return { confirmedRoute: null, restored: null }
         }
 
         clearReconciledPickRoute(pickKey, token)
 
         return {
-          confirmedSameRoute: false,
+          confirmedRoute: null,
           restored: {
             policy: settlement.policy,
             repaintUi: !touchesPrimary || isActiveOwner(),
@@ -793,16 +791,9 @@ export function useModelControls({
           return true
         }
 
-        const queued = pick.acknowledgeDeferred(result.revision)
-        // A rejected newer request leaves the previous queued route and its
-        // composer intent intact.
-        const generation =
-          queued && composerGeneration !== undefined &&
-          getComposerSelectionScope() === composerScope && getComposerSelectionGeneration() === composerGeneration
-            ? noteComposerSelectionIntent()
-            : undefined
+        pick.acknowledgeDeferred(result.revision, getComposerSelectionScope() === composerScope ? composerGeneration : undefined)
 
-        return deferredAnswer(pick, token, generation)
+        return deferredAnswer(pick, token, pick.intentGeneration)
       }
 
       try {
@@ -889,7 +880,7 @@ export function useModelControls({
                 return
               }
 
-              const { confirmedSameRoute, restored: retryRestored } = handleUnapplied(retryToken, err)
+              const { confirmedRoute, restored: retryRestored } = handleUnapplied(retryToken, err)
 
               if (retryRestored) {
                 restoreSnapshot(
@@ -900,7 +891,8 @@ export function useModelControls({
                 )
               }
 
-              if (isConfirmedRouteTimeout(confirmedSameRoute, err)) {
+              if (confirmedRoute) {
+                confirmation.resolve(confirmedRoute)
                 return 'confirmed'
               }
             }
@@ -934,13 +926,13 @@ export function useModelControls({
         const abandoned =
           isPickSuperseded(pickKey, pickToken) || (touchesPrimary && $activeSessionId.get() !== liveSessionId)
 
-        const { confirmedSameRoute, restored } = handleUnapplied(pickToken, err)
+        const { confirmedRoute, restored } = handleUnapplied(pickToken, err)
 
         if (restored) {
           restoreSnapshot(restored.snapshot, restored.repaintUi, restored.revision, restored.policy)
         }
 
-        if (!abandoned && !isConfirmedRouteTimeout(confirmedSameRoute, err)) {
+        if (!abandoned && !confirmedRoute) {
           notifyModelSwitchError(err, copy.modelSwitchFailed, owner)
         }
 

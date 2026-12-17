@@ -113,6 +113,7 @@ def _rpc_endpoint(base_url: str, card: Optional[dict]) -> tuple[str, str]:
                 rpc = urlsplit(candidate)._replace(netloc=urlsplit(base_url).netloc, fragment="")
                 return rpc.geturl(), str((iface or {}).get("tenant") or "")
         logger.warning("a2a: invalid or cross-origin card RPC URL; using base URL instead")
+        return base_url, ""
     return base_url.rstrip("/"), ""
 
 

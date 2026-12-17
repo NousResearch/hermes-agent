@@ -92,13 +92,13 @@ def configure(monkeypatch):
 def test_card_naming_another_origin_keeps_the_call_on_the_configured_peer(peers, configure):
     other = peers()
     configured = peers(rpc_base=lambda: other.base)
-    configure(configured.base)
+    configure(configured.base + "/team/")
 
     out = tools.a2a_call({"agent": "peer", "message": "hi"})
 
     assert "ACK" in out
     assert other.requests == []
-    assert configured.posts() == [("POST", "/", f"Bearer {TOKEN}")]
+    assert configured.posts() == [("POST", "/team/", f"Bearer {TOKEN}")]
 
 
 def test_redirected_card_cannot_bring_the_call_to_its_own_host(peers, configure):

@@ -47,8 +47,11 @@ use serde::Serialize;
 use url::Url;
 
 pub use delivery::{
-    DeliveryLedger, DeliveryRecord, DeliveryStatus, MAX_LEDGER_ENTRIES, MediaKind,
-    chunk_platform_text, sniff_media_kind, validate_media_payload,
+    DEFAULT_LONG_REPLY_PREVIEW_CHARS, DEFAULT_MAX_INLINE_CHUNKS, DeliveryLedger, DeliveryRecord,
+    DeliveryStatus, LONG_REPLY_CONTENT_TYPE, LongReplyPlan, MAX_LEDGER_ENTRIES,
+    MAX_LONG_REPLY_BYTES, MediaKind, chunk_platform_text, plan_long_reply,
+    sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
+    write_long_reply_attachment,
 };
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};

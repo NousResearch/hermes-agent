@@ -1,9 +1,11 @@
 //! Outbound delivery plumbing shared by the platform adapters.
 //!
-//! Three concerns live here:
+//! Four concerns live here:
 //!
 //! - [`chunk_platform_text`]: UTF-8-boundary-safe, whitespace-aware splitting
 //!   of long messages into platform-sized chunks;
+//! - [`plan_long_reply`] / [`write_long_reply_attachment`]: bounded Markdown
+//!   attachment fallback for replies that exceed a platform's inline limit;
 //! - [`DeliveryLedger`]: a bounded, JSON-serializable idempotency ledger keyed
 //!   by `(platform, idempotency_key)` that prevents duplicate outbound sends;
 //! - [`sniff_media_kind`] / [`validate_media_payload`]: magic-byte media type
@@ -11,6 +13,10 @@
 //!   payloads.
 
 use std::collections::{BTreeSet, HashMap};
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use chrono::{DateTime, Utc};
@@ -143,6 +149,243 @@ pub fn chunk_platform_text(text: &str, max_chars: usize) -> Vec<String> {
         }
     }
     chunks
+}
+
+/// Default maximum number of chunks sent inline before using an attachment.
+pub const DEFAULT_MAX_INLINE_CHUNKS: usize = 5;
+
+/// Default maximum number of characters in a long-reply attachment preview.
+pub const DEFAULT_LONG_REPLY_PREVIEW_CHARS: usize = 320;
+
+/// Maximum size of a Markdown long-reply attachment (2 MiB).
+pub const MAX_LONG_REPLY_BYTES: usize = 2 * 1024 * 1024;
+
+/// MIME content type for Markdown long-reply attachments.
+pub const LONG_REPLY_CONTENT_TYPE: &str = "text/markdown; charset=utf-8";
+
+const LONG_REPLY_TRUNCATION_SUFFIX: &str = "\n\n[truncated]";
+static LONG_REPLY_STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+
+/// Delivery plan for a reply, either inline chunks or a Markdown attachment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LongReplyPlan {
+    /// Chunks to send inline; empty when the reply is blank.
+    Inline(Vec<String>),
+    /// Inline preview and Markdown document to send as an attachment.
+    Attachment {
+        /// Bounded inline excerpt explaining where the full reply is stored.
+        preview: String,
+        /// Sanitized, single-component filename ending in `.md`.
+        filename: String,
+        /// MIME type of the attachment bytes.
+        content_type: &'static str,
+        /// UTF-8 Markdown bytes. Callers must run `Redactor::redact_text` on
+        /// the source text before calling [`plan_long_reply`].
+        bytes: Vec<u8>,
+        /// Whether the source exceeded 2 MiB and was truncated.
+        truncated: bool,
+    },
+}
+
+/// Convert a caller-provided attachment stem into at most 48 safe ASCII bytes.
+#[must_use]
+pub fn sanitize_attachment_stem(stem: &str) -> String {
+    let mut output = String::with_capacity(stem.len().min(48));
+    for character in stem.chars() {
+        if output.len() >= 48 {
+            break;
+        }
+        if character.is_ascii_alphanumeric() || character == '_' {
+            output.push(character);
+        } else if !output.is_empty() && !output.ends_with('-') {
+            output.push('-');
+        }
+    }
+    let sanitized = output.trim_matches('-');
+    if sanitized.is_empty() {
+        "reply".to_owned()
+    } else {
+        sanitized.to_owned()
+    }
+}
+
+/// Plan inline delivery or a Markdown attachment fallback for a long reply.
+///
+/// # Errors
+///
+/// Returns [`HermesError::Validation`] when either chunk limit is zero.
+pub fn plan_long_reply(
+    text: &str,
+    max_chunk_chars: usize,
+    max_inline_chunks: usize,
+    filename_stem: &str,
+) -> HermesResult<LongReplyPlan> {
+    if max_chunk_chars == 0 {
+        return Err(HermesError::Validation(
+            "maximum chunk characters must be greater than zero".to_owned(),
+        ));
+    }
+    if max_inline_chunks == 0 {
+        return Err(HermesError::Validation(
+            "maximum inline chunks must be greater than zero".to_owned(),
+        ));
+    }
+    if text.trim().is_empty() {
+        return Ok(LongReplyPlan::Inline(Vec::new()));
+    }
+
+    let chunks = chunk_platform_text(text, max_chunk_chars);
+    if chunks.len() <= max_inline_chunks {
+        return Ok(LongReplyPlan::Inline(chunks));
+    }
+
+    let stem = sanitize_attachment_stem(filename_stem);
+    let filename = format!("{stem}.md");
+    let (bytes, truncated) = long_reply_attachment_bytes(text);
+    let preview = long_reply_preview(text, max_chunk_chars, &filename, truncated);
+    Ok(LongReplyPlan::Attachment {
+        preview,
+        filename,
+        content_type: LONG_REPLY_CONTENT_TYPE,
+        bytes,
+        truncated,
+    })
+}
+
+fn long_reply_attachment_bytes(text: &str) -> (Vec<u8>, bool) {
+    if text.len() <= MAX_LONG_REPLY_BYTES {
+        return (text.as_bytes().to_vec(), false);
+    }
+    let budget = MAX_LONG_REPLY_BYTES - LONG_REPLY_TRUNCATION_SUFFIX.len();
+    let mut end = budget;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut bytes = Vec::with_capacity(MAX_LONG_REPLY_BYTES);
+    bytes.extend_from_slice(&text.as_bytes()[..end]);
+    bytes.extend_from_slice(LONG_REPLY_TRUNCATION_SUFFIX.as_bytes());
+    (bytes, true)
+}
+
+fn long_reply_preview(
+    text: &str,
+    max_chunk_chars: usize,
+    filename: &str,
+    truncated: bool,
+) -> String {
+    let excerpt_limit =
+        DEFAULT_LONG_REPLY_PREVIEW_CHARS.min(max_chunk_chars.saturating_sub(48).max(1));
+    let excerpt: String = text.trim().chars().take(excerpt_limit).collect();
+    let truncation_note = if truncated {
+        " (truncated to 2 MiB)"
+    } else {
+        ""
+    };
+    let preview = format!("{excerpt}\n\nFull reply attached as `{filename}`{truncation_note}.");
+    preview.chars().take(max_chunk_chars).collect()
+}
+
+/// Atomically write a private Markdown long-reply attachment in `dir`.
+///
+/// # Errors
+///
+/// Returns [`HermesError::Validation`] for an invalid filename, oversized
+/// payload, or non-directory destination, [`HermesError::Security`] for
+/// symlinks, and [`HermesError::Io`] for filesystem failures.
+pub fn write_long_reply_attachment(
+    dir: &Path,
+    filename: &str,
+    bytes: &[u8],
+) -> HermesResult<PathBuf> {
+    if filename.is_empty() || filename.len() > 64 {
+        return Err(HermesError::Validation(
+            "long-reply filename must contain 1..=64 bytes".to_owned(),
+        ));
+    }
+    let Some(stem) = filename.strip_suffix(".md") else {
+        return Err(HermesError::Validation(
+            "long-reply filename must end in .md".to_owned(),
+        ));
+    };
+    if stem.is_empty()
+        || filename.as_bytes().first() == Some(&b'.')
+        || !stem
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+    {
+        return Err(HermesError::Validation(
+            "long-reply filename stem must contain only ASCII alphanumerics, _ or -".to_owned(),
+        ));
+    }
+    if bytes.len() > MAX_LONG_REPLY_BYTES {
+        return Err(HermesError::Validation(format!(
+            "long-reply attachment is {} bytes; the limit is {MAX_LONG_REPLY_BYTES}",
+            bytes.len()
+        )));
+    }
+
+    let directory = std::fs::symlink_metadata(dir).map_err(HermesError::Io)?;
+    if directory.file_type().is_symlink() {
+        return Err(HermesError::Security(
+            "refusing to write a long reply through a symlinked directory".to_owned(),
+        ));
+    }
+    if !directory.is_dir() {
+        return Err(HermesError::Validation(
+            "long-reply attachment destination is not a directory".to_owned(),
+        ));
+    }
+
+    let process_id = std::process::id();
+    let sequence = LONG_REPLY_STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let staging = dir.join(format!(".long-reply-{process_id}-{sequence}.tmp"));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&staging).map_err(HermesError::Io)?;
+    let mut guard = AttachmentStagingGuard::new(staging.clone());
+    file.write_all(bytes).map_err(HermesError::Io)?;
+    file.sync_all().map_err(HermesError::Io)?;
+    drop(file);
+
+    let target = dir.join(filename);
+    match std::fs::symlink_metadata(&target) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(HermesError::Security(
+                "refusing to replace a symlinked long-reply attachment".to_owned(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(HermesError::Io(error)),
+    }
+    std::fs::rename(&staging, &target).map_err(HermesError::Io)?;
+    guard.disarm();
+    Ok(target)
+}
+
+struct AttachmentStagingGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl AttachmentStagingGuard {
+    const fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    const fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for AttachmentStagingGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
 }
 
 /// Maximum number of `MEDIA:` attachments extracted from one response.
@@ -768,7 +1011,125 @@ fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::assert_is_empty)]
 mod tests {
+    #[cfg(unix)]
+    use std::os::unix::fs::{PermissionsExt as _, symlink};
+
     use super::*;
+
+    #[test]
+    fn plan_long_reply_returns_inline_within_chunk_limit_and_empty_for_blank() {
+        assert_eq!(
+            plan_long_reply("one\ntwo\nthree", 5, 3, "topic").unwrap(),
+            LongReplyPlan::Inline(vec!["one".to_owned(), "two".to_owned(), "three".to_owned()])
+        );
+        assert_eq!(
+            plan_long_reply(" \n\t", 5, 3, "topic").unwrap(),
+            LongReplyPlan::Inline(Vec::new())
+        );
+        assert!(matches!(
+            plan_long_reply("text", 0, 1, "topic"),
+            Err(HermesError::Validation(_))
+        ));
+        assert!(matches!(
+            plan_long_reply("text", 5, 0, "topic"),
+            Err(HermesError::Validation(_))
+        ));
+    }
+
+    #[test]
+    fn plan_long_reply_returns_markdown_attachment_when_exceeding_chunk_limit() {
+        let text = "🌍 café\n".repeat(100);
+        let plan = plan_long_reply(&text, 80, 2, "../Long reply/🌍").unwrap();
+        let LongReplyPlan::Attachment {
+            preview,
+            filename,
+            content_type,
+            bytes,
+            truncated,
+        } = plan
+        else {
+            panic!("expected an attachment plan");
+        };
+        assert_eq!(filename, "Long-reply.md");
+        assert_eq!(content_type, LONG_REPLY_CONTENT_TYPE);
+        assert_eq!(bytes, text.as_bytes());
+        assert!(!truncated);
+        assert!(preview.starts_with("🌍 café"));
+        assert!(preview.chars().count() <= 80);
+
+        let narrow = plan_long_reply(&text, 16, 1, "narrow").unwrap();
+        let LongReplyPlan::Attachment {
+            preview: narrow_preview,
+            ..
+        } = narrow
+        else {
+            panic!("expected a narrow attachment plan");
+        };
+        assert!(narrow_preview.chars().count() <= 16);
+
+        let mut oversized = "a".repeat(MAX_LONG_REPLY_BYTES);
+        oversized.push('é');
+        let huge = plan_long_reply(&oversized, MAX_LONG_REPLY_BYTES, 1, "huge").unwrap();
+        let LongReplyPlan::Attachment {
+            bytes: truncated_bytes,
+            truncated: was_truncated,
+            ..
+        } = huge
+        else {
+            panic!("expected a truncated attachment plan");
+        };
+        assert!(was_truncated);
+        assert!(truncated_bytes.len() <= MAX_LONG_REPLY_BYTES);
+        assert!(std::str::from_utf8(&truncated_bytes).is_ok());
+        assert!(truncated_bytes.ends_with(LONG_REPLY_TRUNCATION_SUFFIX.as_bytes()));
+    }
+
+    #[test]
+    fn sanitize_attachment_stem_rejects_traversal_and_falls_back_to_reply() {
+        assert_eq!(sanitize_attachment_stem("../../etc/passwd"), "etc-passwd");
+        assert_eq!(sanitize_attachment_stem(".hidden"), "hidden");
+        assert_eq!(sanitize_attachment_stem(""), "reply");
+        assert_eq!(sanitize_attachment_stem("Hello World!!"), "Hello-World");
+        assert_eq!(sanitize_attachment_stem(&"a".repeat(100)).len(), 48);
+    }
+
+    #[test]
+    fn write_long_reply_attachment_enforces_private_write_and_rejects_symlinks_and_bad_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let path = write_long_reply_attachment(root, "safe.md", b"# Safe").unwrap();
+        assert_eq!(std::fs::read(path).unwrap(), b"# Safe");
+        #[cfg(unix)]
+        assert_eq!(
+            std::fs::metadata(root.join("safe.md"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        for filename in ["../x.md", "x.txt", ".md"] {
+            assert!(write_long_reply_attachment(root, filename, b"no").is_err());
+        }
+        let oversized = vec![b'x'; MAX_LONG_REPLY_BYTES + 1];
+        assert!(write_long_reply_attachment(root, "large.md", &oversized).is_err());
+
+        #[cfg(unix)]
+        {
+            let real_dir = root.join("real-dir");
+            let linked_dir = root.join("linked-dir");
+            std::fs::create_dir(&real_dir).unwrap();
+            symlink(&real_dir, &linked_dir).unwrap();
+            assert!(write_long_reply_attachment(&linked_dir, "safe.md", b"no").is_err());
+
+            let destination = root.join("destination.md");
+            let linked_target = root.join("linked.md");
+            std::fs::write(&destination, b"unchanged").unwrap();
+            symlink(&destination, &linked_target).unwrap();
+            assert!(write_long_reply_attachment(root, "linked.md", b"replace").is_err());
+            assert_eq!(std::fs::read(destination).unwrap(), b"unchanged");
+        }
+    }
 
     #[test]
     fn chunk_hard_splits_unbroken_text_at_char_boundaries() {

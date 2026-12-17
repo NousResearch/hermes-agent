@@ -15,10 +15,8 @@ import logging
 import os
 import random
 import socket
-import sqlite3
 import time
 import urllib.parse
-from contextlib import closing
 from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
@@ -35,6 +33,8 @@ FLY_API_SOCKET = "/.fly/api"
 SLEEP_URL_ENV = "GATEWAY_RELAY_SLEEP_URL"
 
 _malformed_sleep_url_logged = False
+# Profile homes whose config kept their store from opening, warned about once until it opens again.
+_unopenable_store_warned: set[str] = set()
 
 # Short is safe: real work always blocks the suspend, resume is sub-second; longer bills idle RAM.
 DEFAULT_IDLE_TIMEOUT_MINUTES = 2
@@ -108,32 +108,44 @@ def profile_has_durable_work(home: Path, *, now: float) -> bool:
     """Whether a profile's existing turn leases or delegation records show live work.
 
     The dashboard can run a turn in a process other than the gateway, and that turn outlives its
-    client's heartbeat. Read-only: never creates a store or reclaims another process's work."""
-    from hermes_cli.sqlite_safe_read import connect_tracked
+    client's heartbeat. Opens the store through the storage reader, which loads that profile's config; never
+    creates a store or reclaims another process's work. A missing table means no work of its kind; a store that
+    cannot be opened or read raises, which keeps the gateway awake."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from persistence_assembly import open_persistence_reader
     from process_identity import holder_process_is_dead
-    from sqlite_support import read_only_db_uri
 
     path = home / "state.db"
     try:
         path.stat()
     except FileNotFoundError:
         return False
-    with closing(connect_tracked(read_only_db_uri(path), uri=True, timeout=0.05, tracking_path=path,
-                                 connect_fn=sqlite3.connect)) as conn:
-        tables = {row[0] for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' "
-            "AND name IN ('session_turn_leases', 'async_delegations')")}
-        if "session_turn_leases" in tables:
-            holders = conn.execute("SELECT holder FROM session_turn_leases WHERE expires_at > ?", (now,))
-            if any(not holder_process_is_dead(holder) for (holder,) in holders):
+    try:
+        with open_persistence_reader(path, patience_s=0.05, record_init_error=False) as store:
+            try:
+                store.ready()
+            except ValueError as exc:
+                # An unknown persistence provider: this profile's work cannot be read, so the machine stays awake.
+                _warn_unopenable_once(home, f"{exc}; check persistence.provider in its config.yaml")
+                raise
+            _unopenable_store_warned.discard(str(home))
+            holders = store.coordination.list_unexpired_turn_lease_holders(now=now)
+            if holders and any(not holder_process_is_dead(holder) for holder in holders):
                 return True
-        if "async_delegations" in tables:
-            owners = conn.execute(
-                "SELECT owner_pid, owner_started_at FROM async_delegations "
-                "WHERE state IN ('running', 'stalling', 'finalizing')")
-            if any(_delegation_owner_may_be_live(pid, started) for pid, started in owners):
-                return True
-    return False
+            owners = store.coordination.list_active_delegation_owners()
+            return bool(owners) and any(_delegation_owner_may_be_live(o.pid, o.started_at) for o in owners)
+    except ConfigBackendUnavailable as exc:
+        # A SystemExit subclass, which the idle check's ``except Exception`` would let through: re-raise it as an
+        # ordinary error so the gateway stays awake instead of exiting.
+        _warn_unopenable_once(home, f"its config cannot be read: {exc}")
+        raise RuntimeError(f"config backend cannot serve profile {home}") from exc
+
+
+def _warn_unopenable_once(home: Path, detail: str) -> None:
+    if str(home) not in _unopenable_store_warned:
+        _unopenable_store_warned.add(str(home))
+        logger.warning("scale-to-zero: the config of profile %s keeps its store from opening (%s). The gateway "
+                       "stays awake until it opens.", home, detail)
 
 
 def has_durable_work() -> bool:

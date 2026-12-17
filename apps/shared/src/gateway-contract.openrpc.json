@@ -48801,8 +48801,15 @@
             "$ref": "#/components/schemas/SubagentStatus"
           },
           "started_at": {
-            "title": "Started At",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
           }
         },
         "required": [

@@ -77,7 +77,7 @@ def _live_work_snapshot():
     """Immutable snapshot of live top-level children and running background processes in this process.
     Children carry their stamped ``owner_profile_home`` and ``goal_preview`` (computed at registration
     outside the registry lock); background processes carry ``(parent_session_id, session_key)``."""
-    from agent.subagents.registry import _active_subagents, _active_subagents_lock
+    from agent.subagents.registry import _active_subagents, _active_subagents_lock, snapshot_started_at
     from terminal_backends.process_registry import process_registry
 
     with _active_subagents_lock:
@@ -88,7 +88,7 @@ def _live_work_snapshot():
                 str(r.get("subagent_id") or sid),
                 r.get("goal_preview") if isinstance(r.get("goal_preview"), str) else "",
                 r.get("status"),
-                float(r["started_at"]),
+                snapshot_started_at(r),
             )
             for sid, r in _active_subagents.items()
             if not r.get("depth")
@@ -176,7 +176,7 @@ def _(rid, params):
                 row = counts.setdefault(sid, {"subagents": 0, "background": 0, "tasks": []})
                 row["background"] += 1
     for row in counts.values():
-        row["tasks"].sort(key=lambda t: (t["started_at"], t["subagent_id"]))
+        row["tasks"].sort(key=lambda t: (t["started_at"] is None, t["started_at"], t["subagent_id"]))
     return _ok(rid, {"sessions": [{"session_id": sid, **c} for sid, c in counts.items()]})
 
 

@@ -756,7 +756,7 @@ class SubagentRosterTask(Result):
     subagent_id: str
     goal: str
     status: SubagentStatus
-    started_at: float
+    started_at: float | None
 
 
 class SubagentRosterEntry(Result):

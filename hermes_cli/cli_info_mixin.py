@@ -128,6 +128,7 @@ class CLIInfoMixin:
     if TYPE_CHECKING:
         session_id: str
         conversation_history: list[dict[str, Any]]
+        _session_db: Any
 
     def _show_gateway_banner(self, build_welcome_banner, inventory, banner_kw):
         """Main's banner from the gateway session's snapshot (the TUI banner's data): the CLI

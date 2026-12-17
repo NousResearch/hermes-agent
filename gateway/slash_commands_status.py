@@ -302,6 +302,10 @@ class GatewayStatusCommandsMixin:
     """Read-only gateway introspection commands: /status, /context, /usage, /agents, /insights, /topup."""
 
     if TYPE_CHECKING:
+        from gateway.session import SessionStore
+
+        session_store: SessionStore
+
         @property
         def async_session_store(self) -> AsyncSessionStore: ...
 

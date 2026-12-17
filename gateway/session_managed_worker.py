@@ -76,7 +76,7 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     # A Kanban card's turn is the dispatcher's: finite (a card admitted before cards were finite keeps
     # its committed payload) and never a person's; a `chat -q` a Hermes turn ran says so itself.
     card = policy.kanban_json is not None
-    request = dict(json.loads(policy.request_json), turn_v1={
+    request: dict[str, object] = dict(json.loads(policy.request_json), turn_v1={
         'finite': row['payload'].get('finite', False) or card, 'unattended': row['payload'].get('unattended') is True,
         'yolo': _session_yolo(authority, live.route, policy),
         **({'hermes_launched': True} if row['payload'].get('hermes_launched') is True or card else {}),

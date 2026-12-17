@@ -26,8 +26,7 @@ from agent.auxiliary_client import (
     AuxiliaryExplicitCancellation,
     _coerce_llm_message,
     _message_field,
-    aux_interrupt_protection,
-    call_llm,
+    aux_interrupt_protection, call_llm,
     extract_content_or_reasoning,
 )
 from agent.auxiliary_hooks import receipt_session
@@ -3438,7 +3437,6 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
             _latency_info["prompt_build_ms"],
         )
         try:
-            # Owned by this compressor's session even outside a turn (manual /compress, hygiene, prepare-ahead).
             with aux_interrupt_protection(), receipt_session(getattr(self, "_session_id", "")):
                 response = call_llm(**call_kwargs)
         finally:

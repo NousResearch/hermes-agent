@@ -475,7 +475,8 @@ describe('preview session scoping (#73890)', () => {
     expect(tabs[0]?.target.label).toBe('refreshed')
   })
 
-  it('reuses a pinned file from another session without changing its owner', () => {
+  // #171876: another session's pin of the same file is not that session's tab.
+  it('opens a file pinned by another session in its own tab, leaving the pin as it was', () => {
     $selectedStoredSessionId.set('sess-1')
     openPreview(fileTarget('/work/a.html'))
     const id = $previewTabs.get()[0]!.id
@@ -484,9 +485,16 @@ describe('preview session scoping (#73890)', () => {
     $selectedStoredSessionId.set('sess-2')
     openPreview({ ...fileTarget('/work/a.html'), label: 'refreshed' })
 
-    expect($previewTabs.get()).toHaveLength(1)
-    expect($previewTabs.get()[0]).toMatchObject({ id, pinned: true, sessionId: 'sess-1' })
-    expect($rightRailActiveTabId.get()).toBe(id)
+    const own = $previewTabs.get().find(tab => tab.id !== id)
+
+    expect($previewTabs.get()).toHaveLength(2)
+    expect($previewTabs.get().find(tab => tab.id === id)).toMatchObject({
+      pinned: true,
+      sessionId: 'sess-1',
+      target: { label: '/work/a.html' }
+    })
+    expect(own).toMatchObject({ pinned: false, sessionId: 'sess-2', target: { label: 'refreshed' } })
+    expect($rightRailActiveTabId.get()).toBe(own?.id)
   })
 
   it('prunes a deleted session tabs but keeps its pins', () => {

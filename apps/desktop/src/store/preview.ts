@@ -887,6 +887,33 @@ function canonicalFileKey(target: Pick<PreviewTarget, 'path' | 'url'>): string {
   return (target.path || target.url).replace(/^file:\/\//, '')
 }
 
+/** A pin another session opened. Every chat SEES it, but its identity (owner,
+ *  path, source) stays its opener's: another chat's same-path open or
+ *  source-scoped close must not land on it (#171876). An ownerless (legacy
+ *  workspace) pin has no opener to protect and stays shared. */
+function isForeignPin(tab: PreviewTab, owner: null | string): boolean {
+  return Boolean(tab.pinned && tab.sessionId != null && currentSessionId(tab.sessionId) !== currentSessionId(owner))
+}
+
+/** The tabs `owner` acts on by source: those it can see, minus other
+ *  sessions' pins. */
+function tabsActingFor(owner: PreviewOwner, tabs: readonly PreviewTab[] = $previewTabs.get()): PreviewTab[] {
+  const who = ownerIdentity(owner)
+
+  return bucketTabsFor(tabs, who, viewKey, viewKey).filter(tab => !isForeignPin(tab, who.sessionId))
+}
+
+/** Whether `owner` has a tab showing `source` — its own or an ownerless pin,
+ *  never another session's pin of the same path. Pass the subscribed
+ *  `$previewTabs` value as `tabs` to re-render on change. */
+export function previewSourceOpenFor(
+  source: string,
+  owner: PreviewOwner,
+  tabs: readonly PreviewTab[] = $previewTabs.get()
+): boolean {
+  return tabsActingFor(owner, tabs).some(tab => tab.target.source === source)
+}
+
 /** The tab already showing `target`'s file in `tabs` (a session's visible set). */
 function fileTabFor(tabs: readonly PreviewTab[], target: PreviewTarget): PreviewTab | undefined {
   const key = canonicalFileKey(target)
@@ -1467,7 +1494,10 @@ export function openPreview(
     target.kind === 'url'
       ? browserTabFor(visible, $rightRailActiveTabId.get())
       : target.kind === 'file'
-        ? fileTabFor(visible, target)
+        ? fileTabFor(
+            visible.filter(tab => !isForeignPin(tab, owner)),
+            target
+          )
         : current.find(tab => tab.id === previewTabId(target))
 
   const id =
@@ -1704,10 +1734,11 @@ function closeRightRailTabs(tabIds: ReadonlySet<string>) {
   }
 }
 
-/** Close the tab showing `source` in the CURRENT session, if one is open.
- *  Returns whether it closed. */
-export function closePreviewForSource(source: string): boolean {
-  return closePreviewMatching(source)
+/** Close `owner`'s tab showing `source` (the focused session by default), if
+ *  one is open: its own tabs and ownerless pins, never another session's pin
+ *  of the same file. Returns whether it closed. */
+export function closePreviewForSource(source: string, owner: PreviewOwner = $focusedStoredSessionId.get()): boolean {
+  return closePreviewMatchingTabs(tabsActingFor(owner), [source])
 }
 
 /** Close the first docked Browser tab whose current page URL matches.

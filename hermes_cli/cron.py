@@ -887,20 +887,77 @@ def cron_edit(args):
     elif add_skills or remove_skills:
         final_skills = [skill for skill in existing_skills if skill not in remove_skills]
         final_skills += [skill for skill in add_skills if skill not in final_skills]
-    result = _cron_api(action="update", job_id=args.job_id,
-                       schedule=getattr(args, "schedule", None),
-                       prompt=getattr(args, "prompt", None), skills=final_skills,
-                       no_agent=getattr(args, "no_agent", None), **_job_api_kwargs(args))
-    if not result.get("success"):
-        print(color(f"Failed to update job: {result.get('error', 'unknown error')}", Colors.RED))
+    thread_replies = getattr(args, "thread_replies", None)
+    refusal = _thread_replies_refusal(job, args) if thread_replies else None
+    if refusal:  # checked before any write so a refused opt-in leaves the whole edit unapplied
+        print(color(f"Failed to update job: thread replies need {refusal}.", Colors.RED))
         return 1
-    updated = result["job"]
+    api_fields = dict(schedule=getattr(args, "schedule", None), prompt=getattr(args, "prompt", None),
+                      skills=final_skills, no_agent=getattr(args, "no_agent", None),
+                      **_job_api_kwargs(args))
+    updated: dict[str, Any] = {}
+    if thread_replies is None or any(v is not None for v in api_fields.values()):
+        result = _cron_api(action="update", job_id=args.job_id, **api_fields)
+        if not result.get("success"):
+            print(color(f"Failed to update job: {result.get('error', 'unknown error')}", Colors.RED))
+            return 1
+        updated = result["job"]
+    if thread_replies is not None:
+        formatted = _set_thread_replies(job["id"], thread_replies)
+        if formatted is None:
+            return 1
+        updated = formatted
     print(color(f"Updated job: {updated['job_id']}", Colors.GREEN))
     print(f"  Name: {updated['name']}\n  Schedule: {updated['schedule']}")
     print(f"  Skills: {', '.join(updated['skills'])}" if updated.get("skills") else
           "  Skills: none")
     _print_job_details(updated)
+    _print_thread_replies_state(job["id"], thread_replies is not None or
+                                job.get("thread_replies") is True)
     return 0
+
+
+def _thread_replies_refusal(job: dict[str, Any], args) -> Optional[str]:
+    """Why thread replies can't be turned on for the job as this edit leaves it, else None.
+    ``cron.jobs.update_job`` enforces the same rule; this names the failing condition up front."""
+    deliver = args.deliver if getattr(args, "deliver", None) is not None else job.get("deliver")
+    no_agent = args.no_agent if getattr(args, "no_agent", None) is not None else job.get("no_agent")
+    origin = job["origin"] if isinstance(job.get("origin"), dict) else {}
+    if no_agent:
+        return "an agent job (script-only --no-agent jobs never read replies)"
+    if deliver != "origin":
+        shown = deliver if isinstance(deliver, str) else ",".join(deliver or []) or "local"
+        return f"deliver=origin (this job delivers to {shown!r})"
+    missing = [key for key in ("platform", "chat_id", "user_id") if not origin.get(key)]
+    if missing:
+        return ("a job created from a chat with a known owner (origin is missing "
+                f"{', '.join(missing)})")
+    return None
+
+
+def _set_thread_replies(job_id: str, enabled: bool) -> Optional[dict[str, Any]]:
+    """Write the ``thread_replies`` opt-in; the formatted job, or None after printing why not."""
+    from cron.job_args import _format_job
+    from cron.jobs import update_job
+    try:
+        stored = update_job(job_id, {"thread_replies": enabled})
+    except ValueError as exc:
+        print(color(f"Failed to update job: {exc}", Colors.RED))
+        return None
+    if stored is None:
+        print(color(f"Job not found: {job_id}", Colors.RED))
+        return None
+    return _format_job(stored)
+
+
+def _print_thread_replies_state(job_id: str, show_off: bool) -> None:
+    """``Thread replies:`` line beside Continuity, read back from the store: shown when on, and
+    as off when this edit touched it or it was on before (moving delivery off origin clears it)."""
+    from cron.jobs import get_job
+    if (get_job(job_id) or {}).get("thread_replies") is True:
+        print("  Thread replies: on (replies in the delivered thread reach the next run)")
+    elif show_off:
+        print("  Thread replies: off")
 
 
 def _job_action(action: str, job_id: str, success_verb: str) -> int:

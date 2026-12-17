@@ -167,6 +167,12 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "previous output (dedupe, continue where it left off).")
     cron_edit.add_argument("--no-continuity", dest="continuity", action="store_const", const=False,
         help=("Turn off run-to-run continuity (other context_from job refs are preserved)."))
+    cron_edit.add_argument(
+        "--thread-replies", dest="thread_replies", action="store_const", const=True, default=None,
+        help="Carry replies posted in the thread this job delivered into its next run (quoted as "
+            "untrusted data). Agent jobs with deliver=origin and a known owner chat only.")
+    cron_edit.add_argument("--no-thread-replies", dest="thread_replies", action="store_const",
+        const=False, help="Stop carrying thread replies into the next run.")
     cron_edit.add_argument("--monitor-script", dest="monitor_script",
         help="Set/replace the monitor source script (see `hermes cron create "
             "--monitor-script`). Pass empty string to clear.")

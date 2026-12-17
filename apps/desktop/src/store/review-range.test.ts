@@ -4,10 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 
 import {
+  $reviewDiff,
   $reviewFiles,
   $reviewOpen,
   $reviewScope,
   $reviewScopeCwd,
+  $reviewSelectedPath,
   adoptMovedReviewTarget,
   clearReviewPin,
   pinnedReviewEnds,
@@ -138,6 +140,56 @@ describe('a past turn', () => {
     clearReviewPin()
     expect($reviewScope.get()).toBe('uncommitted')
     expect($reviewPin.get()).toBeNull()
+  })
+
+  it('says a pinned turn is gone when its snapshot disappears between the list and a diff', async () => {
+    const row = { added: 1, path: 'turn.py', removed: 0, staged: false, status: 'M' }
+    const pin = { base: tree(1), cwd: '/repo', head: tree(2), kind: 'turn', owner: null } as const
+    const newer = { ...pin, base: tree(3), head: tree(4) }
+    let failDiff: (error: Error) => void = () => {}
+    let answerOldList: (value: unknown) => void = () => {}
+    const review = stubReview({ list: vi.fn(async () => ({ base: tree(1), files: [row] })) })
+
+    // The list answered, then the snapshot went: the diff fails. Unavailable, rows and selection cleared,
+    // and an older list still in flight (read before the prune) cannot restore them.
+    pinReviewRange(pin as never)
+    await flush()
+    review.list.mockImplementationOnce(() => new Promise(resolve => (answerOldList = resolve)))
+    void refreshReview()
+    review.diff.mockRejectedValueOnce(new Error('Review range unavailable: missing'))
+    await selectReviewFile(row)
+    answerOldList({ base: tree(1), files: [row] })
+    await flush()
+    expect($reviewPinUnavailable.get()).toBe(true)
+    expect($reviewFiles.get()).toEqual([])
+    expect($reviewSelectedPath.get()).toBeNull()
+    expect($reviewDiff.get()).toBeNull()
+
+    // A failing diff for the old pin that answers after a newer pin and selection touches neither.
+    pinReviewRange(pin as never)
+    await flush()
+    review.diff.mockImplementationOnce(() => new Promise((_, reject) => (failDiff = reject)))
+    const stale = selectReviewFile(row)
+    pinReviewRange(newer as never)
+    await flush()
+    review.diff.mockResolvedValueOnce('newer diff')
+    await selectReviewFile(row)
+    failDiff(new Error('Review range unavailable: missing'))
+    await stale
+    expect($reviewPin.get()).toMatchObject({ base: tree(3) })
+    expect($reviewPinUnavailable.get()).toBe(false)
+    expect($reviewFiles.get()).toEqual([row])
+    expect($reviewSelectedPath.get()).toBe('turn.py')
+    expect($reviewDiff.get()).toBe('newer diff')
+
+    // Outside a pin a failed diff stays the blank diff it always was.
+    clearReviewPin()
+    await flush()
+    review.diff.mockRejectedValueOnce(new Error('git failed'))
+    await selectReviewFile(row)
+    expect($reviewPinUnavailable.get()).toBe(false)
+    expect($reviewSelectedPath.get()).toBe('turn.py')
+    expect($reviewDiff.get()).toBe('')
   })
 
   it('keeps a turn whose snapshot failed listed as not recorded instead of guessing its range', async () => {

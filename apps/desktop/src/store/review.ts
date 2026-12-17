@@ -400,15 +400,25 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
 
   $reviewDiffLoading.set(true)
 
+  const { scope, baseRef } = reviewReadParams()
+  const pin = $reviewPin.get()
+
   try {
-    const { scope, baseRef } = reviewReadParams()
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
 
     if (ownsSelection()) {
       $reviewDiff.set(diff || '')
     }
   } catch {
-    if (ownsSelection()) {
+    if (!ownsSelection()) {
+      return
+    }
+
+    // A pinned range read only fails when its snapshot is gone (pruned after the list answered):
+    // say so like the list does instead of opening an empty diff, and drop the stale rows.
+    if (scope === 'range' && $reviewScope.get() === 'range' && pin && $reviewPin.get() === pin) {
+      markPinnedRangeUnavailable()
+    } else {
       $reviewDiff.set('')
     }
   } finally {
@@ -416,6 +426,16 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiffLoading.set(false)
     }
   }
+}
+
+/** The pinned range went missing mid-view: show the unavailable state, and keep an older list
+ *  answer (read before the snapshot went) from restoring its rows. */
+function markPinnedRangeUnavailable(): void {
+  reviewRefreshSeq += 1
+  $reviewPinUnavailable.set(true)
+  $reviewFiles.set([])
+  $reviewLoading.set(false)
+  clearReviewSelection()
 }
 
 export function clearReviewSelection(): void {

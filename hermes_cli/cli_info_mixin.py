@@ -843,7 +843,13 @@ class CLIInfoMixin:
         agent = self.agent
         calls = agent.session_api_calls
         if calls == 0:
-            _credits_or(t("cli.usage.no_api_calls"))
+            # Attempts that all failed (or history from before this process) still ran somewhere.
+            if not (where := self._where_it_ran_lines(agent)):
+                _credits_or(t("cli.usage.no_api_calls"))
+                return
+            print(f"  {t('cli.usage.no_api_calls')}")
+            self._print_where_it_ran(agent, where)
+            self._print_usage_account_blocks()
             return
 
         rl_state = agent.get_rate_limit_state()
@@ -900,19 +906,33 @@ class CLIInfoMixin:
         else:
             logging.getLogger().setLevel(logging.INFO)
 
-    def _print_where_it_ran(self, agent) -> None:
-        """`/usage`'s "where this session ran" block: the gateway owner's receipt when the session lives
-        there (its agent did the work), else this process's own."""
+    def _where_it_ran_lines(self, agent) -> list[str]:
+        """`/usage`'s "where this session ran" block, empty when nothing was attempted or stored: the gateway
+        owner's receipt when the session lives there (its agent did the work), else this process's own,
+        checked against the stored lineage (compacted-away and pre-restart turns included)."""
         from hermes_cli.gateway_side import connection_for
         if (connection := connection_for(self)) is not None:
             from hermes_cli.gateway_client import GatewayClientError
             try:
-                lines = (connection.call("session.where_ran", session_id=self.session_id) or {}).get("lines") or []
+                answer = connection.call("session.where_ran", session_id=self.session_id) or {}
             except GatewayClientError:
-                return
-        else:
-            from agent.where_ran import agent_receipt_lines
-            lines = agent_receipt_lines(agent, self.conversation_history)
+                return []
+            return [] if answer.get("verdict") == "nothing" else list(answer.get("lines") or [])
+        from agent.where_ran import session_receipt
+        from gateway.session_usage import receipt_block, receipt_history
+        from persistence.core.errors import PersistenceError
+        session_id = str(getattr(agent, "session_id", "") or self.session_id or "")
+        try:
+            history = receipt_history(getattr(self._session_db, "persistence", None), session_id,
+                                      self.conversation_history)
+        except PersistenceError:
+            return []  # unchecked, a receipt could overclaim (compacted-away turns read as observed)
+        return receipt_block(session_receipt(session_id, history))
+
+    def _print_where_it_ran(self, agent, lines=None) -> None:
+        lines = self._where_it_ran_lines(agent) if lines is None else lines
+        if not lines:
+            return
         print()
         for line in lines:
             print(f"  {line}")

@@ -443,9 +443,45 @@ async def account_usage(connection, ref, params):
     return await asyncio.to_thread(fetch)
 
 
+def _hermes_authored(message) -> bool:
+    """A row Hermes wrote itself, which no model call or tool produced: a compaction summary or checkpoint
+    (any role), a failed-turn boundary, or the empty interrupted-turn placeholder."""
+    from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER, _LEGACY_INTERRUPTED_PLACEHOLDER
+    from agent.native_manual_compaction import NATIVE_COMPACTION_CHECKPOINT_NOTICE
+    from agent.turn_failure_copy import FAILED_TURN_DISPLAY_KIND
+    from session_rules.turns import is_compaction_summary_message
+    if not isinstance(message, dict) or is_compaction_summary_message(message):
+        return True
+    if message.get("role") != "assistant":
+        return False
+    return (message.get("display_kind") == FAILED_TURN_DISPLAY_KIND
+            or message.get("content") == NATIVE_COMPACTION_CHECKPOINT_NOTICE
+            or message.get("api_content") in (_INTERRUPTED_PLACEHOLDER, _LEGACY_INTERRUPTED_PLACEHOLDER))
+
+
+def receipt_history(store, session_id, fallback=()) -> list:
+    """The stored rows a where-ran receipt checks the observed work against: the whole compression lineage
+    root to tip with compaction-archived rows (one per logical message), so work run before a compaction or
+    a restart still counts as unrecorded; Hermes's own rows are dropped. Without a store, *fallback* (the
+    in-memory history) is filtered the same way."""
+    if store is not None:
+        from persistence.conversation.messages import ConversationRequest, TranscriptView
+        rows = store.messages.read_conversation(
+            session_id, ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True))
+        fallback = [row.as_openai_message() for row in rows]
+    return [m for m in fallback or () if not _hermes_authored(m)]
+
+
+def receipt_block(rec) -> list[str]:
+    """``/usage``'s receipt lines, or none when nothing was attempted or stored (a failed-only session
+    still shows its failed attempts)."""
+    from agent.where_ran import Verdict, receipt_lines
+    return [] if rec.verdict is Verdict.NOTHING else receipt_lines(rec)
+
+
 async def where_ran(connection, ref, params):
     """``session.where_ran {session_id}``: ``/usage``'s "where this session ran" block. The owner's agent did
-    the work, so its observations answer; the stored transcript says how much of it ran before this process
+    the work, so its observations answer; the stored lineage says how much of it ran before this process
     (that part is unrecorded, never assumed local)."""
     from agent.where_ran import receipt_lines, session_receipt
     from gateway.session_persistence import authority_persistence
@@ -455,9 +491,7 @@ async def where_ran(connection, ref, params):
     session_id = str(getattr(agent, "session_id", "") or ref.session_id)
 
     def build():
-        store = authority_persistence(authority)
-        messages = [m.as_openai_message() for m in store.messages.read_conversation(session_id)]
-        rec = session_receipt(session_id, messages)
+        rec = session_receipt(session_id, receipt_history(authority_persistence(authority), session_id))
         return {"lines": receipt_lines(rec), "verdict": rec.verdict.value}
     return await asyncio.to_thread(build)
 

@@ -97,7 +97,7 @@ async def test_accepted_plan_runs_on_the_named_executor_and_returns_to_this_chat
     proposal = await runner._handle_execute_command(_Event("greet --with fast"))
     assert "Nothing has started" in proposal and "This chat stays on custom/planner-model" in proposal
     started = await runner._handle_execute_command(_Event("accept"))
-    assert "Executor 'fast' (custom/exec-model) started" in started
+    assert "Executor 'fast' (custom/exec-model at http://127.0.0.1:9/v1) started" in started
 
     assert (built["model"], built["override_base_url"]) == ("exec-model", "http://127.0.0.1:9/v1")
     deadline, evt = time.monotonic() + 5.0, None

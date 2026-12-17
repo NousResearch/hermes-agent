@@ -409,7 +409,7 @@ delegation:
 - **Claims follow the requirement text.** The executor reports `done`, `not_done` or `blocked` per requirement. `/execute status` re-reads the plan: a requirement edited or removed after the run shows its old claim as void, and a new or edited requirement shows as not claimed.
 - **Two cost scopes.** Status shows the executor run's own cost and tokens beside this chat's total.
 
-One handoff is tracked per chat (`<HERMES_HOME>/plan_executions/`). Executor presets take the same keys as `auxiliary.review`: `provider`, `model`, `base_url`, `api_key`, `api_mode`.
+One handoff is tracked per chat (`<HERMES_HOME>/plan_executions/`). Executor presets take the same keys as `auxiliary.review`: `provider`, `model`, `base_url`, `api_key`, `api_mode`. Every preset names its `model`. A preset pointing `base_url` at its own endpoint (no `provider`, or `custom`/`auto`) needs its own `api_key`: this chat's key is never sent to another endpoint. A named `provider` with `base_url` uses that provider's own key. Proposals, status and the stored record show the endpoint as scheme, host and path only; credentials in the URL's userinfo or query string are never displayed or saved. `accept`, `reject` and `status` take no arguments.
 
 ## Inherited Tool Access
 

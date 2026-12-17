@@ -26,6 +26,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Mapping, Optional
+from urllib.parse import urlsplit, urlunsplit
 
 from hermes_constants import get_hermes_home
 from utils.files import atomic_json_write
@@ -37,6 +38,10 @@ _FENCE_RE = re.compile(r"^\s*(```|~~~)")
 _PREVIEW_CAP = 20
 _LINE_TEXT_CAP = 90
 _ROUTE_KEYS = ("provider", "model", "base_url", "api_key", "api_mode")
+# Providers whose base_url is taken as a bare endpoint: the child would be handed this chat's key for it.
+_DIRECT_ENDPOINT_PROVIDERS = ("", "custom", "auto")
+_URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]*@")
+_URL_QUERY_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)[?#][^\s]*")
 
 USAGE = (
     "Usage: /execute [plan] --with <executor>  propose running a saved plan on an executor preset\n"
@@ -153,9 +158,44 @@ def executor_presets(config: Mapping[str, Any]) -> dict[str, dict[str, str]]:
     return presets
 
 
+def _public_url(url: str) -> str:
+    """``scheme://host[:port]/path``: userinfo, query and fragment can carry credentials, so no reply or record
+    holds them. The destination itself (host and path) stays visible and bound to consent."""
+    parts = urlsplit(url)
+    return urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", ""))
+
+
+def _scrub_urls(text: str) -> str:
+    """Strip URL userinfo and query strings from text bound for a reply or the record (route errors echo URLs)."""
+    return _URL_QUERY_RE.sub(r"\1", _URL_USERINFO_RE.sub(r"\1", text))
+
+
+def _destination(name: str, route: Mapping[str, str]) -> dict[str, str]:
+    """The preset's route as shown and bound to consent (no key, public URL). ValueError when it cannot run as
+    configured: it must name its model (else the child runs this chat's model id elsewhere), and a bare endpoint
+    must carry its own key, because delegation hands an unkeyed endpoint the parent's key."""
+    if not route["model"]:
+        raise ValueError(f"Executor '{name}' names no model, so it would run this chat's model on another route. "
+                         f"Set delegation.executors.{name}.model.")
+    url = route["base_url"]
+    if url:
+        try:
+            parts = urlsplit(url)
+            _ = parts.port
+        except ValueError:
+            parts = None
+        if parts is None or parts.scheme not in ("http", "https") or not parts.hostname:
+            raise ValueError(f"Executor '{name}' base_url is not an http(s) endpoint.")
+        if route["provider"].lower() in _DIRECT_ENDPOINT_PROVIDERS and not route["api_key"]:
+            raise ValueError(f"Executor '{name}' points at its own endpoint but has no api_key; this chat's key is "
+                             f"never sent to another endpoint. Set delegation.executors.{name}.api_key.")
+    return {**{k: v for k, v in route.items() if k != "api_key"}, "base_url": _public_url(url) if url else ""}
+
+
 def _route_label(route: Mapping[str, str]) -> str:
     provider, model = route.get("provider") or "", route.get("model") or ""
-    return "/".join(p for p in (provider, model) if p) or route.get("base_url") or "(inherited)"
+    label = "/".join(p for p in (provider, model) if p) or "(inherited)"
+    return f"{label} at {route['base_url']}" if route.get("base_url") else label
 
 
 def _parse_propose_args(arg: str) -> tuple[str, str]:
@@ -193,6 +233,7 @@ def _propose(ctx: ExecuteContext, arg: str) -> str:
                          f"Configured: {', '.join(sorted(presets))}")
     if executor not in presets:
         raise ValueError(f"Unknown executor '{executor}'. Configured: {', '.join(sorted(presets))}")
+    destination = _destination(executor, presets[executor])
     plan = find_plan(ctx.cwd, plan_arg)
     text = _read_plan(ctx, plan)
     requirements = parse_requirements(text)
@@ -201,7 +242,7 @@ def _propose(ctx: ExecuteContext, arg: str) -> str:
                          "Write the steps as a list and try again.")
     record = ExecutionRecord(
         plan_path=str(plan), plan_digest=_digest(text), requirements=[asdict(r) for r in requirements],
-        executor=executor, executor_route={k: v for k, v in presets[executor].items() if k != "api_key"},
+        executor=executor, executor_route=destination,
         planner_route=dict(ctx.planner_route), created_at=time.time(), proposer=ctx.proposer)
     save_record(ctx.session_id, record)
     lines = [
@@ -262,7 +303,7 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
     route = executor_presets(ctx.config).get(record.executor)
     if route is None:
         raise ValueError(f"Executor '{record.executor}' is no longer configured. Propose again with another one.")
-    if {k: v for k, v in route.items() if k != "api_key"} != record.executor_route:
+    if _destination(record.executor, route) != record.executor_route:
         raise ValueError(f"Executor '{record.executor}' changed after the proposal. Review its configuration "
                          "and propose again. Nothing was sent.")
     # fallback_providers=[]: the chosen route or nothing. A failure is reported, never re-run elsewhere.
@@ -285,7 +326,7 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
 
 
 def _mark_failed(ctx: ExecuteContext, record: ExecutionRecord, error: str) -> str:
-    record.state, record.error = "failed", error
+    record.state, record.error = "failed", _scrub_urls(error)
     save_record(ctx.session_id, record)
     return _failure_prompt(record)
 
@@ -310,7 +351,7 @@ def _absorb_result(record: ExecutionRecord, result: Mapping[str, Any]) -> None:
                             "model": entry.get("model")}
     if status != "completed":
         record.state = "failed"
-        record.error = str(entry.get("error") or result.get("error") or f"executor ended with status {status!r}")
+        record.error = _scrub_urls(str(entry.get("error") or result.get("error") or f"executor ended with status {status!r}"))
         return
     by_id = {r["id"]: r for r in record.requirements}
     claims = []
@@ -436,6 +477,8 @@ def _run_locked(ctx: ExecuteContext, arg: str) -> str:
         return "This handoff belongs to another participant. Ask them to finish or reject it first."
     try:
         if handler is not None:
+            if rest.strip():
+                return f"/execute {verb.lower()} takes no arguments.\n{USAGE}"
             return handler(ctx, rest)
         if not arg:
             return _status(ctx, "") if load_record(ctx.session_id) else USAGE

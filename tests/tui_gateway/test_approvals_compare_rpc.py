@@ -31,7 +31,19 @@ def _seed(home: Path, commands: list[str]) -> None:
                            "tool_name": "terminal", "timestamp": ts + 0.5})
 
 
+def test_compare_uses_launch_terminal_when_backend_is_not_configured(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "_hermes_home", tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_ENV", "modal")
+    (tmp_path / "config.yaml").write_text("approvals: {mode: manual}\n", encoding="utf-8")
+    _seed(tmp_path, ["docker restart web", "docker kill db"])
+    result = server._methods["approvals.compare"]("rid", {})["result"]
+    assert result["env_type"] == "modal"
+    assert result["modes"]["manual"] == {"run": 2, "block": 0, "ask": 0, "unknown": 0}
+
+
 def test_compare_reads_the_named_profile_and_changes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setenv("TERMINAL_ENV", "modal")  # secondary profile must not inherit it
     launch, worker = tmp_path / "launch", tmp_path / "profiles" / "code"
     for home in (launch, worker):
         home.mkdir(parents=True)

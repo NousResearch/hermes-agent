@@ -576,9 +576,12 @@ def _(rid, params: dict) -> dict:
     """Preview each approval mode against the profile's recent approval decisions (Safety settings).
     Read-only: the dry-run guards only, no execution, no model call, no config write."""
     from hermes_cli.approvals_compare import DEFAULT_LIMIT, compare_recent
+    from terminal_backends.terminal_scope import get_terminal_scope, terminal_env
     try:
-        terminal = _load_cfg().get("terminal") or {}
-        backend = str(terminal.get("backend") or "local").strip().lower()
+        # A bound policy is authoritative, including refusal. Only an unscoped launch
+        # uses the config bridge, which preserves TERMINAL_ENV without a backend.
+        terminal = (_load_cfg().get("terminal") or {}) if get_terminal_scope() is None else {}
+        backend = str(terminal.get("backend") or terminal_env("TERMINAL_ENV", "local")).strip().lower()
         return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT, env_type=backend))
     except Exception:  # health: allow BLE001 -- RPC privacy boundary; raw error text and tracebacks may include command history
         # Reader errors can include paths or fragments of the original approval record.

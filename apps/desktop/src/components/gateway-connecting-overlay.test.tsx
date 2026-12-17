@@ -67,8 +67,7 @@ const SUBTITLE = 'It opens here as soon as your agent is ready. This can take a 
 
 // The loading screen's display line marks it as up; match it by its own text so the recovery
 // overlay's copy never reads as a false positive.
-const loadingShown = () =>
-  screen.queryByText(DESKTOP_HEADLINE) !== null || screen.queryByText(WEBAPP_HEADLINE) !== null
+const loadingShown = () => screen.queryByText(DESKTOP_HEADLINE) !== null || screen.queryByText(WEBAPP_HEADLINE) !== null
 
 const isRecoveryShown = () =>
   Boolean(

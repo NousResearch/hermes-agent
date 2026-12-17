@@ -508,8 +508,8 @@ def _safe_result_filename(tool_use_id: str, ext: str = "txt") -> str:
     return f"{safe_stem}.{ext}"
 
 
-# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): docker bind-mounts
-# it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
+# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): persistent Docker
+# bind-mounts it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
 _ARCHIVE_PUBLISHING_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
 
@@ -520,10 +520,13 @@ def _archive_backend() -> str | None:
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
     from terminal_backends.hosted_scope import hosted_scope
     from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
+    from tools.terminal_tool import _docker_session_isolation_enabled  # health: allow PLC0415 -- terminal backends import tools.results
 
     if hosted_scope() is not None:
         return None
     try:
+        if _docker_session_isolation_enabled():
+            return None
         backend = terminal_env("TERMINAL_ENV", "local").strip().lower() or "local"
     except TerminalPolicyUnavailable:
         return None

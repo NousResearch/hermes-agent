@@ -30,6 +30,7 @@ def test_insecure_provider_warning_omits_url_credentials(caplog):
     assert resolve_httpx_verify(ssl_verify=False, base_url=url) is False
     assert "TLS certificate verification DISABLED" in caplog.text
     assert "-marker" not in caplog.text
+    assert "example.invalid" not in caplog.text
 
 
 def test_missing_explicit_bundle_falls_back_to_the_platform_store(tmp_path, caplog, no_ca_env):

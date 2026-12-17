@@ -13,6 +13,25 @@ from rich.markup import escape as _escape
 from session_rules.automation import DEFAULT_MAX_TURNS
 
 
+class GoalReminder(str):
+    """Only automatic queue entries are revocable; identical user text is still a user message."""
+
+    owner: tuple
+
+    def __new__(cls, text, mgr):
+        item = super().__new__(cls, text)
+        item.owner = (mgr.session_id, mgr.state.created_at, mgr.state.round)
+        return item
+
+    def resolve(self, mgr):
+        # The preceding slash command or another viewer may have changed the goal.
+        if mgr is None or mgr.is_waiting(resuming=True) or not mgr.is_active():
+            return None
+        if self.owner == (mgr.session_id, mgr.state.created_at, mgr.state.round):
+            return str(self)
+        return None
+
+
 def _fresh_start() -> str:
     """Banner line printed after /clear — resolved at call time so the active language applies."""
     return f"  {t('cli.session.fresh_start')}\n"
@@ -739,7 +758,7 @@ class CLILoopsMixin:
             if prompt:
                 from cli import _DIM, _RST, _cprint
                 _cprint(f"  {_DIM}{t('cli.goal.barrier_lifted')}{_RST}")
-                self._pending_input.put(prompt)
+                self._pending_input.put(GoalReminder(prompt, mgr))
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
 
@@ -908,6 +927,6 @@ class CLILoopsMixin:
             prompt = decision.get("continuation_prompt")
             if prompt:
                 try:
-                    self._pending_input.put(prompt)
+                    self._pending_input.put(GoalReminder(prompt, mgr))
                 except Exception as exc:
                     logging.debug("goal continuation enqueue failed: %s", exc)

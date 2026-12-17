@@ -1560,6 +1560,8 @@ class GoalManager:
         s = self._state
         if s is None:
             return False
+        if resuming and count_active_delegations(self.session_id):
+            return True  # a CLI reminder must not run ahead of the results
         if s.waiting_on_session is not None:
             still = _session_waiting(s.waiting_on_session)
         elif s.waiting_on_pid is not None:
@@ -1578,8 +1580,6 @@ class GoalManager:
                         self.session_id, s.waiting_on_session or s.waiting_on_pid, _MAX_BARRIER_WAIT_S)
             still = False
         if not still:
-            if resuming and count_active_delegations(self.session_id):
-                return True  # the CLI idle hook must not inject a reminder ahead of the results
             self.stop_waiting()
         return still
 

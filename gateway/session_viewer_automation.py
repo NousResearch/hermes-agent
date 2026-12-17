@@ -90,8 +90,13 @@ def _special(mgr, kind, target, call, args, kwargs):
         arg, last_user = (list(args) + ["", None])[:2]
         return dispatch_goal_command(mgr, str(arg or ""), authorize_gate=lambda: None, last_user_message=last_user)
     if kind == "goal" and call == "evaluate_after_turn":
-        return mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
-                                       count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+        with mgr.unless_replaced():
+            decision = mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
+                                               count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
+        if mgr.superseded:
+            mgr.refresh()
+            return {"should_continue": False, "message": "", "verdict": "superseded"}
+        return decision
     if kind == "goal" and call == "set" and isinstance(kwargs.get("contract"), dict):
         from hermes_cli.goals import GoalContract
         kwargs = {**kwargs, "contract": GoalContract.from_dict(kwargs["contract"])}

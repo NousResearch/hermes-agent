@@ -53,10 +53,28 @@ const TOOL_PREVIEW_MAX = 96
 
 export const $subagentsBySession = atom<Record<string, SubagentProgress[]>>({})
 
-// A turn prunes display rows, not child runs. Keep retired batch keys
-// ((subagent_id, delegation_id) plus bare id for legacy frames) with the
-// session's current list so late starts/rosters from finished runs cannot
-// recreate completed work while still letting continued runs reuse subagent_id.
+/**
+ * Children that settled and were then pruned from the live list (a turn
+ * boundary, Stop). The list is a display of what is running; a delegate card
+ * still has to say how its finished children ended, so their last terminal
+ * state is kept here until the session itself is cleared. Bounded per session.
+ */
+export const $settledSubagentsBySession = atom<Record<string, SubagentProgress[]>>({})
+const MAX_SETTLED = 500
+
+function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
+  if (!dropped.length) {
+    return
+  }
+
+  const map = $settledSubagentsBySession.get()
+  const ids = new Set(dropped.map(item => item.id))
+  const kept = (map[sid] ?? []).filter(item => !ids.has(item.id))
+  $settledSubagentsBySession.set({ ...map, [sid]: [...kept, ...dropped].slice(-MAX_SETTLED) })
+}
+
+// A turn prunes display rows, not child identities. Keep retired IDs with the
+// session's current list so late starts/rosters cannot recreate completed work.
 // Clearing the session (or resetting the store) releases this history too.
 const retiredSubagents = new WeakMap<SubagentProgress[], Set<string>>()
 
@@ -136,13 +154,11 @@ function setSessionSubagents(
     retiredSubagents.set(next, retired)
   }
 
-  // Pruning finished children must not erase when we last heard from them, or an
-  // older roster read listing them would read as newer and resurrect their count.
-  const heardAt = subagentListHeardAt(previous)
-
-  if (heardAt > 0) {
-    listHeardAt.set(next, heardAt)
-  }
+  const nextIds = new Set(next.map(item => item.id))
+  keepSettled(
+    sid,
+    previous.filter(item => TERMINAL.has(item.status) && !nextIds.has(item.id))
+  )
 
   $subagentsBySession.set({ ...$subagentsBySession.get(), [sid]: next })
 }
@@ -286,7 +302,13 @@ function toProgress(
   runPrev?: SubagentProgress
 ): SubagentProgress {
   const at = Date.now()
-  const status = asStatus(payload.status, eventType === 'subagent.complete')
+  // A spawn request announces a child that has not started: it waits until
+  // `subagent.start` (a fan-out window can hold it for minutes). A replayed one
+  // after the start never moves the child back to waiting.
+  const status =
+    eventType === 'subagent.spawn_requested'
+      ? (prev?.status ?? 'queued')
+      : asStatus(payload.status, eventType === 'subagent.complete')
   const tool = str(payload.tool_name)
   const stream = streamFromPayload(payload, status, eventType, at).reduce(appendStream, runPrev?.stream ?? [])
   const filesRead = strList(payload.files_read)
@@ -431,6 +453,8 @@ export function clearSessionSubagents(sid: string) {
 
   const { [sid]: _drop, ...rest } = map
   $subagentsBySession.set(rest)
+  const { [sid]: _settled, ...settledRest } = $settledSubagentsBySession.get()
+  $settledSubagentsBySession.set(settledRest)
 }
 
 /**

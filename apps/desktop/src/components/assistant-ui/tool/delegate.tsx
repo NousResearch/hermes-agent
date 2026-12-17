@@ -5,7 +5,9 @@ import { type FC, memo, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useSessionSlice } from '@/lib/use-session-slice'
-import { $subagentsBySession } from '@/store/subagents'
+import { cn } from '@/lib/utils'
+import { $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
+import { openSessionInNewWindow } from '@/store/windows'
 
 import {
   delegateProgress,
@@ -44,12 +46,13 @@ function taskOf(row: {
 function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
   const { t } = useI18n()
   const copy = t.assistant.tool
-  const { done, running, total, waiting } = delegateProgress(rows)
+  const { cancelled, done, running, total, waiting } = delegateProgress(rows)
 
   const parts = [
     copy.delegateDone(done, total),
     running > 0 ? copy.delegateRunning(running) : '',
-    waiting > 0 ? copy.delegateWaiting(waiting) : ''
+    waiting > 0 ? copy.delegateWaiting(waiting) : '',
+    cancelled > 0 ? copy.delegateCancelled(cancelled) : ''
   ].filter(Boolean)
 
   return (
@@ -78,11 +81,12 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
 }) {
   const sessionId = useStore(useSessionView().$runtimeId)
   const live = useSessionSlice($subagentsBySession, sessionId)
+  // A finished child pruned from the live list at a turn boundary still settles its row.
+  const settled = useSessionSlice($settledSubagentsBySession, sessionId)
 
-  const tasks = useMemo(
-    () =>
-      mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), live, toolCallId).map(taskOf),
-    [args, live, result, toolCallId]
+  const rows = useMemo(
+    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), [...live, ...settled], toolCallId),
+    [args, live, result, settled, toolCallId]
   )
 
   if (tasks.length === 0) {

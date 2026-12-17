@@ -463,7 +463,12 @@ export function useComposerDraft({
           // belongs elsewhere.
           return ids.length ? ids : [freshDraftScope()]
         },
-        isActive: () => getActiveComposer('draft') === target
+        isActive: () => getActiveComposer('draft') === target,
+        isVisible: () => {
+          const editor = editorRef.current
+
+          return visibleRef.current && Boolean(editor?.isConnected && !isElementInHiddenPane(editor))
+        }
       },
       {
         read: () => {

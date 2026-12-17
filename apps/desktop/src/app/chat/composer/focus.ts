@@ -703,7 +703,7 @@ export const stageComposerReview = async (
  *  — the rest stay ignored so N mounted composers coexist on the bus. `read`
  *  answers with the live text; `write` replaces the draft and reports success. */
 export const onComposerDraftRequests = (
-  address: { getIds: () => string[]; isActive: () => boolean },
+  address: { getIds: () => string[]; isActive: () => boolean; isVisible?: () => boolean },
   handlers: { read: () => null | string; write: (text: string) => boolean }
 ) => {
   if (typeof window === 'undefined') {
@@ -724,7 +724,7 @@ export const onComposerDraftRequests = (
     // painted onto every mounted draft. An id-addressed request can have two
     // owners (the primary pane and a keep-alive tile showing the same session);
     // the first to see it claims it and the other skips.
-    if (e.detail.claimed) {
+    if (e.detail.claimed || (e.detail.appendReviewIf && address.isVisible?.() === false)) {
       return
     }
 

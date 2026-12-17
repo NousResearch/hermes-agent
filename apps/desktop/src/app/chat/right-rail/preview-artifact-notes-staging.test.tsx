@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, upsertArtifact } from '@/store/artifacts'
+import { $sessions } from '@/store/session'
 
 import {
   markActiveComposer,
@@ -24,11 +25,11 @@ import {
  * Two of them model a split window; `ids` is mutable to model a chat or
  * profile switch inside the same surface.
  */
-function mountComposer(initialIds: string[], initialText = '') {
+function mountComposer(initialIds: string[], initialText = '', visible = true) {
   const state = { ids: initialIds, text: initialText, writable: true }
 
   const off = onComposerDraftRequests(
-    { getIds: () => state.ids, isActive: () => false },
+    { getIds: () => state.ids, isActive: () => false, isVisible: () => visible },
     {
       read: () => state.text,
       write: text => {
@@ -146,6 +147,27 @@ describe('artifact notes staging', () => {
     expect(inserted).not.toHaveBeenCalled()
     await new Promise(resolve => setTimeout(resolve, 20))
     expect(submitted).not.toHaveBeenCalled()
+  })
+
+  it('addresses the stable draft key of a compressed chat', async () => {
+    const original = $sessions.get()
+    offs.push(() => $sessions.set(original))
+    $sessions.set([{ id: 'tip', _lineage_root_id: 'root' } as never])
+    const source = mountComposer(['runtime', 'root'])
+    offs.push(source.off)
+    await stageOneNote('tip', 'Page', 'Keep the edit')
+    await send()
+    expect(source.state.text).toContain('Keep the edit')
+  })
+
+  it('skips the hidden duplicate even when it registered first', async () => {
+    const hidden = mountComposer(['same'], 'parked', false)
+    const visible = mountComposer(['same'], 'visible')
+    offs.push(hidden.off, visible.off)
+    await stageOneNote('same', 'Page', 'Visible edit')
+    await send()
+    expect(hidden.state.text).toBe('parked')
+    expect(visible.state.text).toContain('Visible edit')
   })
 
   it('keeps the notes when the source chat or profile is no longer mounted (switched away)', async () => {

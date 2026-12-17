@@ -4,6 +4,7 @@ import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
 import { notifyError } from '@/store/notifications'
+import { $sessions, resolveComposerSessionKey } from '@/store/session'
 
 import { stageComposerReview } from '../composer/focus'
 
@@ -162,12 +163,14 @@ export function ArtifactNotesPanel({
   artifactId,
   hash,
   sessionId,
+  source,
   title
 }: {
   artifactId: string
   hash: string
   /** The chat that produced the artifact: the only composer notes may land in. */
   sessionId: string
+  source: string
   title: string
 }) {
   const { t } = useI18n()
@@ -199,7 +202,10 @@ export function ArtifactNotesPanel({
 
     try {
       const stillCurrent = () => epoch === artifactNotesEpoch()
-      const staged = await stageComposerReview([sessionId], formatArtifactNotesPrompt(title, batch), stillCurrent)
+      const draftKey = resolveComposerSessionKey(sessionId, $sessions.get()) ?? sessionId
+      const staged = await stageComposerReview(
+        [sessionId, draftKey], formatArtifactNotesPrompt(title, batch), stillCurrent, source
+      )
 
       if (!stillCurrent()) {
         return

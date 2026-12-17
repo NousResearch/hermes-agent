@@ -391,6 +391,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
           artifactId={artifactId}
           hash={version.hash}
           sessionId={record.sessionId}
+          source={record.source}
           title={record.title}
         />
       )}

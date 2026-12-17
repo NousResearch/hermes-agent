@@ -27,11 +27,13 @@ def _raw_post(port: int, body: bytes, content_length: str) -> int | None:
             sock.shutdown(socket.SHUT_WR)
             while chunk := sock.recv(65536):
                 response += chunk
+        except TimeoutError:
+            raise  # a server that never answers must fail the test, not pass as a reset
         except OSError:
             # The server answers without draining the unread body, so closing the socket can reset
-            # the connection before the reply reaches the client.
-            return None
-    return int(response.split(b" ", 2)[1]) if response else None
+            # the connection before (or while) the reply reaches the client.
+            pass
+    return int(response.split(b" ", 2)[1]) if response.startswith(b"HTTP/") else None
 
 
 @pytest.mark.parametrize("oversized", [False, True])

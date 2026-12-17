@@ -12,6 +12,10 @@ _LAUNCHD_DOMAIN_WITH_ID = frozenset({"gui", "user", "login", "session", "pid"})
 _LAUNCHD_BARE_DOMAINS = _LAUNCHD_DOMAIN_WITH_ID | frozenset({"system"})
 _LAUNCHD_HERMES_TOKEN_RE = re.compile(r"\b(?:hermes|ai\.hermes)\b", re.IGNORECASE)
 _LAUNCHD_DYNAMIC_CHARS_RE = re.compile(r"[$`*?\[\]{}]")
+_LAUNCHD_LIFECYCLE_CALL_RE = re.compile(
+    r"\blaunchctl\s+(?:stop|kickstart|bootout|unload|kill|disable|remove)\b",
+    re.IGNORECASE,
+)
 
 
 def _launchd_label_is_concrete_unrelated(label: str) -> bool:
@@ -64,29 +68,21 @@ def _extract_launchd_targets(
     subcmd: str, raw_args: list[str], deobfuscate_word
 ) -> list[str] | None:
     """Return target operands for a launchctl lifecycle subcommand, or None if ambiguous."""
+    if subcmd == "unload":
+        return None  # paths only, whatever their names: a plist or a directory of them
     positionals: list[str] = []
     end_of_options = False
-    skip_next = False
     for raw_arg in raw_args:
         arg = deobfuscate_word(raw_arg)
-        if skip_next:
-            if _LAUNCHD_DYNAMIC_CHARS_RE.search(arg) or "hermes" in arg.lower():
-                return None
-            skip_next = False
-            continue
         if not end_of_options and arg == "--":
             end_of_options = True
             continue
         if not end_of_options and arg.startswith("-"):
             if _LAUNCHD_DYNAMIC_CHARS_RE.search(arg):
                 return None
-            if subcmd == "unload" and arg in ("-S", "-D"):
-                skip_next = True
             continue
         positionals.append(arg)
 
-    if skip_next:
-        return None
     if subcmd == "kill":
         if (
             len(positionals) >= 2
@@ -100,7 +96,7 @@ def _extract_launchd_targets(
             return positionals
         return None
     if subcmd == "bootout" and len(positionals) >= 2:
-        return positionals[1:]
+        return None  # paths after the domain: a plist or a directory of them
     return positionals
 
 
@@ -114,7 +110,7 @@ def launchd_command_may_target_hermes(
     redirect_re,
 ) -> bool:
     """Return True if a launchctl lifecycle command may target Hermes or an unresolved target."""
-    saw_launchctl_lifecycle = False
+    checked = 0
     for start, _, word in iter_command_words(command_variant):
         exe = os.path.basename(deobfuscate_word(word)).lower()
         if exe != "launchctl":
@@ -132,13 +128,14 @@ def launchd_command_may_target_hermes(
             return True
         if subcmd not in _LAUNCHD_LIFECYCLE_VERBS:
             continue
-        saw_launchctl_lifecycle = True
+        checked += 1
         targets = _extract_launchd_targets(subcmd, words[2:], deobfuscate_word)
         if not targets or any(
             not _launchd_target_is_concrete_unrelated(t) for t in targets
         ):
             return True
-    return not saw_launchctl_lifecycle
+    # A launchctl run by xargs or find -exec is not a command word, so the loop never checks it.
+    return checked < len(_LAUNCHD_LIFECYCLE_CALL_RE.findall(command_variant))
 
 
 class LaunchdHermesMatcher:

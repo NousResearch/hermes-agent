@@ -45,6 +45,10 @@ class TestLaunchctlHermesAndAmbiguousTargetsGuarded:
             'printf \'%s\\n\' "$HOME/.hermes/a.patch" && launchctl unload "$HOME/Library/LaunchAgents/com.example.notes-admin.plist"',
             "cp ~/Library/LaunchAgents/ai.hermes.*way.plist /tmp/x.plist && launchctl unload /tmp/x.plist",
             "cp ~/Library/LaunchAgents/ai.hermes.dashboard.plist /tmp/d.plist && launchctl bootout gui/501 /tmp/d.plist",
+            "launchctl stop com.example.sync; launchctl list | grep hermes | awk '{print $3}' | xargs -n1 launchctl stop",
+            "launchctl stop com.example.sync; find ~/Library/LaunchAgents -name 'ai.hermes*' -exec launchctl unload {} \\;",
+            "ls ~/.hermes; cd ~/Library && launchctl unload LaunchAgents",
+            "ls ~/.hermes; cd ~/Library && launchctl bootout gui/501 LaunchAgents",
             "cat ~/.hermes/notes.txt && launchctl unload ~/Library/LaunchAgents/*.plist",
             (
                 "uid=$(id -u); for item in 'ai.hermes.gateway-apollo:/a.plist' "

@@ -51,6 +51,24 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         """Mark this load as timed out; every later ``register_*``/``subscribe``/``on_unload`` is ignored."""
         self._load_abandoned = True
 
+    def _keep_late_context_engine(self, args: tuple, kwargs: dict) -> bool:
+        """``register_context_engine()`` reached after this load timed out: the abandoned worker finished its
+        ``register()``. Hold the engine beside the registry — nothing the failure path swept is touched — for an
+        agent that configures exactly this engine. ``True`` when the manager took it."""
+        engine = args[0] if args else kwargs.get("engine")
+        if engine is None:
+            return False
+        from agent.context_engine import ContextEngine
+
+        if not isinstance(engine, ContextEngine):
+            return False
+        manager = self._manager
+        with manager._discovery_lock:
+            if manager._late_context_engine is not None:
+                return False
+            manager._late_context_engine = (self.manifest.name, engine)
+        return True
+
     @property
     def plugin_id(self) -> str:
         """Return the effective registry id used for this plugin's namespaces."""

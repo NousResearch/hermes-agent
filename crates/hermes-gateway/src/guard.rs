@@ -567,6 +567,16 @@ impl SessionTurnCoordinator {
         }
     }
 
+    /// Return whether any tracked session is currently running a turn or awaiting approval.
+    ///
+    /// Fails closed (returns `true`) if the internal session map mutex is poisoned.
+    pub fn has_any_active_turn(&self) -> bool {
+        let Ok(sessions) = self.sessions.lock() else {
+            return true;
+        };
+        sessions.values().any(|slot| slot.state.is_active())
+    }
+
     /// Apply a parsed Layer-1 control command immediately.
     ///
     /// No method on this path awaits a turn lock, model response, or Layer-2
@@ -740,6 +750,30 @@ mod tests {
             assert!(coordinator.finish_turn(&id));
         }
         assert_eq!(coordinator.session_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn reports_any_active_turn_across_sessions_and_states() {
+        let coordinator = SessionTurnCoordinator::new();
+        assert!(!coordinator.has_any_active_turn());
+
+        let (_first_rx, first_generation) =
+            coordinator.begin_turn_with_generation("first").unwrap();
+        assert!(coordinator.has_any_active_turn());
+
+        let approval_rx = coordinator.request_approval("first").unwrap();
+        assert!(coordinator.has_any_active_turn());
+
+        let (_second_rx, second_generation) =
+            coordinator.begin_turn_with_generation("second").unwrap();
+        assert!(coordinator.has_any_active_turn());
+
+        assert!(coordinator.finish_turn_for_generation("first", first_generation));
+        assert!(coordinator.has_any_active_turn());
+        assert!(approval_rx.await.is_err());
+
+        assert!(coordinator.finish_turn_for_generation("second", second_generation));
+        assert!(!coordinator.has_any_active_turn());
     }
 
     #[test]

@@ -2786,14 +2786,7 @@ impl TelegramPoller {
             }
             PlanCommandArg::On | PlanCommandArg::Off => {
                 let enabled = matches!(arg, PlanCommandArg::On);
-                let coordinator_active = self.coordinator.as_ref().is_some_and(|coordinator| {
-                    coordinator.snapshot(session_id.as_str()).state.is_active()
-                });
-                if coordinator_active {
-                    PLAN_BUSY_NOTICE
-                } else {
-                    self.toggle_plan_mode(enabled, session_id)
-                }
+                self.toggle_plan_mode(enabled, session_id)
             }
         };
         self.adapter
@@ -2809,9 +2802,22 @@ impl TelegramPoller {
             );
             return "Failed to update plan mode.";
         };
-        if *active_turns > 0 {
+        // Lock order across surfaces is active_turns -> controls -> coordinator,
+        // matching `run_agent_turn` and `acquire_session_action_guards`. Both
+        // `has_any_active_turn` helpers take only their own leaf mutex and release
+        // it before returning, so no callback or `.await` runs under these guards.
+        if *active_turns > 0
+            || self.controls.has_any_active_turn()
+            || self
+                .coordinator
+                .as_deref()
+                .is_some_and(SessionTurnCoordinator::has_any_active_turn)
+        {
             return PLAN_BUSY_NOTICE;
         }
+        // A non-Telegram `controls.begin()` can still race between the leaf checks
+        // and the agent call. The agent rejects a conflicting update, and that
+        // conflict is mapped to a redacted notice below.
         let result = self.agent.set_plan_mode_enabled(enabled);
         let now_enabled = result
             .as_ref()
@@ -8114,6 +8120,91 @@ mod tests {
                 "Failed to update plan mode.",
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn plan_command_blocks_other_session_turns_on_controls_and_coordinator() {
+        let agent = Arc::new(SessionControlAgent::default());
+        agent.plan_configured.store(true, Ordering::Release);
+        let fixture =
+            Fixture::with_agent("42,43", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        let coordinator = Arc::new(SessionTurnCoordinator::new());
+        let controls = Arc::new(TurnControls::default());
+        let poller = Arc::new(
+            TelegramPoller::new_for_test(
+                Arc::clone(&fixture.adapter),
+                Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+                Arc::clone(&fixture.store),
+                Arc::clone(&fixture.pairing),
+                Arc::clone(&fixture.broker),
+                fixture.poller.config.clone(),
+            )
+            .with_turn_controls(Arc::clone(&controls))
+            .with_coordinator(Arc::clone(&coordinator)),
+        );
+        seed_telegram_session(&fixture.store, 42);
+        let other_session = SessionId("http-other".to_owned());
+
+        // Another session's coordinator turn blocks both toggle directions; status stays readable.
+        let (_, generation) = coordinator
+            .begin_turn_with_generation(other_session.as_str())
+            .unwrap();
+        for (id, text) in [(1, "/plan on"), (2, "/plan off"), (3, "/plan status")] {
+            poller
+                .process_update(&update(id, 42, 42, text))
+                .await
+                .unwrap();
+        }
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), 0);
+        assert!(!agent.plan_mode_enabled());
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                PLAN_BUSY_NOTICE,
+                PLAN_BUSY_NOTICE,
+                "Plan mode is OFF (standard).",
+            ]
+        );
+        assert!(coordinator.finish_turn_for_generation(other_session.as_str(), generation));
+
+        // Toggling succeeds once the other session's coordinator turn is released.
+        fixture.api.calls.lock().unwrap().clear();
+        poller
+            .process_update(&update(4, 42, 42, "/plan on"))
+            .await
+            .unwrap();
+        assert!(agent.plan_mode_enabled());
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), 1);
+
+        // Another session's TurnControls lease blocks both toggle directions too.
+        fixture.api.calls.lock().unwrap().clear();
+        let (_, external_turn) = controls.begin(other_session.clone()).unwrap();
+        for (id, text) in [(5, "/plan on"), (6, "/plan off"), (7, "/plan status")] {
+            poller
+                .process_update(&update(id, 42, 42, text))
+                .await
+                .unwrap();
+        }
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), 1);
+        assert!(agent.plan_mode_enabled());
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                PLAN_BUSY_NOTICE,
+                PLAN_BUSY_NOTICE,
+                "Plan mode is ON (read-only).",
+            ]
+        );
+        drop(external_turn);
+
+        // The rejected toggle applies after the external lease is dropped.
+        fixture.api.calls.lock().unwrap().clear();
+        poller
+            .process_update(&update(8, 42, 42, "/plan off"))
+            .await
+            .unwrap();
+        assert!(!agent.plan_mode_enabled());
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

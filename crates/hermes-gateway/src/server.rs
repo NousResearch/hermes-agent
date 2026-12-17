@@ -1093,6 +1093,16 @@ impl TurnControls {
         slot.generation == generation && slot.cancel.send(true).is_ok()
     }
 
+    /// Return whether any session currently holds an active turn lease.
+    ///
+    /// Fails closed (returns `true`) if the internal registry mutex is poisoned.
+    pub fn has_any_active_turn(&self) -> bool {
+        let Ok(active) = self.active.lock() else {
+            return true;
+        };
+        !active.is_empty()
+    }
+
     #[cfg(test)]
     pub(crate) fn has_active_turn(&self, session_id: &SessionId) -> bool {
         self.active

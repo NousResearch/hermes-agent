@@ -130,7 +130,7 @@ class OfferedPack:
 def offered_language_packs() -> dict[str, OfferedPack]:
     """Per language, the pinned, non-default in-tree catalog entry that explicitly declares it
     (``provides_locales`` / ``locale_surfaces``) — languages installable on demand. When entries overlap
-    the better tier wins (official > verified > community), then the first by file name. English is
+    the better tier wins (official > community), then the first by file name. English is
     never offered: it is bundled and never downloads. The in-tree catalog only changes with the checkout,
     so this is read once per process, lazily (never at import, never from ``t()``)."""
     offered: dict[str, OfferedPack] = {}

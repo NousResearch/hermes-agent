@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import shutil
-
 import pytest
 
 from agent import i18n
@@ -11,16 +9,15 @@ from hermes_cli import cli_model_switch_mixin as ms
 
 
 @pytest.fixture
-def overlay_locales(tmp_path, monkeypatch):
-    fake = tmp_path / "locales"
-    fake.mkdir()
-    shutil.copy(i18n._locales_dir() / "en.yaml", fake / "en.yaml")
-    (fake / "zh.yaml").write_text(
+def overlay_locales(hermes_home, monkeypatch):
+    """Real bundled English + a one-key ``zh`` user overlay in the profile home (only English is bundled)."""
+    overlay = hermes_home / "locales"
+    overlay.mkdir()
+    (overlay / "zh.yaml").write_text(
         "cli:\n  model:\n    effort_keep_current: 保持当前\n", encoding="utf-8")
-    monkeypatch.setattr(i18n, "_locales_dir", lambda: fake)
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
     i18n.reset_language_cache()
-    yield fake
+    yield overlay
     i18n.reset_language_cache()
 
 

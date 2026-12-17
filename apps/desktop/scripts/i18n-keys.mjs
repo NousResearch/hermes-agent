@@ -82,7 +82,8 @@ export async function emitDesktopKeys({ source = repoRoot, out, check = false } 
   out = resolve(out ?? join(source, 'locales', `_keys.${SURFACE}.json`))
   const { en } = await loadI18nModule(source, 'en.ts')
   const { redesignCopyEnglish } = await loadI18nModule(source, 'redesign-copy-keys.ts')
-  const rendered = renderKeysFile(flattenKeys({ ...en, redesign: redesignCopyEnglish() }))
+  const { enRedesign } = await loadI18nModule(source, 'redesign/en.ts')
+  const rendered = renderKeysFile(flattenKeys({ ...en, redesign: { ...redesignCopyEnglish(), catalog: enRedesign } }))
   if (check) {
     let current = ''
     try {

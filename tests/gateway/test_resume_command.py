@@ -441,7 +441,7 @@ class TestResumeListingNumbers:
 
 
     @pytest.mark.asyncio
-    async def test_listing_speaks_the_configured_language(self, tmp_path, monkeypatch):
+    async def test_listing_speaks_the_configured_language(self, tmp_path, hermes_home, monkeypatch):
         from agent import i18n
         db = _storage_handle(tmp_path)
         lane_key = _session_key_for_event(_make_event(text="/resume"))
@@ -449,6 +449,16 @@ class TestResumeListingNumbers:
             seed_session(db, sid, "telegram", session_key=lane_key, user_id="12345", chat_id="67890")
             seed_messages(db, sid, {"role": "user", "content": f"hello from {sid}"})
         db.sessions.set_title("named_older", "Named Older")
+        # Only English is bundled: German comes from a real user overlay in the profile home.
+        (hermes_home / "locales").mkdir()
+        (hermes_home / "locales" / "de.yaml").write_text(
+            "gateway:\n"
+            "  sessions:\n"
+            "    listing_current: '(aktuell)'\n"
+            "    listing_footer_pick: 'Fortsetzen: `{command} 1` (eine Nummer oben), `/resume <Titel>` oder"
+            " `/resume <Sitzungs-ID>`.'\n"
+            "    listing_footer_more: 'Mehr: `/resume all`, `/resume full`, `/resume search <Suchbegriff>`.'\n",
+            encoding="utf-8")
         monkeypatch.setenv("HERMES_LANGUAGE", "de")
         i18n.reset_language_cache()
         try:

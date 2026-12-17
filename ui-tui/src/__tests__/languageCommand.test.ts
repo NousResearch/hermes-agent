@@ -56,7 +56,7 @@ function harness(overrides: Record<string, Handler> = {}) {
   } as any)
 
   return {
-    calls: () => request.mock.calls.map(([method, params]) => [method, params]),
+    calls: () => request.mock.calls.filter(([method]) => method !== 'shared_metrics.slash_command'),
     notices: () => sys.mock.calls.map(([text]) => String(text)),
     page,
     slash

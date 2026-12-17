@@ -16,10 +16,7 @@ There is no process-wide registration and no startup hook: ``agent.i18n_layers.o
 
 from __future__ import annotations
 
-import json
-import os
 import re
-import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -29,7 +26,9 @@ from typing import Any, Mapping
 from agent.i18n_layers import (
     CORE_SURFACE, SURFACES, community_cache_dir, flatten, is_language_id, non_text_leaves, normalize_language_id,
 )
+from hermes_cli.urllib_security import NoRedirectHandler
 from hermes_constants import get_hermes_home
+from utils.files import atomic_json_write, read_json_or_empty
 
 _GITHUB_REPO = re.compile(r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$")
 _SHA = re.compile(r"^[0-9a-f]{40}$")
@@ -107,13 +106,8 @@ def _validate(raw: bytes, label: str) -> dict[str, str]:
 # ── download + cache ──────────────────────────────────────────────────────────────────────────
 
 
-class _NoRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None  # a pinned raw URL never needs one; following it would leave the pinned host
-
-
 def _fetch(url: str, label: str) -> bytes:
-    opener = urllib.request.build_opener(_NoRedirect())
+    opener = urllib.request.build_opener(NoRedirectHandler())
     request = urllib.request.Request(url, headers={"User-Agent": "hermes-agent/community-locales"})
     try:
         with opener.open(request, timeout=_TIMEOUT) as response:
@@ -135,21 +129,9 @@ def _raw_url(src: _Source, file_name: str) -> str:
     return f"https://raw.githubusercontent.com/{src.owner}/{src.repo}/{src.sha}/{path}"
 
 
-def _atomic_write(path: Path, data: bytes) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 def _matching_fields(text: str, english: str) -> bool:
     """Keep the same format arguments, conversions and widths, in any order."""
-    def fields(template: str) -> set[tuple[str, str, str | None]]:
+    def fields(template: str) -> set[tuple[str, str | None, str | None]]:
         return {(name, spec, conv) for _, name, spec, conv in Formatter().parse(template) if name is not None}
 
     try:
@@ -160,7 +142,6 @@ def _matching_fields(text: str, english: str) -> bool:
 
 def locale_data_current(entry: Any, lang: str) -> bool:
     """An overlay is not proof that we fetched this pin's data."""
-    from utils import read_json_or_empty
     if not is_language_id(lang):
         return False
     data = read_json_or_empty(community_cache_dir(get_hermes_home()) / f"{lang}.json")
@@ -195,6 +176,6 @@ def install_locale_data(entry: Any, lang: str, *, home: Path | str | None = None
         "source": {"name": src.name, "repo": str(entry.repo), "sha": src.sha, "subdir": src.subdir},
     }
     target = community_cache_dir(home or get_hermes_home()) / f"{lang_id}.json"
-    _atomic_write(target, json.dumps(document, ensure_ascii=False, sort_keys=True).encode("utf-8"))
+    atomic_json_write(target, document, indent=None, mode=0o600, sort_keys=True)
     from agent.i18n import reset_language_cache
     reset_language_cache()

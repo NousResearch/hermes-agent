@@ -31,10 +31,12 @@ def test_random_tip_and_placeholder_come_from_the_catalog():
     assert tips.get_random_composer_placeholder() in {t(k) for k in tips.composer_placeholder_keys()}
 
 
-def test_pickers_follow_active_language_with_english_fallback(tmp_path, monkeypatch):
+def test_pickers_follow_active_language_with_english_fallback(tmp_path, hermes_home, monkeypatch):
     (tmp_path / "en.yaml").write_text(
         "tips:\n  t001: 'first'\n  t002: 'second'\n  placeholder:\n    p01: 'ask'\n", encoding="utf-8")
-    (tmp_path / "de.yaml").write_text("tips:\n  t001: 'erstens'\n", encoding="utf-8")
+    # Only English is bundled: the partial German translation is a user overlay in the profile home.
+    (hermes_home / "locales").mkdir()
+    (hermes_home / "locales" / "de.yaml").write_text("tips:\n  t001: 'erstens'\n", encoding="utf-8")
     monkeypatch.setattr(i18n, "_locales_dir", lambda: tmp_path)
     monkeypatch.setenv("HERMES_LANGUAGE", "de")
     i18n.reset_language_cache()

@@ -21,7 +21,7 @@ import logging
 import re
 import threading
 from dataclasses import dataclass, field
-from functools import cached_property
+from functools import cached_property, lru_cache
 from itertools import count
 from pathlib import Path
 from typing import Any, Iterator, Mapping
@@ -255,6 +255,7 @@ def community_cache_dir(home: Path | str) -> Path:
     return Path(home) / "cache" / "community-locales"
 
 
+@lru_cache(maxsize=16)
 def _community_surfaces(home: Path | str, lang: str) -> dict[str, dict[str, str]]:
     """Validated ``{surface: flat catalog}`` from *home*'s community cache for *lang*; ``{}`` when absent or
     malformed (logged). Only text-to-text mappings under known surfaces survive."""
@@ -340,6 +341,7 @@ def clear_cache() -> None:
         _pack_cache.clear()
         _overlay_cache.clear()
         _overlay_files_cache.clear()
+        _community_surfaces.cache_clear()
 
 
 def _reset_registry_for_tests() -> None:

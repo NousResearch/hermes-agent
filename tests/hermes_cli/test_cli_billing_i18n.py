@@ -7,8 +7,6 @@ wording): a language switch after import changes what the mixin renders.
 
 from __future__ import annotations
 
-import shutil
-
 import pytest
 
 from agent import i18n
@@ -24,18 +22,16 @@ def cli():
 
 
 @pytest.fixture
-def overlay_locales(tmp_path, monkeypatch):
-    """Real bundled en.yaml + a one-key ``zh`` catalog, served from a temp locales dir."""
-    fake = tmp_path / "locales"
-    fake.mkdir()
-    shutil.copy(i18n._locales_dir() / "en.yaml", fake / "en.yaml")
-    (fake / "zh.yaml").write_text(
+def overlay_locales(hermes_home, monkeypatch):
+    """Real bundled en.yaml + a two-key ``zh`` user overlay in the profile home (only English is bundled)."""
+    overlay = hermes_home / "locales"
+    overlay.mkdir()
+    (overlay / "zh.yaml").write_text(
         "cli:\n  billing:\n    choice_add_funds: 充值\n    charge_failed_card_declined: 卡被拒绝\n",
         encoding="utf-8")
-    monkeypatch.setattr(i18n, "_locales_dir", lambda: fake)
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
     i18n.reset_language_cache()
-    yield fake
+    yield overlay
     i18n.reset_language_cache()
 
 
@@ -83,7 +79,8 @@ def test_logged_out_block_uses_catalog(cli, capsys):
 
 
 def test_no_locale_names_the_retired_topup_or_subscription_commands():
-    """Billing hints point at ``/billing topup`` / ``/billing upgrade`` in every language, not the old names."""
+    """Billing hints in the bundled catalog (English; other languages ship as packs) point at
+    ``/billing topup`` / ``/billing upgrade``, not the old names."""
     import re
 
     from agent import i18n_layers

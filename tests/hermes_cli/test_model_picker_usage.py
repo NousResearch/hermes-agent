@@ -569,9 +569,22 @@ def test_catalog_reads_never_answer_from_another_profiles_cache(monkeypatch):
     assert "model_labels" not in providers[0]
 
 
-def test_picker_words_follow_the_display_language(monkeypatch):
+def test_picker_words_follow_the_display_language(hermes_home, monkeypatch):
     """Pickers main translates read the catalog: English stays byte-identical, other languages translate."""
+    from agent import i18n
     from hermes_cli import model_picker_usage as mpu
+    # Only English is bundled: German comes from a real user overlay in the profile home.
+    (hermes_home / "locales").mkdir()
+    (hermes_home / "locales" / "de.yaml").write_text(
+        "plan_usage:\n"
+        "  level_free: 'Kostenlos'\n"
+        "  basis_line: '1× = Preis von {model}'\n"
+        "  resets_in: 'Zurücksetzung in {duration}'\n"
+        "  limit_reached: '{name} erreicht · {resets}'\n"
+        "  limit_day: 'Tageslimit'\n"
+        "  then_credits: 'kostenpflichtige Modelle nutzen jetzt dein Guthaben (Pay-as-you-go)'\n",
+        encoding="utf-8")
+    i18n.reset_language_cache()
     monkeypatch.delenv("HERMES_LANGUAGE", raising=False)
     assert mpu.free_label() == "Free"
     assert basis_line(list(_MULTIPLIERS), _MULTIPLIERS, basis=_MULTIPLIER_BASIS) == "1× = example/model-a price"

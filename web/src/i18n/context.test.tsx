@@ -49,7 +49,11 @@ function servePack(installed: boolean) {
 }
 
 beforeEach(() => {
-  localStorage.clear();
+  const stored = new Map<string, string>();
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => stored.get(key) ?? null,
+    setItem: (key: string, value: string) => { stored.set(key, value); },
+  });
   fetchJSON.mockReset();
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
@@ -57,6 +61,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root?.unmount());
   container?.remove();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 

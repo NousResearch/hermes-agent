@@ -81,15 +81,24 @@ async def test_debug_without_upload_word_shows_notice_and_uploads_nothing(platfo
 
 
 @pytest.mark.asyncio
-async def test_debug_consent_replies_follow_the_display_language(monkeypatch):
+async def test_debug_consent_replies_follow_the_display_language(hermes_home, monkeypatch):
     """The notice-only hint and the Nous refusal are catalog strings, not hard-coded English."""
     from agent import i18n
+    # Only English is bundled: German comes from a real user overlay in the profile home.
+    (hermes_home / 'locales').mkdir()
+    (hermes_home / 'locales' / 'de.yaml').write_text(
+        'gateway:\n'
+        '  debug:\n'
+        "    upload_hint: 'Es wurde nichts hochgeladen. Senden Sie `/debug upload`, um den Kurzbericht hochzuladen.'\n"
+        "    nous_refused: 'Es wurde nichts hochgeladen. Private Nous-Uploads sind hier nicht verfügbar.'\n",
+        encoding='utf-8')
+    i18n.reset_language_cache()
     monkeypatch.setenv('HERMES_LANGUAGE', 'de')
     hint = await _runner()._handle_debug_command(_event(Platform.TELEGRAM, '/debug'))
     refused = await _runner()._handle_debug_command(_event(Platform.TELEGRAM, '/debug nous upload'))
     assert hint.endswith(i18n.t('gateway.debug.upload_hint', lang='de'))
     assert refused == i18n.t('gateway.debug.nous_refused', lang='de')
-    assert 'Nothing was uploaded' not in hint + refused
+    assert 'Es wurde nichts hochgeladen' in hint and 'Nothing was uploaded' not in hint + refused
 
 
 @pytest.mark.asyncio

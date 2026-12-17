@@ -386,7 +386,9 @@ class _UpgradeState:
         return isinstance(auto, list) and entry_name in auto
 
     def record(self, saved: str, entry_name: str, *, auto: bool = False) -> None:
-        served = self._data.get("served") if isinstance(self._data.get("served"), dict) else {}
+        served = self._data.get("served")
+        if not isinstance(served, dict):
+            served = {}
         served[saved] = entry_name
         self._data["served"] = served
         if auto and not self.auto_installed(entry_name):
@@ -395,7 +397,9 @@ class _UpgradeState:
         self._write()
 
     def say_once(self, lang: str, outcome: UpgradeOutcome, say: Callable[[str], None], message: str) -> None:
-        said = self._data.get("said") if isinstance(self._data.get("said"), dict) else {}
+        said = self._data.get("said")
+        if not isinstance(said, dict):
+            said = {}
         if said.get(lang) == outcome.value:
             return
         say(message)

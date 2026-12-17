@@ -195,7 +195,11 @@ describe('I18nProvider', () => {
   })
 
   it('mirrors a registered language’s direction onto the document', async () => {
-    const dispose = registerAppLocale('he', { endonym: 'עברית', rtl: true }, 'plugin:hermes-lang-he')
+    const dispose = registerAppLocale(
+      'he',
+      { endonym: 'עברית', rtl: true, translations: { language: { label: 'שפה' } } },
+      'plugin:hermes-lang-he'
+    )
 
     try {
       render(

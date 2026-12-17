@@ -333,6 +333,12 @@ class CLITuiRuntimeMixin:
             # A refused open (a changed launch flag on --resume) is a startup error, not a traceback.
             print(f"Error: {exc}", file=sys.stderr)
             raise SystemExit(2) from None
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from hermes_cli.terminal_notify import write_tty
+
+            # Some terminals hold typeahead until they see a synchronized update start.
+            # Pair it immediately so an interrupted banner cannot leave rendering suspended.
+            write_tty("\x1b[?2026h\x1b[?2026l")
         self.show_banner()
         self._show_security_advisories()
 

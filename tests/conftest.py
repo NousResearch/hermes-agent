@@ -328,6 +328,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     reads ``~/.hermes/*`` can't touch the real one, and pins TZ/LANG so
     datetime/locale-sensitive tests are deterministic.
     """
+    # 0. Product code under test writes os.environ directly (save_env_value publishes each .env
+    #    write), which monkeypatch never records: put the pre-test environment back at teardown.
+    #    monkeypatch tears down after this fixture, so keys it manages still get its originals.
+    environ_before = dict(os.environ)
     # 1. Blank every credential-shaped env var that's currently set.
     # Bridge ownership markers and bridged config families too (env_filter._BRIDGED_ENV_PREFIXES):
     # an earlier test's real config load leaves them in os.environ, and a later test's setenv of
@@ -486,6 +490,10 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # the generic credential-shaped env-var filter above.
     monkeypatch.delenv("GMI_API_KEY", raising=False)
     monkeypatch.delenv("GMI_BASE_URL", raising=False)
+    yield
+    for name in os.environ.keys() - environ_before.keys():
+        del os.environ[name]
+    os.environ.update((k, v) for k, v in environ_before.items() if os.environ.get(k) != v)
 
 
 @pytest.fixture(autouse=True)

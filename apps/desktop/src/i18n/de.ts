@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { deApproval } from './de_approval'
 import { deBoot } from './de_boot'
+import { deBundleSetup } from './de_bundle_setup'
 import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
@@ -2771,6 +2772,7 @@ export const deOverrides = {
       pinnedBadge: sha => `gepinnt @ ${sha}`,
       ...dePluginUpdate,
       ...dePluginUpdateAll,
+      ...deBundleSetup,
       ...deDesktopHalf,
       ...dePluginPreviewAccess,
       uninstall: 'Deinstallieren',

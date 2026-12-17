@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { esApproval } from './es_approval'
 import { esBoot } from './es_boot'
+import { esBundleSetup } from './es_bundle_setup'
 import { esClarify } from './es_clarify'
 import { esCloudSignIn } from './es_cloud_sign_in'
 import { esConnectorAccounts } from './es_connector_accounts'
@@ -2763,6 +2764,7 @@ export const esOverrides = {
       pinnedBadge: (sha: string) => `fijado @ ${sha}`,
       ...esPluginUpdate,
       ...esPluginUpdateAll,
+      ...esBundleSetup,
       ...esDesktopHalf,
       ...esPluginPreviewAccess,
       uninstall: 'Desinstalar',

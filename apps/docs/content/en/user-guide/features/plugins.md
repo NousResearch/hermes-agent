@@ -565,6 +565,25 @@ Ordinary Hermes application updates preserve user plugin directories, including
 wrapper files and external sidecar links. Explicit plugin updates or removals
 can change those files. See [Package management](../../reference/package-management.md)
 and the [plugin authoring guide](../../developer-guide/plugins/index.md#lazy-install-optional-python-dependencies).
+
+### Finishing a plugin's account setup (Desktop)
+
+When an installed plugin needs connected apps or app-backed servers, its row on
+the Plugins page shows a setup checklist, for example **Setup: 1 of 3 ready**.
+Each item has its own state:
+
+- **Ready**: the agent's account for that app is already connected. It is never
+  asked for again.
+- **Needs sign-in**: **Connect** opens that app in Connections for the same agent.
+- **Blocked by policy**: an organisation rule, or your own switch in
+  Connections, keeps the app off for this agent.
+
+An app counts as a requirement only when one of the plugin's skills lists the
+app's tools under `metadata.hermes.requires_tools` or `fallback_for_tools`. The
+parts of the plugin that do not need an open item work right away. **Later**
+folds the checklist into a **Finish setup** button on the same row; the next
+time you open the Plugins page, the unfinished items are listed again.
+
 ### One-click install links (Desktop)
 
 Hermes Desktop registers the `hermes://` URL scheme, so a website, README, or

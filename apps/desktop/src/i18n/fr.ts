@@ -4,6 +4,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { frApproval } from './fr_approval'
 import { frBoot } from './fr_boot'
+import { frBundleSetup } from './fr_bundle_setup'
 import { frClarify } from './fr_clarify'
 import { frCloudSignIn } from './fr_cloud_sign_in'
 import { frConnectorAccounts } from './fr_connector_accounts'
@@ -2779,6 +2780,7 @@ export const frOverrides = {
       pinnedBadge: (sha: string) => `épinglé @ ${sha}`,
       ...frPluginUpdate,
       ...frPluginUpdateAll,
+      ...frBundleSetup,
       ...frDesktopHalf,
       ...frPluginPreviewAccess,
       uninstall: 'Désinstaller',

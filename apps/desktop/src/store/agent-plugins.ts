@@ -1,4 +1,10 @@
-import { jsonRpcErrorReason, JsonRpcGatewayError, type PluginCheckRow, type PluginsManageParams } from '@hermes/shared'
+import {
+  jsonRpcErrorReason,
+  JsonRpcGatewayError,
+  type PluginCheckRow,
+  type PluginConnectorRef,
+  type PluginsManageParams
+} from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import {
@@ -73,6 +79,8 @@ export interface AgentPluginRow {
   settings_schema?: PluginSettingField[]
   /** Full snapshot of declared application-backed MCP servers. */
   servers?: AgentPluginServer[]
+  /** Connected apps the package refers to: `declared` by a skill, or only `mentioned` (may use). */
+  connectors?: PluginConnectorRef[]
 }
 
 export type PluginSettingFieldType = 'boolean' | 'enum' | 'json' | 'number' | 'secret' | 'string'

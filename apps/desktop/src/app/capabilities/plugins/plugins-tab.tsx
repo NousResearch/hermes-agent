@@ -68,6 +68,8 @@ import { CatalogBrowser } from '../catalog/catalog-browser'
 import { type CatalogEntry, parseCatalog } from '../catalog/catalog-data'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 
+import { declaresNeeds } from './bundle-setup'
+import { BundleSetupPanel } from './bundle-setup-panel'
 import { DesktopHalfMismatchNotice, DesktopHalfRefusalNotice } from './desktop-half-mismatch'
 import { useDesktopPluginToggle } from './desktop-toggle'
 import { PluginFolderAccess } from './plugin-folder-access'
@@ -500,6 +502,7 @@ function PackageRow({
               </div>
             )}
             <PluginPageAccess plugin={desktop} pluginName={pkg.name} />
+            {agent && declaresNeeds(agent) && <BundleSetupPanel row={agent} scope={profile} />}
             {unavailableServers.map(server =>
               server.sentence ? (
                 <div

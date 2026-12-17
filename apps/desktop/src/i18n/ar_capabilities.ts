@@ -1,3 +1,4 @@
+import { arBundleSetup } from './ar_bundle_setup'
 import { arDesktopHalf } from './ar_desktop_half'
 import { arPluginPreviewAccess } from './ar_plugin_preview_access'
 import { arPluginUpdateAll } from './ar_plugin_update_all'
@@ -31,6 +32,7 @@ export const arCapabilities = {
       pinInspectionMismatch: pin => `لم يتم فحص الإيداع ${pin}. أعد المراجعة قبل التثبيت.`,
       ...arPluginPreviewAccess,
       ...arPluginUpdateAll,
+      ...arBundleSetup,
       ...arDesktopHalf,
       pageBlurb: 'يمكن للإضافة توسيع هذا التطبيق أو الوكيل أو كليهما — ولكل جزء مفتاح تشغيل مستقل.',
       restartRequired: 'يتطلب إعادة التشغيل',

@@ -15,6 +15,7 @@ import type { ApprovalCopy } from './types_approval'
 import type { BackupTransferTranslations } from './types_backup_transfer'
 import type { BillingTranslations } from './types_billing'
 import type { BootTranslations } from './types_boot'
+import type { BundleSetupTranslations } from './types_bundle_setup'
 import type { CatalogTranslations } from './types_catalog'
 import type { CatalogInstallTranslations } from './types_catalog_install'
 import type { ClarifyCopy } from './types_clarify'
@@ -2060,6 +2061,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     tabPlugins: string
     plugins: PluginUpdateTranslations &
       PluginUpdateAllTranslations &
+      BundleSetupTranslations &
       DesktopHalfMismatchTranslations &
       PluginPreviewAccessTranslations & {
         agentTitle: string

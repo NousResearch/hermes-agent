@@ -31,6 +31,12 @@ import { PageSearchShell } from '../../page-search-shell'
 import { SettingsOwnerContext } from '../../settings/profile-scope'
 import { parseCatalog } from '../catalog/catalog-data'
 import { $catalogCardView } from '../catalog/store'
+import {
+  connectorsAccountsQueryKey,
+  connectorsCatalogQueryKey,
+  connectorsListQueryKey,
+  connectorsPolicyQueryKey
+} from '../connectors/data/keys'
 
 import { pluginControlGroup, PluginsTab } from './plugins-tab'
 
@@ -251,6 +257,66 @@ describe('PluginsTab', () => {
     expect(screen.getByTestId('server-pill-setup-server')).toBeTruthy()
     expect(screen.getByText('Example App is not installed. Install Example App, then try again.')).toBeTruthy()
     expect(screen.getByRole('switch', { name: 'Agent: demo-plugin' }).getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('lists each app a plugin needs with its own state and asks to connect only the unfinished one', () => {
+    // gmail is connected, slack is turned off by the organisation, notion has no account yet. linear is
+    // only mentioned in code, so it is not a requirement. Connector reads are the agent's own (scoped).
+    queryClient.setQueryData(connectorsListQueryKey('workbot'), {
+      available: true,
+      connectors: ['gmail', 'notion', 'slack'].map(connector => ({
+        connected: connector === 'gmail',
+        connection_status: connector === 'gmail' ? 'active' : null,
+        connector,
+        enabled: true,
+        gateway_disabled_tools: [],
+        status_reason: null
+      }))
+    })
+    queryClient.setQueryData(connectorsCatalogQueryKey('workbot'), { connectors: [] })
+    queryClient.setQueryData(connectorsAccountsQueryKey('workbot'), { accounts: [] })
+    queryClient.setQueryData(connectorsPolicyQueryKey('workbot'), {
+      layers: [{ body: { disabled_connectors: ['slack'], mode: 'deny', tools: {} }, kind: 'org', revision: 'r1' }]
+    })
+    $agentPlugins.set([
+      {
+        connectors: [
+          { basis: 'declared', slug: 'gmail' },
+          { basis: 'declared', slug: 'notion' },
+          { basis: 'declared', slug: 'slack' },
+          { basis: 'mentioned', slug: 'linear' }
+        ],
+        description: 'Mail, notes and chat in one bundle',
+        key: 'office-bundle',
+        name: 'office-bundle',
+        source: 'git',
+        status: 'enabled',
+        version: '1.0.0'
+      }
+    ])
+
+    const view = renderPlugins({ profile: 'workbot' })
+    const checklist = () => within(screen.getByTestId('bundle-setup'))
+
+    expect(checklist().getByText('Setup: 1 of 3 ready')).toBeTruthy()
+    expect(screen.getByTestId('bundle-need-app-gmail').getAttribute('data-state')).toBe('ready')
+    expect(screen.getByTestId('bundle-need-app-notion').getAttribute('data-state')).toBe('needsSignIn')
+    expect(screen.getByTestId('bundle-need-app-slack').getAttribute('data-state')).toBe('blocked')
+    expect(screen.queryByTestId('bundle-need-app-linear')).toBeNull()
+    expect(checklist().getAllByRole('button', { name: /^Connect / }).map(button => button.textContent)).toEqual([
+      'Connect Notion'
+    ])
+
+    // Later folds the checklist into a way back that counts only what the user can still finish.
+    fireEvent.click(checklist().getByRole('button', { name: 'Later' }))
+    expect(screen.queryByTestId('bundle-setup')).toBeNull()
+    expect(screen.getByRole('button', { name: 'Finish setup (1)' })).toBeTruthy()
+
+    // Reopening the page shows the unfinished app again; the connected one stays ready.
+    view.unmount()
+    renderPlugins({ profile: 'workbot' })
+    expect(screen.getByTestId('bundle-need-app-gmail').getAttribute('data-state')).toBe('ready')
+    expect(screen.getByTestId('bundle-need-app-notion').getAttribute('data-state')).toBe('needsSignIn')
   })
 
   it('hides bundled plugins (managed from their own surfaces)', () => {

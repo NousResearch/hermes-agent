@@ -24,7 +24,7 @@
   "/ctx": null,
   "/curator": "advanced",
   "/debug": null,
-  "/delegation": null,
+  "/delegation": "terminal",
   "/deny": null,
   "/diff": null,
   "/discard": "terminal",

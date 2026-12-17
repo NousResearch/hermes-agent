@@ -50,11 +50,11 @@ def _idle_chat(monkeypatch, *, provider="anthropic", base_url="https://api.anthr
 def _spend_budget(agent, *, due_at=_SENT + 54 * 60):
     """The warm budget ran out with the entry still warm (what the controller records)."""
     from agent.prompt_cache_clock import cache_window, context_witness
-    from agent.prompt_caching import TTL_SECONDS
+    from agent.prompt_caching import ttl_seconds
 
     window = cache_window(agent)
     warmer = pcl.get_prompt_cache_warmer(agent)
-    warmer._spent = pcl.edge._Spent(due_at, TTL_SECONDS.get(window.tier or "", 0), context_witness(agent))
+    warmer._spent = pcl.edge._Spent(due_at, ttl_seconds(window.tier or "") or 0, context_witness(agent))
     return agent
 
 
@@ -108,14 +108,16 @@ def test_a_5m_window_compacts_when_its_keep_alives_end_and_the_claim_keeps_the_t
     assert not maybe_upgrade_cache_tier(agent, now=_SENT + 290) and agent._cache_ttl == "5m"
 
 
-def test_a_release_before_a_72h_cache_edge_keeps_the_warm_window(tmp_path, monkeypatch):
-    """DeepSeek's configured 72h implicit cache: the gateway evicts an idle agent after 1h, 59h before
-    the 60h edge its run was scheduled for, and that release must not compact the still-warm prefix
-    (the 1h idle eviction once rewrote it, invalidated the stored clock and showed 缓存失效)."""
+@pytest.mark.parametrize("ttl_name,tier_seconds", [("72h", 259_200), ("24h", 86_400)])
+def test_a_release_before_a_configured_implicit_ttl_edge_keeps_the_warm_window(tmp_path, monkeypatch,
+                                                                              ttl_name, tier_seconds):
+    """A configured implicit cache longer than the 1h agent TTL (72h, 24h): the gateway evicts an idle
+    agent after 1h, before the 5/6 edge its run was scheduled for, and the release must not compact the
+    still-warm prefix; at the edge it compacts. Also checks the edge timing follows the parsed TTL."""
     import agent.prompt_cache_clock as clock
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-    (tmp_path / "config.yaml").write_text("prompt_caching:\n  implicit_ttl:\n    deepseek: 72h\n",
+    (tmp_path / "config.yaml").write_text(f"prompt_caching:\n  implicit_ttl:\n    deepseek: {ttl_name}\n",
                                           encoding="utf-8")
     agent = SimpleNamespace(
         provider="deepseek", base_url="https://api.deepseek.com", model="deepseek-flash",
@@ -135,7 +137,7 @@ def test_a_release_before_a_72h_cache_edge_keeps_the_warm_window(tmp_path, monke
     record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
                           base_url=agent.base_url, api_mode=agent.api_mode)
     window = pcl.guaranteed_window(agent)
-    assert window == (_SENT + 259_200, 259_200)
+    assert window == (_SENT + tier_seconds, float(tier_seconds))
     warmer = pcl.get_prompt_cache_warmer(agent)
     warmer._run = SimpleNamespace(ttl_s=window[1], witness=clock.context_witness(agent),
                                   next_warm_at=window[0] - window[1] / 6)
@@ -143,8 +145,8 @@ def test_a_release_before_a_72h_cache_edge_keeps_the_warm_window(tmp_path, monke
     assert warmer.edge_decision(releasing=True, now=_SENT + 3600).compact == "budget_not_spent"
     assert warmer.claim_edge(releasing=True, now=_SENT + 3600) is None
     assert warmer._run is not None
-    assert clock.cache_window(agent).reason == "openai_spec_72h"
-    assert warmer.edge_decision(releasing=True, now=_SENT + 216_000).compact == "due"
+    assert clock.cache_window(agent).reason == f"openai_spec_{ttl_name}"
+    assert warmer.edge_decision(releasing=True, now=_SENT + tier_seconds * 5 / 6).compact == "due"
 
 
 def test_one_hour_cache_write_is_billed_at_twice_input():

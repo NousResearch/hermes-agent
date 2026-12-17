@@ -15,9 +15,23 @@ from agent.prompt_caching import (
     build_prompt_cache_plan,
     catalog_cache_markers,
     effective_cache_ttl,
+    normalize_ttl_name,
+    ttl_seconds,
     strip_anthropic_cache_control,
     strip_anthropic_tool_cache_control,
 )
+
+
+def test_ttl_seconds_accepts_configured_durations():
+    assert ttl_seconds("24h") == 86_400
+    assert ttl_seconds("72h") == 259_200
+    assert ttl_seconds("90m") == 5_400
+    assert ttl_seconds("2d") == 172_800
+    assert ttl_seconds("1w") == 604_800
+    assert ttl_seconds("1.5h") == 5_400
+    assert normalize_ttl_name("24 H") == "24h"
+    for bad in ("", "0h", "-1h", "24", "abc", None, 24):
+        assert ttl_seconds(bad) is None
 
 
 MARKER = {"type": "ephemeral"}

@@ -886,7 +886,7 @@ compression:
 #
 # prompt_caching:
 #   cache_ttl: "auto"   # or pin "5m" / "1h" for every session, or "off"
-#   implicit_ttl: {}    # automatic (marker-less) cache lifetime per provider, e.g. {deepseek: "72h"}
+#   implicit_ttl: {}    # automatic (marker-less) cache lifetime per provider, e.g. {deepseek: "72h"} (24h, 2d, ...)
 
 # =============================================================================
 # Auxiliary Models (Advanced — Experimental)

@@ -68,10 +68,10 @@ def guaranteed_window(agent: Any) -> Optional[tuple[float, float]]:
     """``(guaranteed-warm deadline, tier seconds)`` from the shared prompt-cache clock, or ``None``
     when the clock guarantees nothing now (no window, unknown, assumed, or already past)."""
     from agent.prompt_cache_clock import cache_certainly_warm, cache_window
-    from agent.prompt_caching import TTL_SECONDS
+    from agent.prompt_caching import ttl_seconds
 
     window = cache_window(agent)
-    ttl_s = TTL_SECONDS.get(getattr(window, "tier", None) or "")
+    ttl_s = ttl_seconds(getattr(window, "tier", None) or "")
     if ttl_s is None or not cache_certainly_warm(window):
         return None
     return float(window.guaranteed_until), float(ttl_s)

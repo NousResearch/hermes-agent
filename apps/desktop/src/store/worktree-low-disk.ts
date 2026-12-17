@@ -31,10 +31,17 @@ function jsonTail(message: string): unknown {
   }
 }
 
-/** The refusal an error carries, or null for any other failure. */
-export function worktreeLowDiskOf(error: unknown): null | WorktreeLowDisk {
+/** The JSON detail a worktree refusal carries (Electron or REST), or null. */
+export function worktreeRefusalDetail(error: unknown): null | Record<string, unknown> {
   const parsed = jsonTail(error instanceof Error ? error.message : String(error ?? ''))
   const detail = isRecord(parsed) && isRecord(parsed.detail) ? parsed.detail : parsed
+
+  return isRecord(detail) ? detail : null
+}
+
+/** The refusal an error carries, or null for any other failure. */
+export function worktreeLowDiskOf(error: unknown): null | WorktreeLowDisk {
+  const detail = worktreeRefusalDetail(error)
 
   return isRecord(detail) &&
     detail.code === 'worktree_low_disk' &&

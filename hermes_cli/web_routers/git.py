@@ -54,6 +54,10 @@ async def _git_op(fn, *args):
             "message": f"{exc} Free some disk space, or create the worktree anyway.",
             **exc.shortfall.as_detail(),
         }) from None
+    except _web_git.WorktreeNeedsGitInit as exc:
+        raise HTTPException(status_code=409, detail={
+            "code": "worktree_needs_git_init", "message": str(exc), "path": exc.path,
+        }) from None
     except RuntimeError as exc:
         raise HTTPException(status_code=400, detail=str(exc) or "git operation failed")
 
@@ -277,7 +281,7 @@ async def git_worktree_add_route(body: GitWorktreeAddBody):
     options = {
         key: value
         for key, value in body.model_dump(
-            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace"}).items()
+            include={"name", "branch", "base", "existingBranch", "ignoreDiskSpace", "initGit"}).items()
         if value
     }
     return await _git_op(_web_git.worktree_add, _git_path(body.path), options)

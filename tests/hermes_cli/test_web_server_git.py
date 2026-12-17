@@ -172,8 +172,22 @@ def test_worktree_add_initializes_plain_folder(client, tmp_path):
     folder.mkdir()
     (folder / "notes.txt").write_text("not committed\n", encoding="utf-8")
 
-    added = client.post(
+    invalid = client.post(
+        "/api/git/worktree/add", json={"path": str(folder), "branch": "feature/plain", "initGit": "true"}
+    )
+    assert invalid.status_code == 422
+    assert not (folder / ".git").exists()
+    # A folder that already holds files becomes a repo only once the user agrees.
+    refused = client.post(
         "/api/git/worktree/add", json={"path": str(folder), "branch": "feature/plain"}
+    )
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "worktree_needs_git_init"
+    assert not (folder / ".git").exists()
+
+    added = client.post(
+        "/api/git/worktree/add",
+        json={"path": str(folder), "branch": "feature/plain", "initGit": True},
     ).json()
 
     assert added["branch"] == "feature/plain"

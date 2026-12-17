@@ -701,12 +701,23 @@ def _default_branch(cwd: str, *, run: _GitRunner = _git) -> str:
     )
 
 
-def _ensure_repo(cwd: str) -> None:
+class WorktreeNeedsGitInit(RuntimeError):
+    """A folder that already holds files is not a repo; ``initGit`` makes it one."""
+
+    def __init__(self, path: str):
+        super().__init__(f"{path} is not a Git repository.")
+        self.path = path
+
+
+def _ensure_repo(cwd: str, allow_init: bool = False) -> None:
     """A new project folder may not be a repo (or has no commit to branch from);
     init it with a root commit so worktrees just work. No-op for a committed repo.
+    A folder that already holds files is only initialized once the user agreed.
 
     Both probes decide a mutation (``init``, a root commit), so they run as ``_git_write``."""
     if _git_line(cwd, ["rev-parse", "--is-inside-work-tree"], run=_git_write) != "true":
+        if not allow_init and (not os.path.isdir(cwd) or os.listdir(cwd)):
+            raise WorktreeNeedsGitInit(cwd)
         _git_ok(cwd, ["init"])
         needs_root = True
     else:
@@ -805,7 +816,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
     options = options or {}
     if not options.get("existingBranch") and options.get("base"):
         _revision_arg(str(options["base"]))  # before _ensure_repo may init a plain folder
-    _ensure_repo(cwd)
+    _ensure_repo(cwd, options.get("initGit") is True)
     root = _main_root(cwd)
     if options.get("existingBranch"):
         result = _worktree_for_existing(root, options["existingBranch"], options)

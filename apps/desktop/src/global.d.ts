@@ -1939,6 +1939,8 @@ export interface HermesWorktreeAddOptions {
   existingBranch?: string
   /** Skip the free-disk-space check: the user chose "Create anyway". */
   ignoreDiskSpace?: boolean
+  /** Make a non-Git folder that already holds files a repo: the user agreed. */
+  initGit?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

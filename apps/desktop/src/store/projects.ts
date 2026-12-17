@@ -76,6 +76,7 @@ export const $projects = atom<ProjectInfo[]>([])
 // existing import path keeps working — projects.ts remains its only writer.
 import { pickProjectFolder, pickProjectFolders } from './project-folder-picker'
 import { $projectTree } from './project-tree'
+import { confirmGitInit, worktreeNeedsGitInitOf } from './worktree-git-init'
 import { confirmLowDiskRetry, worktreeLowDiskOf } from './worktree-low-disk'
 export { $projectTree }
 export { pickProjectFolder, pickProjectFolders }
@@ -1677,8 +1678,12 @@ export async function startWorkInRepo(
     result = await git.worktreeAdd(repoPath, options)
   } catch (err) {
     const lowDisk = worktreeLowDiskOf(err)
+    const needsInit = worktreeNeedsGitInitOf(err)
 
-    if (lowDisk) {
+    if (needsInit) {
+      // Asked before anything is written: Cancel leaves the folder without `.git`.
+      return (await confirmGitInit(needsInit)) ? startWorkInRepo(repoPath, { ...options, initGit: true }, owner) : null
+    } else if (lowDisk) {
       result = await confirmLowDiskRetry(lowDisk, () =>
         git.worktreeAdd(repoPath, { ...options, ignoreDiskSpace: true })
       )

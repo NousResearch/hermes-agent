@@ -199,31 +199,52 @@ async function defaultBranch(gitBin, cwd) {
   return ''
 }
 
+// A folder that already holds files is the user's own project: making it a git
+// repo is their call. The renderer asks, then retries with `initGit: true`.
+function needsGitInitError(dir: string): Error {
+  const detail = { code: 'worktree_needs_git_init', path: dir }
+
+  return Object.assign(new Error(`worktree_needs_git_init: ${JSON.stringify(detail)}`), { code: detail.code })
+}
+
+function isEmptyDir(dir: string): boolean {
+  try {
+    return fs.readdirSync(dir).length === 0
+  } catch {
+    return false
+  }
+}
+
 // A brand-new project folder isn't a git repo — and a freshly-init'd one has no
 // commit to branch from — so `git worktree add` would fail. Make the dir a repo
 // with a root commit on the user's behalf so worktrees "just work". No-op for a
 // repo that already has commits; never touches the user's files (the seed commit
 // is `--allow-empty`), and never inits a dir that already lives inside a repo.
-async function ensureGitRepo(gitBin, dir) {
+// A non-empty folder is only initialized once the user agreed (`allowInit`).
+async function ensureGitRepo(gitBin, dir, allowInit = false) {
   let needsRoot = false
+  let inside = ''
 
   try {
-    const inside = (await runGit(gitBin, ['rev-parse', '--is-inside-work-tree'], dir)).trim()
-
-    if (inside !== 'true') {
-      await runGit(gitBin, ['init'], dir)
-      needsRoot = true
-    } else {
-      // Repo exists; a worktree still needs a HEAD to branch from.
-      try {
-        await runGit(gitBin, ['rev-parse', '--verify', 'HEAD'], dir)
-      } catch {
-        needsRoot = true
-      }
-    }
+    inside = (await runGit(gitBin, ['rev-parse', '--is-inside-work-tree'], dir)).trim()
   } catch {
+    inside = ''
+  }
+
+  if (inside !== 'true') {
+    if (!allowInit && !isEmptyDir(dir)) {
+      throw needsGitInitError(dir)
+    }
+
     await runGit(gitBin, ['init'], dir)
     needsRoot = true
+  } else {
+    // Repo exists; a worktree still needs a HEAD to branch from.
+    try {
+      await runGit(gitBin, ['rev-parse', '--verify', 'HEAD'], dir)
+    } catch {
+      needsRoot = true
+    }
   }
 
   if (needsRoot) {
@@ -364,11 +385,11 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
   }
 
   const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree add' })
+  const opts = options || {}
   // A new project's folder may not be a git repo yet — init it (with a root
   // commit) so the worktree has something to branch from.
-  await ensureGitRepo(gitBin, resolved)
+  await ensureGitRepo(gitBin, resolved, opts.initGit === true)
   const root = await mainRoot(gitBin, resolved)
-  const opts = options || {}
   const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
 
   if (opts.existingBranch) {

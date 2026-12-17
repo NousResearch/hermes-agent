@@ -122,11 +122,14 @@ def validate_tool_calls(
         for msg in messages if msg.get("role") == "assistant"
         for tc in msg.get("tool_calls") or ()
     }
+    # A delegate_task request id holding a receipt is taken too, even once compression dropped its call.
+    from agent.subagents.dispatch_receipts import held_request_ids
+    taken |= held_request_ids(agent, tool_calls)
     agent._uniquify_tool_call_ids(tool_calls, taken=taken)
     normalize_provider_tool_call_ids(tool_calls)
     # Normalization can turn a provider id into a digest already used by an
     # earlier turn. Repair against persisted history again in that namespace.
-    agent._uniquify_tool_call_ids(tool_calls, taken=taken)
+    agent._uniquify_tool_call_ids(tool_calls, taken=taken | held_request_ids(agent, tool_calls))
 
     # Repair mismatched tool names before validating (model hallucinations).
     repaired_ids = set()

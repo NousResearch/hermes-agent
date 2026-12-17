@@ -17,6 +17,8 @@ if TYPE_CHECKING:
     _sessions: dict[str, dict]
     _launch_home: Callable[[], Any]
     _err: Callable[..., dict]
+    _ok: Callable[..., dict]
+    _session_home_scope: Callable[..., Any]
     _resolve_model: Callable[[], str]
     _model_picker_context: Callable[..., Any]
 

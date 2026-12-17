@@ -780,6 +780,8 @@ class RecentBrowseQuery:
     timeout_seconds: float = 3.0
     candidate_limit: Optional[int] = None
     lineage_limit: Optional[int] = None
+    #: Only sessions this :class:`~persistence.conversation.search.SenderScope` admits; ``None`` = no limit.
+    sender_scope: Optional[Any] = None
 
     def __post_init__(self) -> None:
         limit = max(1, int(self.limit))

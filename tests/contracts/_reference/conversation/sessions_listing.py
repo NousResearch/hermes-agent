@@ -140,6 +140,12 @@ def _source_matches(row: Mapping[str, Any], sources: Sequence[str], local_create
     return row["source"] in sources
 
 
+def _scoped(query: RecentBrowseQuery, row: Mapping[str, Any]) -> bool:
+    """The browse's ``sender_scope`` judged on a stored row (always True without one)."""
+    scope = query.sender_scope
+    return scope is None or scope.admits(row["source"], row.get("user_id"), row.get("chat_id"), row.get("chat_type"))
+
+
 def _window(rows: list[Any], window: SessionWindow) -> list[Any]:
     if window.limit is None:
         return rows[window.offset :]
@@ -575,6 +581,7 @@ class SessionListingMixin:
         candidates = [
             row for row in table.values()
             if not row["archived"] and not row["hidden"] and row["model_config"].get("_delegate_from") is None and row["source"] not in query.exclude_sources
+            and _scoped(query, row)
         ]
         candidates.sort(key=lambda row: (activity_or_start(row), row["started_at"], row["session_id"]), reverse=True)
         children: dict[str, list[str]] = {}
@@ -595,7 +602,8 @@ class SessionListingMixin:
         for root_id, tips in tips_by_root.items():
             if self._is_listable_root(table, table[root_id]):
                 last_active, tip = max(((self._last_active(scope, table[sid]), sid) for sid in tips), key=lambda pair: (*recency_key(pair[0]), pair[1]))
-                ranked.append((last_active, table[root_id], table[tip]))
+                if _scoped(query, table[tip]):  # the shown row is the tip: the scope holds there too
+                    ranked.append((last_active, table[root_id], table[tip]))
         ranked.sort(key=lambda item: (*recency_key(item[0]), item[1]["started_at"], item[2]["session_id"]), reverse=True)
         check_deadline()
         return tuple(self._recent_entry(scope, *item) for item in ranked[: query.limit])

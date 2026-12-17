@@ -52,10 +52,24 @@ def _s(value: Any) -> Optional[str]:
     return None if value is None or value == "" else str(value)
 
 
-def _eligible(job: dict) -> bool:
+def ineligibility_reason(job: dict) -> Optional[str]:
+    """What the job lacks for thread replies (phrased to follow "thread replies need"), else None.
+    The one eligibility rule: the store enforces it and the CLI names it before writing."""
+    if job.get("no_agent"):
+        return "an agent job (script-only --no-agent jobs never read replies)"
+    deliver = job.get("deliver")
+    if deliver != "origin":
+        shown = deliver if isinstance(deliver, str) else ",".join(deliver or []) or "local"
+        return f"deliver=origin (this job delivers to {shown!r})"
     origin = _origin(job)
-    return (job.get("deliver") == "origin" and not job.get("no_agent")
-            and all(_s(origin.get(k)) for k in ("platform", "chat_id", "user_id")))
+    missing = [key for key in ("platform", "chat_id", "user_id") if not _s(origin.get(key))]
+    if missing:
+        return f"a job created from a chat with a known owner (origin is missing {', '.join(missing)})"
+    return None
+
+
+def _eligible(job: dict) -> bool:
+    return ineligibility_reason(job) is None
 
 
 def reconcile_consent(old: dict, new: dict, updates: dict) -> None:
@@ -78,6 +92,24 @@ def _same_job(job: dict, rec: dict) -> bool:
     return (job.get(OPT_IN_KEY) is True and _eligible(job) and job.get("id") == rec.get("job_id")
             and bool(job.get("reply_consent")) and job["reply_consent"] == rec.get("consent")
             and _s(_origin(job).get("thread_id")) == rec.get("origin_thread_id"))
+
+
+def retire_seed(job: dict) -> None:
+    """A new delivery supersedes the recorded thread: only that delivery's own seed may record
+    the next one, so a delivery that seeds nothing (flat send, failed seed) leaves no pointer."""
+    if not job.get("id") or (RECORD_KEY not in job and job.get(OPT_IN_KEY) is not True):
+        return
+    job.pop(RECORD_KEY, None)
+    try:
+        from cron.jobs import _with_job, save_jobs
+
+        def drop(jobs, index, current):
+            if jobs[index].pop(RECORD_KEY, None) is not None:
+                save_jobs(jobs)
+
+        _with_job(job["id"], drop)
+    except Exception as e:
+        logger.warning("Job '%s': could not retire reply thread: %s", job.get("id"), e, exc_info=True)
 
 
 def seed_cron_session(
@@ -164,8 +196,10 @@ def _mismatch(job: dict, rec: dict, row: dict) -> Optional[str]:
     origin = _origin(job)
     if rec.get("profile") is None or rec.get("profile") != _profile():
         return "profile changed"
-    if row.get("profile_name") and row.get("profile_name") != rec.get("profile"):
+    if row.get("profile_name") != rec.get("profile"):
         return "session belongs to another profile"
+    if row.get("ended_at") or row.get("end_reason"):
+        return "session ended or was reset"
     if str(row.get("source") or "").lower() != rec.get("platform"):
         return "platform mismatch"
     if _s(row.get("chat_id")) != rec.get("session_chat_id"):
@@ -187,8 +221,11 @@ def _mismatch(job: dict, rec: dict, row: dict) -> Optional[str]:
 
 
 def _quote(text: str) -> str:
-    # A reply must not close the data fence and smuggle text out as prompt structure.
-    return text.replace(_FENCE, "'''").strip()
+    # A reply must not close the data fence and smuggle text out as prompt structure. Strip the
+    # invisible characters the assembled-prompt scan removes FIRST: "`\u200b``" would otherwise
+    # pass here and become a live fence once that scan strips the zero-width space.
+    from cron.prompt_scan import _strip_invisible_unicode
+    return _strip_invisible_unicode(text)[0].replace(_FENCE, "'''").strip()
 
 
 def _read_thread(session_id: str, db: Any = None) -> Optional[tuple[dict, list[dict]]]:

@@ -1811,6 +1811,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    thread_replies: Optional[bool] = None,
     _paused_draft: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
@@ -1915,6 +1916,10 @@ def create_job(
     ):
         if value is not None:
             job[key] = value
+    if thread_replies is not None:  # same strict-boolean + eligibility rule as update_job
+        from cron.thread_replies import reconcile_consent
+        job["thread_replies"] = thread_replies
+        reconcile_consent({"origin": origin}, job, {"thread_replies": thread_replies})
 
     with _jobs_lock():
         save_jobs(load_jobs() + [job])

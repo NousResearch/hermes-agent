@@ -919,20 +919,13 @@ def cron_edit(args):
 
 def _thread_replies_refusal(job: dict[str, Any], args) -> Optional[str]:
     """Why thread replies can't be turned on for the job as this edit leaves it, else None.
-    ``cron.jobs.update_job`` enforces the same rule; this names the failing condition up front."""
-    deliver = args.deliver if getattr(args, "deliver", None) is not None else job.get("deliver")
-    no_agent = args.no_agent if getattr(args, "no_agent", None) is not None else job.get("no_agent")
-    origin = job["origin"] if isinstance(job.get("origin"), dict) else {}
-    if no_agent:
-        return "an agent job (script-only --no-agent jobs never read replies)"
-    if deliver != "origin":
-        shown = deliver if isinstance(deliver, str) else ",".join(deliver or []) or "local"
-        return f"deliver=origin (this job delivers to {shown!r})"
-    missing = [key for key in ("platform", "chat_id", "user_id") if not origin.get(key)]
-    if missing:
-        return ("a job created from a chat with a known owner (origin is missing "
-                f"{', '.join(missing)})")
-    return None
+    ``cron.jobs.update_job`` enforces the same rule (one helper); this names it up front."""
+    from cron.thread_replies import ineligibility_reason
+    effective = dict(job)
+    for key in ("deliver", "no_agent"):
+        if getattr(args, key, None) is not None:
+            effective[key] = getattr(args, key)
+    return ineligibility_reason(effective)
 
 
 def _set_thread_replies(job_id: str, enabled: bool) -> Optional[dict[str, Any]]:

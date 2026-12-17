@@ -196,6 +196,31 @@ describe('artifact edit notes', () => {
     expect($artifactNotes.get()[artifactId]).toBeUndefined()
   })
 
+  it('distinguishes reused version numbers and keeps an unsaved edit at the note limit', async () => {
+    const { artifactId } = upsertArtifact('limit', { kind: 'html', language: 'html', title: 'Cap' }, '<p>x</p>')!
+    const record = $artifactRegistry.get()['limit']![0]!
+    for (let i = 0; i < 50; i++) {
+      addArtifactNote({
+        artifactId, kind: 'element', label: 'p', note: 'edit', quote: '',
+        rect: { height: 10, width: 10, x: 0, y: 0 }, versionHash: i ? 'bbbb2222' : 'aaaa1111', versionNumber: 20
+      })
+    }
+    await act(async () => { render(<ArtifactPreview target={artifactPreviewTarget(record)} />) })
+    fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+    const frame = screen.getByTitle('Cap') as HTMLIFrameElement
+    post(frame.contentWindow, pick(pickerMeta(frame), 'p'))
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'another edit' } })
+    expect((screen.getByRole('button', { name: 'Add note' }) as HTMLButtonElement).disabled).toBe(true)
+    expect(screen.getByRole('status').textContent).toContain('50/50')
+    const list = screen.getByTestId('artifact-note-list').textContent
+    expect(list).toContain('v20 · aaaa1111')
+    expect(list).toContain('v20 · bbbb2222')
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove note' })[0]!)
+    expect(box.value).toBe('another edit')
+    expect((screen.getByRole('button', { name: 'Add note' }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
   it('shows the 2000-character limit while typing and refuses, never clips, an over-limit note', async () => {
     const { artifactId } = upsertArtifact('session-4', { kind: 'html', language: 'html', title: 'Long' }, '<p>x</p>')!
     const record = $artifactRegistry.get()['session-4']!.find(item => item.id === artifactId)!

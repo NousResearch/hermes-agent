@@ -21,7 +21,7 @@ export const ARTIFACT_NOTE_MESSAGE = 'hermes-artifact-note-pick'
 const MAX_LABEL = 200
 const MAX_QUOTE = 500
 const MAX_NOTE = 2000
-const MAX_NOTES = 50
+export const MAX_NOTES = 50
 
 export type ArtifactNoteKind = 'area' | 'element' | 'text'
 
@@ -258,19 +258,14 @@ let notesEpoch = 0
 
 export const artifactNotesEpoch = () => notesEpoch
 
-const draftKey = (versionHash: string, pick: ArtifactNotePick) =>
-  JSON.stringify([
-    versionHash,
-    pick.kind,
-    pick.label,
-    pick.quote,
-    pick.rect.x,
-    pick.rect.y,
-    pick.rect.width,
-    pick.rect.height,
-    pick.scroll?.x,
-    pick.scroll?.y
-  ])
+const draftKey = (versionHash: string, pick: ArtifactNotePick) => {
+  if (pick.kind !== 'area') {
+    return JSON.stringify([versionHash, pick.kind, pick.label, pick.quote])
+  }
+
+  const { height, width, x, y } = pick.rect
+  return JSON.stringify([versionHash, pick.kind, x + (pick.scroll?.x ?? 0), y + (pick.scroll?.y ?? 0), width, height])
+}
 
 const draftStateFor = (artifactId: string): ArtifactNoteDraftState =>
   $artifactNoteDrafts.get()[artifactId] ?? { active: {}, drafts: {} }
@@ -445,7 +440,9 @@ export function clearAllArtifactNoteState() {
 
 // Titles, selectors and quotes are page data, not user-authored edit instructions.
 // Keep them on one line and escape their delimiters without changing the user's own note.
-const quotePageText = (value: string) => JSON.stringify(value.replace(/[\u2028-\u202e\u2066-\u2069]/gu, ' '))
+// Quotation alone does not stop the gateway from expanding inline context references.
+const quotePageText = (value: string) =>
+  JSON.stringify(value.replace(/[\u2028-\u202e\u2066-\u2069]/gu, ' ')).replaceAll('@', '\\u0040')
 
 const describeTarget = (note: ArtifactNote): string => {
   const label = quotePageText(note.label).slice(1, -1).replaceAll('`', '\\u0060')

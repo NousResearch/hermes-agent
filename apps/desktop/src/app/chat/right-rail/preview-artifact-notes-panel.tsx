@@ -20,6 +20,7 @@ import {
   createArtifactNoteNonce,
   discardArtifactNoteDraft,
   formatArtifactNotesPrompt,
+  MAX_NOTES,
   removeArtifactNote,
   resumeArtifactNoteDraft,
   saveArtifactNoteDraft,
@@ -94,7 +95,8 @@ function ArtifactNoteEditor({ artifactId, draft }: { artifactId: string; draft: 
   const countId = useId()
   const length = artifactNoteLength(draft.text)
   const over = length > ARTIFACT_NOTE_MAX_CHARS
-  const canSave = length > 0 && !over
+  const full = (useStore($artifactNotes)[artifactId]?.length ?? 0) >= MAX_NOTES
+  const canSave = length > 0 && !over && !full
 
   useEffect(() => input.current?.focus(), [draft.key])
 
@@ -128,6 +130,11 @@ function ArtifactNoteEditor({ artifactId, draft }: { artifactId: string; draft: 
         ref={input}
         value={draft.text}
       />
+      {full && (
+        <span className="text-xs text-muted-foreground" role="status">
+          {MAX_NOTES}/{MAX_NOTES} · {copy.removeNote}
+        </span>
+      )}
       <div className="flex items-center justify-end gap-1">
         <span
           className={
@@ -245,6 +252,10 @@ export function ArtifactNotesPanel({
             <li className="flex items-start gap-1" key={note.id}>
               <span className="shrink-0 font-semibold tabular-nums text-muted-foreground">
                 {index + 1}. v{note.versionNumber}
+                {note.versionHash !== hash ||
+                notes.some(other => other.versionNumber === note.versionNumber && other.versionHash !== note.versionHash)
+                  ? ` · ${note.versionHash.slice(0, 8)}`
+                  : ''}
               </span>
               <span className="min-w-0 flex-1 break-words">{note.note}</span>
               <button

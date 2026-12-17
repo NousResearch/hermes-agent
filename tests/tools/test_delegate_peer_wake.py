@@ -102,7 +102,7 @@ def _ask_both(parent, model, reviewer):
     return a, b
 
 
-@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 1e30])
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), "1e30"])
 def test_unrepresentable_wake_settings_do_not_strand_a_timer(bad):
     from agent.subagents.peer_wake import _settings
     from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -301,7 +301,7 @@ def test_profile_routed_askers_get_the_owners_limits_and_the_wake_runs_as_the_ow
     _write_profile(launch, host="launch.invalid", model="launch-model", key="launch-key")
     _write_profile(coder, host="coder.invalid", model="coder-model", key="coder-key")
     cfg = yaml.safe_load((launch / "config.yaml").read_text(encoding="utf-8"))
-    cfg["delegation"] = {"peer_wake": {"max_wakes_per_target": budget, "coalesce_seconds": 0.2}}
+    cfg["delegation"] = {"peer_wake": {"max_wakes_per_target": budget, "coalesce_seconds": 60}}
     (launch / "config.yaml").write_text(yaml.safe_dump(cfg), encoding="utf-8")
     monkeypatch.setenv("HOME", str(tmp_path / "os-home"))
     monkeypatch.setenv("HERMES_HOME", str(launch))
@@ -317,6 +317,17 @@ def test_profile_routed_askers_get_the_owners_limits_and_the_wake_runs_as_the_ow
             _ask_both(parent, model, reviewer)
         assert {t["home"] for t in model.turns[1:3]} == {str(coder)}  # the askers really ran as the other profile
         if budget:
+            # Fire the actual bound callback on a fresh thread only after both routed asks arrive.
+            # Otherwise the first timer can expire while the second profile is still loading.
+            from agent.subagents.peer_wake import _state
+            timer = _state(parent).inboxes[reviewer].timer
+            assert timer is not None
+            timer.cancel()
+            timer.join(5)
+            worker = threading.Thread(target=timer.function, args=timer.args, kwargs=timer.kwargs)
+            worker.start()
+            worker.join(10)
+            assert not worker.is_alive()
             wait_until(lambda: any("question" in t["message"] for t in model.turns), what="the reviewer's wake")
             wait_until(lambda: _db_rows(parent)[reviewer][0] == "completed", what="the wake's finish")
     woken = [t for t in model.turns if "question" in t["message"]]

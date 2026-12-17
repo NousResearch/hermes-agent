@@ -52,7 +52,7 @@
     "typescript": "6.0.3"
   },
   "overrides": {
-    "dompurify": "3.5.0",
+    "dompurify": "3.5.1",
     "katex": "0.19.0",
     "mermaid": "11.17.2",
     "postcss-selector-parser": "7.1.6"

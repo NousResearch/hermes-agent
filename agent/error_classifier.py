@@ -1394,7 +1394,10 @@ def _status_403(c: _Ctx) -> Verdict:
     # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
     # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
     # fairshare bodies) is not the refusal saying it will lift.
-    reset = reset_delay_from_message(c.msg)
+    date_header = None
+    if c.headers and hasattr(c.headers, "get"):
+        date_header = c.headers.get("Date") or c.headers.get("date")
+    reset = reset_delay_from_message(c.msg, date_header)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
     if c.code in _403_TRANSIENT_CODES:
@@ -1750,7 +1753,11 @@ def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> O
                 return seconds
     if (seconds := parse_retry_after_seconds(response_headers)) is not None:
         return seconds
-    return reset_delay_from_message(error_msg)
+    # Extract Date header for clock-skew correction
+    date_header = None
+    if response_headers and hasattr(response_headers, "get"):
+        date_header = response_headers.get("Date") or response_headers.get("date")
+    return reset_delay_from_message(error_msg, date_header)
 
 
 def _model_id_missing_known_prefix(model: str, provider: str) -> bool:

@@ -81,10 +81,12 @@ _RESETS_IN_RE = re.compile(
     rf"(?:(\d+(?:\.\d+)?)\s*(?:ms|msec|milliseconds){_UNIT_END})?", re.IGNORECASE,
 )
 # "resets at 3:00 PM", "try again at 15:00 UTC", "resets at 2026-12-04T03:00:00Z": a stated instant.
+# Also "try again after 20:38:14" (Agnes, absolute clock time with seconds, #156641).
+# Capture the preposition (at/on/after) to distinguish "daily reset rolls to tomorrow" vs "drip-feed slot expired → None".
 _RESETS_AT_RE = re.compile(
-    r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+(?:at|on)\s+"
-    r"(?:(\d{4}-\d{2}-\d{2}[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:?\d{2})?)"
-    r"|(\d{1,2})(?::(\d{2}))?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s*\(?(utc|gmt|z)\)?)?)(?![\d:])",
+    r"(?:resets?|try\s+again|retry|available(?:\s+again)?)\s+((?:at|on|after))\s+"
+    r"(?:(\d{4}-\d{2}-\d{2}[t ]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:z|[+-]\d{2}:\d{2})?)"
+    r"|(\d{1,2})(?::(\d{2})(?::(\d{2}))?)?\s*(am|pm|a\.m\.|p\.m\.)?(?:\s*\(?(utc|gmt|z)\)?)?)(?![\d:])",
     re.IGNORECASE,
 )
 _RETRY_AFTER_SECONDS_RE = re.compile(r"retry\s+(?:after\s+)?(\d+(?:\.\d+)?)\s*(?:sec|secs|seconds|s\b)", re.IGNORECASE)
@@ -104,12 +106,20 @@ def _resets_in_seconds(m: re.Match[str]) -> Optional[float]:
     return days * 86400 + hours * 3600 + minutes * 60 + seconds + millis / 1000.0
 
 
-def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
-    """Seconds until the instant a "resets at ..." names. A bare clock time is its next occurrence
-    (UTC when the text says so, else this host's local time); one with no am/pm or minutes is a bare
-    number ("resets at 5 requests") and not a time."""
-    iso, hour, minute, meridiem, utc = m.groups()
-    now = datetime.now(UTC)
+def _resets_at_seconds(m: re.Match[str], reference_now: Optional[datetime] = None) -> Optional[float]:
+    """Seconds until the instant a "resets at ..."/"try again after ..." names. A bare clock time
+    is its next occurrence (UTC when the text says so, else this host's local time); one with no
+    am/pm or minutes is a bare number ("resets at 5 requests") and not a time. Also handles
+    absolute clock times with seconds ("try again after 20:38:14", Agnes #156641).
+
+    When reference_now is provided (from the HTTP Date header), it corrects local clock skew.
+    For "try again after" (preposition "after"), an expired instant returns None (slot consumed);
+    for "resets at/on", an expired instant rolls to tomorrow (daily reset).
+    """
+    # groups: 0=prep (at/on/after), 1=iso, 2=hour, 3=minute, 4=seconds, 5=meridiem, 6=utc
+    groups = m.groups()
+    prep, iso, hour, minute, seconds, meridiem, utc = groups
+    now = reference_now or datetime.now(UTC)
     if iso:
         try:
             when = datetime.fromisoformat(iso.upper().replace(" ", "T"))
@@ -126,9 +136,16 @@ def _resets_at_seconds(m: re.Match[str]) -> Optional[float]:
         hour_value = hour_value % 12 + (12 if meridiem.lower().startswith("p") else 0)
     if hour_value > 23 or int(minute or 0) > 59:
         return None
+    sec = int(seconds or 0)
+    if sec > 59:
+        return None
     local_now = now if utc else now.astimezone()
-    when = local_now.replace(hour=hour_value, minute=int(minute or 0), second=0, microsecond=0)
+    when = local_now.replace(hour=hour_value, minute=int(minute or 0), second=sec, microsecond=0)
     if when <= local_now:
+        # "try again after" = single drip-feed slot, expired means it's gone
+        # "resets at/on" = daily reset, rolls to tomorrow
+        if prep and prep.lower() == "after":
+            return None
         when += timedelta(days=1)
     return (when - local_now).total_seconds()
 
@@ -151,15 +168,33 @@ def format_reset_window(seconds: float) -> str:
     return f"~{-(-seconds // 3600)}h" if seconds >= 3600 else f"~{-(-seconds // 60)} min"
 
 
-def reset_delay_from_message(message: str) -> Optional[float]:
-    """Seconds-until-reset parsed from free-text provider error messages, or None."""
+def reset_delay_from_message(message: str, date_header: Optional[str] = None) -> Optional[float]:
+    """Seconds-until-reset parsed from free-text provider error messages, or None.
+
+    When date_header is provided (HTTP Date header from the 429 response), it corrects
+    local clock skew. The result is capped at RETRY_AFTER_CAP_S (600s).
+    """
     if not message:
         return None
+
+    reference_now = None
+    if date_header:
+        try:
+            reference_now = parsedate_to_datetime(date_header)
+            if reference_now.tzinfo is None:
+                reference_now = reference_now.replace(tzinfo=UTC)
+        except (TypeError, ValueError):
+            reference_now = None
+
+    # Build pattern list with reference_now threaded through to _resets_at_seconds
     for pattern, to_seconds in RETRY_DELAY_PATTERNS:
-        # finditer: "try again in a moment ... resets in 8 hours" names its window in the second match.
         for m in pattern.finditer(message):
-            if (seconds := to_seconds(m)) is not None:
-                return seconds
+            if pattern is _RESETS_AT_RE:
+                seconds = _resets_at_seconds(m, reference_now)
+            else:
+                seconds = to_seconds(m)
+            if seconds is not None:
+                return min(seconds, RETRY_AFTER_CAP_S)
     return None
 
 

@@ -3095,10 +3095,14 @@ def extract_api_error_context(error: Exception) -> dict[str, Any]:
         # Unconditional: the unified status says whether the account windows are even
         # blocking, which matters to the pool whatever window another header named.
         set_reset_from_unified_headers(context, headers)
+        # Extract Date header for clock-skew correction in reset_delay_from_message
+        date_header = headers.get("Date") or headers.get("date")
+    else:
+        date_header = None
     if "message" not in context and str(error).strip():
         context["message"] = str(error).strip()[:500]
     if "reset_at" not in context and isinstance(context.get("message") or "", str):
-        delay = reset_delay_from_message(context.get("message") or "")
+        delay = reset_delay_from_message(context.get("message") or "", date_header)
         if delay is not None:
             context["reset_at"] = time.time() + delay
     return context

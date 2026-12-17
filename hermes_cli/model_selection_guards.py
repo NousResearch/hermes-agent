@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Iterable, List, Optional
 
+from agent.i18n import t
 from agent.models_dev import ModelInfo
 
 
@@ -53,13 +54,13 @@ def selection_context_for_agent(agent: object) -> Optional[SelectionContext]:
     return SelectionContext(context_tokens=tokens, current_model=getattr(agent, "model", "") or None)
 
 
-def _wrap(kind: str, title: str, warning, model_name: str, provider: Optional[str]):
+def _wrap(kind: str, title_key: str, warning, model_name: str, provider: Optional[str]):
     """Lift a raw guard payload into a :class:`SelectionWarning` (None passes through). Duck-typed:
     payloads may carry only ``.message``."""
     if warning is None:
         return None
     return SelectionWarning(
-        kind=kind, title=title, model=getattr(warning, "model", model_name),
+        kind=kind, title=t(title_key), model=getattr(warning, "model", model_name),
         provider=getattr(warning, "provider", provider or ""), message=warning.message)
 
 
@@ -70,7 +71,7 @@ def _cost_guard(
 
     warning = expensive_model_warning(
         model_name, provider=provider, base_url=base_url, api_key=api_key, model_info=model_info)
-    return _wrap("cost", "Expensive Model Warning", warning, model_name, provider)
+    return _wrap("cost", "shared.model_guard.cost_title", warning, model_name, provider)
 
 
 def _data_policy_guard(
@@ -79,7 +80,7 @@ def _data_policy_guard(
     from hermes_cli.model_data_policy_guard import data_training_warning
 
     warning = data_training_warning(model_name, provider=provider, base_url=base_url)
-    return _wrap("data_policy", "Data-Training Tier Warning", warning, model_name, provider)
+    return _wrap("data_policy", "shared.model_guard.data_policy_title", warning, model_name, provider)
 
 
 # Context-token threshold above which a mid-session switch asks for confirmation: providers key
@@ -117,17 +118,11 @@ def _context_cache_guard(
     tokens = int(ctx.context_tokens)
     if threshold <= 0 or tokens < threshold:
         return None
-    message = "\n".join([
-        "!!! LARGE CONTEXT MODEL SWITCH !!!",
-        "",
-        f"This session holds ~{tokens:,} tokens of context.",
-        f"Switching to {target} makes the next reply re-read all of it uncached (providers key "
-        "prompt caches per model) — a one-time full-price input cost.",
-        "",
-        f"Threshold: model.switch_context_confirm_tokens (currently {threshold:,}; 0 disables this check).",
-        "Confirm only if you intend to switch now."])
+    message = t(
+        "shared.model_guard.context", tokens=f"{tokens:,}", target=target, threshold=f"{threshold:,}"
+    )
     return SelectionWarning(
-        kind="context_cache", title="Large Context Switch Warning", model=target,
+        kind="context_cache", title=t("shared.model_guard.context_title"), model=target,
         provider=(provider or "").strip(), message=message)
 
 
@@ -176,5 +171,5 @@ def combined_selection_warning(
     if len(warnings) == 1:
         return warnings[0]
     return SelectionWarning(
-        kind="multiple", title="Model Selection Warning", model=warnings[0].model,
+        kind="multiple", title=t("shared.model_guard.multiple_title"), model=warnings[0].model,
         provider=warnings[0].provider, message=combined_message(warnings))

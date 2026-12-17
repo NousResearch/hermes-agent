@@ -1,6 +1,8 @@
 """Prepared native controls retain their identity across ambiguous RPC replies."""
 import json
 import uuid
+
+from agent.i18n import t
 from hermes_cli.gateway_client import COMPRESS_RPC_TIMEOUT, GatewayClientError
 
 
@@ -97,7 +99,7 @@ def model_refusal_text(refusal, *, confirmed=False):
 def confirmation_title(refusal):
     """The one prompt title for the owner's guard warnings (as ``combined_selection_warning``)."""
     warnings = refusal.get('warnings') or []
-    return warnings[0]['title'] if len(warnings) == 1 else 'Model Selection Warning'
+    return warnings[0]['title'] if len(warnings) == 1 else t("shared.model_guard.multiple_title")
 
 
 def compress_payload(arg):

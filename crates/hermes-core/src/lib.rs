@@ -9,6 +9,7 @@ pub mod error;
 pub mod i18n;
 pub mod paths;
 pub mod secrets;
+mod subagent_schema;
 pub mod types;
 pub mod yaml;
 
@@ -29,6 +30,11 @@ pub use paths::{
 pub use secrets::{
     FILE_BACKED_ENV_KEYS, LocalSecretStore, LocalSecretStoreProvider, ScopeBoundSecretStore,
     SecretLevel, SecretScope, SecretStore, SecretStoreProvider, read_file_backed_secret,
+};
+pub use subagent_schema::{
+    MAX_OUTPUT_SCHEMA_BYTES, MAX_OUTPUT_SCHEMA_DEPTH, MAX_OUTPUT_SCHEMA_KEY_BYTES,
+    MAX_OUTPUT_SCHEMA_NODES, MAX_OUTPUT_SCHEMA_PROPERTIES, MAX_OUTPUT_SCHEMA_STRING_BYTES,
+    validate_subagent_schema_definition,
 };
 pub use types::{
     AgentEvent, ApprovalChoice, Message, Role, SessionId, SessionMetadata, ThemeName, TokenUsage,

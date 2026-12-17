@@ -8,7 +8,10 @@ use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use hermes_core::{
     AgentEvent, HermesError, HermesResult, Message, Role, SecretScope, SessionId, TokenUsage,
-    truncate_head_tail,
+    truncate_head_tail, validate_subagent_schema_definition,
+};
+pub use hermes_core::{
+    MAX_OUTPUT_SCHEMA_DEPTH, MAX_OUTPUT_SCHEMA_NODES, MAX_OUTPUT_SCHEMA_PROPERTIES,
 };
 use hermes_security::Redactor;
 use hermes_storage::SessionStop;
@@ -24,16 +27,6 @@ use crate::engine::AIAgent;
 
 /// Maximum number of subagent tasks accepted by one parallel delegation batch.
 pub const MAX_PARALLEL_SUBAGENTS: usize = 8;
-
-/// Maximum nesting depth enforced by [`validate_subagent_output_schema`].
-pub const MAX_OUTPUT_SCHEMA_DEPTH: usize = 8;
-
-/// Maximum entries permitted in `properties`, `required`, or `enum` by
-/// [`validate_subagent_output_schema`].
-pub const MAX_OUTPUT_SCHEMA_PROPERTIES: usize = 64;
-
-/// Maximum JSON nodes inspected per pass by [`validate_subagent_output_schema`].
-pub const MAX_OUTPUT_SCHEMA_NODES: usize = 512;
 
 /// Maximum cumulative validation work steps per [`validate_subagent_output_schema`] call.
 const MAX_OUTPUT_SCHEMA_STEPS: usize = 4_096;
@@ -147,7 +140,7 @@ pub struct SubagentSpec {
 pub struct SubagentOutcome {
     /// Persisted child session identifier.
     pub child_session_id: SessionId,
-    /// Bounded final response or failure summary.
+    /// Bounded final response, structured-output notice, or failure summary.
     pub summary: String,
     /// Token usage reported by the child turn.
     pub usage: TokenUsage,
@@ -243,156 +236,12 @@ pub fn validate_subagent_output_schema(
     output: &str,
     schema: &serde_json::Value,
 ) -> HermesResult<serde_json::Value> {
-    validate_schema_shape(schema)?;
+    validate_subagent_schema_definition(schema)?;
     let output_value: serde_json::Value = serde_json::from_str(output)
         .map_err(|_| schema_validation("subagent output is not valid JSON"))?;
     let mut remaining_steps: usize = MAX_OUTPUT_SCHEMA_STEPS;
     validate_instance_against_schema(&output_value, schema, &mut remaining_steps)?;
     Ok(output_value)
-}
-
-enum SchemaWork<'a> {
-    Schema(&'a serde_json::Value),
-    Literal(&'a serde_json::Value),
-}
-
-fn is_supported_schema_keyword(keyword: &str) -> bool {
-    matches!(
-        keyword,
-        "type"
-            | "enum"
-            | "required"
-            | "properties"
-            | "additionalProperties"
-            | "items"
-            | "title"
-            | "description"
-    )
-}
-
-fn is_supported_schema_type(kind: &str) -> bool {
-    matches!(
-        kind,
-        "object" | "array" | "string" | "number" | "integer" | "boolean" | "null"
-    )
-}
-
-fn validate_schema_shape(schema: &serde_json::Value) -> HermesResult<()> {
-    if !schema.is_object() {
-        return Err(schema_validation("output_schema must be a JSON object"));
-    }
-    let mut stack: Vec<(SchemaWork<'_>, usize)> = vec![(SchemaWork::Schema(schema), 0)];
-    let mut visited: usize = 0;
-    while let Some((work, depth)) = stack.pop() {
-        if depth > MAX_OUTPUT_SCHEMA_DEPTH {
-            return Err(schema_validation("output_schema nesting bound exceeded"));
-        }
-        visited = visited.saturating_add(1);
-        if visited > MAX_OUTPUT_SCHEMA_NODES {
-            return Err(schema_validation("output_schema node bound exceeded"));
-        }
-        let next_depth = depth.saturating_add(1);
-        match work {
-            SchemaWork::Schema(node) => {
-                validate_schema_node(node, next_depth, visited, &mut stack)?;
-            }
-            SchemaWork::Literal(serde_json::Value::Array(items)) => {
-                for item in items {
-                    push_bounded_node(&mut stack, SchemaWork::Literal(item), next_depth, visited)?;
-                }
-            }
-            SchemaWork::Literal(serde_json::Value::Object(map)) => {
-                for value in map.values() {
-                    push_bounded_node(&mut stack, SchemaWork::Literal(value), next_depth, visited)?;
-                }
-            }
-            SchemaWork::Literal(_) => {}
-        }
-    }
-    Ok(())
-}
-
-fn validate_schema_node<'a>(
-    node: &'a serde_json::Value,
-    next_depth: usize,
-    visited: usize,
-    stack: &mut Vec<(SchemaWork<'a>, usize)>,
-) -> HermesResult<()> {
-    let Some(schema_map) = node.as_object() else {
-        return Err(schema_validation("invalid output_schema 'node'"));
-    };
-    for key in schema_map.keys() {
-        if !is_supported_schema_keyword(key) {
-            return Err(schema_validation("unsupported output_schema keyword"));
-        }
-    }
-    if schema_map.get("title").is_some_and(|v| !v.is_string()) {
-        return Err(schema_validation("invalid output_schema 'title'"));
-    }
-    if schema_map
-        .get("description")
-        .is_some_and(|v| !v.is_string())
-    {
-        return Err(schema_validation("invalid output_schema 'description'"));
-    }
-    if let Some(kind) = schema_map.get("type")
-        && !kind.as_str().is_some_and(is_supported_schema_type)
-    {
-        return Err(schema_validation("invalid output_schema 'type'"));
-    }
-    if let Some(allowed) = schema_map.get("enum") {
-        let Some(allowed) = allowed.as_array() else {
-            return Err(schema_validation("invalid output_schema 'enum'"));
-        };
-        if allowed.is_empty() {
-            return Err(schema_validation(
-                "invalid output_schema 'enum': must be non-empty",
-            ));
-        }
-        if allowed.len() > MAX_OUTPUT_SCHEMA_PROPERTIES {
-            return Err(schema_validation("output_schema enum bound exceeded"));
-        }
-        for candidate in allowed {
-            push_bounded_node(stack, SchemaWork::Literal(candidate), 0, visited)?;
-        }
-    }
-    if let Some(required) = schema_map.get("required") {
-        let Some(required) = required.as_array() else {
-            return Err(schema_validation("invalid output_schema 'required'"));
-        };
-        if required.len() > MAX_OUTPUT_SCHEMA_PROPERTIES {
-            return Err(schema_validation("output_schema required bound exceeded"));
-        }
-        if required.iter().any(|entry| !entry.is_string()) {
-            return Err(schema_validation("invalid output_schema 'required'"));
-        }
-    }
-    if let Some(properties) = schema_map.get("properties") {
-        let Some(properties) = properties.as_object() else {
-            return Err(schema_validation("invalid output_schema 'properties'"));
-        };
-        if properties.len() > MAX_OUTPUT_SCHEMA_PROPERTIES {
-            return Err(schema_validation("output_schema property bound exceeded"));
-        }
-        for child_schema in properties.values() {
-            push_bounded_node(stack, SchemaWork::Schema(child_schema), next_depth, visited)?;
-        }
-    }
-    if schema_map
-        .get("additionalProperties")
-        .is_some_and(|v| !v.is_boolean())
-    {
-        return Err(schema_validation(
-            "invalid output_schema 'additionalProperties'",
-        ));
-    }
-    if let Some(items) = schema_map.get("items") {
-        if !items.is_object() {
-            return Err(schema_validation("invalid output_schema 'items'"));
-        }
-        push_bounded_node(stack, SchemaWork::Schema(items), next_depth, visited)?;
-    }
-    Ok(())
 }
 
 fn validate_instance_against_schema(
@@ -521,10 +370,15 @@ fn values_equal_bounded(
     remaining_steps: &mut usize,
 ) -> HermesResult<bool> {
     consume_schema_step(remaining_steps)?;
-    let mut stack = vec![(left, right, 0_usize)];
-    while let Some((lhs, rhs, depth)) = stack.pop() {
+    let mut stack = vec![((left, right), 0_usize)];
+    let mut visited = 0_usize;
+    while let Some(((lhs, rhs), depth)) = stack.pop() {
         if depth > MAX_OUTPUT_SCHEMA_DEPTH {
             return Err(schema_validation("output_schema nesting bound exceeded"));
+        }
+        visited = visited.saturating_add(1);
+        if visited > MAX_OUTPUT_SCHEMA_NODES {
+            return Err(schema_validation("output_schema node bound exceeded"));
         }
         match (lhs, rhs) {
             (serde_json::Value::Null, serde_json::Value::Null) => {}
@@ -534,11 +388,8 @@ fn values_equal_bounded(
             (serde_json::Value::Array(a), serde_json::Value::Array(b)) if a.len() == b.len() => {
                 let next_depth = depth.saturating_add(1);
                 for (item_a, item_b) in a.iter().zip(b.iter()) {
-                    if next_depth > MAX_OUTPUT_SCHEMA_DEPTH {
-                        return Err(schema_validation("output_schema nesting bound exceeded"));
-                    }
                     consume_schema_step(remaining_steps)?;
-                    stack.push((item_a, item_b, next_depth));
+                    push_bounded_node(&mut stack, (item_a, item_b), next_depth, visited)?;
                 }
             }
             (serde_json::Value::Object(a), serde_json::Value::Object(b)) if a.len() == b.len() => {
@@ -548,10 +399,7 @@ fn values_equal_bounded(
                     let Some(val_b) = b.get(key) else {
                         return Ok(false);
                     };
-                    if next_depth > MAX_OUTPUT_SCHEMA_DEPTH {
-                        return Err(schema_validation("output_schema nesting bound exceeded"));
-                    }
-                    stack.push((val_a, val_b, next_depth));
+                    push_bounded_node(&mut stack, (val_a, val_b), next_depth, visited)?;
                 }
             }
             _ => return Ok(false),
@@ -950,7 +798,7 @@ pub async fn run_subagents_parallel_with_secrets(
     }
     for spec in &specs {
         if let Some(schema) = spec.output_schema.as_ref() {
-            validate_schema_shape(schema)?;
+            validate_subagent_schema_definition(schema)?;
         }
     }
     if *cancel.borrow() {
@@ -1105,7 +953,7 @@ where
         )));
     }
     if let Some(schema) = spec.output_schema.as_ref() {
-        validate_schema_shape(schema)?;
+        validate_subagent_schema_definition(schema)?;
     }
     if *cancel.borrow() {
         return Err(cancelled_before_start());
@@ -1193,7 +1041,9 @@ where
     let stopped = parent_delivery_revoked(agent, &parent_session_id, &cancel, &token);
     match result {
         Ok((outcome, structured_output)) => {
-            let summary = if outcome.final_response.trim().is_empty() {
+            let summary = if structured_output.is_some() {
+                "Subagent completed with validated structured output.".to_owned()
+            } else if outcome.final_response.trim().is_empty() {
                 "Subagent completed without producing a textual summary.".to_owned()
             } else {
                 format_subagent_summary(&outcome.final_response, secrets)
@@ -1950,7 +1800,10 @@ mod tests {
         .unwrap();
 
         assert!(outcome.ok, "{}", outcome.summary);
-        assert_eq!(outcome.summary, raw);
+        assert_eq!(
+            outcome.summary,
+            "Subagent completed with validated structured output."
+        );
         assert_eq!(outcome.structured_output, Some(expected));
     }
 

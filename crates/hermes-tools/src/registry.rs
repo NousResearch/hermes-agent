@@ -237,8 +237,15 @@ impl ToolRegistry {
             .execute(args, ctx)
             .await
             .map_err(|error| redact_hermes_error(error, secrets))?;
-        result.output = Redactor::redact_text(&result.output, secrets);
+        let serialized_metadata = (policy_name == "delegate_task")
+            .then(|| serde_json::to_string_pretty(&result.metadata))
+            .transpose()?;
         redact_json_value(&mut result.metadata, secrets);
+        if serialized_metadata.as_deref() == Some(result.output.as_str()) {
+            result.output = serde_json::to_string_pretty(&result.metadata)?;
+        } else {
+            result.output = Redactor::redact_text(&result.output, secrets);
+        }
         Ok(result)
     }
 }
@@ -292,9 +299,9 @@ fn redact_hermes_error(
     }
 }
 
-/// Iteratively redact every string leaf and object key inside `root` without
-/// risking stack overflow on deeply nested JSON values.
-fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
+/// Iteratively redact sensitive values and every string leaf and object key
+/// inside `root` without risking stack overflow on deeply nested JSON values.
+pub(crate) fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
         match node {

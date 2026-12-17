@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use hermes_core::{HermesError, HermesResult, SessionId};
+use hermes_core::{HermesError, HermesResult, SessionId, validate_subagent_schema_definition};
 use hermes_security::Redactor;
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{CronJobRecord, CronRunRecord, MemoryScope, StateStore};
@@ -1245,12 +1245,16 @@ impl DelegateTaskTool {
                 .iter()
                 .enumerate()
                 .map(|(index, item)| {
-                    json!({
+                    let mut intent = json!({
                         "index": index,
                         "task": item.task,
                         "label": item.label,
                         "context": item.context_value.clone().unwrap_or(Value::Null),
-                    })
+                    });
+                    if item.output_schema.is_some() {
+                        intent["has_output_schema"] = Value::Bool(true);
+                    }
+                    intent
                 })
                 .collect::<Vec<_>>();
             return json_output(json!({
@@ -1297,7 +1301,14 @@ impl Tool for DelegateTaskTool {
                 "task": {"type": "string", "maxLength": MAX_DELEGATE_TASK_BYTES},
                 "context": {"description": "Optional JSON context for the subagent"},
                 "role": bounded_label("Optional subagent role label"),
-                "label": bounded_label("Optional alias for the subagent label")
+                "label": bounded_label("Optional alias for the subagent label"),
+                "output_schema": {
+                    "type": "object",
+                    "description": concat!(
+                        "Optional JSON Schema enforced against the delegated subagent's ",
+                        "final response."
+                    )
+                }
             },
             "required": ["task"],
             "additionalProperties": false
@@ -1325,7 +1336,7 @@ impl Tool for DelegateTaskTool {
         if obj.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "task" | "tasks" | "context" | "role" | "label"
+                "task" | "tasks" | "context" | "role" | "label" | "output_schema"
             )
         }) {
             return Err(HermesError::Validation(
@@ -1345,12 +1356,13 @@ impl Tool for DelegateTaskTool {
             ));
         }
         if has_tasks
-            && ["context", "role", "label"]
-                .iter()
-                .any(|key| obj.get(*key).is_some_and(|value| !value.is_null()))
+            && (obj.contains_key("output_schema")
+                || ["context", "role", "label"]
+                    .iter()
+                    .any(|key| obj.get(*key).is_some_and(|value| !value.is_null())))
         {
             return Err(HermesError::Validation(
-                "top-level 'context', 'role', and 'label' cannot be combined with 'tasks'"
+                "top-level 'context', 'role', 'label', and 'output_schema' cannot be combined with 'tasks'"
                     .to_owned(),
             ));
         }
@@ -1374,23 +1386,41 @@ impl Tool for DelegateTaskTool {
             .map_err(|_| HermesError::Tool("delegation tracker mutex is poisoned".to_owned()))?
             .record_child(&root_session_id)?;
         if let Some(runner) = ctx.subagent_runner.as_ref() {
-            let result = runner(item.prompt(), item.label.clone()).await?;
-            return json_output(json!({
+            let result = runner(
+                item.prompt(),
+                item.label.clone(),
+                item.output_schema.clone(),
+            )
+            .await?;
+            let (result, structured_output) = delegate_result_payload(
+                &result,
+                item.output_schema.is_some(),
+                ctx.secrets.as_ref(),
+            )?;
+            let mut output = json!({
                 "delegated": true,
                 "task": item.task,
                 "label": item.label,
                 "depth": next_depth,
                 "result": result,
-            }));
+            });
+            if let Some(structured_output) = structured_output {
+                output["structured_output"] = structured_output;
+            }
+            return json_output(output);
+        }
+        let mut intent = json!({
+            "task": item.task,
+            "label": item.label,
+            "context": item.context_value.unwrap_or(Value::Null),
+        });
+        if item.output_schema.is_some() {
+            intent["has_output_schema"] = Value::Bool(true);
         }
         json_output(json!({
             "delegated": false,
             "depth": next_depth,
-            "intent": {
-                "task": item.task,
-                "label": item.label,
-                "context": item.context_value.unwrap_or(Value::Null),
-            },
+            "intent": intent,
             "guidance": concat!(
                 "No subagent runner is configured; an orchestrator may execute this ",
                 "intent at the indicated depth."
@@ -1404,6 +1434,7 @@ struct ParsedDelegateItem {
     label: String,
     context_value: Option<Value>,
     context_json: Option<String>,
+    output_schema: Option<Arc<Value>>,
 }
 
 impl ParsedDelegateItem {
@@ -1426,6 +1457,19 @@ fn optional_delegate_label(value: &Value, key: &str) -> HermesResult<Option<Stri
     Ok(Some(raw.trim().to_owned()))
 }
 
+fn parse_delegate_output_schema(value: &Value) -> HermesResult<Option<Arc<Value>>> {
+    let Some(schema) = value.get("output_schema") else {
+        return Ok(None);
+    };
+    if !schema.is_object() {
+        return Err(HermesError::Validation(
+            "delegate_task 'output_schema' must be a JSON object".to_owned(),
+        ));
+    }
+    validate_subagent_schema_definition(schema)?;
+    Ok(Some(Arc::new(schema.clone())))
+}
+
 fn parse_delegate_item(
     value: &Value,
     index: Option<usize>,
@@ -1435,9 +1479,12 @@ fn parse_delegate_item(
         HermesError::Validation("delegation task items must be JSON objects".to_owned())
     })?;
     if index.is_some()
-        && object
-            .keys()
-            .any(|key| !matches!(key.as_str(), "task" | "context" | "role" | "label"))
+        && object.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "task" | "context" | "role" | "label" | "output_schema"
+            )
+        })
     {
         return Err(HermesError::Validation(
             "unknown delegation task field".to_owned(),
@@ -1447,6 +1494,7 @@ fn parse_delegate_item(
     validate_multiline_text("delegation", "task", raw_task, MAX_DELEGATE_TASK_BYTES)?;
     let role = optional_delegate_label(value, "role")?;
     let label_override = optional_delegate_label(value, "label")?;
+    let output_schema = parse_delegate_output_schema(value)?;
     let context_value = value
         .get("context")
         .filter(|value| !value.is_null())
@@ -1474,6 +1522,7 @@ fn parse_delegate_item(
         label,
         context_value,
         context_json,
+        output_schema,
     })
 }
 
@@ -1487,7 +1536,9 @@ async fn run_delegate_batch(
         let runner = Arc::clone(runner);
         let prompt = item.prompt();
         let label = item.label.clone();
-        let abort_handle = tasks.spawn(async move { (index, runner(prompt, label).await) });
+        let output_schema = item.output_schema.clone();
+        let abort_handle =
+            tasks.spawn(async move { (index, runner(prompt, label, output_schema).await) });
         task_indices.insert(abort_handle.id(), index);
     }
     let mut slots: Vec<Option<HermesResult<String>>> = (0..items.len()).map(|_| None).collect();
@@ -1531,30 +1582,41 @@ fn delegate_batch_output(
     let mut results = Vec::with_capacity(items.len());
     let mut succeeded = 0_usize;
     for (index, (item, outcome)) in items.iter().zip(slots).enumerate() {
-        let (ok, payload_key, payload) = match outcome {
-            Some(Ok(output)) => {
-                let redacted = Redactor::redact_text(&output, Some(ctx.secrets.as_ref()));
-                (true, "result", json!(redacted))
-            }
+        let (ok, payload_key, payload, structured_output) = match outcome {
+            Some(Ok(output)) => match delegate_result_payload(
+                &output,
+                item.output_schema.is_some(),
+                ctx.secrets.as_ref(),
+            ) {
+                Ok((redacted, structured_output)) => {
+                    (true, "result", json!(redacted), structured_output)
+                }
+                Err(error) => (false, "error", json!(error.to_string()), None),
+            },
             Some(Err(HermesError::Cancelled(reason))) => {
                 return Err(HermesError::Cancelled(reason));
             }
             Some(Err(error)) => {
                 let redacted =
                     Redactor::redact_text(&error.to_string(), Some(ctx.secrets.as_ref()));
-                (false, "error", json!(redacted))
+                (false, "error", json!(redacted), None)
             }
             None => (
                 false,
                 "error",
                 json!("delegated subagent did not report a result"),
+                None,
             ),
         };
         succeeded += usize::from(ok);
-        results.push(json!({
+        let mut result = json!({
             "index": index, "task": item.task, "label": item.label,
             "ok": ok, (payload_key): payload
-        }));
+        });
+        if let Some(structured_output) = structured_output {
+            result["structured_output"] = structured_output;
+        }
+        results.push(result);
     }
     json_output(json!({
         "delegated": true,
@@ -1883,6 +1945,28 @@ fn unsupported_action(tool: &str, action: &str) -> HermesError {
     HermesError::Validation(format!("unsupported {tool} action '{action}'"))
 }
 
+/// Parse and key-redact structured delegation output before serializing its result string.
+fn delegate_result_payload(
+    output: &str,
+    output_schema_requested: bool,
+    secrets: &hermes_core::SecretScope,
+) -> HermesResult<(String, Option<Value>)> {
+    if !output_schema_requested {
+        return Ok((Redactor::redact_text(output, Some(secrets)), None));
+    }
+    let mut structured = serde_json::from_str::<Value>(output).map_err(|_| {
+        HermesError::Tool(
+            "delegate_task runner returned non-JSON output while an output_schema was requested"
+                .to_owned(),
+        )
+    })?;
+    crate::registry::redact_json_value(&mut structured, Some(secrets));
+    let redacted = serde_json::to_string(&structured).map_err(|_| {
+        HermesError::Tool("delegate_task structured output could not be serialized".to_owned())
+    })?;
+    Ok((redacted, Some(structured)))
+}
+
 fn json_output(value: Value) -> HermesResult<ToolResult> {
     let text = serde_json::to_string_pretty(&value)
         .map_err(|error| HermesError::Serialization(error.to_string()))?;
@@ -2114,7 +2198,7 @@ mod state_tool_security_tests {
     async fn delegate_batch_runs_in_parallel_and_restores_result_order() {
         let directory = tempfile::tempdir().unwrap();
         let mut ctx = test_context(directory.path());
-        ctx.subagent_runner = Some(Arc::new(|prompt, label| {
+        ctx.subagent_runner = Some(Arc::new(|prompt, label, _schema| {
             Box::pin(async move {
                 let delay = if prompt == "first" { 30 } else { 0 };
                 tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -2196,7 +2280,7 @@ mod state_tool_security_tests {
                 )
             })
         );
-        ctx.subagent_runner = Some(Arc::new(|_prompt, _label| {
+        ctx.subagent_runner = Some(Arc::new(|_prompt, _label, _schema| {
             Box::pin(async { Ok("done".to_owned()) })
         }));
         let args = json!({"task": "Run checks", "role": "reviewer"});
@@ -2210,6 +2294,315 @@ mod state_tool_security_tests {
                 "depth": 1,
                 "result": "done"
             })
+        );
+    }
+
+    #[tokio::test]
+    async fn delegate_single_task_forwards_output_schema() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        let tool = DelegateTaskTool::new();
+        let parameters = tool.parameters_schema();
+        assert_eq!(parameters["properties"]["output_schema"]["type"], "object");
+        assert_eq!(
+            parameters["properties"]["tasks"]["items"]["properties"]["output_schema"]["type"],
+            "object"
+        );
+
+        let schema = json!({
+            "type": "object",
+            "properties": {"answer": {"type": "string"}},
+            "required": ["answer"]
+        });
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&captured);
+        ctx.subagent_runner = Some(Arc::new(move |_prompt, _label, output_schema| {
+            let sink = Arc::clone(&sink);
+            Box::pin(async move {
+                sink.lock().unwrap().push(output_schema);
+                Ok(r#"{"answer":"done"}"#.to_owned())
+            })
+        }));
+        let value = delegated(
+            &tool,
+            json!({"task": "structured", "output_schema": schema.clone()}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(value["result"], r#"{"answer":"done"}"#);
+        assert_eq!(value["structured_output"]["answer"], "done");
+        let forwarded = captured.lock().unwrap();
+        assert_eq!(forwarded.len(), 1);
+        assert_eq!(forwarded[0].as_deref(), Some(&schema));
+    }
+
+    #[tokio::test]
+    async fn delegate_batch_forwards_each_output_schema() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        let schema = json!({"type": "object", "required": ["id"]});
+        let captured = Arc::new(Mutex::new(Vec::<(String, Option<Arc<Value>>)>::new()));
+        let sink = Arc::clone(&captured);
+        ctx.subagent_runner = Some(Arc::new(move |prompt, _label, output_schema| {
+            let sink = Arc::clone(&sink);
+            Box::pin(async move {
+                let output_schema_requested = output_schema.is_some();
+                sink.lock().unwrap().push((prompt, output_schema));
+                if output_schema_requested {
+                    Ok(r#"{"id":"done"}"#.to_owned())
+                } else {
+                    Ok("done".to_owned())
+                }
+            })
+        }));
+        let value = delegated(
+            &DelegateTaskTool::new(),
+            json!({"tasks": [
+                {"task": "with-schema", "output_schema": schema.clone()},
+                {"task": "without-schema"}
+            ]}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(value["succeeded"], 2);
+        let expected = [
+            ("with-schema".to_owned(), Some(Arc::new(schema))),
+            ("without-schema".to_owned(), None),
+        ];
+        let mut forwarded = captured.lock().unwrap();
+        forwarded.sort_by(|left, right| left.0.cmp(&right.0));
+        assert_eq!(forwarded.as_slice(), expected.as_slice());
+    }
+
+    #[tokio::test]
+    async fn delegate_schema_requested_non_json_runner_output_fails_closed() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        ctx.subagent_runner = Some(Arc::new(|_prompt, _label, _schema| {
+            Box::pin(async { Ok("done".to_owned()) })
+        }));
+        let schema = json!({"type": "object"});
+        let error = DelegateTaskTool::new()
+            .execute(json!({"task": "single", "output_schema": schema}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                HermesError::Tool(ref message)
+                    if message == "delegate_task runner returned non-JSON output while an output_schema was requested"
+            ),
+            "{error}"
+        );
+
+        let value = delegated(
+            &DelegateTaskTool::new(),
+            json!({"tasks": [
+                {"task": "structured", "output_schema": {"type": "object"}},
+                {"task": "plain"}
+            ]}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(value["succeeded"], 1);
+        assert_eq!(value["failed"], 1);
+        assert_eq!(value["results"][0]["ok"], false);
+        assert_eq!(value["results"][1]["ok"], true);
+        assert!(
+            value["results"][0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("non-JSON output")
+        );
+        assert!(value["results"][0].get("structured_output").is_none());
+    }
+
+    #[tokio::test]
+    async fn delegate_model_output_is_key_redacted_valid_json() {
+        let directory = tempfile::tempdir().unwrap();
+        let schema = json!({
+            "type": "object",
+            "properties": {"secret": {"type": "string"}},
+            "required": ["secret"]
+        });
+        for secret in ["abc", "[REDACTED]"] {
+            let mut ctx = test_context(directory.path());
+            let response = json!({"secret": secret}).to_string();
+            ctx.subagent_runner = Some(Arc::new(move |_prompt, _label, _schema| {
+                let response = response.clone();
+                Box::pin(async move { Ok(response) })
+            }));
+            let mut registry = crate::registry::ToolRegistry::new();
+            registry.register(Arc::new(DelegateTaskTool::new()));
+            let result = registry
+                .execute(
+                    "delegate_task",
+                    json!({"task": "structured", "output_schema": schema.clone()}),
+                    &ctx,
+                )
+                .await
+                .unwrap();
+            let parsed: Value = serde_json::from_str(&result.output).unwrap();
+            assert_eq!(parsed["structured_output"]["secret"], "[REDACTED]");
+            assert!(!result.output.contains("abc"), "{}", result.output);
+            assert_eq!(parsed, result.metadata);
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_rejects_invalid_output_schemas_upfront() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        let calls = Arc::new(Mutex::new(0_usize));
+        let sink = Arc::clone(&calls);
+        ctx.subagent_runner = Some(Arc::new(move |_, _, _| {
+            let sink = Arc::clone(&sink);
+            Box::pin(async move {
+                *sink.lock().unwrap() += 1;
+                Ok("unused".to_owned())
+            })
+        }));
+        let tool = DelegateTaskTool::new();
+
+        for invalid_schema in [
+            Value::Null,
+            json!(true),
+            json!("string"),
+            json!(123),
+            json!([]),
+        ] {
+            for args in [
+                json!({"task": "bad", "output_schema": invalid_schema.clone()}),
+                json!({"tasks": [{"task": "bad", "output_schema": invalid_schema}]}),
+            ] {
+                let error = tool.execute(args, &ctx).await.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    "validation error: delegate_task 'output_schema' must be a JSON object"
+                );
+            }
+        }
+
+        let oversized_bytes = json!({
+            "type": "object",
+            "properties": (0..32)
+                .map(|index| (
+                    format!("field-{index}"),
+                    json!({
+                        "type": "string",
+                        "description": "x".repeat(hermes_core::MAX_OUTPUT_SCHEMA_STRING_BYTES)
+                    })
+                ))
+                .collect::<serde_json::Map<_, _>>()
+        });
+        let mut deep_schema = json!({"type": "null"});
+        for _ in 0..=hermes_core::MAX_OUTPUT_SCHEMA_DEPTH {
+            deep_schema = json!({"type": "array", "items": deep_schema});
+        }
+        let invalid_schemas = [
+            json!({"oneOf": [{"type": "string"}]}),
+            json!({"description": "s".repeat(hermes_core::MAX_OUTPUT_SCHEMA_STRING_BYTES + 1)}),
+            json!({"properties": {
+                ("k".repeat(hermes_core::MAX_OUTPUT_SCHEMA_KEY_BYTES + 1)): {"type": "string"}
+            }}),
+            oversized_bytes.clone(),
+            deep_schema,
+            json!({"enum": [vec![Value::Null; hermes_core::MAX_OUTPUT_SCHEMA_NODES]]}),
+        ];
+        for invalid_schema in &invalid_schemas {
+            for args in [
+                json!({"task": "bad", "output_schema": invalid_schema}),
+                json!({"tasks": [{"task": "bad", "output_schema": invalid_schema}]}),
+                json!({"tasks": [
+                    {"task": "valid sibling must not run"},
+                    {"task": "bad", "output_schema": invalid_schema}
+                ]}),
+            ] {
+                let error = tool.execute(args, &ctx).await.unwrap_err();
+                assert!(matches!(error, HermesError::Validation(_)), "{error}");
+                assert_eq!(*calls.lock().unwrap(), 0);
+                assert_eq!(tool.tracker.lock().unwrap().sessions.len(), 0);
+            }
+        }
+
+        ctx.subagent_runner = None;
+        for invalid_schema in &invalid_schemas {
+            for args in [
+                json!({"task": "bad", "output_schema": invalid_schema}),
+                json!({"tasks": [
+                    {"task": "valid sibling"},
+                    {"task": "bad", "output_schema": invalid_schema}
+                ]}),
+            ] {
+                let error = tool.execute(args, &ctx).await.unwrap_err();
+                assert!(matches!(error, HermesError::Validation(_)), "{error}");
+                assert_eq!(tool.tracker.lock().unwrap().sessions.len(), 0);
+            }
+        }
+
+        let error = tool
+            .execute(
+                json!({"tasks": [{"task": "ok"}], "output_schema": {"type": "object"}}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("cannot be combined with 'tasks'")
+        );
+        assert_eq!(*calls.lock().unwrap(), 0);
+        assert_eq!(tool.tracker.lock().unwrap().sessions.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn delegate_without_runner_marks_only_schema_intents() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = DelegateTaskTool::new();
+        let single = delegated(
+            &tool,
+            json!({"task": "single", "output_schema": {"type": "object"}}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(
+            single["intent"],
+            json!({
+                "task": "single",
+                "label": "subagent-d1",
+                "context": null,
+                "has_output_schema": true
+            })
+        );
+
+        let batch = delegated(
+            &tool,
+            json!({"tasks": [
+                {"task": "first", "output_schema": {"type": "object"}},
+                {"task": "second"}
+            ]}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(
+            batch["intents"],
+            json!([
+                {
+                    "index": 0,
+                    "task": "first",
+                    "label": "subagent-d1-1",
+                    "context": null,
+                    "has_output_schema": true
+                },
+                {
+                    "index": 1,
+                    "task": "second",
+                    "label": "subagent-d1-2",
+                    "context": null
+                }
+            ])
         );
     }
 
@@ -2272,7 +2665,7 @@ mod state_tool_security_tests {
         assert_eq!(depth_tool.tracker.lock().unwrap().sessions.len(), 0);
 
         // Cancellation in one slot returns `Err(Cancelled)` promptly without waiting on slow sibling.
-        ctx.subagent_runner = Some(Arc::new(|prompt, _label| {
+        ctx.subagent_runner = Some(Arc::new(|prompt, _label, _schema| {
             Box::pin(async move {
                 if prompt == "cancel" {
                     return Err(HermesError::Cancelled("parent stopped".to_owned()));
@@ -2297,7 +2690,7 @@ mod state_tool_security_tests {
         );
 
         // Panicking slot 1 maps to index 1 while slots 0 and 2 succeed; `Ok` output is redacted pre-JSON.
-        ctx.subagent_runner = Some(Arc::new(|prompt, label| {
+        ctx.subagent_runner = Some(Arc::new(|prompt, label, _schema| {
             Box::pin(async move {
                 assert_ne!(prompt, "panic", "scripted subagent panic");
                 if prompt == "zero" {

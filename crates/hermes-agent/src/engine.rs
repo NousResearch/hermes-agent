@@ -1598,7 +1598,12 @@ impl AIAgent {
             .await??;
             usage.add_assign(response.usage);
             validate_tool_call_count(response.message.tool_calls.len())?;
-            let assistant = Self::assistant_message(&response.message);
+            let mut assistant = Self::assistant_message(&response.message);
+            let mut rejected_tool_results = assistant
+                .tool_calls
+                .iter_mut()
+                .map(reject_oversized_delegate_schema)
+                .collect::<Vec<_>>();
             let calls = assistant.tool_calls.clone();
             self.store.append_message(session_id, &assistant)?;
             messages.push(assistant.clone());
@@ -1627,6 +1632,14 @@ impl AIAgent {
                 if let Err(error) = Self::ensure_not_cancelled(&cancel) {
                     self.persist_cancelled_tool_calls(session_id, &mut messages, &calls[index..])?;
                     return Err(error);
+                }
+                if let Some(tool_message) =
+                    rejected_tool_results.get_mut(index).and_then(Option::take)
+                {
+                    had_error_recovery = true;
+                    self.store.append_message(session_id, &tool_message)?;
+                    messages.push(tool_message);
+                    continue;
                 }
                 let call_cancel = cancel.clone();
                 let mut checkpoint_state = TurnCheckpointState {
@@ -2365,7 +2378,14 @@ impl AIAgent {
             Err(error) => ToolResult::err(error.to_string()),
         };
         let ok = !result.is_error;
-        let output = Redactor::redact_text(&result.output, Some(self.secrets.as_ref()));
+        let preserve_delegate_json = self.tools.policy_name(&call.name) == "delegate_task"
+            && serde_json::from_str::<serde_json::Value>(&result.output)
+                .is_ok_and(|output| output == result.metadata);
+        let output = if preserve_delegate_json {
+            result.output
+        } else {
+            Redactor::redact_text(&result.output, Some(self.secrets.as_ref()))
+        };
         if !self.interceptors.is_empty() {
             let mut metadata = result.metadata;
             redact_json_value(&mut metadata, Some(self.secrets.as_ref()));
@@ -2556,17 +2576,18 @@ impl AIAgent {
             let cancel = cancel.clone();
             let secrets = Arc::clone(&self.secrets);
             let child_max_iterations = self.config.config.max_iterations;
-            let callback: SubagentCallback = Arc::new(move |task, label| {
+            let callback: SubagentCallback = Arc::new(move |task, label, output_schema| {
                 let agent = Arc::clone(&agent);
                 let parent_session_id = parent_session_id.clone();
                 let cancel = cancel.clone();
                 let secrets = Arc::clone(&secrets);
                 Box::pin(async move {
+                    let structured_output_requested = output_schema.is_some();
                     let spec = SubagentSpec {
                         role: label,
                         prompt: task,
                         max_iterations: child_max_iterations,
-                        output_schema: None,
+                        output_schema: output_schema.as_deref().cloned(),
                     };
                     let outcome = crate::delegate::run_subagent_with_secrets(
                         agent,
@@ -2578,7 +2599,7 @@ impl AIAgent {
                         Some(secrets.as_ref()),
                     )
                     .await?;
-                    Ok(outcome.summary)
+                    finish_subagent_callback(outcome, structured_output_requested, secrets.as_ref())
                 })
             });
             Some(callback)
@@ -2850,6 +2871,102 @@ fn approval_pattern_for_call(call: &ToolCall) -> Option<String> {
     Some(format!("^{}$", escape_regex_literal(command)))
 }
 
+const MAX_STRUCTURED_OUTPUT_BYTES: usize = 65_536;
+
+fn finish_subagent_callback(
+    outcome: crate::delegate::SubagentOutcome,
+    structured_output_requested: bool,
+    secrets: &SecretScope,
+) -> HermesResult<String> {
+    if !outcome.ok {
+        let summary = Redactor::redact_text(&outcome.summary, Some(secrets));
+        return Err(HermesError::Tool(summary));
+    }
+    if structured_output_requested {
+        let structured_output = outcome
+            .structured_output
+            .ok_or_else(|| HermesError::Tool("structured subagent output is missing".to_owned()))?;
+        return serialize_structured_output(structured_output, secrets);
+    }
+    Ok(outcome.summary)
+}
+
+fn serialize_structured_output(
+    mut output: serde_json::Value,
+    secrets: &SecretScope,
+) -> HermesResult<String> {
+    redact_structured_strings(&mut output, secrets)?;
+    let serialized = serde_json::to_string(&output).map_err(|_| {
+        HermesError::Tool("structured subagent output could not be serialized".to_owned())
+    })?;
+    if serialized.len() > MAX_STRUCTURED_OUTPUT_BYTES {
+        return Err(HermesError::Tool(format!(
+            "structured subagent output exceeds the {MAX_STRUCTURED_OUTPUT_BYTES}-byte limit"
+        )));
+    }
+    Ok(serialized)
+}
+
+fn redact_structured_strings(
+    root: &mut serde_json::Value,
+    secrets: &SecretScope,
+) -> HermesResult<()> {
+    let mut stack = vec![(root, 0_usize)];
+    let mut visited = 0_usize;
+    while let Some((node, depth)) = stack.pop() {
+        if depth > hermes_core::MAX_OUTPUT_SCHEMA_DEPTH {
+            return Err(HermesError::Tool(
+                "structured subagent output nesting bound exceeded".to_owned(),
+            ));
+        }
+        visited = visited.saturating_add(1);
+        if visited > hermes_core::MAX_OUTPUT_SCHEMA_NODES {
+            return Err(HermesError::Tool(
+                "structured subagent output node bound exceeded".to_owned(),
+            ));
+        }
+        let next_depth = depth.saturating_add(1);
+        match node {
+            serde_json::Value::String(text) => {
+                *text = Redactor::redact_text(text, Some(secrets));
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    push_structured_node(&mut stack, item, next_depth, visited)?;
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for value in map.values_mut() {
+                    push_structured_node(&mut stack, value, next_depth, visited)?;
+                }
+            }
+            serde_json::Value::Null | serde_json::Value::Bool(_) | serde_json::Value::Number(_) => {
+            }
+        }
+    }
+    Ok(())
+}
+
+fn push_structured_node<'a>(
+    stack: &mut Vec<(&'a mut serde_json::Value, usize)>,
+    node: &'a mut serde_json::Value,
+    depth: usize,
+    visited: usize,
+) -> HermesResult<()> {
+    if depth > hermes_core::MAX_OUTPUT_SCHEMA_DEPTH {
+        return Err(HermesError::Tool(
+            "structured subagent output nesting bound exceeded".to_owned(),
+        ));
+    }
+    if visited.saturating_add(stack.len()) >= hermes_core::MAX_OUTPUT_SCHEMA_NODES {
+        return Err(HermesError::Tool(
+            "structured subagent output node bound exceeded".to_owned(),
+        ));
+    }
+    stack.push((node, depth));
+    Ok(())
+}
+
 pub(crate) fn redact_json_value(root: &mut serde_json::Value, secrets: Option<&SecretScope>) {
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
@@ -2939,6 +3056,42 @@ fn recorded_class_matches_terminal_error(
             ))
 }
 
+/// Strip oversized delegation schemas before persistence and return their paired tool error.
+fn reject_oversized_delegate_schema(call: &mut ToolCall) -> Option<Message> {
+    if call.name != "delegate_task" {
+        return None;
+    }
+    let task_schemas = call
+        .arguments
+        .get("tasks")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|task| task.get("output_schema"));
+    let mut schemas = call
+        .arguments
+        .get("output_schema")
+        .into_iter()
+        .chain(task_schemas);
+    let oversized = schemas.any(|schema| match serde_json::to_vec(schema) {
+        Ok(bytes) => bytes.len() > hermes_core::MAX_OUTPUT_SCHEMA_BYTES,
+        Err(_) => true,
+    });
+    if !oversized {
+        return None;
+    }
+    call.arguments = serde_json::json!({});
+    let error = HermesError::Tool(format!(
+        "delegate_task output_schema exceeds the {}-byte limit",
+        hermes_core::MAX_OUTPUT_SCHEMA_BYTES
+    ));
+    Some(Message::tool_result(
+        call.id.clone(),
+        call.name.clone(),
+        error.to_string(),
+    ))
+}
+
 fn validate_tool_call_count(count: usize) -> HermesResult<()> {
     if count > MAX_TOOL_CALLS_PER_RESPONSE {
         return Err(HermesError::Protocol(format!(
@@ -2964,6 +3117,7 @@ mod tests {
     use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend};
     use hermes_tools::deferred::TOOL_CALL_NAME;
     use hermes_tools::registry::ToolRegistry;
+    use hermes_tools::state_tools::DelegateTaskTool;
     use hermes_tools::trait_def::{Tool, ToolContext, ToolResult};
     use tempfile::tempdir;
     use tokio::sync::watch;
@@ -3431,6 +3585,193 @@ mod tests {
         (agent, dir)
     }
 
+    fn structured_schema() -> serde_json::Value {
+        serde_json::json!({
+            "type": "object",
+            "required": ["payload"],
+            "properties": {
+                "payload": {"type": "string"},
+                "nested": {
+                    "type": "object",
+                    "properties": {"secret": {"type": "string"}},
+                    "additionalProperties": false
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn delegation_agent(
+        responses: Vec<ChatResponse>,
+    ) -> (AIAgent, tempfile::TempDir, hermes_core::SessionMetadata) {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(DelegateTaskTool::new()));
+        let (agent, dir) = agent_with_tools(HermesConfig::default(), registry, responses);
+        let parent = agent.new_session("Delegation callback", "cli").unwrap();
+        (agent, dir, parent)
+    }
+
+    async fn execute_delegate_tool(
+        agent: &AIAgent,
+        session_id: &SessionId,
+        args: serde_json::Value,
+    ) -> HermesResult<ToolResult> {
+        let call = ToolCall {
+            id: "delegate-callback-test".to_owned(),
+            name: "delegate_task".to_owned(),
+            arguments: args,
+        };
+        let (_cancel_tx, cancel) = watch::channel(false);
+        let mut attempted = false;
+        let mut checkpoint = None;
+        let mut state = super::TurnCheckpointState {
+            turn: 1,
+            attempted: &mut attempted,
+            checkpoint: &mut checkpoint,
+        };
+        agent
+            .run_registered_tool(session_id, &call, 0, 2, &cancel, &mut state)
+            .await
+    }
+
+    #[tokio::test]
+    async fn oversized_delegate_schema_is_rejected_before_arguments_are_persisted() {
+        let oversized = "x".repeat(hermes_core::MAX_OUTPUT_SCHEMA_BYTES + 1);
+        let call = ToolCall {
+            id: "oversized-schema".to_owned(),
+            name: "delegate_task".to_owned(),
+            arguments: serde_json::json!({
+                "task": "do not persist this schema",
+                "output_schema": {"description": oversized}
+            }),
+        };
+        let tool_response = ChatResponse {
+            message: Message::assistant("", None, vec![call]),
+            ..stop_response()
+        };
+        let (agent, _dir, parent) = delegation_agent(vec![tool_response, stop_response()]);
+        let outcome = agent
+            .run_turn(&parent.id, "delegate", watch::channel(false).1)
+            .await
+            .unwrap();
+        assert_eq!(outcome.final_response, "done");
+
+        let stored = agent.store.load_messages(&parent.id).unwrap();
+        assert_eq!(stored.len(), 5);
+        assert_eq!(stored[2].tool_calls[0].arguments, serde_json::json!({}));
+        assert_eq!(stored[3].role, Role::Tool);
+        assert!(stored[3].content.contains("tool error:"));
+        assert!(stored[3].content.contains("16384-byte limit"));
+    }
+
+    #[tokio::test]
+    async fn delegate_single_fails_closed_when_child_outcome_is_not_ok() {
+        let (agent, _dir, parent) = delegation_agent(vec![stop_text_response(r#"{"payload":1}"#)]);
+        let error = execute_delegate_tool(
+            &agent,
+            &parent.id,
+            serde_json::json!({"task": "invalid child", "output_schema": structured_schema()}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Tool(_)), "{error}");
+        assert!(error.to_string().contains("type"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn delegate_batch_marks_failed_outcomes_without_incrementing_succeeded() {
+        let (agent, _dir, parent) = delegation_agent(vec![
+            stop_text_response(r#"{"payload":1}"#),
+            stop_text_response(r#"{"payload":2}"#),
+        ]);
+        let schema = structured_schema();
+        let result = execute_delegate_tool(
+            &agent,
+            &parent.id,
+            serde_json::json!({"tasks": [
+                {"task": "first", "output_schema": schema.clone()},
+                {"task": "second", "output_schema": schema}
+            ]}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result.metadata["succeeded"], 0);
+        assert_eq!(result.metadata["failed"], 2);
+        let results = result.metadata["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        for item in results {
+            assert_eq!(item["ok"], false);
+            assert!(item["error"].is_string());
+            assert!(item.get("result").is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn delegate_returns_large_structured_json_intact_and_redacted() {
+        let payload = "x".repeat(5_000);
+        let secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890";
+        let raw = serde_json::json!({
+            "payload": payload,
+            "nested": {"secret": secret}
+        })
+        .to_string();
+        let (agent, _dir, parent) = delegation_agent(vec![stop_text_response(&raw)]);
+        let result = execute_delegate_tool(
+            &agent,
+            &parent.id,
+            serde_json::json!({"task": "large valid child", "output_schema": structured_schema()}),
+        )
+        .await
+        .unwrap();
+        let structured_output = &result.metadata["structured_output"];
+        assert!(structured_output.is_object());
+        assert_eq!(structured_output["payload"].as_str().unwrap().len(), 5_000);
+        assert_eq!(structured_output["nested"]["secret"], "[REDACTED]");
+        assert!(!structured_output.to_string().contains(secret));
+        let parsed: serde_json::Value = serde_json::from_str(&result.output).unwrap();
+        assert_eq!(parsed, result.metadata);
+        assert!(!result.output.contains(secret));
+        let result_text = result.metadata["result"].as_str().unwrap();
+        assert!(result_text.len() > 4_000);
+        assert!(!result_text.contains("chars truncated"));
+        assert!(!result_text.contains(secret));
+    }
+
+    #[tokio::test]
+    async fn delegate_rejects_structured_output_over_64_kib() {
+        let raw = serde_json::json!({
+            "payload": "x".repeat(super::MAX_STRUCTURED_OUTPUT_BYTES + 1)
+        })
+        .to_string();
+        let (agent, _dir, parent) = delegation_agent(vec![stop_text_response(&raw)]);
+        let error = execute_delegate_tool(
+            &agent,
+            &parent.id,
+            serde_json::json!({"task": "oversized child", "output_schema": structured_schema()}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(error, HermesError::Tool(_)), "{error}");
+        assert!(error.to_string().contains("65536-byte limit"), "{error}");
+    }
+
+    #[test]
+    fn failed_callback_outcome_is_redacted_before_becoming_tool_error() {
+        let secret = "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890";
+        let outcome = crate::delegate::SubagentOutcome {
+            child_session_id: SessionId("failed-child".to_owned()),
+            summary: format!("child failed with {secret}"),
+            usage: TokenUsage::default(),
+            ok: false,
+            structured_output: None,
+        };
+        let error =
+            super::finish_subagent_callback(outcome, false, &SecretScope::in_memory()).unwrap_err();
+        assert!(matches!(error, HermesError::Tool(_)), "{error}");
+        assert!(!error.to_string().contains(secret));
+        assert!(error.to_string().contains("[REDACTED]"));
+    }
+
     #[tokio::test]
     async fn direct_alias_registration_uses_registry_policy_name() {
         let mut config = HermesConfig::default();
@@ -3618,6 +3959,13 @@ mod tests {
             usage: TokenUsage::default(),
             finish_reason: "stop".to_owned(),
             model: "mock-model".to_owned(),
+        }
+    }
+
+    fn stop_text_response(text: impl Into<String>) -> ChatResponse {
+        ChatResponse {
+            message: Message::assistant(text, None, Vec::new()),
+            ..stop_response()
         }
     }
 

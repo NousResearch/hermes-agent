@@ -2011,7 +2011,7 @@ mod tests {
         let captured = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let sink = Arc::clone(&captured);
         let mut ctx = context(directory.path());
-        ctx.subagent_runner = Some(Arc::new(move |prompt, label| {
+        ctx.subagent_runner = Some(Arc::new(move |prompt, label, _schema| {
             let sink = Arc::clone(&sink);
             Box::pin(async move {
                 sink.lock().unwrap().push((prompt, label));
@@ -2391,7 +2391,7 @@ mod tests {
 
         let captured = Arc::new(Mutex::new(String::new()));
         let sink = Arc::clone(&captured);
-        ctx.subagent_runner = Some(Arc::new(move |prompt, _label| {
+        ctx.subagent_runner = Some(Arc::new(move |prompt, _label, _schema| {
             let sink = Arc::clone(&sink);
             Box::pin(async move {
                 *sink.lock().unwrap() = prompt;

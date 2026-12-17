@@ -49,9 +49,14 @@ impl From<ToolError> for HermesError {
 }
 
 /// Asynchronous callback used by delegation tools to start and await a
-/// subagent, receiving the delegated prompt and a short task label.
+/// subagent, receiving the delegated prompt, a short task label, and a shared
+/// optional JSON Schema enforced against the child turn's final response.
 pub type SubagentCallback = Arc<
-    dyn Fn(String, String) -> Pin<Box<dyn Future<Output = HermesResult<String>> + Send>>
+    dyn Fn(
+            String,
+            String,
+            Option<Arc<serde_json::Value>>,
+        ) -> Pin<Box<dyn Future<Output = HermesResult<String>> + Send>>
         + Send
         + Sync,
 >;

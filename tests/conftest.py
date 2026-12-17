@@ -339,6 +339,12 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     # 2. Blank behavioral HERMES_* vars that could change test semantics.
     for name in _HERMES_BEHAVIORAL_VARS:
         monkeypatch.delenv(name, raising=False)
+    # agent.redact freezes HERMES_REDACT_SECRETS into _REDACT_ENABLED at first import, which is usually
+    # collection, before the blanking above: a shell exporting HERMES_REDACT_SECRETS=false would turn
+    # redaction off for every test imported after it. Re-pin the snapshot to the blanked (unset) default.
+    _redact = sys.modules.get("agent.redact")
+    if _redact is not None:
+        monkeypatch.setattr(_redact, "_REDACT_ENABLED", True)
 
     # Honcho's fallback host/config resolution legitimately reads the user's
     # global ~/.honcho/config.json. Keep HOME stable (subprocess tests depend

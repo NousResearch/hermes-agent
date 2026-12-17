@@ -660,6 +660,13 @@ export const jaOverrides = {
       tabStripAuto: '自動',
       tabStripAlways: '常に表示',
       tabStripNever: '表示しない',
+      rightPanelDefaultTitle: '右サイドバーの既定タブ',
+      rightPanelDefaultDesc:
+        'チャットに記録がまだないとき、右サイドバーを開くと表示されるタブです。フォルダのないチャットでは「ファイル」と「レビュー」は「概要」に戻ります。',
+      rightPanelDefaultOverview: '概要',
+      rightPanelDefaultFiles: 'ファイル',
+      rightPanelDefaultReview: 'レビュー',
+      rightPanelDefaultTerminal: 'ターミナル',
       appActionsTitle: 'アプリ操作',
       appActionsDesc:
         '設定・レイアウト・HUD をタイトルバーの左右どちらに置くか。右にするとタブ用のスペースが左に残ります。',

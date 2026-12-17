@@ -54,6 +54,8 @@ import { $overviewOpen, closeOverviewPane, openOverviewPane, OVERVIEW_PANE_ID } 
 import { $paneStates, onPaneWidthReset, setPaneWidthOverride } from '@/store/panes'
 import { $visiblePreviewTabs, browserTabFor } from '@/store/preview'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { $rightPanelDefaultTab, type RightPanelDefaultTab } from '@/store/right-panel-default-tab'
+import { $currentCwd } from '@/store/session'
 import { $focusedStoredSessionId, $lastApprovalContentPane } from '@/store/session-focus'
 import { $portalShell } from '@/store/shell-variant'
 import { isRegisteredToolPanelPane, registerToolPanelPreparer, toolOpenState } from '@/store/tool-panel-panes'
@@ -566,6 +568,25 @@ $developerToolShown.listen(shown => {
   }
 })
 
+const RIGHT_PANEL_DEFAULT_PANES = {
+  overview: OVERVIEW_PANE_ID,
+  files: 'files',
+  review: 'review',
+  terminal: 'terminal'
+} satisfies Record<RightPanelDefaultTab, string>
+
+/** The pane the configured default opens onto. Files and Review only mean something in a project —
+ *  a detached chat hides them, so it falls back to the pinned Overview instead of opening nothing. */
+function preferredRightPanelPane(): string {
+  const preference = $rightPanelDefaultTab.get()
+
+  if ((preference === 'files' || preference === 'review') && !$currentCwd.get().trim()) {
+    return OVERVIEW_PANE_ID
+  }
+
+  return RIGHT_PANEL_DEFAULT_PANES[preference]
+}
+
 // Show: what the toggle hid in this chat comes back with the same tab in front; with nothing recorded,
 // Overview (or an open Browser tab in Engineer mode).
 function showSidePanel(): void {
@@ -579,10 +600,12 @@ function showSidePanel(): void {
   hiddenByToggle.delete(chat)
 
   // Per Figma M0 / J1 / M3: always ensure pinned Overview is present in the consolidated side panel.
-  // With nothing to bring back, Simple mode opens directly onto Overview; Engineer mode defaults to
-  // Overview (or fronts an open Browser tab if the user already had one in the panel).
+  // With nothing to bring back, Simple mode opens directly onto Overview; Engineer mode opens the
+  // user's default right-panel tab (Overview unless they chose Files, Review or Terminal) or fronts an
+  // open Browser tab if the user already had one in the panel.
   const browser = openBrowserPane()
-  const target = front ?? ($interfaceMode.get() === 'advanced' && browser ? browser : OVERVIEW_PANE_ID)
+  const fallback = $interfaceMode.get() === 'advanced' ? preferredRightPanelPane() : OVERVIEW_PANE_ID
+  const target = front ?? ($interfaceMode.get() === 'advanced' && browser ? browser : fallback)
 
   openOverviewPane()
   setTreeSideCollapsed('right', false)

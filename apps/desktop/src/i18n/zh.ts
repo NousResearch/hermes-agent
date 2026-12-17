@@ -867,6 +867,13 @@ export const zhOverrides = {
       tabStripAuto: '自动',
       tabStripAlways: '始终',
       tabStripNever: '从不',
+      rightPanelDefaultTitle: '右侧边栏默认标签页',
+      rightPanelDefaultDesc:
+        '当聊天尚无记录时，右侧边栏打开后显示的标签页。在没有文件夹的聊天中，文件和审查会回退到概览。',
+      rightPanelDefaultOverview: '概览',
+      rightPanelDefaultFiles: '文件',
+      rightPanelDefaultReview: '审查',
+      rightPanelDefaultTerminal: '终端',
       appActionsTitle: '应用操作',
       appActionsDesc: '设置、布局和 HUD 放在标题栏左侧还是右侧。选右侧可给标签留出左边空间。',
       appActionsLeft: '左侧',

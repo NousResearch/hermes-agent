@@ -1135,6 +1135,13 @@ export const esOverrides = {
       tabStripAuto: 'Auto',
       tabStripAlways: 'Siempre',
       tabStripNever: 'Nunca',
+      rightPanelDefaultTitle: 'Pestaña predeterminada de la barra lateral derecha',
+      rightPanelDefaultDesc:
+        'Qué pestaña abre la barra lateral derecha cuando un chat aún no tiene nada guardado. Archivos y Revisión vuelven a Resumen en chats sin carpeta.',
+      rightPanelDefaultOverview: 'Resumen',
+      rightPanelDefaultFiles: 'Archivos',
+      rightPanelDefaultReview: 'Revisión',
+      rightPanelDefaultTerminal: 'Terminal',
       appActionsTitle: 'Acciones de la app',
       appActionsDesc:
         'Dónde se colocan Configuración, Diseño y HUD en la barra de título. A la derecha deja espacio para pestañas a la izquierda.',

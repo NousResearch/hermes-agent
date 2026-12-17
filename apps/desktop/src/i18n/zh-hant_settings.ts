@@ -368,6 +368,13 @@ export const zhHantSettings = {
       tabStripAuto: '自動',
       tabStripAlways: '一律',
       tabStripNever: '永不',
+      rightPanelDefaultTitle: '右側邊欄預設分頁',
+      rightPanelDefaultDesc:
+        '當聊天尚無記錄時，右側邊欄開啟後顯示的分頁。在沒有資料夾的聊天中，檔案和審查會回到概覽。',
+      rightPanelDefaultOverview: '概覽',
+      rightPanelDefaultFiles: '檔案',
+      rightPanelDefaultReview: '審查',
+      rightPanelDefaultTerminal: '終端機',
       appActionsTitle: '應用操作',
       appActionsDesc: '設定、版面與 HUD 放在標題列左側或右側。選右側可把左側留給分頁。',
       appActionsLeft: '左側',

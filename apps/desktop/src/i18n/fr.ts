@@ -1138,6 +1138,13 @@ export const frOverrides = {
       tabStripAuto: 'Automatique',
       tabStripAlways: 'Toujours',
       tabStripNever: 'Jamais',
+      rightPanelDefaultTitle: 'Onglet par défaut de la barre latérale droite',
+      rightPanelDefaultDesc:
+        'Quel onglet la barre latérale droite ouvre tant que la conversation n\'a rien mémorisé. Fichiers et Revue reviennent à Aperçu dans les conversations sans dossier.',
+      rightPanelDefaultOverview: 'Aperçu',
+      rightPanelDefaultFiles: 'Fichiers',
+      rightPanelDefaultReview: 'Revue',
+      rightPanelDefaultTerminal: 'Terminal',
       appActionsTitle: "Actions de l'application",
       appActionsDesc:
         'Choisissez le côté de la barre de titre où placer Paramètres, Disposition et HUD. Le côté droit laisse de la place aux onglets à gauche.',

@@ -183,6 +183,45 @@ def _cmd_rm(args) -> None:
         c.print(f"[red]No vault item with handle {args.handle!r}[/]")
 
 
+def _cmd_unlock_external(args) -> None:
+    """Interactively bootstrap Bitwarden's encrypted, expiring browser-vault session."""
+    from agent.vault_backends import enabled_backends
+    from agent.vault_store import scrub_secret_from_text
+
+    c = _console()
+    backend = next((item for item in enabled_backends() if item.name == args.backend and item.needs_unlock), None)
+    if backend is None:
+        c.print(f"[red]{args.backend} is not detected or is disabled.[/] Run `hermes vault sources` to inspect it.")
+        return
+    master = getpass.getpass(f"{backend.display_name} master password (hidden): ")
+    if not master:
+        c.print("[yellow]Unlock cancelled.[/]")
+        return
+    try:
+        unlock_fn = getattr(backend, "unlock", None)
+        if not callable(unlock_fn):
+            raise RuntimeError(f"{backend.display_name} does not support interactive unlock")
+        unlock_fn(master)
+    except Exception as exc:  # health: allow BLE001 -- backend failures are redacted before the terminal sees them
+        c.print(f"[red]Unlock failed:[/] {scrub_secret_from_text(str(exc), {'master_password': master})}")
+        return
+    finally:
+        del master
+    c.print("[green]Bitwarden browser session stored encrypted with a bounded expiry.[/] "
+            "The master password was not saved.")
+
+
+def _cmd_lock_external(args) -> None:
+    """Revoke the local persisted token as well as the in-process manager session."""
+    from agent.vault_backends import enabled_backends
+    from agent.vault_backends.unlock import lock
+
+    # Detection imports the backend and registers its persistence revoker before locking.
+    enabled_backends()
+    lock(args.backend)
+    _console().print(f"[green]{args.backend} browser session revoked.[/]")
+
+
 def _cmd_key(args) -> None:
     """Show where the local vault's key lives, or move it between vault.key and the OS keychain."""
     from agent import vault_keychain
@@ -272,6 +311,14 @@ def register_cli(subparser) -> None:
     group.add_argument("--disable", metavar="NAME", help="Stop using a detected manager: onepassword | bitwarden")
     group.add_argument("--enable", metavar="NAME", help="Undo --disable")
     p_src.set_defaults(_vault_handler=_cmd_sources)
+
+    p_unlock = subs.add_parser("unlock", help="Interactively bootstrap an encrypted, expiring external-manager session")
+    p_unlock.add_argument("backend", choices=["bitwarden"], help="Password manager to unlock")
+    p_unlock.set_defaults(_vault_handler=_cmd_unlock_external)
+
+    p_lock = subs.add_parser("lock", help="Revoke an external-manager browser session")
+    p_lock.add_argument("backend", choices=["bitwarden"], help="Password manager to lock")
+    p_lock.set_defaults(_vault_handler=_cmd_lock_external)
 
     p_key = subs.add_parser("key", help="Show where the local vault key is stored (vault.key file or OS keychain)")
     p_key.set_defaults(_vault_handler=_cmd_key, to=None)

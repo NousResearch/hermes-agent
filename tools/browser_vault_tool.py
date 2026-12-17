@@ -529,6 +529,7 @@ def _prompt_unavailable(kind: str, fallback: str) -> str:
 def browser_vault_unlock(backend_name: str) -> str:
     """Ask the user (via the surface's masked prompt) to unlock an external manager for this session."""
     from agent.vault_backends import enabled_backends
+    from agent.vault_store import scrub_secret_from_text  # health: allow PLC0415 -- vault store stays lazy at tool discovery
     # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
     from agent.vault_backends.unlock import VaultPromptUnavailable, can_prompt_here, get_unlock_prompt_callback
 
@@ -557,7 +558,8 @@ def browser_vault_unlock(backend_name: str) -> str:
             raise RuntimeError(f"{backend.display_name} does not support interactive unlock.")
         unlock_fn(master)
     except Exception as exc:
-        return json.dumps({"success": False, "error_type": "unlock_failed", "error": str(exc)[:300]})
+        return json.dumps({"success": False, "error_type": "unlock_failed",
+                           "error": scrub_secret_from_text(str(exc)[:300], {"master_password": master})})
     finally:
         del master
     return json.dumps({"success": True, "backend": backend.name})

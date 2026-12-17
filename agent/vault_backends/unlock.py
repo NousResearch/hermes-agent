@@ -101,12 +101,15 @@ _Key = tuple[str, str]  # (profile home, backend)
 class _Token:
     value: str = field(repr=False)
     last_used: float
+    persistent_epoch: Optional[int] = None
 
 
 class _TokenOps(NamedTuple):
     live: Callable[[_Key, bool], Optional[str]]
+    live_binding: Callable[[_Key, bool], Optional[tuple[str, Optional[int]]]]
     begin: Callable[[_Key], int]
-    commit: Callable[[_Key, str, Optional[int], Optional[str]], bool]
+    current_generation: Callable[[_Key], int]
+    commit: Callable[[_Key, str, Optional[int], Optional[str], Optional[int]], bool]
     lock_profile: Callable[[str, Optional[str]], None]
     release: Callable[[str], None]
     lock_everything: Callable[[], None]
@@ -174,16 +177,35 @@ def _token_store() -> _TokenOps:
                 token.last_used = now
             return token.value
 
+    def live_binding(key: _Key, touch: bool) -> Optional[tuple[str, Optional[int]]]:
+        with guard:
+            token = tokens.get(key)
+            if token is None:
+                return None
+            now = time.monotonic()
+            if now - token.last_used > _IDLE_TTL_S:
+                del tokens[key]
+                settle()
+                return None
+            if touch:
+                token.last_used = now
+            return token.value, token.persistent_epoch
+
     def begin(key: _Key) -> int:
         with guard:
             return generations.get(key, 0)
 
-    def commit(key: _Key, value: str, generation: Optional[int], owner: Optional[str]) -> bool:
+    def current_generation(key: _Key) -> int:
+        with guard:
+            return generations.get(key, 0)
+
+    def commit(key: _Key, value: str, generation: Optional[int], owner: Optional[str],
+               persistent_epoch: Optional[int]) -> bool:
         with guard:
             if generation is not None and generation != generations.get(key, 0):
                 return False
             now = time.monotonic()
-            tokens[key] = _Token(value, now)
+            tokens[key] = _Token(value, now, persistent_epoch)
             owners[key] = owner
             arm(now)
             return True
@@ -211,7 +233,7 @@ def _token_store() -> _TokenOps:
                 forget(key)
             settle()
 
-    return _TokenOps(live, begin, commit, lock_profile, release, lock_everything)
+    return _TokenOps(live, live_binding, begin, current_generation, commit, lock_profile, release, lock_everything)
 
 
 _tokens = _token_store()
@@ -222,19 +244,70 @@ def get_session_token(backend: str) -> Optional[str]:
     return _tokens.live(_key(backend), True)
 
 
+def get_session_token_binding(backend: str) -> Optional[tuple[str, Optional[int]]]:
+    """Token plus its persisted epoch; callers must fence epoch-bearing tokens before manager use."""
+    return _tokens.live_binding(_key(backend), True)
+
+
 def begin_unlock(backend: str) -> int:
     """Snapshot the lock generation before spawning the manager CLI; pass it to ``store_session_token``."""
     return _tokens.begin(_key(backend))
 
 
-def store_session_token(backend: str, token: str, generation: Optional[int] = None) -> bool:
+def unlock_generation_is_current(backend: str, generation: int) -> bool:
+    """True only while no explicit Lock has fenced this backend's unlock attempt."""
+    return _tokens.current_generation(_key(backend)) == generation
+
+
+def store_session_token(backend: str, token: str, generation: Optional[int] = None,
+                        persistent_epoch: Optional[int] = None) -> bool:
     """Commit an unlock. Returns False (and drops the token) when a Lock happened since ``begin_unlock``."""
-    return _tokens.commit(_key(backend), token, generation, get_current_session_id())
+    return _tokens.commit(_key(backend), token, generation, get_current_session_id(), persistent_epoch)
+
+
+def drop_session_token(backend: str) -> None:
+    """Forget only this process's token after a remote epoch fence changed."""
+    _tokens.lock_profile(_key("")[0], backend)
+
+
+_persistent_session_revokers: dict[str, Callable[[], None]] = {}
+_PERSISTED_EXTERNAL_BACKENDS = ("bitwarden",)
+
+
+def register_persistent_session_revoker(backend: str, callback: Callable[[], None]) -> None:
+    """Let an opt-in backend delete its encrypted cross-process session on an explicit lock."""
+    _persistent_session_revokers[backend] = callback
+
+
+def _revoke_persisted_external_sessions(backend: Optional[str]) -> None:
+    """Revoke known persisted manager sessions without relying on backend import side effects."""
+    names = _PERSISTED_EXTERNAL_BACKENDS if backend is None else ((backend,) if backend in _PERSISTED_EXTERNAL_BACKENDS else ())
+    if not names:
+        return
+    from agent.vault_store import get_vault_store
+
+    store = get_vault_store()
+    for name in names:
+        store.revoke_external_session(name)
 
 
 def lock(backend: Optional[str] = None) -> None:
     """Forget the current profile's session for one backend (or all of them when None)."""
     _tokens.lock_profile(_key("")[0], backend)
+    try:
+        _revoke_persisted_external_sessions(backend)
+    except Exception:  # health: allow BLE001,S110 -- local lock must succeed even if encrypted storage is unavailable
+        pass
+    revokers = ([_persistent_session_revokers.get(backend)] if backend is not None
+                else list(_persistent_session_revokers.values()))
+    for revoke in revokers:
+        if revoke is None:
+            continue
+        try:
+            revoke()
+        except Exception:  # health: allow BLE001,S110 -- optional disk revocation must not defeat the memory lock
+            # Memory was already locked; a persistence failure must never leave this process usable.
+            pass
 
 
 def release_session(session_id: str) -> None:
@@ -245,6 +318,10 @@ def release_session(session_id: str) -> None:
 def lock_all_profiles() -> None:
     """Process shutdown: drop every token."""
     _tokens.lock_everything()
+    try:
+        _revoke_persisted_external_sessions(None)
+    except Exception:  # health: allow BLE001,S110 -- shutdown must not fail because vault storage is unavailable
+        pass
 
 
 def is_unlocked(backend: str) -> bool:

@@ -49,6 +49,32 @@ def _run_stale_refresh(agent):
     return builder, refresh
 
 
+def test_first_submit_claims_bot_chat_before_prompt_and_tool_selection(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.system_prompt import _bot_mode_parts
+    from persistence_assembly import open_persistence, profile_scope
+    from tools.message_agent_tool import message_agent_authorized
+    from tui_gateway import server
+
+    home = tmp_path / "profile"
+    peer = home / "profiles" / "peer"
+    peer.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "profile.yaml").write_text("display_name: Kevin\n", encoding="utf-8")
+    (peer / "profile.yaml").write_text("ui_meta: {hermes-bots: {}}\n", encoding="utf-8")
+    with open_persistence(profile_scope(home=home)) as db:
+        for sid in ("first", "duplicate"):
+            session = {"session_key": sid, "profile_home": str(home), "source": "gui", "pending_hidden": True,
+                       "model_override": {"model": "test-model"}, "pending_title": "Bot Chat"}
+            assert server._ensure_session_db_row(session)
+            agent = SimpleNamespace(session_id=sid, persistence=db, _session_db=db, _session_title_hint="Bot Chat")
+            owns_chat = sid == "first"
+            assert (db.sessions.get_title(sid) == "Bot Chat") is owns_chat
+            assert ('"Kevin"' in "\n".join(_bot_mode_parts(agent))) is owns_chat
+            assert message_agent_authorized(agent) is owns_chat
+
+
 def test_branch_does_not_inherit_bot_chat_identity_or_teammate_tools(tmp_path, monkeypatch):
     from persistence_assembly import open_persistence, profile_scope
     from run_agent import AIAgent

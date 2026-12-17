@@ -44,8 +44,11 @@ _NUDGE_ECHO_RETRY_HINT = (
     "Your next reply is shown to the user exactly as written. Use the tool results above to "
     "answer the latest user message now.]"
 )
-# The nudge's opening sentence: a reply quoting it (verbatim or inside a narrated plan) is an echo.
+# Opening sentences of the nudge and of the re-ask hint: a reply quoting either (verbatim, inside a
+# narrated plan, or without the hint's "[System:" frame) is an echo. A small model that echoed the
+# nudge can echo the hint too (seen with llama3.2:1b), so the hint is matched as well.
 _EMPTY_TOOL_NUDGE_HEAD = " ".join(_EMPTY_TOOL_RESPONSE_NUDGE.split(".", 1)[0].split()).casefold()
+_NUDGE_ECHO_HINT_HEAD = "your previous reply repeated an internal retry instruction"
 
 # Ephemeral retry scaffolding rows popped before the final answer becomes durable.
 _EPHEMERAL_SCAFFOLDING_FLAGS = (
@@ -178,16 +181,16 @@ def _empty_nudge_echo_action(agent: Any, final_response: Any) -> Literal["keep",
     Only after this turn sent that nudge (``_post_tool_empty_retried``), so a reply that merely
     discusses the wording elsewhere is untouched. ``retry``: the first echo asks again with a
     request-tail hint (never stored) saying the reply goes straight to the user. ``empty``: a repeat
-    takes the empty-response path. ``keep``: not an echo."""
+    (of the nudge or of that hint) takes the empty-response path. ``keep``: not an echo."""
     if not getattr(agent, "_post_tool_empty_retried", False):
         return "keep"
     visible = " ".join(agent._strip_think_blocks(final_response or "").split()).casefold()
-    if _EMPTY_TOOL_NUDGE_HEAD not in visible:
+    if _EMPTY_TOOL_NUDGE_HEAD not in visible and _NUDGE_ECHO_HINT_HEAD not in visible:
         return "keep"
     # Partial-stream recovery must not resurrect the echo as the answer.
     agent._current_streamed_assistant_text = ""
     if getattr(agent, "_nudge_echo_retried", False):
-        logger.warning("Model repeated the empty-response nudge again; treating the reply as empty")
+        logger.warning("Model echoed the empty-response nudge or its re-ask hint again; treating the reply as empty")
         return "empty"
     agent._nudge_echo_retried = True
     logger.warning("Model answered with the empty-response nudge (%d chars); asking it to reply", len(visible))

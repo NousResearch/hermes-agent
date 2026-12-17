@@ -266,7 +266,7 @@ async def test_a_bare_route_profile_routes_sends_to_beta_is_beta_history_not_def
 
 
 
-async def _post_cron(adapter, route, n=1):
+async def _post_cron(adapter, route, n=1, retry_after=None):
     """A GitHub-signed delivery to a ``cron_job`` route (its identity is the signed body)."""
     adapter._routes = {name: {"secret": "s", "prompt": "x", "cron_job": "count"} for name in ("nightly", "other")}
     body = json.dumps({"action": "opened", "n": n}).encode()
@@ -276,6 +276,8 @@ async def _post_cron(adapter, route, n=1):
                "X-GitHub-Delivery": "d-1", "X-GitHub-Event": "issues", "Content-Type": "application/json"}
     async with TestClient(TestServer(app)) as client:
         response = await client.post(f"/webhooks/{route}", data=body, headers=headers)
+        if retry_after is not None:
+            retry_after.append(response.headers.get("Retry-After"))
         return response.status, await response.json()
 
 
@@ -755,3 +757,37 @@ async def test_a_cron_start_the_store_cannot_record_spends_no_attempt_but_a_refu
     assert case == "locked_requester_gone" or first[0] == 503, first
     assert retried[0] == 202 and fired == ["count"] and admit.call_count == 1, retried
     assert not store._running and not store._live and not store._unreleased
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fence_up", ["at_entry", "while_marking_the_run"])
+async def test_a_cron_delivery_refused_by_the_drain_fence_claims_nothing_and_its_retry_runs_once(fence_up):
+    """A stop begins before a cron delivery's job is claimed: at the request, or while its run-start mark
+    is being written. It is refused retryably (503 + Retry-After) with nothing claimed, fired or held by
+    the drain, and its receipt claim is given back uncounted: with one attempt allowed, the retry after
+    the restart still runs the job exactly once."""
+    from gateway import cron_fire
+    fired, held = [], cron_fire.admissions_in_flight()
+    admit = MagicMock(return_value={"claimed": True, "job": {"id": "count"}})
+    with patch("tools.cronjob_tools.admit_job_for_event", admit), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}):
+        gateway = _gateway([], max_delivery_attempts=1)
+        runner, store = gateway.gateway_runner, gateway._receipts
+        runner._draining = fence_up == "at_entry"
+        start_run = store.start_run
+
+        def stop_begins_mid_mark(*args):
+            runner._draining = True
+            return start_run(*args)
+
+        with patch.object(store, "start_run", side_effect=stop_begins_mid_mark):
+            retry_after = []
+            status, _ = await _post_cron(gateway, "nightly", retry_after=retry_after)
+            await async_wait_until(lambda: not gateway._cron_deliveries and not store._live, timeout=10)
+        assert status == 503 and retry_after == ["60"] and not admit.called and fired == [], (status, fired)
+        assert cron_fire.admissions_in_flight() == held and not store._running
+        runner._draining = False  # the restarted gateway takes the producer's retry
+        retried = await _post_cron(gateway, "nightly")
+        await async_wait_until(lambda: not gateway._cron_deliveries and fired, timeout=10)
+    assert retried[0] == 202 and fired == ["count"], (retried, fired)

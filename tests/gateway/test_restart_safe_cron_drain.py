@@ -133,3 +133,22 @@ def test_graceful_restart_waits_for_scoped_agent_cron_worker(tmp_path, monkeypat
         scheduler.release_running_job(job["id"])
 
     assert observed == {"awaitable": 1, "restart_safe": 0, "drain_cron": 1}
+
+
+def test_restart_when_idle_waits_for_a_cron_fire_still_being_claimed(tmp_path, monkeypatch):
+    """A webhook ``cron_job`` delivery (or socket fire) holds its admission before the scheduler
+    registers its run. The restart-when-idle predicate must count that hold, or the cutover closes
+    admission and stops the gateway while the job is being claimed."""
+    from gateway import cron_fire, restart_when_idle
+
+    monkeypatch.setattr("cron.jobs.load_jobs", list)
+    runner, _ = make_restart_runner()
+    baseline = runner._awaitable_work_count()
+    release = cron_fire.hold_admission(runner)
+    try:
+        assert release is not None
+        assert runner._awaitable_work_count() == baseline + 1
+        assert restart_when_idle._idle(runner) is False
+    finally:
+        release()
+    assert runner._awaitable_work_count() == baseline

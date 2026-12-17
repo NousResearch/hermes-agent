@@ -80,15 +80,27 @@ def admissions_in_flight() -> int:
     return _ADMISSIONS.count()
 
 
-def hold_admission() -> Callable[[], None]:
+def refuses_new_fires(runner: Any) -> bool:
+    """The drain fence for fires taken outside the control socket: a stop or an external drain has
+    begun. A restart still waiting for idle keeps admitting (it serves normally until idle)."""
+    return runner is not None and any(
+        getattr(runner, flag, False) is True for flag in ("_draining", "_external_drain_active"))
+
+
+def hold_admission(runner: Any = None) -> Optional[Callable[[], None]]:
     """Count one fire admitted outside the control socket (a webhook ``cron_job`` delivery) from before
-    its claim until its run ends. Returns the release, which only its first call (any thread) spends."""
+    its claim until its run ends. Returns the release, which only its first call (any thread) spends,
+    or None (nothing held) once *runner*'s drain fence is up. The count is taken before the fence is
+    read, so a drain closing its fence after reading zero cannot miss a fire that passed the fence."""
     _ADMISSIONS.acquire()
     spent = threading.Lock()
 
     def release() -> None:
         if spent.acquire(blocking=False):
             _ADMISSIONS.release()
+    if refuses_new_fires(runner):
+        release()
+        return None
     return release
 
 

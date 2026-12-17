@@ -1517,18 +1517,17 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         restart-safe external worker (``_restart_safe_cron_count``), which outlives this process
         either way. Cron runs are counted per profile-scoped run by the scheduler, not by
         subtracting from the bare-ID active count: two profiles can run the same job ID, and one
-        excluded run must not hide the other.
+        excluded run must not hide the other. A fire still being claimed (socket or webhook
+        ``cron_job``) has no scheduler entry yet, so its admission hold counts too.
         """
         non_cron = (
-            self._running_agent_count()
-            + managed_turn_count(self)
-            + self._active_api_run_count()
-            + self._active_deferred_agent_worker_count()
+            self._running_agent_count() + managed_turn_count(self)
+            + self._active_api_run_count() + self._active_deferred_agent_worker_count()
         )
         return (
             max(0, non_cron - self._wedged_chat_agent_count())
             + _active_async_delegation_count()
-            + self._restart_wait_cron_counts()["awaitable"]
+            + self._restart_wait_cron_counts()["awaitable"] + self._cron_fire_admissions()
         )
 
     def _describe_active_work(self) -> list:

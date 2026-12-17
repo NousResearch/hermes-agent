@@ -219,6 +219,7 @@ def _json_error(message: str, status: int) -> web.Response:
 # lookup errors, pause reasons, or per-run prompt context to the producer.
 _CRON_JOB_UNAVAILABLE = "Cron job is not available"
 _CRON_TRIGGER_RETRY_AFTER = "60"
+_CRON_DRAIN_REFUSAL = "the gateway is draining; nothing ran and a retry is processed"
 # A repeat of a delivery whose first copy is still in flight: retry once that copy has settled.
 _IN_PROGRESS_RETRY_AFTER = "5"
 
@@ -837,6 +838,12 @@ class WebhookAdapter(BasePlatformAdapter):
                     delivery_id)
         accepted = web.json_response({"status": "accepted", "route": route_name, "cron_job": job_ref,  # ty: ignore[missing-union-attribute]
                                       "event": event_type, "delivery_id": delivery_id}, status=202)
+        release = cron_fire.hold_admission(self.gateway_runner)
+        if release is None:  # the drain fence is up: refused retryably, the claim given back uncounted
+            logger.info("[webhook] cron-trigger job=%s route=%s refused: the gateway is draining", job_ref, route_name)
+            if receipt.claim_row is not None:
+                await self._abandon_unrun(receipt, _CRON_DRAIN_REFUSAL)
+            return self._cron_trigger_unavailable()
         if receipt.claim_row is not None:  # the answer is filed before the run may overwrite it
             receipt.filed = asyncio.Event()
         # A worker, not this request, owns the delivery from the run-start mark on: a request cut
@@ -844,7 +851,6 @@ class WebhookAdapter(BasePlatformAdapter):
         # cron fire to the gateway's drain from this moment until its run ends (or it unwinds unrun).
         admission: asyncio.Future = asyncio.get_running_loop().create_future()
         requester_gone = asyncio.Event()
-        release = cron_fire.hold_admission()
         handoff = {"release": release, "detached": False}
         # Once admission claims the job, the 202 is true and the job runs exactly once.
         worker = self._start_untorn(self._own_cron_delivery(
@@ -899,6 +905,10 @@ class WebhookAdapter(BasePlatformAdapter):
                     self._receipts.abandon_run(row_id)
                     await self._abandon_unrun(receipt, "the request ended before cron admission; nothing ran")
                 return
+            elif cron_fire.refuses_new_fires(self.gateway_runner):  # a stop began while the run mark was written
+                if row_id is not None:
+                    self._receipts.abandon_run(row_id)
+                    await self._abandon_unrun(receipt, _CRON_DRAIN_REFUSAL)
             else:
                 claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
                 if claimed_job is None and row_id is not None:

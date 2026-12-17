@@ -57,12 +57,12 @@ export function useComposerDrop({
   const surfaceId = useComposerSurfaceId()
   const { t } = useI18n()
   const portal = usePortalShell()
-  const generation = useRef(0)
+  const generation = useRef({ pendingPastes: 0 })
 
   // File reads can span a chat, profile or queued draft change, including A → B → A.
   useLayoutEffect(() => {
     const invalidate = () => {
-      generation.current += 1
+      generation.current = { pendingPastes: 0 }
     }
     const offRoute = $activeGatewayRoute.listen(invalidate)
     // Two gateways can serve the same profile. Ignore window and log updates on the same connection.
@@ -129,7 +129,7 @@ export function useComposerDrop({
     }
   }
 
-  const ingestFiles = (candidates: DroppedFile[]) => {
+  const ingestFiles = async (candidates: DroppedFile[]) => {
     // In-app drags (project tree / gutter) are workspace-relative paths the
     // gateway resolves directly, so they stay inline @file:/@line: refs. OS
     // drops are absolute local paths a remote gateway can't read (and images
@@ -147,12 +147,12 @@ export function useComposerDrop({
       const started = generation.current
       const isCurrent = () => started === generation.current
 
-      void Promise.resolve(attach(osDrops, isCurrent)).then(attached => {
-        if (attached && isCurrent()) {
-          triggerHaptic('selection')
-          requestMainFocus()
-        }
-      })
+      const attached = await attach(osDrops, isCurrent)
+
+      if (attached && isCurrent()) {
+        triggerHaptic('selection')
+        requestMainFocus()
+      }
     }
   }
 
@@ -163,7 +163,7 @@ export function useComposerDrop({
 
     event.preventDefault()
     resetDragState()
-    ingestFiles(extractDroppedFiles(event.dataTransfer))
+    void ingestFiles(extractDroppedFiles(event.dataTransfer))
   }
 
   const pasteFiles = (files: DroppedFile[] | null) => {
@@ -182,7 +182,23 @@ export function useComposerDrop({
     }
 
     requestMainFocus()
-    ingestFiles(files)
+    // Enter can beat both the first chip and the next render. Overlapping pastes
+    // own their original draft's count even if another draft replaces it.
+    const draft = generation.current
+    draft.pendingPastes++
+    void ingestFiles(files).finally(() => {
+      draft.pendingPastes--
+    })
+
+    return true
+  }
+
+  const blockPendingPaste = () => {
+    if (!generation.current.pendingPastes) {
+      return false
+    }
+
+    notify({ id: 'composer-attaching', message: t.assistant.thread.attachingFile })
 
     return true
   }
@@ -224,10 +240,11 @@ export function useComposerDrop({
     event.stopPropagation()
     resetDragState()
 
-    ingestFiles(candidates)
+    void ingestFiles(candidates)
   }
 
   return {
+    blockPendingPaste,
     dragActive,
     handleDragEnter,
     handleDragLeave,

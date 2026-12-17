@@ -395,8 +395,8 @@ function canBrowseForwardHistory(sessionLoading: boolean, sessionId: null | stri
   return !sessionLoading && isBrowsingHistory(sessionId)
 }
 
-function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused: boolean): boolean {
-  return sessionLoading || enterLocked(disabled, replyPaused)
+function isEnterBlocked(sessionLoading: boolean, disabled: boolean, replyPaused: boolean, blockPendingPaste: () => boolean): boolean {
+  return sessionLoading || enterLocked(disabled, replyPaused) || blockPendingPaste()
 }
 
 function canEscapeHaltTurn(
@@ -617,7 +617,7 @@ export function ChatBar({
     deliverQueuedNow,
     drainNextQueued,
     editingQueuedPrompt,
-    exitQueuedEdit,
+    exitQueuedEdit: exitEdit,
     queueCurrentDraft,
     queueEdit,
     queueParked,
@@ -703,6 +703,15 @@ export function ChatBar({
     sessionId
   })
 
+  const drop = useComposerDrop({
+    cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
+    queueEntryId: queueEdit?.entryId,
+    sessionKey: activeQueueSessionKey
+  })
+  const { dragActive, handleDragEnter, handleDragLeave, handleDragOver, handleDrop } = drop
+  const { blockPendingPaste, handleFilePaste, handleInputDragOver, handleInputDrop } = drop
+  const exitQueuedEdit = (action: 'cancel' | 'save') => (action === 'cancel' || !blockPendingPaste()) && exitEdit(action)
+
   // The submit engine — the orchestration seam where draft + queue meet. Owns
   // the submit decision tree, the send-with-restore primitive, and steer.
   const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
@@ -712,6 +721,7 @@ export function ChatBar({
     activeQueueSessionKeyRef,
     attachments,
     backendTransition,
+    blockPendingPaste,
     busy,
     clearDraft,
     disabled,
@@ -1329,7 +1339,7 @@ export function ChatBar({
       const editorText = liveComposerDraft(editorRef.current, draftRef.current)
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
-      if (isEnterBlocked(sessionLoading, disabled, replyPaused)) {
+      if (isEnterBlocked(sessionLoading, disabled, replyPaused, blockPendingPaste)) {
         return
       }
 
@@ -1384,21 +1394,6 @@ export function ChatBar({
   }
 
   const handleEditorKeyUp = triggerKeyUpHandler(triggerKeyConsumedRef, refreshTrigger)
-
-  const {
-    dragActive,
-    handleDragEnter,
-    handleDragLeave,
-    handleDragOver,
-    handleDrop,
-    handleFilePaste,
-    handleInputDragOver,
-    handleInputDrop
-  } = useComposerDrop({
-    cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
-    queueEntryId: queueEdit?.entryId,
-    sessionKey: activeQueueSessionKey
-  })
 
   const {
     cancelDictation,

@@ -98,9 +98,11 @@ def _changed_request_fields(saved_json: str, retry_json: str) -> list[str]:
     if json.loads(saved_json) == fallback:
         return []
     # ``route_derived`` is the owner's provenance (the fields the route filled), not a field the
-    # client sent: naming it would send it chasing a value a retry cannot set.
+    # client sent: naming it would send it chasing a value a retry cannot set. An explicit ``null``
+    # differs from an omitted key (the policy keeps both), so absence is its own value.
+    missing = object()
     keys = sorted(key for key in set(saved) | set(retry)
-                  if key != 'route_derived' and saved.get(key) != retry.get(key))
+                  if key != 'route_derived' and saved.get(key, missing) != retry.get(key, missing))
     return keys or ['request']
 
 

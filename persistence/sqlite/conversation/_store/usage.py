@@ -15,11 +15,15 @@ def _token_update_sql(delta: bool) -> str:
     """``UPDATE sessions`` for one usage report: *delta* adds to the stored counters (CLI
     per-call path), otherwise sets them (gateway cumulative path). Cost/route columns
     COALESCE-fill either way (statement text is pinned by the SQL trace harness)."""
-    def add(col: str) -> str:  # "col + ?" / "COALESCE(col, 0) + ?" in delta mode, bare "?" otherwise
-        return f"{col} + ?" if delta else "?"
-    def add0(col: str) -> str:
+    def add0(col: str) -> str:  # "COALESCE(col, 0) + ?" in delta mode, bare "?" otherwise
         return f"COALESCE({col}, 0) + ?" if delta else "?"
-    counters = "".join(f"                   {c} = {add(c)},\n" for c in _TOKEN_COUNTERS)
+    # The token counters COALESCE-fill in delta mode like the cost/call columns below: a store whose
+    # ``sessions`` rows carry NULL counters (created before the columns had defaults — ALTER TABLE
+    # ADD COLUMN without DEFAULT, or an INSERT that never touched them) otherwise absorbs every
+    # delta into NULL and the session's token accounting stays empty for its whole life (#171539
+    # field report: zai/gateway session accumulated 199 api_calls while every token column stayed
+    # NULL, all usage landing only in the per-model ``session_model_usage`` attribution rows).
+    counters = "".join(f"                   {c} = {add0(c)},\n" for c in _TOKEN_COUNTERS)
     estimated = "COALESCE(estimated_cost_usd, 0) + COALESCE(?, 0)" if delta else "COALESCE(?, 0)"
     return (
         "UPDATE sessions SET\n" + counters

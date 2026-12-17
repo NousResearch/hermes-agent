@@ -257,4 +257,33 @@ describe('manual reconnect observability before boot completes or during a switc
     expect(manualSettled).toBe(true)
     expect($gatewayState.get()).toBe('open')
   })
+
+  it('manual reconnect reports a failed background dial it joins', async () => {
+    const desktop = fakeDesktop()
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    desktop.revalidateConnection.mockReturnValueOnce(revalidated.promise)
+    desktop.getConnection.mockRejectedValueOnce(new Error('backend unreachable'))
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+
+    let manualPromise!: Promise<void>
+    act(() => {
+      manualPromise = reconnectGateway()
+    })
+    const failure = expect(manualPromise).rejects.toThrow(/gateway is not connected/i)
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: false })
+      await vi.advanceTimersByTimeAsync(0)
+      await failure
+    })
+  })
 })

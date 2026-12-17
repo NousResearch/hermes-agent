@@ -1037,6 +1037,88 @@ json.dump(sorted(leaf_paths(DEFAULT_CONFIG)), sys.stdout, indent=2)
             echo "ok" > $out/result
           '';
 
+        # ── Activation works below stateDir as the service user ──────────
+        # The service user owns the tree below stateDir and can put a link
+        # anywhere in it. Activation runs as root on each rebuild. This VM
+        # check plants links as the service user, activates again, and proves
+        # that the files the links name did not change, and that a root-only
+        # environmentFile still reaches .env.
+        #
+        # The package is a stub: the check needs only the activation, and
+        # the stub keeps the real package out of the VM closure.
+        activation-as-service-user =
+          let
+            stubVenv = pkgs.runCommand "hermes-stub-venv" { } ''
+              mkdir -p $out/bin $out/lib/hermes_cli
+              touch $out/lib/hermes_cli/__init__.py
+              echo 'DEFAULT_CONFIG = {"_config_version": 1}' > $out/lib/hermes_cli/config_defaults.py
+              printf '#!${pkgs.runtimeShell}\nPYTHONPATH=%s exec ${pkgs.python3}/bin/python3 "$@"\n' $out/lib > $out/bin/python3
+              chmod +x $out/bin/python3
+            '';
+            stubPackage =
+              (pkgs.writeShellScriptBin "hermes" "exit 0").overrideAttrs (_: {
+                passthru.hermesVenv = stubVenv;
+              });
+          in
+          pkgs.testers.runNixOSTest {
+            name = "hermes-activation-as-service-user";
+            nodes.machine =
+              { lib, ... }:
+              {
+                imports = [ inputs.self.nixosModules.default ];
+                services.hermes-agent = {
+                  enable = true;
+                  package = stubPackage;
+                  settings.model.default = "test/model";
+                  environmentFiles = [ "/run/hermes-test/env" ];
+                  authFile = "/run/hermes-test/auth.json";
+                  workingDirectory = "/var/lib/hermes/workspace";
+                  documents."AGENTS.md" = "test document";
+                };
+                systemd.services.hermes-agent.wantedBy = lib.mkForce [ ];
+                # Named like the sops-nix snippet, so the module orders its
+                # setup after it. Both secrets are readable by root only.
+                system.activationScripts.setupSecrets.text = ''
+                  mkdir -p /run/hermes-test
+                  printf 'TEST_TOKEN=tok-TEST\n' > /run/hermes-test/env
+                  printf '{"probe": "auth"}\n' > /run/hermes-test/auth.json
+                  chmod 0400 /run/hermes-test/env /run/hermes-test/auth.json
+                '';
+              };
+            testScript = ''
+              machine.wait_for_unit("multi-user.target")
+              home = "/var/lib/hermes/.hermes"
+              machine.succeed("/run/current-system/activate >&2")
+              machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
+              machine.succeed(f"grep -q auth {home}/auth.json")
+              machine.succeed(f"rm {home}/auth.json")
+              machine.succeed("printf 'probe: original\\n' > /etc/hermes-probe && chmod 0644 /etc/hermes-probe")
+
+              probe = "stat -c '%U:%G %a' /etc /etc/shadow /etc/hermes-probe; cat /etc/hermes-probe"
+              before = machine.succeed(probe)
+              machine.succeed(
+                  "runuser -u hermes -- sh -c '"
+                  "mv /var/lib/hermes/workspace /var/lib/hermes/workspace.old"
+                  " && ln -s /etc /var/lib/hermes/workspace"
+                  f" && ln -s /etc/shadow {home}/x.db"
+                  f" && rm -f {home}/config.yaml && ln -s /etc/hermes-probe {home}/config.yaml"
+                  "'"
+              )
+              # A step that would reach through a link now fails as the
+              # service user, so the activation may report an error here.
+              print(machine.execute("/run/current-system/activate 2>&1")[1])
+              after = machine.succeed(probe)
+              assert before == after, f"activation changed files outside stateDir:\n{before}\n->\n{after}"
+              machine.succeed("test ! -e /etc/AGENTS.md")
+
+              machine.succeed(f"test -f {home}/config.yaml && ! test -L {home}/config.yaml")
+              machine.succeed(f"grep -q test/model {home}/config.yaml")
+              machine.succeed(f"grep -qx TEST_TOKEN=tok-TEST {home}/.env")
+              machine.succeed(f"test \"$(stat -c '%U %a' {home}/.env)\" = 'hermes 640'")
+              machine.succeed(f"grep -q auth {home}/auth.json")
+            '';
+          };
+
         # ── The command lines of the services ────────────────────────────
         # The modules build these command lines. This check runs each one
         # through the real parser of the CLI. A subcommand or a flag with a

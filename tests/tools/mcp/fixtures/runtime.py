@@ -10,6 +10,7 @@ from agent.secret_scope import is_multiplex_active, set_multiplex_active
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.waiting import wait_until
 from tools.mcp import models as mcp_models
+from tools.mcp import policy as mcp_policy
 from tools.mcp.auth.coordinator import reset_manager_for_tests
 from tools.mcp.manager import discover_mcp_tools
 from tools.mcp.models import get_runtime_store
@@ -41,6 +42,12 @@ def _clear_all() -> None:
         reset_osv_cache_for_tests()
     except Exception:
         pass
+    # The per-chat spend ledger is process-global and keyed by (server, session): a test that
+    # charges a server outside any session leaves its total for the next test reusing that name.
+    with mcp_policy._lock:
+        mcp_policy._spent.clear()
+        mcp_policy._ask_locks.clear()
+        mcp_policy._unscoped_moved_to = None
     store = get_runtime_store()
     with store.lock:
         for attr in (

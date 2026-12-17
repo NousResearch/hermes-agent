@@ -913,6 +913,22 @@ describe('choosing the machine a routine runs on', () => {
     $apiRequestScope.set({ connectionId: null, profile: null })
   })
 
+  it('keeps the template catalog and create request on the original machine after a window switch', async () => {
+    api.createCronJob.mockResolvedValue(brief)
+    renderPage()
+    const fields = within(await openNewRoutine())
+    await act(async () => $apiRequestScope.set({ connectionId: 'cloud', profile: 'default' }))
+    fireEvent.click(fields.getByRole('radio', { name: new RegExp(copy.template) }))
+    await fields.findByRole('button', { name: /Workday start reminder/ })
+    expect(api.getAutomationBlueprints).toHaveBeenLastCalledWith('default', 'studio')
+    fireEvent.click(fields.getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.change(fields.getByLabelText(copy.instruction), { target: { value: 'Stay on Studio' } })
+    fireEvent.click(fields.getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.cron.createAction })))
+    expect(api.createCronJob).toHaveBeenCalledWith(expect.anything(), { connectionId: 'studio', profile: 'default' })
+  })
+
   it('offers this machine and the signed-in others, and blocks Create until what the chosen one lacks is corrected', async () => {
     api.createCronJob.mockResolvedValue({ ...brief, id: 'job-remote', name: 'Workday start reminder' })
     renderPage()

@@ -40,6 +40,7 @@ import { jobIsScriptOnly } from '../cron/cron-job-model'
 
 import {
   blankDraft,
+  copyBlocked,
   copyPayload,
   createPayload,
   type DraftError,
@@ -69,15 +70,15 @@ function focusInvalidField(invalid: DraftError) {
   control?.focus()
 }
 
-/** A profile alias can be repointed without changing the selected machine's ID. `chosen` is the Run on
- *  machine (null: the one the page shows); a per-profile remote override applies only to the latter. */
+/** A profile alias or remote override can be repointed without changing the selected machine's ID.
+ *  Include both in the fingerprint even when the original machine is pinned explicitly. */
 function pausedTarget(source: RoutineSource, profile: string, chosen: null | string) {
   const connectionId = chosen ?? source.connectionId ?? ambientOwnerConnectionId() ?? null
   const backend = agentBackendProfile({ connectionId, profile }) ?? profile
   const connection = $connectionsRegistry.get()?.connections.find(row => row.id === connectionId)
-  const override = chosen || source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
+  const override = source.connectionId ? null : $profileRemoteOverrides.get()[profile]?.url
   const key = JSON.stringify([
-    connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
+    chosen, connectionId, connection?.url, connection?.host, connection?.port, connection?.user, override, profile, backend
   ])
 
   return key
@@ -253,11 +254,6 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   // A retry belongs to this draft on this machine, even if its text changes after a lost response.
   const [staged, setStaged] = useState<null | PausedAttempt>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const templates = useTemplates(
-    draft.connectionId ?? source.connectionId,
-    draft.profile,
-    !job && start === 'template' && !template
-  )
   const byMachine = useRef(new Map<null | string, Partial<RoutineDraft>>())
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
@@ -280,6 +276,11 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     }
   }
   const { copying, host } = runOn
+  // Null is a presentation choice (the sheet's original machine), not a floating request route.
+  const connectionId = draft.connectionId ?? source.connectionId ?? runOn.origin
+  const routed = { ...draft, connectionId }
+  const requestHost = () => draft.connectionId ?? (connectionId === ambientOwnerConnectionId() ? null : connectionId)
+  const templates = useTemplates(connectionId, draft.profile, choosing && !runOn.unavailable)
 
   const pickStart = (next: StartFrom) => {
     byMachine.current.clear()
@@ -304,17 +305,20 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     return source.mutate(async isCurrent => {
       // Editing never moves a routine: another machine gets a separate paused copy (persist forces the attempt).
       if (job && !copying) {
-        return updateCronJob(job.id, updatePayload(draft, job), source.scopeFor(job))
+        const owner = source.scopeFor(job)
+
+        return updateCronJob(job.id, updatePayload(draft, job), requestHost() ? { ...owner, connectionId } : owner)
       }
 
-      const scope = source.createScope(draft.profile, draft.connectionId)
+      const destination = requestHost()
+      const scope = source.createScope(draft.profile, destination)
       const body = job ? copyPayload(draft, job) : createPayload(draft)
 
       if (!attempt) {
         return createCronJob(body, scope)
       }
 
-      const resolved = await resolvePausedAttempt(attempt, source, draft, copy.pausedTargetChanged)
+      const resolved = await resolvePausedAttempt(attempt, source, destination ? routed : draft, copy.pausedTargetChanged)
 
       if (!isCurrent()) {
         return null
@@ -349,7 +353,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
     }
 
     const paused = requested || copying
-    const attempt = staged ?? (paused ? newPausedAttempt(source, draft) : null)
+    const attempt = staged ?? (paused ? newPausedAttempt(source, requestHost() ? routed : draft) : null)
     setStaged(attempt)
     setSaving(true)
     // Saved where the list had none: the first routine (`sticking`), counted under the consent and
@@ -360,13 +364,13 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       const saved = await save(attempt)
 
       if (saved && ownsSheet()) {
-        const here = draft.connectionId === null
+        const here = requestHost() === null
 
         if (here) {
           recordFirstRoutine?.('ia.sticking.first_routine')
         }
 
-        notify(savedNotice({ copy, draft, host: host?.label ?? '', job, locale, paused, saved, t }))
+        notify(savedNotice({ copy, draft: here ? draft : routed, host: host?.label ?? '', job, locale, paused, saved, t }))
         closeRoutineSheet()
 
         // A routine made on another machine is listed there, not on this page.
@@ -433,7 +437,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           {showFields && (
             <RoutineFields
               developer={developer}
-              draft={draft}
+              draft={connectionId && connectionId !== ambientOwnerConnectionId() ? routed : draft}
               error={error}
               job={job}
               set={patch => {
@@ -490,11 +494,7 @@ function MachineAndAgentFields({ draft, job, locked, runOn, set }: MachineAndAge
         copying={Boolean(job)}
         locked={locked}
         onChange={runOn.pick}
-        pinnedByScript={Boolean(
-          job?.script ||
-          (job && 'monitor_script' in job && job.monitor_script) ||
-          (job && 'monitor_url' in job && job.monitor_url)
-        )}
+        pinnedByScript={Boolean(job && copyBlocked(job))}
         value={draft.connectionId}
       />
       {(here ? agentChoice : (names?.length ?? 0) > 1) && (

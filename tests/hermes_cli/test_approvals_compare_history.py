@@ -83,6 +83,25 @@ def _seed(store, n, ts, command, result, session="s1"):
                    "timestamp": ts + 0.5})
 
 
+def test_compare_cold_history_does_not_initialize_the_profile(tmp_path, monkeypatch):
+    from hermes_cli.approvals_compare import compare_recent
+
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        seed_session(store, "s1", "cli")
+        _seed(store, 1, 2_000_000_000.0, "echo vault", json.dumps({
+            "status": "blocked", "error": "BLOCKED: Command denied by user."}))
+    cold = tmp_path / "cold"
+    cold.mkdir()
+    (cold / "config.yaml").write_text("approvals:\n  deny: ['*vault*']\n", encoding="utf-8")
+    (cold / "state.db").write_bytes((tmp_path / "state.db").read_bytes())
+    monkeypatch.setenv("HERMES_HOME", str(cold))
+    before = cold.stat().st_mode
+    result = compare_recent(cold / "state.db")
+    assert result["total"] == 1 and result["modes"]["off"]["block"] == 1
+    assert cold.stat().st_mode == before
+    assert {p.name for p in cold.iterdir()} <= {"config.yaml", "state.db", "state.db-wal", "state.db-shm"}
+
+
 def test_recent_decisions_newest_first_across_windows_and_rules_redacted(tmp_path, manual_gate):
     approved = json.dumps({"output": "", "exit_code": 0,
                            "approval": "Command required approval (x) and was approved by the user."})

@@ -24,6 +24,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Optional
 
+from hermes_cli.config_store import without_config_backups
 from hermes_cli.approvals_suggest import (
     _USER_APPROVED_NOTE,
     _bare_call_id,
@@ -97,6 +98,7 @@ def _resolve_commands(messages, candidates, scanned: dict) -> dict:
     return {key: cmd for key in candidates if (cmd := scanned[key[0]].get(key[1])) is not None}
 
 
+@without_config_backups()
 def recent_decisions(db_path: Optional[Path] = None, limit: int = DEFAULT_LIMIT) -> list[tuple[str, str]]:
     """Stream by decision time, resolving fixed-size batches until enough distinct calls match."""
     from persistence_assembly import open_persistence_reader
@@ -193,6 +195,7 @@ def _render_text(result: dict) -> None:
     print("  Nothing changes until you pick a mode: `hermes config set approvals.mode <mode>` or `/approvals <mode>`.")
 
 
+@without_config_backups()
 def compare_command(args) -> int:
     """Entry point for ``hermes approvals compare``."""
     db = getattr(args, "db", None)

@@ -314,7 +314,9 @@ def record_response_usage(
     # Cost delta = aggregator + MoA advisor cost (already priced per-advisor at each
     # advisor's own model rate), so state.db's estimated_cost_usd matches the folded
     # token counts.
-    _cost_delta = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    # Only the acting model’s estimate belongs on its receipt line. Session totals include advisors.
+    acting_cost = float(cost_result.amount_usd) if cost_result.amount_usd is not None else None
+    _cost_delta = acting_cost
     if _moa_ref_cost is not None:
         try:
             _moa_cost = float(_moa_ref_cost)
@@ -328,7 +330,7 @@ def record_response_usage(
     agent.session_cost_status = cost_result.status
     agent.session_cost_source = cost_result.source
     note_model_call(agent.session_id or "", kind="planner", model=str(_agg_cost_model or ""),
-                    base_url=str(_agg_cost_base_url or ""), ok=True, cost_usd=_cost_delta,
+                    base_url=str(_agg_cost_base_url or ""), ok=True, cost_usd=acting_cost,
                     cost_status=cost_result.status)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose

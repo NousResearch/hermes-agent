@@ -76,6 +76,11 @@ def test_failed_paid_attempt_stays_visible_without_a_charge_and_unrecorded_work_
                     cost_status="estimated")
     (step,) = receipt(sid).steps
     assert (step.calls, step.failed, round(step.cost_usd, 4)) == (1, 1, 0.0125)
+    assert "estimated" in "\n".join(receipt_lines(receipt(sid)))
+    # A loopback URL can be a proxy for a paid service. Its address says nothing about the bill.
+    proxy = _sid()
+    note_model_call(proxy, kind="planner", model="m", base_url=_ENDPOINTS["device"], ok=True)
+    assert "price unknown" in "\n".join(receipt_lines(receipt(proxy)))
 
     # A local-only session whose transcript holds turns this process never saw is not verified local.
     local = _sid()

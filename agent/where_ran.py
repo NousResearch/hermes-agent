@@ -305,11 +305,9 @@ def _charge(step: Step) -> str:
     if step.kind not in {"planner", "auxiliary", "subagent"} or not step.calls:
         return ""
     if step.cost_usd > 0:
-        return t("where_ran.charge_billed", cost=f"{step.cost_usd:.4f}")
+        return t("where_ran.charge_estimate", cost=f"{step.cost_usd:.4f}")
     if step.included:
         return t("where_ran.charge_included")
-    if step.place in {Place.DEVICE, Place.NETWORK}:
-        return t("where_ran.charge_none")
     return t("where_ran.charge_unknown")
 
 

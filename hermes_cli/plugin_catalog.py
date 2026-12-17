@@ -513,11 +513,21 @@ def _download_live_catalog(httpx: Any) -> bytes:
     failure: Exception = ValueError("live catalog: no URL configured")
     for url in LIVE_CATALOG_URLS:
         try:
-            return _download_from(httpx, url, deadline)
+            body = _download_from(httpx, url, deadline)
+            # A mirror answering 200 with a broken document must not stop the next URL being tried.
+            _check_live_payload(body)
+            return body
         except (httpx.HTTPError, OSError, ValueError, zlib.error) as exc:
             logger.debug("Plugin catalog: %s failed: %s", url, exc)
             failure = exc
     raise failure
+
+
+def _check_live_payload(body: bytes) -> None:
+    """Raise ValueError unless *body* is a catalog document: a JSON object with an ``entries`` list."""
+    data = json.loads(body)
+    if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
+        raise ValueError("unexpected live catalog payload")
 
 
 def _download_from(httpx: Any, url: str, deadline: float) -> bytes:

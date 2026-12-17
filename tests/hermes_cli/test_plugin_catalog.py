@@ -417,6 +417,28 @@ def test_the_cdn_mirror_is_read_first_and_the_docs_url_when_it_is_down(tmp_path,
     assert asked == ["hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com", "nousresearch.github.io"]
 
 
+@pytest.mark.parametrize("mirror_body", [b"{not json", b'{"items": []}'])
+def test_a_mirror_answering_200_with_a_broken_document_falls_back_to_the_docs_url(
+        tmp_path, monkeypatch, mirror_body):
+    """A 200 is not a catalog: an unusable document on the mirror must not hide the docs host's one."""
+    import httpx
+    cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
+    cache.unlink()
+    monkeypatch.setattr(pc, "LIVE_CATALOG_URLS", (
+        "https://hermes-assets.nousresearch.com/api/plugin-catalog.json",
+        "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"))
+    pages = "https://nousresearch.github.io/hermes-agent/docs/api/plugin-catalog.json"
+    docs = _redirecting_to(pages, {"entries": [_entry("from-docs")], "removed": []})
+
+    def handler(request):
+        if request.url.host == "hermes-assets.nousresearch.com":
+            return httpx.Response(200, content=mirror_body, headers={"content-type": "application/json"})
+        return docs(request)
+
+    _serve_with(monkeypatch, handler)
+    assert [e["name"] for e in pc.fetch_live_catalog(force=True)["entries"]] == ["from-docs"]
+
+
 def test_an_endless_body_stops_at_the_cap(tmp_path, monkeypatch):
     """The cap bounds what is read off the wire, not what is checked after buffering a whole body."""
     import httpx

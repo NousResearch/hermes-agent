@@ -928,3 +928,67 @@ def test_synthesized_run_for_unassigned_card_keeps_null_profile(kanban_home: Pat
             "SELECT profile, outcome FROM task_runs WHERE task_id = ? ORDER BY id DESC LIMIT 1", (tid,),
         ).fetchone()
         assert (run["outcome"], run["profile"]) == ("blocked", None)
+
+# ---------------------------------------------------------------------------
+# active_pr reference-citation fix: only open-report lines arm the guard
+# ---------------------------------------------------------------------------
+
+
+def test_active_pr_arms_on_open_report(kanban_home: Path) -> None:
+    """A comment that reports opening a PR on the same line as the URL arms."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="open report", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body="Opened https://github.com/example/repo/pull/123 for review.")
+        assert kbd.check_respawn_guard(conn, tid) == "active_pr"
+
+
+def test_active_pr_reference_verdict_quote_not_armed(kanban_home: Path) -> None:
+    """Reference citation A: review-verdict html_url quotation must not arm."""
+    body = "Review verdict wrapping these three (id 6086083256, state CHANGES_REQUESTED, html_url https://github.com/example/repo/pull/42#pullrequestreview-6086083256):"
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="verdict quote", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body=body)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_active_pr_reference_gate_venue_not_armed(kanban_home: Path) -> None:
+    """Reference citation B: gate-verdict venue/evidence link must not arm."""
+    body = "Etiquette venue PASS. Well-formed link (https://github.com/example/repo/pull/99#issuecomment-6256417049, verified live)."
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="gate venue", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body=body)
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_active_pr_handoff_lifts_open_report(kanban_home: Path) -> None:
+    """Handoff carve-out still lifts an armed open-report when reassigned."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="handoff lift", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body="Opened https://github.com/example/repo/pull/55 for review.")
+        _backdate_comments(conn, tid, seconds=60)
+        assert kb.assign_task(conn, tid, "closer") is True
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_active_pr_expiry_older_than_24h(kanban_home: Path) -> None:
+    """Armed comment older than 24h must not guard."""
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="expiry", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body="Published https://github.com/example/repo/pull/77 as PR")
+        with kb.write_txn(conn):
+            conn.execute("UPDATE task_comments SET created_at = created_at - ? WHERE task_id = ?", (86401, tid))
+        assert kbd.check_respawn_guard(conn, tid) is None
+
+
+def test_active_pr_negated_open_verb_not_armed(kanban_home: Path) -> None:
+    """Negated participle on URL line must not arm."""
+    body = (
+        "the markdown link to comment 6256417049 "
+        "(https://github.com/example/repo/pull/10#issuecomment-6256417049 is gone. "
+        "Patch-to-spec FAILS: 'B vs C' is unanchored jargon to anyone who "
+        "hasn't opened the 2026-10-18 comment."
+    )
+    with kbc.connect() as conn:
+        tid = kb.create_task(conn, title="negated open verb", assignee="worker")
+        kb.add_comment(conn, tid, author="worker", body=body)
+        assert kbd.check_respawn_guard(conn, tid) is None

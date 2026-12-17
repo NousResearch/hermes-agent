@@ -3875,6 +3875,7 @@ export const jaOverrides = {
       refresh: '更新',
       moreActions: 'その他のアクション',
       branchNewChat: '新しいチャットでブランチ',
+      forkInWorktree: '新しいワークツリーでフォーク',
       react: 'リアクション',
       dismissError: 'エラーを閉じる',
       errorGenericProvider: 'AI サービス',
@@ -4244,6 +4245,10 @@ export const jaOverrides = {
     branchHistoryUnreadable: 'チャットの保存済み履歴を読み込めなかったため、このターンはブランチされませんでした。もう一度お試しください。',
     branchTitle: n => `下書き: ブランチ #${n}`,
     branchFailed: 'ブランチに失敗しました',
+    forkWorktreeDone: '新しいワークツリーにフォークしました',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `会話: この返信まで。コード: ${base ? `${base} @ ` : ''}${sha}（その返信時点ではなく、現在チェックアウトされているコミット）、新しいブランチ ${branch}。${dirty ? 'コミットされていない変更は元のフォルダーに残っています。' : ''}`,
+    forkWorktreeNeedsLiveChat: 'ワークツリーにフォークする前にチャットを開いてください。',
     deleteFailed: '削除に失敗しました',
     archived: 'アーカイブしました',
     archiveFailed: 'アーカイブに失敗しました',

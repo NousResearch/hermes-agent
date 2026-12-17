@@ -794,8 +794,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   const composer = useComposerActions({ activeSessionId, currentCwd, requestGateway })
 
   const branchInNewChat = useCallback(
-    async (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
-      const branched = await branchCurrentSession(messageId, target, historyRowId)
+    async (messageId?: string, target?: BranchTarget, historyRowId?: null | number, worktree?: boolean) => {
+      const branched = await branchCurrentSession(messageId, target, historyRowId, worktree)
 
       if (branched) {
         await refreshSessions().catch(() => undefined)
@@ -1124,7 +1124,8 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     onAttachDroppedItems: composer.attachDroppedItems,
     onAttachImageBlob: composer.attachImageBlob,
     onAttachPastedText: composer.attachPastedText,
-    onBranchInNewChat: (messageId, historyRowId) => void branchInNewChat(messageId, undefined, historyRowId),
+    onBranchInNewChat: (messageId, historyRowId, worktree) =>
+      void branchInNewChat(messageId, undefined, historyRowId, worktree),
     onBranchSession: (sessionId, profile, row) => void branchStoredSession(sessionId, profile, row),
     onCancel: cancelRun,
     onDeleteSelectedSession: () => {

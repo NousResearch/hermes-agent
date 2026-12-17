@@ -5364,6 +5364,7 @@ export const esOverrides = {
       refresh: 'Actualizar',
       moreActions: 'Más acciones',
       branchNewChat: 'Ramificar en chat nuevo',
+      forkInWorktree: 'Bifurcar en un nuevo worktree',
       react: 'Reaccionar',
       dismissError: 'Descartar error',
       responseContinuing: 'Continuando…',
@@ -5962,6 +5963,10 @@ export const esOverrides = {
     branchHistoryUnreadable: 'No se pudo leer el historial guardado del chat, así que este turno no se ramificó. Inténtalo de nuevo.',
     branchTitle: n => `Borrador: rama n.º ${n}`,
     branchFailed: 'No se pudo ramificar',
+    forkWorktreeDone: 'Bifurcado en un nuevo worktree',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `Conversación: hasta esta respuesta. Código: ${base ? `${base} @ ` : ''}${sha}, el commit extraído ahora (no el código de esa respuesta), en la nueva rama ${branch}.${dirty ? ' Los cambios sin confirmar se quedaron en la carpeta original.' : ''}`,
+    forkWorktreeNeedsLiveChat: 'Abre el chat antes de bifurcarlo en un worktree.',
     deleteFailed: 'No se pudo eliminar',
     archived: 'Archivado',
     archiveFailed: 'No se pudo archivar',

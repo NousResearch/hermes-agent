@@ -3805,6 +3805,7 @@ export interface SessionBranchParams {
   name?: string | null
   count?: number | null
   idempotency_key?: string | null
+  worktree?: boolean | null
 }
 export interface SessionBranchResult {
   session_id: string
@@ -3814,6 +3815,15 @@ export interface SessionBranchResult {
   message_count: number
   messages: TranscriptMessage[]
   info: SessionLiveInfo
+  worktree?: BranchWorktree | null
+}
+export interface BranchWorktree {
+  path: string
+  cwd: string
+  branch: string
+  base_sha: string
+  source_branch?: string | null
+  dirty: boolean
 }
 export interface SessionBranchWholeParams {
   session_id: string

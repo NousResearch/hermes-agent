@@ -55,7 +55,7 @@ import {
   resolveActiveSourceOwnerRoute,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
-import { projectProfile, resolveNewSessionCwd } from '@/store/projects'
+import { projectProfile, refreshWorktrees, resolveNewSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
 import { clearStoredTranscriptReadOnly, markStoredTranscriptReadOnly } from '@/store/read-only-transcript'
 import {
@@ -2434,7 +2434,8 @@ export function useSessionActions({
       profile?: null | string,
       branchCount?: number,
       ownerRoute?: SessionOwnerRoute,
-      idempotencyKey?: string
+      idempotencyKey?: string,
+      worktree?: boolean
     ): Promise<boolean> => {
       creatingSessionRef.current = true
 
@@ -2497,7 +2498,14 @@ export function useSessionActions({
             idempotency_key: key,
             ...(branchCount !== undefined
               ? { count: branchCount, through_message_id: branchThroughRowId(branchMessages) }
-              : {})
+              : {}),
+            // The child's own checkout: the backend makes it BEFORE the child and refuses the
+            // branch when it can't, so a failed checkout never leaves a fork writing in this folder.
+            ...(worktree ? { worktree: true } : {})
+          }
+
+          if (worktree && !sourceSessionId) {
+            throw new Error(copy.forkWorktreeNeedsLiveChat)
           }
 
           const createParams = {
@@ -2514,7 +2522,7 @@ export function useSessionActions({
           createFlight = (
             sourceSessionId
               ? requestBranchGateway<SessionCreateResponse>(
-                  branchCount === undefined ? 'session.branch_whole' : 'session.branch',
+                  branchCount === undefined && !worktree ? 'session.branch_whole' : 'session.branch',
                   branchParams
                 ).catch(err => {
                   if (!isMissingRpcMethod(err)) {
@@ -2655,6 +2663,17 @@ export function useSessionActions({
         branchCreateFlightsRef.current.delete(createKey)
         broadcastSessionsChanged()
 
+        if (branched.worktree) {
+          const tree = branched.worktree
+
+          refreshWorktrees()
+          notify({
+            kind: 'success',
+            title: copy.forkWorktreeDone,
+            message: copy.forkWorktreeDetail(tree.branch, tree.source_branch ?? null, tree.base_sha.slice(0, 7), tree.dirty)
+          })
+        }
+
         return true
       } catch (err) {
         // Navigate throw or earlier failure after arming pending — never leave
@@ -2677,7 +2696,8 @@ export function useSessionActions({
                 profile,
                 branchCount,
                 ownerRoute,
-                key
+                key,
+                worktree
               )
             }
           }
@@ -2716,7 +2736,8 @@ export function useSessionActions({
       messages,
       owner,
       runtimeId,
-      storedSessionId
+      storedSessionId,
+      worktree
     }: BranchLoadedSessionOptions) => {
       if (!runtimeId) {
         notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNeedsChat })
@@ -2797,7 +2818,9 @@ export function useSessionActions({
         cwd?.trim(),
         profile,
         messageId ? branchMessages.length : undefined,
-        ownerRoute
+        ownerRoute,
+        undefined,
+        worktree
       )
     },
     [copy, forkBranch]
@@ -2809,7 +2832,7 @@ export function useSessionActions({
   // chat (often another profile); without it the fork copied the wrong history
   // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
+    (messageId?: string, target?: BranchTarget, historyRowId?: null | number, worktree?: boolean) => {
       if (target && target.runtimeId !== activeSessionIdRef.current) {
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
@@ -2821,7 +2844,8 @@ export function useSessionActions({
           messages: state?.messages ?? [],
           owner: target.owner,
           runtimeId: target.runtimeId,
-          storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null
+          storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null,
+          worktree
         })
       }
 
@@ -2850,7 +2874,8 @@ export function useSessionActions({
         messageId,
         messages: $messages.get(),
         runtimeId,
-        storedSessionId
+        storedSessionId,
+        worktree
       })
     },
     [

@@ -70,7 +70,15 @@ function row(id: string, profile: string): SessionInfo {
 
 type ExecuteSlash = ReturnType<typeof usePromptActions>['executeSlashCommand']
 
-function TwoPaneHarness({ onReady }: { onReady: (execute: ExecuteSlash) => void }) {
+type BranchCurrent = ReturnType<typeof useSessionActions>['branchCurrentSession']
+
+function TwoPaneHarness({
+  onReady,
+  onSessions
+}: {
+  onReady: (execute: ExecuteSlash) => void
+  onSessions?: (branch: BranchCurrent) => void
+}) {
   const ref = <T,>(value: T): MutableRefObject<T> => ({ current: value })
   // The route primary (right pane) is chat B.
   const activeSessionIdRef = ref<string | null>('live-B')
@@ -134,7 +142,8 @@ function TwoPaneHarness({ onReady }: { onReady: (execute: ExecuteSlash) => void 
 
   useEffect(() => {
     onReady(prompt.executeSlashCommand)
-  }, [onReady, prompt.executeSlashCommand])
+    onSessions?.(sessions.branchCurrentSession)
+  }, [onReady, onSessions, prompt.executeSlashCommand, sessions.branchCurrentSession])
 
   return null
 }
@@ -146,7 +155,8 @@ function branchCalls() {
     .map(([connectionId, profile, , params]) => ({
       connectionId,
       profile,
-      session_id: (params as Record<string, unknown>).session_id
+      session_id: (params as Record<string, unknown>).session_id,
+      ...((params as Record<string, unknown>).worktree ? { worktree: true } : {})
     }))
 }
 
@@ -209,6 +219,42 @@ describe('/branch from a split pane', () => {
     })
 
     expect(branchCalls()).toEqual([{ connectionId: 'remote-box', profile: 'default', session_id: 'rt-A' }])
+  })
+
+  // "Fork into new worktree": the request asks the owner for the child's own checkout, and the
+  // notice keeps the transcript cutoff apart from the commit the code came from.
+  it('asks for a worktree and names the commit the fork starts from', async () => {
+    const { $notifications } = await import('@/store/notifications')
+    setSessions([row('stored-B', 'bot'), row('stored-A', 'default')])
+    vi.mocked(requestGatewayForAgent).mockImplementation((async (_c: string, _p: string, method: string) =>
+      method === 'session.branch'
+        ? {
+            session_id: 'child-rt',
+            stored_session_id: 'child-stored',
+            message_count: 2,
+            worktree: {
+              branch: 'hermes/fork-1',
+              base_sha: '0123456789abcdef',
+              cwd: '/work/a/.worktrees/fork-1',
+              dirty: true,
+              path: '/work/a/.worktrees/fork-1',
+              source_branch: 'main'
+            }
+          }
+        : {}) as never)
+    let branch: BranchCurrent | null = null
+    render(<TwoPaneHarness onReady={() => undefined} onSessions={fn => (branch = fn)} />)
+    await waitFor(() => expect(branch).not.toBeNull())
+
+    await act(async () => {
+      await branch!(undefined, { runtimeId: 'rt-A', storedSessionId: 'stored-A' }, undefined, true)
+    })
+
+    expect(branchCalls()).toEqual([{ connectionId: 'local', profile: 'default', session_id: 'rt-A', worktree: true }])
+    const notice = $notifications.get().find(n => n.title === 'Forked into a new worktree')
+    expect(notice?.message).toContain('main @ 0123456')
+    expect(notice?.message).toContain('not the code as of that reply')
+    expect(notice?.message).toContain('Uncommitted edits stayed in the original folder')
   })
 
   it('still forks the route primary when its own composer sends /branch', async () => {

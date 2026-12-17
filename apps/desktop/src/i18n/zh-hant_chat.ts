@@ -521,6 +521,10 @@ export const zhHantChat = {
     branchHistoryUnreadable: '無法讀取聊天的已儲存紀錄，因此未能分支此輪對話。請再試一次。',
     branchTitle: n => `草稿：分支 #${n}`,
     branchFailed: '分支失敗',
+    forkWorktreeDone: '已分叉到新工作樹',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `對話：截至此回覆。程式碼：${base ? `${base} @ ` : ''}${sha}，即目前檢出的提交（而非該回覆時的程式碼），位於新分支 ${branch}。${dirty ? '未提交的變更保留在原資料夾中。' : ''}`,
+    forkWorktreeNeedsLiveChat: '請先開啟對話，再將其分叉到工作樹。',
     deleteFailed: '刪除失敗',
     archived: '已封存',
     archiveFailed: '封存失敗',

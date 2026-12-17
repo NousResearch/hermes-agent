@@ -5389,6 +5389,7 @@ export const frOverrides = {
       refresh: 'Actualiser',
       moreActions: "Plus d'actions",
       branchNewChat: 'Créer une branche dans une nouvelle conversation',
+      forkInWorktree: 'Bifurquer dans un nouveau worktree',
       react: 'Réagir',
       dismissError: "Ignorer l'erreur",
       responseContinuing: 'Reprise en cours…',
@@ -5988,6 +5989,10 @@ export const frOverrides = {
     branchHistoryUnreadable: 'L\'historique enregistré de la discussion n\'a pas pu être lu, la branche n\'a donc pas été créée. Réessayez.',
     branchTitle: n => `Brouillon : branche nº${n}`,
     branchFailed: 'Échec de la création de la branche',
+    forkWorktreeDone: 'Bifurqué dans un nouveau worktree',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `Conversation : jusqu’à cette réponse. Code : ${base ? `${base} @ ` : ''}${sha}, le commit extrait maintenant (pas le code de cette réponse), sur la nouvelle branche ${branch}.${dirty ? ' Les modifications non validées sont restées dans le dossier d’origine.' : ''}`,
+    forkWorktreeNeedsLiveChat: 'Ouvrez la conversation avant de la bifurquer dans un worktree.',
     deleteFailed: 'Échec de la suppression',
     archived: 'Archivé',
     archiveFailed: "Échec de l'archivage",

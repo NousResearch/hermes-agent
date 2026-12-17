@@ -48,7 +48,7 @@ interface ThreadProps {
   intro?: IntroProps
   loading?: ThreadLoadingState
   /** `historyRowId` is set for a bubble on a history page: see historyBranchRowId. */
-  onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
+  onBranchInNewChat?: (messageId: string, historyRowId?: null | number, worktree?: boolean) => void
   onCancel?: () => Promise<void> | void
   onDismissError?: (messageId: string) => void
   onRestoreToMessage?: (messageId: string, target?: RestoreMessageTarget) => Promise<void> | void
@@ -181,13 +181,13 @@ export const Thread = memo(function Thread({
         <AssistantMessage
           onBranchInNewChat={
             hasBranchInNewChat
-              ? messageId => {
+              ? (messageId, worktree) => {
                   const { historyPage, onBranchInNewChat: branch } = callbacksRef.current
 
                   if (historyPage) {
-                    branch?.(messageId, historyBranchRowId(historyPage, messageId))
+                    branch?.(messageId, historyBranchRowId(historyPage, messageId), worktree)
                   } else {
-                    branch?.(messageId)
+                    branch?.(messageId, undefined, worktree)
                   }
                 }
               : undefined

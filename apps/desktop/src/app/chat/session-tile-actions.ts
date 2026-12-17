@@ -878,12 +878,13 @@ export function useSessionTileActions({ requestGateway, runtimeId, scope, stored
   )
 
   const branchInNewChat = useCallback(
-    (messageId: string, historyRowId?: null | number) =>
+    (messageId: string, historyRowId?: null | number, worktree?: boolean) =>
       sessionTileDelegate()?.branchSessionAtMessage(
         storedIdRef.current,
         runtimeIdRef.current,
         messageId,
-        historyRowId
+        historyRowId,
+        worktree
       ) ?? Promise.resolve(false),
     []
   )

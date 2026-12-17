@@ -24,9 +24,12 @@ def _visible_branch_history(messages) -> list:
             and _coerce_message_text(message.get("content")).strip()]
 
 
-def _build_branch_agent(session: dict, new_sid: str, new_key: str, history: list, source: str):
+def _build_branch_agent(session: dict, new_sid: str, new_key: str, history: list, source: str,
+                        cwd: str | None = None):
     """Build + register the branched agent in the parent's profile; the DEDICATED db handle is ours until
-    ``_transfer_db_to_agent`` (released here on failure)."""
+    ``_transfer_db_to_agent`` (released here on failure). *cwd*: a fork's own checkout (explicit)."""
+    explicit_cwd = bool(cwd) or bool(session.get("explicit_cwd"))
+    cwd = cwd or _session_cwd(session)
     parent_home = session.get("profile_home")
     parent_user_id = _session_auth_user_id(session)
     branch_db, branch_owns_db = _profile_session_db(parent_home) if parent_home else (None, False)
@@ -35,12 +38,13 @@ def _build_branch_agent(session: dict, new_sid: str, new_key: str, history: list
         with _profile_build_scope(parent_home):
             agent = _make_agent_in_context(new_sid, new_key, session_db=branch_db, persistence=branch_persistence,
                                            platform_override=source,
-                                           cwd_override=_session_cwd(session),
-                                           context_cwd_is_launch_artifact=_context_cwd_is_launch_artifact(session),
+                                           cwd_override=cwd,
+                                           context_cwd_is_launch_artifact=(not explicit_cwd
+                                                                           and _context_cwd_is_launch_artifact(session)),
                                            auth_user_id=parent_user_id)
             _init_session(new_sid, new_key, agent, list(history), cols=session.get("cols", 80),
-                          cwd=_session_cwd(session), session_db=branch_db, source=source, profile_home=parent_home,
-                          explicit_cwd=bool(session.get("explicit_cwd")))
+                          cwd=cwd, session_db=branch_db, source=source, profile_home=parent_home,
+                          explicit_cwd=explicit_cwd)
             _transfer_db_to_agent(agent, branch_db)
             branch_owns_db, branch_persistence = False, None
         if new_sid in _sessions:
@@ -112,21 +116,31 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
         if isinstance(count := params.get("count"), int) and count > 0:
             history = history[:count]
         new_key, new_sid, source = _new_session_key(), uuid.uuid4().hex[:8], _session_source(session)
+        fork = None
+        if params.get("worktree"):
+            fork, err = _branch_fork_worktree(rid, session, new_sid)
+            if err:
+                return err
         try:
             title = params.get("name", "") or _branch_title(db, old_key)
             home = session.get("profile_home")
             _persist_branch(db, new_key, old_key, title, history, source=source,
-                            cwd=None if _is_remote_launch_cwd(session) else _session_cwd(session),
+                            cwd=fork["cwd"] if fork else None if _is_remote_launch_cwd(session) else _session_cwd(session),
                             profile_name=profile_name_for_home(home) or _current_profile_name(),
                             model=_session_default_route(session)[0], copy_fields=_BRANCH_COPY_FIELDS,
                             title_source="user" if params.get("name") else "derived",
                             user_id=_session_auth_user_id(session))
         except Exception as e:
+            _drop_fork_worktree(fork)
             return _err(rid, 5008, f"branch failed: {e}")
     try:
-        agent = _build_branch_agent(session, new_sid, new_key, history, source)
+        agent = _build_branch_agent(session, new_sid, new_key, history, source, cwd=fork and fork["cwd"])
     except Exception as e:
+        # The stored row is already written with the fork's checkout as its cwd: keep that tree so a
+        # resume of the row opens there, never in the parent's folder.
         return _err(rid, 5000, f"agent init failed on branch: {e}")
+    if fork and new_sid in _sessions:
+        _sessions[new_sid]["fork_worktree"] = fork
     if idem_key is not None:
         with _sessions_lock:
             _idempotency_keys[idem_key] = (new_sid, time.time())
@@ -136,11 +150,35 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
                 _sessions[new_sid]["branch_title"] = title
     response = {"session_id": new_sid, "stored_session_id": new_key, "title": title, "parent": old_key,
                 "message_count": len(history), "info": _session_info(agent, _sessions.get(new_sid))}
+    if fork:
+        response["worktree"] = _fork_worktree_info(fork)
     if omit_messages:
         response["messages_omitted"] = True
     else:
         response["messages"] = _history_to_messages(history, profile_home=session.get("profile_home"))
     return _ok(rid, response)
+
+
+def _branch_fork_worktree(rid, session: dict, new_sid: str):
+    """The fork's own checkout of the parent's exact commit -> ``(fork, None)``, or ``(None, error)`` BEFORE any
+    child exists: a fork that cannot get its checkout is refused, never created writing in the parent's folder."""
+    if _session_uses_compute_host(session) or _is_remote_launch_cwd(session):
+        return None, _err(rid, 4095, "this chat's folder is not on this computer, so it can't be forked into a worktree")
+    from hermes_cli.worktree_ops import fork_worktree_at
+    try:
+        return fork_worktree_at(_session_cwd(session), f"fork-{new_sid}"), None
+    except Exception as e:
+        return None, _err(rid, 4095, f"couldn't create a worktree, so no fork was made: {e}")
+
+
+def _drop_fork_worktree(fork: dict | None) -> None:
+    if fork:
+        from hermes_cli.worktree_ops import remove_fork_worktree
+        remove_fork_worktree(fork)
+
+
+def _fork_worktree_info(fork: dict) -> dict:
+    return {key: fork[key] for key in ("path", "cwd", "branch", "base_sha", "source_branch", "dirty")}
 
 
 def _branch_idempotent_hit(existing_sid: str, session: dict, omit_messages: bool) -> dict:
@@ -151,6 +189,8 @@ def _branch_idempotent_hit(existing_sid: str, session: dict, omit_messages: bool
                 "title": session.get("branch_title") or _branch_title_for(session),
                 "parent": session.get("parent_session_id"), "message_count": len(history),
                 "info": _fallback_session_info(session)}
+    if fork := session.get("fork_worktree"):
+        response["worktree"] = _fork_worktree_info(fork)
     if omit_messages:
         response["messages_omitted"] = True
     else:

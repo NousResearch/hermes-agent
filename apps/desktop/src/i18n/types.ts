@@ -4351,6 +4351,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       refresh: string
       moreActions: string
       branchNewChat: string
+      forkInWorktree: string
       react: string
       dismissError: string
       /** A reply paused for an automatic continuation (store/paused-replies.ts). */
@@ -4689,6 +4690,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     branchHistoryUnreadable: string
     branchTitle: (n: number) => string
     branchFailed: string
+    forkWorktreeDone: string
+    forkWorktreeDetail: (branch: string, base: null | string, sha: string, dirty: boolean) => string
+    forkWorktreeNeedsLiveChat: string
     deleteFailed: string
     archived: string
     archiveFailed: string

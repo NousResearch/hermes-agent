@@ -475,6 +475,58 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     return {"path": str(wt_path), "branch": branch_name, "repo_root": repo_root, "base": base_ref}
 
 
+def fork_worktree_at(cwd: str, name: str) -> dict:
+    """Check out the exact commit *cwd* has checked out in a new ``.worktrees/<name>`` tree.
+
+    -> ``{path, cwd, branch, repo_root, base_sha, source_branch, dirty}``; ``cwd`` keeps the
+    subdirectory *cwd* sat in. Raises ``RuntimeError`` with a user-facing reason and never falls
+    back to another base: a forked chat must start from the code its user was looking at, and a
+    failure must not leave the fork writing in the original checkout. Uncommitted edits are not
+    copied (``dirty`` says there were some).
+    """
+    git, env = workspace_git(cwd, worktree_add=True) or (None, None)
+    if env is None:
+        raise RuntimeError("this folder is not a git repository Hermes can branch from")
+
+    def out(*args):
+        result = _git(list(args), cwd, timeout=15, stdin=subprocess.DEVNULL, env=env, executable=git)
+        return result.stdout.strip() if result.returncode == 0 else None
+
+    top, sha = out("rev-parse", "--show-toplevel"), out("rev-parse", "--verify", "-q", "HEAD^{commit}")
+    common = out("rev-parse", "--path-format=absolute", "--git-common-dir")
+    if not (top and sha and common):
+        raise RuntimeError("this folder is not a git repository with a commit to branch from")
+    repo_root = str(Path(common).parent)
+    wt_path = Path(repo_root) / ".worktrees" / name
+    if wt_path.exists():
+        raise RuntimeError(f"{wt_path} already exists")
+    branch = f"hermes/{name}"
+    wt_path.parent.mkdir(parents=True, exist_ok=True)
+    _ensure_worktrees_gitignored(repo_root)
+    try:
+        result = _git(["worktree", "add", "-b", branch, str(wt_path), sha], repo_root, timeout=120,
+                      stdin=subprocess.DEVNULL, env=env, executable=git)
+    except Exception as e:
+        result = None
+        reason = str(e)
+    if result is None or result.returncode != 0:
+        _cleanup_failed_worktree_add(repo_root, wt_path, branch)
+        raise RuntimeError((result.stderr.strip() if result is not None else reason) or "git worktree add failed")
+    _copy_worktree_includes(repo_root, wt_path)
+    from hermes_cli.worktree_registry import record_worktree_repo
+    record_worktree_repo(repo_root)
+    rel = os.path.relpath(os.path.realpath(cwd), os.path.realpath(top))
+    child_cwd = wt_path / rel if rel != "." and (wt_path / rel).is_dir() else wt_path
+    return {"path": str(wt_path), "cwd": str(child_cwd), "branch": branch, "repo_root": repo_root,
+            "base_sha": sha, "source_branch": out("symbolic-ref", "--short", "-q", "HEAD"),
+            "dirty": bool(out("status", "--porcelain", "--untracked-files=no"))}
+
+
+def remove_fork_worktree(fork: dict) -> None:
+    """Undo :func:`fork_worktree_at` when the chat it was made for could not be created (fail-soft)."""
+    _cleanup_failed_worktree_add(fork["repo_root"], Path(fork["path"]), fork["branch"])
+
+
 _REMOTE_TRUNK_CANDIDATES = ("origin/HEAD", "origin/main", "origin/master")
 _LOCAL_TRUNK_CANDIDATES = ("main", "master")
 

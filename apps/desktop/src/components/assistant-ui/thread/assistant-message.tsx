@@ -79,6 +79,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import {
   AudioLines,
   CheckCircle2,
+  GitBranchIcon,
   GitForkIcon,
   Loader2Icon,
   MoreHorizontal,
@@ -135,11 +136,11 @@ interface MessageActionProps {
   /** True when the response group carries more than one text-bearing reply, so
    *  the current-reply and full-response scopes actually differ. */
   fullResponseAvailable: boolean
-  onBranchInNewChat?: (messageId: string) => void
+  onBranchInNewChat?: (messageId: string, worktree?: boolean) => void
 }
 
 interface AssistantMessageProps {
-  onBranchInNewChat?: (messageId: string) => void
+  onBranchInNewChat?: (messageId: string, worktree?: boolean) => void
   onDismissError?: (messageId: string) => void
 }
 
@@ -1521,6 +1522,14 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
       }
     : undefined
 
+  // The same fork, into its own git worktree of the commit this chat has checked out now.
+  const forkInWorktree = onBranchInNewChat
+    ? () => {
+        triggerHaptic('selection')
+        onBranchInNewChat(messageId, true)
+      }
+    : undefined
+
   const copyButton = (
     <CopyButton
       appearance="icon"
@@ -1563,6 +1572,11 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
               <GitForkIcon className="size-3.5" />
             </TooltipIconButton>
           )}
+          {forkInWorktree && (
+            <TooltipIconButton onClick={forkInWorktree} tooltip={copy.forkInWorktree}>
+              <GitBranchIcon className="size-3.5" />
+            </TooltipIconButton>
+          )}
           {copyButton}
           {fullResponseAvailable && (
             <CopyButton appearance="icon" buttonSize="icon" label={copy.copyFullResponse} text={getFullResponseText} />
@@ -1587,6 +1601,13 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
                       key: 'branch',
                       label: copy.branchNewChat,
                       onSelect: branchInNewChat
+                    })}
+                  {forkInWorktree &&
+                    renderActionItem(kit, {
+                      iconNode: <GitBranchIcon className="size-3.5" />,
+                      key: 'fork-worktree',
+                      label: copy.forkInWorktree,
+                      onSelect: forkInWorktree
                     })}
                   {fullResponseAvailable && (
                     <CopyButton

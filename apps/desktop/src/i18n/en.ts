@@ -4901,6 +4901,7 @@ export const en: Translations = {
       refresh: 'Refresh',
       moreActions: 'More actions',
       branchNewChat: 'Branch in new chat',
+      forkInWorktree: 'Fork into new worktree',
       react: 'React',
       dismissError: 'Dismiss error',
       responseContinuing: 'Continuing…',
@@ -5240,6 +5241,10 @@ export const en: Translations = {
     branchHistoryUnreadable: 'The chat\'s saved history couldn\'t be read, so this turn wasn\'t branched. Try again.',
     branchTitle: n => `Draft: Branch #${n}`,
     branchFailed: 'Branch failed',
+    forkWorktreeDone: 'Forked into a new worktree',
+    forkWorktreeDetail: (branch, base, sha, dirty) =>
+      `Conversation: up to this reply. Code: ${base ? `${base} @ ` : ''}${sha}, the commit checked out now (not the code as of that reply), on new branch ${branch}.${dirty ? ' Uncommitted edits stayed in the original folder.' : ''}`,
+    forkWorktreeNeedsLiveChat: 'Open the chat before forking it into a worktree.',
     deleteFailed: 'Delete failed',
     archived: 'Archived',
     archiveFailed: 'Archive failed',

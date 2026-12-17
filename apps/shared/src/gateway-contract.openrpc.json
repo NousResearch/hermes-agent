@@ -8223,6 +8223,52 @@
         "title": "BotRelayRosterSyncResult",
         "type": "object"
       },
+      "BranchWorktree": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "cwd": {
+            "title": "Cwd",
+            "type": "string"
+          },
+          "branch": {
+            "title": "Branch",
+            "type": "string"
+          },
+          "base_sha": {
+            "title": "Base Sha",
+            "type": "string"
+          },
+          "source_branch": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Branch"
+          },
+          "dirty": {
+            "title": "Dirty",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "cwd",
+          "branch",
+          "base_sha",
+          "dirty"
+        ],
+        "title": "BranchWorktree",
+        "type": "object"
+      },
       "BrowserAction": {
         "enum": [
           "status",
@@ -40561,6 +40607,18 @@
             ],
             "default": null,
             "title": "Idempotency Key"
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Worktree"
           }
         },
         "required": [
@@ -40601,6 +40659,17 @@
           },
           "info": {
             "$ref": "#/components/schemas/SessionLiveInfo"
+          },
+          "worktree": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BranchWorktree"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

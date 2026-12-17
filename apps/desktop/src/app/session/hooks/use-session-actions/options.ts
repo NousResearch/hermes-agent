@@ -50,6 +50,8 @@ export interface BranchLoadedSessionOptions {
   owner?: SessionOwnerScope
   runtimeId: null | string
   storedSessionId: null | string
+  /** Give the branch its own git worktree of the chat's checked-out commit (refused, no branch, when it can't). */
+  worktree?: boolean
 }
 
 /** The chat a composer's command resolved against (a split tile's, not the foreground's). */

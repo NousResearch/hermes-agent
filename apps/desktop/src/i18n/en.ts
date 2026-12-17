@@ -5027,6 +5027,10 @@ export const en: Translations = {
     },
     tool: {
       copyCode: 'Copy code',
+      runInTerminal: 'Run in terminal',
+      runInTerminalBody: 'Opens a new terminal tab in this chat\'s folder and runs the command there, as if you pasted it and pressed Enter. It runs with your own permissions, so read it first.',
+      runInTerminalConfirm: 'Run',
+      runInTerminalUnavailable: 'This window has no terminal to run it in.',
       renderingImage: 'Rendering image',
       copyOutput: 'Copy output',
       copyCommand: 'Copy command',

@@ -4013,6 +4013,10 @@ export const jaOverrides = {
     themePicker: jaThemePicker,
     tool: {
       copyCode: 'コードをコピー',
+      runInTerminal: 'ターミナルで実行',
+      runInTerminalBody: 'このチャットのフォルダーで新しいターミナルタブを開き、貼り付けて Enter を押したのと同じようにコマンドを実行します。あなた自身の権限で実行されるので、先に内容を確認してください。',
+      runInTerminalConfirm: '実行',
+      runInTerminalUnavailable: 'このウィンドウには実行できるターミナルがありません。',
       renderingImage: '画像をレンダリング中',
       copyOutput: '出力をコピー',
       copyCommand: 'コマンドをコピー',

@@ -388,6 +388,10 @@ export const arAssistant = {
     themePicker: arThemePicker,
     tool: {
       copyCode: 'نسخ الكود',
+      runInTerminal: 'التشغيل في الطرفية',
+      runInTerminalBody: 'يفتح علامة تبويب طرفية جديدة في مجلد هذه المحادثة ويشغّل الأمر فيها، كما لو لصقته وضغطت Enter. يعمل بصلاحياتك أنت، لذا اقرأه أولًا.',
+      runInTerminalConfirm: 'تشغيل',
+      runInTerminalUnavailable: 'لا توجد في هذه النافذة طرفية لتشغيله.',
       renderingImage: 'جار عرض الصورة...',
       copyOutput: 'نسخ الإخراج',
       copyCommand: 'نسخ الأمر',

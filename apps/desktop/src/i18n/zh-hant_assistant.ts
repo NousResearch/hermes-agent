@@ -395,6 +395,10 @@ export const zhHantAssistant = {
     themePicker: zhHantThemePicker,
     tool: {
       copyCode: '複製程式碼',
+      runInTerminal: '在終端機中執行',
+      runInTerminalBody: '在此對話的資料夾中開啟新的終端機分頁並執行該指令，效果等同於貼上後按 Enter。它以你自己的權限執行，請先確認內容。',
+      runInTerminalConfirm: '執行',
+      runInTerminalUnavailable: '此視窗沒有可用來執行的終端機。',
       renderingImage: '正在渲染圖片',
       copyOutput: '複製輸出',
       copyCommand: '複製指令',

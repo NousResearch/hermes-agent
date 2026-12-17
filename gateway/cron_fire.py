@@ -52,6 +52,10 @@ class _Admissions:
         with self._lock:
             return self._count
 
+    def acquire(self) -> None:
+        with self._lock:
+            self._count += 1
+
     def release(self) -> None:
         with self._lock:
             self._count -= 1
@@ -59,8 +63,7 @@ class _Admissions:
     @contextlib.contextmanager
     def reserve(self) -> Iterator[dict]:
         """Count one fire; the caller sets ``handoff["detached"]`` once its run thread owns release."""
-        with self._lock:
-            self._count += 1
+        self.acquire()
         handoff = {"detached": False}
         try:
             yield handoff
@@ -73,8 +76,20 @@ _ADMISSIONS = _Admissions()
 
 
 def admissions_in_flight() -> int:
-    """Fires admitted on this process's control socket whose run has not finished."""
+    """Fires admitted on this process (control socket, webhook ``cron_job`` routes) whose run has not finished."""
     return _ADMISSIONS.count()
+
+
+def hold_admission() -> Callable[[], None]:
+    """Count one fire admitted outside the control socket (a webhook ``cron_job`` delivery) from before
+    its claim until its run ends. Returns the release, which only its first call (any thread) spends."""
+    _ADMISSIONS.acquire()
+    spent = threading.Lock()
+
+    def release() -> None:
+        if spent.acquire(blocking=False):
+            _ADMISSIONS.release()
+    return release
 
 
 def _answer(http_status: int, **body: Any) -> dict:

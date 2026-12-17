@@ -40,6 +40,7 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
+from gateway import cron_fire
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -325,6 +326,8 @@ class WebhookAdapter(BasePlatformAdapter):
             extra.get("receipt_retention_days", receipts.DEFAULT_RETENTION_DAYS)))
         # Failed tries of one delivery before its next retry is answered as a terminal failure; 0 = unbounded.
         self._max_delivery_attempts: int = int(extra.get("max_delivery_attempts", 0))
+        # cron_job deliveries in flight: strong refs teardown never cancels (the gateway drain counts them).
+        self._cron_deliveries: set[asyncio.Future] = set()
         self._rate_counts: dict[str, deque[float]] = {}  # per-route hit timestamps in a fixed window
         self._rate_limit: int = int(extra.get("rate_limit", 30))  # per minute
         self._max_body_bytes: int = int(extra.get("max_body_bytes", 1_048_576))  # 1MB
@@ -794,34 +797,25 @@ class WebhookAdapter(BasePlatformAdapter):
         return marked
 
     async def _admit_cron_job(self, job_ref: str, route_name: str, profile,
-                              receipt: receipts.DeliveryReceipt) -> tuple[Optional[dict], bool]:
-        """``(claimed job snapshot or None when not admitted, cut short)``. Nothing has fired either way.
-        Cancellation cannot stop the claim's thread, so it is waited out (teardown bounds that wait) and
-        reported as *cut short*: the caller then answers with what the claim did and fires nothing."""
-        cut_short = False
+                              receipt: receipts.DeliveryReceipt) -> Optional[dict]:
+        """The claimed job snapshot, or None when the job was not admitted (nothing fired)."""
         try:
             from tools.cronjob_tools import admit_job_for_event
             # The job store belongs to the ROUTED profile, not the gateway's default home;
             # to_thread copies contextvars so the scope follows.
             with self._profile_scope(profile):
-                admitting = asyncio.ensure_future(asyncio.to_thread(admit_job_for_event, job_ref))
-            while not admitting.done():
-                try:
-                    await asyncio.wait({admitting})
-                except asyncio.CancelledError:
-                    cut_short = True
-            admitted = admitting.result()
+                admitted = await asyncio.to_thread(admit_job_for_event, job_ref)
         except Exception:
             logger.exception("[webhook] cron-trigger admission failed job=%s route=%s", job_ref, route_name)
             receipt.reason = "cron admission raised"
-            return None, cut_short
+            return None
         # claimed:true without a job snapshot is the claim-exception dict, not admission.
         if not admitted.get("claimed") or not isinstance(admitted.get("job"), dict):
             logger.warning("[webhook] cron-trigger job=%s route=%s not admitted: %s", job_ref, route_name,
                            admitted.get("error"))
             receipt.reason = str(admitted.get("error") or "")  # local history only, never the response
-            return None, cut_short
-        return admitted["job"], cut_short
+            return None
+        return admitted["job"]
 
     async def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
                                    delivery_id: str, profile: Optional[str] = None) -> web.Response:
@@ -846,14 +840,23 @@ class WebhookAdapter(BasePlatformAdapter):
         if receipt.claim_row is not None:  # the answer is filed before the run may overwrite it
             receipt.filed = asyncio.Event()
         # A worker, not this request, owns the delivery from the run-start mark on: a request cut
-        # short there cannot strand a marked run or an admitted job's fire claim.
+        # short there cannot strand a marked run or an admitted job's fire claim. The delivery is a
+        # cron fire to the gateway's drain from this moment until its run ends (or it unwinds unrun).
         admission: asyncio.Future = asyncio.get_running_loop().create_future()
         requester_gone = asyncio.Event()
-        worker = asyncio.create_task(self._own_cron_delivery(
+        release = cron_fire.hold_admission()
+        handoff = {"release": release, "detached": False}
+        worker = asyncio.ensure_future(self._own_cron_delivery(
             job_ref, route_name, profile, receipt, delivery_id, event_context, admission, requester_gone,
-            accepted))
-        self._background_tasks.add(worker)
-        worker.add_done_callback(self._background_tasks.discard)
+            accepted, handoff))
+        worker.add_done_callback(lambda _w: None if handoff["detached"] else release())
+        # Adapter teardown never cancels the worker: once admission claims the job, the 202 is true
+        # and the job runs exactly once. Teardown cancels only this tracker, so it stays bounded.
+        self._cron_deliveries.add(worker)
+        worker.add_done_callback(self._cron_deliveries.discard)
+        tracker = asyncio.ensure_future(self._await_cron_delivery(worker))
+        self._background_tasks.add(tracker)
+        tracker.add_done_callback(self._background_tasks.discard)
         try:
             admitted = await asyncio.shield(admission)
         except asyncio.CancelledError:
@@ -862,12 +865,19 @@ class WebhookAdapter(BasePlatformAdapter):
             raise
         return accepted if admitted else self._cron_trigger_unavailable()
 
+    @staticmethod
+    async def _await_cron_delivery(worker: asyncio.Future) -> None:
+        """The adapter's bounded view of a cron delivery: cancelling this leaves the delivery running."""
+        await asyncio.shield(worker)
+
     async def _own_cron_delivery(self, job_ref: str, route_name: str, profile, receipt: receipts.DeliveryReceipt,
                                  delivery_id: str, event_context: str, admission: asyncio.Future,
-                                 requester_gone: asyncio.Event, accepted: web.Response) -> None:  # ty: ignore[missing-union-attribute]
+                                 requester_gone: asyncio.Event, accepted: web.Response,  # ty: ignore[missing-union-attribute]
+                                 handoff: dict) -> None:
         """Mark the run started, admit the job, then run it once its answer is filed. Owned by the
         adapter, so the request ending early changes only who files the answer: before admission
-        nothing fires (the run mark is cleared and the claim given back); after it, the job runs."""
+        nothing fires (the run mark is cleared and the claim given back); after it, the job runs.
+        Adapter teardown does not cancel this, so a claimed job is never answered 202 and left unrun."""
         row_id = receipt.claim_row
         claimed_job = None
         try:
@@ -883,13 +893,9 @@ class WebhookAdapter(BasePlatformAdapter):
                     await self._abandon_unrun(receipt, "the request ended before cron admission; nothing ran")
                 return
             else:
-                claimed_job, cut_short = await self._admit_cron_job(job_ref, route_name, profile, receipt)
-                if (claimed_job is None or cut_short) and row_id is not None:
-                    # Never fires: a 503's receipt gives the claim back; an admitted delivery cut short by
-                    # teardown keeps its 202 and reads as an unfinished run, as after a restart.
-                    self._receipts.abandon_run(row_id)
-                if cut_short:
-                    raise asyncio.CancelledError
+                claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
+                if claimed_job is None and row_id is not None:
+                    self._receipts.abandon_run(row_id)  # never fired: the 503's receipt gives the claim back
         finally:
             if not admission.done():
                 admission.set_result(claimed_job is not None)
@@ -897,12 +903,12 @@ class WebhookAdapter(BasePlatformAdapter):
             answer = accepted if claimed_job is not None else self._cron_trigger_unavailable()
             try:
                 await self._cron_answer_filed(receipt, requester_gone, answer)
-            except asyncio.CancelledError:  # adapter teardown before the job fired: it never runs, so
+            except asyncio.CancelledError:  # only the loop itself ending gets here: the job never runs, so
                 self._receipts.abandon_run(row_id)  # a repeat reads an unfinished run, not one still running
                 raise
         if claimed_job is not None:
             await self._run_admitted_cron_job(claimed_job, job_ref, route_name, profile, row_id, delivery_id,
-                                              event_context)
+                                              event_context, handoff)
 
     async def _abandon_unrun(self, receipt: receipts.DeliveryReceipt, why: str) -> None:
         """Give back a cron delivery's claim before anything was admitted or fired. Flagged first, so
@@ -929,19 +935,29 @@ class WebhookAdapter(BasePlatformAdapter):
             receipt.filed.set()  # ty: ignore[missing-union-attribute]
 
     async def _run_admitted_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, profile,
-                                     row_id: Optional[int], delivery_id: str, event_context: str) -> None:
+                                     row_id: Optional[int], delivery_id: str, event_context: str,
+                                     handoff: dict) -> None:
         # A cron job is a full agent run (minutes) — keep it off the gateway event loop. The run is
-        # recorded by the same thread, and handing it to the executor commits it: teardown (bounded,
-        # it does not wait for the thread) neither strands a run still queued for a thread nor stops
-        # one under way, so an accepted job is never left unrun and marked running.
+        # recorded by the same thread, and handing it to the executor commits it: nothing on the loop
+        # can strand a run still queued for a thread or stop one under way. That thread ends the
+        # delivery's drain hold, so a drain waits for the run, queued or running.
         with self._profile_scope(profile):
             context = contextvars.copy_context()
-        await asyncio.shield(asyncio.get_running_loop().run_in_executor(
+        run = asyncio.get_running_loop().run_in_executor(
             None, context.run, self._run_and_record_cron_job, claimed_job, job_ref, route_name, row_id,
-            delivery_id, event_context))
+            delivery_id, event_context, handoff["release"])
+        handoff["detached"] = True
+        await asyncio.shield(run)
 
     def _run_and_record_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, row_id: Optional[int],
-                                 delivery_id: str, event_context: str) -> None:
+                                 delivery_id: str, event_context: str, release=lambda: None) -> None:
+        try:
+            self._record_cron_run(claimed_job, job_ref, route_name, row_id, delivery_id, event_context)
+        finally:
+            release()
+
+    def _record_cron_run(self, claimed_job: dict, job_ref: str, route_name: str, row_id: Optional[int],
+                         delivery_id: str, event_context: str) -> None:
         error: Optional[str] = "run raised"
         try:
             from tools.cronjob_tools import _run_claimed_job

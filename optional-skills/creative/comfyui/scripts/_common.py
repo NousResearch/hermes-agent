@@ -549,7 +549,9 @@ def _origin(url: str) -> tuple[str, str, int] | None:
     scheme = parsed.scheme.lower()
     if scheme not in {"http", "https"} or not parsed.hostname:
         return None
-    return scheme, parsed.hostname.lower(), port or (443 if scheme == "https" else 80)
+    if port is None:
+        port = 443 if scheme == "https" else 80
+    return scheme, parsed.hostname.lower(), port
 
 
 def _same_origin(old_url: str, new_url: str) -> bool:

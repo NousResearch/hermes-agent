@@ -180,3 +180,31 @@ def test_malformed_redirect_returns_submission_status(common_mod, monkeypatch, t
 
     assert comfy.submit({"1": {"class_type": "Example", "inputs": {}}})["_http_error"] == code
     assert len(seen) == 1
+
+
+@pytest.mark.parametrize("scheme,default", [("http", 80), ("https", 443)])
+@pytest.mark.parametrize("code", [307, 308])
+def test_submission_redirect_distinguishes_zero_from_default(common_mod, monkeypatch, scheme, default, code):
+    common, runner = common_mod
+    _select(common, monkeypatch, "requests")
+    import requests
+
+    host = f"{scheme}://example.org"
+    seen = []
+
+    def send(self, request, **kwargs):
+        seen.append(request.url)
+        response = requests.Response()
+        response.request = request
+        response.url = request.url
+        response.status_code = code if len(seen) <= 2 else 200
+        response._content = b'{"prompt_id": "ok"}'
+        port = default if len(seen) == 1 else 0
+        response.headers["Location"] = f"{host}:{port}/next"
+        return response
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    comfy = runner.ComfyRunner(host=host, client_id="c")
+    result = comfy.submit({"1": {"class_type": "Example", "inputs": {}}})
+    assert seen == [f"{host}/prompt", f"{host}:{default}/next"]
+    assert result["_http_error"] == code

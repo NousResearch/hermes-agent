@@ -109,6 +109,7 @@ export function useMemorySnapshot({
 
   const [fetched, setFetched] = useState<{
     key: string
+    refreshTick: number
     snapshot: SessionMemorySnapshotResult | null
     status: MemorySnapshotStatus
   } | null>(null)
@@ -122,7 +123,7 @@ export function useMemorySnapshot({
 
     let cancelled = false
 
-    setFetched(current => (current?.key === key ? current : { key, snapshot: null, status: 'loading' }))
+    setFetched(current => (current?.key === key ? current : { key, refreshTick, snapshot: null, status: 'loading' }))
 
     void requestGateway<SessionMemorySnapshotResult>('session.memory_snapshot', { session_id: sessionId })
       .then(snapshot => {
@@ -131,12 +132,12 @@ export function useMemorySnapshot({
           // about this chat's memory rather than guess.
           const valid = Array.isArray(snapshot?.scopes) && (snapshot.state === 'known' || snapshot.state === 'unknown')
 
-          setFetched({ key, snapshot: valid ? snapshot : null, status: valid ? 'ready' : 'error' })
+          setFetched({ key, refreshTick, snapshot: valid ? snapshot : null, status: valid ? 'ready' : 'error' })
         }
       })
       .catch(error => {
         if (!cancelled) {
-          setFetched({ key, snapshot: null, status: isMethodNotFound(error) ? 'unsupported' : 'error' })
+          setFetched({ key, refreshTick, snapshot: null, status: isMethodNotFound(error) ? 'unsupported' : 'error' })
         }
       })
 
@@ -153,7 +154,7 @@ export function useMemorySnapshot({
   const refreshable = useRef(false)
 
   useLayoutEffect(() => {
-    refreshable.current = !busy && (status === 'ready' || status === 'error')
+    refreshable.current = !busy && current?.refreshTick === refreshTick && (status === 'ready' || status === 'error')
   })
 
   const refresh = useCallback(() => {

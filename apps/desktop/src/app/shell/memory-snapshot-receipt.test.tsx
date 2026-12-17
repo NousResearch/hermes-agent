@@ -189,6 +189,16 @@ describe('memory receipt follows the chat and its owner', () => {
     await act(async () => {})
     expect(calls).toHaveLength(2)
     expect(calls[1].id).toBe('shared')
+    // A quick reopen shares the outstanding read instead of cancelling it and starting another.
+    for (const open of [false, true]) {
+      view.rerender(
+        <MemoryRouter>
+          <ContextPopover open={open} />
+        </MemoryRouter>
+      )
+    }
+    await act(async () => {})
+    expect(calls).toHaveLength(2)
     await act(async () => calls[1].resolve(CHANGED))
     expect(freshButton()).toBeTruthy()
 

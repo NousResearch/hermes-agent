@@ -29,7 +29,7 @@ from approval.detection.fetch_exec import (
 from approval.detection.grep_spans import _grep_safe_detection_variant, _quoted_grep_pattern_spans  # re-exported
 from approval.detection.hermes_store import _HERMES_HOME_BARE, _HERMES_STORE_FILE, _HERMES_STORE_PATH, _HERMES_STORE_ROOT
 from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite_resolved_user_home
-from approval.detection.launchd import launchd_command_may_target_hermes
+from approval.detection.launchd import LaunchdHermesMatcher
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
@@ -74,6 +74,10 @@ _UPLOAD_FLAG = (r'(?<!\S)(?:(?-i:-[a-zA-Z]*[dFT])|--data(?:-binary|-raw|-urlenco
 _INVISIBLE_UNICODE_DESCRIPTION = "invisible or bidirectional Unicode control character (possible obfuscation)"
 _CREDENTIAL_UPLOAD_DESCRIPTION = "upload a secret or credential file via curl/wget (possible exfiltration)"
 _LAUNCHD_HERMES_DESCRIPTION = "stop/restart hermes launchd service (kills running agents)"
+_LAUNCHD_HERMES_PATTERN = (
+    r'\A(?=[\s\S]*\blaunchctl\s+(?:stop|kickstart|bootout|unload|kill|disable|remove)\b)'
+    r'(?=[\s\S]*\b(?:hermes|ai\.hermes)\b)'
+)
 # Global flags before a subcommand, each with an optional value. Every flag has one parse ('-' plus
 # its possessive remainder, so '--x' and '--x=v' never split two ways) and a value cannot itself be a
 # flag, so a long run that never reaches the subcommand fails in linear time instead of holding the
@@ -771,7 +775,7 @@ DANGEROUS_PATTERNS = [
     # with zero approval. Erring broad is correct for an approval gate: an extra prompt is cheap.
     # Anchor whole-input lookaheads: re.search otherwise rescans every suffix of
     # long non-matching commands, holding the GIL and starving Gateway threads.
-    (r'\A(?=[\s\S]*\blaunchctl\s+(?:stop|kickstart|bootout|unload|kill|disable|remove)\b)(?=[\s\S]*\b(?:hermes|ai\.hermes)\b)', _LAUNCHD_HERMES_DESCRIPTION),
+    (_LAUNCHD_HERMES_PATTERN, _LAUNCHD_HERMES_DESCRIPTION),
     (rf'\b(cp|mv|install)\b.*\s{_SYSTEM_CONFIG_PATH}', "copy/move file into system config path"),
     (rf'\b(cp|mv|install)\b.*\s["\']?{_PROJECT_SENSITIVE_WRITE_TARGET}["\']?{_COMMAND_TAIL}', "overwrite project env/config file"),
     # cp/mv/install OVERWRITING a credential/SSH/shell-rc/Hermes file (key implant, login-time
@@ -909,6 +913,7 @@ _CUSTOM_MATCHERS = {
     _SSH_REMOTE_POWER_DESCRIPTION: SshRemotePowerMatcher,
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
+    _LAUNCHD_HERMES_DESCRIPTION: lambda: LaunchdHermesMatcher(_LAUNCHD_HERMES_PATTERN, _RE_FLAGS),
 }
 DANGEROUS_PATTERNS_COMPILED = [
     (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
@@ -1869,17 +1874,6 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
                 matches = list(pattern_re.finditer(command_lower))  # ty: ignore[missing-union-attribute]  # a regex row
                 owner_ranges = _upload_flag_owner_ranges(command_lower) if matches else ([], [])
                 if any(_upload_flag_owned_by_curl_or_wget(owner_ranges, match.start()) for match in matches):
-                    yield description
-            elif description == _LAUNCHD_HERMES_DESCRIPTION:
-                if pattern_re.search(command_lower) and launchd_command_may_target_hermes(
-                    command_variant,
-                    _iter_shell_command_word_spans,
-                    _shell_command_segment,
-                    _skip_shell_whitespace,
-                    _read_shell_word,
-                    _deobfuscate_shell_word_for_detection,
-                    _SHELL_REDIRECTION_RE,
-                ):
                     yield description
             elif pattern_re.search(command_lower):
                 yield description

@@ -2,8 +2,9 @@
 
 Regression for #171579: a `.hermes` path or `hermes` token in another command
 must not cause a `launchctl` command with a concrete, unrelated LaunchAgent
-target to be classified as stopping/restarting the Hermes launchd service, while
-genuine Hermes targets and unresolved/indirect targets remain guarded.
+service target to be classified as stopping/restarting the Hermes launchd
+service, while genuine Hermes targets, plist paths (whose Label lives inside the
+file), domain-wide teardowns, and unresolved targets remain guarded.
 """
 
 import pytest
@@ -16,10 +17,9 @@ class TestLaunchctlUnrelatedTargetsNotFlagged:
         "command",
         [
             'printf \'%s\\n\' "$HOME/.hermes/kanban/attachments/example.patch" && launchctl kickstart -k gui/501/com.example.notes-admin',
-            'cat ~/.hermes/notes.txt; launchctl bootout gui/501/com.example.notes-admin',
+            "cat ~/.hermes/notes.txt; launchctl bootout gui/501/com.example.notes-admin",
+            "ls ~/.hermes; launchctl bootout system/com.example.unrelated",
             'ls "$HOME/.hermes/logs" && sudo launchctl stop com.example.worker',
-            'cat ~/.hermes/kanban/item.md && launchctl bootout gui/501 /Library/LaunchAgents/com.example.notes-admin.plist',
-            'printf \'%s\\n\' "$HOME/.hermes/a.patch" && launchctl unload "$HOME/Library/LaunchAgents/com.example.notes-admin.plist"',
             'echo "checking .hermes notes" && launchctl kill SIGTERM gui/501/com.example.worker',
             'cat ~/.hermes/x && launchctl kickstart -k "gui/$uid/com.example.notes-admin"',
         ],
@@ -38,8 +38,13 @@ class TestLaunchctlHermesAndAmbiguousTargetsGuarded:
             "launchctl unload ~/Library/LaunchAgents/ai.hermes.gateway.plist",
             "printf '%s\\n' \"$HOME/.hermes/a.patch\" && launchctl kickstart -k gui/501/ai.hermes.gateway",
             'cat ~/.hermes/notes.txt && launchctl bootout "gui/$uid/$label"',
-            'echo ai.hermes.gateway | xargs launchctl stop',
+            "echo ai.hermes.gateway | xargs launchctl stop",
             "cat ~/.hermes/notes.txt && launchctl bootout gui/501",
+            "ls ~/.hermes; launchctl bootout system",
+            "cat ~/.hermes/kanban/item.md && launchctl bootout gui/501 /Library/LaunchAgents/com.example.notes-admin.plist",
+            'printf \'%s\\n\' "$HOME/.hermes/a.patch" && launchctl unload "$HOME/Library/LaunchAgents/com.example.notes-admin.plist"',
+            "cp ~/Library/LaunchAgents/ai.hermes.*way.plist /tmp/x.plist && launchctl unload /tmp/x.plist",
+            "cp ~/Library/LaunchAgents/ai.hermes.dashboard.plist /tmp/d.plist && launchctl bootout gui/501 /tmp/d.plist",
             "cat ~/.hermes/notes.txt && launchctl unload ~/Library/LaunchAgents/*.plist",
             (
                 "uid=$(id -u); for item in 'ai.hermes.gateway-apollo:/a.plist' "

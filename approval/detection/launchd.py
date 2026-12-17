@@ -9,44 +9,37 @@ _LAUNCHD_LIFECYCLE_VERBS = frozenset(
     {"stop", "kickstart", "bootout", "unload", "kill", "disable", "remove"}
 )
 _LAUNCHD_DOMAIN_WITH_ID = frozenset({"gui", "user", "login", "session", "pid"})
+_LAUNCHD_BARE_DOMAINS = _LAUNCHD_DOMAIN_WITH_ID | frozenset({"system"})
 _LAUNCHD_HERMES_TOKEN_RE = re.compile(r"\b(?:hermes|ai\.hermes)\b", re.IGNORECASE)
 _LAUNCHD_DYNAMIC_CHARS_RE = re.compile(r"[$`*?\[\]{}]")
 
 
-def _launchd_target_is_concrete_unrelated(target: str) -> bool:
-    """Return True only when *target* is a literal non-Hermes LaunchAgent label or plist path."""
-    if not target or target.startswith("-"):
+def _launchd_label_is_concrete_unrelated(label: str) -> bool:
+    """Return True only when *label* is a non-dynamic, non-domain, non-Hermes job label."""
+    if not label or label.startswith(("-", "~", ".")):
         return False
-    if _LAUNCHD_HERMES_TOKEN_RE.search(target) or "hermes" in target.lower():
+    lower = label.lower()
+    if lower in _LAUNCHD_BARE_DOMAINS or lower.endswith(".plist"):
         return False
-    lower = target.lower()
-    is_path = (
-        lower.endswith(".plist")
-        or target.startswith(("/", "~/", "./", "../"))
-        or re.match(r"^\$(?:\{?HOME\}?|\{?HERMES_HOME\}?)/", target, re.IGNORECASE)
-        is not None
-    )
-    if is_path:
-        parts = target.split("/")
-        start_idx = (
-            1 if re.fullmatch(r"\$(?:\{?HOME\}?)", parts[0], re.IGNORECASE) else 0
-        )
-        rest = [p for p in parts[start_idx:] if p]
-        if not rest or any(_LAUNCHD_DYNAMIC_CHARS_RE.search(p) for p in rest):
-            return False
-        basename = rest[-1]
-        return bool(basename) and not basename.startswith("-")
+    if "hermes" in lower or _LAUNCHD_HERMES_TOKEN_RE.search(label):
+        return False
+    return not _LAUNCHD_DYNAMIC_CHARS_RE.search(label)
 
+
+def _launchd_target_is_concrete_unrelated(target: str) -> bool:
+    """Return True only for literal non-Hermes service targets (never plist paths or domains)."""
+    if not target or target.startswith(("-", "/", "~", ".")) or "\\" in target:
+        return False
+    if target.lower().endswith(".plist"):
+        return False
     parts = target.split("/")
     if len(parts) == 1:
-        label = parts[0]
-    elif parts[0].lower() == "system" and len(parts) == 2:
-        label = parts[1]
-    elif parts[0].lower() in _LAUNCHD_DOMAIN_WITH_ID and len(parts) == 3:
-        label = parts[2]
-    else:
-        return False
-    return bool(label) and not _LAUNCHD_DYNAMIC_CHARS_RE.search(label)
+        return _launchd_label_is_concrete_unrelated(parts[0])
+    if len(parts) == 2 and parts[0].lower() == "system":
+        return _launchd_label_is_concrete_unrelated(parts[1])
+    if len(parts) == 3 and parts[0].lower() in _LAUNCHD_DOMAIN_WITH_ID:
+        return bool(parts[1]) and _launchd_label_is_concrete_unrelated(parts[2])
+    return False
 
 
 def _launchd_segment_tokens(
@@ -67,7 +60,9 @@ def _launchd_segment_tokens(
     return words
 
 
-def _extract_launchd_targets(subcmd: str, raw_args: list[str], deobfuscate_word) -> list[str] | None:
+def _extract_launchd_targets(
+    subcmd: str, raw_args: list[str], deobfuscate_word
+) -> list[str] | None:
     """Return target operands for a launchctl lifecycle subcommand, or None if ambiguous."""
     positionals: list[str] = []
     end_of_options = False
@@ -144,3 +139,35 @@ def launchd_command_may_target_hermes(
         ):
             return True
     return not saw_launchctl_lifecycle
+
+
+class LaunchdHermesMatcher:
+    """Custom matcher for `_LAUNCHD_HERMES_DESCRIPTION` in `DANGEROUS_PATTERNS_COMPILED`."""
+
+    def __init__(self, pattern: str, flags: int) -> None:
+        self._pattern_re = re.compile(pattern, flags)
+
+    def search(self, text: str):
+        match = self._pattern_re.search(text)
+        if not match:
+            return None
+        from approval.detection.patterns import (
+            _SHELL_REDIRECTION_RE,
+            _deobfuscate_shell_word_for_detection,
+            _iter_shell_command_word_spans,
+            _read_shell_word,
+            _shell_command_segment,
+            _skip_shell_whitespace,
+        )
+
+        if launchd_command_may_target_hermes(
+            text,
+            _iter_shell_command_word_spans,
+            _shell_command_segment,
+            _skip_shell_whitespace,
+            _read_shell_word,
+            _deobfuscate_shell_word_for_detection,
+            _SHELL_REDIRECTION_RE,
+        ):
+            return match
+        return None

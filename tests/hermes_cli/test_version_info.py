@@ -354,7 +354,7 @@ def test_the_release_lookup_names_the_newest_merged_stable_tag_on_any_history(hi
 
         def git(*args: str, **extra: str) -> str:
             return subprocess.run(["git", *args], cwd=repo, env={**env, **extra}, text=True,
-                                  capture_output=True, check=True).stdout.strip()
+                                  stdin=subprocess.DEVNULL, capture_output=True, check=True).stdout.strip()
 
         git("init", "-q")
         tree = git("hash-object", "-t", "tree", "-w", "--stdin")

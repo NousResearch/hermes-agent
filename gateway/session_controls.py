@@ -609,7 +609,8 @@ class AuthorityConnection:
             raise AuthorityRefusal('invalid_params', field='hidden', detail='must be a boolean')
         held = None
         try:
-            ref = title and resolve_titled_session(self.authority, self.actor, title, missing_ok=True)
+            ref = title and await asyncio.to_thread(
+                resolve_titled_session, self.authority, self.actor, title, missing_ok=True)
         except AuthorityRefusal as exc:
             from gateway.session_bot import unadoptable_bot_chat
             if exc.reason != 'not_found' or (held := unadoptable_bot_chat(self.authority, self.actor, title)) is None:
@@ -634,9 +635,12 @@ class AuthorityConnection:
                 if store.sessions.get(sid) is None:
                     skills_prompt = await asyncio.to_thread(render_launch_skills, params, sid)
             # Host-bound client values apply only over the gateway's own ticketed attach (run_api).
-            ref = stage_local_session(self.authority, self.actor, params, skills_prompt=skills_prompt,
-                                      client_local=self.native_owner,
-                                      desktop_local=getattr(self.transport, 'desktop_local', False))
+            # Staging reads the profile's config and the store: off the owner loop, as the commit below
+            # already is (N50). A read served from the writer mutex then parks a worker, not the loop.
+            ref = await asyncio.to_thread(
+                stage_local_session, self.authority, self.actor, params, skills_prompt=skills_prompt,
+                client_local=self.native_owner,
+                desktop_local=getattr(self.transport, 'desktop_local', False))
             if held is not None:
                 from gateway.session_bot import _displace_bot_chat
                 logger.warning("Bot Chat title held by %s, history no open can adopt: moving it aside", held)

@@ -215,7 +215,6 @@ export const trOverrides: TranslationOverrides = {
     cronJobs: 'Cron görevleri',
     groupAriaGrouped: 'Tek liste olarak sessionlar göster',
     messaging: {
-      title: 'Hermes'in masa başında olmama vakti',
       text: 'Telegram, Discord, Slack ve daha fazlası — aynı agent, aynı memory'
     },
     artifacts: {

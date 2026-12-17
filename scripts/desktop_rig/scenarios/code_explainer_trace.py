@@ -7,6 +7,7 @@ model-request count staying flat while it is clicked:
 
     just desktop-rig shoot scripts/desktop_rig/scenarios/code_explainer_trace.py \\
         --expect "head.snippet_has_fence=True" \\
+        --expect "head.snippet_kept_draft=True" \\
         --expect "head.failure_states=done,failed,skipped" \\
         --expect "head.toggle_model_requests=0" \\
         --expect "head.unsupported_outline=True" \\
@@ -73,9 +74,12 @@ def run(leg):
     leg.wait_for(f"!!{VISIBLE}", 60, "the composer")
     leg.eval(f"{VISIBLE}.focus()")
     leg.eval("document.execCommand('selectAll'); document.execCommand('delete')")
+    leg.cdp("Input.insertText", text="keep this draft")
+    time.sleep(0.5)
 
     # 1. The output shortcut: + menu → Prompt snippets → Interactive request trace.
-    leg.click(selector='button:has(.codicon-add)')
+    # Target the composer's own + by its label: `.codicon-add` also matches "New chat tab".
+    leg.click(selector='button[aria-label="Add files or links"]')
     leg.click("Prompt snippets…")
     leg.wait_text("Interactive request trace")
     leg.shot("snippets")
@@ -85,6 +89,7 @@ def run(leg):
     time.sleep(0.8)
     draft = leg.eval(f"{VISIBLE}.innerText")
     leg.record("snippet_has_fence", "```explainer" in (draft or "") and '"placement": "inline"' in (draft or ""))
+    leg.record("snippet_kept_draft", (draft or "").startswith("keep this draft"))
 
     # 2. Inline trace: step through, then toggle the failure path with no model call.
     _reply(leg, TRACE)

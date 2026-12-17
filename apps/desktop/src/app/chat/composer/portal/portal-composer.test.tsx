@@ -22,7 +22,18 @@ import { PortalPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip } from './portal-voice-strip'
 
-const WAKE = { available: true, enabled: false, engineFailing: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [], unsaved: '', unsavedIf: '' }
+const WAKE = {
+  available: true,
+  enabled: false,
+  engineFailing: false,
+  listening: false,
+  notice: '',
+  pending: false,
+  phrase: 'hey hermes',
+  unheard: [],
+  unsaved: '',
+  unsavedIf: ''
+}
 
 const captured = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }))
 
@@ -101,6 +112,34 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.getByText('@ for files, / for commands')).toBeTruthy()
   })
 
+  it.each([false, true])(
+    'reaches prompt snippets from the + menu (advanced=%s) and inserts the explainer request',
+    async (advanced: boolean) => {
+      const onInsertText = vi.fn()
+
+      wrap(
+        <PortalAttachMenu
+          advanced={advanced}
+          disabled={false}
+          onInsertText={onInsertText}
+          onOpenUrlDialog={() => {}}
+          onPickFiles={() => {}}
+          onPickFolders={() => {}}
+        />
+      )
+
+      fireEvent.pointerDown(screen.getByRole('button', { name: 'Add files or links' }))
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'Prompt snippets…' }))
+      await screen.findByRole('dialog', { name: 'Prompt snippets' })
+      fireEvent.click(screen.getByRole('button', { name: /^Interactive request trace/ }))
+
+      expect(onInsertText).toHaveBeenCalledTimes(1)
+      expect(onInsertText.mock.calls[0][0]).toContain('```explainer')
+      expect(onInsertText.mock.calls[0][0]).toContain('"placement": "inline"')
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+  )
+
   it('attaches picked photos from Files and photos as images and non-images as @file: refs', async () => {
     const selectPaths = vi.fn(async () => ['/client/photo.png', '/workspace/readme.md'])
     const readFileDataUrl = vi.fn(async () => 'data:image/png;base64,cGhvdG8=')
@@ -169,9 +208,7 @@ describe('simplified composer (HADESK-378)', () => {
   })
 
   it('the split ▾ opens voice options as menuitemcheckboxes without any engine picker', async () => {
-    wrap(
-      <PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />
-    )
+    wrap(<PortalVoiceOptionsMenu autoSpeak disabled={false} onToggleAutoSpeak={() => {}} />)
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
     await waitFor(() => expect(screen.getAllByRole('menuitemcheckbox').length).toBe(2))
@@ -204,14 +241,21 @@ describe('simplified composer (HADESK-378)', () => {
   it('a listening ear that cannot hear an agent phrase says which, instead of "say the phrase"', async () => {
     // The keyword model has no pieces for É: Hermes's "Hey José" is never heard. The switch is on
     // (other phrases still work), but it must not stay silent about the deaf one.
-    $wakeWord.set({ ...WAKE, enabled: true, listening: true, unheard: [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }] })
+    $wakeWord.set({
+      ...WAKE,
+      enabled: true,
+      listening: true,
+      unheard: [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }]
+    })
     wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
 
     fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
     const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
 
     expect(wake.getAttribute('aria-checked')).toBe('true')
-    expect(wake.textContent).toContain("The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters")
+    expect(wake.textContent).toContain(
+      "The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters"
+    )
     expect(wake.textContent).not.toContain('to start')
   })
 

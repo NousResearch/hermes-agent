@@ -127,7 +127,7 @@ export function ContextMenu({
   )
 }
 
-function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippetsDialogProps) {
+export function PromptSnippetsDialog({ onInsertText, onOpenChange, open }: PromptSnippetsDialogProps) {
   const { t } = useI18n()
   const c = t.composer
 

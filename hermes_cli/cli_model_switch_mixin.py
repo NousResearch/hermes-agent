@@ -70,6 +70,26 @@ def _resolve_cli_reasoning(cli) -> None:
     cli._reasoning_user_set = False
 
 
+def _follow_refused_persistent(cli, result) -> None:
+    """A turn the endpoint refused as Persistent, after which the chat's owner turned the level off
+    (``failure_reason`` ``persistent_rejected``): this window's own level, what ``/reasoning`` prints and a
+    rebuilt agent starts from, becomes the chat's ordinary effort too. Nothing is sent to the session.
+    A level that only that turn carried (``/model X --once --reasoning persistent``) is already restored
+    when this runs: a window whose own level is another one keeps it."""
+    if not isinstance(result, dict) or result.get("failure_reason") != "persistent_rejected":
+        return
+    from cli import CLI_CONFIG
+    from hermes_cli.reasoning_persistent import is_persistent, ordinary_reasoning_config
+    held = getattr(cli, "reasoning_config", None)
+    if not (isinstance(held, dict) and held.get("enabled") is not False and is_persistent(held.get("effort"))):
+        return
+    cli.reasoning_config = ordinary_reasoning_config(CLI_CONFIG, getattr(cli, "model", None) or "")
+    cli._reasoning_user_set = False
+    restore = getattr(getattr(cli, "agent", None), "restore_reasoning", None)
+    if callable(restore):
+        restore(cli.reasoning_config)
+
+
 def stored_session_route(session_meta, *, current_model, current_provider):
     """The route a resumed session should run on, or ``None`` when the stored one is absent or
     already current. Returns ``(model, provider, base_url, api_mode, provider_changed)``; the

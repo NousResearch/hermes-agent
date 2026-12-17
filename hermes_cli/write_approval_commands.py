@@ -132,6 +132,8 @@ def _apply_one(subsystem: str, rec, memory_store):
         if subsystem == wa.MEMORY:
             if memory_store is None:
                 return False, "memory store unavailable", {}
+            # The per-turn retry cap stops a model loop; each approved record is its own attempt (#171750).
+            memory_store.reset_consolidation_failures()
             from tools.memory_tool import apply_memory_pending
             result = apply_memory_pending(payload, memory_store)
         else:

@@ -76,6 +76,24 @@ def test_invalid_retry_after_does_not_mask_a_usable_outer_wait(invalid):
     assert classify_api_error(error).error_context["reset_at"] == pytest.approx(deadline, abs=2)
 
 
+@pytest.mark.parametrize("value", [-19, "19s", "19-20", "1e999", 10**400],
+                         ids=["negative", "suffix", "range", "exponent", "huge"])
+def test_invalid_reset_is_not_recovered_from_sdk_error_text(value):
+    from agent.error_classifier import classify_api_error
+    from agent.retry_utils import reset_delay_from_message
+
+    import httpx
+    import openai
+
+    body = {"error": {"message": "rate limit exceeded", "resets_in_seconds": value}}
+    response = httpx.Response(429, request=httpx.Request("POST", "https://provider.test/v1"), json=body)
+    with openai.OpenAI(api_key="test", base_url="https://provider.test/v1") as client:
+        error = client._make_status_error_from_response(response)
+    assert "reset_at" not in classify_api_error(error).error_context
+    assert reset_delay_from_message(str(body)) is None
+    assert reset_delay_from_message("{'resets_in_seconds': 30995}") == 30995
+
+
 @pytest.mark.parametrize("header, expected", [(None, 19), ("3", 3)])
 @pytest.mark.parametrize("inner", [{"message": "rate limit exceeded"}, "rate limit exceeded"])
 def test_429_sdk_unwrap_keeps_sibling_wait_and_header_precedence(header, expected, inner):

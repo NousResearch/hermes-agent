@@ -106,6 +106,27 @@ function pasteFiles(editor: HTMLElement, files: File[], focused = true) {
 }
 
 describe('clipboard file paste', () => {
+  it('keeps a busy draft out of the queue until both pasted files finish staging', async () => {
+    const first = Promise.withResolvers<boolean>()
+    const second = Promise.withResolvers<boolean>()
+    const attach = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise)
+    const { container } = render(<Harness busy onAttachDroppedItems={attach} onAttachImageBlob={vi.fn()} sessionId="a" />)
+    const editor = container.querySelector<HTMLElement>(`[data-slot="${RICH_INPUT_SLOT}"]`)!
+    editor.textContent = 'Compare the clips'
+    fireEvent.input(editor)
+    pasteFiles(editor, [new File(['one'], 'one.mp4')])
+    pasteFiles(editor, [new File(['two'], 'two.mp4')])
+    await act(async () => second.resolve(true))
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    expect(composerPlainText(editor)).toBe('Compare the clips')
+    expect($queuedPromptsBySession.get()).toEqual({})
+
+    await act(async () => first.resolve(true))
+    fireEvent.keyDown(editor, { key: 'Enter', ctrlKey: true })
+    expect(composerPlainText(editor)).toBe('')
+    expect($queuedPromptsBySession.get().a).toEqual([expect.objectContaining({ text: 'Compare the clips' })])
+  })
+
   it('discards a slow video paste when switching between the draft and a queued edit', async () => {
     enqueueQueuedPrompt('a', { text: 'queued question', attachments: [] })
     const staged = Promise.withResolvers<void>()

@@ -32,6 +32,30 @@ _RECEIPT_SESSION: ContextVar[str] = ContextVar("aux_receipt_session", default=""
 # Attempts the main loop already notes as its own planner call (the MoA acting request):
 # noting them here too would list one physical request twice.
 _PLANNER_OWNED_TASKS = frozenset({"moa_aggregator"})
+# ``(aux_task, served)`` while a caller prices its own reply (a MoA advisor): failed attempts are noted
+# as usual, the served one waits in ``served`` for :func:`note_priced_attempts` to note it with its price.
+_CALLER_PRICED: ContextVar[Optional[tuple[str, list]]] = ContextVar("aux_caller_priced", default=None)
+
+
+@contextmanager
+def caller_priced(aux_task: str) -> Iterator[list]:
+    """Hold back the successful *aux_task* attempts made inside this block so the caller notes each
+    once, with the price it computes from the reply (:func:`note_priced_attempts`)."""
+    served: list = []
+    token = _CALLER_PRICED.set((aux_task, served))
+    try:
+        yield served
+    finally:
+        _CALLER_PRICED.reset(token)
+
+
+def note_priced_attempts(served: list, cost_usd: Optional[float], cost_status: Optional[str]) -> None:
+    """Note the attempts :func:`caller_priced` held back; the price belongs to the one that answered (last)."""
+    for index, (session_id, aux_task, model, base_url) in enumerate(served):
+        last = index == len(served) - 1
+        note_model_call(session_id, kind="auxiliary", task=aux_task, model=model, base_url=base_url, ok=True,
+                        cost_usd=cost_usd if last else None, cost_status=cost_status if last else None)
+    served.clear()
 
 
 @contextmanager
@@ -269,8 +293,12 @@ def _note_aux_attempt(aux_task: str, model: str, client: Any, *, ok: bool) -> No
     if aux_task in _PLANNER_OWNED_TASKS:
         return
     session_id = _RECEIPT_SESSION.get() or _parent_turn_identity()["session_id"]
-    note_model_call(session_id, kind="auxiliary", task=aux_task, model=model,
-                    base_url=str(getattr(client, "base_url", "") or ""), ok=ok)
+    base_url = str(getattr(client, "base_url", "") or "")
+    priced = _CALLER_PRICED.get()
+    if ok and priced is not None and priced[0] == aux_task:
+        priced[1].append((session_id, aux_task, model, base_url))
+        return
+    note_model_call(session_id, kind="auxiliary", task=aux_task, model=model, base_url=base_url, ok=ok)
 
 
 def start_aux_call_hooks(**kw: Any) -> Optional[_AuxCallHooks]:

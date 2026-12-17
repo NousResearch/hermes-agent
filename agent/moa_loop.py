@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.auxiliary_client import call_llm
+from agent.auxiliary_hooks import caller_priced, note_priced_attempts
 from session_rules.turns import flatten_message_text
 from agent.message_metadata import DATA_USE
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
@@ -454,14 +455,25 @@ def _slot_request_headers(runtime: dict[str, Any], agent: Any = None) -> dict[st
                         model=str(runtime.get("model") or ""), user_initiated=True, scope=agent)
 
 
-def _run_reference(
+def _run_reference(slot: dict[str, Any], ref_messages: list[dict[str, Any]], **kwargs: Any) -> tuple[str, str, Any]:
+    """Call one reference model; return ``(label, text, accounting)``. Never raises:
+    a failed reference becomes a labelled ``[failed: …]`` note. Runs in a thread pool.
+
+    The advisor's own price goes on its receipt entry (failed attempts are listed unpriced), so the
+    receipt's per-advisor amounts add up to the fan-out cost the session total carries."""
+    with caller_priced("moa_reference") as served:
+        label, text, acct = _call_reference(slot, ref_messages, **kwargs)
+        note_priced_attempts(served, acct.cost_usd, acct.cost_status)
+    return label, text, acct
+
+
+def _call_reference(
     slot: dict[str, Any], ref_messages: list[dict[str, Any]], *, temperature: float | None = None,
     max_tokens: int | None = None, reference_timeout: float | None = None, context_length_cache: Any = None,
     cache_disabled: bool | None = None, cache_ttl: str | None = None, cache_ttl_auto: bool = False,
     agent: Any = None,
 ) -> tuple[str, str, Any]:
-    """Call one reference model; return ``(label, text, accounting)``. Never raises:
-    a failed reference becomes a labelled ``[failed: …]`` note. Runs in a thread pool."""
+    """:func:`_run_reference` without the receipt note."""
     label = _slot_label(slot)
     runtime = _slot_runtime(slot)
     trace_fields = {"model": slot.get("model"), "provider": runtime.get("provider") or slot.get("provider"), "temperature": temperature}

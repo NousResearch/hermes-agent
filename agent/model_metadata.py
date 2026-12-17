@@ -1195,7 +1195,7 @@ def parse_context_limit_from_error(error_msg: str) -> Optional[int]:
     if re.search(r"\b(?:output\s+(?:limit|tokens?)|tokens?\s*(?:per\s+minute|/\s*min(?:ute)?)|tpm)\b", error_lower):
         value = r"\s*(?:(?:is|of)\s*)?[:=]?\s*(\d{4,8})\b"
         maximum = r"\bmax(?:imum)?\s+context(?:\s+(?:length|size|window|limit))?"
-        prompt = r"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{4,8})\s+max(?:imum)?(?=\s*(?:$|[.;,\n]))"
+        prompt = rf"\bprompt\s+(?:is\s+)?too\s+long\s*:\s*\d+\s+tokens?\s*>\s*(\d{{4,8}})\s+(?:{maximum}|max(?:imum)?)(?=\s*(?:$|[.;,\n]))"
         patterns = (maximum + value, r"\bcontext\s+limit" + value, r"(?:^|[.:;,\n])\s*(?:model\s+)?context\s+window" + value, prompt)
     else:
         patterns = (

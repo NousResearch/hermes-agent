@@ -75,6 +75,8 @@ _CJK_RANGES = (
     ("\u3400", "\u4dbf"),
     ("\u4e00", "\u9fff"),
     ("\uac00", "\ud7af"),
+    # Twelve unified ideographs in the compatibility block survive NFC unchanged.
+    ("\ufa0e", "\ufa29"),
     ("\uff01", "\uff9f"),
     ("\U00020000", "\U00033479"),  # Through Extension J (Unicode 17.0).
 )

@@ -309,10 +309,10 @@ class TestGenerateTitle:
         fake_llm.push_aux(Text(answer))
         assert generate_title("这个对你有用吗") is None
 
-    def test_supplementary_han_count_at_both_title_limits(self):
+    def test_unified_han_count_at_both_title_limits(self):
         from agent.title_generator import _is_answer_shaped
 
-        for char in ("\U00031350", "\U000323af", "\U000323b0", "\U00033479"):
+        for char in ("\ufa0e", "\ufa29", "\U00031350", "\U000323af", "\U000323b0", "\U00033479"):
             assert not _is_answer_shaped("木" * 39 + char)
             assert _is_answer_shaped("木" * 40 + char)
             assert not _is_answer_shaped("木" * 19 + char + "?")

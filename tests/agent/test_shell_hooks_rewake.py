@@ -566,3 +566,36 @@ def test_hooks_test_shows_the_wake_it_would_deliver(tmp_path):
     assert shell_hooks.run_once(loud, {"session_id": "s"})["parsed"] == {"wake": "you have mail"}
     quiet = shell_hooks.ShellHookSpec(event="post_llm_call", command=str(_hook(tmp_path, "exit 0")), async_rewake=True)
     assert shell_hooks.run_once(quiet, {"session_id": "s"})["parsed"] == {"wake": None}
+
+
+def _edit(path: str, call_id: str) -> None:
+    _fire("post_tool_call", tool_name="write_file", args={"path": path, "content": "x"}, tool_call_id=call_id)
+
+
+def test_a_late_failure_for_a_superseded_edit_arrives_labelled_stale(tmp_path):
+    """Each edit that fires the hook gets a revision of its file. A failure already queued for
+    revision 1 is delivered after revision 2 landed: it reads as stale and names revision 2, while
+    revision 2's own failure reads as current."""
+    from agent.completion_notices.rendering import format_process_notification, hook_wake_display_text
+    _register("post_tool_call", _hook(tmp_path, 'echo "lint: E1 bad indent" >&2; exit 2'))
+    _edit("src/app.py", "call-1")
+    first = _settled()
+    _edit("src/app.py", "call-2")
+    second = _settled()
+    assert [e["edit_revision"] for e in first + second] == [1, 2]
+    stale, current = format_process_notification(first[0]), format_process_notification(second[0])
+    assert "STALE" in stale and "revision 1 of src/app.py" in stale and "revision 2" in stale
+    assert "STALE" not in current and "revision 2 of src/app.py (the current one)" in current
+    assert "stale" in hook_wake_display_text(first[0]) and "stale" not in hook_wake_display_text(second[0])
+
+
+def test_an_edit_of_another_file_does_not_cancel_a_running_check(tmp_path):
+    """One run per hook, session and edited file: checking b.py neither stops a.py's check nor makes
+    its failure stale."""
+    from agent.completion_notices.rendering import format_process_notification
+    _register("post_tool_call", _hook(tmp_path, 'sleep 1; echo "lint failed" >&2; exit 2'))
+    _edit("a.py", "call-1")
+    _edit("b.py", "call-2")
+    wakes = sorted(_settled(), key=lambda e: e["edit_path"])
+    assert [(e["edit_path"], e["edit_revision"]) for e in wakes] == [("a.py", 1), ("b.py", 1)]
+    assert all("STALE" not in format_process_notification(e) for e in wakes)

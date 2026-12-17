@@ -74,6 +74,19 @@ describe('a fire the pre-run check refused', () => {
     expect(runChip(row('FAILED · Script exited with code 1'), subject)).toBe('failed')
     expect(routineIssue(job({ last_status: 'error' }), NOW)).toBe('failed')
   })
+
+  it("reads each run session's own execution, never the job's newest status", () => {
+    const subject = job({ last_error: blocked, last_status: 'blocked_config' })
+
+    const session = (id: string, outcome: CronRunRow['execution_outcome']) =>
+      ({ cron_execution_id: id, ended_at: 10, execution_outcome: outcome, id, source: 'cron', title: null }) as CronRunRow
+
+    // The shape the real refused fire lands in: a cron session, no status title, its execution failed + suppressed.
+    expect(runChip(session('e3', { blocked: true, delivery_outcome: 'suppressed', status: 'failed' }), subject)).toBe('blocked')
+    // An older real failure under the same now-blocked routine stays Failed; an older success stays Succeeded.
+    expect(runChip(session('e2', { delivery_outcome: 'suppressed', status: 'failed' }), subject)).toBe('failed')
+    expect(runChip(session('e1', { status: 'completed' }), subject)).toBe('succeeded')
+  })
 })
 
 describe('grouping by status', () => {

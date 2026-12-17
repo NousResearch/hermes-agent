@@ -346,7 +346,12 @@ export function runChip(run: CronRunRow, job: Pick<CronJob, 'latest_execution'>)
   return sameExecution ? executionChip(sameExecution) : null
 }
 
-function executionChip(execution: { delivery_outcome?: null | string; status: string }): null | RunChip {
+function executionChip(execution: { blocked?: boolean; delivery_outcome?: null | string; status: string }): null | RunChip {
+  // Only the row's own execution can say it was refused; the job's newest status never speaks for older rows.
+  if (execution.status === 'failed' && execution.blocked) {
+    return 'blocked'
+  }
+
   if (execution.status === 'completed') {
     return execution.delivery_outcome === 'failed' ? 'delivery' : 'succeeded'
   }

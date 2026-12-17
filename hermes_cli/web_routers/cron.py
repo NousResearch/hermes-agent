@@ -654,8 +654,12 @@ def _with_execution_outcomes(
     """Attach a terminal attempt's verdict to the session that represents it.
 
     Unlike output deduplication, verdicts require an exact execution ID; a legacy
-    session can overlap another attempt without belonging to it.
+    session can overlap another attempt without belonging to it. A failure whose OWN
+    error opens with the pre-run refusal marker is flagged ``blocked``: the job's newest
+    status cannot say which of its past rows were refused.
     """
+    from cron.scheduler_preflight import BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER
+
     by_id = {a["id"]: a for _, a in terminal if a["id"]}
     enriched = []
     for session in session_runs:
@@ -667,6 +671,8 @@ def _with_execution_outcomes(
         outcome = {"status": status}
         if delivery := attempt.get("delivery_outcome"):
             outcome["delivery_outcome"] = delivery
+        if status == "failed" and attempt["error"].startswith((BLOCKED_CONFIG_MARKER, BLOCKED_CONFIG_SILENT_MARKER)):
+            outcome["blocked"] = True
         row = {**session, "execution_outcome": outcome}
         if status == "cancelled":  # keep the existing cancellation reason in the title
             row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")

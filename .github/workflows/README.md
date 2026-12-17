@@ -171,6 +171,11 @@ No workflow runs on Intel macOS. Jobs that only run `docker buildx imagetools`
 and `driver: docker`, never `useblacksmith/setup-docker-builder`: its no-`cache-key`
 fallback builder marks docker.io plain-HTTP, so the manifest PUT is redirected into a
 GET and the commit 404s.
+Image builds (`docker.yml` build, `sandbox-image.yml` build) pass one `cache-key` per
+variant and architecture for every event. Blacksmith sticky disks are repo-wide per key,
+so this relies on the org's sticky-disk **Branch Protection** (dashboard → Caching):
+only default-branch push, schedule and `workflow_dispatch` jobs commit a disk, and a pull
+request builds on a discarded clone of main's.
 
 ---
 

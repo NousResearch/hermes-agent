@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Literal, Optional, 
 if TYPE_CHECKING:
     from tools.connectors.gateway.wire import ConnectorInitiator
 
+from tools.connectors import account_domains
 from tools.connectors.contract import Actor, SettleReason, TargetState, allowed
 from tools.connectors.gateway.config import ensure_guest_identity, load_config, operation_session_key
 from tools.connectors.gateway.errors import RateLimited, ToolGatewayError
@@ -127,7 +128,11 @@ def mint(client: Any, operation: ConnectionOperation, names: list[str], *, reini
             # A refusal's reason comes in its instruction ("not allowed by your organization's policy").
             detail = detail or str(entry.get("instruction") or "")
         connection_id = entry.get("connection_id")
-        if status == "active":
+        if status == "active" and (refusal := _domain_refusal(client, connection_id)):
+            operation.transition(name, TargetState.initiated, actor)
+            operation.transition(name, TargetState.failed, Actor.backend_watcher, detail=refusal,
+                                 connection_id=connection_id)
+        elif status == "active":
             operation.transition(name, TargetState.initiated, actor)
             operation.transition(name, TargetState.connected, Actor.backend_watcher, connection_id=connection_id)
         elif status == "initiated":
@@ -150,6 +155,21 @@ def mint(client: Any, operation: ConnectionOperation, names: list[str], *, reini
         else:
             # `detail` is the vendor's text or empty; the state itself is never written into it (the card prints it).
             operation.transition(name, TargetState.failed, Actor.backend_watcher, detail=detail)
+
+
+def _domain_refusal(client: Any, connection_id: Optional[str]) -> Optional[str]:
+    """Under an account-domain policy, why the account a mint answered active may not be used."""
+    allowed = account_domains.allowed_domains()
+    if not allowed:
+        return None
+    row = None
+    if connection_id:
+        try:
+            row = client.account_status(connection_id)
+        except ToolGatewayError as exc:
+            # Unread means unverified: the policy refuses it rather than guessing.
+            logger.warning("connector account read for the domain policy failed: %s", exc)
+    return account_domains.connect_refusal(row, allowed)
 
 
 def _status_for(client: Any, target: Target, *, timeout: float) -> Optional[dict[str, Any]]:
@@ -217,7 +237,11 @@ def _observe(client: Any, operation: ConnectionOperation) -> None:
             return
         if row is None:
             continue
-        _apply_read(operation, target, str(row.get("status") or "").lower(), str(row.get("statusReason") or ""))
+        status, reason = str(row.get("status") or "").lower(), str(row.get("statusReason") or "")
+        # A sign-in that finished on an account outside the allowed domains is refused, not connected.
+        if status == "active" and (refusal := account_domains.connect_refusal(row, account_domains.allowed_domains())):
+            status, reason = "failed", refusal
+        _apply_read(operation, target, status, reason)
 
 
 def _unknown_slug(name: str, known: set[str]) -> str:

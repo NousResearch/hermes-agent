@@ -34,6 +34,8 @@ class ConnectorConfig:
     enabled: bool = True
     # Hosted apps this profile (agent) may not see or call, though the account has them connected.
     disabled_connectors: frozenset[str] = frozenset()
+    # When set, only provider accounts whose verified email domain is listed may connect.
+    allowed_account_domains: frozenset[str] = frozenset()
 
     @classmethod
     def from_raw(cls, raw: Any) -> ConnectorConfig:
@@ -41,14 +43,13 @@ class ConnectorConfig:
         if isinstance(raw, bool):
             return cls(enabled=raw)
         if isinstance(raw, dict):
-            off = raw.get("disabled_connectors")
-            if isinstance(off, str):
-                off = off.split(",")  # `disabled_connectors: gmail` or `gmail, slack`, not just a list
+            off = _string_list(raw.get("disabled_connectors"))
+            domains = _string_list(raw.get("allowed_account_domains"))
             return cls(
                 enabled=_coerce_bool(raw.get("enabled"), True),
-                disabled_connectors=frozenset(
-                    str(slug).strip().lower() for slug in off if str(slug).strip()
-                ) if isinstance(off, list) else frozenset(),
+                disabled_connectors=frozenset(str(slug).strip().lower() for slug in off if str(slug).strip()),
+                allowed_account_domains=frozenset(
+                    d for d in (str(v).strip().lower().lstrip("@").rstrip(".") for v in domains) if d),
             )
         return cls()
 
@@ -89,6 +90,13 @@ def set_connector_allowed(connector: str, allowed: bool) -> None:
             except ConfigVersionConflictError:
                 continue
     raise ConfigVersionConflictError()
+
+
+def _string_list(value: Any) -> list[Any]:
+    """`key: gmail` or `gmail, slack`, not just a list."""
+    if isinstance(value, str):
+        return value.split(",")
+    return value if isinstance(value, list) else []
 
 
 def _coerce_bool(value: Any, fallback: bool) -> bool:

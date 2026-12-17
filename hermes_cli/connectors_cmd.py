@@ -75,6 +75,7 @@ def _list(args) -> int:
 
 
 def _accounts(args) -> int:
+    from tools.connectors.account_domains import allowed_domains, domain_review, review_text
     from tools.connectors.portal.client import PortalConnectorClient
 
     app = (args.app or "").strip().lower()
@@ -85,13 +86,21 @@ def _accounts(args) -> int:
     if not shown and not retired:
         print(f"You have no {app} account." if app else "You have no connected accounts.")
         return 0
-    table = [(str(r.get("connector", "")), _display_name(r), str(r.get("status", "")) + (" (retired)" if r.get("disabled") else ""))
+    domains = allowed_domains()
+    table = [(str(r.get("connector", "")), _display_name(r),
+              str(r.get("status", "")) + (" (retired)" if r.get("disabled") else ""),
+              review_text(domain_review(r, domains), r))
              for r in sorted(shown, key=lambda r: (str(r.get("connector", "")), _account_name(r)))]
     if table:
         app_width = max(len(row[0]) for row in table)
         name_width = max(len(row[1]) for row in table)
-        for connector, name, status in table:
-            print(f"{connector.ljust(app_width)}  {name.ljust(name_width)}  {status}")
+        status_width = max(len(row[2]) for row in table)
+        for connector, name, status, review in table:
+            print(f"{connector.ljust(app_width)}  {name.ljust(name_width)}  "
+                  f"{status.ljust(status_width) if review else status}{'  ' + review if review else ''}")
+    if domains:
+        print(f"Only accounts from {', '.join(sorted(domains))} may connect. "
+              "Accounts that need review are kept; disconnect them with hermes connectors disconnect.")
     if retired and not args.all:
         print(f"{len(retired)} retired (use --all to list)")
     return 0

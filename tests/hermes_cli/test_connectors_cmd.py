@@ -120,3 +120,27 @@ def test_disconnect_can_remove_a_retired_account_by_its_label(portal):
 
     assert rc == 0
     assert portal == [("conn-retired", "deleted")]
+
+
+def test_accounts_mark_existing_accounts_for_review_under_a_domain_policy(portal, monkeypatch, capsys):
+    """Accounts connected before the policy are listed with a review status, not removed."""
+    from tools.connectors.gateway.config import ConnectorConfig
+
+    monkeypatch.setattr("tools.connectors.gateway.config.load_config",
+                        lambda: ConnectorConfig.from_raw({"allowed_account_domains": "x.test"}))
+    real = __import__("tools.connectors.portal.client", fromlist=["x"]).PortalConnectorClient.list_accounts
+
+    def listed(self):
+        rows = real(self)
+        rows[0]["verifiedEmailDomain"] = "x.test"
+        rows[1]["verifiedEmailDomain"] = "home.example"
+        return rows
+
+    monkeypatch.setattr("tools.connectors.portal.client.PortalConnectorClient.list_accounts", listed)
+    assert cmd_connectors(_parse("connectors", "accounts", "gmail")) == 0
+
+    lines = {line.split()[1]: line for line in capsys.readouterr().out.splitlines() if line.startswith("gmail")}
+    assert lines["work"].endswith("domain allowed")
+    assert lines["home"].endswith("needs review: home.example not allowed")
+    assert lines["c@x.test"].endswith("needs review: no verified domain")  # its label is not evidence
+    assert portal == []

@@ -12,9 +12,13 @@ use hermes_core::{
 };
 use hermes_security::Redactor;
 use hermes_storage::SessionStop;
-use tokio::sync::watch;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinSet;
 
 use crate::engine::AIAgent;
+
+/// Maximum number of subagent tasks accepted by one parallel delegation batch.
+pub const MAX_PARALLEL_SUBAGENTS: usize = 8;
 
 /// Maximum number of characters returned in a delegated summary.
 const MAX_SUMMARY_CHARS: usize = 4_000;
@@ -417,6 +421,164 @@ impl IntoSessionId for &str {
     }
 }
 
+/// Run a bounded batch of delegated subagents without applying an extra secret scope.
+///
+/// Results retain the input specification order. An individual child failure is
+/// returned in its corresponding slot without discarding sibling outcomes.
+///
+/// # Errors
+///
+/// Returns an outer error when the batch is empty or oversized, the depth cap
+/// is reached, cancellation was already signalled, an ancestor was stopped, or
+/// durable stop state cannot be read. Individual child failures occupy their
+/// original result slots.
+pub async fn run_subagents_parallel(
+    agent: Arc<AIAgent>,
+    parent_session_id: impl IntoSessionId,
+    specs: Vec<SubagentSpec>,
+    depth: usize,
+    max_depth: usize,
+    cancel: watch::Receiver<bool>,
+) -> HermesResult<Vec<HermesResult<SubagentOutcome>>> {
+    run_subagents_parallel_with_secrets(
+        agent,
+        parent_session_id,
+        specs,
+        depth,
+        max_depth,
+        cancel,
+        None,
+    )
+    .await
+}
+
+/// Run a bounded batch of delegated subagents with summary redaction scoped to `secrets`.
+///
+/// Every task delegates to [`run_subagent_with_secrets`], preserving registry
+/// capacity checks, lineage, cancellation propagation, and child evidence. The
+/// semaphore bounds scheduling, while results are restored to input order.
+///
+/// # Errors
+///
+/// Returns an outer error when the batch is empty or oversized, the depth cap
+/// is reached, cancellation was already signalled, an ancestor was stopped, or
+/// durable stop state cannot be read. Individual child failures occupy their
+/// original result slots.
+pub async fn run_subagents_parallel_with_secrets(
+    agent: Arc<AIAgent>,
+    parent_session_id: impl IntoSessionId,
+    specs: Vec<SubagentSpec>,
+    depth: usize,
+    max_depth: usize,
+    cancel: watch::Receiver<bool>,
+    secrets: Option<Arc<SecretScope>>,
+) -> HermesResult<Vec<HermesResult<SubagentOutcome>>> {
+    if specs.is_empty() {
+        return Err(HermesError::Validation(
+            "parallel delegation requires at least one subagent spec".to_owned(),
+        ));
+    }
+    if specs.len() > MAX_PARALLEL_SUBAGENTS {
+        return Err(HermesError::Validation(format!(
+            "parallel delegation accepts at most {MAX_PARALLEL_SUBAGENTS} subagent specs (got {})",
+            specs.len()
+        )));
+    }
+    if depth >= max_depth {
+        return Err(HermesError::Validation(format!(
+            "delegation depth {depth} would reach max_depth {max_depth}"
+        )));
+    }
+    if *cancel.borrow() {
+        return Err(cancelled_before_start());
+    }
+    let parent_session_id = parent_session_id.into_session_id();
+    if ancestor_session_stopped(agent.store_handle(), &parent_session_id)? {
+        return Err(cancelled_before_start());
+    }
+
+    let result_count = specs.len();
+    let semaphore = Arc::new(Semaphore::new(MAX_PARALLEL_SUBAGENTS));
+    let mut tasks = JoinSet::new();
+    let mut task_indices = HashMap::with_capacity(result_count);
+    for (index, spec) in specs.into_iter().enumerate() {
+        let agent = Arc::clone(&agent);
+        let parent_session_id = parent_session_id.clone();
+        let cancel = cancel.clone();
+        let secrets = secrets.clone();
+        let semaphore = Arc::clone(&semaphore);
+        let abort_handle = tasks.spawn(async move {
+            let Ok(_permit) = semaphore.acquire_owned().await else {
+                return (
+                    index,
+                    Err(HermesError::Cancelled(
+                        "parallel subagent scheduling cancelled".to_owned(),
+                    )),
+                );
+            };
+            let result = run_subagent_with_secrets(
+                agent,
+                parent_session_id,
+                spec,
+                depth,
+                max_depth,
+                cancel,
+                secrets.as_deref(),
+            )
+            .await;
+            (index, result)
+        });
+        task_indices.insert(abort_handle.id(), index);
+    }
+    Ok(collect_subagent_tasks(tasks, &task_indices, result_count).await)
+}
+
+/// Join every child task and restore result slots without panicking on task failure.
+async fn collect_subagent_tasks(
+    mut tasks: JoinSet<(usize, HermesResult<SubagentOutcome>)>,
+    task_indices: &HashMap<tokio::task::Id, usize>,
+    result_count: usize,
+) -> Vec<HermesResult<SubagentOutcome>> {
+    let mut results: Vec<Option<HermesResult<SubagentOutcome>>> =
+        (0..result_count).map(|_| None).collect();
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((index, result)) => {
+                if let Some(slot) = results.get_mut(index) {
+                    *slot = Some(result);
+                }
+            }
+            Err(error) => {
+                let result = if error.is_cancelled() {
+                    Err(HermesError::Cancelled(
+                        "delegated subagent task cancelled".to_owned(),
+                    ))
+                } else {
+                    Err(HermesError::Tool(
+                        "delegated subagent task failed".to_owned(),
+                    ))
+                };
+                if let Some(slot) = task_indices
+                    .get(&error.id())
+                    .and_then(|index| results.get_mut(*index))
+                {
+                    *slot = Some(result);
+                }
+            }
+        }
+    }
+    results
+        .into_iter()
+        .map(|result| {
+            result.unwrap_or_else(|| {
+                Err(HermesError::Cancelled(
+                    "delegated subagent task returned no result".to_owned(),
+                ))
+            })
+        })
+        .collect()
+}
+
 /// Run a delegated subagent inside a new child session linked to its parent.
 ///
 /// The function enforces `depth < max_depth`, persists the child session and
@@ -780,7 +942,242 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use hermes_providers::types::{ChatRequest, ChatResponse, ChunkSender, LlmProvider};
+    use hermes_skills::SkillManager;
+    use hermes_terminal::{BackgroundProcessRegistry, ExecOutput, ExecRequest, TerminalBackend};
+    use hermes_tools::registry::ToolRegistry;
+
     use super::*;
+    use crate::engine::AgentConfig;
+    use crate::interceptor::AllowAllApprovalHandler;
+
+    struct EchoProvider;
+
+    #[async_trait::async_trait]
+    impl LlmProvider for EchoProvider {
+        fn name(&self) -> &'static str {
+            "parallel-echo"
+        }
+
+        async fn complete(
+            &self,
+            request: &ChatRequest,
+            _stream_tx: Option<ChunkSender>,
+        ) -> HermesResult<ChatResponse> {
+            let prompt = request
+                .messages
+                .iter()
+                .rev()
+                .find(|message| message.role == Role::User)
+                .map_or("missing prompt", |message| message.content.as_str())
+                .to_owned();
+            let delay_ms = if prompt.ends_with('0') { 30 } else { 5 };
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            Ok(ChatResponse {
+                message: Message::assistant(prompt, None, Vec::new()),
+                usage: TokenUsage::default(),
+                finish_reason: "stop".to_owned(),
+                model: request.model.clone(),
+            })
+        }
+    }
+
+    struct TestTerminal;
+
+    #[async_trait::async_trait]
+    impl TerminalBackend for TestTerminal {
+        fn kind(&self) -> hermes_core::TerminalBackendKind {
+            hermes_core::TerminalBackendKind::Local
+        }
+
+        async fn execute(&self, _request: &ExecRequest) -> HermesResult<ExecOutput> {
+            Ok(ExecOutput {
+                exit_code: 0,
+                stdout: String::new(),
+                stderr: String::new(),
+                truncated: false,
+                timed_out: false,
+                duration_ms: 0,
+            })
+        }
+    }
+
+    struct ParallelHarness {
+        _dir: tempfile::TempDir,
+        agent: Arc<AIAgent>,
+        store: Arc<hermes_storage::StateStore>,
+    }
+
+    fn parallel_harness() -> ParallelHarness {
+        let dir = tempfile::tempdir().unwrap();
+        let home = hermes_core::HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let store = Arc::new(hermes_storage::StateStore::open_in_memory().unwrap());
+        let skills = Arc::new(SkillManager::new(&home, Vec::new()));
+        let provider: Arc<dyn LlmProvider> = Arc::new(EchoProvider);
+        let terminal: Arc<dyn TerminalBackend> = Arc::new(TestTerminal);
+        let background = Arc::new(BackgroundProcessRegistry::new(&workspace));
+        let agent = Arc::new(
+            AIAgent::new(
+                AgentConfig {
+                    config: hermes_core::HermesConfig::default(),
+                    context_window: 128_000,
+                    workspace_root: workspace,
+                    home: home.clone(),
+                },
+                provider,
+                Arc::new(ToolRegistry::new()),
+                Arc::clone(&store),
+                skills,
+                Arc::new(SecretScope::in_memory()),
+                Arc::new(AllowAllApprovalHandler),
+                terminal,
+                background,
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        ParallelHarness {
+            _dir: dir,
+            agent,
+            store,
+        }
+    }
+
+    fn parallel_spec(index: usize) -> SubagentSpec {
+        SubagentSpec {
+            role: format!("role-{index}"),
+            prompt: format!("parallel-task-{index}"),
+            max_iterations: 2,
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_delegation_rejects_invalid_batches_before_spawning() {
+        let harness = parallel_harness();
+        let parent = harness.agent.new_session("Parallel parent", "cli").unwrap();
+
+        let empty = run_subagents_parallel(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            Vec::new(),
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(empty, HermesError::Validation(_)), "{empty}");
+
+        let oversized = run_subagents_parallel(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            (0..=MAX_PARALLEL_SUBAGENTS).map(parallel_spec).collect(),
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(oversized, HermesError::Validation(_)),
+            "{oversized}"
+        );
+
+        let depth = run_subagents_parallel(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            vec![parallel_spec(0)],
+            2,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(depth, HermesError::Validation(_)), "{depth}");
+
+        let cancelled = run_subagents_parallel(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            vec![parallel_spec(0)],
+            0,
+            2,
+            watch::channel(true).1,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(cancelled, HermesError::Cancelled(_)),
+            "{cancelled}"
+        );
+        assert_eq!(
+            harness.store.list_child_sessions(&parent.id).unwrap().len(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn parallel_delegation_preserves_input_order() {
+        let harness = parallel_harness();
+        let parent = harness.agent.new_session("Ordered parent", "cli").unwrap();
+        let results = run_subagents_parallel(
+            Arc::clone(&harness.agent),
+            parent.id.clone(),
+            (0..3).map(parallel_spec).collect(),
+            0,
+            2,
+            watch::channel(false).1,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(results.len(), 3);
+        for (index, result) in results.into_iter().enumerate() {
+            let outcome = result.unwrap();
+            assert!(outcome.ok);
+            assert_eq!(outcome.summary, format!("parallel-task-{index}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn parallel_result_collection_restores_order_and_captures_error_slots() {
+        let mut tasks = JoinSet::new();
+        let mut task_indices = HashMap::new();
+        let mut abort_middle = None;
+        for index in 0..3 {
+            let abort_handle = tasks.spawn(async move {
+                let delay_ms = if index == 0 { 30 } else { 5 };
+                tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                (
+                    index,
+                    Ok(SubagentOutcome {
+                        child_session_id: SessionId(format!("child-{index}")),
+                        summary: format!("result-{index}"),
+                        usage: TokenUsage::default(),
+                        ok: true,
+                    }),
+                )
+            });
+            task_indices.insert(abort_handle.id(), index);
+            if index == 1 {
+                abort_middle = Some(abort_handle);
+            }
+        }
+        if let Some(handle) = abort_middle {
+            handle.abort();
+        }
+
+        let results = collect_subagent_tasks(tasks, &task_indices, 3).await;
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].as_ref().unwrap().summary, "result-0");
+        assert!(matches!(
+            results[1].as_ref().unwrap_err(),
+            HermesError::Cancelled(_)
+        ));
+        assert_eq!(results[2].as_ref().unwrap().summary, "result-2");
+    }
 
     #[test]
     fn delivery_gates_prunes_expired_weak_entries() {

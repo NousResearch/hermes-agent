@@ -19,11 +19,13 @@ pub mod trajectory;
 
 pub use checkpoints::{CheckpointInfo, CheckpointManager, DEFAULT_MAX_CHECKPOINTS, undo_hint};
 pub use compressor::{
-    COMPRESSION_TASK_ID, CompressionOutcome, ContextCompressor, MAX_TOOL_ARCHIVE_BYTES,
-    PruneReport, prune_old_tool_results,
+    CHILD_BRIEF_CLOSE, CHILD_BRIEF_OPEN, COMPRESSION_TASK_ID, CompressionOutcome,
+    ContextCompressor, MAX_CHILD_BRIEF_CHARS, MAX_TOOL_ARCHIVE_BYTES, PruneReport,
+    extract_child_brief, format_child_brief, prune_old_tool_results,
 };
 pub use delegate::{
-    DelegateCancelToken, DelegationStop, IntoSessionId, SubagentOutcome, SubagentSpec, run_subagent,
+    DelegateCancelToken, DelegationStop, IntoSessionId, MAX_PARALLEL_SUBAGENTS, SubagentOutcome,
+    SubagentSpec, run_subagent, run_subagents_parallel, run_subagents_parallel_with_secrets,
 };
 pub use engine::{AIAgent, AgentConfig, TurnOutcome};
 pub use hermes_providers::diagnostics::{

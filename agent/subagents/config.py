@@ -10,6 +10,7 @@ from utils import base_url_hostname, is_truthy_value, same_base_url_origin
 from hermes_cli.config import resolve_turn_limit
 from hermes_cli.config_read_errors import FailedConfigRead, _backups_dir_display
 from hermes_cli.fallback_config import scoped_fallback_chain
+from hermes_cli.named_accounts import for_model
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -354,7 +355,6 @@ def _resolve_child_credential_pool(
             # owns, or a fixed entry credential becomes the built-in's account on a shared endpoint.
             from agent.custom_entry_pool import custom_entry_for_endpoint, entry_scoped_pool
             owner = custom_entry_for_endpoint(effective_base_url, effective_requested_provider)
-            from hermes_cli.named_accounts import for_model
             scoped = entry_scoped_pool(_loaded_pool(child_key), child_key, owner[1] if owner else None, effective_base_url)
             return for_model(scoped)
         from agent.custom_entry_pool import is_custom_runtime, load_runtime_pool
@@ -375,7 +375,6 @@ def _resolve_child_credential_pool(
                 return parent_pool
             logger.debug("Parent %s pool has no entry for child endpoint %s; not sharing it",
                          effective_provider, effective_base_url)
-        from hermes_cli.named_accounts import for_model
         pool = for_model(_loaded_pool(effective_provider))
         if pool is not None and effective_base_url and not _pool_serves_endpoint(pool, effective_provider, effective_base_url):
             return None  # child keeps its fixed credential

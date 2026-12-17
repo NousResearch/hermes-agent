@@ -7,8 +7,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from hermes_cli import auth
-
 
 class AccountError(ValueError):
     """A requested account cannot safely be used. Never echo the supplied text."""
@@ -22,18 +20,25 @@ def _provider(value: str) -> str:
 
 def _prefs(provider: str, store: dict | None = None) -> dict:
     if store is None:
+        from hermes_cli import auth
         store = auth._load_auth_store()
-    prefs = store.get("model_accounts", {}).get(provider, {})
+    providers = store.get("model_accounts", {})
+    prefs = providers.get(provider, {}) if isinstance(providers, dict) else None
     if not isinstance(prefs, dict) or not isinstance(prefs.get("labels", {}), dict):
         raise AccountError("Invalid model account preferences.")
     return prefs
+
+
+def _contains_secret(pool: Any, label: str) -> bool:
+    return any(isinstance(value, str) and value and value in label
+               for entry in pool.entries() for value in (entry.access_token, entry.refresh_token, entry.agent_key))
 
 
 def _options(pool: Any, prefs: dict) -> list[dict]:
     options = []
     for row in pool.entries():
         label = prefs.get("labels", {}).get(row.id) or row.label or row.id
-        if not label.isprintable() or any(secret and secret in label for secret in (row.access_token, row.refresh_token)):
+        if not isinstance(label, str) or not label.isprintable() or _contains_secret(pool, label):
             label = row.id
         options.append(dict(id=row.id, label=label, kind=row.auth_type, selected=row.id == prefs.get("default")))
     return options
@@ -60,6 +65,7 @@ def _match(options: list[dict], account: str) -> str:
 
 def _update(provider: str, account: str, label: str | None) -> None:
     from agent.credential_pool import load_pool
+    from hermes_cli import auth
     provider = _provider(provider)
     clear = label is None and isinstance(account, str) and account.strip().casefold() == "auto"
     pool = None if clear else load_pool(provider)  # hydration can itself take the store lock
@@ -74,6 +80,8 @@ def _update(provider: str, account: str, label: str | None) -> None:
             if label is None:
                 prefs["default"] = row_id
             else:
+                if _contains_secret(pool, label):
+                    raise AccountError("Do not use credentials in an account name.")
                 name = label.strip().casefold()
                 if any(name == o["id"].casefold() or (o["id"] != row_id and name == o["label"].casefold())
                        for o in options):
@@ -96,7 +104,10 @@ def set_default(provider: str, account: str) -> None:
 
 
 def default_id(provider: str) -> str | None:
-    return _prefs(_provider(provider)).get("default")
+    pin = _prefs(_provider(provider)).get("default")
+    if pin is not None and (not isinstance(pin, str) or not pin.strip()):
+        raise AccountError("Invalid account selection. Choose Auto to clear it.")
+    return pin
 
 
 def account_view(pool: Any, row_id: str):

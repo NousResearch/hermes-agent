@@ -26,6 +26,7 @@ logger = logging.getLogger(__name__)
 # ``agent.subagents.config``. Mutable flag globals live only in their owning module.
 from agent.prompt_cache_lifecycle.miss import bind_child_root
 from agent.subagents import config as delegate_tool_config
+from agent.subagents.accounts import bind_account
 from agent.subagents.auto_resume import refuse_waiting_duplicates
 from agent.subagents.dispatch_receipts import admit
 from agent.subagents import live_log  # called through its owner so a rebinding of live_log.create_live_transcripts applies
@@ -315,7 +316,6 @@ def _build_child_agent(
             )
         account_pool = None
         if override_account:
-            from agent.subagents.accounts import bind_account
             account_pool = bind_account(rt, override_account, delegation_cfg)
             rt["credential_pool"] = account_pool
         if override_service_tier:

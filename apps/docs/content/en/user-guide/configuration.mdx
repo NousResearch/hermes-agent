@@ -3460,6 +3460,32 @@ checkpoints:
 ```
 
 
+## Named provider accounts
+
+A profile can keep several credentials for one provider. For example, add separate OpenRouter keys for personal and work requests. Enter keys at the masked prompt, not in chat or shell history:
+
+```bash
+hermes auth add openrouter --type api-key --label Personal
+hermes auth add openrouter --type api-key --label Work
+hermes auth list openrouter
+```
+
+For providers that support multiple OAuth credentials, repeat the provider login with a different account. For example, `hermes auth add openai-codex --type oauth --label Work` starts a Codex login. A label does not create a separate subscription: choose the intended identity in the browser. Providers that own sign-in outside Hermes need their own account switcher.
+
+**Auto** leaves the provider's pool strategy in charge. A named selection pins model requests to one credential on that provider, not to a different endpoint. The selection belongs to the active profile and is used when the runtime resolves credentials. Explicit launch keys retain precedence. Names can be changed without changing the pin, which uses a stable pool ID. If a selected row disappears, choose Auto or another account rather than silently billing a sibling. Removing a credential and selecting Auto are different operations.
+
+### Allow an account for delegated work
+
+By default, `delegate_task` cannot choose a different account. To let a task specify one, grant only the relevant pool IDs under the existing `delegation` section in `config.yaml`. Use the **ID**, not a list position, API key, or OAuth token:
+
+```yaml
+delegation:
+  allowed_accounts:
+    openrouter: ["a12b34"]  # replace with the ID of Work
+```
+
+Start a new session to rebuild the tool schema. For a task routed to OpenRouter, the agent can now send `{"goal": "Check the build logs", "account": "Work"}` in `tasks`. The name is matched only within the task's resolved provider. Each child uses an isolated account pool; it cannot rotate onto another row. This setting does not select a model or grant access to another profile. Removing an ID revokes permission for future selections and continuations. Omit `account` to retain normal delegation behavior.
+
 ## Delegation
 
 Configure subagent behavior for the delegate tool:

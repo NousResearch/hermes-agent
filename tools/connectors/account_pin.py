@@ -21,17 +21,23 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import logging
 import os
 import re
 import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
+from gateway.session_context import get_session_env
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 from tools.connectors.gateway.merge import partition_calls
+from utils.files import atomic_json_write, read_json_or_empty
+
+logger = logging.getLogger(__name__)
 
 __all__ = ["AppPin", "PinProposal", "carry", "check_call", "clear", "commit", "completion_items", "delegated_from",
            "pin_tool_args", "pins_for", "propose", "resolve_mention", "unpin_slug"]
@@ -62,8 +68,6 @@ _DELEGATED_FROM: ContextVar[tuple[tuple[str, str], ...]] = ContextVar("app_pin_d
 
 
 def _profile() -> str:
-    from hermes_constants import get_hermes_home
-
     return str(get_hermes_home().expanduser().resolve())
 
 
@@ -81,8 +85,6 @@ def _record_path(session_id: str, home: Optional[str] = None) -> Path:
 
 def _read(session_id: str, home: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     """``(live session id, record)``, following compression forwards (old id -> continuation id)."""
-    from utils.files import read_json_or_empty
-
     seen = set()
     while session_id and session_id not in seen:
         seen.add(session_id)
@@ -99,9 +101,6 @@ def _write(session_id: str, record: dict[str, Any], home: Optional[str] = None) 
     if not record:
         path.unlink(missing_ok=True)
         return
-    from hermes_constants import mkdir_under_hermes_home
-    from utils.files import atomic_json_write
-
     mkdir_under_hermes_home(path.parent)
     atomic_json_write(path, record, indent=None)
 
@@ -158,6 +157,7 @@ def resolve_mention(target: str, read: Optional[Callable[[], list[dict[str, Any]
     try:
         row = _find(scoped_accounts(read), slug, alias)
     except Exception as exc:  # a failed read must not fall through to an unpinned turn
+        logger.warning("could not read connected accounts for @app:%s/%s", slug, alias, exc_info=True)
         return None, f"could not read connected accounts ({exc}); nothing was sent"
     if row is None:
         return None, f"no connected {slug} account named '{alias}' is available to this agent"
@@ -232,8 +232,6 @@ def _profile_pins_app(slug: str) -> bool:
         paths = [p for p in _store().glob("*.json") if p.stat().st_mtime >= cutoff]
     except OSError:
         return False
-    from utils.files import read_json_or_empty
-
     return any(slug in (read_json_or_empty(p).get("pins") or {}) for p in paths)
 
 
@@ -283,8 +281,6 @@ def delegated_from(parent_ref: Any) -> Iterator[None]:
 
 
 def current_session_id() -> str:
-    from gateway.session_context import get_session_env
-
     return get_session_env("HERMES_SESSION_ID", "")
 
 
@@ -303,8 +299,6 @@ def check_call(plan: Any, session_id: Optional[str] = None,
     A non-empty ``session_id`` names the conversation; only an empty one falls back to the ambient
     session. ``confirm=False`` skips the account-directory read (the pre-hook pass); the wire
     boundary always confirms."""
-    from dataclasses import replace
-
     slug = str(plan.connector or "").lower()  # app slugs are case-insensitive: ``GoogleDrive`` is the same app
     sid = session_id or current_session_id()
     pin = pins_for(sid).get(slug)
@@ -327,7 +321,8 @@ def check_call(plan: Any, session_id: Optional[str] = None,
     try:
         row = next((r for r in scoped_accounts(read)
                     if r.get("connectionId") == pin.connection_id and r.get("connector") == pin.slug), None)
-    except Exception as exc:
+    except Exception as exc:  # an unconfirmable account is refused, never sent
+        logger.warning("could not confirm the pinned %s account", pin.slug, exc_info=True)
         return plan, _refusal(plan, "ACCOUNT_RECONFIRM_REQUIRED",
                               f"Could not confirm the chosen {pin.slug} account ({exc}); nothing was sent.")
     if row is None or row.get("alias") != pin.alias or str(row.get("updatedAt") or "") != pin.updated_at \

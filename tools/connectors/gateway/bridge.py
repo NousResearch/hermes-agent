@@ -5,6 +5,8 @@ import logging
 from dataclasses import dataclass, field, replace as dataclass_replace
 from typing import Any, Callable, Optional, Sequence
 
+from tools.connectors import account_pin
+from tools.connectors.gateway import client as gateway_client
 from tools.connectors.gateway.config import connectors_available, guest_identity_pending
 from tools.connectors.gateway.errors import GatewayAuthError, GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.files import execute_with_files, model_parameters
@@ -54,11 +56,9 @@ def _leg_failure(exc: Exception) -> Optional[str]:
 
 def _default_client_factory(call: Optional[CallRef] = None):
     """The real client for the model's read and execute legs. These never create an identity."""
-    from tools.connectors.gateway.client import ConnectorClient
-
     if guest_identity_pending():
         raise GatewayAuthError(NOT_SET_UP_MESSAGE, code=NOT_SET_UP)
-    return ConnectorClient(call=call)
+    return gateway_client.ConnectorClient(call=call)
 
 
 def connector_search_hits(
@@ -77,8 +77,8 @@ def connector_search_hits(
     except GatewayUnavailable:
         logger.debug("Connector search skipped: gateway dark")
         return ConnectorLeg()
-    except Exception as exc:
-        logger.warning("Connector search failed (D32): %s", exc)
+    except Exception as exc:  # the search leg degrades to a failure marker, never a crashed turn
+        logger.warning("Connector search failed (D32): %s", exc, exc_info=True)
         return ConnectorLeg(failure=_leg_failure(exc))
 
 
@@ -114,8 +114,8 @@ def connector_describe(
     except GatewayUnavailable:
         logger.debug("Connector describe skipped: gateway dark")
         return ConnectorLeg()
-    except Exception as exc:
-        logger.warning("Connector describe failed (D32): %s", exc)
+    except Exception as exc:  # the describe leg degrades to a failure marker, never a crashed turn
+        logger.warning("Connector describe failed (D32): %s", exc, exc_info=True)
         return ConnectorLeg(failure=_leg_failure(exc))
 
 
@@ -131,7 +131,8 @@ def run_remote(
 ) -> list[dict[str, Any]]:
     try:
         available = (availability or connectors_available)()
-    except Exception:
+    except Exception:  # an availability probe that fails is a closed gate
+        logger.debug("Connector availability check failed; treating connectors as unavailable", exc_info=True)
         available = False
     if not available:
         return fill_remote_failure(
@@ -142,8 +143,7 @@ def run_remote(
 
     # An app the user pinned to one account with ``@app:`` runs under that account or not at all.
     # Checked here, after every hook and middleware could have rewritten the arguments.
-    from tools.connectors.account_pin import check_call
-    checked = [check_call(plan, session_id) for plan in planned]
+    checked = [account_pin.check_call(plan, session_id) for plan in planned]
     refused = {slot: entry for slot, (_, entry) in enumerate(checked) if entry is not None}
     if refused:
         allowed = [slot for slot in range(len(planned)) if slot not in refused]

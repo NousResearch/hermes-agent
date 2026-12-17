@@ -4,6 +4,7 @@ Rebound onto server.py's globals at install time (``method_ctx.bind_module``), s
 bodies reference server globals bare (``_ok``, ``_err``, ``_sessions``, ...).
 """
 
+import logging
 from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     _resolve_model: Callable[[], str]
     _model_picker_context: Callable[..., Any]
 
+logger = logging.getLogger(__name__)  # plumbing: rebound bodies log through server.py's own logger
 _registry = HandlerRegistry()
 method = _registry.method
 _profile_scoped = _registry.profile_scoped
@@ -39,7 +41,8 @@ def _catch(fail_code: int):
         def handler(rid, params: dict) -> dict:
             try:
                 return body(rid, params)
-            except Exception as e:
+            except Exception as e:  # RPC boundary: the client gets an error reply, the log the traceback
+                logger.debug("completion handler failed", exc_info=True)
                 return _err(rid, fail_code, str(e))
         handler.__doc__ = body.__doc__
         return handler
@@ -83,7 +86,8 @@ def _profile_mention_items(prefix: str) -> list[dict]:
                 out.append(_item(f"@{name}", (getattr(p, "description", "") or "").strip() or "agent profile"))
         if "hermes".startswith(prefix.lower()) and "hermes" not in seen and isolated_launch_profile() is None:
             out.append(_item("@hermes", "agent profile (primary)"))
-    except Exception:
+    except Exception:  # advisory per-keystroke completion: no profile rows rather than a failed popup
+        logger.debug("profile mention completion failed", exc_info=True)
         return []
     return out
 
@@ -107,7 +111,8 @@ def _plugin_reference_items(pfx: str, qval: str) -> list[dict] | None:
             with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
                 ac = pool.submit(contextvars.copy_context().run, asyncio.run, coro).result()
         return [{"text": f"@{pfx}:{it.text}", "display": it.display, "meta": it.meta} for it in ac]
-    except Exception:
+    except Exception:  # a failing plugin provider falls back to the built-in completions
+        logger.debug("context reference provider %r autocomplete failed", pfx, exc_info=True)
         return None
 
 
@@ -188,7 +193,8 @@ def _backend_dir_entries(search_dir: str, session_key: str | None) -> list[tuple
             result = json.loads(terminal_tool(
                 f"sh -c {shlex.quote(script)} sh {shlex.quote(search_dir)}", task_id=session_key, timeout=3,
                 force=True))
-    except Exception:
+    except Exception:  # an unreachable backend lists nothing (never the gateway host's tree)
+        logger.debug("backend directory listing for completion failed", exc_info=True)
         return []
     if result.get("error") or result.get("exit_code") not in (0, None):
         return []
@@ -276,7 +282,8 @@ def _path_completion_items(word: str, root: str, session_key: str | None, local:
         from tools.connectors.account_pin import completion_items
         try:
             return completion_items(query[4:])
-        except Exception:
+        except Exception:  # account rows are advisory; the pin is confirmed again when the turn is sent
+            logger.debug("@app: account completion failed", exc_info=True)
             return []
     # Bare `@folder` lists as soon as the keyword is typed (the static `@folder:` hint is not accepted).
     if is_context and (query in {"file", "folder"} or query.startswith(("file:", "folder:"))):

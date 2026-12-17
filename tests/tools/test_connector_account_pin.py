@@ -1,5 +1,9 @@
 """``@app:<slug>/<alias>`` pins one hosted account for a session; the execute boundary holds to it."""
 
+import subprocess
+import sys
+from pathlib import Path
+
 import pytest
 
 from agent.context_references import preprocess_context_references_async
@@ -259,3 +263,30 @@ def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_
     monkeypatch.setenv("HERMES_HOME", str(home_b))
     entries, sent = _run(monkeypatch, alias="home", sid="child-1")
     assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"
+
+
+def test_unreadable_directory_refuses_the_pick_and_the_wire_and_logs_why(directory, monkeypatch, caplog):
+    """A directory read that fails is never an unpinned turn nor an unconfirmed send; the log keeps the cause."""
+    account_pin.commit(account_pin.propose(SID, ["googledrive/work"])[0])
+
+    def down():
+        raise ConnectionError("portal unreachable")
+
+    monkeypatch.setattr(account_pin, "_default_accounts", down)
+    with caplog.at_level("WARNING", logger=account_pin.__name__):
+        proposal, refusal = account_pin.propose(SID, ["googledrive/home"])
+        entries, sent = _run(monkeypatch)
+    assert proposal is None and "could not read connected accounts" in refusal
+    assert account_pin.pins_for(SID)["googledrive"].alias == "work"  # the refused pick changed nothing
+    assert entries[0]["error"]["code"] == "ACCOUNT_RECONFIRM_REQUIRED" and sent == []
+    causes = [r.exc_info[1] for r in caplog.records if r.exc_info]
+    assert len(causes) == 2 and all(isinstance(c, ConnectionError) for c in causes)
+
+
+def test_importing_the_pin_store_keeps_the_connector_clients_lazy():
+    """Compression imports the pin store at startup; the hosted-account clients load only on first use."""
+    probe = ("import sys, tools.connectors.account_pin; "
+             "print(sorted({'tools.connectors.managed', 'tools.connectors.gateway.client'} & set(sys.modules)))")
+    out = subprocess.run([sys.executable, "-c", probe], cwd=Path(__file__).resolve().parents[2], capture_output=True,
+                         text=True, encoding="utf-8", stdin=subprocess.DEVNULL, timeout=120, check=True)
+    assert out.stdout.strip() == "[]"

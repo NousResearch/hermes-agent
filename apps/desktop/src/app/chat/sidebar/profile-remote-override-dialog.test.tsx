@@ -103,6 +103,82 @@ describe('ProfileRemoteOverrideDialog', () => {
     )
   })
 
+  it('saves an OAuth-loaded override in token mode', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localScope,
+      mode: 'remote',
+      remoteAuthMode: 'oauth',
+      remoteTokenSet: false,
+      remoteUrl: 'https://oauth.example.com'
+    })
+    await openDialog()
+
+    fireEvent.change(screen.getByLabelText(/Access token/), { target: { value: 'oauth-token' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+    await waitFor(() =>
+      expect(applyConnectionConfig).toHaveBeenCalledWith({
+        mode: 'remote',
+        profile: 'work',
+        remoteAuthMode: 'token',
+        remoteToken: 'oauth-token',
+        remoteUrl: 'https://oauth.example.com'
+      })
+    )
+    await waitFor(() => expect($remoteOverrideDialogProfile.get()).toBeNull())
+  })
+
+  it('preserves auth-proxy mode when editing a proxy override without requiring a token', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localScope,
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteTokenSet: false,
+      remoteUrl: 'https://proxy.example.com'
+    })
+    await openDialog()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+    await waitFor(() =>
+      expect(applyConnectionConfig).toHaveBeenCalledWith({
+        mode: 'remote',
+        profile: 'work',
+        remoteAuthMode: 'proxy',
+        remoteToken: undefined,
+        remoteUrl: 'https://proxy.example.com'
+      })
+    )
+    await waitFor(() => expect($remoteOverrideDialogProfile.get()).toBeNull())
+  })
+
+  it('drops the saved-token hint and typed token when a proxy override changes URL', async () => {
+    getConnectionConfig.mockResolvedValue({
+      ...localScope,
+      mode: 'remote',
+      remoteAuthMode: 'proxy',
+      remoteTokenSet: true,
+      remoteUrl: 'https://old-proxy.example.com'
+    })
+    await openDialog()
+    expect(screen.getByText(/saved/i)).toBeTruthy()
+
+    fireEvent.change(screen.getByLabelText(/Access token/), { target: { value: 'stale-token' } })
+    fireEvent.change(screen.getByLabelText(/Remote address/), { target: { value: 'https://new-proxy.example.com' } })
+    expect(screen.queryByText(/saved/i)).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+
+    await waitFor(() =>
+      expect(applyConnectionConfig).toHaveBeenCalledWith({
+        mode: 'remote',
+        profile: 'work',
+        remoteAuthMode: 'proxy',
+        remoteToken: undefined,
+        remoteUrl: 'https://new-proxy.example.com'
+      })
+    )
+  })
+
   it('offers removal for an overridden profile and clears via mode local', async () => {
     getConnectionConfig.mockResolvedValue({
       ...localScope,

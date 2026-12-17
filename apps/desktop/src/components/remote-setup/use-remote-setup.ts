@@ -11,7 +11,7 @@ import { type RemoteOAuth, useRemoteOAuth } from './use-remote-oauth'
 import { useRemoteProbe } from './use-remote-probe'
 
 export type RemoteSetupHost = 'first-run' | 'settings' | 'registry'
-type AuthMode = 'oauth' | 'token'
+export type AuthMode = 'oauth' | 'proxy' | 'token'
 type ProbeStatus = 'idle' | 'probing' | 'done' | 'error'
 
 export interface RemoteCredentials {
@@ -20,6 +20,7 @@ export interface RemoteCredentials {
   token: string
   tokenSet: boolean
   tokenPreview: string | null
+  /** Cookie-auth session is live (OAuth or auth-proxy mode). */
   oauthConnected: boolean
 }
 
@@ -43,6 +44,8 @@ export interface RemoteSetup {
   credentials: RemoteCredentials
   payload: DesktopConnectionConfigInput
   probeStatus: ProbeStatus
+  /** An explicit auth pick pins the mode and keeps the selector available. */
+  pinnedAuth: boolean
   authResolved: boolean
   providerLabel: string
   isPassword: boolean
@@ -65,6 +68,71 @@ function credentialsFrom(saved: Partial<RemoteCredentials> = {}): RemoteCredenti
   return { url: '', authMode: 'token', token: '', tokenSet: false, tokenPreview: null, oauthConnected: false, ...saved }
 }
 
+function isManualAuth(host: RemoteSetupHost, authMode: AuthMode, pinnedAuth: boolean): boolean {
+  return host === 'registry' || authMode === 'proxy' || pinnedAuth
+}
+
+function probeEnabledFor(enabled: boolean, host: RemoteSetupHost, authMode: AuthMode, manualAuth: boolean): boolean {
+  return enabled && (!manualAuth || (host === 'registry' && authMode === 'oauth'))
+}
+
+function remoteTokenFor(authMode: AuthMode, token: string): string | undefined {
+  return authMode === 'oauth' ? undefined : token.trim() || undefined
+}
+
+function authResolvedFor(
+  host: RemoteSetupHost,
+  manualAuth: boolean,
+  probeStatus: ProbeStatus,
+  probe: DesktopConnectionProbeResult | null,
+  credentials: RemoteCredentials
+): boolean {
+  return (
+    manualAuth ||
+    (probeStatus === 'done' && probe?.authMode !== 'unknown') ||
+    (host === 'settings' && probeStatus === 'idle' && (credentials.tokenSet || credentials.oauthConnected))
+  )
+}
+
+function credentialReadyFor(url: string, credentials: RemoteCredentials): boolean {
+  if (!url) {
+    return false
+  }
+
+  if (credentials.authMode === 'oauth' || credentials.authMode === 'proxy') {
+    return credentials.oauthConnected
+  }
+
+  return Boolean(credentials.token.trim() || credentials.tokenSet)
+}
+
+function canTestFor(
+  enabled: boolean,
+  url: string,
+  authResolved: boolean,
+  credentialReady: boolean,
+  probeStatus: ProbeStatus
+): boolean {
+  return enabled && Boolean(url) && ((authResolved && credentialReady) || probeStatus === 'error')
+}
+
+function canCommitFor(
+  enabled: boolean,
+  host: RemoteSetupHost,
+  connectionTestPassed: boolean,
+  credentialReady: boolean
+): boolean {
+  if (!enabled) {
+    return false
+  }
+
+  if (host === 'first-run') {
+    return connectionTestPassed
+  }
+
+  return host === 'registry' || credentialReady
+}
+
 /**
  * Host contracts:
  * first-run: no pre-save; Apply requires a test of this exact payload.
@@ -78,11 +146,17 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
   const callbacks = useRef<RemoteSetupOptions>(options)
   callbacks.current = options
   const [credentials, setCredentials] = useState<RemoteCredentials>(credentialsFrom)
+  // An auth pick after a failed probe pins that choice instead of retrying the
+  // probe (which cannot detect an auth proxy and may just keep failing).
+  const [pinnedAuth, setPinnedAuth] = useState<boolean>(false)
   const [revision, setRevision] = useState<number>(0)
 
   const url = coerceRemoteUrlScheme(credentials.url)
-  const manualAuth = host === 'registry'
-  const probeEnabled = enabled && (!manualAuth || credentials.authMode === 'oauth')
+  // Auth-proxy mode is an explicit choice no probe can infer (a proxy-gated
+  // gateway's public status often redirects to its login page), so it pins the
+  // mode on every host just like the registry host pins any explicit pick.
+  const manualAuth = isManualAuth(host, credentials.authMode, pinnedAuth)
+  const probeEnabled = probeEnabledFor(enabled, host, credentials.authMode, manualAuth)
   const notify = (notice: NotificationInput): void => callbacks.current.onNotice?.(notice)
 
   const { probe, probeStatus, targetSeq, invalidateProbe, acceptProbe } = useRemoteProbe({
@@ -110,23 +184,17 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
   const payload: DesktopConnectionConfigInput = {
     mode: 'remote',
     remoteAuthMode: credentials.authMode,
-    remoteToken: credentials.authMode === 'token' ? credentials.token.trim() || undefined : undefined,
+    // Auth-proxy carries an optional captured Hermes session token alongside
+    // the proxy cookies; OAuth has none.
+    remoteToken: remoteTokenFor(credentials.authMode, credentials.token),
     remoteUrl: url
   }
 
   const { isPassword, providerLabel } = deriveRemoteAuthProviderShape(probe?.providers, t.boot.failure.identityProvider)
 
-  const authResolved =
-    manualAuth ||
-    (probeStatus === 'done' && probe?.authMode !== 'unknown') ||
-    (host === 'settings' && probeStatus === 'idle' && (credentials.tokenSet || credentials.oauthConnected))
-
-  const credentialReady = Boolean(
-    url &&
-    (credentials.authMode === 'oauth' ? credentials.oauthConnected : credentials.token.trim() || credentials.tokenSet)
-  )
-
-  const canTest = enabled && Boolean(url) && ((authResolved && credentialReady) || probeStatus === 'error')
+  const authResolved = authResolvedFor(host, manualAuth, probeStatus, probe, credentials)
+  const credentialReady = credentialReadyFor(url, credentials)
+  const canTest = canTestFor(enabled, url, authResolved, credentialReady, probeStatus)
 
   const connectionTest: RemoteConnectionTest = useRemoteConnectionTest({
     host,
@@ -142,6 +210,7 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
   const oauth: RemoteOAuth = useRemoteOAuth({
     host,
     url,
+    authMode: credentials.authMode,
     providerLabel,
     targetSeq,
     beforeOAuthLogin: (value: DesktopConnectionConfigInput): Promise<void> | undefined =>
@@ -151,6 +220,9 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
       callbacks.current.onOAuthLoginSettled?.(connectionId)
     },
     setOAuthConnected: (oauthConnected: boolean): void => setCredentials(value => ({ ...value, oauthConnected })),
+    setSessionToken: (token: string): void => setCredentials(value => ({ ...value, token })),
+    clearSessionToken: (): void =>
+      setCredentials(value => ({ ...value, token: '', tokenSet: false, tokenPreview: null })),
     invalidateTest: connectionTest.invalidateTest,
     reportError: connectionTest.reportError,
     notify
@@ -164,13 +236,23 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
 
   const reset = (saved?: Partial<RemoteCredentials>): void => {
     invalidateTarget()
+    setPinnedAuth(false)
     setCredentials(credentialsFrom(saved))
     setRevision(value => value + 1)
   }
 
   const setUrl = (value: string): void => {
     invalidateTarget()
-    setCredentials(current => ({ ...current, url: value, oauthConnected: false, tokenSet: false, tokenPreview: null }))
+    setPinnedAuth(false)
+    setCredentials(current => ({
+      ...current,
+      url: value,
+      oauthConnected: false,
+      tokenSet: false,
+      tokenPreview: null,
+      // A captured auth-proxy session token belongs to the old gateway URL.
+      ...(current.authMode === 'proxy' ? { token: '' } : {})
+    }))
     setRevision(value => value + 1)
   }
 
@@ -181,7 +263,16 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
 
   const setAuthMode = (authMode: AuthMode): void => {
     invalidateTarget()
-    setCredentials(current => ({ ...current, authMode, oauthConnected: false }))
+    if (host !== 'registry') {
+      setPinnedAuth(true)
+    }
+    setCredentials(current => ({
+      ...current,
+      authMode,
+      oauthConnected: false,
+      // Switching into or out of auth-proxy drops the other mode's transient token.
+      ...(authMode === 'proxy' || current.authMode === 'proxy' ? { token: '' } : {})
+    }))
     setRevision(value => value + 1)
   }
 
@@ -190,6 +281,7 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
     credentials,
     payload,
     probeStatus,
+    pinnedAuth,
     authResolved,
     providerLabel,
     isPassword,
@@ -198,7 +290,7 @@ export function useRemoteSetup(options: RemoteSetupOptions): RemoteSetup {
     error: connectionTest.error,
     success: connectionTest.success,
     canTest,
-    canCommit: enabled && (host === 'first-run' ? connectionTest.passed : host === 'registry' || credentialReady),
+    canCommit: canCommitFor(enabled, host, connectionTest.passed, credentialReady),
     setUrl,
     setToken,
     setAuthMode,

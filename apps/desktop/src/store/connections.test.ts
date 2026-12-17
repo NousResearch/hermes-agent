@@ -527,6 +527,35 @@ describe('selectConnection', () => {
     }
   )
 
+  it('requires protected REST auth on a warm auth-proxy remote socket before replacing the current chat', async () => {
+    const proxyRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: registry.connections.map(connection =>
+        connection.id === 'homelab' ? { ...connection, authMode: 'proxy', kind: 'remote' } : connection
+      )
+    }
+
+    setConnectionsRegistry(proxyRegistry)
+    const source = { connectionId: 'work-vps', mode: 'remote' as const, profile: 'research', registryScoped: true }
+    $connection.set(source)
+    $activeGatewayProfile.set('research')
+    $activeSessionId.set('source-runtime')
+    $newChatProfile.set('research')
+    setApiRequestConnection('work-vps')
+    setApiRequestProfile('research')
+    const expired = new Error('401 Unauthorized: proxy session expired')
+    api.mockRejectedValueOnce(expired)
+
+    await expect(selectConnection('homelab', { profile: 'scout' })).rejects.toBe(expired)
+    expect($connection.get()).toBe(source)
+    expect($activeSessionId.get()).toBe('source-runtime')
+    expect($newChatProfile.get()).toBe('research')
+    expect(ensureGatewayAgent).not.toHaveBeenCalled()
+    expect(requestFreshSession).not.toHaveBeenCalled()
+    expect(exitProjectScope).not.toHaveBeenCalled()
+    expect(setLastUsed).not.toHaveBeenCalled()
+  })
+
   it("leaves the old gateway's project before the fresh draft is requested", async () => {
     setConnectionsRegistry(registry)
     $connection.set({ connectionId: 'local', mode: 'local' })

@@ -11,6 +11,11 @@ export interface OauthResponseLike {
   headers: Record<string, string | string[] | undefined>
 }
 
+/** Auth-proxy session missing/expired: a redirect or 302 from the proxy is a 401 for reauth. */
+export function authProxySignInRequiredError(statusCode: number): Error {
+  return httpStatusError(401, `Auth proxy sign-in required (HTTP ${statusCode}).`)
+}
+
 export interface WireOauthResponseOptions {
   url: string
   isTimedOut: () => boolean
@@ -19,6 +24,12 @@ export interface WireOauthResponseOptions {
   reject: (error: Error) => void
   /** Observe the response's `Set-Cookie` header(s) at wire time (#61457). */
   onSetCookies?: (setCookie: string | string[] | undefined) => void
+  /**
+   * Auth-proxy mode: a 3xx redirect or a 200 HTML login page is the proxy's
+   * sign-in bounce, not a JSON response. (Electron's manual-redirect path also
+   * emits `request.on('redirect')` before `response`; this covers response paths.)
+   */
+  treatRedirectAsAuthRejection?: boolean
 }
 
 export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauthResponseOptions): void {
@@ -68,6 +79,12 @@ export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauth
       return
     }
 
+    if (opts.treatRedirectAsAuthRejection && statusCode >= 300 && statusCode < 400) {
+      reject(authProxySignInRequiredError(statusCode))
+
+      return
+    }
+
     if (!text) {
       resolve(null)
 
@@ -78,7 +95,11 @@ export function wireOauthSessionResponse(res: OauthResponseLike, opts: WireOauth
     const contentType = String(res.headers['content-type'] || res.headers['Content-Type'] || '')
 
     if (looksHtml || contentType.includes('text/html')) {
-      reject(new Error(`Expected JSON from ${url} but got HTML (status ${statusCode}).`))
+      reject(
+        opts.treatRedirectAsAuthRejection
+          ? authProxySignInRequiredError(statusCode)
+          : new Error(`Expected JSON from ${url} but got HTML (status ${statusCode}).`)
+      )
 
       return
     }

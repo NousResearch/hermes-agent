@@ -18,6 +18,7 @@ import { SettingsCard, SettingsOverview, SettingsPageDescription } from './setti
 import { useSettingsPagesCopy } from './settings-pages-copy'
 
 interface ServingHost {
+  authMode: 'oauth' | 'proxy' | 'token'
   signedIn: boolean
   url: string
 }
@@ -57,7 +58,8 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
       .then(config => {
         if (!cancelled) {
           setHost({
-            signedIn: config.remoteAuthMode === 'oauth' && config.remoteOauthConnected,
+            authMode: config.remoteAuthMode,
+            signedIn: (config.remoteAuthMode === 'oauth' || config.remoteAuthMode === 'proxy') && config.remoteOauthConnected,
             url: config.remoteUrl
           })
         }
@@ -82,11 +84,15 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   }, [])
 
   // Success leaves the page for the login screen, so only a failure re-arms.
-  const signOut = async (url: string) => {
+  const signOut = async (url: string, authMode: ServingHost['authMode']) => {
     setSigningOut(true)
 
     try {
-      await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      if (authMode === 'proxy') {
+        await window.hermesDesktop.oauthLogoutConnectionConfig(url, { authMode: 'proxy' })
+      } else {
+        await window.hermesDesktop.oauthLogoutConnectionConfig(url)
+      }
       // The signed-out account's chats must not paint on the next launch.
       clearAllSidebarSnapshots()
     } catch (err) {
@@ -104,7 +110,7 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
               <Check className="size-3" />
               {g.signedIn}
             </Pill>
-            <Button disabled={signingOut} onClick={() => void signOut(host.url)} variant="outline">
+            <Button disabled={signingOut} onClick={() => void signOut(host.url, host.authMode)} variant="outline">
               {signingOut ? <Loader2 className="animate-spin" /> : null}
               {g.signOut}
             </Button>

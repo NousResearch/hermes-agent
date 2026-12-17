@@ -311,7 +311,10 @@ declare global {
         remoteUrl: string,
         options?: DesktopOauthLoginOptions
       ) => Promise<DesktopOauthLoginResult>
-      oauthLogoutConnectionConfig: (remoteUrl: string) => Promise<DesktopOauthLogoutResult>
+      oauthLogoutConnectionConfig: (
+        remoteUrl: string,
+        options?: DesktopOauthLogoutOptions
+      ) => Promise<DesktopOauthLogoutResult>
       // Hermes Cloud: one system-browser sign-in powers discovery + silent
       // per-agent sign-in (portal token exchange). `agentId` is an optional
       // hint; main honours it only when it matches portal discovery.
@@ -1258,7 +1261,9 @@ export interface HermesConnection {
   // (cloud-auto-discovery Q3/Q6), so this never carries 'cloud'.
   mode?: 'local' | 'remote'
   // 'native': this machine's gateway; no static token, per-call private grants.
-  authMode?: 'native' | 'oauth' | 'token'
+  // 'proxy': an authenticating reverse proxy in front of the gateway; cookies
+  // live in the connection partition and the token is an optional Hermes session token.
+  authMode?: 'native' | 'oauth' | 'proxy' | 'token'
   remoteHost?: string
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
@@ -1345,7 +1350,8 @@ export interface DesktopConnectionConfig {
   // The profile this config describes, or null for the global/default
   // connection. Per-profile entries let a profile point at its own backend.
   profile: null | string
-  remoteAuthMode: 'oauth' | 'token'
+  remoteAuthMode: 'oauth' | 'proxy' | 'token'
+  /** Cookie-auth session is live (OAuth or auth-proxy mode). */
   remoteOauthConnected: boolean
   remoteTokenPreview: string | null
   remoteTokenSet: boolean
@@ -1399,7 +1405,7 @@ export interface DesktopConnectionConfigInput {
   // When set, the save/apply/test targets this profile's per-profile remote
   // override instead of the global connection.
   profile?: null | string
-  remoteAuthMode?: 'oauth' | 'token'
+  remoteAuthMode?: 'oauth' | 'proxy' | 'token'
   remoteToken?: string
   // When true and secure (OS-keychain) storage is unavailable, persist the
   // remote token as plain text on disk instead of failing. Requires an explicit
@@ -1456,7 +1462,7 @@ export interface DesktopRegistryConnection {
   // Required, registry-unique device name ("Homelab", "Work laptop").
   label: string
   url?: string
-  authMode?: 'oauth' | 'token'
+  authMode?: 'oauth' | 'proxy' | 'token'
   org?: string
   host?: string
   user?: string
@@ -1506,7 +1512,7 @@ export interface DesktopRegistryConnectionInput {
   kind: DesktopConnectionKind
   label: string
   url?: string
-  authMode?: 'oauth' | 'token'
+  authMode?: 'oauth' | 'proxy' | 'token'
   // Plaintext token to store (encrypted at rest); omit to keep the saved one.
   token?: string
   allowPlainTextToken?: boolean
@@ -1668,8 +1674,8 @@ export interface DesktopOauthLoginOptions {
    * shared jar, which is what they read after the save.
    */
   kind?: DesktopConnectionKind
-  /** Draft auth mode ('oauth' | 'token') the save will persist. */
-  authMode?: 'oauth' | 'token'
+  /** Draft auth mode ('oauth' | 'proxy' | 'token') the save will persist. */
+  authMode?: 'oauth' | 'proxy' | 'token'
 }
 
 export interface DesktopOauthLoginResult {
@@ -1684,11 +1690,22 @@ export interface DesktopOauthLoginResult {
    * pin this into the draft so the later save reuses the same id (and jar).
    */
   connectionId?: string
+  /** Optional Hermes Webapp session token captured during an auth-proxy sign-in. */
+  sessionToken?: string
 }
 
 export interface DesktopOauthLogoutResult {
   ok: boolean
   connected: boolean
+}
+
+export interface DesktopOauthLogoutOptions {
+  /** Saved or draft connection identity to clear (its cookie partition and mirror). */
+  connectionId?: null | string
+  /** Draft label — used to mint a pending identity when `connectionId` is absent. */
+  label?: string
+  kind?: DesktopConnectionKind
+  authMode?: 'oauth' | 'proxy' | 'token'
 }
 
 // --- Hermes Cloud ---

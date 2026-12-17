@@ -849,6 +849,11 @@ export const arSettings = {
       authSignedInOauth: 'هذه البوابة تستخدم OAuth. أنت مسجل الدخول والجلسة تتجدد تلقائياً.',
       authNeedsPassword: 'هذه البوابة تستخدم اسم مستخدم وكلمة مرور. سجل الدخول لتفويض تطبيق سطح المكتب.',
       authNeedsOauth: provider => `هذه البوابة تستخدم OAuth. سجل الدخول عبر ${provider} لتفويض تطبيق سطح المكتب.`,
+      authProxy: 'وكيل المصادقة',
+      authProxyDesc:
+        'سجّل الدخول عبر وكيل المصادقة الأمامية (Authentik وCloudflare Access وoauth2-proxy وما شابهها).',
+      authProxySignedIn: 'تم تسجيل الدخول عبر وكيل المصادقة.',
+      authProxyNeedsSignIn: 'سجّل الدخول عبر وكيل المصادقة.',
       tokenTitle: 'رمز الجلسة',
       tokenDesc: 'رمز جلسة لوحة التحكم المستخدم لطلبات REST و WebSocket. اتركه فارغاً للإبقاء على الرمز المحفوظ.',
       existingToken: value => `رمز موجود ${value}`,

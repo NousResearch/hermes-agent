@@ -78,6 +78,31 @@ async def test_ssh_test_reaches_status_off_loop_and_preserves_selection(connecti
     assert store.read_registry() == before
 
 
+@pytest.mark.asyncio
+async def test_auth_proxy_probe_sends_the_captured_token_and_explains_cookie_only_sessions(
+        status_server, monkeypatch, tmp_path):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))
+    connection = store.save_connection({
+        "kind": "remote", "label": "Proxy", "url": status_server.base_url, "authMode": "proxy",
+        "token": "captured-proxy-token"})[0]
+    result = await probe.probe_connection(connection["id"])
+    assert result == {"ok": True, "baseUrl": status_server.base_url, "version": "fixture-version"}
+    assert status_server.seen == [("/api/status", "captured-proxy-token")]
+
+    cookie_only = store.save_connection({
+        "kind": "remote", "label": "Proxy cookie", "url": "http://proxy-cookie.example",
+        "authMode": "proxy"})[0]
+    with pytest.raises(store.ConnectionStoreError, match="proxy session cookie"):
+        await probe.probe_connection(cookie_only["id"])
+
+    status_server.state["status"] = 302
+    status_server.seen.clear()
+    with pytest.raises(store.ConnectionStoreError, match="redirected"):
+        await probe.probe_connection(connection["id"])
+    assert status_server.seen == [("/api/status", "captured-proxy-token")]
+
+
 @pytest.mark.parametrize("failure", ["auth-failed", "unreachable", "host-key-changed", "credential"])
 def test_ssh_test_reports_reach_failures_and_keeps_the_webapp_gate(connection, status_server, monkeypatch, failure):
     for key in ("gateway_runner", "listener_public_url", "webapp_home"):

@@ -47,7 +47,7 @@ import { useWebAccessAvailable } from './web-access-settings'
 import { WebappGatewaySettings } from './webapp-gateway-settings'
 
 type Mode = GatewayMode
-type AuthMode = 'oauth' | 'token'
+type AuthMode = 'oauth' | 'proxy' | 'token'
 
 export interface GatewaySettingsState {
   envOverride: boolean
@@ -265,6 +265,22 @@ function GatewayConnectionActions({
         {g.saveAndReconnect}
       </Button>
     </div>
+  )
+}
+
+// A pending Save/Apply would write a NEW token to disk in plain text when
+// we're on a remote-like connection using token or auth-proxy credentials, the
+// user typed a token, and this machine has no OS keyring (safeStorage unavailable).
+function wouldPersistPlainTextTokenFor(
+  mode: Mode,
+  credentials: { authMode: AuthMode; token: string },
+  secureTokenStorage: boolean
+): boolean {
+  return (
+    mode === 'remote' &&
+    (credentials.authMode === 'token' || credentials.authMode === 'proxy') &&
+    Boolean(credentials.token.trim()) &&
+    secureTokenStorage === false
   )
 }
 
@@ -508,15 +524,11 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
     ...(allowPlainTextToken ? { allowPlainTextToken: true } : {})
   })
 
-  // A pending Save/Apply would write a NEW token to disk in plain text when
-  // we're on a remote-like connection using token auth, the user typed a token,
-  // and this machine has no OS keyring (safeStorage unavailable). In that case
-  // we must get an explicit opt-in before persisting.
-  const wouldPersistPlainTextToken =
-    state.mode === 'remote' &&
-    remote.credentials.authMode === 'token' &&
-    Boolean(remote.credentials.token.trim()) &&
-    state.secureTokenStorage === false
+  const wouldPersistPlainTextToken = wouldPersistPlainTextTokenFor(
+    state.mode,
+    remote.credentials,
+    state.secureTokenStorage
+  )
 
   const performSave = async (apply: boolean, allowPlainTextToken: boolean): Promise<void> => {
     const seq = ++saveSeq.current
@@ -586,7 +598,10 @@ function GatewayConnectionSettings({ embedded, standalone }: { embedded: boolean
       notify({
         kind: 'warning',
         title: g.incompleteTitle,
-        message: remote.credentials.authMode === 'oauth' ? g.incompleteSignIn : g.incompleteToken
+        message:
+          remote.credentials.authMode === 'oauth' || remote.credentials.authMode === 'proxy'
+            ? g.incompleteSignIn
+            : g.incompleteToken
       })
 
       return

@@ -105,7 +105,7 @@ def connection_id_for_label(label: Any, taken: Iterable[str]) -> str:
 
 
 def norm_auth_mode(mode: Any) -> str:
-    return "oauth" if mode == "oauth" else "token"
+    return mode if mode in ("oauth", "proxy") else "token"
 
 
 def stored_auth_mode(kind: str, auth_mode: Any, token: Any) -> str:
@@ -462,7 +462,7 @@ def _remote_input(data: dict, cid: str, kind: str, registry: dict) -> dict:
             raise DuplicateConnection(f'A connection to this gateway URL already exists ("{c["label"]}").', c["label"])
     auth_mode = stored_auth_mode(kind, data.get("authMode"), None)
     entry = {"id": cid, "kind": kind, "label": data["_label"], "url": url, "authMode": auth_mode}
-    if "token" in data and kind == "remote" and auth_mode == "token":
+    if "token" in data and kind == "remote" and auth_mode in ("token", "proxy"):
         entry["token"] = data["token"]
     if "headers" in data:
         headers = normalize_remote_headers(data["headers"])
@@ -514,6 +514,18 @@ def merge_connection_input(data: dict, existing: Optional[dict]) -> dict:
     if "host" not in data or not js_string(data["host"]).strip():
         inherit("user")
         inherit("port")
+    # A proxy entry's optional captured Hermes Webapp session token belongs only
+    # to that proxy entry at that exact URL: switching token/oauth -> proxy, or
+    # re-pointing a proxy entry, must not carry a stale token along. An edit
+    # that omits the token keeps it only while the entry stays `proxy` at the
+    # same normalized base URL; an explicit token always wins.
+    if "token" not in merged and "token" in existing and norm_auth_mode(merged.get("authMode")) == "proxy":
+        try:
+            same_url = _same_url(merged.get("url"), existing.get("url"))
+        except ConnectionStoreError:
+            same_url = False
+        if existing.get("authMode") == "proxy" and same_url:
+            merged["token"] = existing["token"]
     return merged
 
 

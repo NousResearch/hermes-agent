@@ -9,13 +9,19 @@
  * `node --test` — same pattern as backend-probes.ts / bootstrap-platform.ts.
  * main.ts requires these and wires them into the electron-coupled IPC layer.
  *
- * Background on the two auth models a remote gateway can use:
+ * Background on the auth models a remote gateway can use:
  *   - 'token': legacy static dashboard session token. REST uses an
  *     `X-Hermes-Session-Token` header; WS uses `?token=`.
  *   - 'oauth': hosted gateways gate behind an OAuth provider. REST is authed
  *     by an HttpOnly session cookie; WS upgrades require a single-use
  *     `?ticket=` minted at POST /api/auth/ws-ticket. The gateway advertises
  *     this via the public `/api/status` field `auth_required: true`.
+ *   - 'proxy': an authenticating reverse proxy (Authentik, Cloudflare Access,
+ *     oauth2-proxy, …) sits in front of the gateway. The desktop signs in
+ *     through the proxy in a window and sends the proxy's session cookies on
+ *     REST and WebSocket requests. An optional Hermes session token captured
+ *     from the gateway's own Webapp session is sent as `X-Hermes-Session-Token`
+ *     (REST) / `?token=` (WS) when present.
  */
 
 import { type HermesIpcResult, ipcOk } from '../../shared/src/cloud-signin-ipc'
@@ -103,8 +109,9 @@ function buildGatewayWsUrl(baseUrl, token) {
   const parsed = new URL(baseUrl)
   const wsScheme = parsed.protocol === 'https:' ? 'wss' : 'ws'
   const prefix = parsed.pathname.replace(/\/+$/, '')
+  const query = token ? `?token=${encodeURIComponent(token)}` : ''
 
-  return `${wsScheme}://${parsed.host}${prefix}/api/ws?token=${encodeURIComponent(token)}`
+  return `${wsScheme}://${parsed.host}${prefix}/api/ws${query}`
 }
 
 function buildGatewayWsUrlWithTicket(baseUrl, ticket) {
@@ -285,7 +292,7 @@ async function gatewayWsUrlIpcResult(
  * errors so a temporary outage is not mislabeled as an expired session.
  *
  * @param {string} baseUrl
- * @param {'token'|'oauth'} authMode
+ * @param {'token'|'oauth'|'proxy'} authMode
  * @param {string|null} token
  * @param {{ mintTicket: (baseUrl: string) => Promise<string> }} deps
  * @returns {Promise<string|null>}
@@ -313,6 +320,10 @@ async function resolveTestWsUrl(baseUrl, authMode, token, deps: any = {}) {
     }
 
     return buildGatewayWsUrlWithTicket(baseUrl, ticket)
+  }
+
+  if (authMode === 'proxy') {
+    return buildGatewayWsUrl(baseUrl, token || null)
   }
 
   if (!token) {
@@ -354,9 +365,91 @@ function resolveRemoteSshDashboardProfile(configuredRemoteProfile, poolOrProfile
   return requested
 }
 
-// Coerce a remote auth mode to one of the two supported values ('token' default).
-function normAuthMode(mode): 'oauth' | 'token' {
-  return mode === 'oauth' ? 'oauth' : 'token'
+export type AuthMode = 'oauth' | 'token' | 'proxy'
+
+// Coerce a remote auth mode to one of the supported values ('token' default).
+function normAuthMode(mode): AuthMode {
+  return mode === 'oauth' || mode === 'proxy' ? mode : 'token'
+}
+
+/** Modes whose credentials live in the connection's browser cookie partition. */
+function isCookieAuthMode(mode): boolean {
+  return mode === 'oauth' || mode === 'proxy'
+}
+
+/** Normalized-URL equality for connection identity checks; false on malformed URLs. */
+function sameRemoteBaseUrl(left, right): boolean {
+  try {
+    return normalizeRemoteBaseUrl(left) === normalizeRemoteBaseUrl(right)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * True when a proxy connection's captured Hermes session token may survive an
+ * edit: the existing entry was already proxy-auth and its normalized base URL
+ * is unchanged. Switching into proxy or changing URL clears it.
+ */
+function proxyTokenInheritanceAllowed(params: {
+  existingAuthMode: unknown
+  existingUrl: unknown
+  nextAuthMode: unknown
+  nextUrl: unknown
+}): boolean {
+  if (normAuthMode(params.existingAuthMode) !== 'proxy' || normAuthMode(params.nextAuthMode) !== 'proxy') {
+    return false
+  }
+
+  return sameRemoteBaseUrl(params.existingUrl, params.nextUrl)
+}
+
+function inheritedProxyTokenForMerge(existing: any, merged: any): unknown {
+  if (merged?.token !== undefined || existing?.token === undefined) {
+    return undefined
+  }
+
+  if (normAuthMode(merged.authMode) !== 'proxy' || existing.authMode !== 'proxy') {
+    return undefined
+  }
+
+  return sameRemoteBaseUrl(merged.url, existing.url) ? existing.token : undefined
+}
+
+function resolveConnectionInputToken(
+  incomingToken: unknown,
+  inputId: string | undefined,
+  connections: any[],
+  nextAuthMode: unknown,
+  nextUrl: unknown
+): unknown {
+  const existing = inputId ? connections.find(connection => connection?.id === inputId) : undefined
+
+  return resolveInheritedRemoteToken(incomingToken, existing, nextAuthMode, nextUrl)
+}
+
+function resolveInheritedRemoteToken(
+  incomingToken: unknown,
+  existing: any,
+  nextAuthMode: unknown,
+  nextUrl: unknown
+): unknown {
+  if (incomingToken !== undefined) {
+    return incomingToken
+  }
+
+  if (existing?.kind !== 'remote' || normAuthMode(nextAuthMode) !== 'proxy') {
+    return undefined
+  }
+
+  return proxyTokenInheritanceAllowed({
+    existingAuthMode: existing.authMode,
+    existingUrl: existing.url,
+    nextAuthMode,
+    nextUrl
+  })
+    ? existing.token
+    : undefined
 }
 
 const REMOTE_HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/
@@ -1223,19 +1316,15 @@ function authModeFromStatus(statusBody) {
 /**
  * Resolve the effective auth mode for a coerce/save operation.
  * Explicit input wins; otherwise inherit the saved value; default 'token'.
- * Returns 'oauth' | 'token'.
+ * Returns 'oauth' | 'proxy' | 'token'.
  */
 function resolveAuthMode(inputAuthMode, existingAuthMode) {
-  if (inputAuthMode === 'oauth') {
-    return 'oauth'
+  if (inputAuthMode === 'oauth' || inputAuthMode === 'proxy' || inputAuthMode === 'token') {
+    return inputAuthMode
   }
 
-  if (inputAuthMode === 'token') {
-    return 'token'
-  }
-
-  if (existingAuthMode === 'oauth') {
-    return 'oauth'
+  if (existingAuthMode === 'oauth' || existingAuthMode === 'proxy') {
+    return existingAuthMode
   }
 
   return 'token'
@@ -1295,6 +1384,8 @@ export {
   gatewayTicketFailure,
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
+  inheritedProxyTokenForMerge,
+  isCookieAuthMode,
   isGatewayAuthRejection,
   isSessionTokenCookieName,
   localProfileEntry,
@@ -1315,13 +1406,17 @@ export {
   profileLauncherField,
   profileRemoteOverride,
   profileSshOverride,
+  proxyTokenInheritanceAllowed,
   remoteRequestMatchesBaseUrl,
   resolveAuthMode,
+  resolveConnectionInputToken,
+  resolveInheritedRemoteToken,
   resolveProfileApiRequest,
   resolveProfileBackendRoute,
   resolveRemoteSshDashboardProfile,
   resolveTestWsUrl,
   RT_COOKIE_VARIANTS,
+  sameRemoteBaseUrl,
   sanitizeRemoteHeaderValue,
   savedProfileSsh,
   sshScopeKey,

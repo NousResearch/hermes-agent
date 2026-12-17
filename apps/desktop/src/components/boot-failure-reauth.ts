@@ -16,6 +16,8 @@ export interface RemoteReauth {
   // mirroring the gateway-settings page. Probe is best-effort.
   isPassword: boolean
   providerLabel: string
+  // Auth-proxy sign-in opens the proxy's login page directly; no provider probe applies.
+  proxy?: boolean
 }
 
 interface SignInCopy {
@@ -60,10 +62,20 @@ export function isRemoteReauthError(error: string | null | undefined): boolean {
   return (
     text.includes('remote gateway session has expired') ||
     text.includes('gateway sign-in required') ||
+    text.includes('auth proxy sign-in required') ||
     text.includes('needs oauth login') ||
     text.includes('app token is invalid') ||
     (text.includes('oauth') && (text.includes('not signed in') || text.includes('sign in')))
   )
+}
+
+// Auth-proxy-specific rejection text. Kept out of `isRemoteReauthError`
+// except for the exact phrase main emits, so a non-proxy OAuth gateway whose
+// error mentions a corporate proxy (407/302 HTML page) keeps its old behavior.
+function isProxyReauthRejection(error: string | null | undefined): boolean {
+  const text = String(error || '').toLowerCase()
+
+  return text.includes('auth proxy sign-in required') || text.includes('401:')
 }
 
 /**
@@ -173,8 +185,10 @@ export function isRemoteReauthFailure(
 ): boolean {
   return (
     isRemoteConfig(config) &&
-    config!.remoteAuthMode === 'oauth' &&
-    (isRemoteReauthError(error) || (!config!.remoteOauthConnected && !isRemoteTransportFailure(error)))
+    (config!.remoteAuthMode === 'oauth' || config!.remoteAuthMode === 'proxy') &&
+    (isRemoteReauthError(error) ||
+      (config!.remoteAuthMode === 'proxy' && isProxyReauthRejection(error)) ||
+      (!config!.remoteOauthConnected && !isRemoteTransportFailure(error)))
   )
 }
 
@@ -191,7 +205,7 @@ export function deriveProviderShape(providers: DesktopAuthProvider[] | null | un
 
 // Button copy for the remote sign-in action.
 export function signInLabel(reauth: RemoteReauth | null, copy: SignInCopy = defaultSignInCopy()): string {
-  if (reauth?.isPassword) {
+  if (reauth?.isPassword || reauth?.proxy) {
     return copy.remoteGateway
   }
 

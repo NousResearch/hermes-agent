@@ -10,9 +10,12 @@ import type {
 } from './gateway-file-download'
 import { destroyStalledBody, finalizeGatewayDownload, type StallWatchableBody } from './gateway-file-download'
 import { DEFAULT_FETCH_TIMEOUT_MS, resolveTimeoutMs } from './hardening'
+import { authProxySignInRequiredError } from './oauth-session-response'
 
 export interface GatewayDownloadOptions {
   bearer?: string
+  /** Auth-proxy mode: a 3xx redirect is the proxy sign-in bounce, not an unexpected redirect. */
+  proxySession?: boolean
   /** The remote connection's own headers (an access-proxy service token, say); the credential wins a clash. */
   remoteHeaders?: Record<string, string>
   timeoutMs?: number
@@ -61,7 +64,9 @@ export function downloadViaTokenToFile(
           ...options.remoteHeaders,
           ...(options.bearer
             ? { Authorization: `Bearer ${options.bearer}` }
-            : { 'X-Hermes-Session-Token': token ?? '' })
+            : token
+              ? { 'X-Hermes-Session-Token': token }
+              : {})
         }
       },
       (response: http.IncomingMessage): void => {
@@ -72,7 +77,11 @@ export function downloadViaTokenToFile(
         // Node does not follow redirects, so a 3xx body is an access proxy's page, never the file.
         if (response.statusCode && response.statusCode >= 300 && response.statusCode < 400) {
           request.destroy()
-          reject(new Error(`Unexpected download redirect (${response.statusCode})`))
+          reject(
+            options.proxySession
+              ? authProxySignInRequiredError(response.statusCode)
+              : new Error(`Unexpected download redirect (${response.statusCode})`)
+          )
 
           return
         }
@@ -186,7 +195,11 @@ export function downloadViaOauthSessionToFile<S>(
       settled = true
       clearTimeout(timer)
       request.abort()
-      reject(new Error(`Unexpected download redirect (${statusCode})`))
+      reject(
+        options.proxySession
+          ? authProxySignInRequiredError(statusCode)
+          : new Error(`Unexpected download redirect (${statusCode})`)
+      )
     })
     request.on('error', (error: Error): void => {
       if (settled) {

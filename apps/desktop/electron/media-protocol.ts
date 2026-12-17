@@ -3,6 +3,7 @@ import { fileUrlToNativePath } from '../../shared/src/file-url'
 import { httpStatusError, readStatusCode } from './api-transport'
 import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
+import { authProxySignInRequiredError } from './oauth-session-response'
 
 const STREAMABLE_MEDIA_EXTENSIONS = [
   '.avi',
@@ -38,7 +39,7 @@ export interface MediaRemoteScope {
 }
 
 export interface MediaRemoteConnection {
-  authMode?: 'native' | 'oauth' | 'token'
+  authMode?: 'native' | 'oauth' | 'proxy' | 'token'
   baseUrl: string
   gatewayEndpoint?: GatewayEndpoint
   headers?: Record<string, string>
@@ -54,7 +55,12 @@ export interface MediaProtocolDependencies {
   ensureRemoteBearer: (baseUrl: string) => Promise<null | string>
   fetchLocal: (resolvedPath: string, headers: Headers, method: MediaRequestMethod) => Promise<Response>
   fetchRemote: (url: string, headers: Headers, method: MediaRequestMethod) => Promise<Response>
-  fetchRemoteWithCookies: (url: string, headers: Headers, method: MediaRequestMethod) => Promise<Response>
+  fetchRemoteWithCookies: (
+    url: string,
+    headers: Headers,
+    method: MediaRequestMethod,
+    options?: { redirect?: 'follow' | 'manual' }
+  ) => Promise<Response>
   resolveLocalFile: (filePath: string) => Promise<string>
   resolveRemoteConnection: (scope: MediaRemoteScope) => Promise<MediaRemoteConnection>
 }
@@ -176,6 +182,50 @@ export function remoteMediaEndpoint(baseUrl: string, filePath: string, profile?:
   return url.toString()
 }
 
+async function fetchProxyMedia(
+  dependencies: MediaProtocolDependencies,
+  endpoint: string,
+  headers: Headers,
+  method: MediaRequestMethod,
+  token: null | string | undefined
+): Promise<Response> {
+  if (token) {
+    headers.set('x-hermes-session-token', token)
+  }
+
+  // The proxy answers expired cookies with a 302 to its login page; never follow
+  // it (the HTML login page would be returned as the media).
+  const response = await dependencies.fetchRemoteWithCookies(endpoint, headers, method, { redirect: 'manual' })
+
+  if (response.status >= 300 && response.status < 400) {
+    await response.body?.cancel()
+    throw authProxySignInRequiredError(response.status)
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    await response.body?.cancel()
+    throw httpStatusError(response.status, 'Remote media authentication unavailable')
+  }
+
+  return response
+}
+
+async function fetchTokenMedia(
+  dependencies: MediaProtocolDependencies,
+  endpoint: string,
+  headers: Headers,
+  method: MediaRequestMethod,
+  token: null | string | undefined
+): Promise<Response> {
+  if (!token) {
+    return new Response('Remote media authentication unavailable', { status: 401 })
+  }
+
+  headers.set('x-hermes-session-token', token)
+
+  return await dependencies.fetchRemote(endpoint, headers, method)
+}
+
 export function createMediaProtocolHandler(dependencies: MediaProtocolDependencies) {
   return async (request: Pick<Request, 'headers' | 'method' | 'url'>): Promise<Response> => {
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -272,6 +322,10 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
         })
       }
 
+      if (connection.authMode === 'proxy') {
+        return await fetchProxyMedia(dependencies, endpoint, headers, method, connection.token)
+      }
+
       if (connection.gatewayEndpoint) {
         // Attached host gateways mint a single-use grant per Range/HEAD request.
         const nativeHeaders = await nativeGatewayHttpHeaders(
@@ -288,13 +342,7 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
         return await dependencies.fetchRemote(endpoint, headers, method)
       }
 
-      if (!connection.token) {
-        return new Response('Remote media authentication unavailable', { status: 401 })
-      }
-
-      headers.set('x-hermes-session-token', connection.token)
-
-      return await dependencies.fetchRemote(endpoint, headers, method)
+      return await fetchTokenMedia(dependencies, endpoint, headers, method, connection.token)
     } catch (error) {
       const status = readStatusCode(error)
 

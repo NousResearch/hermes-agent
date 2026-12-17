@@ -38,12 +38,14 @@ import {
 } from './cloud-machines-types'
 import {
   hostLabelFromBaseUrl,
+  inheritedProxyTokenForMerge,
   modeIsRemoteLike,
   normalizeProfileLauncher,
   normalizeRemoteBaseUrl,
   normalizeRemoteHeaders,
   normalizeSshConfig,
-  normAuthMode
+  normAuthMode,
+  resolveConnectionInputToken
 } from './connection-config'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
 
@@ -63,8 +65,8 @@ export interface RegistryConnection {
   label: string
   /** remote/cloud: normalized base URL. */
   url?: string
-  /** remote/cloud: 'token' | 'oauth'. */
-  authMode?: 'oauth' | 'token'
+  /** remote/cloud: 'token' | 'oauth' | 'proxy'. */
+  authMode?: 'oauth' | 'proxy' | 'token'
   /** remote: encrypted token envelope (opaque here; main.ts encrypts/decrypts). */
   token?: unknown
   /** remote/cloud: extra gateway headers (Cloudflare Access etc.). Secret
@@ -1104,7 +1106,7 @@ export interface ConnectionInput {
  * credential at all and Test can only fail (#89529). Read it as oauth; a cloud
  * entry that does carry a token keeps its mode.
  */
-function storedAuthMode(kind: ConnectionKind, authMode: unknown, token: unknown): 'oauth' | 'token' {
+function storedAuthMode(kind: ConnectionKind, authMode: unknown, token: unknown): 'oauth' | 'proxy' | 'token' {
   return kind === 'cloud' && !token ? 'oauth' : normAuthMode(authMode)
 }
 
@@ -1209,13 +1211,10 @@ export function normalizeConnectionInput(input: ConnectionInput, registry: Conne
     const authMode = storedAuthMode(kind, input.authMode, undefined)
     const entry: RegistryConnection = { id, kind, label, url, authMode }
 
-    // A token is only meaningful for token-auth remotes. Dropping it here is
-    // what clears the stale envelope when an entry is switched token→oauth
-    // (or is a cloud entry, which authenticates via the portal session) —
-    // otherwise dead secret material rides along on the edited entry.
-    if (input.token !== undefined && kind === 'remote' && authMode === 'token') {
-      entry.token = input.token
-    }
+    // Proxy inherits its captured token only while authMode and normalized URL stay unchanged.
+    const token = resolveConnectionInputToken(input.token, input.id, registry.connections, authMode, url)
+
+    if (token !== undefined && kind === 'remote' && authMode !== 'oauth') { entry.token = token }
 
     // Extra gateway headers (access-proxy credentials) apply to any
     // remote-shaped entry regardless of auth mode — Cloudflare Access sits in
@@ -1289,7 +1288,8 @@ export function mergeConnectionInput(input: ConnectionInput, existing?: null | R
   // field keeps the stored set; an explicit payload (even {}) is
   // authoritative so the editor can clear them.
   inherit('headers')
-
+  const inheritedToken = inheritedProxyTokenForMerge(existing, merged)
+  if (inheritedToken !== undefined) { merged.token = inheritedToken }
   // ssh user/port: the editor shows ONE composite host field (user@host:port),
   // and normalizeSshConfig gives explicit user/port fields precedence over the
   // parsed host string. Inheriting stored user/port alongside a NEW host string

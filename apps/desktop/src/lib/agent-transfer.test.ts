@@ -242,6 +242,7 @@ it.each(['/api/ops/transfer/chunk', '/api/ops/transfer/restore', '/api/ops/impor
 
 it.each([
   ['remote', 'oauth', agent.dashboardUrl, true],
+  ['remote', 'proxy', agent.dashboardUrl, true],
   ['remote', 'token', agent.dashboardUrl, false],
   ['ssh', 'oauth', agent.dashboardUrl, false],
   ['missing', 'oauth', agent.dashboardUrl, false],

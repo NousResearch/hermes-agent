@@ -320,6 +320,53 @@
           "machineId": "agt_3"
         }
       ]
+    },
+    "proxy": {
+      "version": 2,
+      "primary": "proxied",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "proxied",
+          "kind": "remote",
+          "label": "Proxied",
+          "url": "https://proxy.example/hermes/",
+          "authMode": "proxy"
+        },
+        {
+          "id": "proxied-token",
+          "kind": "remote",
+          "label": "Proxied token",
+          "url": "https://proxy-token.example",
+          "authMode": "proxy",
+          "token": {
+            "encoding": "plain",
+            "value": "proxy-tok-123456"
+          }
+        },
+        {
+          "id": "proxy-unknown",
+          "kind": "remote",
+          "label": "Unknown mode",
+          "url": "https://unknown.example",
+          "authMode": "saml"
+        },
+        {
+          "id": "cloud-proxy",
+          "kind": "cloud",
+          "label": "Cloud proxy",
+          "url": "https://cloud-proxy.example",
+          "authMode": "proxy",
+          "token": {
+            "encoding": "plain",
+            "value": "cloud-tok"
+          }
+        }
+      ]
     }
   },
   "saveRegistry": {
@@ -367,6 +414,24 @@
         "user": "alice",
         "port": 2222,
         "remoteProfile": "coder"
+      },
+      {
+        "id": "proxied",
+        "kind": "remote",
+        "label": "Proxied",
+        "url": "https://proxied.example/hermes",
+        "authMode": "proxy"
+      },
+      {
+        "id": "proxy-captured",
+        "kind": "remote",
+        "label": "Proxy captured",
+        "url": "https://captured.example/hermes",
+        "authMode": "proxy",
+        "token": {
+          "encoding": "plain",
+          "value": "captured-token"
+        }
       }
     ]
   },
@@ -499,6 +564,68 @@
       "kind": "remote",
       "label": "Connection",
       "url": "http://slug1"
+    },
+    {
+      "kind": "remote",
+      "label": "Proxy new",
+      "url": "https://proxy-new.example/hermes",
+      "authMode": "proxy"
+    },
+    {
+      "kind": "remote",
+      "label": "Proxy token new",
+      "url": "https://proxy-token.example/hermes",
+      "authMode": "proxy",
+      "token": {
+        "encoding": "plain",
+        "value": "pt-123456"
+      }
+    },
+    {
+      "id": "proxied",
+      "kind": "remote",
+      "label": "Proxied edited",
+      "headers": {
+        "X-Api": "v"
+      }
+    },
+    {
+      "id": "proxied",
+      "kind": "remote",
+      "label": "Proxied token edit",
+      "authMode": "token"
+    },
+    {
+      "kind": "remote",
+      "label": "Proxy bad mode",
+      "url": "https://proxy-bad.example",
+      "authMode": "weird"
+    },
+    {
+      "id": "homelab",
+      "kind": "remote",
+      "label": "Homelab",
+      "authMode": "proxy"
+    },
+    {
+      "id": "proxy-captured",
+      "kind": "remote",
+      "label": "Proxy captured renamed"
+    },
+    {
+      "id": "proxy-captured",
+      "kind": "remote",
+      "label": "Proxy captured renamed",
+      "url": "https://moved.example/hermes"
+    },
+    {
+      "id": "proxy-captured",
+      "kind": "remote",
+      "label": "Proxy captured renamed",
+      "token": {
+        "encoding": "plain",
+        "value": "fresh-token"
+      }
     }
   ],
   "expected": {
@@ -857,6 +984,55 @@
           "machineId": "agt_3"
         }
       ]
+    },
+    "proxy": {
+      "version": 2,
+      "primary": "proxied",
+      "launchMode": "primary",
+      "lastUsed": "proxied",
+      "connections": [
+        {
+          "id": "local",
+          "kind": "local",
+          "label": "This device"
+        },
+        {
+          "id": "proxied",
+          "kind": "remote",
+          "label": "Proxied",
+          "url": "https://proxy.example/hermes/",
+          "authMode": "proxy"
+        },
+        {
+          "id": "proxied-token",
+          "kind": "remote",
+          "label": "Proxied token",
+          "url": "https://proxy-token.example",
+          "authMode": "proxy",
+          "token": {
+            "encoding": "plain",
+            "value": "proxy-tok-123456"
+          }
+        },
+        {
+          "id": "proxy-unknown",
+          "kind": "remote",
+          "label": "Unknown mode",
+          "url": "https://unknown.example",
+          "authMode": "token"
+        },
+        {
+          "id": "cloud-proxy",
+          "kind": "cloud",
+          "label": "Cloud proxy",
+          "url": "https://cloud-proxy.example",
+          "authMode": "proxy",
+          "token": {
+            "encoding": "plain",
+            "value": "cloud-tok"
+          }
+        }
+      ]
     }
   },
   "expectedSaves": [
@@ -1024,6 +1200,111 @@
         "label": "Connection",
         "url": "http://slug1",
         "authMode": "token"
+      }
+    },
+    {
+      "entry": {
+        "id": "proxy-new",
+        "kind": "remote",
+        "label": "Proxy new",
+        "url": "https://proxy-new.example/hermes",
+        "authMode": "proxy"
+      }
+    },
+    {
+      "entry": {
+        "id": "proxy-token-new",
+        "kind": "remote",
+        "label": "Proxy token new",
+        "url": "https://proxy-token.example/hermes",
+        "authMode": "proxy",
+        "token": {
+          "encoding": "plain",
+          "value": "pt-123456"
+        }
+      }
+    },
+    {
+      "entry": {
+        "id": "proxied",
+        "kind": "remote",
+        "label": "Proxied edited",
+        "url": "https://proxied.example/hermes",
+        "authMode": "proxy",
+        "headers": {
+          "X-Api": {
+            "encoding": "plain",
+            "value": "v"
+          }
+        }
+      }
+    },
+    {
+      "entry": {
+        "id": "proxied",
+        "kind": "remote",
+        "label": "Proxied token edit",
+        "url": "https://proxied.example/hermes",
+        "authMode": "token"
+      }
+    },
+    {
+      "entry": {
+        "id": "proxy-bad-mode",
+        "kind": "remote",
+        "label": "Proxy bad mode",
+        "url": "https://proxy-bad.example",
+        "authMode": "token"
+      }
+    },
+    {
+      "entry": {
+        "id": "homelab",
+        "kind": "remote",
+        "label": "Homelab",
+        "url": "http://10.0.0.5:9119",
+        "authMode": "proxy",
+        "headers": {
+          "CF-Access-Client-Id": {
+            "encoding": "plain",
+            "value": "id1"
+          }
+        }
+      }
+    },
+    {
+      "entry": {
+        "id": "proxy-captured",
+        "kind": "remote",
+        "label": "Proxy captured renamed",
+        "url": "https://captured.example/hermes",
+        "authMode": "proxy",
+        "token": {
+          "encoding": "plain",
+          "value": "captured-token"
+        }
+      }
+    },
+    {
+      "entry": {
+        "id": "proxy-captured",
+        "kind": "remote",
+        "label": "Proxy captured renamed",
+        "url": "https://moved.example/hermes",
+        "authMode": "proxy"
+      }
+    },
+    {
+      "entry": {
+        "id": "proxy-captured",
+        "kind": "remote",
+        "label": "Proxy captured renamed",
+        "url": "https://captured.example/hermes",
+        "authMode": "proxy",
+        "token": {
+          "encoding": "plain",
+          "value": "fresh-token"
+        }
       }
     }
   ]

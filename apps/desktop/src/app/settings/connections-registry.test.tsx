@@ -194,6 +194,122 @@ describe('ConnectionsRegistrySection', () => {
     expect($connection.get()).toBe(active)
   })
 
+  it('signs a registry draft in through the auth proxy and saves its captured session token', async () => {
+    const oauthLoginConnectionConfig = vi.fn().mockResolvedValue({
+      connected: true,
+      ok: true,
+      sessionToken: 'proxy-session'
+    })
+    const probeConnectionConfig = vi.fn()
+    Object.assign(window.hermesDesktop!, { oauthLoginConnectionConfig, probeConnectionConfig })
+
+    render(<ConnectionsRegistrySection />)
+    fireEvent.click(await screen.findByText('Add connection'))
+    fireEvent.change(screen.getByPlaceholderText('Homelab'), { target: { value: 'Proxy box' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Auth proxy' }))
+    expect(screen.getByText(en.settings.gateway.authProxyDesc)).toBeTruthy()
+    expect(screen.getByText(en.settings.gateway.authProxyNeedsSignIn)).toBeTruthy()
+    fireEvent.change(screen.getByPlaceholderText('http://homelab.lan:9119'), {
+      target: { value: 'https://proxy.example' }
+    })
+
+    fireEvent.click(screen.getAllByRole('button', { name: 'Sign in' }).at(-1)!)
+    await waitFor(() =>
+      expect(oauthLoginConnectionConfig).toHaveBeenCalledWith('https://proxy.example', {
+        authMode: 'proxy',
+        connectionId: null,
+        kind: 'remote',
+        label: 'Proxy box'
+      })
+    )
+    await screen.findByText('Signed in')
+    expect(screen.getByText(en.settings.gateway.authProxySignedIn)).toBeTruthy()
+    expect(probeConnectionConfig).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByText('Save connection'))
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        authMode: 'proxy',
+        headers: {},
+        kind: 'remote',
+        label: 'Proxy box',
+        token: 'proxy-session',
+        url: 'https://proxy.example'
+      })
+    )
+  })
+
+  it('settles a same-URL registry draft with its own login id instead of the saved entry id', async () => {
+    const oauthLoginConnectionConfig = vi.fn().mockResolvedValue({
+      connected: true,
+      connectionId: 'draft-box',
+      ok: true,
+      sessionToken: 'draft-session'
+    })
+    const probeConnectionConfig = vi.fn()
+    Object.assign(window.hermesDesktop!, { oauthLoginConnectionConfig, probeConnectionConfig })
+    list.mockResolvedValueOnce(registry)
+
+    render(<ConnectionsRegistrySection />)
+    fireEvent.click(await screen.findByText('Add connection'))
+    fireEvent.change(screen.getByPlaceholderText('Homelab'), { target: { value: 'Proxy box' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Auth proxy' }))
+    fireEvent.change(screen.getByPlaceholderText('http://homelab.lan:9119'), {
+      target: { value: 'http://homelab.lan:9119' }
+    })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Sign in' }).at(-1)!)
+    await screen.findByText('Signed in')
+    expect(oauthLoginConnectionConfig).toHaveBeenCalledWith('http://homelab.lan:9119', {
+      authMode: 'proxy',
+      connectionId: null,
+      kind: 'remote',
+      label: 'Proxy box'
+    })
+
+    // Move the draft past the duplicate-URL guard: the settled id still rides.
+    fireEvent.change(screen.getByPlaceholderText('http://homelab.lan:9119'), {
+      target: { value: 'https://draft.example' }
+    })
+    fireEvent.click(screen.getByText('Save connection'))
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        authMode: 'proxy',
+        headers: {},
+        id: 'draft-box',
+        kind: 'remote',
+        label: 'Proxy box',
+        url: 'https://draft.example'
+      })
+    )
+  })
+
+  it('keeps authMode proxy when editing a saved proxy connection without a token', async () => {
+    const proxyRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        registry.connections[0],
+        { ...registry.connections[1], authMode: 'proxy', tokenPreview: null, tokenSet: false }
+      ]
+    }
+    list.mockResolvedValueOnce(proxyRegistry)
+
+    render(<ConnectionsRegistrySection />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }))
+    expect(screen.getByText(en.settings.gateway.authProxyNeedsSignIn)).toBeTruthy()
+    fireEvent.click(screen.getByText('Save connection'))
+
+    await waitFor(() =>
+      expect(save).toHaveBeenCalledWith({
+        authMode: 'proxy',
+        headers: {},
+        id: 'homelab',
+        kind: 'remote',
+        label: 'Homelab',
+        url: 'http://homelab.lan:9119'
+      })
+    )
+  })
+
   it('refreshes a cached roster immediately after a successful connection test', async () => {
     _resetFleetRosterForTests()
     const getAgentRoster = vi.fn().mockResolvedValue({ agents: [], sources: [] })

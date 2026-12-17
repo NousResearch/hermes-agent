@@ -6,16 +6,18 @@ import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 import { resolveRemoteOauthTicket, rosterSourceEnumerationTimeoutMs } from './remote-oauth-ticket'
 
 describe('resolveRemoteOauthTicket', () => {
-  it('reserves a larger bounded roster dial budget only for OAuth remote sources', () => {
+  it('reserves a larger bounded roster dial budget only for cookie-auth remote sources', () => {
     const defaultBudget = rosterSourceEnumerationTimeoutMs({ kind: 'local' })
 
     for (const kind of ['remote', 'cloud']) {
       expect(rosterSourceEnumerationTimeoutMs({ kind, authMode: 'oauth' })).toBeGreaterThan(defaultBudget)
+      expect(rosterSourceEnumerationTimeoutMs({ kind, authMode: 'proxy' })).toBeGreaterThan(defaultBudget)
       expect(rosterSourceEnumerationTimeoutMs({ kind, authMode: 'token' })).toBe(defaultBudget)
     }
 
     expect(rosterSourceEnumerationTimeoutMs({ kind: 'ssh', authMode: 'oauth' })).toBe(defaultBudget)
     expect(rosterSourceEnumerationTimeoutMs({ kind: 'remote', authMode: 'oauth' })).toBeLessThanOrEqual(30_000)
+    expect(rosterSourceEnumerationTimeoutMs({ kind: 'remote', authMode: 'proxy' })).toBeLessThanOrEqual(30_000)
     expect(defaultBudget).toBeGreaterThan(0)
   })
 

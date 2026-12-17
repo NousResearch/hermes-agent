@@ -43,6 +43,7 @@ from hermes_cli.gateway_connections_normalize import (
     NoSuchConnection,
     connection_dial_fields_changed,
     merge_connection_input,
+    norm_auth_mode,
     normalize_connection_input,
     normalize_registry,
     normalize_remote_base_url,
@@ -56,6 +57,7 @@ from hermes_cli.gateway_connections_normalize import (
 from utils import atomic_json_write
 
 __all__ = [
+    "PROXY_COOKIE_ONLY_MESSAGE",
     "SERVER_FIELDS",
     "STORE_NAME",
     "TOKENS_NAME",
@@ -95,6 +97,10 @@ _REGISTRY_KEYS = (
 #: ``quarantinedOverflow``: quarantined entries past the normalizer's cap that Desktop's import merged
 #: in; carried verbatim so no quarantined user data is lost (``importNotices`` names it).
 _CARRIED_KEYS = ("importedFrom", "importNotices", "quarantinedOverflow")
+#: Why a cookie-only auth-proxy connection cannot be tested/dialed from the Webapp side.
+PROXY_COOKIE_ONLY_MESSAGE = (
+    "This connection signs in through its auth proxy in Hermes Desktop, which keeps the "
+    "proxy session cookie. Sign in from Hermes Desktop.")
 #: Written only by the machine sync (``cloud_agents.sync``): never taken from a client's save.
 SERVER_FIELDS = ("cloudAccountId", "cloudMachineId", "autoDiscovered")
 
@@ -297,13 +303,20 @@ def save_connection(payload: dict) -> tuple[dict, dict]:
         data = dict(payload)
         data.pop("token", None)
         incoming = payload.get("token").strip() if isinstance(payload.get("token"), str) else ""
-        token = _envelope(incoming) if incoming else (existing or {}).get("token")
-        if token is not None:
-            data["token"] = token
         if isinstance(payload.get("headers"), dict):
             data["headers"] = _incoming_headers(payload["headers"], (existing or {}).get("headers"))
-        entry = normalize_connection_input(merge_connection_input(data, existing), registry)
-        if (entry["kind"] == "remote" and entry.get("authMode") != "oauth" and not _plain(entry.get("token"))
+        merged = merge_connection_input(data, existing)
+        if incoming:
+            merged["token"] = _envelope(incoming)
+        elif "token" not in merged and existing and existing.get("token") is not None \
+                and norm_auth_mode(merged.get("authMode")) != "proxy":
+            # Outside proxy mode a token-mode edit that omits the token keeps
+            # its stored envelope. Proxy inheritance is decided by
+            # merge_connection_input (existing proxy entry + same URL only).
+            merged["token"] = existing["token"]
+        entry = normalize_connection_input(merged, registry)
+        if (entry["kind"] == "remote" and entry.get("authMode") not in ("oauth", "proxy")
+                and not _plain(entry.get("token"))
                 and not _kept_envelope(entry.get("token"), existing)):
             raise ConnectionStoreError("Remote gateway session token is required.")
         entry = _server_fields(entry, existing)

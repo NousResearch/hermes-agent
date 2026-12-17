@@ -2,7 +2,7 @@
  * oauth-partition.ts
  *
  * Per-connection cookie-jar isolation for cookie-authenticated (OAuth /
- * dashboard basic-auth) remote gateways (#92183).
+ * dashboard basic-auth / auth-proxy) remote gateways (#92183).
  *
  * Historically every cookie-mode remote rode ONE Electron session partition
  * (`persist:hermes-remote-oauth`) — the jar was keyed on the auth *mode*, not
@@ -18,10 +18,11 @@
  * request must ride. Rules:
  *
  *   - A NON-primary v2 registry `remote` entry with cookie auth
- *     (`authMode: 'oauth'`, which covers dashboard basic/password providers —
- *     they authenticate via session cookies too) gets its own partition
- *     derived from the connection id. Fail closed: its requests can never see
- *     another connection's cookies, and its login window can never evict them.
+ *     (`authMode: 'oauth' | 'proxy'`, which covers dashboard basic/password
+ *     providers and auth proxies — they authenticate via session cookies too)
+ *     gets its own partition derived from the connection id. Fail closed: its
+ *     requests can never see another connection's cookies, and its login
+ *     window can never evict them.
  *   - The registry PRIMARY and the v1 single-connection remote stay on the
  *     LEGACY shared partition, so existing signed-in users are not signed out
  *     by the upgrade.
@@ -33,9 +34,10 @@
  *   - Login flows may name the connection explicitly (`connectionId`): the
  *     registry editor can sign a draft in BEFORE it is persisted, and the
  *     login window must write to the jar the saved entry will read from.
- *     Identity then decides — a known entry follows the rules above; an
- *     unknown id is a pending non-primary oauth remote (the editor's save
- *     path never promotes a fresh entry to primary) and gets its own
+ *     Identity then decides — a known entry follows the rules above for its
+ *     pending draft shape (or its stored shape when none is given); an
+ *     unknown id is a pending non-primary cookie-auth remote (the editor's
+ *     save path never promotes a fresh entry to primary) and gets its own
  *     partition up front.
  *
  * Kept free of `electron` imports so it unit-tests in the electron vitest
@@ -88,6 +90,10 @@ export interface ResolveOauthPartitionOptions {
   pendingKind?: unknown
 }
 
+function isCookieAuthMode(mode: unknown): boolean {
+  return mode === 'oauth' || mode === 'proxy'
+}
+
 /**
  * Normalize a URL for base-url matching: lowercased scheme+host, explicit
  * default ports elided (URL does this), trailing slashes trimmed, query and
@@ -100,6 +106,12 @@ function normalizeForMatch(raw: unknown): string | null {
 
   try {
     const parsed = new URL(raw.trim())
+
+    if (parsed.protocol === 'ws:') {
+      parsed.protocol = 'http:'
+    } else if (parsed.protocol === 'wss:') {
+      parsed.protocol = 'https:'
+    }
 
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
       return null
@@ -166,7 +178,7 @@ function ridesLegacyJar(entry: unknown, registry: PartitionRegistrySnapshot, v1R
 
   return (
     kind === 'remote' &&
-    entryField(entry, 'authMode') === 'oauth' &&
+    isCookieAuthMode(entryField(entry, 'authMode')) &&
     resolveOauthPartition(entryField(entry, 'url'), { registry, v1RemoteUrl }) === LEGACY_OAUTH_PARTITION
   )
 }
@@ -247,7 +259,7 @@ export function oauthJarsToClearOnRemoval(
   const entry = connections.find(c => c && typeof c === 'object' && entryField(c, 'id') === id)
   const url = entryField(entry, 'url')
 
-  if (entryField(entry, 'kind') !== 'remote' || entryField(entry, 'authMode') !== 'oauth' || typeof url !== 'string') {
+  if (entryField(entry, 'kind') !== 'remote' || !isCookieAuthMode(entryField(entry, 'authMode')) || typeof url !== 'string') {
     return []
   }
 
@@ -264,6 +276,39 @@ export function oauthJarsToClearOnRemoval(
   }
 
   return jars
+}
+
+function resolveIdentityPartition(
+  wantedId: string,
+  opts: ResolveOauthPartitionOptions,
+  requestNorm: string,
+  primaryId: string,
+  v1Norm: string | null,
+  connections: unknown[]
+): string {
+  const own = connections.find(c => entryField(c, 'id') === wantedId)
+  const pendingKind = typeof opts.pendingKind === 'string' ? opts.pendingKind : ''
+  const pendingAuthMode = typeof opts.pendingAuthMode === 'string' ? opts.pendingAuthMode : ''
+
+  if (!own) {
+    return pendingKind === 'remote' && isCookieAuthMode(pendingAuthMode) && !(v1Norm && requestNorm === v1Norm)
+      ? connectionOauthPartition(wantedId)
+      : LEGACY_OAUTH_PARTITION
+  }
+
+  const ownBaseNorm = normalizeForMatch(entryField(own, 'url'))
+  const draftKind = pendingKind || entryField(own, 'kind')
+  const draftAuthMode = pendingAuthMode || entryField(own, 'authMode')
+
+  return (
+    wantedId !== primaryId &&
+    draftKind === 'remote' &&
+    isCookieAuthMode(draftAuthMode) &&
+    ownBaseNorm &&
+    !(v1Norm && ownBaseNorm === v1Norm)
+  )
+    ? connectionOauthPartition(wantedId)
+    : LEGACY_OAUTH_PARTITION
 }
 
 /**
@@ -294,42 +339,7 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
   const wantedId = typeof opts.connectionId === 'string' ? opts.connectionId.trim() : ''
 
   if (wantedId) {
-    const own = (registry.connections as unknown[]).find(c => entryField(c, 'id') === wantedId)
-
-    if (!own) {
-      // No persisted entry yet: gate the up-front private jar on the SAME
-      // eligibility the URL-match path applies after the save, so the jar the
-      // login writes is always the jar the saved entry reads. Only a
-      // non-primary cookie-auth remote earns its own partition (module
-      // header): cloud drafts must share the portal jar (the silent per-agent
-      // cloud cascade depends on it) and token drafts never ride cookies, so
-      // both sign in on the legacy jar — which is also what they resolve to
-      // once saved. A draft whose URL IS the v1 remote's lands on legacy for
-      // the same reason a saved v1-migrated entry does. An unknown id cannot
-      // be the registry primary (the primary is, by definition, persisted), so
-      // no primary check is needed here. Missing/invalid pending shape (an
-      // older renderer) fails closed to the legacy jar, never a private one.
-      const pendingKind = typeof opts.pendingKind === 'string' ? opts.pendingKind : ''
-      const pendingAuthMode = typeof opts.pendingAuthMode === 'string' ? opts.pendingAuthMode : ''
-
-      return pendingKind === 'remote' && pendingAuthMode === 'oauth' && !(v1Norm && requestNorm === v1Norm)
-        ? connectionOauthPartition(wantedId)
-        : LEGACY_OAUTH_PARTITION
-    }
-
-    const ownBaseNorm = normalizeForMatch(entryField(own, 'url'))
-
-    if (
-      wantedId !== primaryId &&
-      entryField(own, 'kind') === 'remote' &&
-      entryField(own, 'authMode') === 'oauth' &&
-      ownBaseNorm &&
-      !(v1Norm && ownBaseNorm === v1Norm)
-    ) {
-      return connectionOauthPartition(wantedId)
-    }
-
-    return LEGACY_OAUTH_PARTITION
+    return resolveIdentityPartition(wantedId, opts, requestNorm, primaryId, v1Norm, registry.connections as unknown[])
   }
 
   let best: { baseNorm: string; id: string } | null = null
@@ -349,7 +359,7 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
       continue
     }
 
-    if ((entry as any).kind !== 'remote' || (entry as any).authMode !== 'oauth') {
+    if ((entry as any).kind !== 'remote' || !isCookieAuthMode((entry as any).authMode)) {
       continue
     }
 

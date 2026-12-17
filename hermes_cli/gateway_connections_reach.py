@@ -5,6 +5,9 @@ registry entry, exactly the credentials native Desktop sends for that auth mode:
 
 - token-mode remote/cloud: ``X-Hermes-Session-Token`` (``electron/main.ts`` fetchJson), plus the
   entry's extra headers (Cloudflare Access and the like);
+- auth-proxy remote: the optional captured Hermes Webapp session token as ``X-Hermes-Session-Token``
+  when present; a cookie-only proxy entry has no server-side credential, so it is refused with a
+  pointer to Hermes Desktop (which keeps the proxy session cookies);
 - a row carrying the machine link (``cloudAccountId``/``cloudMachineId``) of an account this
   gateway holds, whatever its kind: an oauth one signs in with ``Authorization: Bearer <machine
   pass>`` (:mod:`hermes_cli.cloud_agents.passes`), a hand-saved token one keeps its session token.
@@ -62,6 +65,8 @@ def _remote_target(entry: dict, rejected_token: str, background: bool,
     headers = dict(snap["headers"])
     if snap["token"]:
         headers[SESSION_TOKEN_HEADER] = snap["token"]
+    elif snap["entry"].get("authMode") == "proxy":
+        raise store.ConnectionStoreError(store.PROXY_COOKIE_ONLY_MESSAGE)
     return snap["url"], headers
 
 

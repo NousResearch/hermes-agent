@@ -329,18 +329,22 @@ export function BootFailureOverlay() {
 
       // Best-effort probe for the provider shape so the button copy matches
       // what the user will see in the login window (password form vs OAuth
-      // redirect). Probe failure just keeps the generic copy.
+      // redirect). Auth-proxy opens its own login page and has no provider
+      // shape to probe. Probe failure just keeps the generic copy.
       let shape = deriveProviderShape(null)
+      const proxy = config.remoteAuthMode === 'proxy'
 
-      try {
-        const probe = await desktop.probeConnectionConfig(config.remoteUrl)
-        shape = deriveProviderShape(probe?.providers)
-      } catch {
-        // Generic copy is fine.
+      if (!proxy) {
+        try {
+          const probe = await desktop.probeConnectionConfig(config.remoteUrl)
+          shape = deriveProviderShape(probe?.providers)
+        } catch {
+          // Generic copy is fine.
+        }
       }
 
       if (!cancelled) {
-        setRemoteReauth({ url: config.remoteUrl, ...shape })
+        setRemoteReauth({ url: config.remoteUrl, ...shape, ...(proxy ? { proxy: true } : {}) })
       }
     })()
 
@@ -457,11 +461,18 @@ export function BootFailureOverlay() {
 
         connected = true
       } else {
-        await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
+        if (remoteReauth.proxy) {
+          await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url, { authMode: 'proxy' })
+        } else {
+          await desktop?.oauthLogoutConnectionConfig?.(remoteReauth.url)
+        }
+
         // Re-authenticating may land a different account on this gateway.
         clearAllSidebarSnapshots()
 
-        const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
+        const result: DesktopOauthLoginResult | undefined = remoteReauth.proxy
+          ? await desktop?.oauthLoginConnectionConfig(remoteReauth.url, { authMode: 'proxy' })
+          : await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
 
         // A Deny in the browser is the user's choice: quiet.
         if (result?.cancelled) {

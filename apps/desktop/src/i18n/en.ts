@@ -1529,6 +1529,11 @@ export const en: Translations = {
       authSignedInOauth: 'This gateway uses OAuth. You are signed in; the session refreshes automatically.',
       authNeedsPassword: 'This gateway uses a username and password. Sign in to authorize this desktop app.',
       authNeedsOauth: provider => `This gateway uses OAuth. Sign in with ${provider} to authorize this desktop app.`,
+      authProxy: 'Auth proxy',
+      authProxyDesc:
+        'Sign in through your forward-auth proxy (Authentik, Cloudflare Access, oauth2-proxy, and similar).',
+      authProxySignedIn: 'Signed in through your auth proxy.',
+      authProxyNeedsSignIn: 'Sign in through your auth proxy.',
       tokenTitle: 'Session token',
       tokenDesc: 'The dashboard session token used for REST and WebSocket access. Leave blank to keep the saved token.',
       existingToken: value => `Existing token ${value}`,
@@ -4259,6 +4264,11 @@ export const en: Translations = {
     authTitle: 'Authentication',
     authNeedsOauth: provider => `Sign in with ${provider} before testing this gateway.`,
     authSignedIn: 'Browser sign-in completed.',
+    authProxy: 'Auth proxy',
+    authProxyDesc:
+      'Sign in through your forward-auth proxy (Authentik, Cloudflare Access, oauth2-proxy, and similar).',
+    authProxySignedIn: 'Signed in through your auth proxy.',
+    authProxyNeedsSignIn: 'Sign in through your auth proxy.',
     connected: 'Connected',
     signIn: 'Sign in',
     signInWith: provider => `Sign in with ${provider}`,

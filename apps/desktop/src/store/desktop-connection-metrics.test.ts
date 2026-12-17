@@ -7,6 +7,7 @@ import { $connectionsRegistry } from './connection-registry-state'
 import {
   activateConnectionScope,
   CONNECTION_METRICS_KEY,
+  connectionInventory,
   flushConnectionDays,
   noteConnectionInUse,
   noteConnectionSwitch,
@@ -130,6 +131,30 @@ describe('desktop connection metrics', () => {
     }
 
     expect(localStorage.getItem(CONNECTION_METRICS_KEY)).toBeNull()
+  })
+
+  it('groups auth-proxy remotes with interactive (oauth) auth in the inventory', () => {
+    const proxyRegistry: DesktopConnectionsRegistry = {
+      ...registry,
+      connections: [
+        ...registry.connections,
+        {
+          authMode: 'proxy',
+          id: 'c-proxy',
+          kind: 'remote',
+          label: 'Proxy box',
+          tokenPreview: null,
+          tokenSet: false,
+          url: 'https://proxy.example.com'
+        }
+      ]
+    }
+
+    expect(connectionInventory(proxyRegistry)).toMatchObject({
+      oauth_auth: 2,
+      saved_remote: 2,
+      token_auth: 1
+    })
   })
 
   it('drops pending outcomes when another profile is published before consent resolves', async () => {

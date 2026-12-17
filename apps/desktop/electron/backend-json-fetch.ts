@@ -28,6 +28,8 @@ export interface BackendJsonTransportDeps {
       gatewayDescriptor?: BackendJsonDescriptor
       headers?: Record<string, string>
       method?: string
+      /** Auth-proxy mode: a redirect is a sign-in bounce, not JSON. */
+      proxySession?: boolean
       timeoutMs?: number
       upload?: unknown
     }
@@ -39,9 +41,13 @@ export interface BackendJsonTransportDeps {
       freshSocket?: boolean
       headers?: Record<string, string>
       method?: string
+      /** Auth-proxy mode: a redirect is a sign-in bounce, and no OAuth window recovery applies. */
+      proxySession?: boolean
       timeoutMs?: number
     }
   ) => Promise<unknown>
+  /** Explicit Cookie header from an auth-proxy connection's session partition. */
+  proxyCookieHeader?: (url: string) => Promise<string | null>
 }
 
 /** Recheck after alias translation and on every redial, using the exact descriptor about to receive the body. */
@@ -62,6 +68,57 @@ async function checkPausedRoute(path: string, read: (path: string) => Promise<un
   }
 }
 
+async function fetchProxyJsonForBackend(
+  deps: BackendJsonTransportDeps,
+  descriptor: BackendJsonDescriptor,
+  url: string,
+  opts: BackendFetchOptions
+): Promise<unknown> {
+  const { body, freshSocket, method, timeoutMs } = opts
+  const token = typeof descriptor.token === 'string' && descriptor.token ? descriptor.token : ''
+  const headers: Record<string, string> = {
+    ...(descriptor.headers || {}),
+    ...(token ? { 'X-Hermes-Session-Token': token } : {})
+  }
+
+  if (opts.upload) {
+    const hasCookie = headers.Cookie !== undefined || headers.cookie !== undefined
+    const cookie = hasCookie ? '' : (await deps.proxyCookieHeader?.(url)) || ''
+
+    return deps.fetchJson(url, token || null, {
+      body,
+      freshSocket,
+      headers: { ...headers, ...(cookie ? { Cookie: cookie } : {}) },
+      method,
+      proxySession: true,
+      timeoutMs,
+      upload: opts.upload
+    })
+  }
+
+  return deps.fetchJsonViaOauthSession(url, {
+    body,
+    freshSocket,
+    headers,
+    method,
+    proxySession: true,
+    timeoutMs
+  })
+}
+
+async function maybeCheckPausedPost(
+  descriptor: any,
+  path: string,
+  opts: BackendFetchOptions,
+  read: (descriptor: any, path: string, opts: BackendFetchOptions) => Promise<any>
+): Promise<void> {
+  if (opts.method !== 'POST' || !path.startsWith('/api/cron/jobs/paused/')) {
+    return
+  }
+
+  await checkPausedRoute(path, probe => read(descriptor, probe, { timeoutMs: opts.timeoutMs }))
+}
+
 /**
  * Shared REST transport for resolved backend descriptors. Attaches
  * `descriptor.headers` and (when present) `gatewayDescriptor` on every
@@ -76,9 +133,7 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
   ): Promise<any> {
     const url = joinBackendApiUrl(descriptor.baseUrl, path)
 
-    if (opts.method === 'POST' && path.startsWith('/api/cron/jobs/paused/')) {
-      await checkPausedRoute(path, probe => fetchJsonForBackend(descriptor, probe, { timeoutMs: opts.timeoutMs }))
-    }
+    await maybeCheckPausedPost(descriptor, path, opts, fetchJsonForBackend)
 
     // A native grant names one profile and the gateway refuses `all`: assemble the unified
     // session lists, project tree and PR scan from one read per profile, each carrying that
@@ -126,6 +181,10 @@ export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
           return deps.fetchJsonViaOauthSession(url, options)
         }
       })
+    }
+
+    if (descriptor.authMode === 'proxy') {
+      return fetchProxyJsonForBackend(deps, descriptor, url, opts)
     }
 
     return deps.fetchJson(url, descriptor.token, {

@@ -10,6 +10,7 @@ import {
   isRemoteReauthError,
   isRemoteReauthFailure,
   shouldApplyPostBootProgressError,
+  signInLabel,
   sshFailureMessage
 } from './boot-failure-reauth'
 
@@ -94,6 +95,43 @@ describe('isRemoteReauthFailure', () => {
     expect(isRemoteReauthFailure(config({ remoteAuthMode: 'token' }))).toBe(false)
   })
 
+  it('true for an auth-proxy remote, disconnected or rejected by the proxy', () => {
+    expect(isRemoteReauthFailure(config({ remoteAuthMode: 'proxy' }))).toBe(true)
+    expect(
+      isRemoteReauthFailure(
+        config({ remoteAuthMode: 'proxy', remoteOauthConnected: true }),
+        '401: Auth proxy sign-in required (HTTP 302).'
+      )
+    ).toBe(true)
+    expect(
+      isRemoteReauthFailure(config({ remoteAuthMode: 'proxy', remoteOauthConnected: true }), '401: Unauthorized')
+    ).toBe(true)
+    expect(
+      isRemoteReauthFailure(
+        config({ remoteAuthMode: 'proxy', remoteOauthConnected: true }),
+        'Auth proxy sign-in required (HTTP 302).'
+      )
+    ).toBe(true)
+    expect(
+      isRemoteReauthFailure(config({ remoteAuthMode: 'proxy', remoteOauthConnected: true }), 'Python exploded')
+    ).toBe(false)
+  })
+
+  it('keeps non-proxy OAuth errors that mention a proxy or unauthorized out of proxy reauth', () => {
+    for (const error of [
+      'Authentication required',
+      '401: Unauthorized',
+      'HTTP 407 Proxy Authentication Required',
+      'Expected JSON from https://box/api/status but the request was redirected (status 302) to https://box/login. ' +
+        'This is usually an authentication proxy in front of the gateway; check the saved token and extra gateway headers.'
+    ]) {
+      expect(
+        isRemoteReauthFailure(config({ remoteAuthMode: 'oauth', remoteOauthConnected: true }), error),
+        error
+      ).toBe(false)
+    }
+  })
+
   it('false when there is no remote URL to sign in against', () => {
     expect(isRemoteReauthFailure(config({ remoteUrl: '' }))).toBe(false)
   })
@@ -138,11 +176,36 @@ describe('isRemoteReauthError', () => {
     expect(isRemoteReauthError('Your remote gateway session has expired.')).toBe(true)
     expect(isRemoteReauthError('OAuth: please sign in')).toBe(true)
     expect(isRemoteReauthError('Reached the gateway over HTTP, but the app token is invalid.')).toBe(true)
+    expect(isRemoteReauthError('401: Auth proxy sign-in required (HTTP 302).')).toBe(true)
+    expect(isRemoteReauthError('Auth proxy sign-in required (HTTP 302).')).toBe(true)
+    expect(isRemoteReauthError('Authentication required')).toBe(false)
+    expect(isRemoteReauthError('401: Unauthorized')).toBe(false)
+    expect(
+      isRemoteReauthError(
+        'Expected JSON from https://box/api/status but the request was redirected (status 302) to https://box/login. ' +
+          'This is usually an authentication proxy in front of the gateway; check the saved token and extra gateway headers.'
+      )
+    ).toBe(false)
   })
 
   it('ignores non-auth boot errors and nullish', () => {
     expect(isRemoteReauthError('Hermes background process exited during startup.')).toBe(false)
     expect(isRemoteReauthError(null)).toBe(false)
+  })
+})
+
+describe('signInLabel', () => {
+  it('uses the remote-gateway label for auth-proxy reauth', () => {
+    expect(
+      signInLabel(
+        { isPassword: false, providerLabel: 'your identity provider', proxy: true, url: 'https://box:9119' },
+        {
+          identityProvider: 'your identity provider',
+          remoteGateway: 'Sign in to remote gateway',
+          withProvider: provider => `Sign in with ${provider}`
+        }
+      )
+    ).toBe('Sign in to remote gateway')
   })
 })
 

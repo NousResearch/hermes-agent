@@ -55,7 +55,7 @@ import {
   withRequestDeadline,
   withRetry
 } from './api-transport'
-import { installAppEntryNavigationGuard } from './app-entry-navigation'
+import { installAppEntryNavigationGuard, isAppEntryUrl } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
@@ -160,10 +160,9 @@ import {
   buildGatewayWsUrl,
   buildGatewayWsUrlWithTicket,
   connectionScopeKey,
-  cookiesHaveLiveSession,
-  cookiesHaveSession,
   gatewayWsUrlIpcResult,
   hostLabelFromBaseUrl,
+  isCookieAuthMode,
   isGatewayAuthRejection,
   localProfileEntry,
   modeIsRemoteLike,
@@ -178,6 +177,7 @@ import {
   profileRemoteOverride,
   type ProfileRouteOptions,
   profileSshOverride,
+  proxyTokenInheritanceAllowed,
   type RegistryBackendRequestScope,
   resolveAuthMode,
   resolveProfileApiRequest,
@@ -198,7 +198,6 @@ import {
   buildAgentRoster,
   cloudMachineFields,
   connectionDialFieldsChanged,
-  connectionIdForPendingLogin,
   LOCAL_CONNECTION_ID,
   mergeConnectionInput,
   normalizeConnectionInput,
@@ -432,21 +431,18 @@ import { createNativeTokenCache, type NativeTokenStoreIo } from './native-token-
 import { execGit, killTimedGitChildren, setNoConsoleGitRoots } from './no-console-git'
 import { registerNativeNotifications } from './notification-ipc'
 import { nousAuthHostRequest } from './nous-auth-host'
-import { connectionConfigUrls, createRemovedConnectionCookieCleaner } from './oauth-jar-removal'
-import { loginFlightKey, OauthLoginFlights } from './oauth-login-flights'
-import { startOauthLoginWindow } from './oauth-login-window'
+import { createRemovedConnectionCookieCleaner } from './oauth-jar-removal'
+import { oauthTargetIdentity, proxyLoginCancelledResult, resolveOauthLoginTarget } from './oauth-login-resolution'
 import { isExpectedOauthNavigationAbort } from './oauth-navigation'
-import { serializeJsonBody, setJsonRequestHeaders } from './oauth-net-request'
-import { LEGACY_OAUTH_PARTITION, legacyJarHostShared, resolveOauthPartition } from './oauth-partition'
+import { LEGACY_OAUTH_PARTITION } from './oauth-partition'
 import {
   asUserWake,
-  canShowInteractiveOauthLogin,
   mintGatewayWsTicketWithRetries,
   requestWithOauthFallback,
   withoutInteractiveOauthLogin
 } from './oauth-rest-request'
-import { requestWithSessionCookieRecovery, type SessionCookieOwner } from './oauth-session-recovery'
-import { wireOauthSessionResponse } from './oauth-session-response'
+import { authProxySignInRequiredError } from './oauth-session-response'
+import { createOauthSessionRuntime } from './oauth-session-runtime'
 import { listWindowsProcesses, reapPackageRootedProcesses } from './package-process-reap'
 import {
   bundledPayload,
@@ -522,6 +518,23 @@ import {
   tagRemoteSessionRows,
   uncoveredRegistryConnections, withUncoveredConnections
 } from './profile-session-routing'
+import {
+  applyProxyTokenChange,
+  extendedSessionCookieHeader as extendedSessionCookieHeaderImpl,
+  hasLiveProxySession as hasLiveProxySessionImpl,
+  proxyCookieHeadersForRendererRequest,
+  refreshProxyCookieMirror,
+  sessionCookieHeaderForBaseUrl as sessionCookieHeaderForBaseUrlImpl,
+  sessionCookieHeaderForUrl as sessionCookieHeaderForUrlImpl,
+  verifyProxyAuthentication as verifyProxyAuthenticationImpl,
+  verifyProxyConnectionTestToken,
+  withResolvedRendererWebContents
+} from './proxy-auth'
+import {
+  ProxyLoginCancelledError,
+  proxyTokenFromLoginOutcome,
+  startProxyLoginWindow
+} from './proxy-login-window'
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
@@ -1813,7 +1826,7 @@ function registerMediaProtocol(): void {
         headers,
         method
       }),
-    fetchRemoteWithCookies: (url, headers, method) => {
+    fetchRemoteWithCookies: (url, headers, method, options) => {
       const oauthSession = getOauthSessionForUrl(url)
 
       if (!oauthSession) {
@@ -1824,7 +1837,8 @@ function registerMediaProtocol(): void {
         bypassCustomProtocolHandlers: true,
         credentials: 'include',
         headers,
-        method
+        method,
+        ...(options?.redirect ? { redirect: options.redirect } : {})
       })
     },
     resolveLocalFile: async filePath => {
@@ -5056,7 +5070,7 @@ function fetchJson(url, token, options: any = {}) {
             ...headersForRemoteRequest(url),
             ...(options.headers || {}),
             'Content-Type': contentType,
-            ...(nativeHeaders || { 'X-Hermes-Session-Token': token }),
+            ...(nativeHeaders || (token ? { 'X-Hermes-Session-Token': token } : {})),
             // RFC 8252 native flow authenticates the gated gateway with a bearer
             // token instead of the loopback session-token header. When
             // ``options.bearer`` is set we send Authorization: Bearer <token>;
@@ -5097,7 +5111,11 @@ function fetchJson(url, token, options: any = {}) {
             // login page, an empty body, whatever -- is the request bouncing
             // off a proxy or a scheme/slash mismatch, never JSON.
             if ((res.statusCode ?? 0) >= 300) {
-              fail(htmlResponseError(url, res.statusCode ?? 0, res.headers.location))
+              fail(
+                options.proxySession
+                  ? authProxySignInRequiredError(res.statusCode ?? 302)
+                  : htmlResponseError(url, res.statusCode ?? 0, res.headers.location)
+              )
 
               return
             }
@@ -5116,7 +5134,11 @@ function fetchJson(url, token, options: any = {}) {
             const contentType = String(res.headers['content-type'] || '')
 
             if (looksHtml || contentType.includes('text/html')) {
-              fail(htmlResponseError(url, res.statusCode))
+              fail(
+                options.proxySession
+                  ? authProxySignInRequiredError(res.statusCode ?? 500)
+                  : htmlResponseError(url, res.statusCode)
+              )
 
               return
             }
@@ -5769,6 +5791,20 @@ async function gatewayAuthProviders(baseUrl, headers = {}) {
 // answers before the SPA catch-all). `probeIsCredentialed` tells
 // waitForHermesReady how to read a 401 — rejected session vs gated route.
 async function buildReadinessHealthProbe(baseUrl, authMode, token) {
+  if (authMode === 'proxy') {
+    const tokenHeaders = token ? { 'X-Hermes-Session-Token': token } : {}
+
+    return {
+      probeHealth: (url: string, options: any = {}) =>
+        fetchJsonViaOauthSession(url, {
+          ...options,
+          headers: { ...tokenHeaders, ...(options.headers || {}) },
+          proxySession: true
+        }),
+      probeIsCredentialed: true
+    }
+  }
+
   if (authMode === 'oauth') {
     return {
       // fetchJson takes the bearer via `options.bearer` — a raw `headers`
@@ -6557,208 +6593,92 @@ function getOauthSession() {
   return oauthSession
 }
 
-// Per-connection cookie jars (#92183). A NON-primary v2 registry remote with
-// cookie auth rides its own partition so two registered gateways can never
-// evict — or be handed — each other's session cookies (Chromium jars ignore
-// the port, so two dashboards on one VPN host used to collide in the shared
-// jar above). The primary / v1 remote / cloud / portal flows keep the legacy
-// shared partition; see oauth-partition.ts for the full rules.
-const oauthSessionsByPartition = new Map()
-
-function resolveOauthPartitionForUrl(url, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  try {
-    return resolveOauthPartition(url, {
-      connectionId,
-      pendingAuthMode,
-      pendingKind,
-      registry: readDesktopConnectionsRegistry(),
-      v1RemoteUrl: readDesktopConnectionConfig()?.remote?.url
-    })
-  } catch {
-    // A broken registry read must never take cookie auth down with it.
-    return OAUTH_SESSION_PARTITION
-  }
-}
-
-function getOauthSessionForUrl(url, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  return oauthSessionForPartition(resolveOauthPartitionForUrl(url, { connectionId, pendingAuthMode, pendingKind }))
-}
-
-function oauthSessionForPartition(partition) {
-  if (partition === OAUTH_SESSION_PARTITION) {
-    return getOauthSession()
-  }
-
-  if (!app.isReady()) {
-    return null
-  }
-
-  let sess = oauthSessionsByPartition.get(partition)
-
-  if (!sess) {
-    sess = installSessionPermissionPolicy(session.fromPartition(partition), denyAllPermissions)
-    oauthSessionsByPartition.set(partition, sess)
+const oauthSessionRuntime = createOauthSessionRuntime({
+  appIsReady: () => app.isReady(),
+  createPartitionSession: partition => {
+    const sess = installSessionPermissionPolicy(session.fromPartition(partition), denyAllPermissions)
     installRemoteHeaderRulesOnSession(sess)
-  }
 
-  return sess
+    return sess
+  },
+  createWindow: options => new BrowserWindow(options),
+  getLegacyOauthSession: () => getOauthSession(),
+  headersForUrl: headersForRemoteRequest,
+  installWindowLifecycle: win =>
+    installWindowRendererLifecycle(win as BrowserWindow, { kind: 'oauth', callbacks: { log: rememberLog } }),
+  isCloudAgentRequestUrl: url => isHermesCloudAgentRequestUrl(url),
+  log: rememberLog,
+  mirror: remoteSessionCookies,
+  netRequest: options => electronNet.request(options),
+  readConnectionConfig: readDesktopConnectionConfig,
+  readConnectionsRegistry: readDesktopConnectionsRegistry,
+  resolvePortalBaseUrl
+})
+const {
+  clearOauthSession,
+  fetchJsonViaOauthSession,
+  getOauthSessionForUrl,
+  hasLiveOauthSession,
+  hasOauthSessionCookie,
+  openOauthLoginWindow,
+  resolveOauthPartitionForUrl,
+  sharedUrls: oauthSharedUrls,
+  warmOauthCookieStore
+} = oauthSessionRuntime
+
+const proxyAuthSessionDeps = {
+  getSessionForUrl: getOauthSessionForUrl,
+  mirror: remoteSessionCookies,
+  resolvePartitionForUrl: resolveOauthPartitionForUrl
+}
+const proxyProbeDeps = {
+  mirror: remoteSessionCookies,
+  request: (options: any) => electronNet.request(options),
+  timeoutMs: 5_000
+}
+const proxyAuthLookupDeps = { ...proxyAuthSessionDeps, ...proxyProbeDeps }
+
+async function sessionCookieHeaderForUrl(url, identity = {}) {
+  return sessionCookieHeaderForUrlImpl(url, identity, proxyAuthSessionDeps)
 }
 
-// Cold-start cookie-jar warm-up. A `persist:` partition materialized via
-// session.fromPartition() loads its on-disk cookie store LAZILY: the very first
-// cookies.get() on a fresh cold start can resolve BEFORE the jar has finished
-// hydrating from disk and return an empty array — even though the user is
-// signed in. That false-negative used to make hasLiveOauthSession() report
-// "not signed in", which on the initial boot path (startHermes → the renderer's
-// single-shot boot() with no retry) surfaced as the "Hermes couldn't start"
-// OAuth overlay that vanishes the instant the user clicks Retry.
-//
-// We force the store to hydrate once, up front: flushStorageData() then a
-// throwaway cookies.get(). The promise is memoized so every caller awaits the
-// same single warm-up. Best-effort — any error resolves so we fall back to the
-// live read (which then does its own bounded re-check).
-// Memoized per PARTITION: per-connection jars (#92183) hydrate independently.
-const oauthCookieWarmups = new Map()
-
-function warmOauthCookieStore(url?) {
-  const partition = resolveOauthPartitionForUrl(url)
-  const pending = oauthCookieWarmups.get(partition)
-
-  if (pending) {
-    return pending
-  }
-
-  const warmup = (async () => {
-    const sess = getOauthSessionForUrl(url)
-
-    if (!sess) {
-      // App not ready yet — don't memoize a no-op; let a later call retry.
-      oauthCookieWarmups.delete(partition)
-
-      return
-    }
-
-    try {
-      // flushStorageData() forces Chromium to reconcile the in-memory cookie
-      // monster with the on-disk SQLite store; the subsequent get() then reads
-      // a populated jar rather than racing the lazy first-access load.
-      sess.flushStorageData?.()
-      await sess.cookies.get({})
-    } catch {
-      // Best effort; the real read below re-checks with bounded retries.
-    }
-  })()
-
-  oauthCookieWarmups.set(partition, warmup)
-
-  return warmup
+async function sessionCookieHeaderForBaseUrl(baseUrl, identity = {}) {
+  return sessionCookieHeaderForBaseUrlImpl(baseUrl, identity, proxyAuthSessionDeps)
 }
 
-// Bare + prefixed variants of the session cookies live in
-// connection-config.ts (cookiesHaveSession / cookiesHaveLiveSession). See
-// that module for details.
-
-// #61457: snapshot a partition jar's session cookies for this gateway into
-// the in-memory mirror, keyed by the SAME partition the jar belongs to.
-// Best-effort: a failed read just means the next response's Set-Cookie
-// capture populates the mirror instead.
-async function captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl) {
-  if (!sess || !partition) {
-    return
-  }
-
-  try {
-    remoteSessionCookies.recordFromJar(partition, baseUrl, await sess.cookies.get({ url: baseUrl }))
-  } catch (error) {
-    rememberLog(`Remote session cookie mirror capture failed: ${errorMessage(error)}`)
-  }
+function extendedSessionCookieHeader(url, identity = {}) {
+  return extendedSessionCookieHeaderImpl(url, identity, proxyAuthSessionDeps)
 }
 
-async function hasOauthSessionCookie(baseUrl, { connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}) {
-  const sess = getOauthSessionForUrl(baseUrl, { connectionId, pendingAuthMode, pendingKind })
-
-  if (!sess) {
-    return false
-  }
-
-  const parsed = new URL(baseUrl)
-
-  try {
-    // Query by URL so the cookie jar applies Domain/Path/Secure scoping for us.
-    const cookies = await sess.cookies.get({ url: baseUrl })
-
-    return cookiesHaveSession(cookies)
-  } catch {
-    // Fall back to a host match if the URL query path errors.
-    try {
-      const cookies = await sess.cookies.get({ domain: parsed.hostname })
-
-      return cookiesHaveSession(cookies)
-    } catch {
-      return false
-    }
-  }
+async function refreshProxyCookieMirrorForUrl(baseUrl, identity = {}) {
+  await refreshProxyCookieMirror(baseUrl, identity, { ...proxyAuthSessionDeps, log: rememberLog })
 }
 
-// Like hasOauthSessionCookie, but returns true when EITHER a live access-token
-// cookie OR a (longer-lived) refresh-token cookie is present. This is the right
-// "is the user signed in at all?" check: an expired AT with a live RT is still
-// a connectable session because the gateway rotates a fresh AT server-side on
-// the next authenticated request. Gating on the AT alone forces a needless full
-// re-login every ~15 min. Used for the Settings "connected" indicator and as a
-// cheap early-out before attempting a network round-trip in resolveRemoteBackend.
-async function hasLiveOauthSession(baseUrl) {
-  const sess = getOauthSessionForUrl(baseUrl)
-
-  if (!sess) {
-    return false
-  }
-
-  const parsed = new URL(baseUrl)
-
-  const readLive = async () => {
-    try {
-      const cookies = await sess.cookies.get({ url: baseUrl })
-
-      return cookiesHaveLiveSession(cookies)
-    } catch {
-      try {
-        const cookies = await sess.cookies.get({ domain: parsed.hostname })
-
-        return cookiesHaveLiveSession(cookies)
-      } catch {
-        return false
-      }
-    }
-  }
-
-  // First read against the (possibly still-hydrating) jar.
-  if (await readLive()) {
-    return true
-  }
-
-  // Cold-start false-negative guard. A `persist:` partition's cookie store
-  // loads lazily, so the FIRST read on a fresh boot can come back empty even
-  // for a signed-in user — the exact race that produced the transient "Hermes
-  // couldn't start / not signed in" overlay that Retry always cleared. Before
-  // trusting a negative, force the store to hydrate and re-read a couple of
-  // times with a short backoff. A genuinely signed-out user still resolves
-  // false quickly (≤ ~180ms); a signed-in user racing the load now wins.
-  await warmOauthCookieStore(baseUrl)
-
-  for (const delayMs of [30, 60, 90]) {
-    if (await readLive()) {
-      return true
-    }
-
-    await new Promise(resolve => setTimeout(resolve, delayMs))
-  }
-
-  return readLive()
+async function hasLiveProxySession(baseUrl, identity = {}, timeoutMs = 5_000) {
+  return hasLiveProxySessionImpl(baseUrl, identity, { ...proxyAuthLookupDeps, timeoutMs })
 }
 
-// Addresses outside the connection list that keep cookies in the legacy jar.
-const oauthSharedUrls = () => [resolvePortalBaseUrl(), ...connectionConfigUrls(readDesktopConnectionConfig())]
+function verifyProxyAuthentication(baseUrl, sess, partition) {
+  return verifyProxyAuthenticationImpl(baseUrl, sess, partition, proxyProbeDeps)
+}
+
+function headersForRendererRequest(details) {
+  const resolved =
+    String(details?.resourceType || '').toLowerCase() === 'websocket'
+      ? withResolvedRendererWebContents(details, id => electronWebContents.fromId(id) ?? null)
+      : details
+
+  return proxyCookieHeadersForRendererRequest(resolved, {
+    config: readDesktopConnectionConfig,
+    cookieHeaderForUrl: url => extendedSessionCookieHeader(url),
+    headersForUrl: headersForRemoteRequest,
+    isAppUrl: url => isAppEntryUrl(url, appEntry()),
+    isIssuedWsUrl: url => remoteWsHeaderStore.isIssuedUrl(url),
+    registry: readDesktopConnectionsRegistry
+  })
+}
+
+// Addresses outside the connection list that keep cookies in the legacy jar live on the runtime.
 
 const clearRemovedOauthJars = createRemovedConnectionCookieCleaner({
   sessionFor: partition => (partition === OAUTH_SESSION_PARTITION ? getOauthSession() : app.isReady() ? session.fromPartition(partition) : null),
@@ -6767,251 +6687,128 @@ const clearRemovedOauthJars = createRemovedConnectionCookieCleaner({
   sharedUrls: oauthSharedUrls
 })
 
-// Resolves true when every matching cookie was removed (or there were none),
-// false when the jar was unavailable or any read/removal failed. Most callers
-// treat this as best effort; the one-shot legacy purge only records itself
-// done on true.
-async function clearOauthSession(baseUrl): Promise<boolean> {
-  const sess = getOauthSessionForUrl(baseUrl)
-  // The in-memory mirror is sent as an explicit Cookie header: it goes with the jar.
-  remoteSessionCookies.clear(resolveOauthPartitionForUrl(baseUrl), baseUrl)
-
-  if (!sess) {
-    return false
+function proxyTokenChangeDeps() {
+  return {
+    connectionDialFieldsChanged,
+    decrypt: decryptDesktopSecret,
+    encrypt: value => encryptDesktopSecret(value),
+    invalidatePrimary: invalidatePrimaryConnection,
+    isPrimaryProfile: profile => profile === primaryProfileKey(),
+    log: rememberLog,
+    readConfig: readDesktopConnectionConfig,
+    readRegistry: readDesktopConnectionsRegistry,
+    recycleConnection: async connectionId => {
+      await stopRegistryConnectionBackends(connectionId).finally(() => evictConnectionCaches(connectionId))
+      broadcastConnectionsChanged({ connectionId, reason: 'updated' })
+    },
+    stopPool: stopPoolBackend,
+    writeConfig: writeDesktopConnectionConfig,
+    writeRegistry: writeDesktopConnectionsRegistry
   }
+}
+
+async function handleProxyOauthLogin(baseUrl, loginTarget, authIsCurrent) {
+  const identity = {
+    ...oauthTargetIdentity(loginTarget),
+    pendingAuthMode: loginTarget.pendingAuthMode || 'proxy'
+  }
+  let outcome
 
   try {
-    // cookies.get({ url }) also returns cookies set on PARENT domains of the
-    // URL's host (e.g. `.example.com` for `portal.example.com`). Intended: in
-    // the legacy portal partition those are portal-session cookies too.
-    const cookies = await sess.cookies.get(baseUrl ? { url: baseUrl } : {})
-
-    const removed = await Promise.all(
-      cookies.map(c => {
-        const scheme = c.secure ? 'https' : 'http'
-        const cookieUrl = `${scheme}://${c.domain.replace(/^\./, '')}${c.path || '/'}`
-
-        return sess.cookies.remove(cookieUrl, c.name).then(
-          () => true,
-          () => false
-        )
-      })
-    )
-
-    return removed.every(Boolean)
-  } catch {
-    // Best effort — a stale cookie self-expires anyway.
-    return false
-  }
-}
-
-// Open a gateway login window in the OAuth session partition; window mechanics
-// and the silent/background contract live in oauth-login-window.ts. A refused
-// background request is never a user gesture, so `background` (or a
-// withoutInteractiveOauthLogin scope) keeps the window hidden; only a
-// user-driven caller may show one. oauth-login-flights.ts keeps one flow per
-// cookie jar, so a burst of callers shares one window. Hermes Cloud agents
-// never come here: they sign in through the system browser and the portal's
-// token exchange (portal-session.ts, cloud-agent-auth.ts).
-const oauthLoginFlights = new OauthLoginFlights()
-
-function openOauthLoginWindow(
-  baseUrl,
-  { silent = false, background = false, connectionId = '', pendingAuthMode = '', pendingKind = '' } = {}
-) {
-  const identity = { connectionId, pendingAuthMode, pendingKind }
-  const unattended = background || !canShowInteractiveOauthLogin()
-  const partition = resolveOauthPartitionForUrl(baseUrl, identity)
-
-  return oauthLoginFlights.run(loginFlightKey(partition, baseUrl), unattended ? 'background' : 'foreground', () => {
-    const sess = app.isReady() ? getOauthSessionForUrl(baseUrl, identity) : null
-
-    if (!sess) {
-      throw new Error(
-        app.isReady() ? 'OAuth session partition is unavailable.' : 'Desktop is not ready to start an OAuth login.'
-      )
+    outcome = await openProxyLoginWindow(baseUrl, identity)
+  } catch (error) {
+    if (error instanceof ProxyLoginCancelledError) {
+      return proxyLoginCancelledResult(baseUrl, loginTarget)
     }
 
-    return startOauthLoginWindow(
-      { baseUrl: normalizeRemoteBaseUrl(baseUrl), session: sess, silent, background: unattended },
-      {
-        createWindow: ({ session: windowSession, show, title }) =>
-          new BrowserWindow({
-            width: 520,
-            height: 720,
-            title,
-            autoHideMenuBar: true,
-            show,
-            webPreferences: {
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true,
-              session: windowSession,
-              webSecurity: true
-            }
-          }),
-        hasSessionCookie: () => hasOauthSessionCookie(baseUrl, identity),
-        isExpectedNavigationAbort: isExpectedOauthNavigationAbort,
-        loadOptionsFor: loginUrl => {
-          const loginHeaders = headersForRemoteRequest(loginUrl)
-          rememberLog(
-            `OAuth login: attaching ${Object.keys(loginHeaders).length} extra gateway header(s) to ${new URL(loginUrl).host}`
-          )
+    const message = error instanceof Error ? error.message : String(error)
 
-          return oauthLoginLoadUrlOptions(loginHeaders)
-        },
-        log: rememberLog,
-        // #61457: mirror the fresh cookies before the jar can drop them again.
-        onLanded: () => void captureRemoteSessionCookiesIntoMirror(sess, partition, baseUrl),
-        // A crashed sign-in renderer never settles the promise; log it (#81290).
-        onWindowCreated: win =>
-          installWindowRendererLifecycle(win as BrowserWindow, { kind: 'oauth', callbacks: { log: rememberLog } })
-      }
-    )
-  })
-}
+    rememberLog(`[auth-proxy] login failed: ${message}`)
 
-// JSON request routed through the OAuth session partition so the HttpOnly
-// session cookie is attached automatically by Electron's net stack. Used for
-// authed REST against a gated gateway, including minting WS tickets.
-// #61457: the partition's Chromium jar is not a reliable cookie source — it can
-// drop the `hermes_session*` cookies (Windows %3A profile folders, lazy
-// hydration, flush races), and the request then 401s `no_cookie` right after a
-// successful sign-in. Two mitigations, both keyed by the OAuth partition +
-// origin each attempt resolves for itself (the owner the jar is scoped to):
-//   1. an explicit `Cookie` header from the in-memory session-cookie mirror
-//      (remote-session-cookies.ts), which bypasses the jar lookup; every
-//      `Set-Cookie` seen here and in the login window feeds the mirror; and
-//   2. one silent re-login + single retry on a gate 401, ONLY when
-//      shouldReplayAfterCookie401 holds (oauth-session-recovery.ts).
-function fetchJsonViaOauthSession(url, options: any = {}) {
-  // The jar owner right now: one registry read names the partition and its session.
-  const owner = () => {
-    const partition = resolveOauthPartitionForUrl(url)
-    const sess = oauthSessionForPartition(partition)
-
-    return { jar: sess?.cookies, partition, sess }
+    return {
+      ok: false,
+      baseUrl,
+      connected: false,
+      error: message,
+      connectionId: loginTarget.loginConnectionId || undefined
+    }
   }
 
-  const attempt = (noteSent: (cookieHeader: string, owner: SessionCookieOwner) => void): Promise<unknown> =>
-    new Promise((resolve, reject) => {
-      const own = owner()
-      const { partition, sess } = own
+  if (!authIsCurrent()) {
+    throw new NativeAuthChangedError()
+  }
 
-      if (!sess) {
-        reject(new Error('OAuth session partition is unavailable.'))
+  nativeAccessTokenCoordinator.clearTokens(baseUrl)
+  remoteReauthFailure = null
 
-        return
-      }
+  const persistedToken = proxyTokenFromLoginOutcome(outcome)
 
-      let parsed
+  if (persistedToken !== undefined) {
+    await persistProxyLoginToken(baseUrl, persistedToken, loginTarget.loginConnectionId)
+  }
 
-      try {
-        parsed = new URL(url)
-      } catch (error) {
-        reject(new Error(`Invalid URL: ${errorMessage(error)}`))
+  return {
+    ok: true,
+    baseUrl,
+    connected: true,
+    connectionId: loginTarget.loginConnectionId || undefined,
+    ...(outcome.sessionToken ? { sessionToken: outcome.sessionToken } : {})
+  }
+}
 
-        return
-      }
+/** Persist/clear an auth-proxy captured token and recycle only the affected saved connection. */
+async function persistProxyLoginToken(baseUrl, token: string | null, connectionId = '') {
+  await applyProxyTokenChange(baseUrl, token, connectionId, proxyTokenChangeDeps())
+}
 
-      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        reject(new Error(`Unsupported Hermes backend URL protocol: ${parsed.protocol}`))
+/** The embedded proxy login window (Authentik/Cloudflare Access/etc. in front of the gateway). */
+async function openProxyLoginWindow(baseUrl, identity = {}) {
+  const normalizedBase = normalizeRemoteBaseUrl(baseUrl)
+  const partition = resolveOauthPartitionForUrl(normalizedBase, identity)
+  const sess = app.isReady() ? getOauthSessionForUrl(normalizedBase, identity) : null
 
-        return
-      }
+  if (!sess) {
+    throw new Error(
+      app.isReady() ? 'Auth proxy session partition is unavailable.' : 'Desktop is not ready to start an auth proxy login.'
+    )
+  }
 
-      const body = serializeJsonBody(options.body)
-      const timeoutMs = resolveTimeoutMs(options.timeoutMs, DEFAULT_FETCH_TIMEOUT_MS)
+  const { result } = startProxyLoginWindow(
+    { baseUrl: normalizedBase, session: sess, title: shellMessages.oauthWindowTitle() },
+    {
+      createWindow: ({ session: windowSession, title }) =>
+        new BrowserWindow({
+          width: 520,
+          height: 720,
+          title,
+          autoHideMenuBar: true,
+          show: true,
+          webPreferences: {
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            session: windowSession,
+            webSecurity: true
+          }
+        }),
+      verifyAuthenticated: () => verifyProxyAuthentication(normalizedBase, sess, partition),
+      isExpectedNavigationAbort: isExpectedOauthNavigationAbort,
+      loadOptionsFor: loginUrl => {
+        const loginHeaders = headersForRemoteRequest(loginUrl)
+        rememberLog(
+          `Auth proxy login: attaching ${Object.keys(loginHeaders).length} extra gateway header(s) to ${new URL(loginUrl).host}`
+        )
 
-      const request = electronNet.request({
-        method: options.method || 'GET',
-        url,
-        session: sess,
-        useSessionCookies: true,
-        redirect: 'follow'
-      } as any)
+        return oauthLoginLoadUrlOptions(loginHeaders)
+      },
+      log: rememberLog,
+      onLanded: () => refreshProxyCookieMirrorForUrl(normalizedBase, identity),
+      onWindowCreated: win =>
+        installWindowRendererLifecycle(win as BrowserWindow, { kind: 'oauth', callbacks: { log: rememberLog } })
+    }
+  )
 
-      setJsonRequestHeaders(request)
-
-      const headerBag = { ...headersForRemoteRequest(url), ...(options.headers || {}) }
-
-      // Explicit mirror cookies ride last so an existing caller-supplied
-      // Cookie header still wins, and the mirror never clobbers intent.
-      const mirroredCookies = remoteSessionCookies.cookieHeaderFor(partition, url)
-
-      const explicit = headerBag.Cookie === undefined && headerBag.cookie === undefined ? mirroredCookies || '' : ''
-
-      if (explicit) {
-        headerBag.Cookie = explicit
-      }
-
-      // The recovery deletes from the jar and the mirror this attempt used.
-      noteSent(explicit, own)
-
-      for (const [name, value] of Object.entries(headerBag)) {
-        request.setHeader(name, String(value))
-      }
-
-      let timedOut = false
-
-      const timer = setTimeout(() => {
-        timedOut = true
-
-        try {
-          request.abort()
-        } catch {
-          // already finished
-        }
-
-        reject(new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`))
-      }, timeoutMs)
-
-      request.on('response', (res: Electron.IncomingMessage): void => {
-        wireOauthSessionResponse(res, {
-          url,
-          isTimedOut: (): boolean => timedOut,
-          clearTimer: (): void => clearTimeout(timer),
-          resolve,
-          reject,
-          onSetCookies: setCookie => remoteSessionCookies.record(partition, url, setCookie)
-        })
-      })
-      request.on('error', error => {
-        if (timedOut) {
-          return
-        }
-
-        clearTimeout(timer)
-        reject(error)
-      })
-
-      if (body) {
-        request.write(body)
-      }
-
-      request.end()
-    })
-
-  return requestWithSessionCookieRecovery(url, options, {
-    attempt,
-    // Hermes Cloud agents authenticate with exchanged bearers only; a cookie
-    // re-login there would open the portal's login page in an app window.
-    cookieLoginAllowed: !isHermesCloudAgentRequestUrl(url),
-    log: rememberLog,
-    // A refused request is never a user gesture: try the hidden auto-SSO, and
-    // on failure leave the 401 to the app's own "Sign in" surface instead of
-    // opening a window nobody asked for.
-    login: origin => openOauthLoginWindow(origin, { silent: true, background: true }),
-    hostShared: (jar, at) =>
-      jar === OAUTH_SESSION_PARTITION &&
-      legacyJarHostShared(at, readDesktopConnectionsRegistry(), {
-        v1RemoteUrl: readDesktopConnectionConfig()?.remote?.url,
-        sharedUrls: oauthSharedUrls()
-      }),
-    loginRunning: (jar, origin) => oauthLoginFlights.isRunning(loginFlightKey(jar, origin)),
-    mirror: remoteSessionCookies,
-    owner
-  })
+  return result
 }
 
 // ---------------------------------------------------------------------------
@@ -7174,7 +6971,7 @@ const ensureNativeAccessToken: (baseUrl: string, options?: NativeAccessTokenOpti
 
 interface GatewayFileConnection extends RegistryBackendRequestScope {
   gatewayEndpoint?: GatewayEndpoint
-  authMode?: 'oauth' | 'token' | 'native'
+  authMode?: 'oauth' | 'proxy' | 'token' | 'native'
   baseUrl: string
   token?: null | string
 }
@@ -7243,6 +7040,19 @@ async function saveGatewayFile(payload: GatewayFileSavePayload = {}): Promise<Ga
               getSession: getOauthSessionForUrl,
               request: electronNet.request
             })
+        })
+      }
+
+      if (connection.authMode === 'proxy') {
+        const cookie = await sessionCookieHeaderForUrl(url)
+        const remoteHeaders = {
+          ...headersForRemoteRequest(url),
+          ...(cookie ? { Cookie: cookie } : {})
+        }
+
+        return downloadViaTokenToFile(url, connection.token ?? null, context, deps, {
+          proxySession: true,
+          remoteHeaders
         })
       }
 
@@ -7321,6 +7131,14 @@ async function freshGatewayWsUrl(profile, webContentsId) {
     rememberRemoteWsHeaders(wsUrl, connection.headers)
 
     return wsUrl
+  }
+
+  if (connection.authMode === 'proxy') {
+    await refreshProxyCookieMirrorForUrl(connection.baseUrl)
+    remoteWsHeaderStore.rememberIssuedUrl(connection.wsUrl)
+    rememberRemoteWsHeaders(connection.wsUrl, connection.headers)
+
+    return connection.wsUrl
   }
 
   // Local/token: the cached wsUrl already carries the (long-lived) token.
@@ -7833,7 +7651,7 @@ function installRemoteHeaderRulesOnSession(sess) {
         return
       }
 
-      applyRemoteRequestHeaders(details, callback, headersForRemoteRequest, injectedByRequest)
+      applyRemoteRequestHeaders(details, callback, () => headersForRendererRequest(details), injectedByRequest)
     })
 
     const forgetInjected = (details: { id?: number }) => {
@@ -7903,10 +7721,10 @@ function readDesktopConnectionConfig() {
 
     if (parsed && typeof parsed === 'object') {
       const remote = parsed.remote && typeof parsed.remote === 'object' ? parsed.remote : {}
-      // authMode lives on the remote sub-object: 'oauth' (cookie + ws-ticket)
-      // or 'token' (legacy static session token). Default to 'token' for
-      // backward compatibility with configs written before OAuth support.
-      remote.authMode = remote.authMode === 'oauth' ? 'oauth' : 'token'
+      // authMode lives on the remote sub-object: 'oauth' (cookie + ws-ticket),
+      // 'proxy' (auth-proxy cookie) or 'token' (legacy static session token).
+      // Default to 'token' for backward compatibility with older configs.
+      remote.authMode = normAuthMode(remote.authMode)
       config = {
         mode: parsed.mode === 'ssh' ? 'ssh' : modeIsRemoteLike(parsed.mode) ? parsed.mode : 'local',
         remote,
@@ -8031,15 +7849,36 @@ function sanitizeConnectionsRegistry(registry = readDesktopConnectionsRegistry()
  * stored envelope on edit; switching auth away from 'token' clears it
  * (normalizeConnectionInput drops tokens on non-token entries).
  */
+function existingTokenForRegistrySave(input: any, existing: any): unknown {
+  if (!existing) {
+    return undefined
+  }
+
+  if (input.kind !== 'remote' || normAuthMode(input.authMode ?? existing.authMode) !== 'proxy') {
+    return existing.token
+  }
+
+  const nextUrl = input.url !== undefined ? input.url : existing.url
+
+  return existing.kind === 'remote' &&
+    proxyTokenInheritanceAllowed({
+      existingAuthMode: existing.authMode,
+      existingUrl: existing.url,
+      nextAuthMode: 'proxy',
+      nextUrl
+    })
+    ? existing.token
+    : undefined
+}
+
 async function saveRegistryConnection(input: any = {}) {
   const registry = readDesktopConnectionsRegistry()
   const existing = input.id ? registry.connections.find(c => c.id === input.id) : null
   const incomingToken = typeof input.token === 'string' ? input.token.trim() : ''
-
   const token = resolvePersistedRemoteToken({
     incomingToken,
     persistToken: true,
-    existingToken: existing?.token,
+    existingToken: existingTokenForRegistrySave(input, existing),
     allowPlainText: input.allowPlainTextToken,
     encryptSecret: encryptDesktopSecret
   })
@@ -8063,9 +7902,9 @@ async function saveRegistryConnection(input: any = {}) {
     Object.assign(entry, cloudMachineFields(existing))
   }
 
-  // Token-auth remotes must actually have a token to be dialable. OAuth and
-  // cloud entries authenticate via cookies/native tokens instead.
-  if (entry.kind === 'remote' && entry.authMode !== 'oauth' && !decryptDesktopSecret(entry.token)) {
+  // Token-auth remotes must actually have a token to be dialable. OAuth,
+  // auth-proxy and cloud entries authenticate via cookies/native tokens instead.
+  if (entry.kind === 'remote' && entry.authMode === 'token' && !decryptDesktopSecret(entry.token)) {
     throw new Error('Remote gateway session token is required.')
   }
 
@@ -8167,6 +8006,34 @@ function migrateActiveProfileIfMissing() {
   })
 }
 
+async function remoteOauthConnectedFor(authMode, remoteUrl): Promise<boolean> {
+  if (!remoteUrl) {
+    return false
+  }
+
+  if (authMode === 'proxy') {
+    try {
+      // Display-only liveness must not hold Settings for the 5s login probe budget.
+      return await hasLiveProxySession(remoteUrl, {}, 2_000)
+    } catch {
+      return false
+    }
+  }
+
+  if (authMode !== 'oauth') {
+    return false
+  }
+
+  try {
+    // Display signal: treat a live RT cookie as "connected" even if the AT
+    // cookie has lapsed — the gateway refreshes the AT on the next request.
+    // A stored native bearer token (cookieless RFC 8252 flow) counts too.
+    return oauthSessionIsLive(hasNativeSession(remoteUrl), await hasLiveOauthSession(remoteUrl))
+  } catch {
+    return false
+  }
+}
+
 // Sanitize a connection config into the renderer-facing shape. With no
 // `profile` this describes the global/default connection (the existing
 // behavior); with a `profile` it describes that profile's per-profile remote
@@ -8202,21 +8069,7 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
   // its token from the environment, so it never reports as plain text here.
   const remoteTokenPlainText = resolveRemoteTokenPlainText({ envOverride, secureTokenStorage, token: block.token })
 
-  let remoteOauthConnected = false
-
-  if (authMode === 'oauth' && remoteUrl) {
-    try {
-      // Display signal: treat a live RT cookie as "connected" even if the AT
-      // cookie has lapsed — the gateway refreshes the AT on the next request,
-      // so the session is still usable. A stored native bearer token (cookieless
-      // RFC 8252 flow) counts as connected too — otherwise a completed native
-      // sign-in shows "not connected" in Settings. The authoritative liveness
-      // check is the ws-ticket mint in resolveRemoteBackend at actual connect time.
-      remoteOauthConnected = oauthSessionIsLive(hasNativeSession(remoteUrl), await hasLiveOauthSession(remoteUrl))
-    } catch {
-      remoteOauthConnected = false
-    }
-  }
+  const remoteOauthConnected = await remoteOauthConnectedFor(authMode, remoteUrl)
 
   return {
     mode,
@@ -8247,6 +8100,21 @@ async function sanitizeDesktopConnectionConfig(config = readDesktopConnectionCon
     envOverride,
     launcher: profileLauncher(config, key)
   }
+}
+
+function existingTokenForCoerce(authMode, existingBlock, remoteUrl): unknown {
+  if (authMode !== 'proxy') {
+    return existingBlock.token
+  }
+
+  return proxyTokenInheritanceAllowed({
+    existingAuthMode: existingBlock.authMode,
+    existingUrl: existingBlock.url,
+    nextAuthMode: authMode,
+    nextUrl: remoteUrl
+  })
+    ? existingBlock.token
+    : undefined
 }
 
 function coerceDesktopConnectionConfig(input: any = {}, existing = readDesktopConnectionConfig(), options: any = {}) {
@@ -8303,7 +8171,7 @@ function coerceDesktopConnectionConfig(input: any = {}, existing = readDesktopCo
   const nextToken = resolvePersistedRemoteToken({
     incomingToken,
     persistToken,
-    existingToken: existingBlock.token,
+    existingToken: existingTokenForCoerce(authMode, existingBlock, remoteUrl),
     allowPlainText: input.allowPlainTextToken,
     encryptSecret: encryptDesktopSecret
   })
@@ -8435,6 +8303,28 @@ async function buildRemoteConnection(
       headers: remoteHeaders,
       // No static token in OAuth mode; REST is cookie-authed via the partition.
       token: null,
+      wsUrl
+    }
+  }
+
+  if (authMode === 'proxy') {
+    await refreshProxyCookieMirrorForUrl(baseUrl)
+
+    const wsUrl = buildGatewayWsUrl(baseUrl, token || null)
+
+    remoteWsHeaderStore.rememberIssuedUrl(wsUrl)
+    rememberRemoteWsHeaders(wsUrl, remoteHeaders)
+
+    return {
+      baseUrl,
+      mode: 'remote',
+      source,
+      authMode: 'proxy',
+      remoteHost: host || undefined,
+      remoteIdentity,
+      remoteKind,
+      headers: remoteHeaders,
+      token: token || null,
       wsUrl
     }
   }
@@ -9338,6 +9228,42 @@ const globalRemoteSessions = createGlobalRemoteSessionRoute({
   waitReady: conn => waitForRemoteHermes(conn)
 })
 
+function connectionTestToken(secret, authMode, missingMessage: string): string | null {
+  if (authMode === 'oauth') {
+    return null
+  }
+
+  const token = decryptDesktopSecret(secret)
+
+  if (authMode === 'token' && !token) {
+    throw new Error(missingMessage)
+  }
+
+  return token
+}
+
+function proxyTestIdentity(input: any, block: any, authMode): any {
+  const draftId = typeof input?.connectionId === 'string' ? input.connectionId.trim() : ''
+
+  if (!draftId) {
+    return {}
+  }
+
+  const draftKind = modeIsRemoteLike(block?.mode) ? block.mode : modeIsRemoteLike(input?.mode) ? input.mode : ''
+
+  return { connectionId: draftId, pendingKind: draftKind, pendingAuthMode: authMode }
+}
+
+async function proxyTestHeadersFor(baseUrl, authMode, identity, headers: Record<string, string>) {
+  if (authMode !== 'proxy') {
+    return headers
+  }
+
+  const cookie = await sessionCookieHeaderForBaseUrl(baseUrl, identity)
+
+  return cookie ? { ...headers, Cookie: cookie } : headers
+}
+
 async function testDesktopConnectionConfig(input: any = {}) {
   if (input.mode === 'ssh') {
     const sshConfig = normalizeSshConfig({
@@ -9440,16 +9366,14 @@ async function testDesktopConnectionConfig(input: any = {}) {
   let baseUrl
   let token: string | null = null
   let authMode = 'token'
-  let testHeaders = {}
+  let testHeaders: Record<string, string> = {}
 
   if (wantRemote && block?.url) {
     baseUrl = normalizeRemoteBaseUrl(block.url)
     authMode = normAuthMode(block.authMode)
     testHeaders = decryptRemoteHeaders(block.headers)
 
-    if (authMode !== 'oauth') {
-      token = decryptDesktopSecret(block.token)
-    }
+    token = connectionTestToken(block.token, authMode, 'Remote gateway session token is required.')
   } else {
     const remote = (await resolveRemoteBackend(key)) || (await startHermes())
     baseUrl = remote.baseUrl
@@ -9458,7 +9382,15 @@ async function testDesktopConnectionConfig(input: any = {}) {
     testHeaders = remote.headers || {}
   }
 
+  testHeaders = await proxyTestHeadersFor(baseUrl, authMode, proxyTestIdentity(input, block, authMode), testHeaders)
+
   const status = (await fetchConnectionStatus(baseUrl, authMode, token, testHeaders)) as any
+
+  await verifyProxyConnectionTestToken(fetchJsonForBackend, {
+    baseUrl,
+    headers: testHeaders,
+    token: authMode === 'proxy' ? token : null
+  })
 
   // The HTTP status check above proves the backend is reachable, but the chat
   // surface only works once the renderer's live WebSocket to ``/api/ws``
@@ -13834,7 +13766,7 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
   let baseUrl
   let token: string | null = null
   let authMode = 'token'
-  let testHeaders = {}
+  let testHeaders: Record<string, string> = {}
 
   if (entry.kind === 'local') {
     const local = await startHermes()
@@ -13846,16 +13778,22 @@ ipcMain.handle('hermes:connections:test', async (_event, id) => {
     authMode = normAuthMode(entry.authMode)
     testHeaders = decryptRemoteHeaders(entry.headers)
 
-    if (authMode !== 'oauth') {
-      token = decryptDesktopSecret(entry.token)
-
-      if (!token) {
-        throw new Error('This connection has no saved session token. Edit the connection and paste one.')
-      }
-    }
+    token = connectionTestToken(
+      entry.token,
+      authMode,
+      'This connection has no saved session token. Edit the connection and paste one.'
+    )
   }
 
+  testHeaders = await proxyTestHeadersFor(baseUrl, authMode, { connectionId: entry.id }, testHeaders)
+
   const status = (await fetchConnectionStatus(baseUrl, authMode, token, testHeaders)) as any
+
+  await verifyProxyConnectionTestToken(fetchJsonForBackend, {
+    baseUrl,
+    headers: testHeaders,
+    token: authMode === 'proxy' ? token : null
+  })
 
   // The Test button is the cheapest moment to (re)learn this backend's stable
   // identity for the same-backend roster collapse + Settings hint.
@@ -13902,7 +13840,7 @@ function rosterSourceNeedsSignIn(connection, error): boolean {
   return (
     isReauthRequiredError(error) ||
     isCloudLoginRequired(error) ||
-    (connection.authMode === 'oauth' && isGatewayAuthRejection(error))
+    (isCookieAuthMode(connection.authMode) && isGatewayAuthRejection(error))
   )
 }
 
@@ -14142,10 +14080,19 @@ ipcMain.handle('hermes:agents:roster', async () => {
 
 // Registry-scoped fresh WS URL: hermes:gateway:ws-url per (connectionId, profile); one-use OAuth tickets.
 const registryGatewayWsUrlHandler = createRegistryGatewayWsUrlHandler({
-  ensureBackend: ensureRegistryBackend,
+  ensureBackend: async (connectionId, profile) => {
+    const connection = await ensureRegistryBackend(connectionId, profile)
+
+    if (connection.authMode === 'proxy') {
+      await refreshProxyCookieMirrorForUrl(connection.baseUrl)
+    }
+
+    return connection
+  },
   mintTicket: mintGatewayWsTicket,
   buildTicketUrl: buildGatewayWsUrlWithTicket,
-  rememberHeaders: rememberRemoteWsHeaders
+  rememberHeaders: rememberRemoteWsHeaders,
+  rememberIssuedUrl: wsUrl => remoteWsHeaderStore.rememberIssuedUrl(wsUrl)
 })
 
 ipcMain.handle('hermes:gateway:ws-url-for', async (_event, payload) => {
@@ -14292,7 +14239,8 @@ async function postJsonForBackend(descriptor, path, body, opts: any = {}) {
 const fetchJsonForBackend = createBackendJsonFetcher({
   ensureNativeAccessToken,
   fetchJson,
-  fetchJsonViaOauthSession
+  fetchJsonViaOauthSession,
+  proxyCookieHeader: url => sessionCookieHeaderForUrl(url)
 })
 
 ipcMain.handle('hermes:connection-config:probe', async (_event, rawUrl) => probeRemoteAuthMode(rawUrl, fetchPublicJson))
@@ -14312,33 +14260,18 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
   // Order login attempts without interrupting rotation of the existing session.
   const authIsCurrent: () => boolean = nativeAccessTokenCoordinator.beginLogin(baseUrl)
 
-  // A registry-editor sign-in can run BEFORE the draft connection is saved:
-  // settle the id the save will reuse (returned so the renderer pins it into
-  // the draft) so the login window writes its session cookies into the
-  // per-connection jar the saved connection will actually read — not the
-  // legacy shared jar an unmatched URL would fall back to, where the session
-  // is both unreadable by the new connection and able to evict a same-host
-  // primary's cookie (#92183 isolation hole). '' → URL-matched behavior.
-  let loginConnectionId = ''
+  const loginTarget = resolveOauthLoginTarget({
+    baseUrl,
+    config: readDesktopConnectionConfig(),
+    opts: rawOpts,
+    registry: readDesktopConnectionsRegistry()
+  })
+  const loginConnectionId = loginTarget.loginConnectionId
+  const { pendingAuthMode, pendingKind } = loginTarget
 
-  try {
-    loginConnectionId = connectionIdForPendingLogin({
-      connectionId: rawOpts?.connectionId,
-      label: rawOpts?.label,
-      registry: readDesktopConnectionsRegistry()
-    })
-  } catch {
-    loginConnectionId = ''
+  if (loginTarget.loginAuthMode === 'proxy') {
+    return handleProxyOauthLogin(baseUrl, loginTarget, authIsCurrent)
   }
-
-  // The draft's intended entry shape (kind/authMode the save will persist).
-  // The identity branch in oauth-partition.ts gates the pre-save private jar
-  // on it: only a cookie-auth remote draft earns its own jar up front; a
-  // cloud or token draft signs in on the legacy jar — the jar the saved
-  // entry reads — so login and read can never disagree. Invalid or missing
-  // values fail closed to the legacy jar in the resolver.
-  const pendingKind = typeof rawOpts?.kind === 'string' ? rawOpts.kind : ''
-  const pendingAuthMode = typeof rawOpts?.authMode === 'string' ? rawOpts.authMode : ''
 
   let statusBody: any = null
 
@@ -14433,20 +14366,30 @@ ipcMain.handle('hermes:connection-config:oauth-login', async (_event, rawUrl, ra
 
   return { ok: true, baseUrl, connected, connectionId: loginConnectionId || undefined }
 })
-ipcMain.handle('hermes:connection-config:oauth-logout', async (_event, rawUrl) => {
+ipcMain.handle('hermes:connection-config:oauth-logout', async (_event, rawUrl, rawOpts) => {
   const baseUrl = normalizeRemoteBaseUrl(rawUrl)
+  const target = resolveOauthLoginTarget({
+    baseUrl,
+    config: readDesktopConnectionConfig(),
+    opts: rawOpts,
+    registry: readDesktopConnectionsRegistry()
+  })
+  const identity = oauthTargetIdentity(target)
 
   // Also drop any native (RFC 8252) bearer tokens for this gateway so a
   // logout clears BOTH auth shapes.
   // Clear before awaiting cookie I/O: a pending login/refresh cannot restore
   // logout, and a later login must not be erased when cookie clearing settles.
   nativeAccessTokenCoordinator.clearTokens(baseUrl)
-  await clearOauthSession(baseUrl)
+  await clearOauthSession(baseUrl, identity)
+  await persistProxyLoginToken(baseUrl, null, target.loginConnectionId)
 
-  // Report against the SAME liveness notion the Settings indicator uses
-  // (AT-or-RT cookie, or a native token) so a logout that left any session
-  // behind is reflected as still-connected rather than silently signed-out.
-  const connected = (await hasLiveOauthSession(baseUrl)) || hasNativeSession(baseUrl)
+  // Report against the SAME liveness notion the Settings indicator uses so a
+  // logout that left any session behind reads as still-connected.
+  const connected =
+    target.loginAuthMode === 'proxy'
+      ? await hasLiveProxySession(baseUrl, identity)
+      : (await hasLiveOauthSession(baseUrl, identity)) || hasNativeSession(baseUrl)
 
   return { ok: true, connected }
 })

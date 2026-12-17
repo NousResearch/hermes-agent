@@ -90,10 +90,7 @@ def _special(mgr, kind, target, call, args, kwargs):
         arg, last_user = (list(args) + ["", None])[:2]
         return dispatch_goal_command(mgr, str(arg or ""), authorize_gate=lambda: None, last_user_message=last_user)
     if kind == "goal" and call == "evaluate_after_turn":
-        # The gateway owns the turn and its live subagents, not the CLI viewer.
-        from hermes_cli.goals import count_active_delegations
         return mgr.evaluate_after_turn(str((args or [""])[0] or ""), user_initiated=True,
-                                       active_delegations=count_active_delegations(target),
                                        count_reply_misses=bool(kwargs.get("count_reply_misses", True)))
     if kind == "goal" and call == "set" and isinstance(kwargs.get("contract"), dict):
         from hermes_cli.goals import GoalContract

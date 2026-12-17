@@ -1699,6 +1699,8 @@ class GoalManager:
             if state.turns_used >= state.max_turns:
                 # The verify turn spent the last turn: cleared, but no budget left to carry on.
                 return self._budget_pause(state, "cleared", reason, " (blocker cleared)")
+            if live := count_active_delegations(self.session_id):
+                return self._subagents_decision(live)
             return _decision("active", True, self.next_continuation_prompt(), "cleared", reason,
                              "▶ Blocker cleared, resuming the goal.")
         if verify or count_miss:

@@ -56,7 +56,7 @@ import { $sessionProfilesTruncated, $sessionProfilesUsage, knownSessionOwner } f
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles } from '@/store/session-states'
 
-import type { NewSessionSplitHandler } from '../../new-session-drag'
+import { type NewSessionSplitHandler, startNewSessionDrag } from '../../new-session-drag'
 import { $pendingNewSessionTabs, newSessionTabKey } from '../../new-session-tab'
 import { tileOwnerRoute } from '../../session-tile-owner'
 import { useAgentSections } from '../agent-sections'
@@ -344,7 +344,37 @@ function AgentCard({
             pending={pending !== null}
           />
           <Tip label={c.newChat}>
-            <AgentNewChatButton agent={agent} aria-label={`${c.newChat}: ${agent.label}`} onClick={startNewChat} />
+            <AgentNewChatButton
+              agent={agent}
+              aria-label={`${c.newChat}: ${agent.label}`}
+              onClick={startNewChat}
+              onPointerDown={
+                onNewSessionSplit
+                  ? event => {
+                      // Agent's New chat is a drag source too (HADESK-418): drop it on a chat
+                      // zone's strip/edge/center to create that agent's chat exactly there. The
+                      // drag session owns the gesture — a sub-threshold release stays the click
+                      // above, and an engaged drag suppresses that click so it never
+                      // double-creates. The create callback clears the armed project itself
+                      // (the suppressed click can't).
+                      const target = newSessionSplitTarget(agent)
+
+                      startNewSessionDrag(
+                        placement => {
+                          clearPendingPortalProjectNewChat()
+                          onNewSessionSplit(placement.dir, {
+                            anchor: placement.anchor,
+                            before: placement.before,
+                            ...target
+                          })
+                        },
+                        event,
+                        { label: agent.label, ...target }
+                      )
+                    }
+                  : undefined
+              }
+            />
           </Tip>
           {foldable && (
             <SearchHeldTip held={forcedOpen} label={toggleLabel} reason={t.simplifiedAgents.clearSearchToCollapse}>

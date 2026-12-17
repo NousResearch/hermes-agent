@@ -141,10 +141,11 @@ def compress_now(
                 row["_absorbed_row_ids"] = absorbed
         tail_rows.append(row)
     from agent.auxiliary_hooks import receipt_session
+    from agent.where_ran import receipt_session_id
 
     try:
         # Between turns no turn names the session: a plugin engine's summary calls land on its receipt this way.
-        with receipt_session(getattr(agent, "session_id", "")):
+        with receipt_session(receipt_session_id(agent)):
             compressed, _ = agent._compress_context(
                 head, system_message, approx_tokens=before_tokens, focus_topic=request.focus_topic, force=trigger is None,
                 defer_context_engine_notification=True, **({"trigger": trigger} if trigger else {}),

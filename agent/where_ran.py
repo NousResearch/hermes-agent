@@ -177,8 +177,13 @@ def note_model_call(
         step.included = step.included or cost_status == "included"
 
 
+def receipt_session_id(agent: Any) -> str:
+    """Sessionless callers can use model and compression helpers without recording a receipt."""
+    return str(getattr(agent, "session_id", "") or "")
+
+
 def _note_agent_failure(agent: Any) -> None:
-    note_model_call(str(getattr(agent, "session_id", "") or ""), kind="planner", model=str(getattr(agent, "model", "") or ""),
+    note_model_call(receipt_session_id(agent), kind="planner", model=str(getattr(agent, "model", "") or ""),
                     base_url=str(getattr(agent, "base_url", "") or ""), ok=False)
 
 
@@ -220,7 +225,7 @@ def note_tool_place(agent: Any, tool_name: str, args: dict, task_id: str, call_i
         else:
             from terminal_backends.workspace_paths import _terminal_env_type_for_task  # health: allow PLC0415 -- terminal backends import the tools layer
             backend = _terminal_env_type_for_task(task_id or "default")
-    sid = str(getattr(agent, "session_id", "") or "")
+    sid = receipt_session_id(agent)
     if sid and tool_name == "browser_exec":
         with _lock:
             backend = _ledger(sid).browser_routes.pop(call_id, None)

@@ -66,7 +66,8 @@ def test_gate_is_off_by_default_bounded_by_the_cap_and_a_stopped_sibling_never_s
 def _gated_batch(parent, kids, run_child):
     tasks = [{"goal": f"g{i}"} for i in range(len(kids))]
     return SimpleNamespace(parent_agent=parent, task_list=tasks, children=[(i, tasks[i], c) for i, c in enumerate(kids)],
-                           live_deleg_id=None, max_children=len(kids), unit_id=None, live_paths=[], run_child=run_child)
+                           live_deleg_id=None, max_children=len(kids), unit_id=None, live_paths=[], run_child=run_child,
+                           waves=None)
 
 
 def test_background_siblings_ignore_a_parent_stop_and_a_sibling_stopped_while_waiting_is_released():

@@ -95,7 +95,14 @@ def _build_dynamic_schema_overrides() -> dict:
     # Copy properties so the static schema dict is never mutated.
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
     tasks = overrides_params["properties"]["tasks"]
-    tasks["maxItems"] = _get_max_concurrent_children()
+    max_children, max_tasks = _get_max_concurrent_children(), delegate_tool_config._get_max_tasks_per_call()
+    tasks["maxItems"] = max_tasks
+    if max_tasks > max_children:
+        # delegation.max_tasks_per_call opts into queued fan-outs; only then does the schema grow (default bytes and
+        # the cached prompt prefix are unchanged). The handler accepts key/fail_fast either way.
+        tasks["description"] = _QUEUED_TASKS_DESCRIPTION.format(limit=max_children)
+        tasks["items"] = {**tasks["items"], "properties": {**tasks["items"]["properties"], "key": _TASK_KEY_PARAM}}
+        overrides_params["properties"]["fail_fast"] = _FAIL_FAST_PARAM
     if independent_completions:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:
@@ -118,6 +125,21 @@ def _build_dynamic_schema_overrides() -> dict:
 
 def _p(type_: str, description: str, **extra) -> dict:
     return {"type": type_, **extra, "description": description}
+
+# Advertised only when delegation.max_tasks_per_call raises the list length past max_concurrent_children.
+_QUEUED_TASKS_DESCRIPTION = (
+    "One entry per subagent. At most {limit} run at once; the rest wait for a free slot (start order is not "
+    "guaranteed). Each result message lists its tasks in list order. Required when spawning."
+)
+_TASK_KEY_PARAM = _p(
+    "string", "Optional unique id for this item (e.g. a file path); its result carries it. Duplicate keys are refused.",
+)
+_FAIL_FAST_PARAM = _p(
+    "boolean",
+    "Set true only when every task is required: the first failure cancels the not-yet-started tasks that return in "
+    "the same result message and asks the running ones to stop. Finished results are kept; tasks returning in other "
+    "messages continue. Default false: every task runs to its end.",
+)
 
 DELEGATE_TASK_SCHEMA: dict[str, Any] = {
     "name": "delegate_task",
@@ -277,7 +299,7 @@ registry.register(
         max_iterations=args.get("max_iterations"), role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
-        parent_agent=kw.get("parent_agent"),
+        parent_agent=kw.get("parent_agent"), fail_fast=args.get("fail_fast"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",

@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { $subagentsBySession, reconcileSubagentSnapshot, type SubagentProgress } from '@/store/subagents'
+import {
+  $settledSubagentsBySession,
+  $subagentsBySession,
+  pruneFinishedSessionSubagents,
+  reconcileSubagentSnapshot,
+  type SubagentProgress,
+  upsertSubagent
+} from '@/store/subagents'
 
-import { delegateGoals, delegateRowsFromCall, mergeDelegateRows } from './delegate-model'
+import { delegateGoals, delegateProgress, delegateRowsFromCall, mergeDelegateRows } from './delegate-model'
 
 const subagent = (overrides: Partial<SubagentProgress>): SubagentProgress => ({
   filesRead: [],
@@ -256,8 +263,7 @@ describe('mergeDelegateRows', () => {
     expect(merged.map(r => r.model)).toEqual(['mine', undefined])
   })
 
-  // subagent.list rows carry no task_index, so after a reload or on a second
-  // client every hydrated child reads as task 0.
+  // Older gateways did not send the task index. Keep the goal fallback for them.
   it('places children from a cold roster by goal, not by an index it never sent', () => {
     reconcileSubagentSnapshot('sess-cold', [
       { delegation_id: 'deleg_x', goal: 'B', model: 'mB', status: 'running', subagent_id: 'sa-b' },
@@ -275,6 +281,20 @@ describe('mergeDelegateRows', () => {
       ['A', 'mA'],
       ['B', 'mB']
     ])
+  })
+
+  it.each(['queued', 'running'])('keeps a %s sibling distinct from a failed task on reload', status => {
+    const sid = `cold-${status}`
+    const child = { delegation_id: 'deleg_same', goal: 'Same task' }
+    reconcileSubagentSnapshot(
+      sid,
+      [{ ...child, subagent_id: 'live', status, task_index: 1 }],
+      [{ ...child, status: 'failed', task_index: 0 }]
+    )
+    const rows = delegateRowsFromCall({ tasks: [child, child] }, { delegation_id: 'deleg_same', status: 'dispatched' })
+    const merged = mergeDelegateRows(rows, $subagentsBySession.get()[sid] ?? [])
+
+    expect(merged.map(row => row.status)).toEqual(['failed', status])
   })
 
   // One call may repeat a goal; only the task index tells those children apart.
@@ -301,5 +321,98 @@ describe('mergeDelegateRows', () => {
     const merged = mergeDelegateRows(rows, [subagent({ id: 's0', delegationId: 'deleg_x', goal: 'A', model: 'm0' })])
 
     expect(merged[0]).toMatchObject({ model: 'm0', status: 'running' })
+  })
+})
+
+describe('delegateProgress', () => {
+  // One call split into two completion units (`group`s build and docs): the
+  // card counts the whole call, and a completion the gateway re-delivers after
+  // a reconnect re-settles its row instead of counting it again.
+  it('counts both delivery groups of a call once each, through a replayed completion', () => {
+    const sid = 'progress-replay'
+    const goals = ['Build module A', 'Build module B', 'Document A', 'Document B', 'Document C']
+    const handle = { delegation_id: 'deleg_p', goals, status: 'dispatched' }
+    const rows = delegateRowsFromCall({ tasks: goals.map(goal => ({ goal })) }, handle, 'call-p')
+    const event = (index: number, status: string, unit: string) => ({
+      delegation_id: `deleg_p-${unit}`,
+      goal: goals[index],
+      status,
+      subagent_id: `sa-${index}`,
+      task_count: goals.length,
+      task_index: index
+    })
+
+    upsertSubagent(sid, event(0, 'running', '1'), true, 'subagent.start')
+    upsertSubagent(sid, event(2, 'running', '2'), true, 'subagent.start')
+    upsertSubagent(sid, event(0, 'completed', '1'), true, 'subagent.complete')
+
+    const live = () => $subagentsBySession.get()[sid]
+    const before = delegateProgress(mergeDelegateRows(rows, live(), 'call-p'))
+
+    upsertSubagent(sid, event(0, 'completed', '1'), true, 'subagent.complete')
+
+    expect(before).toEqual({ cancelled: 0, done: 1, running: 1, total: 5, waiting: 3 })
+    expect(delegateProgress(mergeDelegateRows(rows, live(), 'call-p'))).toEqual(before)
+  })
+
+  it('reads a never-started child as stopped, not failed', () => {
+    const rows = delegateRowsFromCall(
+      { tasks: [{ goal: 'A' }, { goal: 'B' }] },
+      { results: [{ status: 'completed' }, { status: 'cancelled', not_started: true }] }
+    )
+
+    expect(rows.map(r => r.status)).toEqual(['completed', 'interrupted'])
+    expect(delegateProgress(rows)).toEqual({ cancelled: 1, done: 1, running: 0, total: 2, waiting: 0 })
+  })
+
+  // A background fan-out of five in a window of two: every child is announced
+  // up front, two start, one is never started (spend ceiling), and the parent's
+  // completion turn then prunes the finished rows from the live list.
+  it('counts announced children as waiting, and keeps settled counts after the completion turn prunes them', () => {
+    const sid = 'progress-window'
+    const goals = ['Item 0', 'Item 1', 'Item 2', 'Item 3', 'Item 4']
+    const rows = delegateRowsFromCall(
+      { tasks: goals.map(goal => ({ goal })) },
+      { delegation_id: 'deleg_w', goals, status: 'dispatched' },
+      'call-w'
+    )
+    const event = (index: number, extra: Record<string, unknown> = {}) => ({
+      delegation_id: 'deleg_w',
+      goal: goals[index],
+      subagent_id: `sa-w${index}`,
+      task_count: 5,
+      task_index: index,
+      ...extra
+    })
+    const progress = () =>
+      delegateProgress(
+        mergeDelegateRows(
+          rows,
+          [...($subagentsBySession.get()[sid] ?? []), ...($settledSubagentsBySession.get()[sid] ?? [])],
+          'call-w'
+        )
+      )
+
+    goals.forEach((_goal, index) => upsertSubagent(sid, event(index), true, 'subagent.spawn_requested'))
+    upsertSubagent(sid, event(0), true, 'subagent.start')
+    upsertSubagent(sid, event(1), true, 'subagent.start')
+    upsertSubagent(sid, event(1), true, 'subagent.spawn_requested') // a replay never un-starts a child
+    expect(progress()).toEqual({ cancelled: 0, done: 0, running: 2, total: 5, waiting: 3 })
+
+    for (const index of [0, 1, 2, 3]) {
+      upsertSubagent(sid, event(index, { status: 'completed' }), true, 'subagent.complete')
+    }
+    upsertSubagent(
+      sid,
+      event(4, { status: 'interrupted', summary: 'max_cost_usd_per_call reached' }),
+      true,
+      'subagent.complete'
+    )
+    const finished = progress()
+    expect(finished).toEqual({ cancelled: 1, done: 4, running: 0, total: 5, waiting: 0 })
+
+    pruneFinishedSessionSubagents(sid)
+    expect($subagentsBySession.get()[sid]).toEqual([])
+    expect(progress()).toEqual(finished)
   })
 })

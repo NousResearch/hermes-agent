@@ -14,15 +14,18 @@ import { AlertCircle, CheckCircle2, RefreshCw } from '@/lib/icons'
 import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $subagentsBySession } from '@/store/subagents'
+import { $delegationOutcomesBySession, $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import {
+  applyDelegationOutcomes,
+  delegateProgress,
   type DelegateRow,
   delegateRowsFromCall,
   type DelegateRowStatus,
   isDelegateRowLive,
-  mergeDelegateRows
+  mergeDelegateRows,
+  settledOutcomesForCall
 } from './delegate-model'
 import { formatDurationSeconds, type ToolPart } from './fallback-model'
 import { ToolRunTicker } from './run-ticker'
@@ -43,6 +46,12 @@ function statusGlyph(status: DelegateRowStatus, label: string): ReactNode {
 
   if (status === 'failed' || status === 'interrupted') {
     return <AlertCircle aria-label={label} className="size-3.5 text-destructive" />
+  }
+
+  if (status === 'queued') {
+    // Waiting for a slot in its call's running window: not started, so no live
+    // mark and no timer, only the parked dot with a name a reader can hear.
+    return <span aria-label={label} className="size-1.5 rounded-full bg-(--ui-text-tertiary)" role="img" />
   }
 
   if (status === 'dispatched') {
@@ -71,14 +80,18 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
   const copy = t.assistant.tool
   const { sessionId } = row
   const live = isDelegateRowLive(row.status)
-  const elapsed = useElapsedSeconds(live, `delegate:${row.id}`)
+  // Keyed only once running: the keyed origin is fixed on first read, so a
+  // queued row must not claim it or the timer would count its queue wait.
+  const elapsed = useElapsedSeconds(live, live ? `delegate:${row.id}` : undefined)
   const activity = row.activity.slice(-TICKER_DEPTH)
 
   const statusLabel = live
     ? copy.statusRunning
-    : row.status === 'failed' || row.status === 'interrupted'
-      ? copy.statusError
-      : copy.statusDone
+    : row.status === 'queued'
+      ? t.agents.queued
+      : row.status === 'failed' || row.status === 'interrupted'
+        ? copy.statusError
+        : copy.statusDone
 
   const meta = [
     row.model ? displayModelName(row.model) : '',
@@ -132,6 +145,30 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
 }
 
 /**
+ * One line over a multi-task card: how many of the call's children have
+ * settled, how many run, how many still wait. A 40-file fan-out run a few at a
+ * time is a long list; this is the part you read without scrolling it.
+ */
+function DelegateProgressLine({ rows }: { rows: readonly DelegateRow[] }) {
+  const { t } = useI18n()
+  const copy = t.assistant.tool
+  const { cancelled, done, running, total, waiting } = delegateProgress(rows)
+
+  const parts = [
+    copy.delegateDone(done, total),
+    running > 0 ? copy.delegateRunning(running) : '',
+    waiting > 0 ? copy.delegateWaiting(waiting) : '',
+    cancelled > 0 ? copy.delegateCancelled(cancelled) : ''
+  ].filter(Boolean)
+
+  return (
+    <div className={cn(SCAFFOLD_META_CLASS, 'px-1')} data-conversation-scaffold="" data-slot="delegate-progress">
+      {parts.join(' · ')}
+    </div>
+  )
+}
+
+/**
  * A `delegate_task` call, as the fan-out it is.
  *
  * The generic tool row can only say "Delegated 2 tasks" and hand over a blob
@@ -147,11 +184,22 @@ function DelegateRowView({ row }: { row: DelegateRow }) {
 export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> = ({ args, result, toolCallId }) => {
   const sessionId = useStore(useSessionView().$runtimeId)
   const live = useSessionSlice($subagentsBySession, sessionId)
+  // A finished child pruned from the live list at a turn boundary still settles its row.
+  const settled = useSessionSlice($settledSubagentsBySession, sessionId)
+  // After a renderer reload: how this session's background tasks ended, by exact call + task.
+  const outcomes = useSessionSlice($delegationOutcomesBySession, sessionId)
 
-  const rows = useMemo(
-    () => mergeDelegateRows(delegateRowsFromCall(args, result, toolCallId), live, toolCallId),
-    [args, live, result, toolCallId]
-  )
+  const rows = useMemo(() => {
+    const called = delegateRowsFromCall(args, result, toolCallId)
+
+    const merged = mergeDelegateRows(
+      called,
+      [...live, ...settledOutcomesForCall(settled, called, toolCallId)],
+      toolCallId
+    )
+
+    return applyDelegationOutcomes(merged, outcomes)
+  }, [args, live, outcomes, result, settled, toolCallId])
 
   if (rows.length === 0) {
     return null
@@ -159,6 +207,7 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
 
   return (
     <div className="grid grid-cols-1 min-w-0 gap-(--tool-row-gap)" data-delegate-card="" data-slot="tool-block">
+      {rows.length > 1 && <DelegateProgressLine rows={rows} />}
       {rows.map(row => (
         <DelegateRowView key={row.id} row={row} />
       ))}

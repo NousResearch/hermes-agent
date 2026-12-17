@@ -213,7 +213,8 @@ def test_tty_seeded_chat_keeps_background_delegation(monkeypatch, query, image):
     })
     dispatched = []
 
-    def dispatch(unit, unit_id, slot_key, routing):
+    def dispatch(unit, unit_id, slot_key, routing, call_task_indexes):
+        assert call_task_indexes is None  # All tasks admitted; no subset to persist.
         dispatched.append(unit)
         return {"status": "dispatched", "delegation_id": "interactive-delegation"}
 

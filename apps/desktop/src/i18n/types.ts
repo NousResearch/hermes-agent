@@ -4558,6 +4558,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       failedOne: string
       failedMany: (count: number) => string
       statusRunning: string
+      /** Delegate card summary: settled children of the call, out of all of them. */
+      delegateDone: (done: number, total: number) => string
+      delegateRunning: (count: number) => string
+      /** Children not started yet (queued behind the call's running window) or not being watched. */
+      delegateWaiting: (count: number) => string
+      delegateCancelled: (count: number) => string
       statusError: string
       statusRecovered: string
       statusDone: string

@@ -18115,6 +18115,31 @@
         "title": "CurrentSubscription",
         "type": "object"
       },
+      "DelegationOutcome": {
+        "additionalProperties": false,
+        "description": "``agent.subagents.background.delegation_outcomes_for_session`` row: one finished task of an async delegation.",
+        "properties": {
+          "delegation_id": {
+            "title": "Delegation Id",
+            "type": "string"
+          },
+          "task_index": {
+            "title": "Task Index",
+            "type": "integer"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "delegation_id",
+          "task_index",
+          "status"
+        ],
+        "title": "DelegationOutcome",
+        "type": "object"
+      },
       "DelegationPauseParams": {
         "additionalProperties": false,
         "properties": {
@@ -48830,7 +48855,7 @@
       },
       "SubagentListResult": {
         "additionalProperties": false,
-        "description": "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.",
+        "description": "``delegations``: recently failed async delegation tasks for the session (durable store), newest first.\n``outcomes``: every finished task of the session's recent calls (whole calls only), so a fan-out card\nsettles after a process reload; absent from older backends.",
         "properties": {
           "subagents": {
             "items": {
@@ -48844,6 +48869,13 @@
               "$ref": "#/components/schemas/FailedDelegation"
             },
             "title": "Delegations",
+            "type": "array"
+          },
+          "outcomes": {
+            "items": {
+              "$ref": "#/components/schemas/DelegationOutcome"
+            },
+            "title": "Outcomes",
             "type": "array"
           }
         },
@@ -48936,8 +48968,15 @@
             "$ref": "#/components/schemas/SubagentStatus"
           },
           "started_at": {
-            "title": "Started At",
-            "type": "number"
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Started At"
           }
         },
         "required": [
@@ -49004,6 +49043,18 @@
             ],
             "default": null,
             "title": "Delegation Id"
+          },
+          "task_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Index"
           },
           "model": {
             "anyOf": [

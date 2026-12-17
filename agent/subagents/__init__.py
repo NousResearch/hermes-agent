@@ -2,6 +2,7 @@
 
 - ``spawn``: ``delegate_task``; routes one call's tasks, builds each child ``AIAgent`` and runs a single child.
 - ``batch``: runs a call's children joined in the call or as detached background units.
+- ``waves``: a call's rolling window of running children, its spend ceiling and fail-fast groups.
 - ``child_run``: one pre-built child's run: heartbeat, workspace, timeout, result entry and cleanup.
 - ``config``: the ``delegation.*`` settings and a child's credential and provider resolution.
 - ``routes``: per-task routes from the active delegation provider.

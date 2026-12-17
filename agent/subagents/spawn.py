@@ -36,16 +36,17 @@ from agent.subagents.config import (
     _resolve_child_runtime,
     _subagent_auto_approve, _subagent_auto_deny,
 )
-from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _release_unstarted_child, _run_batch
+from agent.subagents.waves import WaveGate
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
     _safe_progress, format_batch_tag, format_subagent_failure_line,
 )
 from agent.subagents.registry import (
-    _CONTROL_ACTIONS, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
-    _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent, _unregister_subagent,
-    get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
+    _CONTROL_ACTIONS, StoppedBeforeStart, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
+    _claim_queued_start, _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
+    _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
     steer_subagent,
 )
 from tools.delegate_tool_tasks import (
@@ -387,8 +388,10 @@ def _build_child_agent(
 
     _attach_child(parent_agent, child)  # interrupt propagation
     # spawn_requested now — the child may queue for seconds when the pool is
-    # saturated — then the subagent_start lifecycle hook.
-    _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal)
+    # saturated, or for a long while behind a fan-out's rolling window, so it is
+    # announced queued: only ``subagent.start`` makes it running. Then the
+    # subagent_start lifecycle hook.
+    _safe_progress(child_progress_cb, "subagent.spawn_requested", preview=goal, status="queued")
     with _quiet("subagent_start hook invocation failed", exc_info=True):
         from hermes_cli.lifecycle import invoke_hook as _invoke_hook
         _invoke_hook(
@@ -398,6 +401,15 @@ def _build_child_agent(
             child_role=effective_role, child_goal=goal,
         )
     return child
+
+
+def _stopped_before_start(task_index: int, child: Any, parent_agent: Any,
+                          why: str = "Stopped before it started: it was still waiting for a free slot.") -> dict[str, Any]:
+    """A queued child stopped by id before it ran: it never starts (no workspace, no turn), and its card row and
+    registration end like any other never-started child."""
+    _release_unstarted_child(parent_agent, child, why)
+    return {**_fabricated_entry(task_index, "cancelled", why, child), "not_started": True}
+
 
 def _run_single_child(
     task_index: int, goal: str, child=None, parent_agent=None, *, owner_session_id: Optional[str] = None,
@@ -417,21 +429,36 @@ def _run_single_child(
     * ``"completed"``       — normal finish. See #97655.
     """
     child_progress_cb = getattr(child, "tool_progress_callback", None)
+    # Queued -> starting is linearized against stop by id BEFORE any acquisition: a stop that already landed keeps
+    # this run from starting; one landing after this claim is no longer promised "never starts".
+    if not _claim_queued_start(getattr(child, "_subagent_id", None), child):
+        return _stopped_before_start(task_index, child, parent_agent)
+    child_pool = leased_cred_id = None
     try:
         child_pool, leased_cred_id = _lease_child_credential(child)
         # Heartbeat keeps the parent's _last_activity_ts moving so the gateway inactivity timeout doesn't fire while
         # the child works; once the child looks stale (see _HEARTBEAT_STALE_CYCLES_*) it also ends await_child's wait.
         heartbeat = _Heartbeat(child, parent_agent, task_index)
         # TUI/RPC registry entry (kill/pause/status by subagent_id); None for test
-        # doubles without a stable id. Unregistered in the finally block.
+        # doubles without a stable id. Unregistered in the finally block. Refused (StoppedBeforeStart) when a stop
+        # landed while it was starting (a slow credential lease): it then ends unstarted instead of running.
         _subagent_id = _register_child(
             child, parent_agent, goal, owner_session_id=owner_session_id, owner_transport=owner_transport,
-            owner_session_record=owner_session_record,
+            owner_session_record=owner_session_record, task_index=task_index,
         )
-    except BaseException:
+    except BaseException as exc:
         # Nothing below runs, so a continued child's durable claim is handed back here.
         from agent.subagents.resumable import release_unstarted
+        if child_pool is not None and leased_cred_id is not None:
+            with _quiet("Failed to release credential lease: %s"):
+                child_pool.release_lease(leased_cred_id)
+        if isinstance(exc, StoppedBeforeStart):
+            return _stopped_before_start(task_index, child, parent_agent, "Stopped while it was starting, before "
+                                         "its first turn.")
         release_unstarted(child)
+        _forget_queued_subagent(getattr(child, "_subagent_id", None), child)
+        _detach_child(parent_agent, child)
+        _close_child(child, "Failed to close a child after startup failed")
         raise
     run = _ChildRun(child, parent_agent, task_index, goal, _subagent_id, child_progress_cb, heartbeat=heartbeat)
     # Set when a timed-out Future still owns the child: closing it from this
@@ -624,12 +651,13 @@ def delegate_task(
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
-    credentials_cfg: Optional[dict[str, Any]] = None,
+    credentials_cfg: Optional[dict[str, Any]] = None, fail_fast: Optional[bool] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
-    (per-task beats top-level; capability is depth-derived). Returns JSON with one results entry per task, or a
-    dispatch handle when running in the background."""
+    (per-task beats top-level; capability is depth-derived). ``fail_fast``: a failed task cancels the rest of its
+    delivery group (agent/subagents/waves.py). Returns JSON with one results entry per task, or a dispatch handle
+    when running in the background."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
     from tools.context import host_feature_refusal
@@ -676,9 +704,11 @@ def delegate_task(
             max_iterations, default_max_iter,
         )
     max_children = _get_max_concurrent_children()
-    task_list, err = _normalize_task_list(goal, context, tasks, output_schema, top_role, max_children)
-    if not err:
-        task_schemas, err = _coerce_task_schemas(task_list, output_schema)
+    task_list, err = _normalize_task_list(
+        goal, context, tasks, output_schema, top_role, max_children, delegate_tool_config._get_max_tasks_per_call())
+    if task_list is None or err:
+        return tool_error(err or "No tasks to delegate.")
+    task_schemas, err = _coerce_task_schemas(task_list, output_schema)
     if not err:
         task_images, err = _coerce_task_images(task_list, images)
     if not err:
@@ -696,7 +726,8 @@ def delegate_task(
     runnable = [r for r in routes if not r.error]
     if not runnable:
         return tool_error(" ".join(dict.fromkeys(r.error for r in routes)))
-    refused = [r.refused_entry(i) for i, r in enumerate(routes) if r.error]
+    refused = [{**r.refused_entry(i), **({"key": task_list[i]["key"]} if task_list[i].get("key") else {})}
+               for i, r in enumerate(routes) if r.error]
     # Batch-level model/provider labels (transcript headers, completion block): blank when tasks took different
     # routes, so each child reports what it actually runs on.
     creds = runnable[0].creds if all(r.creds == runnable[0].creds for r in runnable) else dict.fromkeys(runnable[0].creds)
@@ -739,5 +770,7 @@ def delegate_task(
         task_list, children, parent_agent, creds, context, top_role, max_children,
         live_deleg_id, live_writers, live_paths, *origin, overall_start,
         live_home=_live_home, refused=refused,
+        waves=WaveGate.for_call(task_list, children, max_children, delegate_tool_config._get_max_cost_usd_per_call(),
+                                is_truthy_value(fail_fast, default=False)),
     )
     return _run_batch(batch, background)

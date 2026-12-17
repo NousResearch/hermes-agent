@@ -2,6 +2,7 @@ import { useAui, useAuiState, useComposerRuntime } from '@assistant-ui/react'
 import { SLASH_COMMAND_RE } from '@hermes/shared'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { artifactSourceForChat } from '@/app/chat/artifact-source'
 import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { translateNow } from '@/i18n'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
@@ -464,6 +465,7 @@ export function useComposerDraft({
           return ids.length ? ids : [freshDraftScope()]
         },
         isActive: () => getActiveComposer('draft') === target,
+        reviewSource: () => artifactSourceForChat(sessionIdRef.current, activeQueueSessionKeyRef.current),
         isVisible: () => {
           const editor = editorRef.current
 

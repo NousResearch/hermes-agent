@@ -1396,6 +1396,16 @@ _CHAT_PASSTHROUGH = (
 
 def cmd_chat(args):
     """Run interactive chat CLI."""
+    # Plugin secret sources (Proton Pass, 1Password, …) only register during plugin
+    # discovery, which otherwise runs after the chat CLI's first credential check —
+    # so `hermes chat --provider X` reported a vault-held key as missing. Discover
+    # first; discovery re-pulls the external secret sources into the env.
+    try:
+        from hermes_cli.plugins import discover_plugins
+
+        discover_plugins()
+    except Exception:
+        pass
     from hermes_cli.stream_json import stream_json_requested
     # stream-json and the --safe-mode / --ignore-user-config bypass keep the transport client; the
     # classic CLI (interactive, -q/-Q) is main's HermesCLI with a gateway-backed agent (gateway_agent.py).
@@ -1566,6 +1576,17 @@ cmd_mcp = _forward_command("cmd_mcp", "hermes_cli.mcp_config", "mcp_command", fo
 def cmd_model(args):
     """Select default model — starts with provider selection, then model picker."""
     _require_tty("model")
+    # Plugin secret sources (Proton Pass, 1Password, …) only register during plugin
+    # discovery, which normally runs later than the picker's first credential check —
+    # the import-time load_hermes_dotenv() ran before they existed, so a key held only
+    # in a plugin-backed vault read as "not configured" here. Discover first; it
+    # re-pulls the external secret sources into the env.
+    try:
+        from hermes_cli.plugins import discover_plugins
+
+        discover_plugins()
+    except Exception:
+        pass
     if getattr(args, "refresh", False):
         try:
             from hermes_cli.model_catalog import refresh_catalogs

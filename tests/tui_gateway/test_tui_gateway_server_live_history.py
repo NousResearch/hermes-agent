@@ -2,8 +2,10 @@
 import contextlib
 import types
 
+import pytest
+
 from persistence.conversation.lineage import CompressionChild
-from persistence.conversation.messages import ConversationMessage, NewMessage
+from persistence.conversation.messages import ConversationMessage, NewMessage, Watermark
 from persistence.core.identity import SessionId
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_read import conversation
@@ -135,6 +137,31 @@ def test_warm_resume_and_branch_keep_carried_prompt_before_progress(tmp_path, mo
             assert [m["content"] for m in session["history"]] == ["ask"]
         finally:
             server._sessions.pop(sid)
+
+
+@pytest.mark.parametrize("legacy_split", [False, True])
+def test_in_place_carry_keeps_a_fresh_send_only_while_the_db_is_not_ahead(tmp_path, legacy_split):
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, "s", "cli")
+        _, watermark = seed_messages(db, "s", {"role": "user", "content": "ask\n", "timestamp": 1},
+                                     {"role": "assistant", "content": "working", "timestamp": 2})
+        prompt = db.messages.read_resume_conversations("s").model[0].as_openai_message()
+        if legacy_split:
+            db.messages.compact("s", [])
+            seed_messages(db, "s", prompt)  # An older writer stored the stripped copy in a separate slot.
+        else:
+            db.messages.compact("s", [NewMessage.from_live(prompt)], watermark=Watermark(last_active=watermark))
+        live = [m.as_openai_message() for m in db.messages.read_resume_conversations("s").model]
+        live.append({"role": "user", "content": "ask", "message_uid": "b" * 32})
+        session = {"session_key": "s", "history": live, "history_lock": contextlib.nullcontext()}
+
+        def check(expected):
+            assert [m["content"] for m in server._live_visible_history(session, db, live)] == expected
+            assert [m["content"] for m in server._branch_source_history(db, session, "s")] == expected
+
+        check(["ask", "working", "ask"])
+        seed_messages(db, "s", {"role": "assistant", "content": "done", "timestamp": 3})
+        check(["ask", "working", "done"])
 
 
 def test_live_visible_history_keeps_an_unflushed_repeat_of_the_last_turn_real_db(tmp_path):

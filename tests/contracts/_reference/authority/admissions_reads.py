@@ -107,9 +107,12 @@ class AdmissionReadsMixin:
     def list_unknown(self) -> list[AdmissionRecord]:
         return [rows.record(r) for r in rows.rows_by_seq(self._committed()) if r["status"] == "unknown"]
 
-    def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None) -> bool:
+    def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None,
+                    epoch: int | None = None) -> bool:
         targets = set(session_ids)
-        return any((not targets or r["target_session_id"] in targets) and (statuses is None or r["status"] in statuses)
+        return any((not targets or r["target_session_id"] in targets)
+                   and (statuses is None or r["status"] in statuses)
+                   and (epoch is None or r.get("owner_epoch") == epoch)
                    for r in self._committed()["admissions"].values())
 
     def ledger_busy(self, session_id: str, target: str) -> bool:

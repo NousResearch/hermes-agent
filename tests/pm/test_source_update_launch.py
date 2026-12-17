@@ -328,11 +328,12 @@ def test_a_launch_that_ran_the_update_tail_leaves_startup_to_judge_currency_agai
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("owed", [False, True], ids=["new-revision", "owed-step-retry"])
+@pytest.mark.parametrize("case", ["new-revision", "owed-step-retry", "lost-race", "done-by-other"])
 def test_boot_maintenance_after_a_current_launch_leaves_startup_to_judge_currency_again(
-        source_launch, monkeypatch, owed):
+        source_launch, monkeypatch, case):
     """The CLI runs boot maintenance (config migration, default plugins) between the launch's
-    verdict and ``check_runtime``; a step that changes a selection must still get its warning."""
+    verdict and ``check_runtime``; a step that changes a selection must still get its warning, also
+    when another launch runs this revision's steps."""
     from hermes_cli import boot_bootstrap, post_update
 
     root, store_python, _ = source_launch
@@ -343,12 +344,18 @@ def test_boot_maintenance_after_a_current_launch_leaves_startup_to_judge_currenc
     monkeypatch.setattr(post_update, "BOOT_HOME_STEPS", (("install_default_plugins", lambda: ran.append(1) or {"ok": True}),))
     monkeypatch.setattr(boot_bootstrap, "current_install_identity", lambda _root: "revision-2")
     monkeypatch.setattr(sys, "argv", ["hermes"])
-    if owed:
-        boot_bootstrap._write_record(boot_bootstrap.record_path(root), "revision-2",
-                                     {"install_default_plugins": {"ok": False, "owed": True}})
+    record = boot_bootstrap.record_path(root)
+    if case == "owed-step-retry":
+        boot_bootstrap._write_record(record, "revision-2", {"install_default_plugins": {"ok": False, "owed": True}})
+    elif case == "lost-race":  # another launch holds the record lock and runs the steps
+        monkeypatch.setattr(boot_bootstrap._RecordLock, "acquire", lambda self: False)
+    elif case == "done-by-other":  # another launch finished the steps before this one took the lock
+        acquire = boot_bootstrap._RecordLock.acquire
+        monkeypatch.setattr(boot_bootstrap._RecordLock, "acquire", lambda self: (
+            acquire(self) and (boot_bootstrap._write_record(record, "revision-2", {}) or True)))
 
     boot_bootstrap.maybe_run_boot_bootstrap(root)
-    assert ran, "boot maintenance ran its step"
+    assert bool(ran) == (case in ("new-revision", "owed-step-retry"))
     monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
     monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current", lambda **k: False)
     assert "out of sync" in (venv_sync.check_runtime(root) or "")

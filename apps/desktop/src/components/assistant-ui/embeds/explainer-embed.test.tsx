@@ -57,6 +57,10 @@ it('steps the trace and toggles the failure path locally, with no network call',
 
   fireEvent.click(screen.getByRole('button', { name: 'Failure path' }))
   expect(stepStates()).toEqual(['done', 'done', 'current'])
+  fireEvent.click(screen.getByRole('button', { name: 'Failure path' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Restart' }))
+  expect(stepStates()).toEqual(['current', 'pending', 'pending'])
+  expect(screen.getByRole('button', { name: 'Failure path' }).getAttribute('aria-pressed')).toBe('false')
   expect(fetchSpy).not.toHaveBeenCalled()
 })
 

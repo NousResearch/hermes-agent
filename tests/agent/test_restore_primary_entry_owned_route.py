@@ -83,6 +83,27 @@ def test_restore_keeps_the_owning_entry_key_on_its_gateway(home, fallback):
     assert all(OAUTH_TOKEN not in (c.args + tuple(c.kwargs.values())) for c in built.call_args_list)
 
 
+def test_restore_keeps_entry_key_on_environment_openrouter_mirror(home, monkeypatch):
+    mirror = "https://mirror.example.test/v1"
+    monkeypatch.delenv("CUSTOM_BASE_URL", raising=False)
+    monkeypatch.setenv("OPENROUTER_BASE_URL", mirror)
+    cfg = {"model": {"provider": "openrouter", "default": "claude-x"},
+           "providers": {"mirror": {"base_url": mirror, "api_key": ENTRY_KEY}}}
+    row = {"id": "other", "label": "other", "auth_type": "api_key", "priority": 0,
+           "source": "manual", "access_token": "other-account-key", "base_url": mirror}
+    (home / "config.yaml").write_text(json.dumps(cfg))
+    (home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {"openrouter": [row]}}))
+    runtime = rp.resolve_runtime_provider(requested="openrouter")
+    assert (runtime["api_key"], runtime["base_url"], runtime.get("credential_pool")) == (ENTRY_KEY, mirror, None)
+    agent = _agent_after_fallback(runtime, CredentialPool("anthropic", []))
+
+    with patch("agent.process_bootstrap.OpenAI"):
+        assert agent._restore_primary_runtime() is True
+
+    assert (agent.api_key, agent.base_url) == (ENTRY_KEY, mirror)
+    assert agent._credential_pool is None
+
+
 def test_restore_still_reselects_from_the_pool_when_no_entry_declares_a_key(home):
     """Control: with no owning credential, resolution uses the pool on the gateway, and so does the restore."""
     _write_home(home, {})

@@ -308,15 +308,22 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
 
 
 def _entry_supplies_builtin_route_key(snap: dict[str, Any]) -> bool:
-    """Whether the snapshot's built-in route runs on a ``model.base_url`` whose ``providers:`` entry
+    """Whether the snapshot's built-in route uses an endpoint whose ``providers:`` entry
     declares its own credential. Resolution then sends that key and attaches no pool: the
     built-in's rows are another account's, and one that recorded no address (a Claude Code login)
     would pass the endpoint check and take the entry's host."""
-    from agent.credential_pool.providers import _load_config_safe
+    from agent.credential_pool.providers import _load_config_safe, _norm_url
     from hermes_cli.runtime_provider_custom import owned_config_url_credential
-    model_cfg = (_load_config_safe() or {}).get("model")
-    if not isinstance(model_cfg, dict):
-        return False
+    config = _load_config_safe() or {}
+    model = config.get("model")
+    model_cfg = model if isinstance(model, dict) else {}
+    if snap.get("provider") == "openrouter":
+        from hermes_cli.runtime_provider_backends import _openrouter_endpoint
+        requested = str(snap.get("requested_provider") or "openrouter").strip().lower()
+        url, _, native, context = _openrouter_endpoint(requested, model_cfg, None)
+        if context and not native and url == _norm_url(snap.get("base_url")):
+            owner = custom_entry_for_endpoint(url, config=config)
+            return bool(owner and entry_declares_credential(owner[1]))
     declared, _ = owned_config_url_credential(str(snap.get("base_url") or ""), model_cfg,
                                               str(snap.get("provider") or ""), declaration_only=True)
     return declared

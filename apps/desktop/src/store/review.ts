@@ -972,7 +972,9 @@ $sessionStates.subscribe(states => {
         beginReviewTurn(runtimeId, cwd, lastPromptText(state.messages ?? []))
       }
     } else if (!state.busy && wasBusy) {
-      void endReviewTurn(runtimeId)
+      const reply = state.messages?.at(-1)
+
+      void endReviewTurn(runtimeId, reply?.role === 'assistant' ? reply.id : undefined)
     }
   }
 

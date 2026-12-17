@@ -12,7 +12,37 @@ import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
-import { openReviewForPath, revealReview } from '@/store/review'
+import { openReviewForPath, pinReviewRange, revealReview } from '@/store/review'
+import { $reviewTurnRecords, recordedTurnForMessage } from '@/store/review-range'
+
+/** Leave just a link on earlier replies, not another expanded list of files. */
+export const PastTurnReview: FC<{ replyId: string }> = ({ replyId }) => {
+  const view = useSessionView()
+  const target = useComposerScope().target
+  const { t } = useI18n()
+  const runtimeId = useStore(view.$runtimeId)
+  const cwd = useStore(view.$cwd)?.trim() || null
+  const records = useStore($reviewTurnRecords)
+  const pin = recordedTurnForMessage(records, runtimeId, cwd, replyId)
+
+  if (!pin) {
+    return null
+  }
+
+  return (
+    <button
+      className="mt-1.5 cursor-pointer text-xs text-(--ui-text-secondary) hover:text-(--ui-text-primary) hover:underline"
+      data-slot="review-past-turn"
+      onClick={() => {
+        revealReview(view.kind === 'primary' ? null : cwd, target)
+        pinReviewRange(pin)
+      }}
+      type="button"
+    >
+      {t.assistant.thread.reviewChanges}
+    </button>
+  )
+}
 
 // ~5 rows. A turn that rewrites twenty files should still read as one card in
 // the transcript, not a wall the user has to scroll past to reach the composer.

@@ -23,6 +23,8 @@ export const MAX_REVIEW_TURN_RECORDS = 40
 const PROMPT_LABEL_CHARS = 80
 
 export interface ReviewTurnRecord {
+  runtimeId: string
+  replyId?: string
   id: string
   cwd: string
   /** The prompt that started the turn, trimmed for a one-line label. */
@@ -98,7 +100,7 @@ export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string):
   const kept = $reviewTurnRecords.get().slice(-(MAX_REVIEW_TURN_RECORDS - 1))
 
   openTurnByRuntime.set(runtimeId, id)
-  $reviewTurnRecords.set([...kept, { cwd, id, prompt: label, start: null, startedAt: Date.now() }])
+  $reviewTurnRecords.set([...kept, { cwd, id, runtimeId, prompt: label, start: null, startedAt: Date.now() }])
   startByTurn.set(
     id,
     snapshotOf(cwd).then(start => patchTurn(id, { start }))
@@ -106,7 +108,7 @@ export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string):
 }
 
 /** The runtime's turn settled: snapshot where it ended (after its start snapshot, never before). */
-export function endReviewTurn(runtimeId: string): Promise<void> {
+export function endReviewTurn(runtimeId: string, replyId?: string): Promise<void> {
   const id = openTurnByRuntime.get(runtimeId)
   const record = id ? $reviewTurnRecords.get().find(candidate => candidate.id === id) : undefined
 
@@ -120,7 +122,20 @@ export function endReviewTurn(runtimeId: string): Promise<void> {
 
   startByTurn.delete(id)
 
-  return started.then(async () => patchTurn(id, { end: await snapshotOf(record.cwd) }))
+  return started.then(async () => patchTurn(id, { replyId, end: await snapshotOf(record.cwd) }))
+}
+
+/** Old transcript actions must never fall back to the current working tree. */
+export function recordedTurnForMessage(
+  records: readonly ReviewTurnRecord[],
+  runtimeId: null | string,
+  cwd: null | string,
+  replyId: string
+): ReviewTurnPin | null {
+  const matches = records.filter(r => r.runtimeId === runtimeId && r.cwd === cwd && r.replyId === replyId)
+  const record = matches.length === 1 ? matches[0] : null
+
+  return record && record.start?.tree !== record.end?.tree ? turnPin(record, records) : null
 }
 
 /** A settled turn's pin, or null when either end was not recorded. `changedBefore` compares its

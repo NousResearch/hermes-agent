@@ -18,6 +18,7 @@ import {
   $reviewPinDrift,
   $reviewPinUnavailable,
   $reviewTurnRecords,
+  recordedTurnForMessage,
   settledTurnsIn,
   turnPin
 } from './review-range'
@@ -77,6 +78,23 @@ afterEach(() => {
 })
 
 describe('a past turn', () => {
+  it('offers a historical diff only for its exact reply, runtime and working directory', async () => {
+    let shot = 0
+    stubReview({ snapshot: vi.fn(async () => ({ head: 'h', tree: tree(++shot) })) })
+    for (const id of ['first', 'second']) {
+      $sessionStates.set({ rt: state(true, 'same prompt') })
+      const settled = state(false, 'same prompt')
+      const reply = { id, role: 'assistant' as const, parts: [] }
+      $sessionStates.set({ rt: { ...settled, messages: [...settled.messages, reply] } })
+      await flush()
+    }
+    const records = $reviewTurnRecords.get()
+    expect(recordedTurnForMessage(records, 'rt', '/repo', 'first')).toMatchObject({ base: tree(1), head: tree(2) })
+    expect(recordedTurnForMessage(records, 'other', '/repo', 'first')).toBeNull()
+    expect(recordedTurnForMessage(records, 'rt', '/other', 'first')).toBeNull()
+    expect(recordedTurnForMessage(records, 'rt', '/repo', 'missing')).toBeNull()
+  })
+
   it('pins exactly that turn after later turns ran, and says so when its snapshot is gone', async () => {
     // Trees advance one per snapshot; 4→5 is an edit made outside the agent between turns two and three.
     const trees = [1, 2, 2, 3, 5, 6, 6, 7, 7, 8].map(tree)

@@ -581,7 +581,11 @@ def _leased_launch_generation(root: Path) -> Path | None:
         if not site_packages(environment).is_dir():
             return None
         release = lease_generation(environment)
-        if committed_venv(root) != environment:
+        try:
+            still_selected = committed_venv(root) == environment
+        except (OSError, RuntimeError, ValueError):
+            still_selected = False
+        if not still_selected:
             release()
             return None
     except (OSError, RuntimeError, ValueError):
@@ -706,7 +710,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
                 # child) still runs.
                 if not lock.acquire_checkout(root):
                     raise RuntimeError("an update is still running; wait for it to exit, then relaunch Hermes")
-                _LAUNCH_CURRENCY.pop(root, None)
+                forget_launch_currency()
                 _finish_source_update(root, current=current, pending=pending)
         finally:
             lock.release()

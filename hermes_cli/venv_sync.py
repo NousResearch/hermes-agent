@@ -598,10 +598,14 @@ def _leased_launch_generation(root: Path) -> Path | None:
 def _in_process_venv_is_current(root: Path) -> bool | None:
     """``venv_is_current`` for *root* with the checker imported from the committed generation (None: not here).
 
-    This check is the one writer of PM's cross-launch plugin-selection cache: every launch runs it, so
-    the next launch skips an unchanged config.yaml's parse. Every other selection read only reads it."""
+    This check is the one writer of PM's cross-launch plugin-selection cache: a file-backed source
+    launch whose check answers here keeps each parse, so the next one skips an unchanged config.yaml's.
+    Every other selection read only reads it. A non-file config backend asks the worker: PM installs
+    from the local selection, and this process would read the served one, so the two could disagree on
+    every launch and the worker's repair would never settle it."""
     import sys
 
+    from hermes_cli import config_backend, config_backend_selection
     from pm.environments import site_packages
     from pm.plugins_state import remembering_selections
 
@@ -611,6 +615,9 @@ def _in_process_venv_is_current(root: Path) -> bool | None:
     path = list(sys.path)
     sys.path.append(str(site_packages(environment)))
     try:
+        # After the append: the deployment bootstrap needs python-dotenv to read a .env selector.
+        if config_backend_selection.selected_backend_name() != config_backend.FileBackend.name:
+            return None
         from pm.install import venv_is_current
 
         with remembering_selections():

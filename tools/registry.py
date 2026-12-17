@@ -18,9 +18,11 @@ from contextvars import ContextVar, copy_context
 from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional, Set
 
+from tools.tool_refusal import refusal_fields
 from hermes_constants import hermes_home_key, normalize_scope
 from home_retirement import per_home
 from tools.context import ToolNotStarted, bound_dispatched_call, hosted_tool_refusal, run_async
+from tools.tool_binding import resolve_entry
 
 logger = logging.getLogger(__name__)
 
@@ -1045,7 +1047,9 @@ class ToolRegistry:
         results normalized, every exception returned as ``{"error": ...}``."""
         if refusal := hosted_tool_refusal(name):  # deny-by-default in a hosted scope, before any handler
             return tool_error(refusal)
-        entry = self.get_entry(name, scope=scope)
+        entry, blocked = resolve_entry(self, name, scope)
+        if blocked is not None:
+            return blocked
         if not entry:
             return tool_error(f"Unknown tool: {name}")
         from tools.arg_validation import check_tool_args, flag_unknown_args
@@ -1201,7 +1205,7 @@ registry = ToolRegistry()
 def tool_error(message, **extra) -> str:
     """``'{"error": "<message>", **extra}'`` — the error body is bounded so a raw
     exception can't bloat history across retries."""
-    return json.dumps({"error": _bound_error_text(str(message)), **extra}, ensure_ascii=False)
+    return json.dumps({"error": _bound_error_text(str(message)), **refusal_fields(message), **extra}, ensure_ascii=False)
 
 
 def tool_result(data=None, **kwargs) -> str:

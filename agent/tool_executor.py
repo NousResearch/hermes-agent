@@ -47,6 +47,7 @@ from agent.inline_tool_executors import (
 )
 from agent.interpreter_shutdown import interpreter_shutting_down
 from agent.message_metadata import stamp_data_use, tag_turn_row
+from tools.tool_refusal import refusal_fields
 from agent.session_persistence import sync_rewritten_tool_rows
 from agent.tool_batch_publication import ConcurrentBatchLanding
 from agent.tool_dispatch_evidence import DISPATCH_INTERRUPTED, refuse_unrecorded_dispatch
@@ -62,6 +63,7 @@ from tools.connectors.dispatch_facts import DispatchFacts, collect_dispatch_fact
 from tools.connectors.effects import ApprovalSnapshot, approvals_checked, enforcing
 from tools.context import bound_call_abandoned, bound_tool_progress, hosted_tool_refusal, propagate_context_to_thread
 from tools.context import set_interrupt as _set_interrupt
+from tools.tool_binding import tool_call_scope
 from tools.results import (
     result_environment,
     maybe_persist_tool_result,
@@ -481,11 +483,6 @@ class _ConcurrentToolAuthorizationGate:
     of the human wait (``approval.gate.human_wait_seconds``), NOT as gate residency —
     residency-based exclusion let a wedged plugin keep the deadline from ever firing.
 
-    Serialization keeps concurrent approval prompts from interleaving on the user's screen. The acquire is
-    BOUNDED: a worker wedged inside the gate (a hanging ``pre_tool_call`` plugin, or an approval round-trip
-    to a client that went away) must not park every other worker forever. On expiry the worker runs its
-    prompt unserialized — worst case is interleaved prompts, strictly better than permanent starvation (same
-    tradeoff as the start-order gate, #79705).
     Gate residency is arbitrary code — using it as the exclusion signal let a wedged plugin grow the
     exclusion 1:1 with wall clock, keeping the batch deadline's ``remaining`` constant so it never fired and
     the turn hung forever (#79719). A wedged plugin now contributes nothing to the exclusion and the batch
@@ -647,6 +644,7 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
+@tool_call_scope()
 def _dispatch_authorized_once(
     agent, state: _ManagedToolResult, ref: _ToolCallRef, *,
     execute, scope_block: str | None, display_index: int | None, begin_execution,
@@ -685,7 +683,7 @@ def _dispatch_authorized_once(
             block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
             state.args = ref.args
     approved = ApprovalSnapshot.of(ref.name, ref.args, approved_effects)
-    block_body = None if block_message is None else {"error": block_message, **({"executed": False} if block_error_type == "plugin_block" else {})}
+    block_body = None if block_message is None else {"error": block_message, **refusal_fields(block_message), **({"executed": False} if block_error_type == "plugin_block" else {})}
     if block_body is None and (receipt := (fenced_refusal(_sid, ref.name, original_args) if original_args is not None else None) or fenced_refusal(_sid, ref.name, raw_args) or fenced_refusal(_sid, ref.name, ref.args)):
         block_body, block_error_type = json.loads(receipt), "effect_fence"
     if block_body is None:

@@ -107,7 +107,7 @@ async def test_accepted_plan_runs_on_the_named_executor_and_returns_to_this_chat
     # Same conversation: the executor's completion is routed to the planner chat's own session key.
     assert evt is not None and evt["type"] == "async_delegation" and evt["session_key"] == SESSION_KEY
     status = await runner._handle_execute_command(_Event("status"))
-    assert "State: finished" in status and status.count(" done ") == 2
+    assert "State: finished" in status and status.count(" done, no evidence ") == 2
 
 
 @pytest.mark.asyncio

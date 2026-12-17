@@ -621,6 +621,8 @@ function matchReviewFile(files: readonly HermesReviewFile[], path: string): Herm
 /** A click on the current change card must leave an earlier reply's comparison. */
 export function revealCurrentChanges(scopeCwd: null | string, scopeTarget: string): void {
   revealReview(scopeCwd, scopeTarget)
+  // A base still resolving belongs to the comparison this click leaves.
+  pinIntentSeq += 1
   if ($reviewScope.get() === 'range') {
     scopeBeforePin = 'uncommitted'
     clearReviewPin()
@@ -656,6 +658,9 @@ export async function openReviewForPath(
 // The scope the pane was on before a pin, so clearing the pin goes back to it.
 let scopeBeforePin: HermesReviewScope = 'uncommitted'
 let targetCheckSeq = 0
+// Bumped by every newer comparison choice (a pin, a reset, a scope switch, a repo move): a base
+// resolution that answers after one of them is stale even in the same repository.
+let pinIntentSeq = 0
 
 /** Show `pin` read-only in the pane ('range' scope). A pin of another repository — another path,
  *  or the same path on another machine — is refused: the pane never reads it from the wrong git. */
@@ -664,6 +669,7 @@ export function pinReviewRange(pin: ReviewPin): void {
     return
   }
 
+  pinIntentSeq += 1
   const scope = $reviewScope.get()
 
   if (scope !== 'range') {
@@ -681,6 +687,7 @@ export function pinReviewRange(pin: ReviewPin): void {
 /** Drop the pin and return to the scope the pane had before it. */
 export function clearReviewPin(): void {
   targetCheckSeq += 1
+  pinIntentSeq += 1
   $reviewPin.set(null)
   $reviewPinDrift.set(null)
   $reviewPinUnavailable.set(false)
@@ -693,12 +700,14 @@ export function clearReviewPin(): void {
 }
 
 /** Resolve `ref` in the pane's repo and pin the work since it. Returns the refusal (an empty or
- *  option-shaped name, an unknown ref, unrelated history) instead of falling back to another base. */
+ *  option-shaped name, an unknown ref, unrelated history) instead of falling back to another base.
+ *  An answer overtaken by a newer choice (another pin, a reset, a scope or repo switch) is dropped. */
 export async function pinReviewTarget(
   ref: string,
   mode: HermesReviewTargetMode
 ): Promise<'invalid' | 'unknown' | 'unrelated' | null> {
   const ctx = reviewCtx()
+  const intent = (pinIntentSeq += 1)
 
   if (!ctx) {
     return 'unknown'
@@ -706,12 +715,12 @@ export async function pinReviewTarget(
 
   const resolved = await ctx.review.resolveTarget(ctx.cwd, ref, mode)
 
-  if ('error' in resolved) {
-    return resolved.error
+  if (intent !== pinIntentSeq || paneRepoKey() !== ctx.key) {
+    return null
   }
 
-  if (paneRepoKey() !== ctx.key) {
-    return null
+  if ('error' in resolved) {
+    return resolved.error
   }
 
   // The tip is the HEAD this resolution read, never the literal 'HEAD': the list, every diff and
@@ -1172,6 +1181,7 @@ $sessionStates.subscribe(states => {
 // straight to its loading skeleton instead of blipping the previous repo's
 // diff into the new one.
 function onReviewRepoMoved(): void {
+  pinIntentSeq += 1
   // A pin belongs to one repository on one machine; it never follows the pane to another.
   const pin = $reviewPin.get()
 
@@ -1204,6 +1214,11 @@ $reviewRepoKey.subscribe(key => {
     prevRepoKey = key
     onReviewRepoMoved()
   }
+})
+
+// Picking a scope tab is a newer comparison choice than any base still resolving.
+$reviewScope.listen(() => {
+  pinIntentSeq += 1
 })
 
 // An outside terminal may have changed the tree while we were away.

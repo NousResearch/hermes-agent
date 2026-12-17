@@ -212,6 +212,53 @@ describe('a chosen base', () => {
     expect($reviewPinDrift.get()).toBeNull()
   })
 
+  it('drops a base that answers after a newer choice in the same repository', async () => {
+    // Each submission waits until the test answers it; a pinned ref's drift re-check never answers.
+    const answers = new Map<string, (value: unknown) => void>()
+    stubReview({ resolveTarget: vi.fn((_cwd: string, ref: string) => new Promise(resolve => answers.set(ref, resolve))) })
+    const answer = (n: number) =>
+      answers.get(`r${n}`)!({ head: tree(9), mode: 'mergeBase', ref: `r${n}`, sha: tree(n), target: tree(n) })
+
+    // Two submissions answered out of order: only the later one pins.
+    const older = pinReviewTarget('r1', 'mergeBase')
+    const newer = pinReviewTarget('r2', 'mergeBase')
+    answer(2)
+    expect(await newer).toBeNull()
+    answer(1)
+    expect(await older).toBeNull()
+    expect($reviewPin.get()).toMatchObject({ base: tree(2), ref: 'r2' })
+
+    // A pin chosen while a base resolves wins; so does a reset; so does a scope tab.
+    const overtakenByPin = pinReviewTarget('r3', 'mergeBase')
+    pinReviewRange({
+      base: tree(5),
+      cwd: '/repo',
+      head: tree(9),
+      kind: 'target',
+      mode: 'mergeBase',
+      owner: null,
+      ref: 'r5',
+      target: tree(5)
+    })
+    answer(3)
+    await overtakenByPin
+    expect($reviewPin.get()).toMatchObject({ base: tree(5), ref: 'r5' })
+
+    const overtakenByReset = pinReviewTarget('r4', 'mergeBase')
+    clearReviewPin()
+    answer(4)
+    await overtakenByReset
+    expect($reviewPin.get()).toBeNull()
+    expect($reviewScope.get()).toBe('uncommitted')
+
+    const overtakenByScope = pinReviewTarget('r6', 'mergeBase')
+    $reviewScope.set('branch')
+    answers.get('r6')!({ error: 'unknown' })
+    expect(await overtakenByScope).toBeNull()
+    expect($reviewPin.get()).toBeNull()
+    expect($reviewScope.get()).toBe('branch')
+  })
+
   it('never follows the pane to another repository', async () => {
     stubReview({
       resolveTarget: vi.fn(async () => ({ head: tree(2), mode: 'commit', ref: 'v1', sha: tree(1), target: tree(1) }))

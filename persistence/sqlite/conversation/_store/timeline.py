@@ -9,7 +9,7 @@ from session_rules.turns import (
     STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
     user_originated_turn_view,
 )
-from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_copy_sql
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_set, _encode_content,
     _resume_lineage_ids, _row_to_message_dict,
@@ -97,10 +97,10 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
             SELECT (SELECT candidate.id FROM messages candidate
                     WHERE candidate.session_id = :sid
                       AND candidate.display_order = m.display_order
-                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('candidate')}{prompts.format('candidate.')}
+                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_copy_sql('candidate', users_only=users_only)}{prompts.format('candidate.')}
                     ORDER BY {display_copy_order_sql('candidate')} LIMIT 1) AS row_id,
                    m.display_order AS sort_id
-            FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_tool_copy_sql('m')}
+            FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_copy_sql('m', users_only=users_only)}
             GROUP BY m.display_order
         )"""
     return f"""WITH ranked AS (

@@ -61,10 +61,10 @@ def test_single_subcommand_parser_only_imports_target_subcommand():
     probe = "\n".join([
         "import sys",
         "from hermes_cli.main import _build_cli_parser, cmd_status",
-        "eager = [m for m in sys.modules if m.startswith('hermes_cli.subcommands.')]",
+        "eager = [m for m in sys.modules if m.startswith('hermes_cli.subcommands.') and m != 'hermes_cli.subcommands._registry']",
         "assert not eager, f'importing main eagerly loaded subcommands: {eager}'",
         "parser, subparsers = _build_cli_parser(only_command='status')",
-        "loaded_sub = sorted(m for m in sys.modules if m.startswith('hermes_cli.subcommands.'))",
+        "loaded_sub = sorted(m for m in sys.modules if m.startswith('hermes_cli.subcommands.') and m != 'hermes_cli.subcommands._registry')",
         "assert loaded_sub == ['hermes_cli.subcommands.status'], loaded_sub",
         "assert 'hermes_cli.kanban_parser' not in sys.modules",
         "assert 'agent.lsp.cli' not in sys.modules",
@@ -74,9 +74,11 @@ def test_single_subcommand_parser_only_imports_target_subcommand():
     _run_probe(probe)
 
 
-def test_single_subcommand_target_routing_rules():
+def test_single_subcommand_target_routing_rules(monkeypatch):
     """Verify unambiguous built-in routing and safe fallbacks to full parser."""
     from hermes_cli.main import _BUILTIN_SUBCOMMANDS, _build_cli_parser, _single_subcommand_target
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "--help"])
 
     assert _single_subcommand_target(["status"]) == "status"
     assert _single_subcommand_target(["status", "--help"]) == "status"
@@ -92,12 +94,18 @@ def test_single_subcommand_target_routing_rules():
         [],
         ["-h"],
         ["--help"],
+        ["--he", "status"],
+        ["-wh", "status"],
         ["-m", "gpt-4", "--help"],
         ["-V"],
         ["--version"],
         ["-c", "model"],
         ["--continue", "status"],
         ["--continue=foo", "status"],
+        ["-r", "name", "kanban", "status"],
+        ["--res", "model", "sessions", "list"],
+        ["--toolset", "status", "gateway", "status"],
+        ["-wm", "status", "gateway", "status"],
         ["completion", "bash"],
         ["help"],
         ["--", "status"],
@@ -110,6 +118,22 @@ def test_single_subcommand_target_routing_rules():
     _, subparsers = _build_cli_parser()
     registered = set(subparsers.choices.keys())
     assert registered == (_BUILTIN_SUBCOMMANDS - {"help"})
+
+
+def test_lazy_dispatch_preserves_ambiguous_option_values(monkeypatch):
+    """Abbreviated options, short flag clusters, and multi-word --resume names
+    must fall back to the full parser and select the real subcommand."""
+    from hermes_cli.main import _build_cli_parser, _parse_cli_args, _single_subcommand_target
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "--help"])
+    for argv, expected in (
+        (["--toolset", "status", "gateway", "status"], "gateway"),
+        (["-wm", "status", "gateway", "status"], "gateway"),
+        (["-r", "name", "kanban", "status"], "status"),
+        (["--res", "model", "sessions", "list"], "sessions"),
+    ):
+        parser, subs = _build_cli_parser(only_command=_single_subcommand_target(argv))
+        assert _parse_cli_args(parser, subs, argv).command == expected
 
 
 def test_kanban_constants_match_db_reexports():

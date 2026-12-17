@@ -55,8 +55,10 @@ export const zhNotifications = {
     description: '此窗口告诉 Hermes 你是否在这里。如何处理由手机通知插件决定。',
     unsupported: '在此后端上，手机通知不受你的活动影响。',
     disconnected: '未连接。',
-    watchingComputer: (time: string) => `当此窗口中打开对话时，Hermes 会得知你上次使用这台电脑的时间。上次输入在 ${time} 前。`,
-    watchingWindow: (time: string) => `当此窗口中打开对话时，Hermes 会得知你上次使用此窗口的时间。上次输入在 ${time} 前。`,
+    watchingComputer: (time: string) =>
+      `当此窗口中打开对话时，Hermes 会得知你上次使用这台电脑的时间。上次输入在 ${time} 前。`,
+    watchingWindow: (time: string) =>
+      `当此窗口中打开对话时，Hermes 会得知你上次使用此窗口的时间。上次输入在 ${time} 前。`,
     watchingWindowNoInput: '当此窗口中打开对话时，Hermes 会得知你上次使用此窗口的时间。尚未检测到任何输入。'
   },
   test: '发送测试通知',
@@ -64,6 +66,20 @@ export const zhNotifications = {
   testBody: '通知工作正常。',
   testSent: '测试已发送。如果没有出现，请检查系统通知权限和专注模式／勿扰模式。',
   testUnsupported: '此系统不支持原生通知。',
+  route: {
+    title: '提醒会发到哪里',
+    desktop: {
+      shown: '此电脑：已发送测试通知。Hermes 在后台或聊天不可见时，可能会显示提醒。',
+      shownButOff: '此电脑：已发送测试通知。常规桌面提醒已关闭。',
+      notShown: '此电脑：无法发送测试通知。'
+    },
+    phone: {
+      held: '手机：你正在使用此电脑，因此跟随活动状态的手机通知插件会暂缓提醒。',
+      mayAlert: '手机：你不在此电脑前，因此手机通知插件可能会提醒。',
+      notReported: '手机：未知。此窗口目前没有告诉 Hermes 你是否在这里。'
+    },
+    phoneUnconfirmed: 'Hermes 无法确认手机已配对或收到了任何内容。'
+  },
   muteSoundsTitle: '静音界面提示音',
   muteSoundsDesc: '关闭自动完成、唤醒词和思考提示音、触感反馈以及系统通知声音。声音预览和语音回复仍会播放。',
   completionSoundTitle: '完成提示音',

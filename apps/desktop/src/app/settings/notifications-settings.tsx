@@ -36,9 +36,10 @@ import {
   setNativeNotifyKind
 } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
-import { type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
+import { connectionCanAlert, type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { alertRoute } from './alert-route'
 import { CONTROL_TEXT } from './constants'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview } from './settings-card'
@@ -116,7 +117,11 @@ function readPresence(): PresenceReadout {
   return age ? { kind: 'watching', ...age } : { kind: 'unsupported' }
 }
 
-function presenceDescription(readout: PresenceReadout, copy: NotificationSettingsTranslations['phonePresence'], locale: string) {
+function presenceDescription(
+  readout: PresenceReadout,
+  copy: NotificationSettingsTranslations['phonePresence'],
+  locale: string
+) {
   if (readout.kind !== 'watching') {
     return readout.kind === 'disconnected' ? copy.disconnected : copy.unsupported
   }
@@ -126,7 +131,9 @@ function presenceDescription(readout: PresenceReadout, copy: NotificationSetting
     return copy.watchingWindowNoInput
   }
 
-  return (readout.basis === 'system' ? copy.watchingComputer : copy.watchingWindow)(formatElapsed(readout.idleSeconds, locale))
+  return (readout.basis === 'system' ? copy.watchingComputer : copy.watchingWindow)(
+    formatElapsed(readout.idleSeconds, locale)
+  )
 }
 
 /** Read-only: what this window tells Hermes while a conversation is open in it, with the evidence it
@@ -158,6 +165,60 @@ function PhonePresenceRow() {
   )
 }
 
+/** After a test: where a real alert would land. The phone line never claims delivery. */
+function AlertRouteReport({ test }: { test: { sent: boolean } | null }) {
+  return test && <CurrentAlertRoute test={test} />
+}
+
+function CurrentAlertRoute({ test }: { test: { sent: boolean } }) {
+  const { t } = useI18n()
+
+  const report = useRef<HTMLDivElement>(null)
+  const gateway = useStore($gateway)
+  const { enabled } = useStore($nativeNotifyPrefs)
+  const [evidence, setEvidence] = useState(() => windowPresenceReporter()?.evidence())
+
+  useEffect(() => {
+    // The test button is at the end of the page. Reveal the new result without moving focus.
+    report.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [test])
+
+  useEffect(() => {
+    const refresh = () => setEvidence(windowPresenceReporter()?.evidence())
+    refresh()
+    const timer = setInterval(refresh, PRESENCE_READOUT_MS)
+    window.addEventListener('focus', refresh)
+    window.addEventListener('blur', refresh)
+    document.addEventListener('visibilitychange', refresh)
+
+    return () => {
+      clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+      window.removeEventListener('blur', refresh)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [gateway, test])
+
+  // Settings is not an open chat. A session-only backend receives no claim here.
+  const eligible =
+    gateway?.connectionState === 'open' &&
+    gateway.clientActivity &&
+    gateway.clientActivityConnection &&
+    connectionCanAlert()
+  const route = alertRoute({ alertsOn: enabled, presence: eligible ? evidence : undefined, shown: test.sent })
+
+  const copy = t.settings.notifications.route
+
+  return (
+    <div aria-label={copy.title} className="flex scroll-mb-4 flex-col gap-1" ref={report} role="status">
+      <Caption>{copy.desktop[route.desktop]}</Caption>
+      <Caption>
+        {copy.phone[route.phone]} {copy.phoneUnconfirmed}
+      </Caption>
+    </div>
+  )
+}
+
 interface NotificationsSettingsProps {
   subpage?: string
 }
@@ -171,6 +232,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
   const completionSoundVolume = useStore($completionSoundVolume)
   // Value the volume slider had when a key went down, so key-up previews only when that key moved it.
   const keyDownVolume = useRef<number | null>(null)
+  const [test, setTest] = useState<{ sent: boolean } | null>(null)
   const copy = t.settings.notifications
   const pages = useSettingsPagesCopy()
   const showAlerts = subpage === undefined || subpage === 'alerts'
@@ -186,7 +248,8 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
     }
 
     const ok = await sendTestNativeNotification(copy.testTitle, copy.testBody)
-    notify({ kind: ok ? 'info' : 'error', message: ok ? copy.testSent : copy.testUnsupported })
+    notify(ok ? { kind: 'info', message: copy.testSent } : { kind: 'error', message: copy.testUnsupported })
+    setTest({ sent: ok })
   }
 
   const renderKind = (kind: (typeof NATIVE_NOTIFICATION_KINDS)[number]) => (
@@ -214,6 +277,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
         {copy.test}
       </Button>
       <Caption>{copy.focusedHint}</Caption>
+      <AlertRouteReport test={test} />
     </div>
   )
 

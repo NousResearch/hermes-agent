@@ -103,7 +103,8 @@ def _(rid, params: dict) -> dict:
 
     try:
         return _ok(rid, {"routes": configured_routes_data_use(_load_cfg())})
-    except Exception as e:
+    except Exception as e:  # an unreadable config.yaml answers an error, never a guessed policy
+        logger.exception("privacy.data_use failed")
         return _err(rid, 5099, str(e))
 
 

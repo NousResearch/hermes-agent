@@ -522,11 +522,15 @@ impl ApprovalEngine {
     /// escalate to critical regardless of allow patterns. Code execution and
     /// browser evaluation are at least high risk, with snippet deny patterns and
     /// critical threats refusing execution even in Yolo mode. `write_file`,
-    /// `patch_file`, and `cronjob` are medium risk; `read_file`, `search_files`, and
+    /// `patch_file`, and `cronjob` are medium risk; `process_manage` gates
+    /// `write`/`submit` at high risk with shell deny/threat evaluation on `data`,
+    /// `kill`/`close` at medium risk, read-only actions at low risk, and
+    /// unknown/malformed actions at high risk; `read_file`, `search_files`, and
     /// `todo` are low risk; every unrecognized tool is medium risk.
     pub fn evaluate_tool(&self, tool_name: &str, args: &serde_json::Value) -> ApprovalDecision {
         match tool_name {
             "terminal" => self.evaluate_terminal(args),
+            "process_manage" => self.evaluate_process_manage(args),
             "code_execution" => self.evaluate_code_execution(args),
             "browser"
                 if args
@@ -554,6 +558,68 @@ impl ApprovalEngine {
             unknown => {
                 self.decide_by_risk(RiskLevel::Medium, format!("unrecognized tool '{unknown}'"))
             }
+        }
+    }
+
+    fn evaluate_process_manage(&self, args: &serde_json::Value) -> ApprovalDecision {
+        let action = match args.get("action") {
+            None => "list",
+            Some(action) => match action.as_str() {
+                Some(action) => action,
+                None => {
+                    return self.decide_by_risk(
+                        RiskLevel::High,
+                        "process_manage 'action' must be a supported string".to_owned(),
+                    );
+                }
+            },
+        };
+
+        match action {
+            "write" | "submit" => {
+                let Some(data) = args.get("data").and_then(serde_json::Value::as_str) else {
+                    return self.decide_by_risk(
+                        RiskLevel::High,
+                        format!("process_manage '{action}' requires a string 'data' argument"),
+                    );
+                };
+                self.evaluate_shell_payload(
+                    data,
+                    format!("process_manage '{action}' writes input to a running process"),
+                )
+            }
+            "kill" | "close" => {
+                if has_non_null_argument(args, "data") {
+                    self.decide_by_risk(
+                        RiskLevel::High,
+                        format!("process_manage '{action}' does not accept 'data'"),
+                    )
+                } else {
+                    self.decide_by_risk(
+                        RiskLevel::Medium,
+                        format!(
+                            "process_manage '{action}' terminates or removes a background process"
+                        ),
+                    )
+                }
+            }
+            "list" | "poll" | "log" | "wait" => {
+                if has_non_null_argument(args, "data") {
+                    self.decide_by_risk(
+                        RiskLevel::High,
+                        format!("process_manage '{action}' does not accept 'data'"),
+                    )
+                } else {
+                    self.decide_by_risk(
+                        RiskLevel::Low,
+                        format!("process_manage '{action}' only reads the caller's session"),
+                    )
+                }
+            }
+            _ => self.decide_by_risk(
+                RiskLevel::High,
+                format!("unknown process_manage action '{action}'"),
+            ),
         }
     }
 
@@ -685,6 +751,10 @@ impl ApprovalEngine {
     }
 
     fn evaluate_shell_code(&self, code: &str) -> ApprovalDecision {
+        self.evaluate_shell_payload(code, "code execution runs arbitrary shell code".to_owned())
+    }
+
+    fn evaluate_shell_payload(&self, code: &str, default_reason: String) -> ApprovalDecision {
         // Normalize backslash line continuations (`\\\n`) and line-spanning pipes (`|\n`)
         // so split payloads like `rm \\\n-rf /` or `curl ... |\n bash` cannot evade
         // deny patterns or built-in threat detection.
@@ -737,10 +807,7 @@ impl ApprovalEngine {
         if let Some((risk, reason)) = gated {
             return self.decide_by_risk(risk.max(RiskLevel::High), reason);
         }
-        self.decide_by_risk(
-            RiskLevel::High,
-            "code execution runs arbitrary shell code".to_owned(),
-        )
+        self.decide_by_risk(RiskLevel::High, default_reason)
     }
 
     /// Approve an additional regex pattern for the rest of this session.
@@ -5031,6 +5098,129 @@ mod tests {
         assert!(matches!(
             yolo.evaluate_command("forbidden"),
             ApprovalDecision::Deny { .. }
+        ));
+    }
+
+    #[test]
+    fn process_manage_enforces_action_risk_tiers_and_threat_rules() {
+        let safe = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Safe,
+            deny_patterns: vec!["^secret_cmd$".to_owned()],
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("safe engine: {error}"));
+        let smart = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Smart,
+            deny_patterns: vec!["^secret_cmd$".to_owned()],
+            ..ApprovalConfig::default()
+        })
+        .unwrap_or_else(|error| panic!("smart engine: {error}"));
+
+        for action in ["list", "poll", "log", "wait"] {
+            assert_eq!(
+                safe.evaluate_tool("process_manage", &serde_json::json!({"action": action})),
+                ApprovalDecision::Allow,
+                "action={action}"
+            );
+            assert!(matches!(
+                safe.evaluate_tool(
+                    "process_manage",
+                    &serde_json::json!({"action": action, "data": "injected"}),
+                ),
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::High,
+                    ..
+                }
+            ));
+        }
+        assert_eq!(
+            safe.evaluate_tool("process_manage", &serde_json::json!({})),
+            ApprovalDecision::Allow
+        );
+
+        for action in ["kill", "close"] {
+            assert!(matches!(
+                safe.evaluate_tool("process_manage", &serde_json::json!({"action": action})),
+                ApprovalDecision::RequireApproval {
+                    risk: RiskLevel::Medium,
+                    ..
+                }
+            ));
+        }
+
+        for action in ["write", "submit"] {
+            assert!(matches!(
+                safe.evaluate_tool(
+                    "process_manage",
+                    &serde_json::json!({"action": action, "data": "echo hi"}),
+                ),
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::High,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                smart.evaluate_tool(
+                    "process_manage",
+                    &serde_json::json!({"action": action, "data": "echo hi"}),
+                ),
+                ApprovalDecision::RequireApproval {
+                    risk: RiskLevel::High,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                smart.evaluate_tool(
+                    "process_manage",
+                    &serde_json::json!({"action": action, "data": "rm -rf /"}),
+                ),
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::Critical,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                smart.evaluate_tool(
+                    "process_manage",
+                    &serde_json::json!({"action": action, "data": "secret_cmd"}),
+                ),
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::Critical,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                safe.evaluate_tool("process_manage", &serde_json::json!({"action": action})),
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::High,
+                    ..
+                }
+            ));
+            assert!(matches!(
+                safe.evaluate_tool(
+                    "process_manage",
+                    &serde_json::json!({"action": action, "data": 123}),
+                ),
+                ApprovalDecision::Deny {
+                    risk: RiskLevel::High,
+                    ..
+                }
+            ));
+        }
+
+        assert!(matches!(
+            safe.evaluate_tool("process_manage", &serde_json::json!({"action": "bogus"})),
+            ApprovalDecision::Deny {
+                risk: RiskLevel::High,
+                ..
+            }
+        ));
+        assert!(matches!(
+            safe.evaluate_tool("process_manage", &serde_json::json!({"action": 42})),
+            ApprovalDecision::Deny {
+                risk: RiskLevel::High,
+                ..
+            }
         ));
     }
 }

@@ -1817,6 +1817,7 @@ impl AIAgent {
                                     | "memory"
                                     | "skills"
                                     | "delegate_task"
+                                    | "process_manage"
                             );
                         if downgrade_to_oneshot {
                             tracing::info!(
@@ -2020,7 +2021,13 @@ impl TerminalBackend for NullTerminal {
 fn tool_name_requires_per_call_approval(tool_name: &str) -> bool {
     matches!(
         tool_name,
-        "terminal" | "code_execution" | "cronjob" | "memory" | "skills" | "delegate_task"
+        "terminal"
+            | "process_manage"
+            | "code_execution"
+            | "cronjob"
+            | "memory"
+            | "skills"
+            | "delegate_task"
     )
 }
 
@@ -2480,5 +2487,13 @@ mod tests {
         let tools = agent.session_approved_tools.lock().unwrap();
         assert_eq!(tools.entries.len(), MAX_TRACKED_APPROVAL_SESSIONS);
         assert_eq!(tools.order.len(), MAX_TRACKED_APPROVAL_SESSIONS);
+    }
+
+    #[test]
+    fn process_manage_requires_per_call_approval() {
+        assert!(super::tool_name_requires_per_call_approval(
+            "process_manage"
+        ));
+        assert!(super::tool_name_requires_per_call_approval("terminal"));
     }
 }

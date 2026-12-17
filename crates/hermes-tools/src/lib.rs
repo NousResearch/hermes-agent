@@ -88,6 +88,7 @@ pub fn build_default_registry() -> ToolRegistry {
     registry.register(Arc::new(PatchFileTool::new()));
     registry.register(Arc::new(SearchFilesTool::new()));
     registry.register(Arc::new(TerminalTool::new()));
+    registry.register(Arc::new(ProcessManageTool::new()));
     registry.register(Arc::new(WebFetchTool::new()));
     registry.register(Arc::new(WebSearchTool::new(None)));
     registry.register(Arc::new(TodoTool::new()));
@@ -1726,6 +1727,7 @@ mod tests {
             ("patch_file", "filesystem"),
             ("search_files", "filesystem"),
             ("terminal", "terminal"),
+            ("process_manage", "terminal"),
             ("web_fetch", "web"),
             ("web_search", "web"),
             ("todo", "planning"),

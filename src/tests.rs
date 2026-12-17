@@ -287,7 +287,7 @@ mod cli_tests {
     async fn tools_list_exposes_native_tools_and_toolsets() {
         let home = tempdir().unwrap();
         let result = decoded(&invoke(&home, &["tools", "list"]).await);
-        assert_eq!(result["count"], 23);
+        assert_eq!(result["count"], 24);
         let tools = result["tools"].as_array().unwrap();
         for expected in [
             ("read_file", "filesystem"),
@@ -1549,14 +1549,14 @@ mod driver_tests {
             ]
         );
 
-        // Default config registers all 23 native tools across all toolsets.
+        // Default config registers all 24 native tools across all toolsets.
         let default_cfg = HermesConfig::default();
         default_cfg
             .save_atomic(&home.path().join("config.yaml"))
             .unwrap();
         let environment = Environment::load(&cli).unwrap();
         let runtime = environment.build_agent(&cli).await.unwrap();
-        assert_eq!(runtime.tool_names.len(), 23);
+        assert_eq!(runtime.tool_names.len(), 24);
         for expected in [
             "browser",
             "computer_use",

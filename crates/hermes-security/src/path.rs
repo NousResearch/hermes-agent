@@ -637,7 +637,7 @@ impl PathPolicy {
     }
 
     /// Bounded variant of [`PathPolicy::update_file_atomic`], rejecting an input
-    /// file larger than `max_bytes` before invoking `transform`.
+    /// or transformed output larger than `max_bytes`.
     pub fn update_file_atomic_bounded<F>(
         &self,
         path: &Path,
@@ -664,6 +664,12 @@ impl PathPolicy {
             // cannot recycle its inode number if the entry is unlinked concurrently.
             let updated = transform(&resolved, &original)?;
             let bytes_written = updated.len();
+            if u64::try_from(bytes_written).unwrap_or(u64::MAX) > max_bytes {
+                return Err(HermesError::Validation(format!(
+                    "write target '{}' exceeds the {max_bytes}-byte update limit",
+                    resolved.display()
+                )));
+            }
             write_temp_and_rename_at(
                 parent_fd,
                 &file_name,
@@ -698,6 +704,12 @@ impl PathPolicy {
             let original = read_update_contents(&file, &resolved, max_bytes)?;
             let updated = transform(&resolved, &original)?;
             let bytes_written = updated.len();
+            if u64::try_from(bytes_written).unwrap_or(u64::MAX) > max_bytes {
+                return Err(HermesError::Validation(format!(
+                    "write target '{}' exceeds the {max_bytes}-byte update limit",
+                    resolved.display()
+                )));
+            }
             atomic_write_fallback(&resolved, &updated, false)?;
             Ok((resolved, bytes_written))
         }

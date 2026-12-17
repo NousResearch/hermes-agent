@@ -13,12 +13,19 @@ use std::sync::Arc;
 
 use hermes_core::{HermesError, HermesResult, TerminalBackendKind};
 use hermes_security::{is_dangerous_env_key, validate_env_entry};
-use hermes_terminal::{ExecOutput, ExecRequest, MAX_TIMEOUT_SECS, PinnedCwd};
+use hermes_terminal::background::{
+    MAX_STDIN_WRITE_BYTES, MAX_WAIT_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, ProcessClose, ProcessLog,
+    ProcessPoll, ProcessWait, ProcessWrite,
+};
+use hermes_terminal::{ExecOutput, ExecRequest, MAX_TIMEOUT_SECS, PinnedCwd, ProcessState};
 use serde_json::{Value, json};
 
 use crate::trait_def::{Tool, ToolContext, ToolError, ToolResult};
 
 const HARD_MAX_OUTPUT_BYTES: usize = 1_048_576;
+
+/// Default bytes returned by one `process_manage` log slice.
+const DEFAULT_LOG_LIMIT: usize = 64 * 1024;
 
 /// Execute commands in the foreground or manage background processes.
 #[derive(Debug, Clone, Copy, Default)]
@@ -82,6 +89,11 @@ impl Tool for TerminalTool {
                 "id": {
                     "type": "string",
                     "description": "Background process identifier for 'bg_kill'."
+                },
+                "stdin": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Pipe stdin for 'bg_start' so 'process_manage' write/submit can send input (defaults to false)."
                 }
             },
             "additionalProperties": false
@@ -113,6 +125,362 @@ impl Tool for TerminalTool {
             ))
             .into()),
         }
+    }
+}
+
+/// Poll, inspect, feed, await, list, kill, or close session-owned background processes.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProcessManageTool;
+
+impl ProcessManageTool {
+    /// Create a `process_manage` tool.
+    pub const fn new() -> Self {
+        Self
+    }
+}
+
+#[async_trait::async_trait]
+impl Tool for ProcessManageTool {
+    fn name(&self) -> &str {
+        "process_manage"
+    }
+
+    fn description(&self) -> &str {
+        "Poll, log, wait for, write to, list, kill, or close background processes owned by the current session."
+    }
+
+    fn toolset(&self) -> &str {
+        "terminal"
+    }
+
+    fn parameters_schema(&self) -> Value {
+        json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["poll", "log", "wait", "write", "submit", "close", "list", "kill"],
+                    "default": "list",
+                    "description": "Process-management operation."
+                },
+                "session_id": {
+                    "type": "string",
+                    "description": "Optional session id; it must match the current session or the call is rejected."
+                },
+                "job_id": {
+                    "type": "string",
+                    "description": "Background process identifier."
+                },
+                "id": {
+                    "type": "string",
+                    "description": "Optional alias for 'job_id'."
+                },
+                "process_id": {
+                    "type": "string",
+                    "description": "Optional alias for 'job_id'."
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "default": 0,
+                    "description": "Byte offset for 'log'."
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "default": DEFAULT_LOG_LIMIT,
+                    "description": "Maximum bytes returned by 'log', capped at 64 KiB."
+                },
+                "timeout_ms": {
+                    "type": "integer",
+                    "minimum": MIN_WAIT_TIMEOUT_MS,
+                    "maximum": MAX_WAIT_TIMEOUT_MS,
+                    "default": MAX_WAIT_TIMEOUT_MS,
+                    "description": "Maximum wait in milliseconds; clamped to 100-30000."
+                },
+                "data": {
+                    "type": "string",
+                    "description": "UTF-8 data for 'write' or 'submit'; submit appends one newline. Capped at 64 KiB."
+                },
+                "close_stdin": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Close stdin after 'write' to deliver EOF."
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        validate_session_argument(&args, ctx)?;
+        let action = optional_string(&args, "action", "list")?;
+        if ctx.terminal.kind() != TerminalBackendKind::Local {
+            return Err(HermesError::Security(
+                "background processes are only supported on the local terminal backend; remote isolation backends cannot manage local host processes".to_owned(),
+            ));
+        }
+        match action.as_str() {
+            "poll" => poll_background(&args, ctx),
+            "log" => log_background(&args, ctx),
+            "wait" => wait_background(&args, ctx).await,
+            "write" => write_background(&args, ctx, false).await,
+            "submit" => write_background(&args, ctx, true).await,
+            "close" => close_background(&args, ctx),
+            "list" => list_managed_background(ctx),
+            "kill" => kill_managed_background(&args, ctx),
+            other => Err(ToolError::InvalidArguments(format!(
+                "unknown process_manage action '{other}'; expected poll, log, wait, write, submit, close, list, or kill"
+            ))
+            .into()),
+        }
+    }
+}
+
+/// Reject a caller-supplied session id unless it is the current session.
+fn validate_session_argument(args: &Value, ctx: &ToolContext) -> HermesResult<()> {
+    let Some(value) = args.get("session_id") else {
+        return Ok(());
+    };
+    let requested = value
+        .as_str()
+        .ok_or_else(|| ToolError::InvalidArguments("'session_id' must be a string".to_owned()))?;
+    if requested != ctx.session_id.as_str() {
+        return Err(HermesError::Security(
+            "process_manage is strictly session-scoped; a session cannot manage another session's background processes".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Resolve a job identifier from its documented aliases.
+fn process_job_id(args: &Value) -> Result<String, ToolError> {
+    for key in ["job_id", "id", "process_id"] {
+        if args.get(key).is_some() {
+            let id = required_string(args, key)?;
+            if id.trim().is_empty() {
+                return Err(ToolError::InvalidArguments(format!(
+                    "'{key}' must not be empty"
+                )));
+            }
+            return Ok(id);
+        }
+    }
+    Err(ToolError::InvalidArguments(
+        "'job_id' must be a string".to_owned(),
+    ))
+}
+
+fn poll_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+    let id = process_job_id(args)?;
+    let snapshot = ctx.bg_processes.poll(ctx.session_id.as_str(), &id)?;
+    Ok(render_poll(&snapshot))
+}
+
+fn log_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+    let id = process_job_id(args)?;
+    let offset = optional_usize(args, "offset")?.unwrap_or(0);
+    let limit = optional_usize(args, "limit")?.unwrap_or(DEFAULT_LOG_LIMIT);
+    if limit == 0 {
+        return Err(
+            ToolError::InvalidArguments("'limit' must be greater than zero".to_owned()).into(),
+        );
+    }
+    let snapshot = ctx
+        .bg_processes
+        .log(ctx.session_id.as_str(), &id, offset, limit)?;
+    Ok(render_log(&snapshot))
+}
+
+async fn wait_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+    let id = process_job_id(args)?;
+    let requested = optional_u64(args, "timeout_ms")?.unwrap_or(MAX_WAIT_TIMEOUT_MS);
+    let timeout_ms = requested.clamp(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS);
+    let snapshot = ctx
+        .bg_processes
+        .wait(ctx.session_id.as_str(), &id, timeout_ms)
+        .await?;
+    Ok(render_wait(&snapshot, timeout_ms))
+}
+
+async fn write_background(
+    args: &Value,
+    ctx: &ToolContext,
+    submit: bool,
+) -> HermesResult<ToolResult> {
+    let id = process_job_id(args)?;
+    let data = required_string(args, "data")?;
+    let close_stdin = optional_bool(args, "close_stdin", false)?;
+    let payload_len = data.len().saturating_add(usize::from(submit));
+    if payload_len > MAX_STDIN_WRITE_BYTES {
+        return Err(ToolError::InvalidArguments(format!(
+            "process stdin data exceeds the {MAX_STDIN_WRITE_BYTES}-byte limit"
+        ))
+        .into());
+    }
+    let payload = if submit { format!("{data}\n") } else { data };
+    let snapshot = ctx
+        .bg_processes
+        .write(ctx.session_id.as_str(), &id, &payload, close_stdin)
+        .await?;
+    Ok(render_write(&snapshot, submit))
+}
+
+fn close_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+    let id = process_job_id(args)?;
+    match ctx.bg_processes.close(ctx.session_id.as_str(), &id)? {
+        Some(outcome) => Ok(render_close(&outcome)),
+        None => Ok(ToolResult {
+            output: format!("background process '{id}' was not found"),
+            is_error: true,
+            metadata: json!({
+                "action": "close",
+                "id": id,
+                "removed": false
+            }),
+        }),
+    }
+}
+
+fn list_managed_background(ctx: &ToolContext) -> HermesResult<ToolResult> {
+    let processes = ctx.bg_processes.list_for_session(ctx.session_id.as_str());
+    let count = processes.len();
+    Ok(ToolResult {
+        output: serde_json::to_string_pretty(&processes)?,
+        is_error: false,
+        metadata: json!({
+            "action": "list",
+            "count": count
+        }),
+    })
+}
+
+fn kill_managed_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+    let id = process_job_id(args)?;
+    let killed = ctx
+        .bg_processes
+        .kill_for_session(&id, ctx.session_id.as_str())?;
+    let output = if killed {
+        format!("killed background process {id}")
+    } else {
+        format!("background process '{id}' was not running or was not found")
+    };
+    Ok(ToolResult {
+        output,
+        is_error: !killed,
+        metadata: json!({
+            "action": "kill",
+            "id": id,
+            "killed": killed
+        }),
+    })
+}
+
+fn render_poll(snapshot: &ProcessPoll) -> ToolResult {
+    ToolResult {
+        output: snapshot.output.clone(),
+        is_error: false,
+        metadata: json!({
+            "action": "poll",
+            "id": snapshot.id,
+            "state": process_state_name(snapshot.state),
+            "exit_code": snapshot.exit_code,
+            "output_bytes": snapshot.output_bytes,
+            "captured_bytes": snapshot.captured_bytes,
+            "captured_lines": snapshot.captured_lines,
+            "total_bytes": snapshot.total_bytes,
+            "capture_truncated": snapshot.capture_truncated,
+            "truncated": snapshot.capture_truncated
+        }),
+    }
+}
+
+fn render_log(snapshot: &ProcessLog) -> ToolResult {
+    ToolResult {
+        output: snapshot.output.clone(),
+        is_error: false,
+        metadata: json!({
+            "action": "log",
+            "id": snapshot.id,
+            "state": process_state_name(snapshot.state),
+            "exit_code": snapshot.exit_code,
+            "offset": snapshot.offset,
+            "limit": snapshot.limit,
+            "next_offset": snapshot.next_offset,
+            "captured_bytes": snapshot.captured_bytes,
+            "captured_lines": snapshot.captured_lines,
+            "total_bytes": snapshot.total_bytes,
+            "truncated": snapshot.truncated
+        }),
+    }
+}
+
+fn render_wait(snapshot: &ProcessWait, timeout_ms: u64) -> ToolResult {
+    ToolResult {
+        output: snapshot.output.clone(),
+        is_error: false,
+        metadata: json!({
+            "action": "wait",
+            "id": snapshot.id,
+            "state": process_state_name(snapshot.state),
+            "exit_code": snapshot.exit_code,
+            "timed_out": snapshot.timed_out,
+            "timeout_ms": timeout_ms,
+            "output_bytes": snapshot.output_bytes,
+            "captured_bytes": snapshot.captured_bytes,
+            "captured_lines": snapshot.captured_lines,
+            "total_bytes": snapshot.total_bytes,
+            "capture_truncated": snapshot.capture_truncated,
+            "truncated": snapshot.capture_truncated
+        }),
+    }
+}
+
+fn render_write(snapshot: &ProcessWrite, submitted: bool) -> ToolResult {
+    ToolResult {
+        output: format!(
+            "wrote {} bytes to background process {} stdin{}",
+            snapshot.bytes_written,
+            snapshot.id,
+            if snapshot.stdin_closed {
+                " and closed it"
+            } else {
+                ""
+            }
+        ),
+        is_error: false,
+        metadata: json!({
+            "action": if submitted { "submit" } else { "write" },
+            "id": snapshot.id,
+            "bytes_written": snapshot.bytes_written,
+            "stdin_closed": snapshot.stdin_closed,
+            "submitted": submitted
+        }),
+    }
+}
+
+fn render_close(outcome: &ProcessClose) -> ToolResult {
+    ToolResult {
+        output: format!("closed background process {}", outcome.id),
+        is_error: false,
+        metadata: json!({
+            "action": "close",
+            "id": outcome.id,
+            "state": process_state_name(outcome.state),
+            "was_running": outcome.was_running,
+            "killed": outcome.killed,
+            "removed": true
+        }),
+    }
+}
+
+const fn process_state_name(state: ProcessState) -> &'static str {
+    match state {
+        ProcessState::Running => "running",
+        ProcessState::Exited { .. } => "exited",
+        ProcessState::TimedOut => "timed_out",
+        ProcessState::Killed => "killed",
     }
 }
 
@@ -186,16 +554,20 @@ fn start_background(args: &Value, ctx: &ToolContext) -> HermesResult<ToolResult>
             .default_max_output_bytes()
             .min(terminal_output_cap),
     };
+    let pipe_stdin = optional_bool(args, "stdin", false)?;
     let request = build_request(args, ctx, limits)?;
-    let id = ctx
-        .bg_processes
-        .spawn_for_session(request, ctx.session_id.as_str())?;
+    let id = ctx.bg_processes.spawn_for_session_with_stdin(
+        request,
+        ctx.session_id.as_str(),
+        pipe_stdin,
+    )?;
     Ok(ToolResult {
         output: format!("started background process {id}"),
         is_error: false,
         metadata: json!({
             "action": "bg_start",
-            "id": id
+            "id": id,
+            "stdin": pipe_stdin
         }),
     })
 }
@@ -448,6 +820,16 @@ fn optional_usize(args: &Value, key: &str) -> Result<Option<usize>, ToolError> {
         .map_err(|_| ToolError::InvalidArguments(format!("'{key}' is too large for this platform")))
 }
 
+/// Extract an optional boolean field, falling back to `default`.
+fn optional_bool(args: &Value, key: &str, default: bool) -> Result<bool, ToolError> {
+    if args.get(key).is_none_or(Value::is_null) {
+        return Ok(default);
+    }
+    args.get(key)
+        .and_then(Value::as_bool)
+        .ok_or_else(|| ToolError::InvalidArguments(format!("'{key}' must be a boolean")))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -468,7 +850,7 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{HARD_MAX_OUTPUT_BYTES, TerminalTool};
+    use super::{HARD_MAX_OUTPUT_BYTES, ProcessManageTool, TerminalTool};
     use crate::trait_def::{Tool, ToolContext};
 
     struct StubTerminal {
@@ -813,5 +1195,178 @@ mod tests {
             .expect("broadcast closed");
         assert_eq!(sleep_event.id, sleeper_id);
         assert_eq!(sleep_event.state, hermes_terminal::ProcessState::TimedOut);
+    }
+
+    #[tokio::test]
+    async fn process_manage_write_submit_poll_log_close_roundtrip_is_session_scoped() {
+        let dir = TempDir::new().unwrap();
+        let stub = Arc::new(StubTerminal::new(
+            TerminalBackendKind::Local,
+            15,
+            Some(8192),
+        ));
+        let ctx = make_context(dir.path(), stub);
+        let started = TerminalTool::new()
+            .execute(
+                json!({"action": "bg_start", "command": "cat", "stdin": true}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let id = started.metadata["id"].as_str().unwrap().to_owned();
+        let manager = ProcessManageTool::new();
+
+        let written = manager
+            .execute(
+                json!({"action": "write", "job_id": id, "data": "hello"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(written.metadata["bytes_written"], 5);
+        let submitted = manager
+            .execute(
+                json!({"action": "submit", "job_id": id, "data": "world"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(submitted.metadata["bytes_written"], 6);
+        assert_eq!(submitted.metadata["submitted"], true);
+
+        let mut polled_output = String::new();
+        let mut polled_state = None;
+        for _ in 0..20 {
+            let polled = manager
+                .execute(json!({"action": "poll", "job_id": id}), &ctx)
+                .await
+                .unwrap();
+            polled_output.push_str(&polled.output);
+            polled_state = Some(
+                polled.metadata["state"]
+                    .as_str()
+                    .unwrap_or("unknown")
+                    .to_owned(),
+            );
+            if polled_output.contains("helloworld") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(polled_state.as_deref(), Some("running"));
+        assert!(
+            polled_output.contains("helloworld"),
+            "poll output was {polled_output:?}"
+        );
+        let logged = manager
+            .execute(
+                json!({"action": "log", "job_id": id, "offset": 0, "limit": 1024}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert!(logged.output.contains("helloworld"));
+
+        let mut other = make_context(
+            dir.path(),
+            Arc::new(StubTerminal::new(
+                TerminalBackendKind::Local,
+                15,
+                Some(8192),
+            )),
+        );
+        other.session_id = SessionId("other-session".to_owned());
+        other.bg_processes = Arc::clone(&ctx.bg_processes);
+        for args in [
+            json!({"action": "poll", "job_id": id}),
+            json!({"action": "log", "job_id": id}),
+            json!({"action": "write", "job_id": id, "data": "stolen"}),
+            json!({"action": "submit", "job_id": id, "data": "stolen"}),
+            json!({"action": "wait", "job_id": id, "timeout_ms": 100}),
+            json!({"action": "close", "job_id": id}),
+            json!({"action": "kill", "job_id": id}),
+        ] {
+            match manager.execute(args, &other).await {
+                Ok(result) => assert!(result.is_error, "cross-session access succeeded"),
+                Err(error) => assert!(
+                    matches!(
+                        &error,
+                        HermesError::Security(_)
+                            | HermesError::Validation(_)
+                            | HermesError::Tool(_)
+                    ),
+                    "unexpected cross-session error: {error}"
+                ),
+            }
+        }
+        let spoofed = manager
+            .execute(
+                json!({"action": "poll", "job_id": id, "session_id": "other-session"}),
+                &ctx,
+            )
+            .await;
+        assert!(matches!(spoofed, Err(HermesError::Security(_))));
+        assert!(
+            ctx.bg_processes
+                .get_for_session(&id, ctx.session_id.as_str())
+                .is_some()
+        );
+
+        let killed = manager
+            .execute(json!({"action": "kill", "job_id": id}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(killed.metadata["killed"], true);
+        let closed = manager
+            .execute(json!({"action": "close", "job_id": id}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(closed.metadata["removed"], true);
+        assert!(
+            manager
+                .execute(json!({"action": "poll", "job_id": id}), &ctx)
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn process_manage_wait_returns_exit_code_and_bounded_output() {
+        let dir = TempDir::new().unwrap();
+        let stub = Arc::new(StubTerminal::new(
+            TerminalBackendKind::Local,
+            15,
+            Some(8192),
+        ));
+        let ctx = make_context(dir.path(), stub);
+        let started = TerminalTool::new()
+            .execute(
+                json!({"action": "bg_start", "command": "printf waited"}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        let id = started.metadata["id"].as_str().unwrap().to_owned();
+        let manager = ProcessManageTool::new();
+
+        let waited = manager
+            .execute(
+                json!({"action": "wait", "job_id": id, "timeout_ms": 5_000}),
+                &ctx,
+            )
+            .await
+            .unwrap();
+        assert_eq!(waited.metadata["state"], "exited");
+        assert_eq!(waited.metadata["exit_code"], 0);
+        assert_eq!(waited.metadata["timed_out"], false);
+        assert!(waited.output.contains("waited"));
+        assert!(waited.output.len() <= 64 * 1024);
+
+        let closed = manager
+            .execute(json!({"action": "close", "job_id": id}), &ctx)
+            .await
+            .unwrap();
+        assert_eq!(closed.metadata["was_running"], false);
+        assert_eq!(closed.metadata["removed"], true);
     }
 }

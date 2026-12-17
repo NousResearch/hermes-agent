@@ -51,6 +51,7 @@ const MCP_STDIO_INHERITED_ENV: &[&str] = &[
 
 const RESERVED_BUILTIN_TOOL_NAMES: &[&str] = &[
     "terminal",
+    "process_manage",
     "code_execution",
     "browser",
     "read_file",
@@ -2342,6 +2343,7 @@ mod tests {
             "   ",
             "terminal",
             "Terminal",
+            "process_manage",
             "web_search",
             "delegate_task",
             "computer_use",

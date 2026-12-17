@@ -930,6 +930,11 @@ mod tests {
                 serde_json::json!({"task": "one"}),
                 serde_json::json!({"task": "two"}),
             ),
+            (
+                "process_manage",
+                serde_json::json!({"action": "kill", "job_id": "job-1"}),
+                serde_json::json!({"action": "write", "job_id": "job-1", "data": "echo hi"}),
+            ),
         ] {
             assert_dynamic_execution_needs_approval_for_every_payload(tool_name, first, second)
                 .await;

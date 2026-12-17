@@ -4,18 +4,21 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
+use std::sync::{
+    Arc, Mutex as StdMutex, RwLock as StdRwLock, RwLockWriteGuard as StdRwLockWriteGuard,
+};
 use std::time::{Duration, Instant};
 
 use chrono::Utc;
-use hermes_core::{HermesResult, SecretScope};
-use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use hermes_core::{HermesError, HermesResult, SecretScope};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex, Notify, RwLock, broadcast};
 
 use crate::bounded::try_build_clean_env;
 use crate::local::{
     ChildCleanupGuard, DEFAULT_MAX_OUTPUT_BYTES, MAX_TIMEOUT_SECS, OutputStream, RedactScopes,
-    SharedOutput, char_preview, duration_millis, read_stream, resolve_spawn_cwd,
+    SharedOutput, char_preview, duration_millis, resolve_spawn_cwd,
 };
 use crate::process_group::kill_optional_process_group;
 use crate::types::{
@@ -44,8 +47,127 @@ pub const MAX_CONCURRENT_RUNNING: usize = 16;
 /// Maximum running processes owned by one session.
 pub const MAX_CONCURRENT_RUNNING_PER_SESSION: usize = 4;
 
+/// Maximum bytes accepted by one background stdin write.
+pub const MAX_STDIN_WRITE_BYTES: usize = 64 * 1024;
+
+/// Maximum time spent acquiring stdin and flushing one write to a background child.
+const STDIN_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Minimum timeout accepted by [`BackgroundProcessRegistry::wait`] in milliseconds.
+pub const MIN_WAIT_TIMEOUT_MS: u64 = 100;
+
+/// Maximum timeout accepted by [`BackgroundProcessRegistry::wait`] in milliseconds.
+pub const MAX_WAIT_TIMEOUT_MS: u64 = 30_000;
+
+/// Maximum captured output retained per background process for polling and logs.
+const CAPTURE_MAX_BYTES: usize = 64 * 1024;
+
+/// Maximum bytes returned by one log slice.
+const MAX_LOG_SLICE_BYTES: usize = 64 * 1024;
+
 /// Owner used by the legacy unscoped API.
 const LEGACY_SESSION_ID: &str = "";
+
+/// Snapshot returned by [`BackgroundProcessRegistry::poll`].
+#[derive(Debug, Clone)]
+pub struct ProcessPoll {
+    /// Process identifier.
+    pub id: String,
+    /// Current lifecycle state.
+    pub state: ProcessState,
+    /// Exit code when the process exited normally.
+    pub exit_code: Option<i32>,
+    /// Redacted output captured since the previous poll.
+    pub output: String,
+    /// Number of bytes in `output`.
+    pub output_bytes: usize,
+    /// Number of raw captured bytes retained for this process.
+    pub captured_bytes: usize,
+    /// Number of complete or partial lines in the retained capture.
+    pub captured_lines: usize,
+    /// Total raw bytes observed, including bytes discarded past the capture bound.
+    pub total_bytes: u64,
+    /// Whether output was discarded or a partial line is still buffered.
+    pub capture_truncated: bool,
+}
+
+/// Snapshot returned by [`BackgroundProcessRegistry::log`].
+#[derive(Debug, Clone)]
+pub struct ProcessLog {
+    /// Process identifier.
+    pub id: String,
+    /// Current lifecycle state.
+    pub state: ProcessState,
+    /// Exit code when the process exited normally.
+    pub exit_code: Option<i32>,
+    /// Redacted log slice.
+    pub output: String,
+    /// Byte offset applied to the redacted captured output.
+    pub offset: usize,
+    /// Requested byte limit before bounding.
+    pub limit: usize,
+    /// Offset to request next, when more captured output remains.
+    pub next_offset: Option<usize>,
+    /// Number of raw captured bytes retained for this process.
+    pub captured_bytes: usize,
+    /// Number of complete or partial lines in the retained capture.
+    pub captured_lines: usize,
+    /// Total raw bytes observed, including bytes discarded past the capture bound.
+    pub total_bytes: u64,
+    /// Whether the capture or returned slice was shortened.
+    pub truncated: bool,
+}
+
+/// Snapshot returned by [`BackgroundProcessRegistry::wait`].
+#[derive(Debug, Clone)]
+pub struct ProcessWait {
+    /// Process identifier.
+    pub id: String,
+    /// Lifecycle state at return time.
+    pub state: ProcessState,
+    /// Exit code when the process exited normally.
+    pub exit_code: Option<i32>,
+    /// Whether the wait deadline elapsed before the process finished.
+    pub timed_out: bool,
+    /// Redacted captured output, bounded to the per-process capture limit.
+    pub output: String,
+    /// Number of bytes in `output`.
+    pub output_bytes: usize,
+    /// Number of raw captured bytes retained for this process.
+    pub captured_bytes: usize,
+    /// Number of complete or partial lines in the retained capture.
+    pub captured_lines: usize,
+    /// Total raw bytes observed, including bytes discarded past the capture bound.
+    pub total_bytes: u64,
+    /// Whether output was discarded past the capture bound.
+    pub capture_truncated: bool,
+}
+
+/// Result returned by [`BackgroundProcessRegistry::write`].
+#[derive(Debug, Clone)]
+pub struct ProcessWrite {
+    /// Process identifier.
+    pub id: String,
+    /// Number of bytes accepted by the child's stdin pipe.
+    pub bytes_written: usize,
+    /// Whether the write closed stdin and delivered EOF.
+    pub stdin_closed: bool,
+}
+
+/// Result returned by [`BackgroundProcessRegistry::close`].
+#[derive(Debug, Clone)]
+pub struct ProcessClose {
+    /// Process identifier.
+    pub id: String,
+    /// State observed when the process was removed from the registry.
+    pub state: ProcessState,
+    /// Whether the process was still running and received a termination signal.
+    pub was_running: bool,
+    /// Whether a termination signal was newly delivered.
+    pub killed: bool,
+}
+
+type CaptureMap = BTreeMap<String, Arc<StdMutex<JobCapture>>>;
 
 /// Registry managing long-running background shell processes.
 pub struct BackgroundProcessRegistry {
@@ -54,6 +176,7 @@ pub struct BackgroundProcessRegistry {
     /// Synchronous mirror backing the lock-free-in-async-context `list`/`get` API.
     sync_snapshot: Arc<StdRwLock<BTreeMap<String, BackgroundProcessInfo>>>,
     controls: Arc<StdMutex<BTreeMap<String, Arc<KillControl>>>>,
+    captures: Arc<StdMutex<CaptureMap>>,
     completions: broadcast::Sender<ProcessCompletionEvent>,
     default_cwd: PathBuf,
     default_timeout_secs: u64,
@@ -74,6 +197,7 @@ impl BackgroundProcessRegistry {
             infos: Arc::new(RwLock::new(BTreeMap::new())),
             sync_snapshot: Arc::new(StdRwLock::new(BTreeMap::new())),
             controls: Arc::new(StdMutex::new(BTreeMap::new())),
+            captures: Arc::new(StdMutex::new(BTreeMap::new())),
             completions,
             default_cwd: default_cwd.into(),
             default_timeout_secs: DEFAULT_BG_TIMEOUT_SECS,
@@ -113,8 +237,18 @@ impl BackgroundProcessRegistry {
         self.spawn_for_session(req, LEGACY_SESSION_ID)
     }
 
-    /// Spawn a background shell process owned by `session_id`.
+    /// Spawn a background shell process owned by `session_id` with stdin redirected to null.
     pub fn spawn_for_session(&self, req: ExecRequest, session_id: &str) -> HermesResult<String> {
+        self.spawn_for_session_with_stdin(req, session_id, false)
+    }
+
+    /// Spawn a background shell process owned by `session_id`, optionally piping stdin.
+    pub fn spawn_for_session_with_stdin(
+        &self,
+        req: ExecRequest,
+        session_id: &str,
+        pipe_stdin: bool,
+    ) -> HermesResult<String> {
         let ExecRequest {
             command,
             cwd,
@@ -130,7 +264,6 @@ impl BackgroundProcessRegistry {
             )
             .into());
         }
-
         let cwd = cwd.unwrap_or_else(|| self.default_cwd.clone());
         if cwd_fd.is_none() && !cwd.is_dir() {
             return Err(TerminalErr::InvalidRequest(format!(
@@ -162,66 +295,103 @@ impl BackgroundProcessRegistry {
             command = %char_preview(&redacted_command, 256),
             cwd = %secrets.redact(&cwd.display().to_string()),
             timeout_secs,
+            pipe_stdin,
             "spawning background process"
         );
 
-        let mut snapshot = self.sync_snapshot.write().map_err(|_| {
+        let snapshot = self.sync_snapshot.write().map_err(|_| {
             TerminalErr::Backend("background registry lock was unavailable during spawn".to_owned())
         })?;
         enforce_running_cap(&snapshot, session_id)?;
 
-        let mut child =
-            spawn_background_child(&command, &cwd, cwd_fd.as_ref(), &env).inspect_err(|error| {
-                tracing::warn!(
-                    process_id = %id,
-                    error = %secrets.redact(&error.to_string()),
-                    "failed to spawn background process"
-                );
-            })?;
+        let mut child = spawn_background_child(&command, &cwd, cwd_fd.as_ref(), &env, pipe_stdin)
+            .inspect_err(|error| {
+            tracing::warn!(
+                process_id = %id,
+                error = %secrets.redact(&error.to_string()),
+                "failed to spawn background process"
+            );
+        })?;
         drop(cwd_fd);
         drop(command);
         let pgid = child.id();
+        let (stdout, stderr, stdin) = take_child_pipes(&mut child, pgid, pipe_stdin)?;
 
-        let Some(stdout) = child.stdout.take() else {
-            cleanup_failed_spawn(&mut child, pgid);
+        self.register_spawned_child(
+            &runtime,
+            snapshot,
+            SpawnedChild {
+                id: id.clone(),
+                session_id: session_id.to_owned(),
+                command: redacted_command,
+                cwd,
+                started_at,
+                started,
+                timeout_secs,
+                max_output_bytes,
+                secrets,
+                child,
+                pgid,
+                stdout,
+                stderr,
+                stdin,
+                stdin_piped: pipe_stdin,
+            },
+        )?;
+        Ok(id)
+    }
+
+    fn register_spawned_child(
+        &self,
+        runtime: &tokio::runtime::Handle,
+        mut snapshot: StdRwLockWriteGuard<'_, BTreeMap<String, BackgroundProcessInfo>>,
+        mut spawned: SpawnedChild,
+    ) -> HermesResult<()> {
+        let capture = Arc::new(StdMutex::new(JobCapture::new(
+            spawned.secrets.clone(),
+            spawned.max_output_bytes.min(CAPTURE_MAX_BYTES),
+        )));
+        if let Ok(mut captures) = self.captures.lock() {
+            captures.insert(spawned.id.clone(), Arc::clone(&capture));
+        } else {
+            cleanup_failed_spawn(&mut spawned.child, spawned.pgid);
             return Err(TerminalErr::Backend(
-                "background stdout pipe was not available".to_owned(),
+                "background capture lock was unavailable during spawn".to_owned(),
             )
             .into());
-        };
-        let Some(stderr) = child.stderr.take() else {
-            cleanup_failed_spawn(&mut child, pgid);
-            return Err(TerminalErr::Backend(
-                "background stderr pipe was not available".to_owned(),
-            )
-            .into());
-        };
+        }
 
         let info = BackgroundProcessInfo {
-            id: id.clone(),
-            session_id: session_id.to_owned(),
-            command: redacted_command.clone(),
-            cwd,
+            id: spawned.id.clone(),
+            session_id: spawned.session_id,
+            command: spawned.command.clone(),
+            cwd: spawned.cwd,
             state: ProcessState::Running,
-            started_at,
+            started_at: spawned.started_at,
             finished_at: None,
             output_preview: String::new(),
         };
-        snapshot.insert(id.clone(), info.clone());
+        snapshot.insert(spawned.id.clone(), info.clone());
         evict_finished_records(&mut snapshot);
+        prune_captures(&self.captures, &snapshot);
         drop(snapshot);
 
         let control = Arc::new(KillControl {
             notify: Notify::new(),
             kill_requested: AtomicBool::new(false),
-            pgid: StdMutex::new(pgid),
+            pgid: StdMutex::new(spawned.pgid),
+            stdin: Mutex::new(spawned.stdin),
+            stdin_piped: spawned.stdin_piped,
         });
         if let Ok(mut controls) = self.controls.lock() {
-            controls.insert(id.clone(), Arc::clone(&control));
+            controls.insert(spawned.id.clone(), Arc::clone(&control));
         } else {
-            cleanup_failed_spawn(&mut child, pgid);
+            cleanup_failed_spawn(&mut spawned.child, spawned.pgid);
             if let Ok(mut snapshot) = self.sync_snapshot.write() {
-                snapshot.remove(&id);
+                snapshot.remove(&spawned.id);
+            }
+            if let Ok(mut captures) = self.captures.lock() {
+                captures.remove(&spawned.id);
             }
             return Err(TerminalErr::Backend(
                 "background control lock was unavailable during spawn".to_owned(),
@@ -229,22 +399,27 @@ impl BackgroundProcessRegistry {
             .into());
         }
 
+        let map_id = spawned.id.clone();
         let context = MonitorContext {
-            id: id.clone(),
-            pgid,
-            command: redacted_command,
-            started,
-            timeout_secs,
-            max_output_bytes,
-            secrets,
+            id: spawned.id,
+            pgid: spawned.pgid,
+            command: spawned.command,
+            started: spawned.started,
+            timeout_secs: spawned.timeout_secs,
+            max_output_bytes: spawned.max_output_bytes,
+            secrets: spawned.secrets,
             infos: Arc::clone(&self.infos),
             sync_snapshot: Arc::clone(&self.sync_snapshot),
             controls: Arc::clone(&self.controls),
+            captures: Arc::clone(&self.captures),
             completions: self.completions.clone(),
             control,
+            capture,
         };
         let infos = Arc::clone(&self.infos);
-        let map_id = id.clone();
+        let child = spawned.child;
+        let stdout = spawned.stdout;
+        let stderr = spawned.stderr;
         runtime.spawn(async move {
             {
                 let mut guard = infos.write().await;
@@ -253,7 +428,7 @@ impl BackgroundProcessRegistry {
             }
             monitor_process(child, stdout, stderr, context).await;
         });
-        Ok(id)
+        Ok(())
     }
 
     /// List snapshots of all known processes in start-time order.
@@ -307,6 +482,308 @@ impl BackgroundProcessRegistry {
             return Ok(false);
         }
         self.kill(id)
+    }
+
+    /// Return redacted output captured since the previous poll.
+    ///
+    /// Only `session_id` may inspect the job. While the process is running,
+    /// output is released at complete-line boundaries so a credential split
+    /// across two pipe reads is redacted as one unit before being returned.
+    pub fn poll(&self, session_id: &str, job_id: &str) -> HermesResult<ProcessPoll> {
+        let info = self.owned_info(session_id, job_id)?;
+        let capture = self.capture(job_id)?;
+        let finished = is_finished(info.state);
+        let mut guard = capture
+            .lock()
+            .map_err(|_| TerminalErr::Backend("background capture lock was poisoned".to_owned()))?;
+        let (output, _raw_bytes, _truncated) = guard.take_unread(finished);
+        let output_bytes = output.len();
+        let capture_truncated = guard.truncated || guard.has_pending_output();
+        Ok(ProcessPoll {
+            id: info.id,
+            state: info.state,
+            exit_code: exit_code(info.state),
+            output,
+            output_bytes,
+            captured_bytes: guard.captured_bytes(),
+            captured_lines: guard.captured_lines(),
+            total_bytes: guard.total_bytes,
+            capture_truncated,
+        })
+    }
+
+    /// Return a bounded slice of redacted captured output.
+    ///
+    /// `offset` and `limit` address the redacted captured byte stream. While the
+    /// process is running, an incomplete trailing line is withheld so secrets
+    /// split across pipe reads are redacted as one unit before being returned.
+    /// Only `session_id` may inspect the job.
+    pub fn log(
+        &self,
+        session_id: &str,
+        job_id: &str,
+        offset: usize,
+        limit: usize,
+    ) -> HermesResult<ProcessLog> {
+        if limit == 0 {
+            return Err(TerminalErr::InvalidRequest(
+                "log limit must be greater than zero".to_owned(),
+            )
+            .into());
+        }
+        let info = self.owned_info(session_id, job_id)?;
+        let capture = self.capture(job_id)?;
+        let finished = is_finished(info.state);
+        let guard = capture
+            .lock()
+            .map_err(|_| TerminalErr::Backend("background capture lock was poisoned".to_owned()))?;
+        let redacted = guard.redacted_text(finished);
+        let total = redacted.len();
+        let mut start = offset.min(total);
+        while start < total && !redacted.is_char_boundary(start) {
+            start = start.saturating_add(1);
+        }
+        let bounded_limit = limit.min(MAX_LOG_SLICE_BYTES);
+        let mut end = start.saturating_add(bounded_limit).min(total);
+        while end > start && !redacted.is_char_boundary(end) {
+            end = end.saturating_sub(1);
+        }
+        if end == start && start < total {
+            end = start.saturating_add(1);
+            while end < total && !redacted.is_char_boundary(end) {
+                end = end.saturating_add(1);
+            }
+        }
+        let truncated =
+            guard.truncated || end < total || guard.has_incomplete_trailing_line(finished);
+        Ok(ProcessLog {
+            id: info.id,
+            state: info.state,
+            exit_code: exit_code(info.state),
+            output: redacted[start..end].to_owned(),
+            offset: start,
+            limit,
+            next_offset: (end < total).then_some(end),
+            captured_bytes: guard.captured_bytes(),
+            captured_lines: guard.captured_lines(),
+            total_bytes: guard.total_bytes,
+            truncated,
+        })
+    }
+
+    /// Await process exit for at most `timeout_ms`, clamped to 100–30,000 ms.
+    ///
+    /// No registry mutex is held across an `.await`; completion is observed by
+    /// checking the session-scoped snapshot and waiting on the completion
+    /// broadcast. Only `session_id` may observe the job.
+    pub async fn wait(
+        &self,
+        session_id: &str,
+        job_id: &str,
+        timeout_ms: u64,
+    ) -> HermesResult<ProcessWait> {
+        let timeout =
+            Duration::from_millis(timeout_ms.clamp(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS));
+        let deadline = Instant::now() + timeout;
+        let mut receiver = self.subscribe();
+        loop {
+            let info = self.owned_info(session_id, job_id)?;
+            if is_finished(info.state) {
+                return self.wait_snapshot(info, false);
+            }
+            let remaining = match deadline.checked_duration_since(Instant::now()) {
+                Some(remaining) if !remaining.is_zero() => remaining,
+                _ => return self.wait_snapshot(info, true),
+            };
+            match tokio::time::timeout(remaining, receiver.recv()).await {
+                Ok(Ok(event)) if event.id == job_id => {}
+                Ok(Ok(_) | Err(broadcast::error::RecvError::Lagged(_))) => {}
+                Ok(Err(broadcast::error::RecvError::Closed)) => {
+                    tokio::task::yield_now().await;
+                }
+                Err(_) => return self.wait_snapshot(info, true),
+            }
+        }
+    }
+
+    /// Write bounded UTF-8 bytes to the child's stdin pipe.
+    ///
+    /// Returns a clear error when the job is not owned by `session_id`, has
+    /// already exited, or its stdin has been closed. When `close_stdin` is
+    /// `true`, stdin is dropped after the write to deliver EOF.
+    pub async fn write(
+        &self,
+        session_id: &str,
+        job_id: &str,
+        data: &str,
+        close_stdin: bool,
+    ) -> HermesResult<ProcessWrite> {
+        if data.len() > MAX_STDIN_WRITE_BYTES {
+            return Err(TerminalErr::InvalidRequest(format!(
+                "stdin write exceeds the {MAX_STDIN_WRITE_BYTES}-byte limit"
+            ))
+            .into());
+        }
+        let info = self.owned_info(session_id, job_id)?;
+        if is_finished(info.state) {
+            return Err(TerminalErr::InvalidRequest(format!(
+                "background process '{job_id}' has already completed; stdin is closed"
+            ))
+            .into());
+        }
+        let control = {
+            let controls = self.controls.lock().map_err(|_| {
+                TerminalErr::Backend("background control lock was poisoned".to_owned())
+            })?;
+            controls.get(job_id).cloned()
+        }
+        .ok_or_else(|| {
+            TerminalErr::InvalidRequest(format!(
+                "stdin is not available for background process '{job_id}'"
+            ))
+        })?;
+        if !control.stdin_piped {
+            return Err(TerminalErr::InvalidRequest(format!(
+                "stdin was not piped for background process '{job_id}'; start it with 'stdin: true'"
+            ))
+            .into());
+        }
+        let write_result = tokio::time::timeout(STDIN_WRITE_TIMEOUT, async {
+            let mut guard = control.stdin.lock().await;
+            let Some(stdin) = guard.as_mut() else {
+                return Err(TerminalErr::InvalidRequest(format!(
+                    "stdin for background process '{job_id}' is already closed"
+                ))
+                .into());
+            };
+            if let Err(error) = stdin.write_all(data.as_bytes()).await {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    guard.take();
+                    return Err(TerminalErr::InvalidRequest(format!(
+                        "stdin for background process '{job_id}' is closed"
+                    ))
+                    .into());
+                }
+                return Err(TerminalErr::Io(error).into());
+            }
+            if let Err(error) = stdin.flush().await {
+                if error.kind() == std::io::ErrorKind::BrokenPipe {
+                    guard.take();
+                    return Err(TerminalErr::InvalidRequest(format!(
+                        "stdin for background process '{job_id}' is closed"
+                    ))
+                    .into());
+                }
+                return Err(TerminalErr::Io(error).into());
+            }
+            let mut closed = false;
+            if close_stdin {
+                guard.take();
+                closed = true;
+            }
+            Ok::<bool, HermesError>(closed)
+        })
+        .await;
+        let closed = match write_result {
+            Ok(inner) => inner?,
+            Err(_) => {
+                return Err(TerminalErr::Io(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    format!("timed out writing to stdin of background process '{job_id}'"),
+                ))
+                .into());
+            }
+        };
+        Ok(ProcessWrite {
+            id: info.id,
+            bytes_written: data.len(),
+            stdin_closed: closed,
+        })
+    }
+
+    /// Terminate a running job and remove it from the registry.
+    ///
+    /// Returns `None` when the identifier is unknown or owned by another
+    /// session, making cross-session probes indistinguishable from missing ids.
+    pub fn close(&self, session_id: &str, job_id: &str) -> HermesResult<Option<ProcessClose>> {
+        let Some(info) = self.get_for_session(job_id, session_id) else {
+            return Ok(None);
+        };
+        let was_running = info.state == ProcessState::Running;
+        let killed = if was_running {
+            self.kill(job_id)?
+        } else {
+            false
+        };
+        if let Ok(mut snapshot) = self.sync_snapshot.write() {
+            snapshot.remove(job_id);
+        }
+        if let Ok(mut infos) = self.infos.try_write() {
+            infos.remove(job_id);
+        }
+        if let Ok(mut controls) = self.controls.lock()
+            && let Some(control) = controls.remove(job_id)
+            && let Ok(mut stdin) = control.stdin.try_lock()
+        {
+            stdin.take();
+        }
+        if let Ok(mut captures) = self.captures.lock() {
+            captures.remove(job_id);
+        }
+        Ok(Some(ProcessClose {
+            id: info.id,
+            state: info.state,
+            was_running,
+            killed,
+        }))
+    }
+
+    /// Resolve an owned snapshot or return a session-neutral not-found error.
+    fn owned_info(&self, session_id: &str, job_id: &str) -> HermesResult<BackgroundProcessInfo> {
+        self.get_for_session(job_id, session_id)
+            .ok_or_else(|| not_found_error(job_id).into())
+    }
+
+    /// Clone the capture handle for an existing job.
+    fn capture(&self, job_id: &str) -> HermesResult<Arc<StdMutex<JobCapture>>> {
+        let captures = self
+            .captures
+            .lock()
+            .map_err(|_| TerminalErr::Backend("background capture lock was poisoned".to_owned()))?;
+        captures
+            .get(job_id)
+            .cloned()
+            .ok_or_else(|| not_found_error(job_id).into())
+    }
+
+    /// Collect the redacted captured output for a finished or timed-out wait.
+    ///
+    /// While the process is still running, an incomplete trailing line is withheld
+    /// until terminated or process exit to avoid exposing split secrets.
+    fn wait_snapshot(
+        &self,
+        info: BackgroundProcessInfo,
+        timed_out: bool,
+    ) -> HermesResult<ProcessWait> {
+        let capture = self.capture(&info.id)?;
+        let finished = !timed_out && is_finished(info.state);
+        let guard = capture
+            .lock()
+            .map_err(|_| TerminalErr::Backend("background capture lock was poisoned".to_owned()))?;
+        let output = guard.redacted_text(finished);
+        let output_bytes = output.len();
+        Ok(ProcessWait {
+            id: info.id,
+            state: info.state,
+            exit_code: exit_code(info.state),
+            timed_out,
+            output,
+            output_bytes,
+            captured_bytes: guard.captured_bytes(),
+            captured_lines: guard.captured_lines(),
+            total_bytes: guard.total_bytes,
+            capture_truncated: guard.truncated || guard.has_incomplete_trailing_line(finished),
+        })
     }
 
     /// Request termination of a running process.
@@ -441,15 +918,67 @@ struct MonitorContext {
     infos: Arc<RwLock<BTreeMap<String, BackgroundProcessInfo>>>,
     sync_snapshot: Arc<StdRwLock<BTreeMap<String, BackgroundProcessInfo>>>,
     controls: Arc<StdMutex<BTreeMap<String, Arc<KillControl>>>>,
+    captures: Arc<StdMutex<CaptureMap>>,
     completions: broadcast::Sender<ProcessCompletionEvent>,
     control: Arc<KillControl>,
+    capture: Arc<StdMutex<JobCapture>>,
 }
 
-#[derive(Debug)]
+struct SpawnedChild {
+    id: String,
+    session_id: String,
+    command: String,
+    cwd: PathBuf,
+    started_at: chrono::DateTime<Utc>,
+    started: Instant,
+    timeout_secs: u64,
+    max_output_bytes: usize,
+    secrets: RedactScopes,
+    child: Child,
+    pgid: Option<u32>,
+    stdout: ChildStdout,
+    stderr: ChildStderr,
+    stdin: Option<ChildStdin>,
+    stdin_piped: bool,
+}
+
+fn take_child_pipes(
+    child: &mut Child,
+    pgid: Option<u32>,
+    pipe_stdin: bool,
+) -> HermesResult<(ChildStdout, ChildStderr, Option<ChildStdin>)> {
+    let Some(stdout) = child.stdout.take() else {
+        cleanup_failed_spawn(child, pgid);
+        return Err(
+            TerminalErr::Backend("background stdout pipe was not available".to_owned()).into(),
+        );
+    };
+    let Some(stderr) = child.stderr.take() else {
+        cleanup_failed_spawn(child, pgid);
+        return Err(
+            TerminalErr::Backend("background stderr pipe was not available".to_owned()).into(),
+        );
+    };
+    let stdin = if pipe_stdin {
+        let Some(stdin) = child.stdin.take() else {
+            cleanup_failed_spawn(child, pgid);
+            return Err(
+                TerminalErr::Backend("background stdin pipe was not available".to_owned()).into(),
+            );
+        };
+        Some(stdin)
+    } else {
+        None
+    };
+    Ok((stdout, stderr, stdin))
+}
+
 struct KillControl {
     notify: Notify,
     kill_requested: AtomicBool,
     pgid: StdMutex<Option<u32>>,
+    stdin: Mutex<Option<ChildStdin>>,
+    stdin_piped: bool,
 }
 
 impl KillControl {
@@ -478,16 +1007,18 @@ async fn monitor_process(
     stderr: ChildStderr,
     context: MonitorContext,
 ) {
-    let capture = Arc::new(Mutex::new(SharedOutput::new(context.max_output_bytes)));
-    let stdout_task = tokio::spawn(read_stream(
+    let shared_output = Arc::new(Mutex::new(SharedOutput::new(context.max_output_bytes)));
+    let stdout_task = tokio::spawn(read_stream_captured(
         stdout,
-        Arc::clone(&capture),
+        Arc::clone(&shared_output),
         OutputStream::Stdout,
+        Arc::clone(&context.capture),
     ));
-    let stderr_task = tokio::spawn(read_stream(
+    let stderr_task = tokio::spawn(read_stream_captured(
         stderr,
-        Arc::clone(&capture),
+        Arc::clone(&shared_output),
         OutputStream::Stderr,
+        Arc::clone(&context.capture),
     ));
     let mut cleanup = ChildCleanupGuard::new(context.pgid);
     cleanup.track_readers(&stdout_task, &stderr_task);
@@ -521,7 +1052,7 @@ async fn monitor_process(
     }
 
     let (stdout, stderr, _truncated) = {
-        let sink = capture.lock().await;
+        let sink = shared_output.lock().await;
         sink.finish()
     };
     let combined = combine_output(&stdout, &stderr);
@@ -545,6 +1076,7 @@ async fn monitor_process(
             info.output_preview.clone_from(&output_preview);
         }
         evict_finished_records(&mut snapshot);
+        prune_captures(&context.captures, &snapshot);
     }
     sync_control_removal(&context.controls, &context.id);
 
@@ -695,18 +1227,171 @@ fn sync_control_removal(controls: &StdMutex<BTreeMap<String, Arc<KillControl>>>,
     }
 }
 
+fn not_found_error(job_id: &str) -> TerminalErr {
+    TerminalErr::InvalidRequest(format!(
+        "background process '{job_id}' was not found for this session"
+    ))
+}
+
+fn exit_code(state: ProcessState) -> Option<i32> {
+    match state {
+        ProcessState::Exited { exit_code } => Some(exit_code),
+        ProcessState::Running | ProcessState::TimedOut | ProcessState::Killed => None,
+    }
+}
+
+fn prune_captures(
+    captures: &StdMutex<CaptureMap>,
+    records: &BTreeMap<String, BackgroundProcessInfo>,
+) {
+    if let Ok(mut captures) = captures.lock() {
+        captures.retain(|id, _| records.contains_key(id));
+    }
+}
+
+/// Bounded, redacted capture shared by the monitor and process-management APIs.
+struct JobCapture {
+    secrets: RedactScopes,
+    max_bytes: usize,
+    bytes: Vec<u8>,
+    total_bytes: u64,
+    truncated: bool,
+    unread: usize,
+}
+
+impl JobCapture {
+    fn new(secrets: RedactScopes, max_bytes: usize) -> Self {
+        Self {
+            secrets,
+            max_bytes,
+            bytes: Vec::new(),
+            total_bytes: 0,
+            truncated: false,
+            unread: 0,
+        }
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        if chunk.is_empty() {
+            return;
+        }
+        self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
+        let remaining = self.max_bytes.saturating_sub(self.bytes.len());
+        if chunk.len() > remaining {
+            self.truncated = true;
+        }
+        let take = chunk.len().min(remaining);
+        if take > 0 {
+            self.bytes.extend_from_slice(&chunk[..take]);
+        }
+    }
+
+    fn captured_bytes(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn captured_lines(&self) -> usize {
+        let newlines = self
+            .bytes
+            .split(|byte| *byte == b'\n')
+            .count()
+            .saturating_sub(1);
+        let trailing = usize::from(!self.bytes.is_empty() && !self.bytes.ends_with(b"\n"));
+        newlines.saturating_add(trailing)
+    }
+
+    fn has_pending_output(&self) -> bool {
+        self.unread < self.bytes.len()
+    }
+
+    fn visible_end(&self, finished: bool) -> usize {
+        if finished {
+            self.bytes.len()
+        } else {
+            self.bytes
+                .iter()
+                .rposition(|byte| *byte == b'\n')
+                .map_or(0, |index| index.saturating_add(1))
+        }
+    }
+
+    fn has_incomplete_trailing_line(&self, finished: bool) -> bool {
+        !finished && self.visible_end(false) < self.bytes.len()
+    }
+
+    fn take_unread(&mut self, finished: bool) -> (String, usize, bool) {
+        let end = self.visible_end(finished);
+        let start = self.unread.min(end).min(self.bytes.len());
+        if end <= start {
+            if finished {
+                self.unread = self.bytes.len();
+            }
+            return (String::new(), 0, self.truncated);
+        }
+        let raw = String::from_utf8_lossy(&self.bytes[start..end]).into_owned();
+        let output = self.secrets.redact(&raw);
+        let consumed = end.saturating_sub(start);
+        self.unread = end;
+        (output, consumed, self.truncated)
+    }
+
+    fn redacted_text(&self, finished: bool) -> String {
+        let end = self.visible_end(finished);
+        if end == 0 {
+            return String::new();
+        }
+        let raw = String::from_utf8_lossy(&self.bytes[..end]);
+        self.secrets.redact(&raw)
+    }
+}
+
+/// Read a child pipe into the shared preview capture and the pollable capture.
+async fn read_stream_captured<R>(
+    mut reader: R,
+    shared: Arc<Mutex<SharedOutput>>,
+    stream: OutputStream,
+    job: Arc<StdMutex<JobCapture>>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin + Send + 'static,
+{
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match reader.read(&mut buffer).await {
+            Ok(0) => return Ok(()),
+            Ok(read) => {
+                {
+                    let mut sink = shared.lock().await;
+                    sink.push(stream, &buffer[..read]);
+                }
+                let mut capture = job
+                    .lock()
+                    .map_err(|_| std::io::Error::other("background capture lock was poisoned"))?;
+                capture.push(&buffer[..read]);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 fn spawn_background_child(
     command: &str,
     cwd: &Path,
     cwd_fd: Option<&PinnedCwd>,
     env: &BTreeMap<String, String>,
+    pipe_stdin: bool,
 ) -> HermesResult<Child> {
     let spawn_cwd = resolve_spawn_cwd(Some(cwd), cwd_fd)?;
     let mut child_command = Command::new("sh");
     child_command
         .arg("-c")
         .arg(command)
-        .stdin(Stdio::null())
+        .stdin(if pipe_stdin {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
@@ -808,5 +1493,102 @@ mod tests {
             .expect("completion broadcast channel closed unexpectedly");
         assert_eq!(event.id, id);
         assert_eq!(event.state, ProcessState::Killed);
+    }
+
+    #[tokio::test]
+    async fn log_utf8_pagination_advances_past_multibyte_chars_and_returns_adjusted_offset() {
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        let id = registry
+            .spawn_for_session(
+                ExecRequest {
+                    command: "printf 'é🚀a'".to_owned(),
+                    ..ExecRequest::default()
+                },
+                "utf8-session",
+            )
+            .unwrap();
+        let waited = registry.wait("utf8-session", &id, 5_000).await.unwrap();
+        assert!(!waited.timed_out);
+
+        let mut offset = 0_usize;
+        let mut combined = String::new();
+        let mut offsets = Vec::new();
+        for _ in 0..10 {
+            let page = registry.log("utf8-session", &id, offset, 1).unwrap();
+            offsets.push(page.offset);
+            combined.push_str(&page.output);
+            let Some(next) = page.next_offset else {
+                break;
+            };
+            assert!(next > offset, "pagination must advance past {offset}");
+            offset = next;
+        }
+        assert_eq!(combined, "é🚀a");
+        assert_eq!(offsets, vec![0, 2, 6]);
+
+        let mid = registry.log("utf8-session", &id, 1, 1).unwrap();
+        assert_eq!(mid.offset, 2);
+        assert_eq!(mid.output, "🚀");
+        assert_eq!(mid.next_offset, Some(6));
+    }
+
+    #[tokio::test]
+    async fn split_secret_trailing_line_is_withheld_and_stdin_is_opt_in() {
+        use std::sync::Arc;
+
+        use hermes_core::{HermesError, SecretScope};
+
+        use super::{JobCapture, STDIN_WRITE_TIMEOUT};
+        use crate::local::RedactScopes;
+
+        let mut scope = SecretScope::in_memory();
+        scope.set("SPLIT_KEY", "sk-split-part1part2").unwrap();
+        let mut capture = JobCapture::new(RedactScopes::new(Some(Arc::new(scope)), None), 4096);
+        capture.push(b"line1\nvalue=sk-split-part1");
+        assert_eq!(capture.redacted_text(false), "line1\n");
+        assert!(capture.has_incomplete_trailing_line(false));
+        capture.push(b"part2\n");
+        assert_eq!(capture.redacted_text(false), "line1\nvalue=[REDACTED]\n");
+        assert!(!capture.has_incomplete_trailing_line(false));
+        capture.push(b"tail-no-nl");
+        assert_eq!(capture.redacted_text(false), "line1\nvalue=[REDACTED]\n");
+        assert_eq!(
+            capture.redacted_text(true),
+            "line1\nvalue=[REDACTED]\ntail-no-nl"
+        );
+        assert_eq!(STDIN_WRITE_TIMEOUT, Duration::from_secs(5));
+
+        let directory = tempdir().unwrap();
+        let registry = BackgroundProcessRegistry::new(directory.path().to_path_buf());
+        let cat_id = registry
+            .spawn_for_session(
+                ExecRequest {
+                    command: "cat".to_owned(),
+                    ..ExecRequest::default()
+                },
+                "eof-session",
+            )
+            .unwrap();
+        let cat_wait = registry.wait("eof-session", &cat_id, 5_000).await.unwrap();
+        assert!(!cat_wait.timed_out);
+        assert_eq!(cat_wait.exit_code, Some(0));
+
+        let sleep_id = registry
+            .spawn_for_session(
+                ExecRequest {
+                    command: "sleep 30".to_owned(),
+                    ..ExecRequest::default()
+                },
+                "eof-session",
+            )
+            .unwrap();
+        let err = registry
+            .write("eof-session", &sleep_id, "hi", false)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, HermesError::Validation(_)), "{err}");
+        assert!(err.to_string().contains("not piped"), "{err}");
+        let _ = registry.close("eof-session", &sleep_id);
     }
 }

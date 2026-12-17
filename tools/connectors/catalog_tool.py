@@ -19,6 +19,8 @@ ITEM_KINDS = ("plugin", "skill")
 _TOP_KEYS = frozenset({"action", "kind", "query", "items", "reason"})
 _ITEM_KEYS = frozenset({"kind", "id"})
 SEARCH_LIMIT = 10
+# A plugin row's summary: the description's first sentence, enough to tell ten results apart.
+SUMMARY_MAX_CHARS = 200
 
 NOT_HERE = (
     "manage_catalog is available only in the Hermes desktop app, where the approval card can be drawn. "
@@ -36,8 +38,9 @@ NOTE = (
 MANAGE_CATALOG_SCHEMA = {
     "name": "manage_catalog",
     "description": (
-        "Find and install Hermes catalog plugins and hub skills for the user. 'search' lists matches "
-        "(id, kind, display, tier, platforms, installed) and changes nothing. 'install' shows the user "
+        "Find and install Hermes catalog plugins and hub skills for the user. 'search' lists matches, "
+        "best first (id, kind, display, tier, platforms, installed; plugins add title and summary), "
+        "and changes nothing. 'install' shows the user "
         "one approval card with a row per item and blocks until every row is installed, skipped or "
         "failed, or the card is closed; the host installs each approved row into this chat's profile at "
         "the catalog's reviewed version, and turns on a catalog plugin that is installed but not "
@@ -161,7 +164,8 @@ def search(query: str, kind: Optional[str], *, installer: Any = None) -> dict[st
 def _plugin_rows(query: str) -> list[dict[str, Any]]:
     from hermes_cli.plugin_catalog import filter_entries, load_catalog_live
     from hermes_cli.plugins_cmd import PluginOperationError, _read_install_metadata
-    from tools.connectors.catalog import _display
+    # health: allow PLC0415 -- the install stack behind catalog costs ~600 ms; tool registration imports this file
+    from tools.connectors.catalog import _display, _first_sentence
 
     try:
         installed: set[str] = set()
@@ -172,9 +176,14 @@ def _plugin_rows(query: str) -> list[dict[str, Any]]:
                     installed.add(str(cat["name"]))
     except PluginOperationError:
         installed = set()
-    return [{"id": e.name, "kind": "plugin", "display": _display(e.name), "tier": e.tier,
+    return [{"id": e.name, "kind": "plugin", "display": e.title or _display(e.name), "title": e.title,
+             "summary": _clip(_first_sentence(e.description), SUMMARY_MAX_CHARS), "tier": e.tier,
              "platforms": list(e.platforms), "installed": e.name in installed}
             for e in filter_entries(load_catalog_live(), query)[:SEARCH_LIMIT]]
+
+
+def _clip(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
 
 
 def _skill_rows(query: str) -> list[dict[str, Any]]:

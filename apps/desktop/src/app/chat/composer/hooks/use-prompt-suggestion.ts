@@ -27,8 +27,8 @@ export interface PromptSuggestion {
   /** Overrides for the editor's placeholder attributes while a suggestion is painted. */
   editorProps: { 'aria-placeholder'?: string; 'data-placeholder'?: string; 'data-prompt-suggestion'?: '' }
   text: null | string
-  /** Runs ahead of the editor's own key handler: Tab / Right arrow accept, Esc dismisses; every
-   *  other key, and every key while nothing is painted, reaches `handler` untouched. */
+  /** Runs ahead of the editor's own key handler: Tab / Right arrow accept; Esc dismisses and still
+   *  reaches `handler`, as does every other key and every key while nothing is painted. */
   withKeys: (handler: (event: KeyboardEvent<HTMLDivElement>) => void) => (event: KeyboardEvent<HTMLDivElement>) => void
 }
 
@@ -67,11 +67,11 @@ export function usePromptSuggestion({
       return false
     }
 
+    // Esc only hides the ghost; the editor and the window's escape layers still get it.
     if (event.key === 'Escape' && plainKey(event)) {
-      event.preventDefault()
       dismissSessionPromptSuggestion(sessionId)
 
-      return true
+      return false
     }
 
     const { altKey, ctrlKey, key, metaKey, shiftKey } = event

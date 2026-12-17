@@ -255,23 +255,23 @@ export function handleEscBacktrack(
 }
 
 /** A painted next-prompt suggestion answers Tab/→ first (its Esc hides it and falls through), then
- * Esc backtrack. True when the key was consumed. */
+ * Esc backtrack. An accepted suggestion ends a primed backtrack like any other key. True when the
+ * key was consumed. */
 function handleLeadKeys(
   key: Key,
   composer: Pick<InputHandlerContext['composer'], 'liveInputRef' | 'suggestion'>,
   o: Parameters<typeof handleEscBacktrack>[0]
 ): boolean {
   const suggestion = o.isVoiceKey ? null : composer.suggestion
+  const menuOpen = o.cState.completions.length > 0
 
-  return (
-    handlePromptSuggestionKey(
-      key,
-      suggestion,
-      o.cState.completions.length > 0,
-      o.cActions.setInput,
-      composer.liveInputRef?.current
-    ) || handleEscBacktrack(o)
-  )
+  if (!handlePromptSuggestionKey(key, suggestion, menuOpen, o.cActions.setInput, composer.liveInputRef?.current)) {
+    return handleEscBacktrack(o)
+  }
+
+  cancelBacktrackPrime()
+
+  return true
 }
 
 /**

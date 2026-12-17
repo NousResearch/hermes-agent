@@ -193,6 +193,27 @@ describe('composer next-prompt suggestion', () => {
     expect(editor.getAttribute('data-placeholder')).toBe('open the report')
   })
 
+  it('Esc over the ghost still reaches the window’s escape layers, unprevented', () => {
+    const { editor } = openComposer()
+    finishTurn('turn-1')
+    const seen: boolean[] = []
+    const layer = (event: KeyboardEvent) => seen.push(event.defaultPrevented)
+    window.addEventListener('keydown', layer)
+
+    try {
+      let defaultAllowed = false
+      act(() => {
+        defaultAllowed = fireEvent.keyDown(editor, { key: 'Escape' })
+      })
+
+      expect(defaultAllowed).toBe(true)
+      expect(seen).toEqual([false])
+      expect(editor.hasAttribute('data-prompt-suggestion')).toBe(false)
+    } finally {
+      window.removeEventListener('keydown', layer)
+    }
+  })
+
   it('never paints a suggestion for an older turn, or for another session', () => {
     const { editor } = openComposer()
 

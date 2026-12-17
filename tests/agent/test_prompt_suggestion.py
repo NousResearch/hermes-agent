@@ -8,6 +8,7 @@ is billed as ``prompt_suggestion``, and its reply is filtered into ghost text or
 
 from __future__ import annotations
 
+import copy
 import json
 from unittest.mock import patch
 
@@ -189,15 +190,14 @@ _FORK = {"api_mode": "codex_responses", "base_url": "https://api.openai.com/v1"}
     ("reasoning off", {}, {"reasoning": None}, False),
 ])
 def test_the_prediction_lowers_effort_only_where_the_cached_prefix_survives(why, fork, kwargs, lowered):
-    from types import SimpleNamespace
-
-    from agent.side_question_request import _append_effort_update
+    from agent.transports.codex import append_effort_update
 
     prefix = [{"role": "user", "content": "look this up"}, {"role": "user", "content": PROMPT}]
     api_kwargs = {"model": "gpt-6.1-sol", "input": list(prefix), "reasoning": {"effort": "high", "summary": "auto"},
                   **kwargs}
-    reasoning_before = api_kwargs["reasoning"]
-    assert _append_effort_update(SimpleNamespace(**{**_FORK, **fork}), api_kwargs, "low") is lowered, why
+    reasoning_before = copy.deepcopy(api_kwargs["reasoning"])
+    route = {**_FORK, **fork}
+    assert append_effort_update(api_kwargs, api_mode=route["api_mode"], base_url=route["base_url"], effort="low") is lowered, why
     assert api_kwargs["input"][:2] == prefix and api_kwargs["reasoning"] == reasoning_before, "prefix untouched"
     assert api_kwargs["input"][2:] == ([{"type": "configuration_update", "reasoning": {"effort": "low"}}]
                                        if lowered else [])

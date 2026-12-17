@@ -31,6 +31,7 @@ import { noteBackgroundHandoff } from './backgroundSessionNotices.js'
 import { applyConnectionRequest, clearConnectionOperation } from './connectionOperationStore.js'
 import type { ComposerActions, GatewayRpc, StateSetter } from './interfaces.js'
 import { patchOverlayState } from './overlayStore.js'
+import { dropPromptSuggestionText, resetPromptSuggestion } from './promptSuggestionStore.js'
 import { scheduleResumeScrollToBottom } from './sessionResumeView.js'
 import { renameCanonicalSession } from './slash/canonicalSessionCommands.js'
 import { captureDestination } from './submissionDestination.js'
@@ -465,6 +466,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
     cancelResumeScrollRef.current?.()
     cancelResumeScrollRef.current = null
     turnController.fullReset()
+    dropPromptSuggestionText()
     setVoiceRecording(false)
     setVoiceProcessing(false)
     patchUiState({ bgTasks: new Set(), info: null, sid: null, storedSid: null, usage: ZERO })
@@ -492,6 +494,7 @@ export function useSessionLifecycle(opts: UseSessionLifecycleOptions) {
       turnController.clearReasoning()
       turnController.turnTools = []
       turnController.persistedToolLabels.clear()
+      resetPromptSuggestion()
 
       setHistoryItems(info ? [introMsg(info)] : [])
       setStickyPrompt('')

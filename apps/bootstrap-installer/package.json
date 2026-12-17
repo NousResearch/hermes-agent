@@ -47,7 +47,7 @@
     "@tauri-apps/cli": "2.13.0",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.0.3",
+    "@vitejs/plugin-react": "6.3.1",
     "typescript": "6.0.3",
     "vite": "8.3.7"
   }

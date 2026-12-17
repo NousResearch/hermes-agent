@@ -50,7 +50,7 @@
     "@types/qrcode": "1.5.6",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.0.3",
+    "@vitejs/plugin-react": "6.3.1",
     "babel-plugin-react-compiler": "1.0.0",
     "three": "0.180.0",
     "typescript": "6.0.3",

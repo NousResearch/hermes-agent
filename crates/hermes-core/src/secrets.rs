@@ -26,6 +26,7 @@ const KNOWN_ENV_SECRET_KEYS: &[&str] = &[
     "NOUS_API_KEY",
     "LOCAL_API_KEY",
     "COMPATIBLE_API_KEY",
+    "HINDSIGHT_LLM_API_KEY",
     "DEEPSEEK_API_KEY",
     "XAI_API_KEY",
     "GROQ_API_KEY",
@@ -469,6 +470,13 @@ impl SecretScope {
     /// secrets, search API keys) are redacted as well, since the fallback could
     /// resolve them for callers.
     pub fn redact(&self, text: &str) -> String {
+        self.redact_with_env(text, |key| std::env::var(key).ok())
+    }
+
+    fn redact_with_env<F>(&self, text: &str, env: F) -> String
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         let mut vals: Vec<&str> = self
             .entries
             .values()
@@ -478,7 +486,7 @@ impl SecretScope {
         let env_vals: Vec<String> = if self.fallback_process_env {
             KNOWN_ENV_SECRET_KEYS
                 .iter()
-                .filter_map(|key| std::env::var(key).ok())
+                .filter_map(|key| env(key))
                 .filter(|val| val.len() >= 6)
                 .collect()
         } else {
@@ -1201,6 +1209,25 @@ mod tests {
             assert!(error.is_some_and(|error| error.to_string().contains("owner-readable")));
             std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
         }
+    }
+
+    #[test]
+    fn hindsight_llm_process_env_key_is_redacted_only_with_fallback() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join(".env");
+        let input = "provider output: synthetic-hindsight-secret";
+        let env = |key: &str| {
+            (key == "HINDSIGHT_LLM_API_KEY").then(|| "synthetic-hindsight-secret".to_owned())
+        };
+
+        let fallback = super::SecretScope::load_with_file_env(&path, true, |_| None).unwrap();
+        assert_eq!(
+            fallback.redact_with_env(input, env),
+            "provider output: [REDACTED]"
+        );
+
+        let isolated = super::SecretScope::load_with_file_env(&path, false, |_| None).unwrap();
+        assert_eq!(isolated.redact_with_env(input, env), input);
     }
 
     #[test]

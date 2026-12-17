@@ -572,7 +572,7 @@ async def test_adapter_teardown_during_cron_admission_answers_what_admission_did
         await gateway.cancel_background_tasks()
         assert time.monotonic() - started < 8
         await asyncio.gather(posted, return_exceptions=True)  # teardown may also cut the request itself
-        await asyncio.sleep(0.3)  # anything teardown left behind settles; nothing may fire
+        await async_wait_until(lambda: not gateway._receipts._live and not gateway._background_tasks, timeout=10)
         filed = _history()
         assert fired == [] and not gateway._receipts._running, (fired, gateway._receipts._running)
         retried = await _post_cron(gateway, "nightly")  # the same process, after a reconnect

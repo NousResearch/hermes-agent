@@ -188,7 +188,8 @@ describe('delegate card after its children are pruned', () => {
   const goals = ['Audit the repo', 'Write notes']
 
   // An earlier call's finished children must not settle a later call that
-  // shares its goals: neither one still being placed, nor one that was refused.
+  // shares its goals: neither one still being placed, nor one that was refused
+  // (nothing ran for it, so it reads cancelled, never waiting).
   it('keeps a pruned call to its own card', () => {
     settleFanOut('deleg_old', goals)
     const tasks = { tasks: goals.map(goal => ({ goal })) }
@@ -198,7 +199,7 @@ describe('delegate card after its children are pruned', () => {
     ).toBe('2 of 2 done')
     expect(progressLine(renderCard(tasks, undefined, 'call-new').container)).toBe('0 of 2 done · 2 running')
     expect(progressLine(renderCard(tasks, { error: 'delegation refused' }, 'call-refused').container)).toBe(
-      '0 of 2 done · 2 waiting'
+      '0 of 2 done · 2 cancelled'
     )
   })
 
@@ -241,6 +242,70 @@ describe('delegate card after its children are pruned', () => {
     )
 
     expect(progressLine(card.container)).toBe('0 of 2 done · 1 running · 1 waiting')
+  })
+
+  // 33 one-child background calls: the oldest must stay settled both after its
+  // turn pruned it and after a reload (#171421), while the history stays a
+  // bound of whole calls.
+  it('keeps the oldest of many small background calls settled, by whole calls', () => {
+    const calls = Array.from({ length: 33 }, (_call, index) => `deleg_one${index}`)
+    calls.forEach(id => settleFanOut(id, ['Solo task']))
+    recordDelegationOutcomes(
+      SESSION,
+      calls.map(id => ({ delegation_id: id, task_index: 0, status: 'completed' }))
+    )
+    const done = (id: string) =>
+      renderCard(
+        { tasks: [{ goal: 'Solo task' }] },
+        { delegation_id: id, goals: ['Solo task'], status: 'dispatched' },
+        `call-${id}`
+      ).container.querySelectorAll('[aria-label="Done"]').length
+
+    expect(done('deleg_one0')).toBe(1)
+    $settledSubagentsBySession.set({})
+    expect(done('deleg_one0')).toBe(1)
+
+    // Past the bound the oldest whole call goes first, never part of one.
+    const many = Array.from({ length: 600 }, (_call, index) => ({
+      delegation_id: `deleg_many${index}`,
+      task_index: 0,
+      status: 'completed'
+    }))
+    recordDelegationOutcomes(SESSION, [...many, { delegation_id: 'deleg_last', task_index: 1, status: 'failed' }])
+    recordDelegationOutcomes(SESSION, [{ delegation_id: 'deleg_last', task_index: 0, status: 'completed' }])
+    const kept = $delegationOutcomesBySession.get()[SESSION] ?? []
+    expect(kept.length).toBeGreaterThanOrEqual(500)
+    expect(kept.length).toBeLessThanOrEqual(512)
+    expect(kept.some(item => item.delegationId === 'deleg_one0')).toBe(false)
+    expect(kept.filter(item => item.delegationId === 'deleg_last').length).toBe(2)
+  })
+
+  // A background handle lists the tasks its backend refused: no child ever runs
+  // for them, so they settle from the handle and no other call's child (still
+  // in the live list this turn) can be claimed for them by goal.
+  it('settles refused tasks from the handle and never by another call’s child', () => {
+    upsertSubagent(
+      SESSION,
+      { goal: 'Write notes', status: 'completed', subagent_id: 'other-0', task_index: 0 },
+      true,
+      'subagent.complete'
+    )
+    const tasks = { tasks: goals.map(goal => ({ goal })) }
+
+    const handle = {
+      delegation_id: 'deleg_part',
+      goals,
+      refused: [{ error: 'no route', status: 'error', task_index: 1 }],
+      status: 'dispatched'
+    }
+
+    const part = renderCard(tasks, handle, 'call-part').container
+    expect(progressLine(part)).toBe('1 of 2 done · 1 waiting')
+    expect(part.querySelectorAll('[aria-label="Error"]').length).toBe(1)
+    expect(part.querySelector('[data-tool-ticker]')?.textContent).toBe('no route')
+    expect(progressLine(renderCard(tasks, { error: 'Not continued: full' }, 'call-refused').container)).toBe(
+      '0 of 2 done · 2 cancelled'
+    )
   })
 
   it('keeps every outcome of a large fan-out, compactly', () => {

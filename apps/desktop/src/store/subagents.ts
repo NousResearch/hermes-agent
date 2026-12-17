@@ -72,7 +72,39 @@ export type SettledSubagentOutcome = Pick<
  * loses some of its outcomes and reads as still waiting.
  */
 export const $settledSubagentsBySession = atom<Record<string, SettledSubagentOutcome[]>>({})
-const MAX_SETTLED_CALLS = 32
+
+// A call is kept while it is among the newest MAX_HISTORY_CALLS calls OR the
+// newest MAX_HISTORY_TASKS tasks: many one-child calls are covered as far back
+// as a few big fan-outs (the backend's outcome read is 512 unit rows), and a
+// big call is never kept in part.
+const MAX_HISTORY_CALLS = 32
+const MAX_HISTORY_TASKS = 512
+
+/** `items` minus its oldest whole calls past the history bound; order kept. */
+function keepRecentCalls<T>(items: readonly T[], callOf: (item: T) => string): T[] {
+  // Newest call first (by its latest item), with its task count.
+  const sizes = new Map<string, number>()
+
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const call = callOf(items[index])
+    sizes.set(call, (sizes.get(call) ?? 0) + 1)
+  }
+
+  const kept = new Set<string>()
+  let tasks = 0
+
+  for (const [call, size] of sizes) {
+    tasks += size
+
+    if (kept.size >= MAX_HISTORY_CALLS && tasks > MAX_HISTORY_TASKS) {
+      break
+    }
+
+    kept.add(call)
+  }
+
+  return kept.size === sizes.size ? [...items] : items.filter(item => kept.has(callOf(item)))
+}
 
 /** The call a child belongs to; async units of one call (`…-1`, `…-2`) share it. */
 export const subagentCallKey = (item: Pick<SubagentProgress, 'delegationId' | 'id'>): string => {
@@ -105,10 +137,8 @@ function keepSettled(sid: string, dropped: readonly SubagentProgress[]) {
   const map = $settledSubagentsBySession.get()
   const ids = new Set(scoped.map(item => item.id))
   const merged = [...(map[sid] ?? []).filter(item => !ids.has(item.id)), ...scoped.map(settledOutcome)]
-  const calls = [...new Set(merged.map(subagentCallKey))]
-  const keptCalls = new Set(calls.slice(-MAX_SETTLED_CALLS))
 
-  $settledSubagentsBySession.set({ ...map, [sid]: merged.filter(item => keptCalls.has(subagentCallKey(item))) })
+  $settledSubagentsBySession.set({ ...map, [sid]: keepRecentCalls(merged, subagentCallKey) })
 }
 
 // A turn prunes display rows, not child identities. Keep retired IDs with the
@@ -448,8 +478,7 @@ export function recordDelegationOutcomes(sid: string, payloads: readonly Subagen
   const map = $delegationOutcomesBySession.get()
   const fresh = new Set(incoming.map(key))
   const merged = [...(map[sid] ?? []).filter(item => !fresh.has(key(item))), ...incoming]
-  const keptCalls = new Set([...new Set(merged.map(outcomeCall))].slice(-MAX_SETTLED_CALLS))
-  const next = merged.filter(item => keptCalls.has(outcomeCall(item)))
+  const next = keepRecentCalls(merged, outcomeCall)
 
   if (JSON.stringify(next) !== JSON.stringify(map[sid] ?? [])) {
     $delegationOutcomesBySession.set({ ...map, [sid]: next })

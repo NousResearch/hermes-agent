@@ -27,6 +27,9 @@ export interface DelegateRow {
   /** The child's own session id, when it reported one — opens its window. */
   sessionId?: string
   status: DelegateRowStatus
+  /** No child was ever built for this task (its backend, or the whole call,
+   *  was refused), so no live or settled child can describe it. */
+  refused?: boolean
 }
 
 /**
@@ -85,6 +88,40 @@ function dispatchedGoals(result: unknown): string[] {
 }
 
 /**
+ * Entries a background handle already settles, by task index: tasks its
+ * backend refused (no child ever runs, so nothing else will report them) and
+ * units the scheduler ran inline instead (no async outcome follows).
+ */
+function handleEntries(result: unknown): Map<number, { entry: Record<string, unknown>; refused: boolean }> {
+  const record = parseMaybeObject(result)
+  const entries = new Map<number, { entry: Record<string, unknown>; refused: boolean }>()
+
+  if (field(record, 'status') !== 'dispatched') {
+    return entries
+  }
+
+  for (const key of ['inline_results', 'refused'] as const) {
+    for (const entry of (Array.isArray(record[key]) ? record[key] : []).map(parseMaybeObject)) {
+      const index = numberValue(entry.task_index)
+
+      if (index !== null && index >= 0) {
+        entries.set(index, { entry, refused: key === 'refused' })
+      }
+    }
+  }
+
+  return entries
+}
+
+// The call itself was refused (`{"error": ...}`, no handle, no results):
+// nothing ran, which the backend reports for each released child as stopped.
+const refusedCallError = (result: unknown): string => {
+  const record = parseMaybeObject(result)
+
+  return field(record, 'status') === 'dispatched' || Array.isArray(record.results) ? '' : field(record, 'error')
+}
+
+/**
  * The rows a call describes on its own — before any live subagent state is
  * layered on. This is what a rehydrated transcript has to work with: the goals
  * it dispatched, and whatever the result said about how they went.
@@ -102,18 +139,29 @@ export function delegateRowsFromCall(args: unknown, result: unknown, toolCallId 
   // the delegation; native children carry the same id, so it is the one join
   // key that survives a repeated goal string (#136532).
   const delegationId = field(parseMaybeObject(result), 'delegation_id') || undefined
+  const handled = handleEntries(result)
+  const callError = result === undefined ? '' : refusedCallError(result)
 
   return titles.map((goal, index) => {
-    const entry = finished[index]
-    const summary = entry ? field(entry, 'summary') : ''
+    const id = `${toolCallId}:${index}`
+
+    if (callError) {
+      return { activity: [callError], goal, id, refused: true, status: 'interrupted' }
+    }
+
+    const fromHandle = handled.get(index)
+    const entry = finished[index] ?? fromHandle?.entry
+    // A refused task has no summary; its reason is the only thing to show.
+    const summary = entry ? field(entry, 'summary') || (fromHandle?.refused ? field(entry, 'error') : '') : ''
 
     return {
       activity: summary ? [summary] : [],
       delegationId,
       durationSeconds: entry ? (numberValue(entry.duration_seconds) ?? undefined) : undefined,
       goal,
-      id: `${toolCallId}:${index}`,
+      id,
       model: entry ? field(entry, 'model') || undefined : undefined,
+      ...(fromHandle?.refused ? { refused: true } : {}),
       status: entry ? settledRowStatus(field(entry, 'status')) : idle
     }
   })
@@ -177,13 +225,15 @@ export function mergeDelegateRows(
     return index >= 0 ? unclaimed.splice(index, 1)[0] : undefined
   }
 
+  // A refused row never had a child: any child a join found for it would be
+  // another call's (or another task's) that merely shares its goal.
   const prefix = toolCallId ? `delegate-tool:${toolCallId}:` : ''
-  const byId = rows.map((_row, index) => (prefix ? claim(c => c.id === `${prefix}${index}`) : undefined))
+  const byId = rows.map((row, index) => (prefix && !row.refused ? claim(c => c.id === `${prefix}${index}`) : undefined))
 
   // A subagent.list row carries no task_index (the store reads it as 0), so the
   // index only tells same-goal siblings apart; the goal join places the rest.
   const byDelegation = rows.map((row, index) =>
-    row.delegationId && byId[index] === undefined
+    row.delegationId && !row.refused && byId[index] === undefined
       ? claim(
           c =>
             sameDelegation(c.delegationId, row.delegationId!) &&
@@ -196,7 +246,7 @@ export function mergeDelegateRows(
   // A child stamped with another call's delegation id is never this row's. A
   // child with no id (its batch had no live-transcript id) stays fuzzy-joinable.
   const ours = (row: DelegateRow, c: DelegateChild): boolean =>
-    !row.delegationId || !c.delegationId || sameDelegation(c.delegationId, row.delegationId)
+    !row.refused && (!row.delegationId || !c.delegationId || sameDelegation(c.delegationId, row.delegationId))
 
   const byGoal = rows.map(
     (row, index) =>

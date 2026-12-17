@@ -437,7 +437,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
           {showFields && (
             <RoutineFields
               developer={developer}
-              draft={connectionId && connectionId !== ambientOwnerConnectionId() ? routed : draft}
+              draft={requestHost() ? routed : draft}
               error={error}
               job={job}
               set={patch => {

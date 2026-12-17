@@ -30,6 +30,7 @@ from hermes_constants import (
     PROFILE_ID_RE, get_hermes_home, get_process_hermes_home, hermes_home_key, named_profile_is_deleted,
 )
 from registration_lifecycle import replacement_coordinator
+from tools.tool_refusal import ToolRefusal
 from utils import env_var_enabled
 from hermes_cli.commands import registered_command_key
 from hermes_cli.config import load_config_readonly
@@ -1388,6 +1389,16 @@ def resolve_pre_tool_block(
     return _dispatch_pre_tool_call_hooks(tool_name, args, **hook_kwargs)[0]
 
 
+class _ApprovalDenied(ToolRefusal):
+    code = "APPROVAL_DENIED"
+    hint = "Respect the denial. Do not retry or rephrase this action."
+
+
+class _ApprovalRequired(ToolRefusal):
+    code = "APPROVAL_REQUIRED"
+    hint = "Stop here. The action needs approval before it can run."
+
+
 def _resolve_block_from_details(
     details: _PreToolCallDirective, tool_name: str, *, turn_id: str = "", tool_call_id: str = "",
     session_id: str = "",
@@ -1414,9 +1425,13 @@ def _resolve_block_from_details(
     except Exception:
         # Fail-closed: if the gate itself errors, block rather than silently execute an action a
         # plugin flagged for approval.
-        return f"BLOCKED: plugin approval gate failed for {tool_name}"
+        return _ApprovalRequired(f"BLOCKED: plugin approval gate failed for {tool_name}")
+    if not isinstance(result, dict):
+        return _ApprovalRequired(f"BLOCKED: plugin approval gate failed for {tool_name}")
     if not result.get("approved"):
-        return str(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
+        # A timeout, unavailable gate or pending request is not a user denial.
+        refusal = _ApprovalDenied if result.get("outcome") == "denied" else _ApprovalRequired
+        return refusal(result.get("message") or f"BLOCKED: plugin approval required for {tool_name}")
     return None
 
 

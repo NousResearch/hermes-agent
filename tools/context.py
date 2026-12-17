@@ -65,6 +65,7 @@ from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from typing import Optional, TypedDict
 
+from tools.tool_refusal import ToolRefusal
 from utils import env_var_enabled
 
 logger = logging.getLogger(__name__)
@@ -230,6 +231,11 @@ HOST_FEATURES = frozenset({
 RUNS_PROFILE_COMMANDS = frozenset({"skill_inline_shell", "cron_scripts", "shell_hooks", "mcp_stdio"})
 
 
+class ToolRestricted(ToolRefusal):
+    code = "TOOL_RESTRICTED"
+    hint = "Use only tools available in this session. Do not bypass the restriction."
+
+
 class HostedToolRefused(PermissionError):
     """A hosted scope asked for something that would run or read on this host, or a profile a
     plugin runs elsewhere asked to start one of its own commands here."""
@@ -250,7 +256,7 @@ def hosted_tool_refusal(tool_name: str) -> Optional[str]:
     where the allowlist is not consulted."""
     if not _hosted() or tool_name in HOSTED_TOOL_ALLOWLIST:
         return None
-    return _message(tool_name, "only tools that act solely through the agent's sandbox are enabled")
+    return ToolRestricted(_message(tool_name, "only tools that act solely through the agent's sandbox are enabled"))
 
 
 def _home_elsewhere() -> bool:

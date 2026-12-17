@@ -30,6 +30,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from hermes_cli import config as hermes_config
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from tools.context import ToolRestricted
 from tools.registry import tool_error
 from tools.toolsets import _HERMES_CORE_TOOLS, CLIENT_SURFACE_TOOLSETS, TOOLSET_SESSION_PLATFORMS
 from tools.tool_search_catalog import (
@@ -288,8 +289,8 @@ def unavailable_in_session_reason(name: str) -> str:
     Deferral is a property of the tool, availability one of the session: a deferred tool the
     session does not carry (``defer: [delegate_task]`` in a worker) is no more findable through
     ``tool_search`` than a stripped core tool is callable directly."""
-    return (f"'{name}' is not available in this execution context. "
-            "Don't retry it — state the assumption and proceed with the work.")
+    return ToolRestricted(f"'{name}' is not available in this execution context. "
+                          "Don't retry it — state the assumption and proceed with the work.")
 
 
 def session_unavailable_error(name: str, session_tool_names: Optional[Iterable[str]]) -> Optional[str]:
@@ -301,7 +302,7 @@ def session_unavailable_error(name: str, session_tool_names: Optional[Iterable[s
         return None
     if name not in _core_tool_names() or _registry_entry(name) is None:
         return None
-    return out_of_scope_reason(name) or unavailable_in_session_reason(name)
+    return ToolRestricted(out_of_scope_reason(name) or unavailable_in_session_reason(name))
 
 
 def not_deferrable_error(name: str, session_tool_names: Optional[Iterable[str]] = None) -> str:
@@ -926,10 +927,11 @@ def scope_block_reason(name: str) -> str:
     """Block message for a ``tool_call`` naming a tool outside the session's scope. A core tool
     (deferred by ``defer:`` or not) names its real reason, since tool_search cannot surface it
     here; anything else keeps the search hint."""
-    return (out_of_scope_reason(name)
-            or (unavailable_in_session_reason(name)
-                if name in _core_tool_names() and _registry_entry(name) is not None else None)
-            or f"'{name}' is not available in this session. Use tool_search to find tools you can call.")
+    return ToolRestricted(
+        out_of_scope_reason(name)
+        or (unavailable_in_session_reason(name)
+            if name in _core_tool_names() and _registry_entry(name) is not None else None)
+        or f"'{name}' is not available in this session. Use tool_search to find tools you can call.")
 
 
 def resolve_underlying_call(args: dict[str, Any], session_tool_names: Optional[Iterable[str]] = None,

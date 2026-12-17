@@ -364,7 +364,8 @@ def test_get_delegation(backend, scope_a, monkeypatch, delegation_id):
                 "dispatched_at": record.dispatched_at, "completed_at": record.completed_at,
                 "result": redact_child_result(record.result) if record.result is not None else None,
                 "delivery_state": record.delivery_state.value, "delivery_attempts": record.delivery_attempts,
-                "origin_session_id": record.origin_session_id}
+                "origin_session_id": record.origin_session_id, "dropped_at": record.dropped_at,
+                "drop_reason": record.drop_reason.value if record.drop_reason is not None else None}
     before, after = run_ledger_both(backend, scope_a, monkeypatch, rows, lambda: ad.get_durable_delegation(delegation_id),
                                     lambda c: c.get_delegation(delegation_id=delegation_id))
     assert_same(before, after, project)

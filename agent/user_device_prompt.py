@@ -35,9 +35,11 @@ def user_device_block(device: Mapping[str, Any]) -> str:
         f"user {device.get('username')}; home {device.get('home')}",
         shell_line,
         f"- Starting directory: {device.get('cwd')}",
-        "Use device=\"user\" when the user asks about or wants something done on their own computer, files or "
-        "apps, or when the task needs their local machine. Files, processes and installed programs on the two "
-        "machines are separate. Actions on the user's computer may wait for the user to approve them.",
+        "Default to your own machine (device=\"agent\"). Use device=\"user\" only when the user explicitly asks "
+        "to inspect or act on their own computer, local files, or apps. Never probe device=\"user\" speculatively "
+        "to hunt for missing files or resolve an ambiguous location; ask the user first instead. Files, "
+        "processes, and installed programs on the two machines are separate. Actions on the user's computer may "
+        "wait for the user to approve them.",
     ])
 
 

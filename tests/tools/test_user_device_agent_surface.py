@@ -62,3 +62,37 @@ def test_computer_use_gets_device_only_when_the_users_computer_has_the_driver():
                if t["function"]["name"] == "computer_use")
     with_driver, _ = _agent({**DEVICE, "computer_use": True}, toolsets)
     assert _props(with_driver.tools, "computer_use")["device"]["enum"] == ["agent", "user"]
+
+
+def test_user_device_prompt_and_schema_forbid_speculative_local_probing():
+    """Regression for #170369: keep remote agents on device="agent" unless the user explicitly asks
+    to act on their own computer, and forbid speculative probing for missing or ambiguous files."""
+    from agent.conversation_loop import _stored_prompt_matches_runtime
+    from agent.user_device_prompt import agent_user_device_block
+
+    agent, _ = _agent(DEVICE)
+    block = agent_user_device_block(agent)
+    lower = block.lower()
+    assert "when the task needs their local machine" not in lower
+    assert "explicitly asks" in lower
+    assert "never probe" in lower
+    assert "ask the user" in lower
+
+    for name in ("terminal", "read_file", "write_file", "patch", "search_files"):
+        desc = _props(agent.tools, name)["device"]["description"].lower()
+        assert "explicitly asks" in desc
+        assert "never to probe" in desc
+
+    # A stale stored prompt carrying the old loose wording must be rebuilt on resume.
+    stale_block = block.replace(
+        "Default to your own machine (device=\"agent\"). Use device=\"user\" only when the user explicitly asks "
+        "to inspect or act on their own computer, local files, or apps. Never probe device=\"user\" speculatively "
+        "to hunt for missing files or resolve an ambiguous location; ask the user first instead. Files, "
+        "processes, and installed programs on the two machines are separate. Actions on the user's computer may "
+        "wait for the user to approve them.",
+        "Use device=\"user\" when the user asks about or wants something done on their own computer, files or "
+        "apps, or when the task needs their local machine. Files, processes and installed programs on the two "
+        "machines are separate. Actions on the user's computer may wait for the user to approve them.",
+    )
+    assert stale_block != block
+    assert not _stored_prompt_matches_runtime(agent, f"identity\n\n{stale_block}\n\nModel: m\nProvider: p")

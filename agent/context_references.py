@@ -365,13 +365,20 @@ def _bind_app_references(refs: list[ContextReference], session_id: str | None) -
     sid = session_id or account_pin.current_session_id()
     if not sid:
         return [], f"{refs[0].raw}: an app account can only be chosen inside a conversation"
-    pins = []
+    pins, unpins = [], []
     for ref in refs:
+        if slug := account_pin.unpin_slug(ref.target):
+            unpins.append(slug)
+            continue
         pin, refusal = account_pin.resolve_mention(ref.target)
         if refusal:
             return [], f"{ref.raw}: {refusal}"
         pins.append(pin)
     blocks = []
+    for slug in unpins:
+        account_pin.unpin(sid, slug)
+        blocks.append(f"🔗 @app:{slug}/*\nThe user cleared the {slug} account choice; {slug} tools may use any "
+                      "connected account again.")
     for pin in pins:
         account_pin.bind(sid, pin)
         blocks.append(f"🔗 @app:{pin.slug}/{pin.alias}\nThe user chose the {pin.slug} account '{pin.alias}'. "

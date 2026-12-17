@@ -18,7 +18,8 @@ import threading
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
-__all__ = ["AppPin", "bind", "check_call", "clear", "completion_items", "pins_for", "resolve_mention"]
+__all__ = ["AppPin", "bind", "carry", "check_call", "clear", "completion_items", "pins_for", "resolve_mention",
+           "unpin", "unpin_slug"]
 
 # ``slug/alias`` plus an optional ``:<connection_id>.<stamp>`` the composer completion appends.
 _MENTION = re.compile(r"^(?P<slug>[A-Za-z0-9_.-]+)/(?P<alias>[A-Za-z0-9_.-]+)(?::(?P<cid>[^.\s]+)\.(?P<stamp>[0-9a-f]{8}))?$")
@@ -32,7 +33,23 @@ class AppPin:
 
 
 _lock = threading.Lock()
-_pins: dict[str, dict[str, AppPin]] = {}
+# (profile home, session id) -> slug -> pin. One gateway process serves every profile, so a session
+# id alone would let one profile's choice reach (or be cleared by) another's.
+_pins: dict[tuple[str, str], dict[str, AppPin]] = {}
+# ``@app:<slug>/*``: the explicit way to drop a pin and let calls pick any account again.
+_UNPIN = re.compile(r"^(?P<slug>[A-Za-z0-9_.-]+)/\*$")
+
+
+def _profile() -> str:
+    from hermes_constants import get_hermes_home
+
+    return str(get_hermes_home().expanduser().resolve())
+
+
+def unpin_slug(target: str) -> Optional[str]:
+    """The app slug when an ``@app:`` value is the explicit unpin form ``<slug>/*``, else ``None``."""
+    match = _UNPIN.match(target or "")
+    return match["slug"] if match else None
 
 
 def stamp(updated_at: str) -> str:
@@ -83,19 +100,49 @@ def resolve_mention(target: str, read: Optional[Callable[[], list[dict[str, Any]
 
 def bind(session_id: str, pin: AppPin) -> None:
     with _lock:
-        _pins.setdefault(session_id, {})[pin.slug] = pin
+        _pins.setdefault((_profile(), session_id), {})[pin.slug] = pin
+
+
+def unpin(session_id: str, slug: str) -> bool:
+    """Drop the session's pin for one app; ``True`` when there was one."""
+    with _lock:
+        pins = _pins.get((_profile(), session_id))
+        dropped = pins.pop(slug, None) if pins else None
+        if pins == {}:
+            _pins.pop((_profile(), session_id), None)
+        return dropped is not None
 
 
 def pins_for(session_id: Optional[str]) -> dict[str, AppPin]:
     if not session_id:
         return {}
     with _lock:
-        return dict(_pins.get(session_id, {}))
+        return dict(_pins.get((_profile(), session_id), {}))
 
 
-def clear(session_id: str) -> None:
+def _profile_pins_app(slug: str) -> bool:
+    profile = _profile()
     with _lock:
-        _pins.pop(session_id, None)
+        return any(key[0] == profile and slug in pins for key, pins in _pins.items())
+
+
+def clear(session_id: Optional[str]) -> None:
+    """Forget a session's pins (a new conversation starts with none)."""
+    if not session_id:
+        return
+    with _lock:
+        _pins.pop((_profile(), session_id), None)
+
+
+def carry(old_session_id: Optional[str], new_session_id: Optional[str]) -> None:
+    """Move pins to the continuation session compression rotated to: same conversation, same choice."""
+    if not old_session_id or not new_session_id or old_session_id == new_session_id:
+        return
+    profile = _profile()
+    with _lock:
+        moved = _pins.pop((profile, old_session_id), None)
+        if moved:
+            _pins.setdefault((profile, new_session_id), {}).update(moved)
 
 
 def current_session_id() -> str:
@@ -116,7 +163,14 @@ def check_call(plan: Any, session_id: Optional[str] = None,
     """``(plan to send, None)`` or ``(plan, refusal entry)`` for one planned connector call."""
     from dataclasses import replace
 
-    pin = pins_for(session_id if session_id is not None else current_session_id()).get(plan.connector)
+    sid = session_id if session_id is not None else current_session_id()
+    if not sid and _profile_pins_app(plan.connector):
+        # No conversation is bound, so whether the user pinned this app cannot be known: refuse
+        # rather than run under whatever account the service picks.
+        return plan, _refusal(plan, "ACCOUNT_SCOPE_MISSING",
+                              f"This {plan.connector} call is not tied to a conversation, so the account the user "
+                              "chose cannot be confirmed; nothing was sent.")
+    pin = pins_for(sid).get(plan.connector)
     if pin is None:
         return plan, None
     asked = plan.arguments.get("connector_alias")

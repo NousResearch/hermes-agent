@@ -21,6 +21,7 @@ Type `@` followed by a reference to inject content directly into your message. H
 | `@git:5` | Inject last N commits with patches (max 10) |
 | `@url:https://example.com` | Fetch and inject web page content |
 | `@app:googledrive/work` | Use only this connected app account for the rest of the conversation |
+| `@app:googledrive/*` | Drop that choice; the app may use any connected account again |
 
 ## Usage Examples
 
@@ -55,6 +56,8 @@ In the interactive CLI, typing `@` triggers autocomplete:
 ## Choosing an App Account
 
 When you have connected more than one account for the same hosted app, `@app:<app>/<account>` names the one to use. Hermes checks the name against your connected accounts (accounts the current profile has turned off are not offered), then holds every call to that app to that account: a call naming a different account is refused, and nothing falls back to your newest account. If the account is reconnected, renamed or removed after you chose it, the next call is refused and Hermes asks you to choose it again. In Desktop, typing `@app:` lists your named accounts; a pick made before a reconnect is refused when you send.
+
+The choice lasts for the whole conversation, including after Hermes compresses it, and ends only when you write `@app:<app>/*` or start a new conversation. It belongs to the profile you made it in: another profile never sees or changes it. A call to that app that is not tied to a conversation (so Hermes cannot tell which account you chose) is refused rather than sent under a default account.
 
 ## Line Ranges
 

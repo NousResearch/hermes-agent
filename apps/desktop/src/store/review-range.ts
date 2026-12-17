@@ -1,7 +1,9 @@
 import { atom } from 'nanostores'
 
 import type { HermesReviewSnapshot, HermesReviewTargetMode } from '@/global'
-import { desktopGit } from '@/lib/desktop-git'
+import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
+
+import { runtimeSessionOwner } from './session-runtime-owners'
 
 // Pinned Review comparisons: one past turn, or the work since a chosen base.
 //
@@ -17,6 +19,36 @@ import { desktopGit } from '@/lib/desktop-git'
 // A chosen base resolves to an immutable commit id when it is picked; the ref is
 // re-resolved on every refresh only to DISCLOSE that it moved, never to change the
 // pinned comparison behind the user's back.
+//
+// Every record and pin carries the machine that owns its checkout: two gateways can
+// each have a repository at the same absolute path, so the path alone never names
+// one. Snapshots, lists, diffs and re-resolves go to that owner's git only, never
+// this window's or another gateway's.
+
+/** The gateway whose git owns a checkout; null is this window's own git (the local or
+ *  primary backend). */
+export type ReviewGitOwner = GitOwnerRoute | null
+
+/** The git that owns `owner`'s checkouts. Another gateway's checkout is only ever read
+ *  through that gateway: undefined when it is unreachable, never another machine's git. */
+export const reviewGitFor = (owner: ReviewGitOwner): ReturnType<typeof desktopGit> =>
+  owner ? desktopGitFor(owner) : desktopGit()
+
+/** The machine a runtime's own events proved it runs on (a bare profile pool is local). */
+export function runtimeGitOwner(runtimeId: null | string | undefined): ReviewGitOwner {
+  const owner = runtimeSessionOwner(runtimeId)
+
+  return owner && typeof owner === 'object' && owner.connectionId
+    ? { connectionId: owner.connectionId, profile: owner.profile }
+    : null
+}
+
+export const sameGitOwner = (a: ReviewGitOwner | undefined, b: ReviewGitOwner | undefined): boolean =>
+  (a ?? null) === (b ?? null) || (Boolean(a && b) && a!.connectionId === b!.connectionId && a!.profile === b!.profile)
+
+/** One key per (machine, checkout path). */
+export const reviewRepoKey = (owner: ReviewGitOwner, cwd: null | string): string =>
+  owner ? `${owner.connectionId}::${owner.profile}::${cwd ?? ''}` : (cwd ?? '')
 
 /** Turns kept per window, across every repository (oldest dropped first). */
 export const MAX_REVIEW_TURN_RECORDS = 40
@@ -27,6 +59,8 @@ export interface ReviewTurnRecord {
   replyId?: string
   id: string
   cwd: string
+  /** The machine the turn ran on, bound when it started. */
+  owner: ReviewGitOwner
   /** The prompt that started the turn, trimmed for a one-line label. */
   prompt: string
   startedAt: number
@@ -38,6 +72,7 @@ export interface ReviewTurnRecord {
 
 interface PinBase {
   cwd: string
+  owner: ReviewGitOwner
   /** Immutable ends: a tree or commit id, and an id or HEAD. */
   base: string
   head: string
@@ -85,9 +120,9 @@ function patchTurn(id: string, patch: Partial<ReviewTurnRecord>): void {
   $reviewTurnRecords.set($reviewTurnRecords.get().map(record => (record.id === id ? { ...record, ...patch } : record)))
 }
 
-async function snapshotOf(cwd: string): Promise<HermesReviewSnapshot | null> {
+async function snapshotOf(owner: ReviewGitOwner, cwd: string): Promise<HermesReviewSnapshot | null> {
   try {
-    return (await desktopGit()?.review?.snapshot?.(cwd)) ?? null
+    return (await reviewGitFor(owner)?.review?.snapshot?.(cwd)) ?? null
   } catch {
     return null
   }
@@ -96,14 +131,15 @@ async function snapshotOf(cwd: string): Promise<HermesReviewSnapshot | null> {
 /** A turn started in `cwd`: open its record and snapshot the tree it starts from. */
 export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string): void {
   const id = `turn-${(turnSeq += 1)}`
+  const owner = runtimeGitOwner(runtimeId)
   const label = prompt.replace(/\s+/g, ' ').trim().slice(0, PROMPT_LABEL_CHARS)
   const kept = $reviewTurnRecords.get().slice(-(MAX_REVIEW_TURN_RECORDS - 1))
 
   openTurnByRuntime.set(runtimeId, id)
-  $reviewTurnRecords.set([...kept, { cwd, id, runtimeId, prompt: label, start: null, startedAt: Date.now() }])
+  $reviewTurnRecords.set([...kept, { cwd, id, owner, runtimeId, prompt: label, start: null, startedAt: Date.now() }])
   startByTurn.set(
     id,
-    snapshotOf(cwd).then(start => patchTurn(id, { start }))
+    snapshotOf(owner, cwd).then(start => patchTurn(id, { start }))
   )
 }
 
@@ -122,7 +158,7 @@ export function endReviewTurn(runtimeId: string, replyId?: string): Promise<void
 
   startByTurn.delete(id)
 
-  return started.then(async () => patchTurn(id, { replyId, end: await snapshotOf(record.cwd) }))
+  return started.then(async () => patchTurn(id, { replyId, end: await snapshotOf(record.owner, record.cwd) }))
 }
 
 /** Old transcript actions must never fall back to the current working tree. */
@@ -150,7 +186,7 @@ export function turnPin(record: ReviewTurnRecord, records: readonly ReviewTurnRe
   const previous = records
     .slice(0, Math.max(index, 0))
     .reverse()
-    .find(candidate => candidate.cwd === record.cwd && candidate.end)
+    .find(candidate => candidate.cwd === record.cwd && sameGitOwner(candidate.owner, record.owner) && candidate.end)
 
   return {
     base: record.start.tree,
@@ -159,13 +195,22 @@ export function turnPin(record: ReviewTurnRecord, records: readonly ReviewTurnRe
     endHead: record.end.head,
     head: record.end.tree,
     kind: 'turn',
+    owner: record.owner,
     prompt: record.prompt,
     startHead: record.start.head,
     turnId: record.id
   }
 }
 
-/** Settled turns recorded in `cwd`, newest first (running turns are not reviewable yet). */
-export function settledTurnsIn(cwd: null | string, records: readonly ReviewTurnRecord[]): ReviewTurnRecord[] {
-  return cwd ? records.filter(record => record.cwd === cwd && record.end !== undefined).reverse() : []
+/** Settled turns recorded in `owner`'s `cwd`, newest first (running turns are not reviewable yet). */
+export function settledTurnsIn(
+  cwd: null | string,
+  owner: ReviewGitOwner,
+  records: readonly ReviewTurnRecord[]
+): ReviewTurnRecord[] {
+  return cwd
+    ? records
+        .filter(record => record.cwd === cwd && sameGitOwner(record.owner, owner) && record.end !== undefined)
+        .reverse()
+    : []
 }

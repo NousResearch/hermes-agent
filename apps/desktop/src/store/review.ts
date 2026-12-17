@@ -4,7 +4,6 @@ import { togglePaneReveal } from '@/components/pane-shell'
 import { isNarrowViewport, isPaneVisible, revealTreePane } from '@/components/pane-shell/tree/store'
 import type { HermesReviewFile, HermesReviewScope, HermesReviewShipInfo, HermesReviewTargetMode } from '@/global'
 import { type ChatMessage, chatMessageText } from '@/lib/chat-messages'
-import { desktopGit } from '@/lib/desktop-git'
 import { isExcludedPath } from '@/lib/excluded-paths'
 import { requestOneShot } from '@/lib/oneshot'
 import { Codecs, persistentAtom } from '@/lib/persisted'
@@ -19,11 +18,16 @@ import {
   $reviewPinUnavailable,
   beginReviewTurn,
   endReviewTurn,
+  reviewGitFor,
+  type ReviewGitOwner,
   type ReviewPin,
-  reviewPinSpec
+  reviewPinSpec,
+  reviewRepoKey,
+  runtimeGitOwner
 } from './review-range'
-import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $activeSessionId, $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
+import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
@@ -185,6 +189,29 @@ export const reviewRepoCwd = (): null | string => $reviewScopeCwd.get()?.trim() 
 
 const repoCwd = reviewRepoCwd
 
+/** The machine whose checkout the pane reads: the gateway running the pane's chat (its tile's
+ *  runtime when scoped to a tile, else the main chat's). A same-path checkout on another gateway
+ *  is a different repository. */
+export function reviewOwner(): ReviewGitOwner {
+  const target = $reviewScopeTarget.get()
+  const tile = target.startsWith('tile:') ? target.slice('tile:'.length) : ''
+
+  const runtimeId = tile
+    ? $sessionTiles.get().find(candidate => candidate.storedSessionId === tile)?.runtimeId
+    : $activeSessionId.get()
+
+  return runtimeGitOwner(runtimeId)
+}
+
+/** The pane's repository identity: machine + path. Async results are kept only while it holds. */
+const paneRepoKey = (): string => reviewRepoKey(reviewOwner(), repoCwd())
+
+/** Recomputed whenever anything naming the pane's repository changes (path, chat, owner proof). */
+export const $reviewRepoKey = computed(
+  [$reviewScopeCwd, $currentCwd, $reviewScopeTarget, $activeSessionId, $sessionTiles, $runtimeSessionOwnersVersion],
+  () => paneRepoKey()
+)
+
 type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>['git']>['review']>
 let reviewRefreshSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
@@ -192,13 +219,13 @@ let reviewSelectionSeq = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 
-// The two things every review op needs: the repo cwd + the IPC bridge. Null when
-// either is missing (no session, remote backend), so callers bail in one line.
-function reviewCtx(): { cwd: string; review: ReviewBridge } | null {
+// The two things every review op needs: the repo cwd + its owner's git. Null when
+// either is missing (no session, owner unreachable), so callers bail in one line.
+function reviewCtx(): { cwd: string; key: string; review: ReviewBridge } | null {
   const cwd = repoCwd()
-  const review = desktopGit()?.review
+  const review = reviewGitFor(reviewOwner())?.review
 
-  return cwd && review ? { cwd, review } : null
+  return cwd && review ? { cwd, key: paneRepoKey(), review } : null
 }
 
 // The scope + base ref for the current read. 'lastTurn' diffing is baseRef-
@@ -219,7 +246,7 @@ function reviewReadParams(): { scope: HermesReviewScope; baseRef: null | string 
 
   const cwd = repoCwd()
 
-  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[cwd] ?? null) : null }
+  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[reviewRepoKey(reviewOwner(), cwd)] ?? null) : null }
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────────
@@ -233,11 +260,11 @@ export async function refreshReview(): Promise<boolean> {
     reviewRefreshTimer = null
   }
 
-  const intentCwd = repoCwd()
+  const intentKey = paneRepoKey()
   const ctx = reviewCtx()
   const seq = (reviewRefreshSeq += 1)
   const selectionSeq = reviewSelectionSeq
-  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === intentCwd
+  const ownsList = () => seq === reviewRefreshSeq && paneRepoKey() === intentKey
 
   if (!$reviewOpen.get() || !ctx) {
     if (ownsList()) {
@@ -332,11 +359,11 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   const seq = (reviewSelectionSeq += 1)
   $reviewSelectedPath.set(file.path)
 
-  const intentCwd = repoCwd()
+  const intentKey = paneRepoKey()
   const ctx = reviewCtx()
 
   const ownsSelection = () =>
-    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && repoCwd() === intentCwd
+    seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && paneRepoKey() === intentKey
 
   if (!ctx) {
     if (ownsSelection()) {
@@ -388,7 +415,7 @@ export async function refreshShipInfo(): Promise<void> {
   try {
     const info = await ctx.review.shipInfo(ctx.cwd)
 
-    if (seq === shipInfoSeq && repoCwd() === ctx.cwd) {
+    if (seq === shipInfoSeq && paneRepoKey() === ctx.key) {
       $reviewShipInfo.set(info)
       shipInfoLastCheckedAt = Date.now()
     }
@@ -576,10 +603,10 @@ export async function openReviewForPath(
   scopeTarget = 'main'
 ): Promise<void> {
   revealReview(scopeCwd, scopeTarget)
-  const cwd = repoCwd()
+  const key = paneRepoKey()
   const refreshed = await refreshReview()
 
-  if (!refreshed || repoCwd() !== cwd) {
+  if (!refreshed || paneRepoKey() !== key) {
     return
   }
 
@@ -596,8 +623,13 @@ export async function openReviewForPath(
 let scopeBeforePin: HermesReviewScope = 'uncommitted'
 let targetCheckSeq = 0
 
-/** Show `pin` read-only in the pane ('range' scope). */
+/** Show `pin` read-only in the pane ('range' scope). A pin of another repository — another path,
+ *  or the same path on another machine — is refused: the pane never reads it from the wrong git. */
 export function pinReviewRange(pin: ReviewPin): void {
+  if (reviewRepoKey(pin.owner, pin.cwd) !== paneRepoKey()) {
+    return
+  }
+
   const scope = $reviewScope.get()
 
   if (scope !== 'range') {
@@ -644,7 +676,7 @@ export async function pinReviewTarget(
     return resolved.error
   }
 
-  if (repoCwd() !== ctx.cwd) {
+  if (paneRepoKey() !== ctx.key) {
     return null
   }
 
@@ -654,6 +686,7 @@ export async function pinReviewTarget(
     head: 'HEAD',
     kind: 'target',
     mode: resolved.mode,
+    owner: reviewOwner(),
     ref: resolved.ref,
     target: resolved.target
   })
@@ -668,7 +701,7 @@ async function recheckReviewTarget(): Promise<void> {
   const ctx = reviewCtx()
   const seq = (targetCheckSeq += 1)
 
-  if (pin?.kind !== 'target' || !ctx || ctx.cwd !== pin.cwd) {
+  if (pin?.kind !== 'target' || !ctx || ctx.key !== reviewRepoKey(pin.owner, pin.cwd)) {
     return
   }
 
@@ -699,17 +732,23 @@ export function adoptMovedReviewTarget(): void {
   }
 }
 
-/** The pinned range with HEAD resolved, so a review request names two immutable ids. */
-export async function pinnedReviewEnds(): Promise<null | { base: string; cwd: string; head: string }> {
+/** The pinned range with HEAD resolved on its own machine, so a review request names two
+ *  immutable ids of the repository the composer's chat owns. */
+export async function pinnedReviewEnds(): Promise<null | {
+  base: string
+  cwd: string
+  head: string
+  owner: ReviewGitOwner
+}> {
   const pin = $reviewPin.get()
 
   if (!pin) {
     return null
   }
 
-  const head = pin.head === 'HEAD' ? await desktopGit()?.review?.revParse(pin.cwd, 'HEAD') : pin.head
+  const head = pin.head === 'HEAD' ? await reviewGitFor(pin.owner)?.review?.revParse(pin.cwd, 'HEAD') : pin.head
 
-  return head ? { base: pin.base, cwd: pin.cwd, head } : null
+  return head ? { base: pin.base, cwd: pin.cwd, head, owner: pin.owner } : null
 }
 
 // ── Mutations ────────────────────────────────────────────────────────────────
@@ -734,7 +773,13 @@ export async function stageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.stage(repoCwd() ?? '', path)
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  await ctx.review.stage(ctx.cwd, path)
   await afterMutation()
 }
 
@@ -743,7 +788,13 @@ export async function unstageReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.unstage(repoCwd() ?? '', path)
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  await ctx.review.unstage(ctx.cwd, path)
   await afterMutation()
 }
 
@@ -752,7 +803,13 @@ export async function revertReviewFile(path: null | string): Promise<void> {
     return
   }
 
-  await desktopGit()?.review?.revert(repoCwd() ?? '', path)
+  const ctx = reviewCtx()
+
+  if (!ctx) {
+    return
+  }
+
+  await ctx.review.revert(ctx.cwd, path)
   await afterMutation()
 }
 
@@ -962,11 +1019,13 @@ $sessionStates.subscribe(states => {
       const cwd = state.cwd?.trim()
 
       if (cwd) {
-        void desktopGit()
+        const owner = runtimeGitOwner(runtimeId)
+
+        void reviewGitFor(owner)
           ?.review?.revParse(cwd, 'HEAD')
           .then(sha => {
             if (sha) {
-              recordTurnBase(cwd, sha)
+              recordTurnBase(reviewRepoKey(owner, cwd), sha)
             }
           })
         beginReviewTurn(runtimeId, cwd, lastPromptText(state.messages ?? []))
@@ -989,8 +1048,10 @@ $sessionStates.subscribe(states => {
 // straight to its loading skeleton instead of blipping the previous repo's
 // diff into the new one.
 function onReviewRepoMoved(): void {
-  // A pin belongs to one repository; it never follows the pane to another.
-  if ($reviewPin.get() && $reviewPin.get()?.cwd !== repoCwd()) {
+  // A pin belongs to one repository on one machine; it never follows the pane to another.
+  const pin = $reviewPin.get()
+
+  if (pin && reviewRepoKey(pin.owner, pin.cwd) !== paneRepoKey()) {
     clearReviewPin()
   }
 
@@ -1003,17 +1064,13 @@ function onReviewRepoMoved(): void {
   }
 }
 
-$currentCwd.subscribe(() => {
-  if (!$reviewScopeCwd.get()) {
-    onReviewRepoMoved()
-  }
-})
+// One identity for the pane's repository (path + owning machine): a scoped pane ignores the main
+// chat's cwd, and switching between two chats whose checkouts share a path still re-homes it.
+let prevRepoKey = $reviewRepoKey.get()
 
-let prevScopeCwd = $reviewScopeCwd.get()
-
-$reviewScopeCwd.subscribe(scope => {
-  if (scope !== prevScopeCwd) {
-    prevScopeCwd = scope
+$reviewRepoKey.subscribe(key => {
+  if (key !== prevRepoKey) {
+    prevRepoKey = key
     onReviewRepoMoved()
   }
 })

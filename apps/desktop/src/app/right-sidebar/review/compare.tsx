@@ -19,13 +19,14 @@ import type { HermesReviewTargetMode } from '@/global'
 import { useI18n } from '@/i18n'
 import type { ReviewCompareCopy } from '@/i18n/types_review_compare'
 import {
-  $reviewScopeCwd,
+  $reviewRepoKey,
   $reviewScopeTarget,
   adoptMovedReviewTarget,
   clearReviewPin,
   pinnedReviewEnds,
   pinReviewRange,
   pinReviewTarget,
+  reviewOwner,
   reviewRepoCwd
 } from '@/store/review'
 import {
@@ -37,7 +38,6 @@ import {
   settledTurnsIn,
   turnPin
 } from '@/store/review-range'
-import { $currentCwd } from '@/store/session'
 
 const short = (id: string) => id.slice(0, 7)
 const MAX_MENU_TURNS = 12
@@ -47,10 +47,9 @@ export function ReviewCompareMenu({ onChooseBase }: { onChooseBase: () => void }
   const { t } = useI18n()
   const c = t.statusStack.coding.compare
   const records = useStore($reviewTurnRecords)
-  // Subscribed so the list follows the pane's repo; read through the one resolver.
-  useStore($reviewScopeCwd)
-  useStore($currentCwd)
-  const turns = settledTurnsIn(reviewRepoCwd(), records).slice(0, MAX_MENU_TURNS)
+  // Subscribed so the list follows the pane's repo (path AND machine); read through the resolvers.
+  useStore($reviewRepoKey)
+  const turns = settledTurnsIn(reviewRepoCwd(), reviewOwner(), records).slice(0, MAX_MENU_TURNS)
 
   return (
     <DropdownMenu>

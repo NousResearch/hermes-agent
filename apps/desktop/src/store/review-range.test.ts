@@ -106,7 +106,7 @@ describe('a past turn', () => {
       await playTurn(prompt)
     }
 
-    const turns = settledTurnsIn('/repo', $reviewTurnRecords.get())
+    const turns = settledTurnsIn('/repo', null, $reviewTurnRecords.get())
     expect(turns.map(record => record.prompt)).toEqual(['five', 'four', 'three', 'two', 'one'])
 
     const two = turnPin(turns[3], $reviewTurnRecords.get())
@@ -137,7 +137,7 @@ describe('a past turn', () => {
     stubReview({ snapshot: vi.fn(async () => null) })
     await playTurn('huge untracked tree')
 
-    const [record] = settledTurnsIn('/repo', $reviewTurnRecords.get())
+    const [record] = settledTurnsIn('/repo', null, $reviewTurnRecords.get())
     expect(record?.prompt).toBe('huge untracked tree')
     expect(turnPin(record!, $reviewTurnRecords.get())).toBeNull()
   })

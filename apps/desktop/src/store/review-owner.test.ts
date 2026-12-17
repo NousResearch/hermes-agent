@@ -154,7 +154,13 @@ describe('turn review on two machines with the same checkout path', () => {
 
     // The main chat moves to the west chat at the same path: the east pin does not follow it, and
     // an east pin offered to the west pane is refused rather than read from west's git.
+    const pending = pinnedReviewAccess()
     $activeSessionId.set('rt-west')
+    expect($reviewPin.get()).toBeNull()
+    // A clone can have identical tree IDs. A late reply must not put east's private path in west's composer.
+    pinReviewRange({ ...pin, owner: west })
+    await expect(pending).resolves.toBeNull()
+    clearReviewPin()
     await new Promise(resolve => setTimeout(resolve, 150))
     expect($reviewPin.get()).toBeNull()
     pinReviewRange(pin)

@@ -765,10 +765,10 @@ export async function pinnedReviewEnds(): Promise<null | {
  *  only on an explicit "Ask the agent to review". Null when the range is gone or that backend is
  *  unreachable (the caller then inserts nothing rather than a command that cannot run). */
 export async function pinnedReviewAccess(): Promise<null | ReviewReadAccess> {
-  const ends = await pinnedReviewEnds()
+  const ends = $reviewPin.get()
   const review = ends ? reviewGitFor(ends.owner)?.review : null
 
-  if (!ends || !review?.rangeAccess) {
+  if (!ends || !review?.rangeAccess || paneRepoKey() !== reviewRepoKey(ends.owner, ends.cwd)) {
     return null
   }
 
@@ -778,8 +778,10 @@ export async function pinnedReviewAccess(): Promise<null | ReviewReadAccess> {
   if (
     !access ||
     'unavailable' in access ||
-    $reviewPin.get()?.base !== ends.base ||
-    $reviewPin.get()?.head !== ends.head
+    $reviewPin.get() !== ends ||
+    paneRepoKey() !== reviewRepoKey(ends.owner, ends.cwd) ||
+    access.base !== ends.base ||
+    access.head !== ends.head
   ) {
     return null
   }

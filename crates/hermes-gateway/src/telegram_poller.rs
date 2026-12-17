@@ -15,7 +15,9 @@ use hermes_agent::AIAgent;
 use hermes_core::{AgentEvent, ApprovalChoice, HermesError, HermesResult, SessionId};
 use hermes_security::{PairingGate, PathPolicy, Redactor};
 use hermes_storage::StateStore;
-use tokio::sync::{Mutex as AsyncMutex, OwnedSemaphorePermit, Semaphore, mpsc, watch};
+use tokio::sync::{
+    Mutex as AsyncMutex, OwnedMutexGuard, OwnedSemaphorePermit, Semaphore, mpsc, watch,
+};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::adapters::{
@@ -25,7 +27,7 @@ use crate::adapters::{
 };
 use crate::guard::{SessionTurnCoordinator, parse_approval_callback_data};
 use crate::server::{
-    GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
+    ActiveTurn, GatewayAgent, GatewayApprovalBroker, TurnControls, cancel_session,
     run_controlled_turn_prebooked_with_broker,
 };
 
@@ -36,6 +38,7 @@ const MIN_INITIAL_BACKOFF: Duration = Duration::from_millis(1);
 const MAX_UPDATE_TASKS: usize = 32;
 const MAX_OOB_TASKS: usize = 32;
 const MAX_RESET_TASKS: usize = 32;
+const MAX_SESSION_ACTION_TASKS: usize = 32;
 const MAX_PAIR_TASKS: usize = 4;
 const MAX_PAIR_ATTEMPTS_PER_SENDER_PER_BATCH: usize = 5;
 const MAX_PENDING_CHATS: usize = 128;
@@ -46,6 +49,10 @@ const TELEGRAM_RICH_CHUNK_CHARS: usize = 3_800;
 const MAX_TELEGRAM_DRAFT_BUFFER_BYTES: usize = 32 * 1024;
 /// Notice delivered to the chat when a Telegram agent turn fails.
 const FAILURE_NOTICE: &str = "The Hermes turn failed safely; please retry.";
+const COMPACT_BUSY_NOTICE: &str = "Cannot compact while a turn is active. Use /stop first.";
+const UNDO_BUSY_NOTICE: &str = "Session is busy. Use /stop first.";
+const PLAN_BUSY_NOTICE: &str = "Cannot change plan mode while a turn is active. Use /stop first.";
+const PLAN_USAGE: &str = "Usage: /plan [on|off|status]";
 const MAX_OFFSET_FILE_BYTES: u64 = 64;
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
 const MAX_OFFSET_LOCK_RETRIES: usize = 3;
@@ -1264,9 +1271,11 @@ pub struct TelegramPoller {
     chat_locks: Arc<Mutex<HashMap<i64, Weak<AsyncMutex<()>>>>>,
     chat_queues: Mutex<HashMap<i64, mpsc::Sender<TelegramUpdate>>>,
     pending_resets: Arc<Mutex<HashSet<i64>>>,
+    active_turns: Arc<Mutex<usize>>,
     task_limit: Arc<Semaphore>,
     oob_task_limit: Arc<Semaphore>,
     reset_task_limit: Arc<Semaphore>,
+    action_task_limit: Arc<Semaphore>,
     pair_task_limit: Arc<Semaphore>,
     config: TelegramPollerConfig,
     health: Arc<TelegramPollerHealth>,
@@ -1317,9 +1326,11 @@ impl TelegramPoller {
             chat_locks: Arc::new(Mutex::new(HashMap::new())),
             chat_queues: Mutex::new(HashMap::new()),
             pending_resets: Arc::new(Mutex::new(HashSet::new())),
+            active_turns: Arc::new(Mutex::new(0)),
             task_limit: Arc::new(Semaphore::new(MAX_UPDATE_TASKS)),
             oob_task_limit: Arc::new(Semaphore::new(MAX_OOB_TASKS)),
             reset_task_limit: Arc::new(Semaphore::new(MAX_RESET_TASKS)),
+            action_task_limit: Arc::new(Semaphore::new(MAX_SESSION_ACTION_TASKS)),
             pair_task_limit: Arc::new(Semaphore::new(MAX_PAIR_TASKS)),
             config,
             health: Arc::new(TelegramPollerHealth::default()),
@@ -1496,6 +1507,8 @@ impl TelegramPoller {
                         for update in oob_updates {
                             if self.is_reset_update(&update) {
                                 self.spawn_reset_update(update, &mut tasks);
+                            } else if self.is_session_action_update(&update) {
+                                self.spawn_session_action_update(update, &mut tasks);
                             } else {
                                 self.spawn_oob_update(update, &mut tasks);
                             }
@@ -1612,6 +1625,39 @@ impl TelegramPoller {
             let _permit = permit;
             if let Err(error) = worker.process_update(&update).await {
                 tracing::warn!(error = %format_safe_log_error(&error), chat_id = chat, "Telegram /new reset failed");
+            }
+        });
+    }
+
+    fn spawn_session_action_update(
+        self: &Arc<Self>,
+        update: TelegramUpdate,
+        tasks: &mut JoinSet<()>,
+    ) {
+        let Some(message) = update.message.as_ref() else {
+            return;
+        };
+        let chat = message.chat.id;
+        let sender_id = message.from.as_ref().map(|sender| sender.id);
+        let Ok(permit) = Arc::clone(&self.action_task_limit).try_acquire_owned() else {
+            tracing::warn!(
+                chat_id = chat,
+                sender_id = ?sender_id,
+                update_id = update.update_id,
+                task_limit = MAX_SESSION_ACTION_TASKS,
+                "Telegram session action dropped because the action task limit is full"
+            );
+            return;
+        };
+        let worker = Arc::clone(self);
+        tasks.spawn(async move {
+            let _permit = permit;
+            if let Err(error) = worker.process_update(&update).await {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    chat_id = chat,
+                    "Telegram session action failed"
+                );
             }
         });
     }
@@ -2279,6 +2325,19 @@ impl TelegramPoller {
                 "new" if argument.is_empty() => {
                     return self.reset_session(&session_id, thread).await;
                 }
+                "compact" if argument.is_empty() => {
+                    return self
+                        .compact_chat_session(&session_id, chat_id, thread)
+                        .await;
+                }
+                "undo" if argument.is_empty() => {
+                    return self.undo_chat_session(&session_id, chat_id, thread).await;
+                }
+                "plan" => {
+                    return self
+                        .handle_plan_command(&session_id, argument, chat_id, thread)
+                        .await;
+                }
                 "approve" | "deny" if !argument.is_empty() => {
                     return self.resolve_approval(message, operator, argument).await;
                 }
@@ -2389,6 +2448,391 @@ impl TelegramPoller {
                 message_thread_id,
             )
             .await
+    }
+
+    fn enter_active_turn(&self) -> HermesResult<ActiveTurnCounterGuard> {
+        let mut count = self.active_turns.lock().map_err(|_| {
+            HermesError::Storage("Telegram active-turn counter is poisoned".to_owned())
+        })?;
+        *count = count
+            .checked_add(1)
+            .ok_or_else(|| HermesError::Conflict("too many active Telegram turns".to_owned()))?;
+        Ok(ActiveTurnCounterGuard {
+            active_turns: Arc::clone(&self.active_turns),
+        })
+    }
+
+    fn begin_coordinator_turn(
+        &self,
+        session_id: &SessionId,
+        turn_generation: u64,
+    ) -> HermesResult<CoordinatorTurnSlot> {
+        let Some(coordinator) = &self.coordinator else {
+            return Ok(CoordinatorTurnSlot::default());
+        };
+        let (mut cancel_rx, coord_generation) = coordinator
+            .begin_turn_with_generation(session_id.as_str())
+            .map_err(|error| HermesError::Conflict(error.to_string()))?;
+        let cancel_check = cancel_rx.clone();
+        let guard = CoordinatorTurnGuard {
+            coordinator: Arc::clone(coordinator),
+            session_id: session_id.as_str().to_owned(),
+            generation: coord_generation,
+        };
+        let controls = Arc::clone(&self.controls);
+        let broker = Arc::clone(&self.approval_broker);
+        let session = session_id.clone();
+        let bridge = AbortOnDrop::new(tokio::spawn(async move {
+            loop {
+                if *cancel_rx.borrow() {
+                    let _ = controls.cancel_generation(&session, turn_generation);
+                    let _ = broker.deny_for_session(session.as_str());
+                    break;
+                }
+                if cancel_rx.changed().await.is_err() {
+                    break;
+                }
+            }
+        }));
+        Ok(CoordinatorTurnSlot {
+            guard: Some(guard),
+            bridge: Some(bridge),
+            cancel_check: Some(cancel_check),
+        })
+    }
+
+    fn acquire_session_action_guards(
+        &self,
+        chat: i64,
+        session_id: &SessionId,
+    ) -> Result<AcquiredSessionAction, SessionActionAcquireError> {
+        let chat_guard = self
+            .chat_lock(chat)
+            .try_lock_owned()
+            .map_err(|_| SessionActionAcquireError::Busy)?;
+        let active_guard = self.enter_active_turn().map_err(|error| match error {
+            HermesError::Conflict(_) => SessionActionAcquireError::Busy,
+            other => SessionActionAcquireError::Failed(other),
+        })?;
+        let (cancel_rx, turn_guard) =
+            self.controls
+                .begin(session_id.clone())
+                .map_err(|error| match error {
+                    HermesError::Validation(_) | HermesError::Conflict(_) => {
+                        SessionActionAcquireError::Busy
+                    }
+                    HermesError::Cancelled(_) => SessionActionAcquireError::Cancelled,
+                    other => SessionActionAcquireError::Failed(other),
+                })?;
+        let coord = self
+            .begin_coordinator_turn(session_id, turn_guard.generation())
+            .map_err(|_| SessionActionAcquireError::Busy)?;
+        Ok(AcquiredSessionAction {
+            cancel_rx,
+            coord_cancel: coord.cancel_check,
+            _guards: SessionActionGuards {
+                _coord_bridge: coord.bridge,
+                _coord_guard: coord.guard,
+                _turn_guard: turn_guard,
+                _active_guard: active_guard,
+                _chat_guard: chat_guard,
+            },
+        })
+    }
+
+    async fn session_exists(&self, session_id: &SessionId) -> HermesResult<bool> {
+        let store = Arc::clone(&self.store);
+        let query_session = session_id.clone();
+        tokio::task::spawn_blocking(move || {
+            Ok::<_, HermesError>(store.get_session(&query_session)?.is_some())
+        })
+        .await
+        .map_err(|error| {
+            HermesError::Protocol(format!("Telegram session lookup task failed: {error}"))
+        })?
+    }
+
+    async fn compact_chat_session(
+        &self,
+        session_id: &SessionId,
+        chat_id: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        let chat = session_chat_id(session_id)?;
+        let AcquiredSessionAction {
+            cancel_rx,
+            coord_cancel,
+            _guards,
+        } = match self.acquire_session_action_guards(chat, session_id) {
+            Ok(acquired) => acquired,
+            Err(SessionActionAcquireError::Busy) => {
+                return self
+                    .adapter
+                    .send_chunked_in_thread(chat_id, COMPACT_BUSY_NOTICE, message_thread_id)
+                    .await;
+            }
+            Err(SessionActionAcquireError::Cancelled) => {
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "Session compaction was cancelled.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+            Err(SessionActionAcquireError::Failed(error)) => {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    chat_id = chat,
+                    "Telegram /compact failed to acquire session guard"
+                );
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "Session compaction failed.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+        };
+        match self.session_exists(session_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "No active session to compact.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    chat_id = chat,
+                    "Telegram /compact failed to look up session"
+                );
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "Session compaction failed.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+        }
+        let reply = if *cancel_rx.borrow() || coord_cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
+            "Session compaction was cancelled.".to_owned()
+        } else {
+            match self.agent.compact_session(session_id, cancel_rx).await {
+                Ok(summary) if summary.compressed => format!(
+                    "Compacted session: {} -> {} messages.",
+                    summary.before_messages, summary.after_messages
+                ),
+                Ok(summary) => {
+                    format!(
+                        "Session is already compact ({} messages).",
+                        summary.after_messages
+                    )
+                }
+                Err(HermesError::Conflict(_)) => {
+                    "Session is busy or changed concurrently.".to_owned()
+                }
+                Err(HermesError::NotFound(_)) => "No active session to compact.".to_owned(),
+                Err(HermesError::Validation(_)) => {
+                    "Session compaction is not supported.".to_owned()
+                }
+                Err(HermesError::Cancelled(_)) => "Session compaction was cancelled.".to_owned(),
+                Err(error) => {
+                    tracing::warn!(
+                        error = %format_safe_log_error(&error),
+                        chat_id = chat,
+                        "Telegram /compact failed"
+                    );
+                    "Session compaction failed.".to_owned()
+                }
+            }
+        };
+        self.adapter
+            .send_chunked_in_thread(chat_id, &reply, message_thread_id)
+            .await
+    }
+
+    async fn undo_chat_session(
+        &self,
+        session_id: &SessionId,
+        chat_id: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        let chat = session_chat_id(session_id)?;
+        let AcquiredSessionAction {
+            cancel_rx,
+            coord_cancel,
+            _guards,
+        } = match self.acquire_session_action_guards(chat, session_id) {
+            Ok(acquired) => acquired,
+            Err(SessionActionAcquireError::Busy) => {
+                return self
+                    .adapter
+                    .send_chunked_in_thread(chat_id, UNDO_BUSY_NOTICE, message_thread_id)
+                    .await;
+            }
+            Err(SessionActionAcquireError::Cancelled) => {
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "Checkpoint rollback failed.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+            Err(SessionActionAcquireError::Failed(error)) => {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    chat_id = chat,
+                    "Telegram /undo failed to acquire session guard"
+                );
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "Checkpoint rollback failed.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+        };
+        match self.session_exists(session_id).await {
+            Ok(true) => {}
+            Ok(false) => {
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "No active session to undo.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    chat_id = chat,
+                    "Telegram /undo failed to look up session"
+                );
+                return self
+                    .adapter
+                    .send_chunked_in_thread(
+                        chat_id,
+                        "Checkpoint rollback failed.",
+                        message_thread_id,
+                    )
+                    .await;
+            }
+        }
+        let reply = if *cancel_rx.borrow() || coord_cancel.as_ref().is_some_and(|rx| *rx.borrow()) {
+            "Checkpoint rollback failed.".to_owned()
+        } else {
+            match self.agent.rollback_latest_checkpoint(session_id).await {
+                Ok(Some(turn)) => format!("Restored checkpoint from turn {turn}."),
+                Ok(None) => "No checkpoints available to restore.".to_owned(),
+                Err(HermesError::Conflict(_)) => UNDO_BUSY_NOTICE.to_owned(),
+                Err(HermesError::NotFound(_)) => "Checkpoint or session not found.".to_owned(),
+                Err(HermesError::Validation(_)) => {
+                    "Checkpoint rollback is not available.".to_owned()
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        error = %format_safe_log_error(&error),
+                        chat_id = chat,
+                        "Telegram /undo failed"
+                    );
+                    "Checkpoint rollback failed.".to_owned()
+                }
+            }
+        };
+        self.adapter
+            .send_chunked_in_thread(chat_id, &reply, message_thread_id)
+            .await
+    }
+
+    async fn handle_plan_command(
+        &self,
+        session_id: &SessionId,
+        argument: &str,
+        chat_id: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        let Some(arg) = parse_plan_command_arg(argument) else {
+            return self
+                .adapter
+                .send_chunked_in_thread(chat_id, PLAN_USAGE, message_thread_id)
+                .await;
+        };
+        let reply = match arg {
+            PlanCommandArg::Status => {
+                if !self.agent.plan_mode_configured() {
+                    "Plan mode is not configured (mode: standard)."
+                } else if self.agent.plan_mode_enabled() {
+                    "Plan mode is ON (read-only)."
+                } else {
+                    "Plan mode is OFF (standard)."
+                }
+            }
+            PlanCommandArg::On | PlanCommandArg::Off => {
+                let enabled = matches!(arg, PlanCommandArg::On);
+                let coordinator_active = self.coordinator.as_ref().is_some_and(|coordinator| {
+                    coordinator.snapshot(session_id.as_str()).state.is_active()
+                });
+                if coordinator_active {
+                    PLAN_BUSY_NOTICE
+                } else {
+                    self.toggle_plan_mode(enabled, session_id)
+                }
+            }
+        };
+        self.adapter
+            .send_chunked_in_thread(chat_id, reply, message_thread_id)
+            .await
+    }
+
+    fn toggle_plan_mode(&self, enabled: bool, session_id: &SessionId) -> &'static str {
+        let Ok(active_turns) = self.active_turns.lock() else {
+            tracing::warn!(
+                session_id = session_id.as_str(),
+                "Telegram /plan refused because active-turn counter is poisoned"
+            );
+            return "Failed to update plan mode.";
+        };
+        if *active_turns > 0 {
+            return PLAN_BUSY_NOTICE;
+        }
+        let result = self.agent.set_plan_mode_enabled(enabled);
+        let now_enabled = result
+            .as_ref()
+            .is_ok_and(|()| self.agent.plan_mode_enabled());
+        drop(active_turns);
+        match result {
+            Ok(()) if now_enabled => {
+                "Plan mode is now ON (read-only; applies to all sessions on this agent)."
+            }
+            Ok(()) => "Plan mode is now OFF (standard; applies to all sessions on this agent).",
+            Err(HermesError::Conflict(_)) => "Cannot change plan mode while a turn is active.",
+            Err(HermesError::Validation(_)) => "Plan mode is not configured on this agent.",
+            Err(error) => {
+                tracing::warn!(
+                    error = %format_safe_log_error(&error),
+                    session_id = session_id.as_str(),
+                    "Telegram /plan failed to update plan mode"
+                );
+                "Failed to update plan mode."
+            }
+        }
     }
 
     async fn resolve_approval(
@@ -2505,38 +2949,14 @@ impl TelegramPoller {
         let chat = session_chat_id(session_id)?;
         let chat_mutex = self.chat_lock(chat);
         let _guard = chat_mutex.lock().await;
+        let _active_guard = self.enter_active_turn()?;
         let prebooked = self.controls.begin(session_id.clone())?;
         let turn_generation = prebooked.1.generation();
-        let (_coord_guard, _coord_bridge, coord_cancel_check) =
-            if let Some(coordinator) = &self.coordinator {
-                let (mut cancel_rx, coord_generation) = coordinator
-                    .begin_turn_with_generation(session_id.as_str())
-                    .map_err(|error| HermesError::Conflict(error.to_string()))?;
-                let cancel_check = cancel_rx.clone();
-                let guard = CoordinatorTurnGuard {
-                    coordinator: Arc::clone(coordinator),
-                    session_id: session_id.as_str().to_owned(),
-                    generation: coord_generation,
-                };
-                let controls = Arc::clone(&self.controls);
-                let broker = Arc::clone(&self.approval_broker);
-                let session = session_id.clone();
-                let bridge = AbortOnDrop::new(tokio::spawn(async move {
-                    loop {
-                        if *cancel_rx.borrow() {
-                            let _ = controls.cancel_generation(&session, turn_generation);
-                            let _ = broker.deny_for_session(session.as_str());
-                            break;
-                        }
-                        if cancel_rx.changed().await.is_err() {
-                            break;
-                        }
-                    }
-                }));
-                (Some(guard), Some(bridge), Some(cancel_check))
-            } else {
-                (None, None, None)
-            };
+        let CoordinatorTurnSlot {
+            guard: _coord_guard,
+            bridge: _coord_bridge,
+            cancel_check: coord_cancel_check,
+        } = self.begin_coordinator_turn(session_id, turn_generation)?;
         let mut finished_draft: Option<TelegramDraftStreamer> = None;
         let result = if *prebooked.0.borrow()
             || coord_cancel_check.as_ref().is_some_and(|rx| *rx.borrow())
@@ -2682,6 +3102,59 @@ impl TelegramPoller {
             .and_then(|text| self.command_for_text(text))
             .is_some_and(|(operator, argument)| operator == "new" && argument.is_empty())
     }
+
+    fn is_session_action_update(&self, update: &TelegramUpdate) -> bool {
+        if update.callback_query.is_some() {
+            return false;
+        }
+        update
+            .message
+            .as_ref()
+            .and_then(|message| message.text.as_deref())
+            .and_then(|text| self.command_for_text(text))
+            .is_some_and(|(operator, argument)| {
+                matches!(operator, "compact" | "undo") && argument.is_empty()
+            })
+    }
+}
+
+struct ActiveTurnCounterGuard {
+    active_turns: Arc<Mutex<usize>>,
+}
+
+impl Drop for ActiveTurnCounterGuard {
+    fn drop(&mut self) {
+        if let Ok(mut count) = self.active_turns.lock() {
+            *count = count.saturating_sub(1);
+        }
+    }
+}
+
+#[derive(Default)]
+struct CoordinatorTurnSlot {
+    guard: Option<CoordinatorTurnGuard>,
+    bridge: Option<AbortOnDrop>,
+    cancel_check: Option<watch::Receiver<bool>>,
+}
+
+struct AcquiredSessionAction {
+    cancel_rx: watch::Receiver<bool>,
+    coord_cancel: Option<watch::Receiver<bool>>,
+    _guards: SessionActionGuards,
+}
+
+struct SessionActionGuards {
+    _coord_bridge: Option<AbortOnDrop>,
+    _coord_guard: Option<CoordinatorTurnGuard>,
+    _turn_guard: ActiveTurn,
+    _active_guard: ActiveTurnCounterGuard,
+    _chat_guard: OwnedMutexGuard<()>,
+}
+
+enum SessionActionAcquireError {
+    Busy,
+    Cancelled,
+    Failed(HermesError),
 }
 
 struct PendingResetGuard {
@@ -2787,7 +3260,26 @@ async fn sleep_or_shutdown(delay: Duration, shutdown: &mut watch::Receiver<bool>
     }
 }
 
-const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/stop — stop the active turn\n/new — reset this chat's conversation\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
+const HELP_TEXT: &str = "Hermes operator commands:\n/start, /help — this help\n/status — readiness and session status\n/stop — stop the active turn\n/new — reset this chat's conversation\n/compact — compact this chat's session transcript\n/undo — restore the latest workspace checkpoint\n/plan [on|off|status] — view or toggle read-only plan mode\n/pair <code> — redeem a single-use pairing code\n/approve <id> — approve one pending tool action\n/deny <id> — deny one pending tool action\n\nSend any other text to run a Hermes turn.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PlanCommandArg {
+    On,
+    Off,
+    Status,
+}
+
+fn parse_plan_command_arg(argument: &str) -> Option<PlanCommandArg> {
+    if argument.is_empty() || argument.eq_ignore_ascii_case("status") {
+        Some(PlanCommandArg::Status)
+    } else if argument.eq_ignore_ascii_case("on") {
+        Some(PlanCommandArg::On)
+    } else if argument.eq_ignore_ascii_case("off") {
+        Some(PlanCommandArg::Off)
+    } else {
+        None
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ParsedCommand<'a> {
@@ -2823,7 +3315,17 @@ fn parse_command(text: &str) -> Option<ParsedCommand<'_>> {
 fn is_operator_name(operator: &str) -> bool {
     matches!(
         operator,
-        "start" | "help" | "status" | "stop" | "new" | "pair" | "approve" | "deny"
+        "start"
+            | "help"
+            | "status"
+            | "stop"
+            | "new"
+            | "compact"
+            | "undo"
+            | "plan"
+            | "pair"
+            | "approve"
+            | "deny"
     )
 }
 
@@ -6904,6 +7406,801 @@ mod tests {
         assert!(
             matches!(&err, HermesError::Security(msg) if msg.contains("symlink")),
             "{err:?}"
+        );
+    }
+
+    struct SessionControlAgent {
+        compact_results: Mutex<VecDeque<HermesResult<crate::server::CompactSummary>>>,
+        undo_results: Mutex<VecDeque<HermesResult<Option<u64>>>>,
+        set_plan_results: Mutex<VecDeque<HermesResult<()>>>,
+        plan_configured: AtomicBool,
+        plan_enabled: AtomicBool,
+        compact_calls: AtomicUsize,
+        undo_calls: AtomicUsize,
+        set_plan_calls: AtomicUsize,
+        turn_calls: AtomicUsize,
+        turn_started: Mutex<Option<mpsc::UnboundedSender<i64>>>,
+        turn_release: Mutex<Option<watch::Receiver<bool>>>,
+        compact_started: Mutex<Option<mpsc::UnboundedSender<()>>>,
+        compact_release: Mutex<Option<watch::Receiver<bool>>>,
+    }
+
+    impl Default for SessionControlAgent {
+        fn default() -> Self {
+            Self {
+                compact_results: Mutex::new(VecDeque::new()),
+                undo_results: Mutex::new(VecDeque::new()),
+                set_plan_results: Mutex::new(VecDeque::new()),
+                plan_configured: AtomicBool::new(false),
+                plan_enabled: AtomicBool::new(false),
+                compact_calls: AtomicUsize::new(0),
+                undo_calls: AtomicUsize::new(0),
+                set_plan_calls: AtomicUsize::new(0),
+                turn_calls: AtomicUsize::new(0),
+                turn_started: Mutex::new(None),
+                turn_release: Mutex::new(None),
+                compact_started: Mutex::new(None),
+                compact_release: Mutex::new(None),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for SessionControlAgent {
+        async fn execute_turn(
+            &self,
+            session_id: &SessionId,
+            prompt: &str,
+            _events: Option<crate::server::EventSender>,
+            mut cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            self.turn_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(tx) = self.turn_started.lock().unwrap().as_ref() {
+                let _ = tx.send(session_chat_id(session_id).unwrap_or_default());
+            }
+            let release = self.turn_release.lock().unwrap().clone();
+            if let Some(mut release_rx) = release {
+                while !*release_rx.borrow() {
+                    tokio::select! {
+                        changed = release_rx.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                        changed = cancel.changed() => {
+                            if changed.is_err() || *cancel.borrow() {
+                                return Err(HermesError::Cancelled("cancelled".to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(crate::server::TurnOutput {
+                content: format!("reply:{prompt}"),
+                usage: hermes_core::TokenUsage::default(),
+            })
+        }
+
+        fn plan_mode_configured(&self) -> bool {
+            self.plan_configured.load(Ordering::Acquire)
+        }
+
+        fn plan_mode_enabled(&self) -> bool {
+            self.plan_enabled.load(Ordering::Acquire)
+        }
+
+        fn set_plan_mode_enabled(&self, enabled: bool) -> HermesResult<()> {
+            self.set_plan_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(result) = self.set_plan_results.lock().unwrap().pop_front() {
+                if result.is_ok() {
+                    self.plan_enabled.store(enabled, Ordering::Release);
+                }
+                return result;
+            }
+            if !self.plan_configured.load(Ordering::Acquire) {
+                return Err(HermesError::Validation(
+                    "plan mode is not configured".to_owned(),
+                ));
+            }
+            self.plan_enabled.store(enabled, Ordering::Release);
+            Ok(())
+        }
+
+        async fn compact_session(
+            &self,
+            _session_id: &SessionId,
+            mut cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::CompactSummary> {
+            self.compact_calls.fetch_add(1, Ordering::SeqCst);
+            if let Some(tx) = self.compact_started.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+            let release = self.compact_release.lock().unwrap().take();
+            if let Some(mut release_rx) = release {
+                while !*release_rx.borrow() {
+                    tokio::select! {
+                        changed = release_rx.changed() => {
+                            if changed.is_err() {
+                                break;
+                            }
+                        }
+                        changed = cancel.changed() => {
+                            if changed.is_err() || *cancel.borrow() {
+                                return Err(HermesError::Cancelled("compact cancelled".to_owned()));
+                            }
+                        }
+                    }
+                }
+            }
+            self.compact_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(HermesError::Validation("unsupported".to_owned())))
+        }
+
+        async fn rollback_latest_checkpoint(
+            &self,
+            _session_id: &SessionId,
+        ) -> HermesResult<Option<u64>> {
+            self.undo_calls.fetch_add(1, Ordering::SeqCst);
+            self.undo_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Err(HermesError::Validation("unsupported".to_owned())))
+        }
+    }
+
+    fn seed_telegram_session(store: &StateStore, chat_id: i64) -> SessionId {
+        let session_id = telegram_session_id(chat_id);
+        let now = chrono::Utc::now();
+        store
+            .create_session(&hermes_core::SessionMetadata {
+                id: session_id.clone(),
+                title: "Telegram chat".to_owned(),
+                platform: TELEGRAM_PLATFORM.to_owned(),
+                provider: "mock".to_owned(),
+                model: "mock-model".to_owned(),
+                cwd: "/workspace".to_owned(),
+                parent_session_id: None,
+                usage: hermes_core::TokenUsage::default(),
+                message_count: 0,
+                created_at: now,
+                updated_at: now,
+            })
+            .unwrap();
+        session_id
+    }
+
+    #[tokio::test]
+    async fn session_commands_reject_unauthorized_senders_without_calling_agent() {
+        let agent = Arc::new(SessionControlAgent::default());
+        agent.plan_configured.store(true, Ordering::Release);
+        let fixture =
+            Fixture::with_agent("42", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        seed_telegram_session(&fixture.store, 99);
+
+        for (id, text) in [
+            (1, "/compact"),
+            (2, "/undo"),
+            (3, "/plan"),
+            (4, "/plan on"),
+            (5, "/plan off"),
+        ] {
+            fixture
+                .poller
+                .process_update(&update(id, 99, 99, text))
+                .await
+                .unwrap();
+        }
+        assert_eq!(agent.compact_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(agent.undo_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn compact_and_undo_handle_results_missing_session_extra_args_and_redaction() {
+        let agent = Arc::new(SessionControlAgent::default());
+        let fixture =
+            Fixture::with_agent("42", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+
+        fixture
+            .poller
+            .process_update(&update(1, 42, 42, "/compact"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(2, 42, 42, "/undo"))
+            .await
+            .unwrap();
+        assert_eq!(agent.compact_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(agent.undo_calls.load(Ordering::SeqCst), 0);
+        assert!(
+            fixture
+                .store
+                .get_session(&telegram_session_id(42))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                "No active session to compact.",
+                "No active session to undo."
+            ]
+        );
+
+        fixture.api.calls.lock().unwrap().clear();
+        seed_telegram_session(&fixture.store, 42);
+        {
+            let mut compact = agent.compact_results.lock().unwrap();
+            compact.push_back(Ok(crate::server::CompactSummary {
+                compressed: true,
+                before_messages: 12,
+                after_messages: 4,
+            }));
+            compact.push_back(Ok(crate::server::CompactSummary {
+                compressed: false,
+                before_messages: 4,
+                after_messages: 4,
+            }));
+            compact.push_back(Err(HermesError::Conflict("secret-conflict".to_owned())));
+            compact.push_back(Err(HermesError::NotFound("secret-missing".to_owned())));
+            compact.push_back(Err(HermesError::Validation(
+                "secret-unsupported".to_owned(),
+            )));
+            compact.push_back(Err(HermesError::Cancelled("secret-cancelled".to_owned())));
+            compact.push_back(Err(HermesError::Storage(
+                "sk-secret-compact-leak\r\ndb".to_owned(),
+            )));
+        }
+        for id in 10..17 {
+            fixture
+                .poller
+                .process_update(&update(id, 42, 42, "/compact"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                "Compacted session: 12 -> 4 messages.",
+                "Session is already compact (4 messages).",
+                "Session is busy or changed concurrently.",
+                "No active session to compact.",
+                "Session compaction is not supported.",
+                "Session compaction was cancelled.",
+                "Session compaction failed.",
+            ]
+        );
+
+        fixture.api.calls.lock().unwrap().clear();
+        {
+            let mut undo = agent.undo_results.lock().unwrap();
+            undo.push_back(Ok(Some(3)));
+            undo.push_back(Ok(None));
+            undo.push_back(Err(HermesError::Conflict("secret-busy".to_owned())));
+            undo.push_back(Err(HermesError::NotFound("secret-missing".to_owned())));
+            undo.push_back(Err(HermesError::Validation("secret-unavail".to_owned())));
+            undo.push_back(Err(HermesError::Storage("sk-secret-undo-leak".to_owned())));
+        }
+        for id in 20..26 {
+            fixture
+                .poller
+                .process_update(&update(id, 42, 42, "/undo"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                "Restored checkpoint from turn 3.",
+                "No checkpoints available to restore.",
+                "Session is busy. Use /stop first.",
+                "Checkpoint or session not found.",
+                "Checkpoint rollback is not available.",
+                "Checkpoint rollback failed.",
+            ]
+        );
+
+        fixture.api.calls.lock().unwrap().clear();
+        let before_compact = agent.compact_calls.load(Ordering::SeqCst);
+        let before_undo = agent.undo_calls.load(Ordering::SeqCst);
+        fixture
+            .poller
+            .process_update(&update(30, 42, 42, "/compact extra"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(31, 42, 42, "/undo extra"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(32, 42, 42, "/help"))
+            .await
+            .unwrap();
+        assert_eq!(agent.compact_calls.load(Ordering::SeqCst), before_compact);
+        assert_eq!(agent.undo_calls.load(Ordering::SeqCst), before_undo);
+        let sent = fixture.api.sent_texts();
+        assert_eq!(sent[0], "Invalid operator command. Use /help for usage.");
+        assert_eq!(sent[1], "Invalid operator command. Use /help for usage.");
+        assert!(sent[2].contains("/compact"));
+        assert!(sent[2].contains("/undo"));
+        assert!(sent[2].contains("/plan [on|off|status]"));
+    }
+
+    #[tokio::test]
+    async fn compact_and_undo_guard_active_turns_and_other_chat() {
+        let agent = Arc::new(SessionControlAgent::default());
+        let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
+        let (release_turn_tx, release_turn_rx) = watch::channel(false);
+        *agent.turn_started.lock().unwrap() = Some(turn_tx);
+        *agent.turn_release.lock().unwrap() = Some(release_turn_rx);
+        agent.plan_configured.store(true, Ordering::Release);
+        agent
+            .compact_results
+            .lock()
+            .unwrap()
+            .push_back(Ok(crate::server::CompactSummary {
+                compressed: true,
+                before_messages: 6,
+                after_messages: 2,
+            }));
+
+        let fixture =
+            Fixture::with_agent("42,43", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        seed_telegram_session(&fixture.store, 42);
+        seed_telegram_session(&fixture.store, 43);
+
+        let poller = Arc::clone(&fixture.poller);
+        let turn_task = tokio::spawn(async move {
+            poller
+                .process_update(&update(1, 42, 42, "long turn"))
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), turn_rx.recv())
+                .await
+                .unwrap(),
+            Some(42)
+        );
+
+        // Same chat cannot compact or undo while turn is active; other chat can compact.
+        fixture
+            .poller
+            .process_update(&update(2, 42, 42, "/compact"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(3, 42, 42, "/undo"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(4, 43, 43, "/compact"))
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                COMPACT_BUSY_NOTICE,
+                UNDO_BUSY_NOTICE,
+                "Compacted session: 6 -> 2 messages.",
+            ]
+        );
+        assert_eq!(agent.compact_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(agent.undo_calls.load(Ordering::SeqCst), 0);
+
+        release_turn_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), turn_task)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn compact_serializes_concurrent_turn_honors_stop_and_external_controls() {
+        let agent = Arc::new(SessionControlAgent::default());
+        agent.plan_configured.store(true, Ordering::Release);
+        let fixture =
+            Fixture::with_agent("42,43", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        seed_telegram_session(&fixture.store, 42);
+
+        // While /compact is awaiting, a new turn waits behind chat_lock and /plan on is blocked.
+        let (compact_tx, mut compact_rx) = mpsc::unbounded_channel();
+        let (release_compact_tx, release_compact_rx) = watch::channel(false);
+        *agent.compact_started.lock().unwrap() = Some(compact_tx);
+        *agent.compact_release.lock().unwrap() = Some(release_compact_rx);
+        agent
+            .compact_results
+            .lock()
+            .unwrap()
+            .push_back(Ok(crate::server::CompactSummary {
+                compressed: false,
+                before_messages: 2,
+                after_messages: 2,
+            }));
+        let poller = Arc::clone(&fixture.poller);
+        let compact_task = tokio::spawn(async move {
+            poller
+                .process_update(&update(5, 42, 42, "/compact"))
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(1), compact_rx.recv())
+            .await
+            .unwrap();
+
+        let turns_before = agent.turn_calls.load(Ordering::SeqCst);
+        let poller_turn = Arc::clone(&fixture.poller);
+        let queued_turn = tokio::spawn(async move {
+            poller_turn
+                .process_update(&update(6, 42, 42, "after compact"))
+                .await
+                .unwrap();
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(agent.turn_calls.load(Ordering::SeqCst), turns_before);
+
+        fixture
+            .poller
+            .process_update(&update(7, 43, 43, "/plan on"))
+            .await
+            .unwrap();
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), 0);
+
+        release_compact_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), compact_task)
+            .await
+            .unwrap()
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), queued_turn)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(agent.turn_calls.load(Ordering::SeqCst), turns_before + 1);
+        assert!(
+            fixture
+                .api
+                .sent_texts()
+                .iter()
+                .any(|text| text == PLAN_BUSY_NOTICE)
+        );
+        assert!(
+            fixture
+                .api
+                .sent_texts()
+                .iter()
+                .any(|text| text == "reply:after compact")
+        );
+
+        // /stop cancels an in-flight /compact via TurnControls.
+        fixture.api.calls.lock().unwrap().clear();
+        let (stop_ready_tx, mut stop_ready_rx) = mpsc::unbounded_channel();
+        let (_hold_tx, hold_rx) = watch::channel(false);
+        *agent.compact_started.lock().unwrap() = Some(stop_ready_tx);
+        *agent.compact_release.lock().unwrap() = Some(hold_rx);
+        let poller_c = Arc::clone(&fixture.poller);
+        let compact_cancel_task = tokio::spawn(async move {
+            poller_c
+                .process_update(&update(8, 42, 42, "/compact"))
+                .await
+                .unwrap();
+        });
+        tokio::time::timeout(Duration::from_secs(1), stop_ready_rx.recv())
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(9, 42, 42, "/stop"))
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(1), compact_cancel_task)
+            .await
+            .unwrap()
+            .unwrap();
+        let sent = fixture.api.sent_texts();
+        assert!(sent.iter().any(|text| text == "Active turn stopped."));
+        assert!(
+            sent.iter()
+                .any(|text| text == "Session compaction was cancelled.")
+        );
+
+        // External TurnControls lease also blocks /compact and /undo.
+        fixture.api.calls.lock().unwrap().clear();
+        let before_c = agent.compact_calls.load(Ordering::SeqCst);
+        let before_u = agent.undo_calls.load(Ordering::SeqCst);
+        let _external = fixture
+            .poller
+            .controls
+            .begin(telegram_session_id(42))
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(10, 42, 42, "/compact"))
+            .await
+            .unwrap();
+        fixture
+            .poller
+            .process_update(&update(11, 42, 42, "/undo"))
+            .await
+            .unwrap();
+        assert_eq!(agent.compact_calls.load(Ordering::SeqCst), before_c);
+        assert_eq!(agent.undo_calls.load(Ordering::SeqCst), before_u);
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![COMPACT_BUSY_NOTICE, UNDO_BUSY_NOTICE]
+        );
+    }
+
+    #[tokio::test]
+    async fn plan_command_handles_status_toggle_and_validation() {
+        let agent = Arc::new(SessionControlAgent::default());
+        let fixture =
+            Fixture::with_agent("42,43", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        let coordinator = Arc::new(SessionTurnCoordinator::new());
+        let poller = Arc::new(
+            TelegramPoller::new_for_test(
+                Arc::clone(&fixture.adapter),
+                Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+                Arc::clone(&fixture.store),
+                Arc::clone(&fixture.pairing),
+                Arc::clone(&fixture.broker),
+                fixture.poller.config.clone(),
+            )
+            .with_coordinator(Arc::clone(&coordinator)),
+        );
+        seed_telegram_session(&fixture.store, 42);
+
+        for (id, text) in [(1, "/plan"), (2, "/plan STATUS"), (3, "/plan on")] {
+            poller
+                .process_update(&update(id, 42, 42, text))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                "Plan mode is not configured (mode: standard).",
+                "Plan mode is not configured (mode: standard).",
+                "Plan mode is not configured on this agent.",
+            ]
+        );
+
+        fixture.api.calls.lock().unwrap().clear();
+        agent.plan_configured.store(true, Ordering::Release);
+        for (id, text) in [
+            (4, "/plan"),
+            (5, "/plan ON"),
+            (6, "/plan status"),
+            (7, "/plan Off"),
+            (8, "/plan super-secret-arg"),
+            (9, "/plan on extra"),
+        ] {
+            poller
+                .process_update(&update(id, 42, 42, text))
+                .await
+                .unwrap();
+        }
+        let sent = fixture.api.sent_texts();
+        assert_eq!(
+            sent,
+            vec![
+                "Plan mode is OFF (standard).",
+                "Plan mode is now ON (read-only; applies to all sessions on this agent).",
+                "Plan mode is ON (read-only).",
+                "Plan mode is now OFF (standard; applies to all sessions on this agent).",
+                PLAN_USAGE,
+                PLAN_USAGE,
+            ]
+        );
+        assert!(sent.iter().all(|text| !text.contains("super-secret-arg")));
+    }
+
+    #[tokio::test]
+    async fn plan_command_guards_active_turns_across_chats_and_redacts_errors() {
+        let agent = Arc::new(SessionControlAgent::default());
+        agent.plan_configured.store(true, Ordering::Release);
+        let fixture =
+            Fixture::with_agent("42,43", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        let coordinator = Arc::new(SessionTurnCoordinator::new());
+        let poller = Arc::new(
+            TelegramPoller::new_for_test(
+                Arc::clone(&fixture.adapter),
+                Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+                Arc::clone(&fixture.store),
+                Arc::clone(&fixture.pairing),
+                Arc::clone(&fixture.broker),
+                fixture.poller.config.clone(),
+            )
+            .with_coordinator(Arc::clone(&coordinator)),
+        );
+        seed_telegram_session(&fixture.store, 42);
+
+        // Active turn on chat 42 blocks /plan on from both chat 42 and chat 43; status stays readable.
+        let (turn_tx, mut turn_rx) = mpsc::unbounded_channel();
+        let (release_tx, release_rx) = watch::channel(false);
+        *agent.turn_started.lock().unwrap() = Some(turn_tx);
+        *agent.turn_release.lock().unwrap() = Some(release_rx);
+        let calls_before = agent.set_plan_calls.load(Ordering::SeqCst);
+        let poller_turn = Arc::clone(&poller);
+        let turn_task = tokio::spawn(async move {
+            poller_turn
+                .process_update(&update(10, 42, 42, "busy"))
+                .await
+                .unwrap();
+        });
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), turn_rx.recv())
+                .await
+                .unwrap(),
+            Some(42)
+        );
+        poller
+            .process_update(&update(11, 42, 42, "/plan on"))
+            .await
+            .unwrap();
+        poller
+            .process_update(&update(12, 43, 43, "/plan on"))
+            .await
+            .unwrap();
+        poller
+            .process_update(&update(13, 43, 43, "/plan status"))
+            .await
+            .unwrap();
+        assert_eq!(agent.set_plan_calls.load(Ordering::SeqCst), calls_before);
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                PLAN_BUSY_NOTICE,
+                PLAN_BUSY_NOTICE,
+                "Plan mode is OFF (standard).",
+            ]
+        );
+        release_tx.send(true).unwrap();
+        tokio::time::timeout(Duration::from_secs(1), turn_task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        // Cross-surface coordinator active turn also blocks /plan on and /compact.
+        fixture.api.calls.lock().unwrap().clear();
+        let _coord_rx = coordinator.begin_turn("telegram-42").unwrap();
+        let calls_before_coord = agent.set_plan_calls.load(Ordering::SeqCst);
+        poller
+            .process_update(&update(14, 42, 42, "/plan on"))
+            .await
+            .unwrap();
+        poller
+            .process_update(&update(15, 42, 42, "/compact"))
+            .await
+            .unwrap();
+        assert_eq!(
+            agent.set_plan_calls.load(Ordering::SeqCst),
+            calls_before_coord
+        );
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![PLAN_BUSY_NOTICE, COMPACT_BUSY_NOTICE]
+        );
+        coordinator.finish_turn("telegram-42");
+
+        // Backend error redaction.
+        fixture.api.calls.lock().unwrap().clear();
+        {
+            let mut results = agent.set_plan_results.lock().unwrap();
+            results.push_back(Err(HermesError::Conflict("secret-conflict".to_owned())));
+            results.push_back(Err(HermesError::Validation("secret-validation".to_owned())));
+            results.push_back(Err(HermesError::Storage("sk-secret-plan-leak".to_owned())));
+        }
+        for id in 16..19 {
+            poller
+                .process_update(&update(id, 42, 42, "/plan on"))
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                "Cannot change plan mode while a turn is active.",
+                "Plan mode is not configured on this agent.",
+                "Failed to update plan mode.",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn session_commands_support_bot_mention_thread_id_and_routing() {
+        let agent = Arc::new(SessionControlAgent::default());
+        agent.plan_configured.store(true, Ordering::Release);
+        agent
+            .compact_results
+            .lock()
+            .unwrap()
+            .push_back(Ok(crate::server::CompactSummary {
+                compressed: true,
+                before_messages: 10,
+                after_messages: 5,
+            }));
+        agent.undo_results.lock().unwrap().push_back(Ok(Some(2)));
+        let fixture =
+            Fixture::with_agent("42", "", Arc::clone(&agent) as Arc<dyn GatewayAgent>).await;
+        seed_telegram_session(&fixture.store, 7);
+        let config = fixture
+            .poller
+            .config
+            .clone()
+            .with_private_only(false)
+            .with_bot_username(Some("mybot".to_owned()));
+        let poller = TelegramPoller::new_for_test(
+            Arc::clone(&fixture.adapter),
+            Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+            Arc::clone(&fixture.store),
+            Arc::clone(&fixture.pairing),
+            Arc::clone(&fixture.broker),
+            config,
+        );
+
+        let threaded = |id: i64, text: &str| {
+            let mut u = update(id, 42, 7, text);
+            let msg = u.message.as_mut().unwrap();
+            msg.chat.chat_type = Some("supergroup".to_owned());
+            msg.message_thread_id = Some(99);
+            u
+        };
+
+        assert!(poller.is_session_action_update(&threaded(1, "/compact@mybot")));
+        assert!(poller.is_session_action_update(&threaded(2, "/undo@mybot")));
+        assert!(!poller.is_session_action_update(&threaded(3, "/compact@mybot extra")));
+        assert!(!poller.is_session_action_update(&threaded(4, "/plan@mybot on")));
+        assert!(!poller.is_session_action_update(&threaded(5, "/new@mybot")));
+        let mut dual = threaded(6, "/compact@mybot");
+        dual.callback_query = callback_update(6, 42, 7, "deny:a", 1, None).callback_query;
+        assert!(!poller.is_session_action_update(&dual));
+
+        poller
+            .process_update(&threaded(10, "/compact@otherbot"))
+            .await
+            .unwrap();
+        poller
+            .process_update(&threaded(11, "/plan@otherbot on"))
+            .await
+            .unwrap();
+        assert_eq!(fixture.api.sent_texts().len(), 0);
+        assert_eq!(agent.compact_calls.load(Ordering::SeqCst), 0);
+
+        for (id, text) in [
+            (12, "/compact@mybot"),
+            (13, "/undo@MyBot"),
+            (14, "/plan@mybot on"),
+        ] {
+            poller.process_update(&threaded(id, text)).await.unwrap();
+        }
+        assert_eq!(
+            fixture.api.sent_texts(),
+            vec![
+                "Compacted session: 10 -> 5 messages.",
+                "Restored checkpoint from turn 2.",
+                "Plan mode is now ON (read-only; applies to all sessions on this agent).",
+            ]
+        );
+        let calls = fixture.api.calls.lock().unwrap();
+        let sent_calls: Vec<_> = calls
+            .iter()
+            .filter(|(method, _)| method == "sendMessage")
+            .collect();
+        assert_eq!(sent_calls.len(), 3);
+        assert!(
+            sent_calls
+                .iter()
+                .all(|(_, payload)| payload["message_thread_id"] == 99)
         );
     }
 }

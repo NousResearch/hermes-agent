@@ -1,35 +1,39 @@
 name: conversation-timeline
 title: Conversation Timeline
 repo: https://github.com/Azawa2000/hermes-conversation-timeline
-sha: 299a35d0f829b09a41837a7c56db91de278752e1
+sha: c10239de0cb908a2f4aae8c68a7cefe79096e4d5
 description: >-
   Question timeline strip across the top of each Hermes Desktop chat: numbered chips
-  for the user's earlier prompts in that conversation. Click a chip to jump to the
-  message (older history is loaded as needed and the turn is aligned below the strip),
-  the active chip follows the reading position, and previous/next buttons step through
-  prompts; long strips scroll sideways. English, Simplified and Traditional Chinese UI.
-  Disclosure — reads the chat's session history through the Desktop SDK
-  (host.request('session.history'); host.profileRoutes/host.requestProfile for chats
-  owned by another profile), uses Desktop DOM attributes inside its own chat surface
-  (data-chat-surface, data-slot aui_thread-viewport/thread-timeline/aui_turn-pair,
-  data-message-id, data-timeline-id, data-following) to follow scroll/highlight and
-  align jumps, dispatches the core hermes:timeline-reveal DOM event on that viewport,
-  injects two CSS rules scoped to its own surface for the 36px strip inset, and listens
-  to message.start/message.complete/session.updated/gateway.ready. No network calls of
-  its own, telemetry, credentials, filesystem/shell access, stored data or self-updater.
+  for the user's prompts in that conversation; a just-sent prompt appears immediately
+  from its rendered user bubble and merges with its history row when the refresh lands.
+  Click a chip to jump to the message (older history is loaded as needed and the turn
+  is aligned below the strip), the active chip follows the reading position, and
+  previous/next buttons step through prompts; long strips scroll sideways. English,
+  Simplified and Traditional Chinese UI. Disclosure — reads the chat's session history
+  through the Desktop SDK (host.request('session.history');
+  host.profileRoutes/host.requestProfile for chats owned by another profile), reads
+  rendered user-message bubbles and Desktop DOM attributes inside its own chat surface
+  (data-chat-surface, data-slot
+  aui_thread-viewport/thread-timeline/aui_turn-pair/aui_user-message-root/aui_user-message-text,
+  data-message-id, data-timeline-id, data-following) with a MutationObserver on that
+  surface for scroll/highlight/live prompts, dispatches the core hermes:timeline-reveal
+  DOM event on that viewport, injects two CSS rules scoped to its own surface for the
+  36px strip inset, and listens to message.start/message.complete/session.updated/gateway.ready.
+  No network calls of its own, telemetry, credentials, filesystem/shell access, stored
+  data or self-updater.
 maintainer: Azawa2000
 tier: community
 category: desktop
 requires_hermes: ">=1.0.4"
-version: "1.0.0"
+version: "1.1.0"
 docs_url: https://github.com/Azawa2000/hermes-conversation-timeline#readme
 readme: true
 platforms: []
 screenshots:
-  - https://raw.githubusercontent.com/Azawa2000/hermes-conversation-timeline/299a35d0f829b09a41837a7c56db91de278752e1/docs/preview.png
+  - https://raw.githubusercontent.com/Azawa2000/hermes-conversation-timeline/c10239de0cb908a2f4aae8c68a7cefe79096e4d5/docs/preview.png
 known_issues:
   - Reads Desktop chat DOM attributes (data-slot, data-message-id, data-timeline-id) and dispatches the core hermes:timeline-reveal event; it depends on Desktop-core markup rather than a dedicated SDK hook.
-  - Hidden in the HUD window and on pages without a chat; prompts without a row_id are listed but cannot be jumped to until the session reloads.
+  - Hidden in the HUD window and on pages without a chat; a prompt with neither a history row_id nor a rendered message id cannot be jumped to until the session history reloads.
 capabilities:
   provides_tools: []
   provides_hooks: []

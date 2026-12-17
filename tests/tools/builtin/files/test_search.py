@@ -262,6 +262,10 @@ def test_repeat_guard_does_not_claim_changed_files_are_unchanged(tmp_path, monke
     assert "not changed" not in results[2]["_warning"].lower()
     assert "BLOCKED" in results[3]["error"]
     assert "not changed" not in results[3]["error"].lower()
+    if tool == "search":
+        assert "requested" in results[2]["_warning"]
+        assert "requested" in results[3]["error"]
+        assert "not run" in results[3]["error"]
 
 
 def test_negative_context_values_share_one_repeat_key(tmp_path, monkeypatch):

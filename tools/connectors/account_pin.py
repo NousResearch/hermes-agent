@@ -1,9 +1,10 @@
 """``@app:<slug>/<alias>``: the user names one hosted account for an app, and the session's connector
 calls for that app run under that account only.
 
-The mention is a turn constraint, not a prompt hint. Expanding it records a pin (the account's
-``connection_id`` and ``updated_at`` as read from the agent's scoped account directory) for the
-session; every connector call for that app then passes ``check_call`` at the execute boundary
+The mention is a turn constraint, not a prompt hint. Expanding it proposes a pin (the account's
+``connection_id`` and ``updated_at`` as read from the agent's scoped account directory), which is
+committed for the session only once the turn is accepted (a refused turn changes nothing); every
+connector call for that app then passes ``check_call`` at the execute boundary
 (``gateway.bridge.run_remote``), which injects the pinned alias when the model left it out, refuses
 any other alias, and refuses when the account was reconnected, retired or removed since it was
 picked (the user must pick it again). A composer completion carries ``:<connection_id>.<stamp>`` so
@@ -29,8 +30,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-__all__ = ["AppPin", "bind", "carry", "check_call", "clear", "completion_items", "delegated_from", "pins_for", "resolve_mention",
-           "unpin", "unpin_slug"]
+__all__ = ["AppPin", "PinProposal", "carry", "check_call", "clear", "commit", "completion_items", "delegated_from",
+           "pins_for", "propose", "resolve_mention", "unpin_slug"]
 
 # ``slug/alias`` plus an optional ``:<connection_id>.<stamp>`` the composer completion appends.
 _MENTION = re.compile(r"^(?P<slug>[A-Za-z0-9_.-]+)/(?P<alias>[A-Za-z0-9_.-]+)(?::(?P<cid>[^.\s]+)\.(?P<stamp>[0-9a-f]{8}))?$")
@@ -90,8 +91,8 @@ def _read(session_id: str, home: Optional[str] = None) -> tuple[str, dict[str, A
     return session_id, {}
 
 
-def _write(session_id: str, record: dict[str, Any]) -> None:
-    path = _record_path(session_id)
+def _write(session_id: str, record: dict[str, Any], home: Optional[str] = None) -> None:
+    path = _record_path(session_id, home)
     if not record:
         path.unlink(missing_ok=True)
         return
@@ -166,23 +167,49 @@ def resolve_mention(target: str, read: Optional[Callable[[], list[dict[str, Any]
     return AppPin(slug, alias, connection_id, updated_at), None
 
 
-def bind(session_id: str, pin: AppPin) -> None:
-    with _lock:
-        live, record = _read(session_id)
-        pins = dict(record.get("pins") or {})
-        pins[pin.slug] = {"alias": pin.alias, "connection_id": pin.connection_id, "updated_at": pin.updated_at}
-        _write(live, {**record, "pins": pins})
+@dataclass(frozen=True)
+class PinProposal:
+    """One turn's ``@app:`` choices, resolved but not yet applied. ``commit`` applies them only once
+    the turn is accepted, so a refused turn leaves the session's pins exactly as they were."""
+    profile: str
+    session_id: str
+    pins: tuple[AppPin, ...]
+    unpins: tuple[str, ...]
 
 
-def unpin(session_id: str, slug: str) -> bool:
-    """Drop the session's pin for one app; ``True`` when there was one."""
+def propose(session_id: str, targets: list[str],
+            read: Optional[Callable[[], list[dict[str, Any]]]] = None) -> tuple[Optional[PinProposal], Optional[str]]:
+    """``(proposal, None)`` or ``(None, refusal)`` for a turn's ``@app:`` values; nothing is bound.
+    Naming two different accounts for one app, or an account and ``<app>/*``, is refused as a whole:
+    which one the user meant cannot be guessed."""
+    chosen: dict[str, tuple[str, str, Optional[AppPin]]] = {}  # lowered slug -> (as typed, slug, pin or None=unpin)
+    for target in targets:
+        pin: Optional[AppPin] = None
+        if not (slug := unpin_slug(target) or ""):
+            pin, refusal = resolve_mention(target, read)
+            if pin is None:
+                return None, f"@app:{target}: {refusal}"
+            slug = pin.slug
+        if (prior := chosen.get(slug.lower())) and prior[2] != pin:
+            return None, (f"@app:{prior[0]} and @app:{target} make different {slug} account choices in one "
+                          "message; name just the one you mean")
+        chosen[slug.lower()] = (target, slug, pin)
+    return PinProposal(_profile(), session_id, tuple(pin for _, _, pin in chosen.values() if pin),
+                       tuple(slug for _, slug, pin in chosen.values() if pin is None)), None
+
+
+def commit(proposal: Optional[PinProposal]) -> None:
+    """Apply a proposal's pins and unpins together, under the profile it was resolved in."""
+    if proposal is None:
+        return
     with _lock:
-        live, record = _read(session_id)
+        live, record = _read(proposal.session_id, proposal.profile)
         pins = dict(record.get("pins") or {})
-        if pins.pop(slug, None) is None:
-            return False
-        _write(live, {**record, "pins": pins} if pins else {k: v for k, v in record.items() if k != "pins"})
-        return True
+        for slug in proposal.unpins:
+            pins.pop(slug.lower(), None)
+        for pin in proposal.pins:
+            pins[pin.slug.lower()] = {"alias": pin.alias, "connection_id": pin.connection_id, "updated_at": pin.updated_at}
+        _write(live, {"pins": pins} if pins else {}, proposal.profile)
 
 
 def pins_for(session_id: Optional[str]) -> dict[str, AppPin]:

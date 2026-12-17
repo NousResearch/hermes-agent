@@ -13,7 +13,7 @@ import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable, Sequence
+from typing import Any, Awaitable, Callable, Sequence
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
 from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
@@ -170,6 +170,8 @@ class ContextReferenceResult:
     injected_tokens: int = 0
     expanded: bool = False
     blocked: bool = False
+    # The turn's ``@app:`` choices (``account_pin.PinProposal``); set only on an accepted expansion.
+    app_pins: Any = None
 
 
 UrlFetcher = Callable[[str], str | Awaitable[str]] | None
@@ -272,12 +274,12 @@ def parse_context_references(message: str, *, plugins: bool = True) -> list[Cont
 
 def preprocess_context_references(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None, session_id: str | None = None,
+    allowed_root: str | Path | None = None, session_id: str | None = None, commit_app_pins: bool = True,
 ) -> ContextReferenceResult:
     """Sync wrapper; safe both without a loop (CLI) and inside a running loop (gateway)."""
     coro = preprocess_context_references_async(
         message, cwd=cwd, context_length=context_length, url_fetcher=url_fetcher, allowed_root=allowed_root,
-        session_id=session_id,
+        session_id=session_id, commit_app_pins=commit_app_pins,
     )
     try:
         asyncio.get_running_loop()
@@ -294,10 +296,12 @@ def preprocess_context_references(
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
     allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
-    session_id: str | None = None,
+    session_id: str | None = None, commit_app_pins: bool = True,
 ) -> ContextReferenceResult:
     """``own_home``: the turn is confined to this profile home; another profile's files are refused.
-    ``session_id``: the session an ``@app:`` account pin binds to (default: the bound session)."""
+    ``session_id``: the session an ``@app:`` account pin binds to (default: the bound session).
+    ``@app:`` pins and unpins apply only when the expansion is not refused; ``commit_app_pins=False``
+    leaves them on ``result.app_pins`` for a caller that accepts the turn later to commit."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -306,7 +310,7 @@ async def preprocess_context_references_async(
         return ContextReferenceResult(message=message, original_message=message, references=refs,
                                       warnings=[refusal], blocked=True)
     app_refs = [ref for ref in refs if ref.kind == "app"]
-    app_blocks, app_refusal = _bind_app_references(app_refs, session_id)
+    app_blocks, app_pins, app_refusal = _propose_app_references(app_refs, session_id)
     if app_refusal:
         return ContextReferenceResult(message=message, original_message=message, references=refs,
                                       warnings=[app_refusal], blocked=True)
@@ -353,37 +357,32 @@ async def preprocess_context_references_async(
         final = f"{final}\n\n--- Attached Context ---\n\n" + "\n\n".join(blocks)
     result.message = final.strip()
     result.expanded = bool(blocks or warnings)
+    result.app_pins = app_pins
+    if commit_app_pins:
+        from tools.connectors import account_pin
+        account_pin.commit(app_pins)
     return result
 
 
-def _bind_app_references(refs: list[ContextReference], session_id: str | None) -> tuple[list[str], str | None]:
-    """Pin each ``@app:<slug>/<alias>`` account for the session: ``(blocks, None)`` or ``([], refusal)``.
-    Any refusal refuses the whole turn, so it never runs against an account the user did not confirm."""
+def _propose_app_references(refs: list[ContextReference], session_id: str | None) -> tuple[list[str], Any, str | None]:
+    """Resolve the turn's ``@app:`` choices without applying them: ``(blocks, proposal, None)`` or
+    ``([], None, refusal)``. Any refusal (a conflicting pair included) refuses the whole turn, so it never
+    runs against an account the user did not confirm; the caller commits the proposal once the turn is accepted."""
     if not refs:
-        return [], None
+        return [], None, None
     from tools.connectors import account_pin
     sid = session_id or account_pin.current_session_id()
     if not sid:
-        return [], f"{refs[0].raw}: an app account can only be chosen inside a conversation"
-    pins, unpins = [], []
-    for ref in refs:
-        if slug := account_pin.unpin_slug(ref.target):
-            unpins.append(slug)
-            continue
-        pin, refusal = account_pin.resolve_mention(ref.target)
-        if refusal:
-            return [], f"{ref.raw}: {refusal}"
-        pins.append(pin)
-    blocks = []
-    for slug in unpins:
-        account_pin.unpin(sid, slug)
-        blocks.append(f"🔗 @app:{slug}/*\nThe user cleared the {slug} account choice; {slug} tools may use any "
-                      "connected account again.")
-    for pin in pins:
-        account_pin.bind(sid, pin)
-        blocks.append(f"🔗 @app:{pin.slug}/{pin.alias}\nThe user chose the {pin.slug} account '{pin.alias}'. "
-                      f"Calls to {pin.slug} tools run under this account only; any other account is refused.")
-    return blocks, None
+        return [], None, f"{refs[0].raw}: an app account can only be chosen inside a conversation"
+    proposal, refusal = account_pin.propose(sid, [ref.target for ref in refs])
+    if proposal is None:
+        return [], None, refusal
+    blocks = [f"🔗 @app:{slug}/*\nThe user cleared the {slug} account choice; {slug} tools may use any "
+              "connected account again." for slug in proposal.unpins]
+    blocks += [f"🔗 @app:{pin.slug}/{pin.alias}\nThe user chose the {pin.slug} account '{pin.alias}'. "
+               f"Calls to {pin.slug} tools run under this account only; any other account is refused."
+               for pin in proposal.pins]
+    return blocks, proposal, None
 
 
 # Git-backed reference kinds -> f(ref) -> git argv (the label is "git " + argv).

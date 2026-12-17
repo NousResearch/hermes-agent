@@ -573,6 +573,7 @@ class _TurnRun:
     prompt_text: str = ""
     marker_key: str = ""
     receipt_attempted: bool = False
+    app_pins: Any = None  # the turn's staged @app: choices, committed once the input is built
 
 
 def _adopt_out_of_band_turns(session: dict) -> None:
@@ -797,12 +798,13 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
             config_context_length=getattr(agent, "_config_context_length", None))
         ctx = preprocess_context_references(
             prompt, cwd=cwd, allowed_root=cwd, context_length=ctx_len,
-            session_id=getattr(agent, "session_id", None))
+            session_id=getattr(agent, "session_id", None), commit_app_pins=False)
         if ctx.blocked:
             _emit(
                 "error", sid, {"message": "\n".join(ctx.warnings) or "Context injection refused."})
             return None
         prompt = ctx.message
+        st.app_pins = getattr(ctx, "app_pins", None)
     st.prompt_text = prompt if isinstance(prompt, str) else ""
     run_message: Any = _route_turn_images(agent, prompt, images) if images else prompt
     from agent.notification_presentation import event_presentation_muted
@@ -1294,6 +1296,9 @@ def _run_prompt_submit(
                     st.receipt_committed = True
                 return
             prompt, run_message, cols, streamer = prepared
+            # The turn is admitted and its input fully built: only now does an @app: choice take effect.
+            from tools.connectors import account_pin
+            account_pin.commit(st.app_pins)
             _invoke_agent(
                 sid, session, st, prompt, run_message, streamer, images, display_kind,
                 display_metadata, turn_author, text)

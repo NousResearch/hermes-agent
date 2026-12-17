@@ -902,6 +902,16 @@ function isEscapedAt(text: string, index: number): boolean {
   return slashCount % 2 === 1
 }
 
+// Inline code renders verbatim, so a `\$` inserted inside a span shows as a
+// literal backslash (`$260.02` read `\$260.02`). The dollar escapes still
+// read the whole line, because the math parser pairs `$` across code spans,
+// but they never write inside one.
+function insideInlineCode(text: string): (index: number) => boolean {
+  const spans = [...text.matchAll(INLINE_CODE_SPLIT_RE)].map(m => [m.index, m.index + m[0].length] as const)
+
+  return index => spans.some(([start, end]) => index > start && index < end)
+}
+
 /**
  * True when the `$` at `index` opens a currency amount rather than math.
  *
@@ -1002,8 +1012,10 @@ function escapeCurrencyDollarsPreservingMath(text: string): string {
   let out = ''
   let copiedThrough = 0
 
+  const inCode = insideInlineCode(text)
+
   for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (!isCurrencyOpenerAt(text, cursor)) {
+    if (!isCurrencyOpenerAt(text, cursor) || inCode(cursor)) {
       continue
     }
 
@@ -1063,9 +1075,10 @@ const CJK_RE = /[\u3000-\u303f\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufa
 function escapeCjkProseDollars(text: string): string {
   let out = ''
   let copiedThrough = 0
+  const inCode = insideInlineCode(text)
 
   for (let cursor = 0; cursor < text.length; cursor += 1) {
-    if (text[cursor] !== '$' || text[cursor - 1] === '$' || isEscapedAt(text, cursor)) {
+    if (text[cursor] !== '$' || text[cursor - 1] === '$' || isEscapedAt(text, cursor) || inCode(cursor)) {
       continue
     }
 

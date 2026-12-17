@@ -65,7 +65,7 @@ jobs:
       linux-x64: ${{ steps.admission.outputs.linux-x64 }}
       linux-arm64: ${{ steps.admission.outputs.linux-arm64 }}
     steps:
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -148,7 +148,7 @@ jobs:
           apt-get update -qq -o Acquire::Retries=5
           apt-get install -o Acquire::Retries=5 -y -qq --no-install-recommends git ca-certificates
 
-      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+      - uses: useblacksmith/checkout@75c49b6ed30ce59336e9252425796cfcfac155f8  # v1
         with:
           ref: ${{ needs.validate.outputs.sha }}
           fetch-depth: 0

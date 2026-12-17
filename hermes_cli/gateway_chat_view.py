@@ -4,6 +4,7 @@ from contextlib import suppress
 import json
 import logging
 import sys
+from typing import Any
 import uuid
 
 from agent.turn_lineage import launched_by_hermes_turn
@@ -109,7 +110,7 @@ class GatewayChatView:
         self.quiet = quiet or emitter is not None
         self.finite = False
         self.unattended = False  # `-z`: the classic one-shot auto-approves; `-q` stays single-query
-        self.output_schema = None  # `--output-schema`: the validated JSON Schema the final answer must match
+        self.output_schema: dict[str, Any] | None = None  # `--output-schema`: the validated JSON Schema the final answer must match
         self.resume_footer = False  # `chat -q` without -Q: main's "Resume this session with:" block
         self.unsaved: str | None = None  # ``unsaved`` cause of any message.complete this run
         self.launch_api_key = None  # `--api-key` of this terminal's launch; never durable (/new reuses it)
@@ -640,7 +641,7 @@ class GatewayChatView:
                       replay_gap=bool(terminal.get("replay_gap")))
         return outcome, terminal.get("text") or terminal.get("content") or "", result
 
-    async def _enforce_output_schema(self, outcome, text, result):
+    async def _enforce_output_schema(self, schema: dict[str, Any], outcome, text, result):
         """``--output-schema``: a completed answer that validates gains ``structured_output``; a mismatch
         gets ONE corrective turn (errors verbatim, contract restated), and a second mismatch settles as a
         typed ``output_schema_mismatch`` failure. A turn that failed, stopped or was interrupted keeps its
@@ -652,14 +653,14 @@ class GatewayChatView:
             if outcome != "completed" or result.get("failed") or result.get("interrupted") \
                     or result.get("completed") is False:
                 return outcome, text, result
-            ok, errors = validate_output(text, self.output_schema)
+            ok, errors = validate_output(text, schema)
             if ok:
                 return outcome, text, {**result, "structured_output": json.loads(extract_json_candidate(text))}
             if attempt:
                 break
             calls = result.get("api_calls") or 0
             self.finite_admission = None  # buffer the corrective turn's events until its receipt names it
-            receipt = await self.submit(append_output_contract(build_retry_message(errors), self.output_schema))
+            receipt = await self.submit(append_output_contract(build_retry_message(errors), schema))
             if not (admission := (receipt or {}).get("admission_id")):
                 raise GatewayClientError("The --output-schema correction turn was not admitted")
             settled = await self._await_finite(admission)
@@ -693,7 +694,7 @@ class GatewayChatView:
                     return 0  # the voice chat ended; no turn was admitted, so none is awaited
                 settled = await self._await_finite(admission)
                 if not isinstance(settled, int) and self.output_schema is not None:
-                    settled = await self._enforce_output_schema(*settled)
+                    settled = await self._enforce_output_schema(self.output_schema, *settled)
                 if isinstance(settled, int):
                     return settled  # detached: the reason is already reported
                 outcome, text, result = settled

@@ -286,19 +286,28 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   const templates = useTemplates(connectionId, draft.profile, choosing && !runOn.unavailable)
 
   const pickStart = (next: StartFrom) => {
-    byMachine.current.clear()
     setStart(next)
     setTemplate(null)
 
     if (next === 'blank') {
+      for (const saved of byMachine.current.values()) {
+        saved.skills = []
+      }
       set({ skills: [] })
     }
   }
 
   const pickTemplate = (picked: AutomationBlueprint) => {
-    byMachine.current.clear()
+    const next = draftFromTemplate(picked, draft)
+
+    // A new template replaces skills and delivery everywhere, not each machine's agent or model.
+    // Keep the origin snapshot even when the template was chosen on another machine.
+    for (const saved of byMachine.current.values()) {
+      saved.skills = next.skills
+      saved.deliver = next.deliver
+    }
     setTemplate(picked)
-    setDraft(current => draftFromTemplate(picked, current))
+    setDraft(next)
   }
 
   // The sheet can be replaced without a page or profile switch. Its exit animation keeps this body alive.

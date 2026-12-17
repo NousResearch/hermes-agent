@@ -970,7 +970,7 @@ describe('choosing the machine a routine runs on', () => {
     )
   })
 
-  it('starts an unvisited machine from the origin, not the previous machine’s fixes', async () => {
+  it.each(['template first', 'machine first'])('keeps destination fixes local: %s', async order => {
     const roster = $fleetRoster.get()!
     $fleetRoster.set({
       ...roster,
@@ -986,9 +986,14 @@ describe('choosing the machine a routine runs on', () => {
       fireEvent.click(fields.getByRole('combobox', { name: copy.runOn }))
       fireEvent.click(await screen.findByRole('option', { name }))
     }
+    if (order === 'machine first') {
+      await choose('Cloud box')
+    }
     fireEvent.click(fields.getByRole('radio', { name: new RegExp(copy.template) }))
     fireEvent.click(await fields.findByRole('button', { name: /Workday start reminder/ }))
-    await choose('Cloud box')
+    if (order === 'template first') {
+      await choose('Cloud box')
+    }
     fireEvent.click(await fields.findByRole('button', { name: copy.runWithoutSkills }))
     await choose('Lab box')
     const create = screen.getByRole<HTMLButtonElement>('button', { name: en.cron.createAction })

@@ -6,10 +6,11 @@ import { type FC, memo, useMemo } from 'react'
 import { useSessionView } from '@/app/chat/session-view'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
-import { $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
+import { $delegationOutcomesBySession, $settledSubagentsBySession, $subagentsBySession } from '@/store/subagents'
 import { openSessionInNewWindow } from '@/store/windows'
 
 import {
+  applyDelegationOutcomes,
   delegateProgress,
   type DelegateRow,
   delegateRowsFromCall,
@@ -84,12 +85,20 @@ export const DelegateTool: FC<Pick<ToolPart, 'args' | 'result' | 'toolCallId'>> 
   const live = useSessionSlice($subagentsBySession, sessionId)
   // A finished child pruned from the live list at a turn boundary still settles its row.
   const settled = useSessionSlice($settledSubagentsBySession, sessionId)
+  // After a renderer reload: how this session's background tasks ended, by exact call + task.
+  const outcomes = useSessionSlice($delegationOutcomesBySession, sessionId)
 
   const rows = useMemo(() => {
     const called = delegateRowsFromCall(args, result, toolCallId)
 
-    return mergeDelegateRows(called, [...live, ...settledOutcomesForCall(settled, called, toolCallId)], toolCallId)
-  }, [args, live, result, settled, toolCallId])
+    const merged = mergeDelegateRows(
+      called,
+      [...live, ...settledOutcomesForCall(settled, called, toolCallId)],
+      toolCallId
+    )
+
+    return applyDelegationOutcomes(merged, outcomes)
+  }, [args, live, outcomes, result, settled, toolCallId])
 
   if (tasks.length === 0) {
     return null

@@ -4,7 +4,10 @@ operation may proceed, else a refusal (error dict or message). Origin-owned stat
 so test patches keep working."""
 
 import contextvars as _ctxvars
+import hashlib
 import logging
+import os
+import stat
 import threading
 from contextlib import suppress
 from pathlib import Path
@@ -35,39 +38,135 @@ def _resolved_str(path: Path) -> str:
 
 
 class _BackgroundReviewReadMarks:
-    """Read marks shared by copied tool contexts within one review run."""
+    """Read marks shared by copied tool contexts within one review run: each path maps to the
+    version (``sha256:<hex>``) of the content the review last read or itself wrote there."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._paths: set[str] = set()
+        self._paths: dict[str, str] = {}
 
-    def add(self, path: str) -> None:
+    def add(self, path: str, version: str) -> None:
         with self._lock:
-            self._paths.add(path)
+            self._paths[path] = version
 
     def contains(self, path: str) -> bool:
         with self._lock:
             return path in self._paths
+
+    def version(self, path: str) -> Optional[str]:
+        with self._lock:
+            return self._paths.get(path)
+
+    def discard(self, path: str) -> None:
+        with self._lock:
+            self._paths.pop(path, None)
+
+    def checkpoint(self) -> dict[str, str]:
+        with self._lock:
+            return dict(self._paths)
+
+    def restore_under(self, checkpoint: dict[str, str], roots: list[Path]) -> None:
+        with self._lock:
+            for path in {*self._paths, *checkpoint}:
+                if any(Path(path).is_relative_to(root) for root in roots):
+                    if path in checkpoint:
+                        self._paths[path] = checkpoint[path]
+                    else:
+                        self._paths.pop(path, None)
 
 
 _background_review_read_paths: _ctxvars.ContextVar[Optional[_BackgroundReviewReadMarks]] = (
     _ctxvars.ContextVar("background_review_read_paths", default=None))
 
 
-def mark_background_review_skill_read(path: Path) -> None:
-    """Record that the active background-review fork has read a skill file. The fork must not
-    patch content it only inferred from the transcript: skill_view/read_file call this, and
-    the write guards require the mark."""
+def content_version(data: bytes) -> str:
+    """The version token staged skill writes pin (``staged_target_version`` uses the same form)."""
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+class NonRegularEntry(OSError):
+    """A skill entry that is neither a regular file, a directory nor a symlink (a named pipe,
+    socket or device): it has no content to pin, and opening one can block."""
+
+    def __init__(self, rel: str) -> None:
+        super().__init__(f"'{rel}' is not a regular file (named pipe, socket or device)")
+
+
+# Non-blocking open: a FIFO swapped in after the type check opens at once instead of waiting
+# for a writer, and fstat then refuses it.
+_READ_FLAGS = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+
+
+def _read_regular(path: Path, rel: str) -> bytes:
+    """Bytes of the regular file at ``path`` (a link followed), else ``NonRegularEntry``."""
+    fd = os.open(path, _READ_FLAGS)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise NonRegularEntry(rel)
+        with os.fdopen(fd, "rb", closefd=False) as f:
+            return f.read()
+    finally:
+        os.close(fd)
+
+
+def _disk_version(path: Path) -> str:
+    try:
+        return content_version(_read_regular(path, path.name))
+    except FileNotFoundError:
+        return "absent"
+    except OSError:
+        return "unreadable"
+
+
+def mark_background_review_skill_read(path: Path, version: Optional[str] = None) -> None:
+    """Record that the active background-review fork has read a skill file, and WHICH version
+    (``version`` = the bytes it was served; read now when omitted). The fork must not patch
+    content it only inferred from the transcript: skill_view/read_file call this, the write
+    guards require the mark, and its writes are pinned to that version (LIFE-054)."""
     if not _is_background_review():
         return
     if (marks := _background_review_read_paths.get()) is None:
         _background_review_read_paths.set(marks := _BackgroundReviewReadMarks())
-    marks.add(_resolved_str(path))
+    marks.add(_resolved_str(path), version or _disk_version(path))
 
 
 def _background_review_has_read(path: Path) -> bool:
     marks = _background_review_read_paths.get()
     return marks is not None and marks.contains(_resolved_str(path))
+
+
+def background_review_read_version(path: Path) -> Optional[str]:
+    """Version of ``path`` the active review fork read (or wrote itself), else None."""
+    marks = _background_review_read_paths.get()
+    return marks.version(_resolved_str(path)) if marks is not None else None
+
+
+def note_background_review_wrote(path: Path) -> None:
+    """The fork's own write becomes the version its next edit of that file is based on.
+    Called under the skill mutation lock, so no other writer lands in between."""
+    if not _is_background_review() or (marks := _background_review_read_paths.get()) is None:
+        return
+    if not marks.contains(_resolved_str(path)):
+        return  # only a file it read: a create or new file still needs a read before an edit
+    if (version := _disk_version(path)) == "absent":
+        marks.discard(_resolved_str(path))
+    else:
+        marks.add(_resolved_str(path), version)
+
+
+def background_review_marks_checkpoint() -> Optional[dict[str, str]]:
+    """The active review's read versions before a batch, so its rollback can undo its own advances."""
+    marks = _background_review_read_paths.get()
+    return marks.checkpoint() if marks is not None else None
+
+
+def rollback_background_review_marks(checkpoint: Optional[dict[str, str]], skill_dirs) -> None:
+    """A rolled-back batch's writes never happened: the read version of every file under the restored
+    ``skill_dirs`` returns to its checkpoint, else a retry of the undone edit is refused as another
+    session's write. Marks outside them (another tool worker's reads meanwhile) are left alone."""
+    if checkpoint is None or (marks := _background_review_read_paths.get()) is None:
+        return
+    marks.restore_under(checkpoint, [Path(_resolved_str(d)) for d in skill_dirs])
 
 
 def _reset_background_review_read_marks() -> None:
@@ -210,17 +309,36 @@ def _background_review_delete_guard(name: str, skill_dir: Path) -> Optional[dict
     return None
 
 
+REVIEW_SKILL_STALE = ("Another session changed {label} after this review read it, so the review's change "
+                      "was not applied and nothing was staged; the newer text is kept. Leave it as it is.")
+REVIEW_SKILL_GONE = ("Another session moved or removed {label} after this review read it, so the review's "
+                     "change was not applied, nothing was staged and the old path was not recreated. "
+                     "Leave it as it is.")
+
+
 def _background_review_read_before_write_guard(
     name: str, target: Path, action: str, file_label: str) -> Optional[dict[str, Any]]:
-    """Require review forks to load the exact target before mutating it."""
-    if not _is_background_review() or _background_review_has_read(target):
+    """Require review forks to load the exact target before mutating it, and refuse when the file
+    changed since that read: the write was composed from the older text (LIFE-054). An absent
+    target is a new file only if the review never read a version there; one it read that is now
+    gone was moved or removed by another session, and writing it would recreate the old path."""
+    if not _is_background_review():
         return None
-    return _refusal(
-        f"Refusing background curator {action} for skill '{name}': the current {file_label} "
-        f"content has not been loaded in this review turn. Call skill_view(name) for SKILL.md, or "
-        f"skill_view(name, file_path=...) for a supporting file, then retry the write using the "
-        f"content just returned.",
-        _read_before_write_required=True)
+    seen = background_review_read_version(target)
+    if (current := _disk_version(target)) == "absent":
+        if seen in (None, "absent"):
+            return None  # a genuine new file
+        return _refusal(REVIEW_SKILL_GONE.format(label=f"'{name}/{file_label}'"), _stale_since_read=True)
+    if seen is None:
+        return _refusal(
+            f"Refusing background curator {action} for skill '{name}': the current {file_label} "
+            f"content has not been loaded in this review turn. Call skill_view(name) for SKILL.md, or "
+            f"skill_view(name, file_path=...) for a supporting file, then retry the write using the "
+            f"content just returned.",
+            _read_before_write_required=True)
+    if current == "unreadable" or current != seen:
+        return _refusal(REVIEW_SKILL_STALE.format(label=f"'{name}/{file_label}'"), _stale_since_read=True)
+    return None
 
 
 def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:

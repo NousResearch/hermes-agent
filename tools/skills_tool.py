@@ -32,7 +32,7 @@ from agent import skill_utils
 from tools import skills_tool_plugin
 from tools.skills_tool_plugin import (
     MAX_DESCRIPTION_LENGTH, MAX_NAME_LENGTH, _INJECTION_PATTERNS, _fail, _json,
-    _mark_background_review_read, _preprocess_skill, _read_skill_text, _safe_frontmatter,
+    _mark_background_review_read, _preprocess_skill, _read_skill_text, _read_skill_text_versioned, _safe_frontmatter,
     _serve_plugin_skill, _serve_skill_file, _truncate_description)
 from tools.skills_tool_dedup import dedup_skill_view, reset_skill_view_dedup
 from tools.gateway_skills import list_gateway_skills, resolve_gateway_skill_view
@@ -859,7 +859,7 @@ def skill_view(
         if error is not None:
             return error
         try:  # read once — reused for platform check and main content
-            content = _read_skill_text(skill_md)
+            content, read_version = _read_skill_text_versioned(skill_md)
         except Exception as e:
             return _fail(f"Failed to read skill '{name}': {e}")
         _log_security_warnings(name, skill_md, content, all_dirs, active_skills_dir)
@@ -928,7 +928,7 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        _mark_background_review_read(skill_md)
+        _mark_background_review_read(skill_md, read_version)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]
         if isinstance(metadata, dict):

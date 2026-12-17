@@ -17,6 +17,7 @@ import threading
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 from agent.skill_utils import is_excluded_skill_path
+from tools.skill_usage import _skill_mutation_lock
 from tools.skills_guard import ScanResult, content_hash
 from tools.skills_hub_github import GitHubAuth
 from tools.skills_hub_models import (
@@ -178,25 +179,41 @@ def _check_install_target(install_dir: Path) -> None:
                              f"Use a different --name or install into a subcategory.")
 
 
+class LocalEditsChanged(ValueError):
+    """The installed copy changed after the caller decided to replace it (e.g. an approved skill
+    write landed during the update's fetch and scan), so replacing it would destroy that edit."""
+
+
+def _refuse_bundle_symlinks(quarantine_path: Path, quarantine_resolved: Path) -> None:
+    """A symlink in the bundle would copy its target into skills/ and leak it to the agent on
+    the next skill_view."""
+    for entry in quarantine_path.rglob("*"):
+        if _is_path_redirect(entry):
+            try:
+                rel = entry.relative_to(quarantine_resolved)
+            except ValueError:
+                rel = entry
+            raise ValueError(f"Installed skill contains symlinks, which is not allowed: {rel}")
+
+
 def install_from_quarantine(
     quarantine_path: Path, skill_name: str, category: str, bundle: SkillBundle, scan_result: ScanResult,
-    scan_provenance: Optional[dict[str, Any]] = None,
+    scan_provenance: Optional[dict[str, Any]] = None, expected_hash: Optional[str] = None,
 ) -> Path:
-    """Move a scanned skill from quarantine into the skills directory."""
+    """Move a scanned skill from quarantine into the skills directory.
+
+    ``expected_hash`` is the installed copy's content hash the caller based its replace decision
+    on (an update that keeps local edits); a copy that no longer matches raises
+    ``LocalEditsChanged`` instead of being replaced. The final checks, the replacement and the
+    lock-file record run under the skill's mutation lock, the one an approved skill write holds,
+    so neither can land inside the other. Every refusal happens before the old copy is removed."""
     from tools.skills_hub import HubLockFile, _quarantine_dir, _skills_dir, append_audit_log
     safe_skill_name = _validate_skill_name(skill_name)
     safe_category = _validate_install_parent_path(category) if category else ""
     quarantine_resolved = quarantine_path.resolve()
     if not quarantine_resolved.is_relative_to(_quarantine_dir().resolve()):
         raise ValueError(f"Unsafe quarantine path: {quarantine_path}")
-
-    install_rel_path = f"{safe_category}/{safe_skill_name}" if safe_category else safe_skill_name
-    # Same validator the uninstaller uses, so a lock entry can never point at a
-    # symlink-redirected target.
-    install_dir = _resolve_lock_install_path(install_rel_path, safe_skill_name)
-    _check_install_target(install_dir)
-    if install_dir.exists():
-        shutil.rmtree(install_dir)
+    _refuse_bundle_symlinks(quarantine_path, quarantine_resolved)
 
     try:
         skill_size = (quarantine_path / "SKILL.md").stat().st_size
@@ -210,29 +227,31 @@ def install_from_quarantine(
             safe_skill_name, f"{skill_size:,}",
         )
 
-    # A symlink in the bundle would copy its target into skills/ and leak it
-    # to the agent on the next skill_view.
-    for entry in quarantine_path.rglob("*"):
-        if _is_path_redirect(entry):
-            try:
-                rel = entry.relative_to(quarantine_resolved)
-            except ValueError:
-                rel = entry
-            raise ValueError(f"Installed skill contains symlinks, which is not allowed: {rel}")
-
-    install_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(quarantine_path), str(install_dir))
+    install_rel_path = f"{safe_category}/{safe_skill_name}" if safe_category else safe_skill_name
+    with _skill_mutation_lock(safe_skill_name):
+        # Same validator the uninstaller uses, so a lock entry can never point at a
+        # symlink-redirected target.
+        install_dir = _resolve_lock_install_path(install_rel_path, safe_skill_name)
+        _check_install_target(install_dir)
+        if expected_hash and install_dir.is_dir() and content_hash(install_dir) != expected_hash:
+            raise LocalEditsChanged(
+                f"'{safe_skill_name}' changed while the update was being fetched (local edits), so it "
+                "was kept. Run the update again, or pass --force to overwrite your edits.")
+        if install_dir.exists():
+            shutil.rmtree(install_dir)
+        install_dir.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(quarantine_path), str(install_dir))
+        installed_hash = content_hash(install_dir)
+        HubLockFile().record_install(
+            name=safe_skill_name, source=bundle.source, identifier=bundle.identifier,
+            trust_level=bundle.trust_level, scan_verdict=scan_result.verdict, skill_hash=installed_hash,
+            install_path=install_dir.resolve().relative_to(_skills_dir().resolve()).as_posix(),
+            files=list(bundle.files.keys()), metadata=bundle.metadata,
+            scan_provenance=scan_provenance or getattr(scan_result, "scan_provenance", None),
+        )
     if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
         with suppress(OSError):
             quarantine_path.parent.rmdir()
-    installed_hash = content_hash(install_dir)
-    HubLockFile().record_install(
-        name=safe_skill_name, source=bundle.source, identifier=bundle.identifier, trust_level=bundle.trust_level,
-        scan_verdict=scan_result.verdict, skill_hash=installed_hash,
-        install_path=install_dir.resolve().relative_to(_skills_dir().resolve()).as_posix(),
-        files=list(bundle.files.keys()), metadata=bundle.metadata,
-        scan_provenance=scan_provenance or getattr(scan_result, "scan_provenance", None),
-    )
     append_audit_log("INSTALL", safe_skill_name, bundle.source, bundle.trust_level, scan_result.verdict,
                      installed_hash)
     try:

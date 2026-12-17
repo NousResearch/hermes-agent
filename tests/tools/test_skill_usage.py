@@ -363,6 +363,55 @@ def test_archive_and_restore_key_on_skill_name_not_directory_name(skills_home):
     assert (skills_dir / "huggingface-accelerate" / "SKILL.md").exists()
 
 
+def test_archive_rechecks_pin_after_waiting_for_a_write(skills_home):
+    from concurrent.futures import ThreadPoolExecutor
+    from tools.skill_manager_tool import _skill_mutation_lock
+    from tools.skill_usage import archive_skill, mark_agent_created, set_pinned
+
+    _write_skill(skills_home / "skills", "alpha")
+    mark_agent_created("alpha")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with _skill_mutation_lock("alpha"):
+            pending = pool.submit(archive_skill, "alpha")
+            assert set_pinned("alpha", True)
+        ok, message = pending.result(timeout=10)
+    assert not ok and "pinned" in message
+    assert (skills_home / "skills" / "alpha" / "SKILL.md").is_file()
+    assert set_pinned("alpha", False) and archive_skill("alpha")[0]
+
+
+def test_archive_and_restore_wait_for_a_skill_write_in_progress(skills_home):
+    """An approval replay holds the skill's mutation locks across its stale check and write; an
+    archive or restore landing inside that window moved the dir out from under the approved write."""
+    import threading
+    from tools.skill_manager_tool import _skill_mutation_lock
+    from tools.skill_usage import archive_skill, mark_agent_created, restore_skill
+    skills_dir = skills_home / "skills"
+    _write_skill(skills_dir, "alpha")
+    mark_agent_created("alpha")
+
+    for move, landed in ((archive_skill, skills_dir / ".archive" / "alpha"), (restore_skill, skills_dir / "alpha")):
+        held, release, results = threading.Event(), threading.Event(), []
+
+        def writer(held=held, release=release):
+            with _skill_mutation_lock("alpha"):
+                held.set()
+                release.wait(10)
+
+        w = threading.Thread(target=writer)
+        w.start()
+        assert held.wait(5)
+        mover = threading.Thread(target=lambda move=move, results=results: results.append(move("alpha")))
+        mover.start()
+        mover.join(2.0)
+        assert mover.is_alive() and not results, f"{move.__name__} ran inside a held skill write"
+        release.set()
+        w.join(5)
+        mover.join(5)
+        assert results and results[0][0], results
+        assert (landed / "SKILL.md").exists()
+
+
 def test_forget_removes_record(skills_home):
     from tools.skill_usage import bump_view, forget, load_usage
     bump_view("x")

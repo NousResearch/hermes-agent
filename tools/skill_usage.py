@@ -582,12 +582,9 @@ def set_state(skill_name: str, state: str) -> None:
 
 
 def set_pinned(skill_name: str, pinned: bool) -> bool:
-    """False when the write did not land (not curation-eligible).
-
-    (skill not curation-eligible), True on success — so callers can report failure instead of a false
-    success (issue #92993).
-    """
-    return _set_field(skill_name, "pinned", bool(pinned))
+    """Order pins with archive moves. Return False when the skill is not curation-eligible."""
+    with _skill_mutation_lock(skill_name):
+        return _set_field(skill_name, "pinned", bool(pinned))
 
 
 def set_locked(skill_name: str, locked: bool) -> bool:
@@ -650,9 +647,21 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
     return True, f"{action}d to {dest}"
 
 
+def _skill_mutation_lock(skill_name: str):
+    """skill_manage's per-skill locks (thread-re-entrant), so an archive or restore never moves a skill dir
+    inside an approval replay's stale-check-then-write window. Call-time import: skill_manager_tool imports us."""
+    from tools import skill_manager_tool  # health: allow PLC0415 -- avoid tool registration (~97 ms) on usage reads
+    return skill_manager_tool._skill_mutation_lock(skill_name)
+
+
 def archive_skill(skill_name: str) -> tuple[bool, str]:
     """Move a curator-eligible skill dir to ``.archive/`` (flattened; timestamp suffix on collision). Never hub;
     bundled built-ins only with ``curator.prune_builtins`` (and then suppressed from re-seeding)."""
+    with _skill_mutation_lock(skill_name):
+        return _archive_skill_locked(skill_name)
+
+
+def _archive_skill_locked(skill_name: str) -> tuple[bool, str]:
     skill_dir = _find_skill_dir(skill_name)
     if skill_dir is None and _find_external_skill_dir(skill_name) is not None:
         return False, _external_read_only_message(skill_name)
@@ -666,6 +675,9 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
         return False, f"skill '{skill_name}' not found"
     if is_external_skill_path(skill_dir):
         return False, _external_read_only_message(skill_name)
+    # A caller's eligibility snapshot can predate a pin made while it waited for this lock.
+    if get_record(skill_name).get("pinned"):
+        return False, f"skill '{skill_name}' is pinned — unpin it first (hermes curator unpin {skill_name})"
     # Flatten under the skill NAME, not the directory name: `mlops/training/accelerate` is the skill
     # `huggingface-accelerate`, and restore/list/purge all key on the name.
     dest = _archive_dir() / skill_name
@@ -683,6 +695,11 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
 def restore_skill(skill_name: str) -> tuple[bool, str]:
     """Move an archived skill back to the flat layout (nesting NOT reconstructed). Refuses a name now colliding with
     a hub skill, or a bundled built-in unless ``curator.prune_builtins`` is on (restoring lifts a prune)."""
+    with _skill_mutation_lock(skill_name):
+        return _restore_skill_locked(skill_name)
+
+
+def _restore_skill_locked(skill_name: str) -> tuple[bool, str]:
     if is_hub_installed(skill_name):
         return False, f"skill '{skill_name}' is now hub-installed; restore would shadow the upstream version"
     if is_bundled(skill_name) and not _prune_builtins_enabled():

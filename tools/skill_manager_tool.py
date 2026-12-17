@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import hermes_yaml as yaml
 
 from utils import atomic_write_text, is_truthy_value
-from hermes_constants import get_default_hermes_root
+from hermes_constants import get_default_hermes_root, mkdir_under_hermes_home
 from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
@@ -32,7 +32,9 @@ from agent.skill_utils import (
     iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
+from tools.skill_manager import skill_base_versions, stale_skill_bases
 from tools.skill_manager_guards import (
+    note_background_review_wrote,
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
     _validate_delete_target, _is_background_review, _refusal as _err)
@@ -43,6 +45,8 @@ from tools.skill_manager_scan import (
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
+from tools.skill_provenance import BACKGROUND_REVIEW
+from approval import write_approval as _wa
 
 logger = logging.getLogger(__name__)
 
@@ -434,24 +438,22 @@ def _locate_for_write(name: str, action: str, not_found_suffix: str = ""):
 
 def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label: str,
                    content: str) -> Optional[dict[str, Any]]:
-    """Read-before-write guard (existing targets only), the description budget for the root SKILL.md
-    (whichever action and file_path reach it), atomic write, then the security scan; a blocked scan
-    restores the original (or unlinks a new file). Error dict or None."""
-    original = None
-    if target.exists():
-        if read_guard := _background_review_read_before_write_guard(name, target, action, label):
-            return read_guard
-        original = target.read_text(encoding="utf-8-sig")
+    """Read-before-write guard (existing targets, and read targets since moved), the description
+    budget for the root SKILL.md (whichever action and file_path reach it), atomic write, then the
+    security scan; a blocked scan restores the original (or unlinks a new file). Error dict or None."""
+    if read_guard := _background_review_read_before_write_guard(name, target, action, label):
+        return read_guard  # also refuses recreating a file the review read that has since moved
+    original = target.read_text(encoding="utf-8-sig") if target.exists() else None
     if target == skill_dir / "SKILL.md" and (err := _description_budget_error(content, before=original)):
         return _err(err)
     scope, baseline, scan_error = _scan_baseline(skill_dir, target)
     if scan_error:
         return _err(scan_error)
-    from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(target.parent)
     atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        note_background_review_wrote(target)
         return None
     if original is not None:
         atomic_write_text(target, original, preserve_mode=True)
@@ -501,10 +503,16 @@ def _create_skill(name: str, content: str, category: str | None = None) -> dict[
     if err := (_validate_name(name) or _validate_category(category)
                or _validate_frontmatter(content) or _validate_content_size(content)):
         return _err(err)
+    # Locked here (re-entrant under skill_manage) so a direct caller (dashboard, learning graph)
+    # serializes with an approval replay's stale check and write.
+    with _skill_mutation_lock(name):
+        return _create_skill_locked(name, content, category)
+
+
+def _create_skill_locked(name: str, content: str, category: str | None) -> dict[str, Any]:
     if existing := _find_skill(name):
         return _err(f"A skill named '{name}' already exists at {existing['path']}.")
     skill_dir = _resolve_skill_dir(name, category)
-    from hermes_constants import mkdir_under_hermes_home
     mkdir_under_hermes_home(skill_dir.parent)
     try:
         skill_dir.mkdir(exist_ok=False)
@@ -542,10 +550,14 @@ def _edit_skill(name: str, content: str) -> dict[str, Any]:
     """Replace the SKILL.md of any existing skill (full rewrite)."""
     if err := _validate_frontmatter(content) or _validate_content_size(content):
         return _err(err)
-    skill_dir, guard = _locate_for_write(name, "edit")
-    # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
-    if guard := guard or _guarded_write(name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
-        return guard
+    # Same locks as skill_manage and approval replay (re-entrant), held across lookup and write so
+    # the dashboard editor cannot land between a replay's stale check and its write.
+    with _skill_mutation_lock(name):
+        skill_dir, guard = _locate_for_write(name, "edit")
+        # SKILL.md always exists here (_find_skill requires it), so a blocked scan restores it.
+        if guard := guard or _guarded_write(
+                name, skill_dir, skill_dir / "SKILL.md", "edit", "SKILL.md", content):
+            return guard
     result = {
         "success": True, "message": f"Skill '{name}' updated (full rewrite).",
         "path": str(skill_dir), "_change": {"description": _description_preview(content)}}
@@ -690,6 +702,7 @@ def _remove_file(name: str, file_path: str) -> dict[str, Any]:
     if read_guard := _background_review_read_before_write_guard(name, target, "remove_file", file_path):
         return read_guard
     target.unlink()
+    note_background_review_wrote(target)
     _rmdir_if_empty(target.parent, skill_dir)
     return {"success": True, "message": f"File '{file_path}' removed from skill '{name}'."}
 
@@ -715,6 +728,10 @@ def _run_write_gate(build_staging):
     if decision.blocked:
         return tool_error(decision.message, success=False)
     payload, gist = build_staging(wa)
+    base_versions, refusal = skill_base_versions(payload)
+    if refusal is not None:
+        return json.dumps(refusal, ensure_ascii=False)
+    payload = {**payload, "base_versions": base_versions}  # checked on approve
     record = wa.stage_write(wa.SKILLS, payload, summary=gist, origin=wa.current_origin())
     return json.dumps({"success": True, "staged": True, "pending_id": record["id"],
                        "gist": gist, "message": decision.message}, ensure_ascii=False)
@@ -748,12 +765,18 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
     """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
     background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
-    from tools.skill_provenance import BACKGROUND_REVIEW
+    guards, follows it, since the approving user has not skill_view'd the target. A file edited
+    since staging refuses the whole write, so approval never overwrites the newer text."""
     token = _skill_gate_bypass.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
-        return _skill_manage_from(payload)
+        with _skill_mutation_locks(sorted({name for name, _ in _wa.skill_write_targets(payload)})):
+            if stale := stale_skill_bases(payload):
+                return tool_error(
+                    f"Not applied: {', '.join(stale)} changed since this write was staged, so approving "
+                    "it would overwrite the newer text. The pending record is kept; reject it, or ask "
+                    "for the change again against the current skill.", success=False)
+            return _skill_manage_from(payload)
     finally:
         _replaying_background_write.reset(bg_token)
         _skill_gate_bypass.reset(token)

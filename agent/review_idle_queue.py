@@ -5,7 +5,8 @@ needs and the next live turn cancels it (decode cost paid, learning lost). Revie
 the managed endpoint are therefore queued and dispatched when the machine is quiet
 (``auxiliary.background_review.defer``: ``auto`` = exactly that case, ``never`` = old behavior;
 explicit /refine never defers). One slot per session, newest snapshot wins (a review replays
-the whole conversation, so coalescing is dedup, not loss); aged-out items (defer_max_age_s,
+the whole conversation, so coalescing is dedup, not loss: the kept item reviews every kind either
+asked for, and a preempted review's requeue never displaces a newer snapshot); aged-out items (defer_max_age_s,
 default 30 min) dispatch regardless of idleness; in-memory best-effort like the immediate
 fork. Idle truth is the supervisor's /slots held for a settle window.
 """
@@ -40,6 +41,11 @@ def defer_max_age_s(task_cfg: Optional[dict[str, Any]]) -> float:
     except (TypeError, ValueError):
         return _MAX_AGE_DEFAULT_S
     return value if value > 0 else _MAX_AGE_DEFAULT_S
+
+
+def _union_review_kinds(base: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """``base`` reviewing every kind (memory, skills) either item asked for."""
+    return {**base, **{k: bool(base.get(k) or other.get(k)) for k in ("review_memory", "review_skills")}}
 
 
 def review_targets_managed_local(agent: Any, task_cfg: Optional[dict[str, Any]]) -> bool:
@@ -100,9 +106,19 @@ class ReviewIdleQueue:
     def enqueue(self, agent: Any, session_key: str, kwargs: dict[str, Any],
                 dispatch: Optional[Callable[[], None]] = None) -> None:
         """Add (or replace — newest snapshot wins) a session's pending review, keeping the ORIGINAL
-        enqueue time on coalesce so a busy session cannot push its age-out forever."""
+        enqueue time on coalesce so a busy session cannot push its age-out forever.
+
+        Two agent reviews coalescing keep every review kind either asked for (a memory-due turn
+        followed by a skills-due turn reviews both). A preempted review's requeue carries a snapshot
+        captured before its slot was popped, so a pending item it meets is newer: the requeue only
+        adds its review kinds and never replaces that snapshot."""
         with self._lock:
             existing = self._pending.get(session_key)
+            if existing is not None and dispatch is None and existing.dispatch is None:
+                if kwargs.get("_requeue_attempts"):
+                    existing.kwargs = _union_review_kinds(existing.kwargs, kwargs)
+                    return
+                kwargs = _union_review_kinds(kwargs, existing.kwargs)
             enqueued_at = existing.enqueued_at if existing is not None else self._now()
             self._pending[session_key] = _PendingReview(
                 agent, session_key, kwargs, enqueued_at, contextvars.copy_context(), dispatch)

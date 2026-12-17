@@ -107,6 +107,39 @@ def test_enqueue_coalesces_per_session_newest_wins_oldest_age():
     assert item.enqueued_at == 100.0
 
 
+def test_coalesced_review_keeps_every_review_kind_either_turn_asked_for():
+    """A memory-due turn then a skills-due turn: the one dispatched review covers both."""
+    q, clock = _make_queue()
+    agent = _FakeAgent()
+    q.enqueue(agent, "s1", {"messages_snapshot": ["t1"], "review_memory": True, "review_skills": False, "task_cfg": {}})
+    q.enqueue(agent, "s1", {"messages_snapshot": ["t1", "t2"], "review_memory": False, "review_skills": True,
+                            "task_cfg": {}})
+    q.note_turn_finished()
+    clock["t"] += _IDLE_SETTLE_S + 1
+    q._dispatch(q._pop_dispatchable())
+    assert agent.spawned == [{"messages_snapshot": ["t1", "t2"], "review_memory": True, "review_skills": True,
+                              "task_cfg": {}}]
+
+
+def test_preempted_requeue_never_displaces_a_newer_snapshot():
+    """A requeue landing after a newer turn's review was queued keeps the newer snapshot (adding only
+    its review kinds); a turn finishing while a review is dispatched stays queued for the next pass."""
+    q, clock = _make_queue()
+    agent = _FakeAgent()
+    q.enqueue(agent, "s1", {"messages_snapshot": ["t1", "t2"], "review_memory": False, "review_skills": True,
+                            "task_cfg": {}})
+    q.enqueue(agent, "s1", {"messages_snapshot": ["t1"], "review_memory": True, "review_skills": False,
+                            "task_cfg": {}, "_requeue_attempts": 1})
+    q.note_turn_finished()
+    clock["t"] += _IDLE_SETTLE_S + 1
+    item = q._pop_dispatchable()
+    q.enqueue(agent, "s1", {"messages_snapshot": ["t1", "t2", "t3"], "review_memory": True, "task_cfg": {}})
+    q._dispatch(item)
+    assert [(s["messages_snapshot"], s["review_memory"], s["review_skills"]) for s in agent.spawned] == [
+        (["t1", "t2"], True, True)]
+    assert q._pending["s1"].kwargs["messages_snapshot"] == ["t1", "t2", "t3"]
+
+
 def test_dispatch_waits_for_sustained_quiet():
     q, clock = _make_queue()
     agent = _FakeAgent()

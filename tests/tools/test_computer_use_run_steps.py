@@ -8,6 +8,7 @@ def test_batch_refuses_per_step_targeting_delivery_and_blocked_input():
         "other-app step": [{"action": "click", "element": 1, "app": "Terminal"}],
         "native driver shape": [{"tool": "type_text", "args": {"text": "x"}}],
         "non-input action": [{"action": "focus_app", "app": "Terminal"}],
+        "unhashable action": [{"action": ["click"]}, {"action": {"a": 1}}],
         "blocked combo later": [{"action": "type", "text": "ok"}, {"action": "key", "keys": "ctrl+alt+delete"}],
         "blocked text": [{"action": "type", "text": "rm -rf /"}],
     }

@@ -97,7 +97,7 @@ def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
         return refuse(f"run_steps needs `steps`: a list of 1-{_MAX_BATCH_STEPS} input actions.")
     merged = []
     for i, step in enumerate(steps, 1):
-        if not isinstance(step, dict) or (_ACTIONS.get(step.get("action")) or _ActionSpec(None)).input is not True:
+        if not isinstance(step, dict) or not isinstance(step.get("action"), str) or step["action"] not in _INPUT_ACTIONS:
             return refuse(f"step {i}: `action` must be one of {sorted(_INPUT_ACTIONS)}.")
         if extra := sorted(set(step) - _STEP_KEYS):
             return refuse(f"step {i}: unsupported keys {extra}; delivery_mode and targeting are set once on run_steps.")

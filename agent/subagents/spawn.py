@@ -44,8 +44,8 @@ from agent.subagents.progress import (
     _safe_progress, format_batch_tag, format_subagent_failure_line,
 )
 from agent.subagents.registry import (
-    _CONTROL_ACTIONS, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
-    _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
+    _CONTROL_ACTIONS, StoppedBeforeStart, _active_subagents, _active_subagents_lock, _capture_gateway_steer_authority,
+    _claim_queued_start, _forget_queued_subagent, _handle_control_action, _is_descendant_of, _owns_subagent_record, _register_subagent,
     _unregister_subagent, get_subagent_attribution, interrupt_subagent, is_spawn_paused, list_active_subagents, set_spawn_paused,
     steer_subagent,
 )
@@ -403,10 +403,10 @@ def _build_child_agent(
     return child
 
 
-def _stopped_before_start(task_index: int, child: Any, parent_agent: Any) -> dict[str, Any]:
-    """A queued child stopped by id before its slot: it never starts (no workspace, no turn), and its card row and
+def _stopped_before_start(task_index: int, child: Any, parent_agent: Any,
+                          why: str = "Stopped before it started: it was still waiting for a free slot.") -> dict[str, Any]:
+    """A queued child stopped by id before it ran: it never starts (no workspace, no turn), and its card row and
     registration end like any other never-started child."""
-    why = "Stopped before it started: it was still waiting for a free slot."
     _release_unstarted_child(parent_agent, child, why)
     return {**_fabricated_entry(task_index, "cancelled", why, child), "not_started": True}
 
@@ -429,7 +429,9 @@ def _run_single_child(
     * ``"completed"``       — normal finish. See #97655.
     """
     child_progress_cb = getattr(child, "tool_progress_callback", None)
-    if getattr(child, "_delegate_stop_requested", False) is True:  # stopped by id while it was still queued
+    # Queued -> starting is linearized against stop by id BEFORE any acquisition: a stop that already landed keeps
+    # this run from starting; one landing after this claim is no longer promised "never starts".
+    if not _claim_queued_start(getattr(child, "_subagent_id", None), child):
         return _stopped_before_start(task_index, child, parent_agent)
     child_pool = leased_cred_id = None
     try:
@@ -438,17 +440,21 @@ def _run_single_child(
         # the child works; once the child looks stale (see _HEARTBEAT_STALE_CYCLES_*) it also ends await_child's wait.
         heartbeat = _Heartbeat(child, parent_agent, task_index)
         # TUI/RPC registry entry (kill/pause/status by subagent_id); None for test
-        # doubles without a stable id. Unregistered in the finally block.
+        # doubles without a stable id. Unregistered in the finally block. Refused (StoppedBeforeStart) when a stop
+        # landed while it was starting (a slow credential lease): it then ends unstarted instead of running.
         _subagent_id = _register_child(
             child, parent_agent, goal, owner_session_id=owner_session_id, owner_transport=owner_transport,
             owner_session_record=owner_session_record,
         )
-    except BaseException:
+    except BaseException as exc:
         # Nothing below runs, so a continued child's durable claim is handed back here.
         from agent.subagents.resumable import release_unstarted
         if child_pool is not None and leased_cred_id is not None:
             with _quiet("Failed to release credential lease: %s"):
                 child_pool.release_lease(leased_cred_id)
+        if isinstance(exc, StoppedBeforeStart):
+            return _stopped_before_start(task_index, child, parent_agent, "Stopped while it was starting, before "
+                                         "its first turn.")
         release_unstarted(child)
         _forget_queued_subagent(getattr(child, "_subagent_id", None), child)
         _detach_child(parent_agent, child)

@@ -67,13 +67,40 @@ def is_spawn_paused() -> bool:
     with _spawn_pause_lock:
         return _spawn_paused
 
+class StoppedBeforeStart(Exception):
+    """A stop by id won the race against this child's promotion to running: it must not start."""
+
+
+def _stop_requested(agent: Any) -> bool:
+    return getattr(agent, "_delegate_stop_requested", False) is True
+
+
 def _register_subagent(record: dict[str, Any]) -> None:
+    """Publish *record*. A ``running`` record whose child was already stopped by id raises
+    :class:`StoppedBeforeStart` instead: the check and the write share the lock :func:`_request_stop` sets the
+    flag under, so a stop either lands before (the run never starts) or sees the child running."""
     sid = record.get("subagent_id")
     if not sid:
         return
     record.setdefault("accepting_steer", True)
     with _active_subagents_lock:
+        if record.get("status") == "running" and _stop_requested(record.get("agent")):
+            raise StoppedBeforeStart(sid)
         _active_subagents[sid] = record
+
+
+def _claim_queued_start(subagent_id: Optional[str], agent: Any) -> bool:
+    """Linearize a queued child's start against stop by id, BEFORE it acquires anything (credential lease,
+    workspace, turn). False when a stop already landed: the run must not start. Otherwise its queued record is
+    marked ``start_claimed`` so a later stop no longer promises that it never starts (it is stopped like a
+    starting child instead)."""
+    with _active_subagents_lock:
+        if _stop_requested(agent):
+            return False
+        record = _active_subagents.get(subagent_id) if subagent_id else None
+        if record is not None and record.get("agent") is agent and record.get("status") == "queued":
+            record["start_claimed"] = True
+        return True
 
 def _unregister_subagent(subagent_id: str, *, agent: Any = None, stopping: bool = False) -> Optional[dict[str, Any]]:
     """Retain attribution and trusted owners; cleanup callers hold readiness at stopping until resources close."""
@@ -152,21 +179,31 @@ def _close_subagent_steering(subagent_id: str, agent: Any) -> Optional[str]:
             return None
         return pending if isinstance(pending, str) and pending.strip() else None
 
+def _request_stop(subagent_id: str) -> tuple[bool, bool]:
+    """``(stopped, never_starts)``. The stop flag is set under the registry lock, so ``never_starts`` is a
+    guarantee: the record was still queued and its run had not claimed its start (:func:`_claim_queued_start`),
+    so that run will see the flag and never start."""
+    with _active_subagents_lock:
+        record = _active_subagents.get(subagent_id) or {}
+        agent = record.get("agent")
+        if agent is None:
+            return False, False
+        agent._delegate_stop_requested = True  # read where a run that never started settles its record
+        never_starts = record.get("status") == "queued" and not record.get("start_claimed")
+    try:
+        ok = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
+    except Exception as exc:
+        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
+        ok = False
+    # A child that never starts is stopped by the flag alone, whatever its interrupt hook did.
+    return ok or never_starts, never_starts
+
+
 def interrupt_subagent(subagent_id: str) -> bool:
     """Request that one running subagent stop at its next iteration boundary
     (cooperative: the flag propagates to in-flight tools and recurses into
     grandchildren via AIAgent.interrupt()). True iff a matching subagent was found."""
-    with _active_subagents_lock:
-        record = _active_subagents.get(subagent_id)
-    agent = record.get("agent") if record else None
-    if agent is None:
-        return False
-    agent._delegate_stop_requested = True  # read where a run that never started settles its record
-    try:
-        return bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
-    except Exception as exc:
-        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
-        return False
+    return _request_stop(subagent_id)[0]
 
 def _subagent_transport_matches(record, transport) -> bool:
     """Authority follows the owning session's LIVE transport slot, read at check time.
@@ -234,7 +271,7 @@ def _capture_gateway_steer_authority(owner_session_id: Optional[str]) -> tuple[A
 # Registry record fields never exposed to the TUI/RPC snapshot.
 _PRIVATE_RECORD_KEYS = frozenset({
     "agent", "owner_session_id", "owner_transport", "owner_session_record", "accepting_steer",
-    "goal_preview", "owner_profile_home",
+    "goal_preview", "owner_profile_home", "start_claimed",
 })
 
 def snapshot_started_at(record: dict[str, Any]) -> Optional[float]:
@@ -363,12 +400,15 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
     if outcome is None:
         return tool_error(f"Unknown action '{action}'. Use spawn, list, steer, stop, or continue.")
     status, note, failure = outcome
-    queued = record.get("status") == "queued"
-    if queued and action == "steer":
+    if action == "steer" and record.get("status") == "queued":
         return tool_error(f"Subagent '{sid}' is still queued for a free slot and cannot take steering yet. Stop it "
                           "and spawn a corrected task, or steer it once action='list' shows it running.")
-    ok = interrupt_subagent(sid) if action == "stop" else steer_subagent(sid, message.strip())
-    if ok and queued:
+    never_starts = False
+    if action == "stop":
+        ok, never_starts = _request_stop(sid)
+    else:
+        ok = steer_subagent(sid, (message or "").strip())
+    if ok and never_starts:
         note = "It was still queued for a free slot: it will never start, and the call reports it as not started."
     if ok:
         return json.dumps({"action": action, "subagent_id": sid, "status": status, "note": note}, ensure_ascii=False)

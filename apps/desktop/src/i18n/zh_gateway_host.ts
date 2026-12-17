@@ -55,7 +55,24 @@ export const zhGatewayHost: GatewayHostTranslations = {
     modePublicDetail: port => `你已有的 HTTPS 地址（例如 Tailscale Serve 或隧道），并转发到 http://127.0.0.1:${port}。`,
     multiAccount: providers =>
       `通过 ${providers} 登录可能允许多个账户进入。每个登录的人都以你的身份操作，使用相同的聊天、记忆、智能体和终端。请为每个人提供独立的配置文件或 Hermes 实例。`,
-    multiAccountDocs: '每个 Hermes 只有一个所有者'
+    multiAccountDocs: '每个 Hermes 只有一个所有者',
+    viewers: {
+      title: '已登录的设备',
+      intro: '已登录此电脑 Web 应用的设备。将其中一台登出会结束它的访问并关闭它的打开连接；其他设备、它们正在运行的聊天以及此电脑保存的连接都会继续。',
+      empty: '还没有设备登录。',
+      failed: '无法加载已登录的设备。',
+      account: (user, provider) => `${user} · 通过 ${provider} 登录`,
+      lastContact: time => `最后活动 ${time}`,
+      openConnections: count => `${count} 个打开的连接`,
+      fullAccess: '以已登录账户身份完全访问',
+      signedOut: '已登出',
+      signOut: '登出',
+      sharedLimit: provider => `通过 ${provider} 登录的设备共用一个凭据，因此无法单独登出其中一台。更换该凭据即可登出所有设备。`,
+      confirmTitle: device => `登出 ${device}？`,
+      confirmDescription: (device, user) => `${device}（${user}）会立即失去访问权限，其打开的连接会关闭。其他设备和正在运行的聊天会继续。它需要重新登录才能回来。`,
+      revokeFailed: reason => `无法登出该设备：${reason}`,
+      revoked: device => `已登出 ${device}`
+    }
   },
   userDevice: {
     section: '你的电脑',

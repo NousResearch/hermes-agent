@@ -30,6 +30,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { CONTROL_TEXT } from './constants'
 import { ListRow, Pill, SectionHeading, SettingsContent, SettingsSection, SettingsSkeleton } from './primitives'
 import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
+import { WebAccessViewersList } from './web-access-viewers'
 
 const RESTART_POLL_MS = 1500
 const RESTART_TIMEOUT_MS = 90_000
@@ -353,6 +354,7 @@ function WebAccessForm({ queryKey, readAt, status, w }: FormProps): ReactElement
         title={phase === 'serving' ? <ExternalLink href={url} native showExternalIcon>{url}</ExternalLink> : url || w.title}
       />
       <MultiAccountNotice status={status} w={w} />
+      <WebAccessViewersList v={w.viewers} />
     </>
   )
 

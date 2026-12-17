@@ -69,4 +69,29 @@ export interface WebAccessTranslations {
   multiAccount: (providers: string) => string
   /** Label of the docs link on that warning. */
   multiAccountDocs: string
+  viewers: WebAccessViewersTranslations
+}
+
+/** Settings ▸ Web access ▸ Signed-in devices: each device signed in to this machine, signed out one at a time. */
+export interface WebAccessViewersTranslations {
+  title: string
+  intro: string
+  empty: string
+  failed: string
+  /** `user` is the signed-in account, `provider` the sign-in method. */
+  account: (user: string, provider: string) => string
+  /** `time` is already formatted for the locale. */
+  lastContact: (time: string) => string
+  openConnections: (count: number) => string
+  /** What a signed-in device may do. */
+  fullAccess: string
+  signedOut: string
+  signOut: string
+  /** A sign-in method whose devices share one credential, so none can be signed out alone. */
+  sharedLimit: (provider: string) => string
+  confirmTitle: (device: string) => string
+  confirmDescription: (device: string, user: string) => string
+  /** Why the sign-out failed; `reason` is the backend's text. */
+  revokeFailed: (reason: string) => string
+  revoked: (device: string) => string
 }

@@ -62,7 +62,24 @@ export const deGatewayHost: GatewayHostTranslations = {
       `Eine HTTPS-Adresse, die du bereits betreibst, etwa Tailscale Serve oder ein Tunnel, die an http://127.0.0.1:${port} weiterleitet.`,
     multiAccount: providers =>
       `Die Anmeldung über ${providers} kann mehr als ein Konto zulassen. Wer sich anmeldet, handelt als du, mit denselben Chats, demselben Gedächtnis, demselben Agenten und demselben Terminal. Gib jeder Person ein eigenes Profil oder eine eigene Hermes-Instanz.`,
-    multiAccountDocs: 'Ein Besitzer pro Hermes'
+    multiAccountDocs: 'Ein Besitzer pro Hermes',
+    viewers: {
+      title: 'Angemeldete Geräte',
+      intro: 'Geräte, die bei der Web-App dieses Computers angemeldet sind. Wenn du eines abmeldest, endet sein Zugriff und seine offenen Verbindungen werden geschlossen; andere Geräte, ihre laufenden Chats und die gespeicherten Verbindungen dieses Computers laufen weiter.',
+      empty: 'Noch hat sich kein Gerät angemeldet.',
+      failed: 'Die angemeldeten Geräte konnten nicht geladen werden.',
+      account: (user, provider) => `${user} · angemeldet mit ${provider}`,
+      lastContact: time => `Zuletzt gesehen ${time}`,
+      openConnections: count => (count === 1 ? '1 offene Verbindung' : `${count} offene Verbindungen`),
+      fullAccess: 'Voller Zugriff als das angemeldete Konto',
+      signedOut: 'Abgemeldet',
+      signOut: 'Abmelden',
+      sharedLimit: provider => `Geräte, die sich mit ${provider} anmelden, teilen sich eine Zugangsberechtigung, daher kann keines einzeln abgemeldet werden. Ändere diese Berechtigung, um alle abzumelden.`,
+      confirmTitle: device => `${device} abmelden?`,
+      confirmDescription: (device, user) => `${device} (${user}) verliert sofort den Zugriff und seine offenen Verbindungen werden geschlossen. Andere Geräte und laufende Chats laufen weiter. Für die Rückkehr ist eine neue Anmeldung nötig.`,
+      revokeFailed: reason => `Das Gerät konnte nicht abgemeldet werden: ${reason}`,
+      revoked: device => `${device} abgemeldet`
+    }
   },
   userDevice: {
     section: 'Dein Computer',

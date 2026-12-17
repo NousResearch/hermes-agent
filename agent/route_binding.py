@@ -202,7 +202,7 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
     if window is None:  # Pin removed by a settings edit while the primary was inactive.
         from agent.model_metadata import get_model_context_length
         window = get_model_context_length(rt["compressor_model"], base_url=rt["compressor_base_url"],
-                                          provider=rt["compressor_provider"],
+                                          api_key=rt["compressor_api_key"], provider=rt["compressor_provider"],
                                           custom_providers=getattr(agent, "_custom_providers", None))
     agent.context_compressor.update_model(
         model=rt["compressor_model"], context_length=window,

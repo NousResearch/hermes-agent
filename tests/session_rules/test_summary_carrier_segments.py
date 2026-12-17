@@ -75,6 +75,7 @@ def _live_content(draw) -> object:
 
 @given(live=_live_content(), folds=st.integers(1, 3))
 @example(live=QUOTED_END, folds=1)
+@example(live=[{"type": "text", "text": ""}, {"type": "text", "text": "ask "}], folds=1)
 @example(live=[{"type": "text", "text": f"ask {_SUMMARY_END_MARKER}\n\nrest"}, IMAGE], folds=2)
 @example(live=f"ask {_MERGED_SUMMARY_DELIMITER} {_SUMMARY_END_MARKER}", folds=3)
 def test_user_leading_folds_keep_the_typed_ask_whole(live, folds):
@@ -84,7 +85,9 @@ def test_user_leading_folds_keep_the_typed_ask_whole(live, folds):
     for n in range(folds):
         row = _fold(row, f"{SUMMARY_PREFIX}\n- fold-{n}", True)
     handoff, live_view = split_user_originated_turn(row)
-    assert live_view is not None and live_view["content"] == live
+    # Projection removes empty text parts, never whitespace, images or quoted markers.
+    expected = [part for part in live if part.get("text") != ""] if isinstance(live, list) else live
+    assert live_view is not None and live_view["content"] == expected
     assert all(f"fold-{n}" in _text(handoff["content"]) for n in range(folds))
     assert _text(handoff["content"]).count(_SUMMARY_END_MARKER) == folds
 

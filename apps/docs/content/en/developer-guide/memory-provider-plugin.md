@@ -198,6 +198,7 @@ workspace; absent or empty cwd remains unpinned.
 |--------|-----------|----------|
 | `system_prompt_block()` | System prompt assembly | Static provider info |
 | `prefetch(query, *, session_id="")` | Before each API call | Return recalled context |
+| `prefetch_evidence(query, *, session_id="")` | Before each API call, instead of `prefetch()` when it returns a list | Return dated, sourced recall items (see below) |
 | `queue_prefetch(query, *, session_id="")` | After each turn | Pre-warm for next turn |
 | `sync_turn(user, assistant, *, session_id="", messages=None)` | After each completed turn | Persist conversation |
 | `on_session_end(messages)` | Conversation ends | Final extraction/flush |
@@ -221,6 +222,35 @@ each operation's previous content reflects earlier operations in that batch.
 `old_text` is the caller's search text, not the identity of the changed entry.
 Older Hermes versions can omit `previous_content`. Providers that require exact
 identity should skip destructive mirroring when it is absent.
+
+### Recall is historical evidence
+
+Hermes fences recalled context as historical evidence, not instructions: the model is told to
+prefer newer items and to verify older consequential details before acting. Standing
+instructions come only from the system prompt (built-in memory, skills, config), so never phrase
+recall as a rule the agent must follow.
+
+A provider that knows when and where each observation was recorded can return typed items from
+`prefetch_evidence()` instead of a string from `prefetch()`:
+
+```python
+from agent.memory_provider import RecallEvidence
+
+def prefetch_evidence(self, query, *, session_id=""):
+    return [
+        RecallEvidence("Home address is 4 Elm Rd", recorded_at="2024-03-10", topic="home address"),
+        RecallEvidence("Home address is 12 Oak St", recorded_at="2026-11-02",
+                       source="session 2026-11-02", topic="home address"),
+    ]
+```
+
+Each item is rendered as `- [<date> · <source>] <text>`; `source` defaults to the provider name
+and an unparseable or missing `recorded_at` renders as `date unknown`. Items that share a `topic`
+describe the same fact: the newest dated one is listed first, and the rest move under a
+`Superseded` heading with their own date and the date that replaced them, so the model answers
+"where do I live?" from the correction and "where did I live in 2024?" from the old entry. An
+undated item never outranks a dated one. Return `None` (the default) to keep using `prefetch()`,
+or `[]` when nothing was recalled.
 
 ### Oversized prefetch results
 

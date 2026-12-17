@@ -1278,6 +1278,8 @@ agent:
   #                                         # compress_context (0 = disable)
   #   context_total_ceiling_seconds: 600    # absolute cap on the pre-commit
   #                                         # wait even while tokens stream
+  #   context_hard_ceiling_seconds: 0       # opt-in limit prompt reading can't
+  #                                         # extend (0 = off)
 
   # Graceful drain timeout for gateway stop/restart (seconds).
   # Default 0 = no drain: a restart interrupts in-flight agents immediately,

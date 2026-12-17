@@ -1,11 +1,10 @@
 import type { Unstable_TriggerItem } from '@assistant-ui/core'
 import { act, cleanup, render, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { renderCommandsCatalog } from '@/app/session/hooks/use-prompt-actions/utils'
 import type { HermesGateway } from '@/hermes'
 import { I18nProvider, resolveTranslations, useI18n } from '@/i18n'
-import { TRANSLATIONS } from '@/i18n/catalog'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import type { Locale } from '@/i18n/types'
 import {
@@ -14,6 +13,7 @@ import {
   rememberDesktopCommandsCatalog
 } from '@/lib/desktop-slash-commands'
 import { queryClient } from '@/lib/query-client'
+import { LEGACY_LOCALES, registerLegacyLocales } from '@/test/legacy-locales'
 
 import { useSlashCompletions } from './use-slash-completions'
 
@@ -35,19 +35,27 @@ const catalog: CommandsCatalogLike = {
   ]
 }
 
+// Every former bundled language, installed the way a language pack arrives.
+let disposeLocales = () => {}
+
+beforeEach(() => {
+  disposeLocales = registerLegacyLocales()
+})
+
 afterEach(() => {
   cleanup()
   queryClient.clear()
   setRuntimeI18nLocale('en')
   rememberDesktopCommandsCatalog(undefined)
+  disposeLocales()
 })
 
 describe('desktop slash description localization', () => {
   it('uses the active catalog across aliases and help while preserving unknown descriptions and usage syntax', () => {
-    for (const locale of Object.keys(TRANSLATIONS) as Locale[]) {
+    for (const locale of ['en', ...LEGACY_LOCALES] as Locale[]) {
       const copy = resolveTranslations(locale)
 
-      setRuntimeI18nLocale(locale as Locale)
+      setRuntimeI18nLocale(locale)
 
       for (const command of [
         '/new',

@@ -115,14 +115,18 @@ export function isRtlLocale(locale: Locale): boolean {
  *  `i18n.languages`). Bundled keep their curated picker order; registered-only
  *  ids follow, sorted. */
 export function languageOptions(): LanguageOption[] {
-  const options: LanguageOption[] = LOCALE_OPTIONS.map(option => ({
+  // Only English ships; a curated id is listed once something can render it
+  // (an installed pack, an installable catalog pack, a plugin registration).
+  const options: LanguageOption[] = LOCALE_OPTIONS.filter(
+    option => isBundledLocale(option.id) || isRegisteredLocale(option.id)
+  ).map(option => ({
     id: option.id,
     ...localeMeta(option.id),
-    source: 'bundled'
+    source: isBundledLocale(option.id) ? 'bundled' : (registeredLocaleMeta(option.id)[0]?.source ?? 'app')
   }))
 
   for (const id of registeredLocaleIds()
-    .filter(id => !isBundledLocale(id))
+    .filter(id => !bundledOption.has(id))
     .sort()) {
     options.push({ id, ...localeMeta(id), source: registeredLocaleMeta(id)[0]?.source ?? 'app' })
   }
@@ -263,7 +267,10 @@ export function resolveInitialLocale(saved: string | null | undefined, osLocale:
     return normalizeLocale(saved)
   }
 
-  return osPreferredLocale(osLocale) ?? DEFAULT_LOCALE
+  // OS inference never installs a pack: only a language renderable now wins.
+  const inferred = osPreferredLocale(osLocale)
+
+  return inferred && isLocale(inferred) ? inferred : DEFAULT_LOCALE
 }
 
 /** The `display.language` value for a picker choice — the bundled option's

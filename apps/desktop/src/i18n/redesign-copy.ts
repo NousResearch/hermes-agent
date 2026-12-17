@@ -17,7 +17,8 @@ import { isBundledLocale } from './catalog'
 import { $appLocaleVersion, registeredTranslations } from './registry'
 import type { BundledLocale } from './types'
 
-/** Top-level pack key the redesign's copy modules live under. */
+/** Top-level pack key the redesign's copy modules live under. `redesign.catalog`
+ *  is not a module: it carries catalog keys in the redesign's wording (`./registry`). */
 export const REDESIGN_COPY_ROOT = 'redesign'
 
 export interface RedesignCopy<T> {

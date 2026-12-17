@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES } from '@/i18n'
+import { registerAppLocale } from '@/i18n/registry'
 import type { ChatMessage } from '@/lib/chat-messages'
+import { LEGACY_LOCALES } from '@/test/legacy-locales'
 import { makeSessionInfo } from '@/test/session-info'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -190,10 +191,8 @@ describe('branchDisplayTitle', () => {
 })
 
 describe('portalBranchCopyFor', () => {
-  it('provides localized branch copy across all 9 bundled locales', () => {
-    expect(BUNDLED_LOCALES).toHaveLength(9)
-
-    for (const locale of BUNDLED_LOCALES) {
+  it('provides usable branch copy for English and every former bundled locale', () => {
+    for (const locale of ['en', ...LEGACY_LOCALES]) {
       const copy = portalBranchCopyFor(locale)
 
       expect(copy.moreBranches(1).length).toBeGreaterThan(0)
@@ -209,5 +208,26 @@ describe('portalBranchCopyFor', () => {
     expect(portalBranchCopyFor('en').branchOf('Plan a long weekend in Lisbon')).toBe(
       'branch of Plan a long weekend in Lisbon'
     )
+  })
+
+  it('reads a language pack’s redesign.portalBranch strings', () => {
+    const dispose = registerAppLocale('de', {
+      translations: {
+        'redesign.portalBranch.moreBranches': '{0} weitere Zweige',
+        'redesign.portalBranch.branchOf': 'Zweig von {0}',
+        'redesign.portalBranch.untitledChat': 'Unbenannter Chat'
+      }
+    })
+
+    try {
+      const copy = portalBranchCopyFor('de')
+
+      expect(copy.moreBranches(3)).toBe('3 weitere Zweige')
+      expect(copy.branchOf('Parent')).toBe('Zweig von Parent')
+      expect(copy.untitledChat).toBe('Unbenannter Chat')
+      expect(copy.openParentChat('Parent')).toBe(portalBranchCopyFor('en').openParentChat('Parent'))
+    } finally {
+      dispose()
+    }
   })
 })

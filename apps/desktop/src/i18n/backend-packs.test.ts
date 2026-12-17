@@ -1,13 +1,20 @@
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { type BackendLocaleRequest, syncBackendLocalePacks } from './backend-packs'
+import {
+  $installableLocales,
+  type BackendLocaleRequest,
+  dropBackendLocalePacks,
+  ensureBackendLocalePack,
+  syncBackendLocalePacks
+} from './backend-packs'
 import { TRANSLATIONS } from './catalog'
 import { isSupportedLocaleValue, languageOptions } from './languages'
 import { isRegisteredLocale, registerAppLocale, resetAppLocaleRegistry, resolveTranslations } from './registry'
 
 afterEach(() => {
   resetAppLocaleRegistry()
+  $installableLocales.set(new Set())
   vi.restoreAllMocks()
 })
 
@@ -28,10 +35,36 @@ const backend =
       return { lang, surface: params.surface, messages: catalogs[lang] ?? {} } as T
     }
 
+    if (method === 'i18n.install') {
+      return { ok: true } as T
+    }
+
     throw new JsonRpcGatewayError(`unknown method: ${method}`, { code: -32601 })
   }
 
 describe('syncBackendLocalePacks', () => {
+  it('lets the server restore its saved preference without sending a client-selected install', async () => {
+    const calls: Call[] = []
+    const catalogs: Record<string, Record<string, string>> = {}
+    const read = backend([{ id: 'de', source: 'catalog', surfaces: ['desktop'] }], catalogs, calls)
+    const request: BackendLocaleRequest = async <T>(method: string, params: Record<string, unknown>) => {
+      if (method === 'i18n.restore') {
+        calls.push([method, params])
+        catalogs.de = { 'common.save': 'Speichern' }
+
+        return { installed: true } as T
+      }
+
+      return read<T>(method, params)
+    }
+
+    await syncBackendLocalePacks(request, 'de')
+
+    expect(calls).toContainEqual(['i18n.restore', {}])
+    expect(calls.some(([method]) => method === 'i18n.install')).toBe(false)
+    expect(resolveTranslations('de').common.save).toBe('Speichern')
+  })
+
   it('registers the backend language list and the desktop pack for the requested language', async () => {
     const calls: Call[] = []
 
@@ -72,6 +105,7 @@ describe('syncBackendLocalePacks', () => {
           { id: 'ko', endonym: '한국어', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] },
           { id: 'it', endonym: 'Italiano', rtl: false, source: 'plugin:hermes-lang-it', surfaces: ['core', 'desktop'] },
           { id: 'ja', endonym: '日本語', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] },
+          { id: 'en', endonym: 'English', rtl: false, source: 'bundled', surfaces: ['core', 'tui'] },
           { id: 'uk', endonym: 'Українська' }
         ]
       },
@@ -84,9 +118,12 @@ describe('syncBackendLocalePacks', () => {
     expect(isRegisteredLocale('ko')).toBe(false)
     expect(isSupportedLocaleValue('ko')).toBe(false)
     expect(languageOptions().map(option => option.id)).not.toContain('ko')
-    // A pack with Desktop strings, a Desktop-bundled language, and a row without `surfaces` stay.
+    // The Desktop no longer bundles ja, so without Desktop strings it is left out the same way.
+    expect(isRegisteredLocale('ja')).toBe(false)
+    expect(languageOptions().map(option => option.id)).not.toContain('ja')
+    // A pack with Desktop strings, the one Desktop-bundled language, and a row without `surfaces` stay.
     expect(isRegisteredLocale('it')).toBe(true)
-    expect(isRegisteredLocale('ja')).toBe(true)
+    expect(isRegisteredLocale('en')).toBe(true)
     expect(isRegisteredLocale('uk')).toBe(true)
   })
 
@@ -137,5 +174,60 @@ describe('syncBackendLocalePacks', () => {
     await syncBackendLocalePacks(backend([{ id: 'pt-br', endonym: 'Português' }], {}), null, () => false)
     expect(isRegisteredLocale('uk')).toBe(true)
     expect(isRegisteredLocale('pt-br')).toBe(false)
+  })
+})
+
+describe('ensureBackendLocalePack', () => {
+  const catalogKo = {
+    id: 'ko',
+    endonym: '한국어',
+    rtl: false,
+    source: 'catalog',
+    surfaces: ['core', 'tui', 'desktop']
+  }
+
+  it('installs a pack the backend offers from the catalog, then loads its Desktop strings', async () => {
+    const calls: Call[] = []
+    const request = backend({ languages: [catalogKo] }, { ko: { 'common.save': '저장' } }, calls)
+
+    await syncBackendLocalePacks(request, null)
+    expect($installableLocales.get().has('ko')).toBe(true)
+
+    await ensureBackendLocalePack(request, 'ko')
+
+    expect(calls).toContainEqual(['i18n.install', { lang: 'ko' }])
+    expect(calls.findIndex(([method]) => method === 'i18n.install')).toBeLessThan(
+      calls.findIndex(([method]) => method === 'i18n.catalog')
+    )
+    expect(resolveTranslations('ko').common.save).toBe('저장')
+  })
+
+  it('rejects when the pack arrives without Desktop strings, so the pick can fail visibly', async () => {
+    const request = backend({ languages: [catalogKo] }, {})
+
+    await syncBackendLocalePacks(request, null)
+
+    await expect(ensureBackendLocalePack(request, 'ko')).rejects.toThrow(/ko language pack did not load/)
+  })
+
+  it('asks the backend nothing for English or a language a plugin registered', async () => {
+    const calls: Call[] = []
+    registerAppLocale('pl', { translations: { common: { save: 'Zapisz' } } }, 'plugin:hermes-lang-pl')
+
+    await ensureBackendLocalePack(backend([], {}, calls), 'en')
+    await ensureBackendLocalePack(backend([], {}, calls), 'pl')
+
+    expect(calls).toEqual([])
+  })
+
+  it('drops the backend layer and its install offers together', async () => {
+    await syncBackendLocalePacks(backend({ languages: [catalogKo, { id: 'uk', endonym: 'Українська' }] }, {}), null)
+    registerAppLocale('pl', { endonym: 'Polski' }, 'plugin:hermes-lang-pl')
+
+    dropBackendLocalePacks()
+
+    expect(isRegisteredLocale('uk')).toBe(false)
+    expect($installableLocales.get().size).toBe(0)
+    expect(isRegisteredLocale('pl')).toBe(true)
   })
 })

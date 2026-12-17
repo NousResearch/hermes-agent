@@ -1,5 +1,4 @@
 import { useI18n } from '@/i18n'
-import { BUNDLED_LOCALES } from '@/i18n/catalog'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { BundledLocale } from '@/i18n/types'
 
@@ -672,7 +671,7 @@ const editorCopy = (locale: BundledLocale) => ({
 
 export const agentSettingsEditorCopy = redesignCopy(
   'agentSettingsEditor',
-  Object.fromEntries(BUNDLED_LOCALES.map(locale => [locale, editorCopy(locale)])) as Record<
+  Object.fromEntries((Object.keys(copy) as BundledLocale[]).map(locale => [locale, editorCopy(locale)])) as Record<
     BundledLocale,
     ReturnType<typeof editorCopy>
   >

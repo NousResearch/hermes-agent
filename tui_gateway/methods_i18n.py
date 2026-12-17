@@ -67,6 +67,15 @@ def _(rid, params: dict) -> dict:
         return _err(rid, _I18N_ERR, str(e))
 
 
+@method("i18n.restore")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    # Never accept a client-selected language as authority for an unattended download.
+    from hermes_cli.language_packs import UpgradeOutcome, upgrade_saved_language
+    outcome = upgrade_saved_language(say=logging.getLogger(__name__).info)
+    return _ok(rid, {"installed": outcome is UpgradeOutcome.INSTALLED})
+
+
 @method("i18n.install")
 @_profile_scoped
 def _(rid, params: dict) -> dict:

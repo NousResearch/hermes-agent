@@ -1,8 +1,9 @@
 import { act, cleanup, render } from '@testing-library/react'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { I18nProvider, useI18n } from '@/i18n'
 import type { I18nContextValue } from '@/i18n'
+import { registerLegacyLocales } from '@/test/legacy-locales'
 
 import { Intro } from './intro'
 import stock from './intro-copy.jsonl?raw'
@@ -26,9 +27,17 @@ function Fixture({ personality, seed = 0 }: { personality?: string; seed?: numbe
   )
 }
 
+// The translated intros arrive with each language's pack.
+let disposeLocales = () => {}
+
+beforeEach(() => {
+  disposeLocales = registerLegacyLocales()
+})
+
 afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
+  disposeLocales()
 })
 it('translates every shipped stock body at the same personality and rotation position', async () => {
   vi.spyOn(Math, 'random').mockReturnValue(0)

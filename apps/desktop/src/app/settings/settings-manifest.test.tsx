@@ -7,6 +7,7 @@ import { TRANSLATIONS } from '@/i18n'
 import { normalize } from '@/lib/text'
 import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
+import { legacyCatalog } from '@/test/legacy-locales'
 import { ThemeProvider } from '@/themes/context'
 
 import { appearanceAdvancedCopy } from './appearance-advanced-copy'
@@ -72,7 +73,7 @@ describe('the redesign’s settings in search', () => {
   })
 
   it('finds Interface mode by a locale’s own mode names', () => {
-    const t = TRANSLATIONS.zh
+    const t = legacyCatalog('zh')
     const row = settingSearchTargets(t, true, 'zh').find(target => target.id === SETTING_IDS.appearance.interfaceMode)!
 
     for (const query of [
@@ -242,10 +243,11 @@ describe('classic compatibility and live shell switching', () => {
     expect(bubble?.label).toBe('Message bubble transparency')
     expect(bubble && paletteMatches(bubble, 'User Message Bubble')).toBe(true)
 
-    const deTargets = settingSearchTargets(TRANSLATIONS.de, true, 'de')
+    const de = legacyCatalog('de')
+    const deTargets = settingSearchTargets(de, true, 'de')
     const deSplash = deTargets.find(target => target.id === SETTING_IDS.appearance.introSplash)
 
-    expect(deSplash && paletteMatches(deSplash, TRANSLATIONS.de.settings.appearance.introSplashTitle)).toBe(true)
+    expect(deSplash && paletteMatches(deSplash, de.settings.appearance.introSplashTitle)).toBe(true)
   })
 
   it('switches labels and redesign-only availability via explicit portal flag without module reload', () => {

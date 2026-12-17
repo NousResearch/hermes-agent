@@ -2,10 +2,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { DesktopUninstallSummary } from '@/global'
-import { I18nProvider, TRANSLATIONS, useI18n } from '@/i18n'
+import { I18nProvider, useI18n } from '@/i18n'
 import type { I18nContextValue } from '@/i18n'
 import { en } from '@/i18n/en'
+import type { Translations } from '@/i18n/types'
 import { $shellChoice } from '@/store/shell-variant'
+import { legacyCatalog, registerLegacyLocale } from '@/test/legacy-locales'
 
 import { UninstallSection } from './uninstall-section'
 
@@ -38,8 +40,12 @@ beforeEach((): void => {
   $shellChoice.set(false)
 })
 
+let disposeLocales: (() => void)[] = []
+
 afterEach((): void => {
   cleanup()
+  disposeLocales.forEach(dispose => dispose())
+  disposeLocales = []
   $shellChoice.set(null)
   vi.unstubAllGlobals()
 })
@@ -100,18 +106,19 @@ it.each(['gui', 'lite', 'full'] as const)(
     vi.stubGlobal('hermesDesktop', {
       uninstall: { summary: async (): Promise<DesktopUninstallSummary> => summary(true), run }
     })
+    disposeLocales = [registerLegacyLocale('zh'), registerLegacyLocale('ja')]
     render(
       <I18nProvider configClient={null} initialLocale="zh">
         <Surface />
       </I18nProvider>
     )
-    const zh: (typeof TRANSLATIONS)['zh']['settings']['uninstallSection'] = TRANSLATIONS.zh.settings.uninstallSection
+    const zh: Translations['settings']['uninstallSection'] = legacyCatalog('zh').settings.uninstallSection
     await screen.findByText(zh.uninstallHermes)
     fireEvent.click(screen.getByRole('button', { name: new RegExp(zh.options[mode].title) }))
     expect(screen.getByText(zh.confirmBody(zh.options[mode].consequence))).toBeTruthy()
     expect(run).not.toHaveBeenCalled()
     await act((): Promise<void> => i18n.setLocale('ja'))
-    const ja: (typeof TRANSLATIONS)['ja']['settings']['uninstallSection'] = TRANSLATIONS.ja.settings.uninstallSection
+    const ja: Translations['settings']['uninstallSection'] = legacyCatalog('ja').settings.uninstallSection
     expect(screen.getByText(ja.confirmBody(ja.options[mode].consequence))).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: ja.yesUninstall }))
     expect(run).toHaveBeenCalledWith(mode)

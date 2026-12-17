@@ -1663,6 +1663,24 @@
       }
     },
     {
+      "name": "i18n.restore",
+      "summary": "Restore only the server profile\u2019s saved official language under its automatic install policy.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/I18nRestoreResult"
+        }
+      }
+    },
+    {
       "name": "image.attach",
       "summary": "Queue a gateway-visible image file for the next turn.",
       "params": [
@@ -23139,6 +23157,20 @@
           "languages"
         ],
         "title": "I18nLanguagesResult",
+        "type": "object"
+      },
+      "I18nRestoreResult": {
+        "additionalProperties": false,
+        "properties": {
+          "installed": {
+            "title": "Installed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "installed"
+        ],
+        "title": "I18nRestoreResult",
         "type": "object"
       },
       "ImageAttachBytesParams": {

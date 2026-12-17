@@ -1,17 +1,24 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { fieldCopyForSchemaKey } from '@/app/settings/field-copy'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { TRANSLATIONS } from './catalog'
-import { setRuntimeI18nLocale, translateNow } from './runtime'
+import { resolveTranslations } from './registry'
+import { setRuntimeI18nLocale, translateFrom, translateNow } from './runtime'
 import { zh } from './zh'
 
 describe('desktop i18n runtime translator', () => {
+  let disposeZh = () => {}
+
   beforeEach(() => {
     setRuntimeI18nLocale('en')
+    // zh arrives as an installed language pack: the app bundles English only.
+    disposeZh = registerLegacyLocale('zh')
   })
 
   afterEach(() => {
+    disposeZh()
     setRuntimeI18nLocale('en')
   })
 
@@ -38,17 +45,16 @@ describe('desktop i18n runtime translator', () => {
   })
 
   it('falls back to English when the active locale cannot resolve a key', () => {
-    const boot = TRANSLATIONS.ja.boot as { ready?: string }
-    const originalReady = boot.ready
+    // A locale whose message tree lacks the key (a sparse plugin bundle, say) reads English.
+    const sparse = (locale: string) => (locale === 'ja' ? { boot: {} } : resolveTranslations(locale))
 
-    try {
-      boot.ready = undefined
-      setRuntimeI18nLocale('ja')
+    expect(translateFrom(sparse, 'ja', 'boot.ready', [])).toBe(TRANSLATIONS.en.boot.ready)
+  })
 
-      expect(translateNow('boot.ready')).toBe(TRANSLATIONS.en.boot.ready)
-    } finally {
-      boot.ready = originalReady
-    }
+  it('renders English for a language with no installed pack', () => {
+    setRuntimeI18nLocale('ja')
+
+    expect(translateNow('boot.ready')).toBe(TRANSLATIONS.en.boot.ready)
   })
 
   it('returns the key when no locale can resolve a path', () => {

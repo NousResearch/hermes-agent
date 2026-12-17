@@ -8,22 +8,41 @@ install path the dashboard uses and is enabled and loaded; a community pack is h
 ``hermes_cli.community_locales`` for a data-only install, so its code never runs. Nothing here accepts
 a plugin name or URL. Everything is scoped to the active profile home: the install record,
 ``plugins.enabled`` and the plugin manager that must end up holding the pack's locale registration.
+
+``upgrade_saved_language()`` is the one automatic caller: a CLI/TUI start in a profile whose saved
+language (``HERMES_LANGUAGE``, else ``display.language``) is one core no longer bundles gets that
+language's **official** pack at its in-tree pin, once. It reads only the profile's own files (never a
+browser's stored pick), and never installs a community pack (that profile is told the explicit command),
+never lifts ``plugins.disabled``, never reinstalls a pack the user removed after an automatic install,
+fetches nothing while ``security.allow_lazy_installs`` is off, and after a failure waits out the shared
+left-core backoff (an hour, doubling to a week) so an offline machine pays the round trip once.
 """
 
 from __future__ import annotations
 
+import enum
+import logging
+import sys
 import threading
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from agent.i18n import DEFAULT_LANGUAGE
 from agent.i18n_layers import normalize_language_id, registered_packs
 
-__all__ = ["LanguagePackError", "ensure_language_pack", "language_pack_entry"]
+__all__ = ["LanguagePackError", "UpgradeOutcome", "ensure_language_pack", "language_pack_entry",
+           "upgrade_saved_language"]
+
+logger = logging.getLogger(__name__)
 
 #: Cross-process wait for another installer of the same pack in the same home.
 _LOCK_WAIT_SECONDS = 600.0
+#: A start waits at most this long for another unattended installer (the default-plugin child) to finish.
+_STARTUP_INSTALLER_WAIT = 30.0
+#: Homes this process already ran :func:`upgrade_saved_language` for.
+_upgrade_attempted: set[str] = set()
+_upgrade_guard = threading.Lock()
 _locks: dict[str, tuple[threading.Lock, threading.local]] = {}
 _lock_holders_guard = threading.Lock()
 
@@ -128,10 +147,7 @@ def _is_enabled(name: str) -> bool:
 
 def _install_and_enable(entry: Any) -> str:
     """Install *entry* at its catalog pin (reusing a placed, not enabled tree) and enable + load it."""
-    from hermes_cli.plugins_cmd_install import dashboard_install_plugin
-
-    result = dashboard_install_plugin("", catalog_name=entry.name, force=False, enable=True,
-                                      pinned_entry=True, inspected_sha=entry.sha, assume_deps_consent=False)
+    result = _install_pinned(entry)
     if not result.get("ok"):
         raise LanguagePackError(
             f"Could not install the '{entry.name}' language pack: {result.get('error') or 'unknown error'}")
@@ -140,6 +156,14 @@ def _install_and_enable(entry: Any) -> str:
             f"The '{entry.name}' language pack is installed but disabled in this profile "
             f"(`hermes plugins enable {result.get('plugin_name') or entry.name}`).")
     return str(result["plugin_name"])
+
+
+def _install_pinned(entry: Any, *, unattended: bool = False) -> dict[str, Any]:
+    """The catalog install of *entry* at its in-tree pin (kill list, scan, enable + load). *unattended* (the
+    startup upgrade) never lifts a ``plugins.disabled`` entry, one written while the download ran included."""
+    from hermes_cli.plugins_cmd_install import dashboard_install_plugin
+    return dashboard_install_plugin("", catalog_name=entry.name, force=False, enable=True, pinned_entry=True,
+                                    inspected_sha=entry.sha, assume_deps_consent=False, unattended=unattended)
 
 
 def _activate(name: str) -> None:
@@ -157,3 +181,230 @@ def _pack_loaded(name: str, lang_id: str) -> bool:
         return False
     source = f"plugin:{name}"
     return any(pack.lang == lang_id and pack.source == source and pack.messages for pack in registered_packs())
+
+
+# ── Startup upgrade of a saved language ──
+
+
+class UpgradeOutcome(enum.Enum):
+    """What :func:`upgrade_saved_language` did for the active home."""
+    SKIPPED = "skipped"              # tried already in this process, config ignored, or a frozen worker
+    NOT_NEEDED = "not_needed"        # English/auto, a local layer supplies it, or no catalog pack offers it
+    ALREADY = "already"              # the home has the pack installed (enabled: discovery loads it)
+    INSTALLED = "installed"
+    COMMUNITY = "community"          # only a community pack offers it: told the explicit command, nothing fetched
+    KEPT_DISABLED = "kept_disabled"  # plugins.disabled names the pack: never lifted
+    REMOVED = "removed"              # the one automatic install is spent and the user removed the pack
+    LAZY_OFF = "lazy_off"            # security.allow_lazy_installs is off: nothing fetched
+    BACKED_OFF = "backed_off"        # an earlier attempt failed recently: nothing fetched
+    BUSY = "busy"                    # another unattended installer held the machine lock past the wait
+    FAILED = "failed"
+
+
+def upgrade_saved_language(*, say: Optional[Callable[[str], None]] = None) -> UpgradeOutcome:
+    """CLI/TUI start hook: give the active home the official pack its saved language needs, once.
+
+    One attempt per process and home. A home whose pack is already recorded as present costs one JSON read
+    and one install-record read (no catalog scan). Outcomes go to *say* (default stderr). Never raises."""
+    from agent.safe_worker_policy import worker_config_snapshot
+    from hermes_cli.config_backend import user_config_ignored
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    if user_config_ignored() or worker_config_snapshot() is not None:
+        return UpgradeOutcome.SKIPPED
+    home = Path(get_hermes_home())
+    with _upgrade_guard:
+        key = hermes_home_key(home)
+        if key in _upgrade_attempted:
+            return UpgradeOutcome.SKIPPED
+        _upgrade_attempted.add(key)
+    try:
+        return _upgrade(home, say or (lambda message: print(message, file=sys.stderr)))
+    # ConfigBackendUnavailable is a SystemExit; neither may stop a start.
+    except (Exception, SystemExit) as exc:  # health: allow BLE001 -- a language upgrade never stops a start
+        logger.warning("language pack upgrade failed for %s: %s", home, exc, exc_info=True)
+        return UpgradeOutcome.FAILED
+
+
+def _saved_language() -> str:
+    """The active home's saved language as ``agent.i18n.get_language`` ranks it: the profile's
+    ``HERMES_LANGUAGE``, else ``display.language``. Only profile files: never a client's stored pick."""
+    import os
+    from agent.secret_scope import UnscopedSecretError, get_secret
+    from hermes_cli.config import load_config_readonly
+    try:
+        env_lang = get_secret("HERMES_LANGUAGE")
+    except UnscopedSecretError:
+        env_lang = os.environ.get("HERMES_LANGUAGE")
+    if env_lang and str(env_lang).strip():
+        return str(env_lang).strip()
+    return str((load_config_readonly().get("display") or {}).get("language") or "").strip()
+
+
+def _upgrade(home: Path, say: Callable[[str], None]) -> UpgradeOutcome:
+    raw = _saved_language()
+    saved = normalize_language_id(raw)
+    if not saved or saved.split("-", 1)[0] == DEFAULT_LANGUAGE:
+        return UpgradeOutcome.NOT_NEEDED
+    state = _UpgradeState(home)
+    served = state.served(saved)
+    if served and _installed_dir(served) is not None:
+        return UpgradeOutcome.ALREADY  # recorded before: no catalog scan on every start
+    from agent.i18n import installed_languages, resolve_language_id
+    lang = resolve_language_id(raw, str(home))
+    if not lang or lang == DEFAULT_LANGUAGE or lang in installed_languages(str(home)):
+        return UpgradeOutcome.NOT_NEEDED  # English, or the user's overlay (or a loaded pack) supplies it
+    entry = language_pack_entry(lang)
+    if entry is None:
+        return UpgradeOutcome.NOT_NEEDED  # no catalog pack offers it
+    if entry.tier != "official":
+        state.say_once(lang, UpgradeOutcome.COMMUNITY, say, (
+            f"⚠ Your saved display language '{lang}' is no longer built into Hermes, and only the community "
+            f"'{entry.name}' pack provides it. Hermes never installs community packs automatically, so it shows "
+            f"English: run `hermes config set display.language {lang}` to install it."))
+        return UpgradeOutcome.COMMUNITY
+    return _upgrade_official(home, entry, lang, saved, state, say)
+
+
+def _upgrade_official(home: Path, entry: Any, lang: str, saved: str, state: _UpgradeState,
+                      say: Callable[[str], None]) -> UpgradeOutcome:
+    """Local checks first (disabled, present, removed, policy, backoff); only then the network."""
+    from hermes_cli.memory_provider_migration import _failed_recently
+    from pm.install import lazy_installs_allowed
+
+    settled = _settled_locally(home, entry, lang, saved, state, say)
+    if settled is not None:
+        return settled
+    if not lazy_installs_allowed():
+        state.say_once(lang, UpgradeOutcome.LAZY_OFF, say, (
+            f"⚠ Your saved display language '{lang}' now comes from the official '{entry.name}' pack, which "
+            f"this profile does not have. security.allow_lazy_installs is off, so Hermes did not fetch it and "
+            f"shows English: run `hermes config set display.language {lang}` to install it."))
+        return UpgradeOutcome.LAZY_OFF
+    if _failed_recently(home, entry.name):
+        logger.info("language pack %s failed recently for %s; retrying later", entry.name, home)
+        return UpgradeOutcome.BACKED_OFF
+    from hermes_cli.default_plugins import installer_lock
+    say(f"Installing the official '{entry.name}' language pack for your saved display language '{lang}'…")
+    try:
+        with installer_lock(_STARTUP_INSTALLER_WAIT), _install_lock(entry.name):
+            settled = _settled_locally(home, entry, lang, saved, state, say)  # another process, meanwhile
+            if settled is not None:
+                return settled
+            return _install_unattended(home, entry, lang, saved, state, say)
+    except TimeoutError:  # nothing was tried: no failure stamp
+        say(f"⚠ Another Hermes process is installing plugins, so the '{entry.name}' language pack was not "
+            f"installed now; Hermes shows English and retries at the next start.")
+        return UpgradeOutcome.BUSY
+
+
+def _settled_locally(home: Path, entry: Any, lang: str, saved: str, state: _UpgradeState,
+                     say: Callable[[str], None]) -> Optional[UpgradeOutcome]:
+    """The outcome this home's own files already decide, or ``None`` when an install is owed."""
+    installed = _installed_name(entry)
+    if _listed_disabled(home, entry, installed):
+        state.say_once(lang, UpgradeOutcome.KEPT_DISABLED, say, (
+            f"⚠ Your saved display language '{lang}' comes from the '{entry.name}' language pack, but "
+            f"plugins.disabled lists it, so Hermes shows English: run "
+            f"`hermes plugins enable {installed or entry.name}` to turn it on."))
+        return UpgradeOutcome.KEPT_DISABLED
+    if installed and _is_enabled(installed):
+        state.record(saved, entry.name)
+        return UpgradeOutcome.ALREADY
+    if installed is None and state.auto_installed(entry.name):
+        state.say_once(lang, UpgradeOutcome.REMOVED, say, (
+            f"⚠ Your saved display language '{lang}' comes from the '{entry.name}' language pack, which was "
+            f"removed from this profile, so Hermes shows English: run "
+            f"`hermes config set display.language {lang}` to install it again."))
+        return UpgradeOutcome.REMOVED
+    return None
+
+
+def _install_unattended(home: Path, entry: Any, lang: str, saved: str, state: _UpgradeState,
+                        say: Callable[[str], None]) -> UpgradeOutcome:
+    from hermes_cli.memory_provider_migration import _note_failure, _note_success
+    from hermes_cli.observability.shared_metrics.install_origin import install_origin
+    try:
+        with install_origin("migration"):
+            result = _install_pinned(entry, unattended=True)
+    except Exception as exc:  # health: allow BLE001 -- network, git, kill list: reported, never raised
+        result = {"ok": False, "error": str(exc)}
+    if not result.get("ok"):
+        _note_failure(home, entry.name)  # the shared backoff: an hour, doubling to a week
+        error = str(result.get("error") or "unknown error").strip().splitlines()[0].rstrip(". ")
+        say(f"⚠ Could not install the official '{entry.name}' language pack for your saved display language "
+            f"'{lang}': {error}. Hermes shows English and retries later; "
+            f"`hermes config set display.language {lang}` installs it now.")
+        return UpgradeOutcome.FAILED
+    _note_success(home, entry.name)
+    state.record(saved, entry.name, auto=True)
+    if result.get("kept_disabled"):
+        return _settled_locally(home, entry, lang, saved, state, say) or UpgradeOutcome.KEPT_DISABLED
+    name = str(result.get("plugin_name") or entry.name)
+    from agent.i18n import reset_language_cache
+    reset_language_cache()
+    if _pack_loaded(name, lang):
+        say(f"✓ Installed the official '{entry.name}' language pack for your saved display language '{lang}'.")
+    else:
+        say(f"⚠ Installed the '{entry.name}' language pack, but it did not register '{lang}'; "
+            "run `hermes plugins list` to see its load error.")
+    return UpgradeOutcome.INSTALLED
+
+
+def _installed_dir(entry_name: str) -> Optional[Path]:
+    from hermes_cli import plugins_cmd
+    return plugins_cmd._catalog_installed_dir(entry_name)
+
+
+def _listed_disabled(home: Path, entry: Any, installed: Optional[str]) -> bool:
+    """``plugins.disabled`` names the pack by its catalog name, its installed name or a legacy key."""
+    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
+    from pm.plugins_state import read_home_selection
+    plugins = (read_home_selection(home) or {}).get("plugins") or {}
+    identity = plugin_identity(entry.name) | (plugin_identity(installed) if installed else frozenset())
+    return plugin_listed(identity, plugins.get("disabled") if isinstance(plugins, dict) else None)
+
+
+class _UpgradeState:
+    """``<home>/cache/language-pack-upgrade.json``: per home, the packs the startup upgrade installed
+    (``auto``: its one automatic install, so a removal sticks), the pack each saved language resolved to
+    (``served``: the next start skips the catalog scan) and the last one-time notice per language (``said``)."""
+
+    def __init__(self, home: Path) -> None:
+        from utils import read_json_or_empty
+        self._path = home / "cache" / "language-pack-upgrade.json"
+        self._data = read_json_or_empty(self._path)
+
+    def served(self, saved: str) -> str:
+        served = self._data.get("served")
+        return str(served.get(saved) or "") if isinstance(served, dict) else ""
+
+    def auto_installed(self, entry_name: str) -> bool:
+        auto = self._data.get("auto")
+        return isinstance(auto, list) and entry_name in auto
+
+    def record(self, saved: str, entry_name: str, *, auto: bool = False) -> None:
+        served = self._data.get("served") if isinstance(self._data.get("served"), dict) else {}
+        served[saved] = entry_name
+        self._data["served"] = served
+        if auto and not self.auto_installed(entry_name):
+            previous = self._data.get("auto")
+            self._data["auto"] = sorted({*(previous if isinstance(previous, list) else ()), entry_name})
+        self._write()
+
+    def say_once(self, lang: str, outcome: UpgradeOutcome, say: Callable[[str], None], message: str) -> None:
+        said = self._data.get("said") if isinstance(self._data.get("said"), dict) else {}
+        if said.get(lang) == outcome.value:
+            return
+        say(message)
+        said[lang] = outcome.value
+        self._data["said"] = said
+        self._write()
+
+    def _write(self) -> None:
+        from utils import atomic_json_write
+        try:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_json_write(self._path, self._data)
+        except OSError as exc:
+            logger.debug("language pack upgrade state not written for %s: %s", self._path, exc)

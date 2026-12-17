@@ -1,33 +1,90 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect, useRef } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef } from 'react'
 
 import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
-import { syncBackendLocalePacks } from './backend-packs'
+import {
+  type BackendLocaleRequest,
+  dropBackendLocalePacks,
+  ensureBackendLocalePack,
+  syncBackendLocalePacks
+} from './backend-packs'
 import { I18nProvider } from './context'
-import { unregisterAppLocaleSource } from './registry'
 import { $requestedLocale } from './runtime'
+import type { Locale } from './types'
 
-/** Keep gateway/store imports outside the shared i18n context's import graph. */
-export function ProfileI18nProvider({ children }: { children: ReactNode }) {
-  const profile = useStore($activeGatewayProfile)
-  const connection = useStore($connection)
+/** Cold plugin discovery (the first `i18n.*` read after a start or an install)
+ *  can outlast the default 30s request deadline. */
+const DISCOVERY_TIMEOUT_MS = 120_000
 
-  // The API captures the real read origin (including legacy profile overrides).
-  // This is an invalidation key, not an explicit local/registry request pin.
-  const scopeKey = JSON.stringify([
+/** A cold catalog clone plus plugin activation, before discovery. */
+const INSTALL_TIMEOUT_MS = 600_000
+
+type GatewayClient = NonNullable<ReturnType<typeof $gateway.get>>
+
+/** The window's config owner. The API captures the real read origin
+ *  (including legacy profile overrides); this is an invalidation key, not an
+ *  explicit local/registry request pin. */
+function localeScopeKey(connection: ReturnType<typeof $connection.get>, profile: string): string {
+  return JSON.stringify([
     connection?.connectionId ?? null,
     connection?.registryScoped ?? false,
     connection?.baseUrl,
     connection?.profile,
     profile
   ])
+}
 
-  useBackendLocalePacks(scopeKey)
+const currentLocaleScopeKey = () => localeScopeKey($connection.get(), $activeGatewayProfile.get())
 
-  return <I18nProvider scopeKey={scopeKey}>{children}</I18nProvider>
+/** `i18n.*` read and install the packs of `profile`'s home, not the launch
+ *  profile's: a multiplexing gateway serves several homes from one socket. */
+function profileScopedRequest(
+  gateway: GatewayClient,
+  profile: string,
+  timeoutFor: (method: string) => number
+): BackendLocaleRequest {
+  const name = profile.trim()
+
+  return (method, params) => gateway.request(method, name ? { ...params, profile: name } : params, timeoutFor(method))
+}
+
+/** Keep gateway/store imports outside the shared i18n context's import graph. */
+export function ProfileI18nProvider({ children }: { children: ReactNode }) {
+  const profile = useStore($activeGatewayProfile)
+  const connection = useStore($connection)
+  const scopeKey = localeScopeKey(connection, profile)
+
+  useBackendLocalePacks(scopeKey, profile)
+
+  const ensureLocale = useCallback(async (locale: Locale) => {
+    // An install that outlives its scope must not apply its pack layer to the next one.
+    const started = currentLocaleScopeKey()
+
+    const timeoutFor = (method: string) => (method === 'i18n.install' ? INSTALL_TIMEOUT_MS : DISCOVERY_TIMEOUT_MS)
+
+    // Resolved per call: a language no backend pack provides (a plugin's)
+    // switches without a connection; only a pack install or load needs one.
+    const request: BackendLocaleRequest = (method, params) => {
+      const gateway = $gateway.get()
+
+      if (!gateway || $gatewayState.get() !== 'open') {
+        return Promise.reject(new Error('Hermes is not connected, so the language pack cannot be installed'))
+      }
+
+      return profileScopedRequest(gateway, $activeGatewayProfile.get(), timeoutFor)(method, params)
+    }
+
+    await ensureBackendLocalePack(request, locale, () => currentLocaleScopeKey() === started)
+  }, [])
+
+  return (
+    <I18nProvider ensureLocale={ensureLocale} scopeKey={scopeKey}>
+      {children}
+    </I18nProvider>
+  )
 }
 
 /**
@@ -41,10 +98,10 @@ export function ProfileI18nProvider({ children }: { children: ReactNode }) {
  * A switch keeps the previous layer until the new scope's backend answers:
  * the swap is atomic and a no-op when the packs match (all agents of one host
  * do), so the switch re-renders nothing. A scope whose backend cannot answer
- * drops the previous layer — a soft re-home must not leak one profile's
- * strings into the next.
+ * drops the previous layer and its install offers — a soft re-home must not
+ * leak one profile's strings (or packs to install) into the next.
  */
-function useBackendLocalePacks(scopeKey: string): void {
+function useBackendLocalePacks(scopeKey: string, profile: string): void {
   const gateway = useStore($gateway)
   const gatewayState = useStore($gatewayState)
   const requested = useStore($requestedLocale)
@@ -56,7 +113,7 @@ function useBackendLocalePacks(scopeKey: string): void {
   useEffect(() => {
     const dropForeignLayer = () => {
       if (layerScope.current !== scopeKey) {
-        unregisterAppLocaleSource('backend')
+        dropBackendLocalePacks()
         layerScope.current = scopeKey
       }
     }
@@ -69,8 +126,9 @@ function useBackendLocalePacks(scopeKey: string): void {
 
     let current = true
 
+    // A background read: it never blocks the English first paint.
     void syncBackendLocalePacks(
-      (method, params) => gateway.request(method, params),
+      profileScopedRequest(gateway, profile, method => (method === 'i18n.restore' ? INSTALL_TIMEOUT_MS : DISCOVERY_TIMEOUT_MS)),
       requested,
       () => current
     ).then(applied => {
@@ -88,5 +146,5 @@ function useBackendLocalePacks(scopeKey: string): void {
     return () => {
       current = false
     }
-  }, [gateway, open, requested, scopeKey])
+  }, [gateway, open, profile, requested, scopeKey])
 }

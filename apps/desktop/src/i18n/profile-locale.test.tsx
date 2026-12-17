@@ -7,8 +7,8 @@ import type { HermesConfigRecord } from '@/hermes'
 import { $gateway } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
+import { legacyCatalog, registerLegacyLocale } from '@/test/legacy-locales'
 
-import { TRANSLATIONS } from './catalog'
 import { useI18n } from './context'
 import { ProfileI18nProvider as I18nProvider } from './profile-provider'
 import { resetAppLocaleRegistry } from './registry'
@@ -25,6 +25,15 @@ function Probe() {
       <button onClick={() => void setLocale('ja').catch(() => undefined)}>Japanese</button>
     </>
   )
+}
+
+// An explicit pick first makes its language renderable over the gateway (`ensureLocale`), which
+// refuses while disconnected; a connected backend offering no packs lets a pick needing none through.
+function connectGatewayWithoutPacks() {
+  const request = vi.fn(async (method: string) => (method === 'i18n.languages' ? { languages: [] } : { messages: {} }))
+
+  $gatewayState.set('open')
+  $gateway.set({ request } as never)
 }
 
 function route(profile: string, connectionId: string | null = null) {
@@ -65,6 +74,7 @@ it('reads and persists the owning profile through A → B → A and restart', as
   })
 
   window.hermesDesktop = { api } as never
+  connectGatewayWithoutPacks()
 
   const view = render(
     <I18nProvider>
@@ -122,6 +132,7 @@ it('isolates stale reads and failed saves when the same profile moves between co
   })
 
   window.hermesDesktop = { api } as never
+  connectGatewayWithoutPacks()
   render(
     <I18nProvider>
       <Probe />
@@ -217,7 +228,11 @@ it('pulls the backend language pack once the gateway client is published after t
 
   act(() => $gateway.set({ request } as never))
   await waitFor(() => expect(screen.getByTestId('locale').textContent).toBe('ko'))
-  expect(request).toHaveBeenCalledWith('i18n.catalog', { lang: 'ko', surface: 'desktop' })
+  expect(request).toHaveBeenCalledWith(
+    'i18n.catalog',
+    expect.objectContaining({ lang: 'ko', surface: 'desktop' }),
+    expect.any(Number)
+  )
 })
 
 // The OS-language probe can finish after the pack sync promoted the saved
@@ -270,6 +285,9 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
     method === 'i18n.catalog' && params.lang !== 'ko' ? { lang: params.lang, surface: 'desktop', messages: {} } : koPack(method)
   )
 
+  // writer's zh renders from its installed pack, not from the backend's.
+  registerLegacyLocale('zh')
+
   let renders = 0
 
   function CountingProbe() {
@@ -302,5 +320,5 @@ it('re-renders nothing on a profile switch that keeps the language and packs', a
   expect(screen.getByTestId('save').textContent).toBe('저장')
 
   act(() => route('writer'))
-  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(TRANSLATIONS.zh.common.save))
+  await waitFor(() => expect(screen.getByTestId('save').textContent).toBe(legacyCatalog('zh').common.save))
 })

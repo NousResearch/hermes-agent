@@ -15,30 +15,13 @@ import { isRecord, mergeTranslations } from '@hermes/shared/i18n'
 import { isBundledLocale, TRANSLATIONS } from '../catalog'
 import type { BundledLocale, Locale, Translations } from '../types'
 
-import { arRedesign } from './ar'
-import { deRedesign } from './de'
 import { enRedesign } from './en'
-import { esRedesign } from './es'
-import { frRedesign } from './fr'
-import { jaRedesign } from './ja'
-import { ruRedesign } from './ru'
 import type { RedesignOverlay } from './types'
-import { zhRedesign } from './zh'
-import { zhHantRedesign } from './zh-hant'
 
 export type { RedesignOverlay } from './types'
 
-export const REDESIGN_OVERLAYS: Record<BundledLocale, RedesignOverlay> = {
-  en: enRedesign,
-  zh: zhRedesign,
-  'zh-hant': zhHantRedesign,
-  ja: jaRedesign,
-  ar: arRedesign,
-  ru: ruRedesign,
-  fr: frRedesign,
-  de: deRedesign,
-  es: esRedesign
-}
+/** English only: other languages' redesign wording arrives in their language pack. */
+export const REDESIGN_OVERLAYS: Partial<Record<BundledLocale, RedesignOverlay>> = { en: enRedesign }
 
 /** The slice of `overlay` whose keys `base` still shows exactly as `english` does. */
 function untranslatedSlice(overlay: unknown, english: unknown, base: unknown): unknown {

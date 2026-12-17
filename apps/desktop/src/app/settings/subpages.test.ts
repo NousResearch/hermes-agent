@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
+import { TRANSLATIONS, type Translations } from '@/i18n'
 import { $shellChoice } from '@/store/shell-variant'
+import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
 
 import { CONFIG_SUBPAGES, configSubpageForField } from './config-subpages'
 import { SECTIONS } from './constants'
@@ -18,6 +19,12 @@ import {
 import { settingsSearchTargetQuery } from './settings-search'
 import { resolveSettingsSubpage, settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
+
+/** English and every former bundled language, by id. */
+const CATALOGS: [string, Translations][] = [
+  ['en', TRANSLATIONS.en],
+  ...LEGACY_LOCALES.map((id): [string, Translations] => [id, legacyCatalog(id)])
+]
 
 const views: SettingsView[] = [
   ...SECTIONS.map(section => `config:${section.id}` as SettingsView),
@@ -39,7 +46,7 @@ describe('settings subpage routing', () => {
       for (const page of pages) {
         expect(resolveSettingsSubpage(view, new URLSearchParams({ page: page.id }))).toBe(page.id)
 
-        for (const locale of Object.values(TRANSLATIONS)) {
+        for (const [, locale] of CATALOGS) {
           expect(locale.settings.subpages[page.labelKey]).toBeTruthy()
         }
       }
@@ -65,7 +72,7 @@ describe('settings subpage routing', () => {
   })
 
   it('gives every settings group its own nav label in every locale', () => {
-    for (const locale of Object.values(TRANSLATIONS)) {
+    for (const [, locale] of CATALOGS) {
       const nav: Record<string, string> = locale.settings.nav
 
       for (const view of Object.keys(OTHER_SUBPAGES)) {
@@ -129,7 +136,7 @@ describe('settings subpage routing', () => {
           ).toBe(setting.subpage)
         }
 
-        for (const [code, locale] of Object.entries(TRANSLATIONS)) {
+        for (const [code, locale] of CATALOGS) {
           expect(setting.copy(locale, false, code).label).toBeTruthy()
           expect(setting.copy(locale, true, code).label).toBeTruthy()
         }

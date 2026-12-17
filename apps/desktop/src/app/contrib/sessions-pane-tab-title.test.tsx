@@ -6,7 +6,7 @@
  */
 import type { ReactElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { BotChatTabLead } from '@/components/chat-agent-tab'
@@ -14,12 +14,22 @@ import { I18nProvider, setRuntimeI18nLocale } from '@/i18n'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $botChatScopes, $sessionTiles } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 const { registry } = await import('@/contrib/registry')
 
 await import('./controller')
 
 describe('the Sessions pane tab label', () => {
+  // Russian arrives as an installed pack, the way it reaches a user.
+  let disposeRu = () => {}
+
+  beforeAll(() => {
+    disposeRu = registerLegacyLocale('ru')
+  })
+
+  afterAll(() => disposeRu())
+
   it('follows the live locale instead of the register-time title', () => {
     const sessions = registry.getArea('panes').find(c => c.id === 'sessions')!
     const tabTitle = (sessions.data as { tabTitle: () => ReactNode }).tabTitle

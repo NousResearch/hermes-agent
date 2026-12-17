@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/contrib'
 import { registry } from '@/contrib/registry'
+import { registerAppLocale } from '@/i18n/registry'
 import { setRuntimeI18nLocale } from '@/i18n/runtime'
 import { $routeRequest } from '@/store/recovery-requests'
 import { $shellChoice } from '@/store/shell-variant'
@@ -14,9 +15,11 @@ const row = () =>
   registry.getArea(PALETTE_AREA).find(c => c.id === 'design-system.open')?.data as PaletteContribution | undefined
 
 let uninstall = () => {}
+let unregister = () => {}
 
 afterEach(() => {
   uninstall()
+  unregister()
   $shellChoice.set(null)
   setRuntimeI18nLocale('en')
   $workspaceIsPage.set(false)
@@ -36,6 +39,8 @@ describe('the ⌘K "Design system" row', () => {
   })
 
   it('is labelled in the app language', () => {
+    // German arrives as a pack carrying this module's redesign copy.
+    unregister = registerAppLocale('de', { translations: { 'redesign.designSystem.title': 'Designsystem' } }, 'app')
     $shellChoice.set(true)
     uninstall = installDesignSystemPaletteRow()
 

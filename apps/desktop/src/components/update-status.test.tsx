@@ -1,13 +1,20 @@
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
-import { I18nProvider, type Locale, TRANSLATIONS, type Translations } from '@/i18n'
+import { I18nProvider, type Locale, type Translations } from '@/i18n'
 import { en } from '@/i18n/en'
 import type { UpdateApplyState } from '@/store/updates'
 import { $backendUpdateApply, $backendUpdateStatus, $updateApply, $updateStatus } from '@/store/updates'
+import { LEGACY_LOCALES, legacyCatalog, type LegacyLocale, registerLegacyLocale } from '@/test/legacy-locales'
 
 import { deriveUpdateStatus, UpdateStatusCard, VersionHero } from './update-status'
+
+/** English and every former bundled language (now shipped as language packs). */
+const CATALOGS: ['en' | LegacyLocale, Translations][] = [
+  ['en', en],
+  ...LEGACY_LOCALES.map((id): [LegacyLocale, Translations] => [id, legacyCatalog(id)])
+]
 
 // VersionHero is the shared About/overlay hero. Its module imports the real
 // updates store graph; mock it shallowly — these tests exercise the hero's
@@ -369,7 +376,7 @@ describe('deriveUpdateStatus', () => {
     )
   })
 
-  it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
+  it.each(CATALOGS)(
     'localizes backend track and ahead-of-release copy in %s',
     (_locale: Locale, copy: Translations): void => {
       const stable = deriveUpdateStatus({
@@ -443,25 +450,26 @@ describe('VersionHero bundle banners', () => {
     expect(screen.getByText(`${en.updates.version('0.19.0')} · pm-preview`)).toBeTruthy()
   })
 
-  it.each(Object.entries(TRANSLATIONS) as [Locale, Translations][])(
-    'localizes version channels in %s',
-    (locale: Locale, copy: Translations): void => {
-      for (const channel of ['stable', 'canary'] as const) {
-        const label: string = copy.updates.channels[channel]
-
-        expect(label).toBeTypeOf('string')
-
-        const { unmount }: { unmount: () => void } = render(
-          <I18nProvider configClient={null} initialLocale={locale}>
-            <VersionHero version={version({ channel })} />
-          </I18nProvider>
-        )
-
-        expect(screen.getByText(`${copy.updates.version('0.19.0')} · ${label}`)).toBeTruthy()
-        unmount()
-      }
+  it.each(CATALOGS)('localizes version channels in %s', (locale: 'en' | LegacyLocale, copy: Translations): void => {
+    if (locale !== 'en') {
+      onTestFinished(registerLegacyLocale(locale))
     }
-  )
+
+    for (const channel of ['stable', 'canary'] as const) {
+      const label: string = copy.updates.channels[channel]
+
+      expect(label).toBeTypeOf('string')
+
+      const { unmount }: { unmount: () => void } = render(
+        <I18nProvider configClient={null} initialLocale={locale}>
+          <VersionHero version={version({ channel })} />
+        </I18nProvider>
+      )
+
+      expect(screen.getByText(`${copy.updates.version('0.19.0')} · ${label}`)).toBeTruthy()
+      unmount()
+    }
+  })
 
   // FAIL-BEFORE (C19): the shared About extraction dropped the swap-pending
   // restart affordance even though main still produces bundleSwapPending and

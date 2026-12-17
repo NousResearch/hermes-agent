@@ -2119,6 +2119,9 @@ export interface I18nCatalogResult {
   surface: LocaleSurface
   messages: Record<string, string>
 }
+export interface I18nRestoreResult {
+  installed: boolean
+}
 export interface I18nInstallParams {
   profile?: string | null
   lang: string
@@ -7098,6 +7101,8 @@ export interface RpcMethods {
   'i18n.install': { params: I18nInstallParams; result: I18nInstallResult }
   /** Available and downloadable languages, English first. Listing does not install packs. */
   'i18n.languages': { params: ProfileParams; result: I18nLanguagesResult }
+  /** Restore only the server profile’s saved official language under its automatic install policy. */
+  'i18n.restore': { params: ProfileParams; result: I18nRestoreResult }
   /** Queue a gateway-visible image file for the next turn. */
   'image.attach': { params: ImageAttachParams; result: AttachedImageResult }
   /** Queue an image uploaded as base64 (remote client); reply mirrors image.attach. */
@@ -7553,6 +7558,7 @@ export const RPC_METHODS = [
   'i18n.catalog',
   'i18n.install',
   'i18n.languages',
+  'i18n.restore',
   'image.attach',
   'image.attach_bytes',
   'image.detach',

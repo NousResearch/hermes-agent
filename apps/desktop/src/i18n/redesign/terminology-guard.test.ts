@@ -23,14 +23,33 @@ import { appearanceOverviewCopy } from '@/app/settings/appearance-overview-copy'
 import { redesignNavigationCopy } from '@/app/settings/redesign-navigation-copy'
 import { settingsHomeCopy } from '@/app/settings/settings-home-copy'
 import { settingsPagesCopy } from '@/app/settings/settings-pages-copy'
+import { LEGACY_LOCALES, legacyCatalog, type LegacyLocale } from '@/test/legacy-locales'
 
 import { TRANSLATIONS } from '../catalog'
 import { resolveTranslations } from '../registry'
-import type { BundledLocale } from '../types'
 
+import { arRedesign } from './ar'
+import { deRedesign } from './de'
 import { enRedesign } from './en'
+import { esRedesign } from './es'
+import { frRedesign } from './fr'
+import { jaRedesign } from './ja'
+import { ruRedesign } from './ru'
+import type { RedesignOverlay } from './types'
+import { zhRedesign } from './zh'
+import { zhHantRedesign } from './zh-hant'
 
-import { REDESIGN_OVERLAYS } from './index'
+/** Every language's redesign overlay: English ships, the rest are their language packs' sources. */
+const LEGACY_OVERLAYS: Record<LegacyLocale, RedesignOverlay> = {
+  ar: arRedesign,
+  de: deRedesign,
+  es: esRedesign,
+  fr: frRedesign,
+  ja: jaRedesign,
+  ru: ruRedesign,
+  zh: zhRedesign,
+  'zh-hant': zhHantRedesign
+}
 
 /** Every user-visible leaf as `dotted.key → text`; functions render with placeholder arguments. */
 function leaves(tree: unknown, prefix = '', out: Record<string, string> = {}): Record<string, string> {
@@ -324,8 +343,13 @@ describe('redesign terminology', () => {
   })
 
   it('restates no base value in any locale overlay: an overlay holds only the wording that differs', () => {
-    const restated = Object.entries(REDESIGN_OVERLAYS).flatMap(([locale, overlay]) =>
-      restatedKeys(overlay, TRANSLATIONS[locale as BundledLocale]).map(key => `${locale}: ${key}`)
+    const overlays = [
+      ['en', enRedesign, TRANSLATIONS.en] as const,
+      ...LEGACY_LOCALES.map(locale => [locale, LEGACY_OVERLAYS[locale], legacyCatalog(locale)] as const)
+    ]
+
+    const restated = overlays.flatMap(([locale, overlay, base]) =>
+      restatedKeys(overlay, base).map(key => `${locale}: ${key}`)
     )
 
     expect(restated).toEqual([])

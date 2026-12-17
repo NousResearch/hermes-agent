@@ -230,8 +230,8 @@ the **Redesigned interface** preference off restores exactly what `main` ships.
 The swap is a wording layer, not a fork: `resolveTranslations(locale)`
 (`src/i18n/registry.ts`) reads the shell from the presentation leaf
 (`src/store/shell-presentation.ts`, i.e. `$portalShell`) and, in the redesigned shell,
-merges `src/i18n/redesign/<locale>.ts` over the base catalog — before backend/plugin
-language packs, which still win. Each overlay holds ONLY the keys whose wording differs,
+merges `src/i18n/redesign/en.ts` over the base catalog — before backend/plugin
+language packs, which still win, each followed by its own `redesign.catalog.*` slice. Each overlay holds ONLY the keys whose wording differs,
 typed against `Translations`; a locale inherits the English overlay where its base still
 shows English. Call sites keep reading `t.x.y` / `translateNow(...)`; never branch a string on
 the shell. The popped-out Browser always renders classic, so it reads classic
@@ -2259,18 +2259,21 @@ long transcript or a busy terminal.
 
 - Every user-facing string goes through `useI18n()` (`src/i18n/context.tsx`).
   No literals in JSX.
-- **Update all locales together** — every catalog registered in
-  `src/i18n/catalog.ts`. A string change in `en.ts` that skips the others is a
-  regression (drifted punctuation, stale labels). Keep trailing-punctuation and
-  tone consistent across all of them. `fr`, `de`, and `es` are complete
-  `Translations` objects, so a key missing there fails the type check; the
-  `defineLocale()` overlays fall back to English instead.
-- **Sparse locales** (`ar`, `ru`) override the English base through
-  `defineLocale()`. Large catalogs are split by topic: the Arabic source lives
-  in `src/i18n/ar_<topic>.ts`, recomposed by `src/i18n/ar.ts`.
+- **English is the only bundled catalog** (`src/i18n/en.ts`, `src/i18n/catalog.ts`).
+  Every other language is a language pack (`<lang>.desktop.yaml`, installed on an
+  explicit pick and delivered over `i18n.catalog`) or a plugin registration, layered
+  over English by `src/i18n/registry.ts`. Change English only; the pack repository's
+  sync translates new and edited keys. Never import a `src/i18n/<lang>.ts` source from
+  app code: it would ship that language in the binary again. Those files remain only as
+  the pack exporter's input and as test fixtures (`src/test/legacy-locales.ts`).
+- **Pack keys** mirror the catalog's dotted paths. A pack string where English has a
+  function becomes a positional `{0}`/`{1}` formatter; plural or conditional
+  functions cannot be expressed and fall back to English. Redesign-only wording goes
+  under `redesign.catalog.<key>` (redesigned shell only); a copy module's strings go
+  under `redesign.<namespace>.<key>`.
 - **Shell wording** — the base catalog is classic's wording. Wording that differs only
-  in the redesigned shell goes in `src/i18n/redesign/<locale>.ts` for every locale
-  (see Terminology above), never in the base catalog and never as a `portal ? a : b`
+  in the redesigned shell goes in `src/i18n/redesign/en.ts` (packs carry theirs as
+  `redesign.catalog.*`; see Terminology above), never in the base catalog and never as a `portal ? a : b`
   string at the call site.
 
 ## State (TypeScript)

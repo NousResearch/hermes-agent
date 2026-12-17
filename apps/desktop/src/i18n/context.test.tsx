@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConfigRecord } from '@/hermes'
+import { legacyCatalog, registerLegacyLocale, registerLegacyLocales } from '@/test/legacy-locales'
 
 import { TRANSLATIONS } from './catalog'
 import { type I18nConfigClient, I18nProvider, useI18n, useI18nConfigStatus } from './context'
@@ -29,8 +30,16 @@ function LanguageProbe({ target = 'zh' }: { target?: Locale }) {
 }
 
 describe('I18nProvider', () => {
+  // The former bundled languages render as installed packs here.
+  let disposeLegacy = () => {}
+
+  beforeEach(() => {
+    disposeLegacy = registerLegacyLocales()
+  })
+
   afterEach(() => {
     cleanup()
+    disposeLegacy()
     vi.restoreAllMocks()
   })
 
@@ -99,7 +108,7 @@ describe('I18nProvider', () => {
     await waitFor(() => expect(screen.getByTestId('loading').textContent).toBe('false'))
 
     expect(screen.getByTestId('locale').textContent).toBe(locale)
-    expect(screen.getByTestId('label').textContent).toBe(TRANSLATIONS[locale].language.label)
+    expect(screen.getByTestId('label').textContent).toBe(legacyCatalog(locale).language.label)
     expect(screen.getByTestId('label').textContent).not.toBe(TRANSLATIONS.en.language.label)
     expect(screen.getByTestId('save').textContent).not.toBe(TRANSLATIONS.en.common.save)
     expect(configClient.saveConfig).not.toHaveBeenCalled()
@@ -405,5 +414,75 @@ describe('I18nProvider', () => {
     expect(screen.getByTestId('locale').textContent).toBe('ja')
 
     vi.useRealTimers()
+  })
+})
+
+describe('I18nProvider without a language pack', () => {
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it('renders English and an English, left-to-right document for a saved language with no strings yet', async () => {
+    render(
+      <I18nProvider configClient={null} initialLocale="ar">
+        <LanguageProbe />
+      </I18nProvider>
+    )
+
+    expect(screen.getByTestId('locale').textContent).toBe('ar')
+    expect(screen.getByTestId('label').textContent).toBe(TRANSLATIONS.en.language.label)
+    expect(window.document.documentElement.lang).toBe('en')
+    expect(window.document.documentElement.dir).toBe('ltr')
+
+    const dispose = registerLegacyLocale('ar')
+
+    try {
+      await waitFor(() => expect(window.document.documentElement.dir).toBe('rtl'))
+      expect(window.document.documentElement.lang).toBe('ar')
+      expect(screen.getByTestId('label').textContent).toBe(legacyCatalog('ar').language.label)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('makes a picked language renderable before switching to it', async () => {
+    let dispose = () => {}
+
+    const ensureLocale = vi.fn(async (_locale: string) => {
+      dispose = registerLegacyLocale('de')
+    })
+
+    render(
+      <I18nProvider configClient={null} ensureLocale={ensureLocale}>
+        <LanguageProbe target="de" />
+      </I18nProvider>
+    )
+
+    try {
+      fireEvent.click(screen.getByRole('button', { name: 'switch' }))
+
+      await waitFor(() => expect(screen.getByTestId('locale').textContent).toBe('de'))
+      expect(ensureLocale).toHaveBeenCalledWith('de')
+      expect(screen.getByTestId('label').textContent).toBe(legacyCatalog('de').language.label)
+    } finally {
+      dispose()
+    }
+  })
+
+  it('keeps the current language and reports the error when a pick cannot be made renderable', async () => {
+    const ensureLocale = vi.fn().mockRejectedValue(new Error('pack unavailable'))
+
+    render(
+      <I18nProvider configClient={null} ensureLocale={ensureLocale}>
+        <LanguageProbe target="de" />
+      </I18nProvider>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'switch' }))
+
+    await waitFor(() => expect(screen.getByTestId('save-error').textContent).toBe('pack unavailable'))
+    expect(screen.getByTestId('locale').textContent).toBe('en')
+    expect(screen.getByTestId('saving').textContent).toBe('false')
   })
 })

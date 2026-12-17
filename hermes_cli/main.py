@@ -1410,7 +1410,8 @@ def cmd_chat(args):
         _refuse_unforwarded_tui_flags(args)
 
     _resolve_chat_session_args(args, use_tui)
-
+    from hermes_cli.language_packs import upgrade_saved_language
+    upgrade_saved_language()  # before the banner/TUI: a saved language core stopped bundling gets its official pack
     _warn_retired_xai_models()
 
     # The TUI owns its first-run state: it renders "Setup Required" with in-place /setup.
@@ -1421,7 +1422,6 @@ def cmd_chat(args):
         return
 
     _start_chat_background_prefetch()
-
     # --yolo: bypass all dangerous command approvals. main() also sets this
     # before _prepare_agent_startup() — the authoritative site, since it runs
     # before tool imports freeze _YOLO_MODE_FROZEN. This is a safety net for

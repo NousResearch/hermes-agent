@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n'
 import { en } from '@/i18n/en'
+import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
 
 import {
   ERROR_CODE_KEYS,
@@ -252,7 +252,7 @@ describe('managed local model server down', () => {
     expect(card(false).body).not.toMatch(/retry/i)
     expect(card(false).body).toContain('hermes model')
 
-    for (const copy of Object.values(TRANSLATIONS)) {
+    for (const copy of [en, ...LEGACY_LOCALES.map(legacyCatalog)]) {
       expect(card(false, copy.assistant.thread).body).not.toBe(card(true, copy.assistant.thread).body)
       expect(card(false, copy.assistant.thread).body).toContain('hermes model')
     }

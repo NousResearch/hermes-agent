@@ -12,6 +12,7 @@ import { ConfirmHost } from '@/components/confirm-host'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { I18nProvider } from '@/i18n'
+import { registerAppLocale } from '@/i18n/registry'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $confirmRequest } from '@/store/confirm'
 import type * as GatewayStore from '@/store/gateway'
@@ -895,19 +896,34 @@ it('offers the legacy project-filing import in the selected language', async () 
   recordPortalBackendProjectSupport(remoteOwner, true)
   mergeBackendPortalProjects(remoteOwner, [{ id: 'p_one', name: 'One' }])
   moveSessionToPortalProject(remoteOwner, 's-old', 'p_one')
-  const copy = portalProjectsCopy('fr')
-
-  renderProjectList({
-    wrapper: ({ children }) => (
-      <I18nProvider configClient={configClient as never} initialLocale="fr">
-        {children}
-      </I18nProvider>
-    )
+  // French arrives as a language pack translating this module's `redesign.portalProjects` copy.
+  const disposeFrench = registerAppLocale('fr', {
+    translations: {
+      'redesign.portalProjects.importPrompt': 'Synchroniser {0} classement(s) local(aux) avec ce Hermes ?',
+      'redesign.portalProjects.importSync': 'Synchroniser',
+      'redesign.portalProjects.importDismiss': 'Ignorer'
+    }
   })
 
-  expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
-  expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
-  expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
+  try {
+    const copy = portalProjectsCopy('fr')
+
+    expect(copy.importSync).toBe('Synchroniser')
+
+    renderProjectList({
+      wrapper: ({ children }) => (
+        <I18nProvider configClient={configClient as never} initialLocale="fr">
+          {children}
+        </I18nProvider>
+      )
+    })
+
+    expect(await screen.findByText(copy.importPrompt(1))).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.importSync })).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.importDismiss })).toBeTruthy()
+  } finally {
+    disposeFrench()
+  }
 })
 
 describe('PortalAgentProjects worktree branch tags (HADESK-531)', () => {

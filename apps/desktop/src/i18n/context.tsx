@@ -14,7 +14,7 @@ import {
 import { getHermesConfigRecord, type HermesConfigRecord, retainConfigReadOrigin, saveHermesConfig } from '@/hermes'
 import { usePortalPresentation } from '@/store/shell-presentation'
 
-import { TRANSLATIONS } from './catalog'
+import { isBundledLocale, TRANSLATIONS } from './catalog'
 import {
   DEFAULT_LOCALE,
   isRtlLocale,
@@ -23,7 +23,13 @@ import {
   normalizeLocale,
   resolveInitialLocale
 } from './languages'
-import { $appLocaleVersion, normalizeLocaleId, resolveTranslations, shellWordingFor } from './registry'
+import {
+  $appLocaleVersion,
+  hasRegisteredTranslations,
+  normalizeLocaleId,
+  resolveTranslations,
+  shellWordingFor
+} from './registry'
 import { $requestedLocale, setRuntimeI18nLocale } from './runtime'
 import type { Locale, Translations } from './types'
 
@@ -98,7 +104,7 @@ const I18nContext = createContext<I18nContextValue>({
   locale: DEFAULT_LOCALE,
   saveError: null,
   setLocale: async () => {},
-  t: TRANSLATIONS[DEFAULT_LOCALE]
+  t: TRANSLATIONS.en
 })
 
 const I18nConfigStatusContext = createContext<I18nConfigStatus>({ configLoadError: null, isLoadingConfig: false })
@@ -107,6 +113,9 @@ export interface I18nProviderProps {
   children: ReactNode
   configClient?: I18nConfigClient | null
   initialLocale?: unknown
+  /** Make a picked language renderable (install its pack, load its catalog)
+   *  before the switch. Rejects when it cannot; the pick then fails. */
+  ensureLocale?: (locale: Locale) => Promise<void>
   /** Reconcile when the window's config owner changes, without remounting its children. */
   scopeKey?: string
 }
@@ -132,6 +141,7 @@ function useLocaleRegistryVersion(): number {
 export function I18nProvider({
   children,
   configClient = defaultConfigClient,
+  ensureLocale,
   initialLocale,
   scopeKey
 }: I18nProviderProps) {
@@ -158,7 +168,10 @@ export function I18nProvider({
   useEffect(() => {
     localeRef.current = locale
     setRuntimeI18nLocale(locale)
-    applyDocumentLocale(locale, isRtlLocale(locale))
+    // A saved language whose pack has not arrived (or is not installed) paints
+    // English: the document must say so, or an `ar` choice lays English out RTL.
+    const rendered = isBundledLocale(locale) || hasRegisteredTranslations(locale) ? locale : DEFAULT_LOCALE
+    applyDocumentLocale(rendered, isRtlLocale(rendered))
   }, [locale, registryVersion])
 
   // A saved `display.language` the app could not render at read time (`pl`
@@ -279,17 +292,27 @@ export function I18nProvider({
 
       userLocaleRef.current = true
       setSaveError(null)
-      setLocaleState(next)
-      requestedRef.current = next
-      $requestedLocale.set(next)
-
-      if (!configClient) {
-        return
-      }
-
       setIsSavingLocale(true)
 
       try {
+        // Install + load first: switching before the pack lands would paint
+        // English under the new language's name, or nothing on failure.
+        if (ensureLocale && next !== DEFAULT_LOCALE) {
+          await ensureLocale(next)
+        }
+
+        if (generation !== scopeGenerationRef.current) {
+          return
+        }
+
+        setLocaleState(next)
+        requestedRef.current = next
+        $requestedLocale.set(next)
+
+        if (!configClient) {
+          return
+        }
+
         const latestConfig = await configClient.getConfig()
         const result = await configClient.saveConfig(withConfigDisplayLanguage(latestConfig, next))
 
@@ -313,7 +336,7 @@ export function I18nProvider({
         }
       }
     },
-    [configClient]
+    [configClient, ensureLocale]
   )
 
   const value = useMemo<I18nContextValue>(

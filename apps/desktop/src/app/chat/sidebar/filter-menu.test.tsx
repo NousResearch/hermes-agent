@@ -12,6 +12,7 @@ import {
   setSidebarGrouping,
   setSidebarOrdering
 } from '@/store/layout'
+import { registerLegacyLocales } from '@/test/legacy-locales'
 
 import { SidebarFilterMenu } from './filter-menu'
 
@@ -23,12 +24,17 @@ function Menu() {
   return <SidebarFilterMenu />
 }
 
+let disposeLocales: (() => void) | undefined
+
 afterEach(() => {
   cleanup()
   resetSidebarView()
+  disposeLocales?.()
+  disposeLocales = undefined
 })
 
 it('translates the live filter menu while preserving selected values and the current grouping order', async () => {
+  disposeLocales = registerLegacyLocales()
   setInterfaceMode('advanced')
   setSidebarGrouping('date')
   setSidebarOrdering('manual')

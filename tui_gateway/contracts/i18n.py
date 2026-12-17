@@ -50,6 +50,10 @@ class I18nCatalogResult(Result):
     messages: dict[str, str]
 
 
+class I18nRestoreResult(Result):
+    installed: bool
+
+
 class I18nInstallParams(ProfileParams):
     lang: str
 
@@ -66,5 +70,7 @@ method("i18n.languages", params=ProfileParams, result=I18nLanguagesResult,
        doc="Available and downloadable languages, English first. Listing does not install packs.")
 method("i18n.catalog", params=I18nCatalogParams, result=I18nCatalogResult,
        doc="Pack + overlay messages for one language and surface; the renderer merges them over its bundled catalog.")
+method("i18n.restore", params=ProfileParams, result=I18nRestoreResult,
+       doc="Restore only the server profile’s saved official language under its automatic install policy.")
 method("i18n.install", params=I18nInstallParams, result=I18nInstallResult,
        doc="Install pinned official or community language data (no-op for en); the client then persists display.language.")

@@ -8,6 +8,7 @@ import { rememberDesktopCommandsCatalog, resolveDesktopCommand } from '@/lib/des
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $connection } from '@/store/session'
 import { dropSessionState } from '@/store/session-states'
+import { registerLegacyLocale } from '@/test/legacy-locales'
 
 import { useHermesConfig } from '../use-hermes-config'
 
@@ -918,7 +919,16 @@ describe('a command name typed with the other separator', () => {
 })
 
 describe('desktop command notices follow the app language', () => {
-  afterEach(() => setRuntimeI18nLocale('en'))
+  let disposeFr = () => {}
+
+  beforeEach(() => {
+    disposeFr = registerLegacyLocale('fr')
+  })
+
+  afterEach(() => {
+    setRuntimeI18nLocale('en')
+    disposeFr()
+  })
 
   it('renders /timestamps, /rollback usage and /history in the active locale', async () => {
     setRuntimeI18nLocale('fr')

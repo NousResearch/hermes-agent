@@ -14,8 +14,9 @@ import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle, SheetTrigger } from '@/components/ui/sheet'
 import { useIsMobile } from '@/hooks/use-mobile'
 import { $appLocaleVersion, type LanguageOption, languageOptions, type Locale, localeMeta, useI18n } from '@/i18n'
+import { $installableLocales } from '@/i18n/backend-packs'
 import { triggerHaptic } from '@/lib/haptics'
-import { ChevronDown, Globe } from '@/lib/icons'
+import { ChevronDown, Download, Globe, Loader2 } from '@/lib/icons'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
@@ -30,9 +31,12 @@ interface LanguageCommandProps {
   allLocales: LanguageOption[]
   autoFocus?: boolean
   disabled?: boolean
+  installable: ReadonlySet<string>
   locale: Locale
   noResults: string
   onSelect: (code: Locale) => void
+  /** The language whose pack is installing / whose choice is saving. */
+  pending: Locale | null
   searchPlaceholder: string
   /** `menu` inside the desktop popover; the mobile sheet keeps the palette rows. */
   variant?: 'default' | 'menu'
@@ -41,6 +45,7 @@ interface LanguageCommandProps {
 export function LanguageSwitcher({ className, collapsed = false, dropUp = false }: LanguageSwitcherProps) {
   const { isSavingLocale, locale, setLocale, t } = useI18n()
   const [open, setOpen] = useState(false)
+  const [pending, setPending] = useState<Locale | null>(null)
   const isMobile = useIsMobile()
   const useMobileSheet = Boolean(dropUp && isMobile)
   // Bundled ∪ plugin-registered ∪ backend `i18n.languages`; the registry
@@ -48,17 +53,29 @@ export function LanguageSwitcher({ className, collapsed = false, dropUp = false 
   const registryVersion = useStore($appLocaleVersion)
   // eslint-disable-next-line react-hooks/exhaustive-deps -- registryVersion is the registry's change token
   const allLocales = useMemo(() => languageOptions(), [registryVersion])
+  // Catalog packs not installed yet: picking one installs it first.
+  const installable = useStore($installableLocales)
   const current = allLocales.find(option => option.id === locale) ?? { id: locale, ...localeMeta(locale) }
+  // A saved language whose pack is not installed (an existing user after the
+  // packs moved out of the app) renders English; re-picking it installs it.
+  const currentNeedsPack = installable.has(locale)
   const title = t.language.switchTo
 
   const selectLocale = async (code: Locale) => {
-    if (code === locale || isSavingLocale) {
+    // A cold pack install can take minutes: keep the list open, its row
+    // spinning, and ignore further picks until it settles.
+    if (isSavingLocale) {
+      return
+    }
+
+    if (code === locale && !installable.has(code)) {
       setOpen(false)
 
       return
     }
 
     triggerHaptic('selection')
+    setPending(code)
 
     try {
       await setLocale(code)
@@ -66,6 +83,8 @@ export function LanguageSwitcher({ className, collapsed = false, dropUp = false 
       triggerHaptic('success')
     } catch (error) {
       notifyError(error, t.language.saveError)
+    } finally {
+      setPending(null)
     }
   }
 
@@ -84,8 +103,13 @@ export function LanguageSwitcher({ className, collapsed = false, dropUp = false 
       variant="outline"
     >
       <span className="inline-flex min-w-0 items-center gap-2">
-        <Globe className="size-3.5 shrink-0" />
+        {isSavingLocale ? (
+          <Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" />
+        ) : (
+          <Globe className="size-3.5 shrink-0" />
+        )}
         {!collapsed && <span className="truncate">{current.endonym}</span>}
+        {!collapsed && currentNeedsPack && <Download aria-hidden className="size-3 shrink-0 opacity-60" />}
       </span>
       {!collapsed && <ChevronDown className="size-3 shrink-0 opacity-70" />}
     </Button>
@@ -103,9 +127,11 @@ export function LanguageSwitcher({ className, collapsed = false, dropUp = false 
           <LanguageCommand
             allLocales={allLocales}
             disabled={isSavingLocale}
+            installable={installable}
             locale={locale}
             noResults={t.language.noResults}
             onSelect={code => void selectLocale(code)}
+            pending={pending}
             searchPlaceholder={t.language.searchPlaceholder}
           />
         </SheetContent>
@@ -121,9 +147,11 @@ export function LanguageSwitcher({ className, collapsed = false, dropUp = false 
           allLocales={allLocales}
           autoFocus
           disabled={isSavingLocale}
+          installable={installable}
           locale={locale}
           noResults={t.language.noResults}
           onSelect={code => void selectLocale(code)}
+          pending={pending}
           searchPlaceholder={t.language.searchPlaceholder}
           variant="menu"
         />
@@ -136,9 +164,11 @@ function LanguageCommand({
   allLocales,
   autoFocus,
   disabled,
+  installable,
   locale,
   noResults,
   onSelect,
+  pending,
   searchPlaceholder,
   variant = 'default'
 }: LanguageCommandProps) {
@@ -177,6 +207,11 @@ function LanguageCommand({
               value={option.id}
             >
               <span className="min-w-0 flex-1 truncate">{option.endonym}</span>
+              {pending === option.id ? (
+                <Loader2 aria-hidden className="size-3 shrink-0 animate-spin opacity-60" />
+              ) : (
+                installable.has(option.id) && <Download aria-hidden className="size-3 shrink-0 opacity-60" />
+              )}
               <span className="font-mono text-[0.65rem] uppercase text-(--ui-text-tertiary)">{option.id}</span>
               <CommandItemCheck checked={selected} />
             </CommandItem>

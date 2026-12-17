@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
+import { legacyCatalog } from '@/test/legacy-locales'
 
 import { errorCardActions, parseErrorSurface } from './error-surface'
 import { errorCardText } from './error-surface-copy'
@@ -23,17 +24,17 @@ const codes = [
 it.each(['zh', 'zh-hant', 'ja'] as const)(
   'renders provider errors in %s without losing the failing provider identity',
   locale => {
+    const thread = legacyCatalog(locale).assistant.thread
+
     for (const layer of ['network', 'provider', 'endpoint', 'streaming'] as const) {
       const surface = parseErrorSurface({ layer, code: 'unknown_failure', retryable: true })
-      const copy = errorCardText(TRANSLATIONS[locale].assistant.thread, surface)
+      const copy = errorCardText(thread, surface)
       const english = errorCardText(TRANSLATIONS.en.assistant.thread, surface)
       expect(copy.title, layer).not.toBe(english.title)
       expect(copy.body, layer).not.toBe(english.body)
     }
 
-    expect(TRANSLATIONS[locale].assistant.thread.errorGenericProvider).not.toBe(
-      TRANSLATIONS.en.assistant.thread.errorGenericProvider
-    )
+    expect(thread.errorGenericProvider).not.toBe(TRANSLATIONS.en.assistant.thread.errorGenericProvider)
 
     for (const code of codes) {
       const surface = parseErrorSurface({
@@ -44,7 +45,7 @@ it.each(['zh', 'zh-hant', 'ja'] as const)(
         retryable: true
       })
 
-      const copy = errorCardText(TRANSLATIONS[locale].assistant.thread, surface)
+      const copy = errorCardText(thread, surface)
       const english = errorCardText(TRANSLATIONS.en.assistant.thread, surface)
       expect(copy.title, code).not.toBe(english.title)
       expect(copy.body, code).not.toBe(english.body)

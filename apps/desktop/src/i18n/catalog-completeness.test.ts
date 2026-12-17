@@ -1,16 +1,21 @@
 import { describe, expect, it } from 'vitest'
 
-import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
+import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
+
+import { TRANSLATIONS } from './catalog'
 import { deOverrides } from './de'
 import { esOverrides } from './es'
 import { frOverrides } from './fr'
-import type { BundledLocale } from './types'
+import type { BundledLocale, Translations } from './types'
 
 // Locales that shipped fully translated. They are `defineLocale` overlays like
 // ja/ru, so an English key added later falls back to English instead of
 // failing typecheck; these checks keep the translated copy structurally sound.
 const COMPLETE_LOCALES = ['fr', 'de', 'es'] as const satisfies readonly BundledLocale[]
 const completeOverrides = { fr: frOverrides, de: deOverrides, es: esOverrides }
+
+// Only English is bundled; the other catalogs are the language-pack sources kept on disk.
+const catalogOf = (locale: BundledLocale): Translations => (locale === 'en' ? TRANSLATIONS.en : legacyCatalog(locale))
 
 type Leaf = { path: string; value: unknown }
 
@@ -34,7 +39,7 @@ const kindOf = (value: unknown) => (Array.isArray(value) ? 'array' : typeof valu
 // entry is an empty shell. intro.test.tsx covers the translated rotation.
 const catalogLeaves = (locale: BundledLocale) =>
   new Map(
-    leaves(TRANSLATIONS[locale])
+    leaves(catalogOf(locale))
       .filter(leaf => !leaf.path.startsWith('intro.'))
       .map(leaf => [leaf.path, leaf.value])
   )
@@ -44,13 +49,13 @@ const english = catalogLeaves('en')
 it.each(['de', 'es', 'fr', 'ja', 'ru', 'zh', 'zh-hant', 'ar'] as const)(
   '%s renders localized retirement copy instead of English fallback',
   locale => {
-    expect(TRANSLATIONS[locale].updates.discontinuedTitle).not.toBe(TRANSLATIONS.en.updates.discontinuedTitle)
-    expect(TRANSLATIONS[locale].updates.discontinuedBody).not.toBe(TRANSLATIONS.en.updates.discontinuedBody)
+    expect(legacyCatalog(locale).updates.discontinuedTitle).not.toBe(TRANSLATIONS.en.updates.discontinuedTitle)
+    expect(legacyCatalog(locale).updates.discontinuedBody).not.toBe(TRANSLATIONS.en.updates.discontinuedBody)
   }
 )
 
-it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale => {
-  const copy = TRANSLATIONS[locale].freePlanLimit
+it.each(['en', ...LEGACY_LOCALES] as const)('%s shows a reset time only when one is known', locale => {
+  const copy = catalogOf(locale).freePlanLimit
   const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' }).format(0)
 
   for (const format of [copy.body, copy.status]) {

@@ -1,12 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from '@/i18n/catalog'
+import { en } from '@/i18n/en'
+import { LEGACY_LOCALES, legacyCatalog } from '@/test/legacy-locales'
 
 import { resolveSessionRowClick } from './session-row-gesture'
 
 describe('archived-session instructions', () => {
   it('advertises modifiers that archive rather than open a tab in every locale', () => {
-    for (const [locale, copy] of Object.entries(TRANSLATIONS)) {
+    const catalogs = [['en', en] as const, ...LEGACY_LOCALES.map(id => [id, legacyCatalog(id)] as const)]
+
+    for (const [locale, copy] of catalogs) {
       const intro = copy.settings.sessions.archivedIntro
 
       const modifiers = {

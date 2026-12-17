@@ -32,7 +32,9 @@ import type { BotMeta, GroupChat, RosterRow } from './types'
 /** The one section-name dialog's state: New section (optionally filing the
  *  bot or group whose menu opened it) or Rename. */
 export type SectionDialogState =
-  null | { bot?: RosterRow; group?: string; mode: 'create' } | { id: string; mode: 'rename'; name: string }
+  | null
+  | { bot?: RosterRow; group?: string; mode: 'create' }
+  | { id: string; mode: 'rename'; name: string }
 
 export const UNASSIGNED_SECTION_KEY = 'section:unassigned'
 export const BOT_SECTIONS_KEY = 'bot-sections-v1'
@@ -275,6 +277,26 @@ export function moveBotSection(id: string, delta: number): void {
   persistBotSections(next)
 }
 
+/** Drop a section on another: `fromId` takes `toId`'s slot (the classic splice
+ *  reorder, so a downward drag lands after the target). */
+export function reorderBotSection(fromId: string, toId: string): boolean {
+  const list = $botSections.get()
+  const from = list.findIndex(s => s.id === fromId)
+  const to = list.findIndex(s => s.id === toId)
+
+  if (from < 0 || to < 0 || from === to) {
+    return false
+  }
+
+  const next = list.slice()
+  const [moved] = next.splice(from, 1)
+
+  next.splice(to, 0, moved!)
+  persistBotSections(next)
+
+  return true
+}
+
 /**
  * `null` clears the assignment (back to Unassigned). One `saveBotMeta` per
  * bot — membership is a field on each bot's own profile, so that IS one write
@@ -389,7 +411,9 @@ export function groupRowsBySection<TRow extends { bot?: RosterRow } | RosterRow>
 
     // A gateway room is not a Desktop room record: a same-name one must not seat it.
     const id = group
-      ? (group as { gateway?: unknown }).gateway ? null : groupChatSectionId(String((group as { name?: string }).name || ''), groupRooms)
+      ? (group as { gateway?: unknown }).gateway
+        ? null
+        : groupChatSectionId(String((group as { name?: string }).name || ''), groupRooms)
       : botSectionId(((row as { bot?: RosterRow })?.bot || row) as RosterRow, metaByName)
 
     if (id && known.has(id)) {

@@ -700,23 +700,13 @@ def _print_billing_or_entitlement_guidance(
 
 def _bot_prompt_belongs_here(agent, prompt: str) -> bool:
     """A branch copies its parent's prompt, not its Bot Chat identity or permissions."""
-    from bots.roster_probe import BOT_CHAT_TITLE, has_bot_chat_epoch
+    from bots.roster_probe import has_bot_chat_epoch
 
     if not has_bot_chat_epoch(prompt):
         return True
-    from gateway.session_local_migration import canonical_bot_chat
-
-    store = getattr(agent, "persistence", None)
+    from agent.system_prompt import is_bot_chat
     try:
-        if store is not None:
-            if not canonical_bot_chat(store, agent.session_id):
-                agent._session_title_hint = None
-                return False
-            # The title can live on an earlier compression segment.
-            agent._session_title_hint = BOT_CHAT_TITLE
-            return True
-        return (getattr(agent, "_session_title_hint", None) or
-                agent._session_db.get_session_title(agent.session_id)) == BOT_CHAT_TITLE
+        return is_bot_chat(agent)
     except Exception:
         logger.debug("Cannot verify Bot Chat membership; rebuilding", exc_info=True)
         return False
@@ -736,7 +726,6 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
         return False
     try:
         from bots.roster_probe import (
-            BOT_CHAT_TITLE,
             stored_bot_chat_prompt_needs_upgrade,
             stored_prompt_capability_stale,
         )
@@ -750,16 +739,9 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
             return True
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
-        title = str(getattr(agent, "_session_title_hint", "") or "").strip()
-        if not title and agent._session_db and agent.session_id:
-            try:
-                from agent.agent_init_session import agent_interface
-                store = agent_interface(agent)
-                title = str((store.sessions.get_title(agent.session_id) if store is not None
-                             else agent._session_db.get_session_title(agent.session_id)) or "").strip()
-            except Exception:
-                title = ""
-        return title == BOT_CHAT_TITLE and bool(stored_bot_chat_prompt_needs_upgrade(stored_prompt, home))
+        from agent.system_prompt import is_bot_chat
+        agent._bot_chat_prompt_owner = is_bot_chat(agent)
+        return agent._bot_chat_prompt_owner and bool(stored_bot_chat_prompt_needs_upgrade(stored_prompt, home))
     except Exception:
         return False
 

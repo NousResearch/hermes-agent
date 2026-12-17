@@ -107,6 +107,36 @@ def test_a_lost_reply_after_the_write_is_final_but_a_refused_connect_retries():
     assert senders._telegram_retry_delay(refused, 0) == 1.0
 
 
+def test_a_proxy_connect_error_is_unsent_and_retries():
+    """A failed HTTP CONNECT tunnel (httpx.ProxyError) never reaches Telegram, so it classifies
+    as UNSENT (never_sent=True) and retries just like httpx.ConnectError."""
+    import httpx
+    from plugins.platforms.telegram import telegram_send_errors as send_errors
+
+    proxy_err = _chained(
+        NetworkError("httpx.ProxyError: 503 Service Unavailable"),
+        httpx.ProxyError("503 Service Unavailable"),
+    )
+    assert send_errors.send_error_kind(proxy_err) == send_errors.UNSENT
+    assert send_errors.may_have_delivered(proxy_err) is False
+    result = send_errors.rich_failure_result(proxy_err, "proxy 503")
+    assert result.retryable is True
+    assert (result.raw_response or {}).get("never_sent") is True
+    assert senders._telegram_retry_delay(proxy_err, 0) == 1.0
+
+    # Text-only wrapped proxy error (without chained httpx.ProxyError instance) also classifies UNSENT.
+    wrapped_only = NetworkError("httpx.ProxyError: 503 Service Unavailable")
+    assert send_errors.send_error_kind(wrapped_only) == send_errors.UNSENT
+
+    # Contrast: a read error after connect remains LOST and never sets never_sent.
+    read_err = _chained(
+        NetworkError("httpx.ReadError: connection reset by peer"),
+        httpx.ReadError("connection reset by peer"),
+    )
+    assert send_errors.send_error_kind(read_err) == send_errors.LOST
+    assert (send_errors.rich_failure_result(read_err, "read reset").raw_response or {}).get("never_sent") is None
+
+
 def test_a_timeout_is_never_retried():
     """A timeout may already have reached Telegram, so a retry would duplicate the message."""
     assert senders._telegram_retry_delay(TimedOut("Timed out"), 0) is None

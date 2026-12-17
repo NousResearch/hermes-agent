@@ -2927,6 +2927,8 @@ export const esOverrides = {
     searchPlaceholder: 'Buscar sesiones, vistas y acciones',
     goTo: 'Ir a',
     goToSession: 'Ir a la sesión',
+    unsentDrafts: 'Borradores sin enviar',
+    unsentDraftsPlaceholder: 'Buscar en borradores sin enviar…',
     branches: 'Ramas',
     projects: 'Proyectos',
     openFolder: 'Abrir carpeta como proyecto…',
@@ -4066,7 +4068,8 @@ export const esOverrides = {
       ageNow: 'ahora',
       ageDay: 'd',
       ageHour: 'h',
-      ageMin: 'm'
+      ageMin: 'm',
+      draft: 'Borrador'
     },
     dateDivider: {
       today: 'Hoy, más temprano',

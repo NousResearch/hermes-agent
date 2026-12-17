@@ -2492,6 +2492,8 @@ export const zhOverrides = {
     searchPlaceholder: '搜索会话、视图与操作',
     goTo: '前往',
     goToSession: '前往会话',
+    unsentDrafts: '未发送的草稿',
+    unsentDraftsPlaceholder: '搜索未发送的草稿…',
     branches: '分支',
     projects: '项目',
     openFolder: '打开文件夹为项目…',
@@ -3521,7 +3523,8 @@ export const zhOverrides = {
       ageNow: '刚刚',
       ageDay: '天',
       ageHour: '时',
-      ageMin: '分'
+      ageMin: '分',
+      draft: '草稿'
     },
     dateDivider: {
       today: '今天早些时候',

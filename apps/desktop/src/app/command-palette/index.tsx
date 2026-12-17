@@ -124,6 +124,7 @@ import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { useAgentSettingsItems } from './agent-settings-items'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
+import { useUnsentDrafts } from './draft-rows'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
 import { MarketplaceThemePage } from './marketplace-theme-page'
@@ -708,6 +709,20 @@ function usePaletteInputs() {
   }
 }
 
+type SelectMods = { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }
+
+// cmdk's onSelect doesn't forward the triggering event — keep the last
+// click/keydown modifiers so session rows can honour ⌘-Enter / ⌘-click.
+function useSelectMods() {
+  const lastSelectMods = useRef<SelectMods>({ ctrlKey: false, metaKey: false, shiftKey: false })
+
+  const noteSelectMods = (event: SelectMods) => {
+    lastSelectMods.current = { ctrlKey: event.ctrlKey, metaKey: event.metaKey, shiftKey: event.shiftKey }
+  }
+
+  return [lastSelectMods, noteSelectMods] as const
+}
+
 function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   useEnsurePaletteProjects()
   const { t, locale } = useI18n()
@@ -739,21 +754,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   const updateVersionLabel = useUpdateRowLabel()
 
-  // cmdk's onSelect doesn't forward the triggering event — keep the last
-  // click/keydown modifiers so session rows can honour ⌘-Enter / ⌘-click.
-  const lastSelectMods = useRef<{ ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>({
-    ctrlKey: false,
-    metaKey: false,
-    shiftKey: false
-  })
-
-  const noteSelectMods = (event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }) => {
-    lastSelectMods.current = {
-      ctrlKey: event.ctrlKey,
-      metaKey: event.metaKey,
-      shiftKey: event.shiftKey
-    }
-  }
+  const [lastSelectMods, noteSelectMods] = useSelectMods()
 
   const modHeld = useModHeld()
 
@@ -876,6 +877,8 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     [navigate]
   )
 
+  const drafts = useUnsentDrafts(liveRows, goSession, t.commandCenter)
+
   // Step up one nested page (or back to the root list), clearing the filter so
   // the parent page doesn't reopen mid-search.
   const goBack = useCallback(() => {
@@ -969,6 +972,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             label: cc.nav.newChat.title,
             run: go(NEW_CHAT_ROUTE)
           },
+          ...drafts.entry,
           ...(canOpenNewWindow()
             ? [
                 {
@@ -1196,6 +1200,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     connections,
     contributedItems,
     dismissedAutoProjects,
+    drafts.entry,
     go,
     interfaceMode,
     locale,
@@ -1609,6 +1614,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           }
         ]
       },
+      drafts: drafts.page,
       'color-mode': {
         title: t.settings.appearance.colorMode,
         placeholder: t.settings.appearance.colorModeDesc,
@@ -1651,6 +1657,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     }),
     [
       availableThemes,
+      drafts.page,
       mode,
       previewTheme,
       resolvedMode,

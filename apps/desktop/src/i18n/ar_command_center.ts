@@ -9,6 +9,8 @@ export const arCommandCenter = {
     searchPlaceholder: 'ابحث عن أمر أو إعداد...',
     goTo: 'انتقال إلى',
     goToSession: 'الانتقال إلى الجلسة',
+    unsentDrafts: 'مسودات غير مرسلة',
+    unsentDraftsPlaceholder: 'ابحث في المسودات غير المرسلة…',
     branches: 'الفروع',
     startInBranch: branch => `محادثة جديدة في ${branch}`,
     commandCenter: 'مركز الأوامر',

@@ -137,7 +137,7 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
-import { closeCreatedSession, confirmCreatedModel, confirmCreateRequest } from './confirmed-create'
+import { closeCreatedSession, confirmCreatedModel, confirmCreateRequest, createAfterLease } from './confirmed-create'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
@@ -149,9 +149,7 @@ import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } 
 import {
   buildNewSessionTileCreate,
   buildSendSessionCreate,
-  createGatewaySessionForSend,
   createNewSessionTile,
-  discardPendingProjectCreate,
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
@@ -580,25 +578,13 @@ export function useSessionActions({
         let stored: null | string
 
         try {
-          // Acquiring the owner socket can outlive the plugin’s confirmation deadline.
-          if (!confirmCreateRequest(createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject)) {
+          const result = await createAfterLease(
+            createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject, requestGateway
+          )
+          if (!result) {
             return null
           }
-          const isSettled = createOverrides?.confirmed?.isSettled
-
-          try {
-            created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject, isSettled)
-          } catch (error) {
-            // Settled before the wire (first send or a field resend): nothing minted, as above.
-            if (isSettled?.()) {
-              discardPendingProjectCreate(pendingProject)
-
-              return null
-            }
-
-            throw error
-          }
-
+          created = result
           stored = created.stored_session_id ?? null
 
           // Record the routed owner before drift checks, navigation or a session RPC.

@@ -4,7 +4,11 @@ import { requestGatewayForAgent } from '@/store/gateway'
 import { type AgentProfileRoute, normalizeProfileKey } from '@/store/profile'
 import type { SessionCreateResponse } from '@/types/hermes'
 
-import { discardPendingProjectCreate, type PreparedPendingProjectCreate } from './pending-project-create'
+import {
+  createGatewaySessionForSend,
+  discardPendingProjectCreate,
+  type PreparedPendingProjectCreate
+} from './pending-project-create'
 
 type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>
 
@@ -34,6 +38,32 @@ function refuse(
   guard.settle(result)
 
   return false
+}
+
+/** Recheck after the owner socket lease and propagate the deadline through field retries. */
+export async function createAfterLease(
+  guard: ConfirmedSubmitGuard | undefined,
+  route: AgentProfileRoute | null,
+  profile: string,
+  params: Record<string, unknown>,
+  pending: PreparedPendingProjectCreate,
+  request: Parameters<typeof createGatewaySessionForSend>[2]
+): Promise<SessionCreateResponse | null> {
+  if (!confirmCreateRequest(guard, route, profile, params, pending)) {
+    return null
+  }
+
+  try {
+    return await createGatewaySessionForSend(route, params, request, pending, guard?.isSettled)
+  } catch (error) {
+    if (!guard?.isSettled?.()) {
+      throw error
+    }
+
+    discardPendingProjectCreate(pending)
+
+    return null
+  }
 }
 
 /** Before `session.create`: captured route + profile, and the model override when one rides. */

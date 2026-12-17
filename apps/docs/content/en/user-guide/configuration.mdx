@@ -52,6 +52,20 @@ hermes config unset terminal.backend
 hermes config set OPENROUTER_API_KEY sk-or-...  # Saves to .env
 ```
 
+### Trying a suggested change you can take back
+
+When usage advice suggests a cheaper setting (a smaller auxiliary model, a lower default reasoning effort), try it with `hermes config propose` instead of `config set`:
+
+```bash
+hermes config propose auxiliary.compression.model google/gemini-3-flash --reason "compression runs often"
+# Shows the current value, the proposed one, and that only new sessions are affected. Nothing is written.
+hermes config propose auxiliary.compression.model google/gemini-3-flash --yes   # apply it
+hermes config undo         # restore what the latest applied change replaced
+hermes config undo 3       # or a specific change number
+```
+
+`--yes` writes the value through the same path as `hermes config set` and records the previous value in `config_changes.json` in your Hermes home. Running sessions keep the settings they started with. `hermes config undo` puts the whole `config.yaml` back byte-for-byte when nothing else has changed it since; if other settings were edited in the meantime, it keeps those edits and restores only the proposed key (removing it if it was not set before). If the proposed key itself was changed after the apply, undo refuses and changes nothing. Keys that change what the agent can do (`toolsets`, `platform_toolsets`, `tools`, `memory`, `mcp_servers`, `plugins`, `skills`, `agent.disabled_toolsets`) and `.env` settings are refused. Savings shown with a suggestion are estimates, not guarantees.
+
 :::tip
 The `hermes config set` command automatically routes values to the right file — every `UPPER_SNAKE` name (`OPENROUTER_API_KEY`, `DISCORD_HOME_CHANNEL`, `TELEGRAM_GROUP_ALLOWED_USERS`, `HERMES_TIMEZONE`, …) is an environment variable and is saved to `.env`, never to `config.yaml`; dotted settings go to `config.yaml`. Any other `UPPER_SNAKE` name is saved to `.env` as-is (it is exported to the process environment for plugins and skills); names on the env writer's denylist (`HERMES_YOLO_MODE`, `PATH`, …) are refused. A known key written under the wrong prefix (`gateway.discord.foo`, where `discord.foo` is itself a known key) is refused with a did-you-mean before anything is written; pass `--force` to write it anyway. Any other unknown path under a known section (a typo such as `agent.max_turnz`, or a runtime-read key with no seeded default) is written together with a did-you-mean notice, since the schema alone cannot tell the two apart. `hermes config get` on such a path prints the value from your file together with a stderr notice that Hermes may not read it, so a leftover key cannot silently pass for a live setting.
 :::

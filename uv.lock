@@ -5414,15 +5414,15 @@ wheels = [
 
 [[package]]
 name = "python-socketio"
-version = "5.17.0"
+version = "5.20.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "bidict" },
     { name = "python-engineio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b9/04/8647675c93b5e74a3daa41a2a03930bac0cbdcfcf307900f0441ae6550ba/python_socketio-5.17.0.tar.gz", hash = "sha256:c3bbfc4937dcfea7c4d1b182afa94d4a30335d153987e8f2078b344beacf95a0", size = 134574, upload-time = "2026-09-14T22:51:02.968Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/76/32/d21f690e28c97805b2aff6696793487640b63d20170b927558cf8908dc08/python_socketio-5.20.0.tar.gz", hash = "sha256:095733dc7d6812ca26befdcaba3972c54c882675fd2bfc428cc6e66bbbe38194", size = 134993, upload-time = "2026-12-14T12:08:10.198Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/ee/be/44b558c944bc16618483967ecd3424c578705aa33ceee7df8c1e4ab43ea0/python_socketio-5.17.0-py3-none-any.whl", hash = "sha256:b5826fd2f8aa02e11347816349b74ac6b53e8a4f4e4b1cf1388e1aff19b7f3f4", size = 82548, upload-time = "2026-09-14T22:51:01.405Z" },
+    { url = "https://files.pythonhosted.org/packages/c5/02/c94d4e98410f548120c5a02f92e5a2833adaf582de73b887b8cb7c50567b/python_socketio-5.20.0-py3-none-any.whl", hash = "sha256:e4237184d9c0b528583f78efac9192c4597b9e8aba9c516a546635241dc4e73c", size = 83996, upload-time = "2026-12-14T12:08:09.012Z" },
 ]
 
 [package.optional-dependencies]

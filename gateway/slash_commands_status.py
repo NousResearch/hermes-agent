@@ -630,6 +630,8 @@ class GatewayStatusCommandsMixin:
     async def _handle_topup_command(self, event: MessageEvent) -> str:
         """Handle /topup -- show the Nous balance and hand off to the portal. Does NOT charge, confirm,
         or track payment (that happens in the browser; the next /topup shows the new balance)."""
+        if (withheld := await self._billing_withheld_reply(event)) is not None:
+            return withheld
         from agent.account_usage_nous import build_credits_view
         view = await _quiet(lambda: asyncio.to_thread(build_credits_view, markdown=True))
         if (reply := _lookup_failure_reply(view)) is not None:
@@ -650,7 +652,17 @@ class GatewayStatusCommandsMixin:
         route = routes.get(sub)
         return t("gateway.topup.billing_usage") if route is None else await route(event)
 
+    async def _billing_withheld_reply(self, event: MessageEvent) -> str | None:
+        """The private-chat pointer when ``privacy.private_account_usage`` withholds the Nous balance
+        and plan from this chat (shared, or a non-owner DM); None to show them. Fetches nothing."""
+        source = getattr(event, "source", None)
+        if await asyncio.to_thread(self._private_account_usage_on, source) and not self._is_private_owner_chat(source):
+            return t("gateway.usage.private_only", command="/billing")
+        return None
+
     async def _billing_upgrade_reply(self, event: MessageEvent) -> str:
+        if (withheld := await self._billing_withheld_reply(event)) is not None:
+            return withheld
         from agent.subscription_view import build_subscription_state, subscription_manage_url
         state = await _quiet(lambda: asyncio.to_thread(build_subscription_state))
         if (reply := _lookup_failure_reply(state)) is not None:
@@ -738,8 +750,8 @@ class GatewayStatusCommandsMixin:
         private_view = await asyncio.to_thread(self._private_account_usage_on, source)
         if private_view and not self._is_private_owner_chat(source):
             if wants_reset:
-                return t("gateway.usage.private_only")
-            account_lines, credits_lines = [], [t("gateway.usage.private_only")]
+                return t("gateway.usage.private_only", command="/usage")
+            account_lines, credits_lines = [], [t("gateway.usage.private_only", command="/usage")]
         else:
             blocks = await self._usage_account_blocks(source, session_key, agent, args if wants_reset else None,
                                                       mark_unknown=private_view)
@@ -796,8 +808,10 @@ class GatewayStatusCommandsMixin:
             # Fresh or evicted session with no persisted route (e.g. /usage right after login): the
             # route its first turn resolves (``provider: auto`` is the saved login), so account limits
             # such as Codex subscription windows render from on-disk credentials (#15167).
+            # The runner composes this from run_turn_prepare's mixin, which ty cannot see from here.
             _model, route = await _quiet(lambda: asyncio.to_thread(
-                self._resolve_session_agent_runtime, source=source, session_key=session_key, fallback=False,
+                self._resolve_session_agent_runtime,  # ty: ignore[missing-attribute]
+                source=source, session_key=session_key, fallback=False,
             ), (None, {}))
             provider, base_url, api_key = (route.get(k) or None for k in ("provider", "base_url", "api_key"))
         if reset_args is not None:

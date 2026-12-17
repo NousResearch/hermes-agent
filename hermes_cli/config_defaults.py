@@ -1044,7 +1044,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 
     # redact_pii: hash user IDs and strip phone numbers from LLM context. private_account_usage: gateway
-    # /usage shows account plan, spend and resets only in the owner's private chat (shared chats: a DM invite).
+    # /usage and /billing show account plan, spend and resets only in the owner's private chat (else a DM invite).
     "privacy": {"redact_pii": False, "private_account_usage": False},
     # Text-to-speech. Each provider accepts an optional `max_text_length:` override for the
     # per-request input-character cap; omit to use the provider's documented limit (OpenAI 4096, xAI

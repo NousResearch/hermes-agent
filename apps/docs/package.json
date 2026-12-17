@@ -34,7 +34,7 @@
     "remark-gfm": "4.0.1",
     "remark-parse": "11.0.0",
     "shiki": "4.6.0",
-    "tailwindcss": "4.3.3",
+    "tailwindcss": "4.3.5",
     "unified": "11.0.5",
     "unist-util-visit": "5.1.0",
     "yaml": "2.9.1",

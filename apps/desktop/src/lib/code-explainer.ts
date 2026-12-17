@@ -10,7 +10,15 @@
  *
  * Pure module: parsing, the failure-path walk, and the outline are all here
  * so the inline embed, the rail view and the tests share one reading.
+ *
+ * MASKING. Every string the spec carries passes through the shared
+ * credential masker at parse time, and the rail's source/copy/download text
+ * comes from `maskExplainerSource`, so a sample password or a Set-Cookie
+ * value reads the same masked way inline, in the outline, on the failure
+ * branch, in source chips and in the side panel.
  */
+
+import { BROWSER_LOG_REDACTED, isSensitiveObjectKey, redactCredentialText } from '@/lib/browser-client-log-redaction'
 
 export type ExplainerPlacement = 'inline' | 'panel'
 
@@ -53,8 +61,35 @@ const MAX_ITEMS = 12
 const MAX_TEXT = 400
 const MAX_SAMPLE = 2000
 
+// Masked before the length cap, so a cap can never cut a secret out of reach
+// of the masker.
 function text(value: unknown, max = MAX_TEXT): string {
-  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+  return typeof value === 'string' ? redactCredentialText(value).trim().slice(0, max) : ''
+}
+
+function maskValue(value: unknown, key?: string): unknown {
+  if (typeof value === 'string') {
+    return key && isSensitiveObjectKey(key) ? BROWSER_LOG_REDACTED : redactCredentialText(value)
+  }
+
+  if (Array.isArray(value)) {
+    return value.map(item => maskValue(item))
+  }
+
+  const obj = record(value)
+
+  return obj ? Object.fromEntries(Object.entries(obj).map(([k, v]) => [k, maskValue(v, k)])) : value
+}
+
+/** The explainer fence as the rail's source view, copy and download show it:
+ *  every string masked the same way `parseExplainer` masks it. Text that is
+ *  not JSON is masked as plain text. */
+export function maskExplainerSource(code: string): string {
+  try {
+    return JSON.stringify(maskValue(JSON.parse(code.trim())), null, 2)
+  } catch {
+    return redactCredentialText(code)
+  }
 }
 
 function record(value: unknown): Record<string, unknown> | null {

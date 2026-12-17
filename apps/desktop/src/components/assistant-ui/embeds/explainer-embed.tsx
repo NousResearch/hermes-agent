@@ -85,7 +85,9 @@ export function CodeExplainer({ spec, className }: { className?: string; spec: E
         <span className="mt-3 block" data-slot="aui_explainer-sources">
           <span className={cn(META_CLASS, 'block font-medium text-muted-foreground')}>{copy.sources}</span>
           {spec.sources.map(source => (
-            <span className="mt-1 flex flex-wrap items-center gap-2" key={sourceRef(source)}>
+            // Chip on its own row: beside the label a narrow side panel
+            // squeezed the file name down to a few letters.
+            <span className="mt-1 grid gap-1" data-slot="aui_explainer-source" key={sourceRef(source)}>
               <PreviewAttachment target={source.path} />
               <span className={cn(META_CLASS, 'text-muted-foreground')}>
                 {source.label === source.path ? sourceRef(source) : `${source.label} · ${sourceRef(source)}`}

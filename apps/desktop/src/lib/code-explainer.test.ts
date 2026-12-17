@@ -5,6 +5,7 @@ import {
   explainerOutline,
   explainerRequestFormat,
   isSupportedExplainerRenderer,
+  maskExplainerSource,
   parseExplainer,
   snippetInsertText,
   traceLastIndex,
@@ -72,7 +73,7 @@ describe('unsupported renderer', () => {
       [
         'POST /login trace',
         '',
-        'Sample input (request body): {"user":"ada","password":"•••"}',
+        'Sample input (request body): {"user":"ada","password":"[REDACTED]"}',
         '',
         '1. Browser → API: POST /login — JSON body [src/auth/login.ts:42]',
         '2. API → DB: look up user',
@@ -84,6 +85,45 @@ describe('unsupported renderer', () => {
         '- src/auth/session.ts'
       ].join('\n')
     )
+  })
+})
+
+// Credentials a model can paste into a trace, in every field a view shows.
+const SECRETS = ['example-pass', 's3cr3t-cookie', 'abcdef123456789', 'k3y-value', 'tok-9876543']
+
+const SECRET_TRACE = {
+  ...LOGIN_TRACE,
+  samples: [{ label: 'request body', value: '{"user": "ada", "password": "example-pass"}' }],
+  sources: [{ path: 'src/auth/login.ts?api_key=k3y-value', label: 'handler token=tok-9876543' }],
+  steps: [
+    { from: 'Browser', to: 'API', label: 'POST /login', source: 0 },
+    {
+      from: 'API',
+      to: 'DB',
+      label: 'look up user',
+      failure: { label: '401 Unauthorized', detail: 'sent Authorization: Bearer abcdef123456789' }
+    },
+    { from: 'API', to: 'Browser', label: 'Set-Cookie: session=s3cr3t-cookie' }
+  ]
+}
+
+describe('masking', () => {
+  it('masks credentials the same way in the parsed spec, the outline and the rail source', () => {
+    const spec = parseExplainer(JSON.stringify(SECRET_TRACE))!
+    const outline = explainerOutline({ ...spec, renderer: 'atlas-genui' }, LABELS)
+    const source = maskExplainerSource(JSON.stringify({ ...SECRET_TRACE, placement: 'panel' }, null, 1))
+
+    for (const shown of [JSON.stringify(spec), outline, source]) {
+      for (const secret of SECRETS) {
+        expect(shown).not.toContain(secret)
+      }
+    }
+
+    // The rail renders what its source view shows: one masked reading.
+    expect(parseExplainer(source)!.samples).toEqual(spec.samples)
+    expect(parseExplainer(source)!.steps).toEqual(spec.steps)
+    expect(spec.samples[0]!.value).toContain('"user": "ada"')
+    expect(outline).toContain('look up user')
   })
 })
 

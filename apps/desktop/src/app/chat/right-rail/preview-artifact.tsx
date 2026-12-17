@@ -9,7 +9,7 @@ import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { artifactDownloadName, type ArtifactKind } from '@/lib/artifact-detect'
-import { parseExplainer } from '@/lib/code-explainer'
+import { maskExplainerSource, parseExplainer } from '@/lib/code-explainer'
 import { downloadTextFile } from '@/lib/download-text'
 import { ChevronLeft, ChevronRight, Download, ExternalLink } from '@/lib/icons'
 import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtifactVersion } from '@/store/artifacts'
@@ -226,6 +226,9 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const mode = userMode && modes.includes(userMode) ? userMode : modes[0]!
   const versionIndex = Math.min(versionSelection[artifactId] ?? record.versions.length - 1, record.versions.length - 1)
   const version = record.versions[versionIndex]!
+  // Explainers mask credentials in every view; the source, copy and download
+  // read the same masked text the rendered trace does.
+  const content = record.kind === 'explainer' ? maskExplainerSource(version.content) : version.content
 
   return (
     <div className="flex h-full flex-col overflow-hidden bg-transparent">
@@ -246,7 +249,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
               iconClassName="size-3"
               label={copy.copyContent}
               showLabel={false}
-              text={version.content}
+              text={content}
             />
             <Tip label={copy.download}>
               <button
@@ -255,7 +258,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                 onClick={() =>
                   downloadTextFile(
                     artifactDownloadName(record.kind, record.language, record.title),
-                    version.content,
+                    content,
                     MIME_BY_KIND[record.kind]
                   )
                 }
@@ -270,7 +273,7 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                   aria-label={copy.openInBrowser}
                   className={HEADER_BUTTON_CLASS}
                   onClick={() =>
-                    void openHtmlInBrowser(version.content).catch(error => notifyError(error, copy.openInBrowserFailed))
+                    void openHtmlInBrowser(content).catch(error => notifyError(error, copy.openInBrowserFailed))
                   }
                   type="button"
                 >
@@ -283,9 +286,9 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
       />
       <div className="min-h-0 flex-1 overflow-hidden">
         {mode === 'rendered' && renderable ? (
-          <ArtifactLiveView content={version.content} kind={record.kind} title={record.title} />
+          <ArtifactLiveView content={content} kind={record.kind} title={record.title} />
         ) : (
-          <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={version.content} />
+          <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={content} />
         )}
       </div>
     </div>

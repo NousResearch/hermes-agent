@@ -72,3 +72,33 @@ it('renders a readable outline, not a plugin install, for an unsupported rendere
   expect(outline).toContain('✗ On failure: 401 Unauthorized')
   expect(fetchSpy).not.toHaveBeenCalled()
 })
+
+// Credentials a model can paste into a trace, in every field the card shows.
+const SECRETS = ['example-pass', 's3cr3t-cookie', 'abcdef123456789', 'k3y-value', 'tok-9876543']
+
+const SECRET_TRACE = {
+  ...TRACE,
+  samples: [{ label: 'request body', value: '{"user": "ada", "password": "example-pass"}' }],
+  sources: [{ path: 'src/auth/login.ts?api_key=k3y-value', label: 'handler token=tok-9876543' }],
+  steps: [
+    TRACE.steps[0],
+    { ...TRACE.steps[1], failure: { label: '401 Unauthorized', detail: 'sent Authorization: Bearer abcdef123456789' } },
+    { from: 'API', to: 'Browser', label: 'Set-Cookie: session=s3cr3t-cookie' }
+  ]
+}
+
+it('shows no credential inline, on the failure branch, in the outline or the source chips', async () => {
+  await mount(SECRET_TRACE)
+  fireEvent.click(screen.getByRole('button', { name: 'Next step' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Failure path' }))
+  expect(root.querySelector('[data-slot="aui_explainer-failure"]')!.textContent).toContain('401 Unauthorized')
+  const trace = root.innerHTML
+  cleanup()
+  await mount({ ...SECRET_TRACE, renderer: 'atlas-genui' })
+
+  for (const shown of [trace, root.innerHTML]) {
+    for (const secret of SECRETS) {
+      expect(shown).not.toContain(secret)
+    }
+  }
+})

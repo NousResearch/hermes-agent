@@ -345,8 +345,9 @@ def test_desktop_switch_preserves_separate_source_app_and_shared_records(
 
 
 @pytest.mark.platforms("linux")
+@pytest.mark.parametrize("launch_only", [False, True])
 def test_desktop_switch_only_removes_generated_menu_entry_for_this_checkout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, launch_only: bool,
 ) -> None:
     from hermes_cli import linux_desktop_entry as menu
 
@@ -357,7 +358,8 @@ def test_desktop_switch_only_removes_generated_menu_entry_for_this_checkout(
     entry = menu.desktop_entry_path()
     entry.parent.mkdir(parents=True)
     command = menu._quote_exec_arg(str(root / ".hermes" / "bin" / "hermes"))
-    entry.write_text(menu.render_desktop_entry(f"{command} desktop", "hermes"), encoding="utf-8")
+    render = menu._render_menu_entry if launch_only else menu.render_desktop_entry
+    entry.write_text(render(f"{command} desktop", "hermes"), encoding="utf-8")
     other = entry.with_name(menu.LEGACY_DESKTOP_ENTRY_NAME)
     custom = menu.render_desktop_entry("/opt/fork/hermes desktop", str(menu.icon_path(root)))
     other.write_text(custom, encoding="utf-8")

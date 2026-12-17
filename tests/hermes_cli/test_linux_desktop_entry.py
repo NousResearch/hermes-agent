@@ -85,7 +85,7 @@ def test_install_writes_entry_with_absolute_exec_and_icon(
 
     # Exec must be the absolute path of the resolved binary. The launcher
     # runs with a minimal PATH, so a bare `hermes` would not resolve.
-    assert values["Exec"] == f"{hermes_bin} desktop"
+    assert values["Exec"] == f"{hermes_bin} desktop -- %u"
     assert Path(values["Exec"].split(" ")[0]).is_absolute()
 
     # Icon must be an absolute path to the real icon in the checkout.
@@ -172,7 +172,7 @@ def test_exec_falls_back_to_interpreter_module(tmp_path, xdg_home, monkeypatch):
     entry = lde.install_desktop_entry(root)
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
-    assert exec_line.endswith("-m hermes_cli.main desktop")
+    assert exec_line.endswith("-m hermes_cli.main desktop -- %u")
     assert Path(exec_line.split(" ")[0]).is_absolute()
 
 
@@ -204,7 +204,7 @@ def test_exec_prefixes_interpreter_for_env_shebang_python_script(
     interpreter = os.path.abspath(sys.executable)
     assert exec_line.split(" ")[0].strip('"') == interpreter
     assert str(hermes_bin) in exec_line
-    assert exec_line.endswith("desktop")
+    assert exec_line.endswith("desktop -- %u")
 
 
 def test_exec_leaves_shell_wrapper_launchers_alone(tmp_path, xdg_home, monkeypatch):
@@ -224,7 +224,7 @@ def test_exec_leaves_shell_wrapper_launchers_alone(tmp_path, xdg_home, monkeypat
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
     # A bash wrapper execs the venv python itself — no interpreter prefix.
-    assert exec_line == f"{hermes_bin} desktop"
+    assert exec_line == f"{hermes_bin} desktop -- %u"
 
 
 def test_exec_leaves_venv_shebang_scripts_alone(tmp_path, xdg_home, monkeypatch):
@@ -246,7 +246,7 @@ def test_exec_leaves_venv_shebang_scripts_alone(tmp_path, xdg_home, monkeypatch)
 
     # Console-script with the venv's own interpreter in the shebang: correct
     # as-is, prefixing would only add noise.
-    assert exec_line == f"{hermes_bin} desktop"
+    assert exec_line == f"{hermes_bin} desktop -- %u"
 
 
 # The persisted entry must be launch-context independent: whatever process
@@ -294,7 +294,7 @@ def test_exec_converges_from_repo_script_argv0_to_installed_wrapper(
 
     # Converged on the durable wrapper — NOT the repo script, and NOT an
     # interpreter-prefixed form pinning sys.executable.
-    assert exec_line == f"{wrapper} desktop"
+    assert exec_line == f"{wrapper} desktop -- %u"
 
 
 def test_exec_never_persists_a_bare_interpreter_command(
@@ -330,7 +330,7 @@ def test_exec_never_persists_a_bare_interpreter_command(
         Path(first_token).name.startswith("python")
         and "desktop" in exec_line.split(" ", 1)[1]
     ), f"persisted an unrunnable bare-interpreter Exec: {exec_line}"
-    assert exec_line == f"{wrapper} desktop"
+    assert exec_line == f"{wrapper} desktop -- %u"
 
 
 def test_exec_keeps_resolver_fallback_when_no_wrapper_on_path(
@@ -368,7 +368,7 @@ def test_exec_keeps_resolver_fallback_when_no_wrapper_on_path(
 
     # The runnable module fallback — NOT the bare repo script (its env
     # shebang would escape the venv under a DE) and NOT `<python> desktop`.
-    assert exec_line.endswith("-m hermes_cli.main desktop")
+    assert exec_line.endswith("-m hermes_cli.main desktop -- %u")
     assert Path(exec_line.split(" ")[0].strip('"')).is_absolute()
     assert str(repo_script) not in exec_line
 
@@ -418,7 +418,7 @@ def test_exec_uses_known_wrapper_when_path_lookup_misses(
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
     # The probe found the wrapper despite the PATH miss.
-    assert exec_line == f"{known_wrapper} desktop"
+    assert exec_line == f"{known_wrapper} desktop -- %u"
 
 
 def test_exec_never_persists_a_checkout_internal_path_hit(tmp_path, xdg_home, monkeypatch):
@@ -465,7 +465,7 @@ def test_exec_never_persists_a_checkout_internal_path_hit(tmp_path, xdg_home, mo
     assert entry is not None
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
-    assert exec_line == f"{known_wrapper} desktop"
+    assert exec_line == f"{known_wrapper} desktop -- %u"
     assert str(venv_script) not in exec_line
 
     # …and the same context a second time re-renders byte-identical content:
@@ -518,7 +518,7 @@ def test_exec_skips_managed_environment_cli_without_desktop(
     assert entry is not None
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
-    assert exec_line == f"{known_wrapper} desktop"
+    assert exec_line == f"{known_wrapper} desktop -- %u"
     assert str(managed) not in exec_line
 
 
@@ -560,7 +560,7 @@ def test_exec_finds_known_wrapper_when_resolver_has_no_candidate(
     assert entry is not None
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
-    assert exec_line == f"{known_wrapper} desktop"
+    assert exec_line == f"{known_wrapper} desktop -- %u"
 
     # …and the SAME context a second time re-renders byte-identical content:
     # the no-op guard in install_desktop_entry then skips the rewrite.
@@ -617,7 +617,7 @@ def test_exec_rejects_known_wrapper_from_another_checkout(
 
     # The foreign wrapper was rejected; the runnable module fallback won.
     assert str(foreign_wrapper) not in exec_line
-    assert exec_line.endswith("-m hermes_cli.main desktop")
+    assert exec_line.endswith("-m hermes_cli.main desktop -- %u")
 
 
 @pytest.mark.parametrize(
@@ -726,7 +726,8 @@ def test_install_keeps_the_legacy_entry_as_a_hidden_alias(tmp_path, xdg_home, mo
     assert alias["NoDisplay"] == "true"  # no second Hermes in the app grid
     assert alias["StartupWMClass"] == lde.APP_ID  # still groups with the window
     entry_values = _parse(entry.read_text(encoding="utf-8"))
-    assert alias["Exec"] == entry_values["Exec"]  # launches the same command
+    assert alias["Exec"] + " -- %u" == entry_values["Exec"]
+    assert "MimeType" not in alias
     assert alias["Icon"] == entry_values["Icon"]
 
 
@@ -982,7 +983,7 @@ def test_exec_falls_back_to_running_interpreter_when_probe_fails(
 
     # Runnable module form under the RUNNING interpreter - never the
     # unprobeable ELF fake, never a bare "<python> desktop".
-    assert exec_line.endswith("-m hermes_cli.main desktop")
+    assert exec_line.endswith("-m hermes_cli.main desktop -- %u")
     first = exec_line.split(" ")[0].strip('"')
     assert first == os.path.abspath(sys.executable)
     assert str(interpreter) not in exec_line
@@ -1172,7 +1173,7 @@ def test_probe_skips_wrapper_with_escaping_python_shebang(
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
     assert str(broken_wrapper) not in exec_line
-    assert exec_line.endswith("-m hermes_cli.main desktop")
+    assert exec_line.endswith("-m hermes_cli.main desktop -- %u")
 
 
 def test_probe_accepts_shell_launcher_wrapper(tmp_path, xdg_home, monkeypatch):
@@ -1204,7 +1205,7 @@ def test_probe_accepts_shell_launcher_wrapper(tmp_path, xdg_home, monkeypatch):
 
     entry = lde.install_desktop_entry(root)
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
-    assert exec_line == f"{good_wrapper} desktop"
+    assert exec_line == f"{good_wrapper} desktop -- %u"
 
 
 def test_install_icon_handles_truncated_png_header(tmp_path, xdg_home, monkeypatch):
@@ -1484,7 +1485,7 @@ def test_install_through_wrapper_when_primary_is_incapable(tmp_path, xdg_home, m
 
     entry = lde.install_desktop_entry(root)
     assert entry == lde.desktop_entry_path()
-    assert _parse(entry.read_text(encoding="utf-8"))["Exec"] == f"{wrapper} desktop"
+    assert _parse(entry.read_text(encoding="utf-8"))["Exec"] == f"{wrapper} desktop -- %u"
 
 
 # #126009: the persisted launcher is a menu/taskbar click — a launch, not a
@@ -1503,7 +1504,7 @@ def test_exec_appends_skip_build_when_packaged_app_exists(tmp_path, xdg_home, mo
     entry = lde.install_desktop_entry(root)
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
-    assert exec_line.endswith("desktop --skip-build")
+    assert exec_line.endswith("desktop --skip-build -- %u")
 
 
 def test_exec_keeps_build_then_launch_when_no_packaged_app(tmp_path, xdg_home, monkeypatch):
@@ -1516,5 +1517,5 @@ def test_exec_keeps_build_then_launch_when_no_packaged_app(tmp_path, xdg_home, m
     entry = lde.install_desktop_entry(root)
     exec_line = _parse(entry.read_text(encoding="utf-8"))["Exec"]
 
-    assert exec_line.endswith("desktop")
+    assert exec_line.endswith("desktop -- %u")
     assert "--skip-build" not in exec_line

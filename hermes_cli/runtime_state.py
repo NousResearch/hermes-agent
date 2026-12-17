@@ -22,6 +22,7 @@ from pm.filesystem import (
     durable_write_bytes as _atomic_bytes,
     file_digest as _digest,
     lock_fd as _lock,
+    lock_matches_path,
     long_root,
     moved_lock,
     read_bytes_or_none as _bytes,
@@ -114,12 +115,16 @@ def config_write_locks(configs: Iterable[Path]):
     expected = {config: identity(config) for config in configs}
     locks = {lock for _, current, replacement in expected.values() for lock in (current, replacement)}
     with ExitStack() as stack:
+        held: dict[Path, int] = {}
         for path in sorted(locks):
             handle = stack.enter_context(open_lock_file(path, "a+"))
             if not _lock(handle.fileno(), wait=True, timeout=INSTALL_LOCK_TIMEOUT_SECONDS):
                 raise TimeoutError(f"Timed out waiting for the config file lock ({path})")
-        # A profile directory can move to another home, even one we also locked.
-        if any(identity(config) != original for config, original in expected.items()):
+            held[path] = handle.fileno()
+        # A profile can redirect to another locked home, or a new directory can take
+        # the same name while we wait for a later lock. Check the entire set here.
+        if (any(identity(config) != original for config, original in expected.items())
+                or any(not lock_matches_path(fd, path) for path, fd in held.items())):
             raise OSError("config lock path changed while waiting; retry")
         yield
 

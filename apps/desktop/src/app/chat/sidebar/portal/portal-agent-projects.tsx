@@ -63,6 +63,7 @@ import {
   setActiveProject
 } from '@/store/projects'
 import { $selectedStoredSessionId } from '@/store/session'
+import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { drawableProjectIcon, ProjectAppearancePicker } from '../projects/project-appearance'
@@ -598,6 +599,7 @@ function PortalProjectRow({
         claimPendingProject: true
       })
     } else if (project.path) {
+      noteUserSessionOpen()
       requestStartWorkSession(project.path, undefined, {
         owner: {
           connectionId: owner.connectionId ?? activeGatewayConnectionId() ?? 'local',

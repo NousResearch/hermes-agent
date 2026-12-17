@@ -463,7 +463,7 @@ class SubagentLedgerVerbs:
             return None
         return self._subagent_write(_do, AUTO_RESUME_CANCELLED)
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str,
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str,
                             owner_pid: int) -> None:
         if kind == AutoRefusal.CANCELLED:  # the parent's decision already wrote the row: only the attempt is refunded
             sql, params = "json_set(record_json, '$.auto_attempts', ?)", (attempts,)
@@ -471,10 +471,19 @@ class SubagentLedgerVerbs:
             sql, params = "json_set(record_json, '$.auto_attempts', ?, '$.auto_note', ?)", (attempts, note)
         else:
             sql, params = "json_set(record_json, '$.auto_off', ?, '$.auto_note', ?)", (note, note)
-        self._subagent_write(lambda conn: conn.execute(
-            f"UPDATE resumable_subagents SET record_json=json_remove({sql}, '$.auto_claim'), "
-            "state=CASE WHEN state='claimed' AND owner_pid=? THEN 'resumable' ELSE state END WHERE subagent_id=?",
-            (*params, owner_pid, subagent_id)))
+
+        def _do(conn):
+            row = _row(conn, subagent_id)
+            if (row is None or row.owner_pid != owner_pid or row.document.get("auto_last_at") != claimed_at
+                    or _attempts(row) != attempts + 1):
+                return
+            if _unstarted_auto_claim(row):
+                conn.execute(f"UPDATE resumable_subagents SET record_json=json_remove({sql}, '$.auto_claim'), "
+                             "state='resumable' WHERE subagent_id=?", (*params, subagent_id))
+            elif (kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT)
+                  and row.state in (SubagentState.STOPPED, SubagentState.SUPERSEDED)):
+                _refund(conn, subagent_id)
+        self._subagent_write(_do)
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion],
                             now: Optional[float] = None) -> GiveUpOutcome:

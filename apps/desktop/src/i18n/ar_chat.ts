@@ -476,6 +476,7 @@ export const arChat = {
     newChatsProfile: name => `المحادثات الجديدة تستخدم ${name}`,
     setProfileFailed: 'فشل ضبط الملف الشخصي',
     sttDisabled: 'تحويل الكلام إلى نص معطل',
+    sttCheckFailed: 'تعذر التحقق مما إذا كان تحويل الكلام إلى نص مفعّلًا لهذا الوكيل. حاول مرة أخرى.',
     stopFailed: 'فشل الإيقاف',
     stopRetry: 'إعادة المحاولة',
     regenerateFailed: 'فشلت إعادة التوليد',

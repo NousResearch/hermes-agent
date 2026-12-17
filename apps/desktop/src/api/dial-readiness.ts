@@ -2,7 +2,7 @@
 // ready at once; a public dial is ready at the first `gateway.ready` its own socket delivers. The
 // gate owns each dial's settle, its timeout, the `open` it holds back from state subscribers, and
 // a request's cancellable wait; HermesGateway connects it to its transport events.
-import type { ConnectionState } from '@hermes/shared'
+import { type ConnectionState, GatewayTransportError } from '@hermes/shared'
 
 import { TimeoutError } from '@/lib/with-timeout'
 
@@ -53,7 +53,7 @@ export function remainingRequestBudget(deadline: number, signal?: AbortSignal): 
   if (deadline === Number.POSITIVE_INFINITY) { return 0 }
   const remaining = deadline - Date.now()
 
-  if (remaining <= 0) { throw new Error('Hermes gateway request timed out') }
+  if (remaining <= 0) { throw new GatewayTransportError('no_reply', 'Hermes gateway request timed out') }
 
   return remaining
 }
@@ -109,9 +109,12 @@ export class DialReadiness {
    *  connection, as the transport does. */
   fail(closeDetail?: string): void {
     const dial = this.dial
-    const base = dial.opened ? 'Hermes gateway connection closed before protocol readiness' : GATEWAY_NOT_CONNECTED_MESSAGE
 
-    this.settle(dial, new Error(closeDetail ? `${base} (${closeDetail})` : base))
+    const [kind, base] = dial.opened
+      ? (['unreachable', 'Hermes gateway connection closed before protocol readiness'] as const)
+      : (['not_connected', GATEWAY_NOT_CONNECTED_MESSAGE] as const)
+
+    this.settle(dial, new GatewayTransportError(kind, closeDetail ? `${base} (${closeDetail})` : base))
   }
 
   /** Fail the dial `promise` belongs to (a connect() whose transport rejected). */

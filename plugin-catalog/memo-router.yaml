@@ -1,32 +1,33 @@
 name: memo-router
 repo: https://github.com/Gens-ai/hermes-memo-router
-sha: e4b6b350da90eb2a598d67f6936d0d53ad4e67a7
+sha: 1725452b0f9beb5c5cc02d379c2e4907ea08f350
 description: >-
   You say "memo" in a sentence and the thing you said ends up in the note file
-  you already keep. Two hooks watch every incoming message, classify it against
-  the markdown files that already exist in your notes directory, and ask once
-  before writing, with the destination shown up front. Reply yes, no, or name a
-  different category. The filing instruction is stripped, so the file gets the
+  you already keep. One hook watches the messages you send, classifies them
+  against the markdown files that already exist in your notes directory, and
+  asks once before writing, with the destination shown up front. Reply yes, no,
+  or name a different category. The filing instruction is stripped, so the file gets the
   memo and not the sentence you said to a robot. Ships a plain-markdown backend
   and an Obsidian vault backend behind one interface, so a new destination needs
   no change to the classification or trigger logic. Disclosure: reads and
   appends markdown inside the notes directory you configure, which is outside
   the plugin's own data directory, with every write gated on containment, the
-  Hermes home and Hermes's own write denylist. Consumes an admitted gateway
-  message to run the confirmation itself and injects turn context through its
-  two hooks, and spends one extra host LLM call per classified message, which
-  you can switch off or limit to messages that say the keyword. No network
-  calls, no subprocesses, no credentials held, no telemetry.
+  Hermes home and Hermes's own write denylist. Injects turn context through
+  one pre_llm_call hook and registers no gateway-inbound hook, so it cannot
+  consume, drop or rewrite a message and nothing runs before the gateway has
+  authorized the sender. Spends one extra host LLM call per classified
+  message, which you can switch off or limit to messages that say the
+  keyword. Stores nothing of its own. No network calls, no subprocesses, no
+  credentials held, no telemetry.
 maintainer: Joe-Kneeland
 tier: community
 category: memory
-requires_hermes: ">=0.21.6"
-version: "0.5.0"
+requires_hermes: ">=0.21.5"
+version: "0.6.0"
 capabilities:
   provides_tools:
     - memo_route
   provides_hooks:
-    - post_gateway_admission
     - pre_llm_call
   provides_middleware: []
   requires_env: []

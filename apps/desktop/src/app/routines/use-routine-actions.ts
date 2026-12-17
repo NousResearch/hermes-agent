@@ -3,7 +3,6 @@ import { useEffect, useState } from 'react'
 
 import { cancelCronJobRun, type CronJob, pauseCronJob, resumeCronJob, triggerCronJob } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { $cronJobs } from '@/store/cron'
 import { notify, notifyError } from '@/store/notifications'
 
 import { truncateText } from '../cron/job-state'
@@ -12,8 +11,7 @@ import {
   answerManualRun,
   beginManualRun,
   manualRunKey,
-  settleManualRun,
-  settleManualRunIfSeen
+  settleManualRun
 } from '../cron/manual-run'
 import { jobRunInFlight } from '../cron/run-control'
 import { useCronTriggerController } from '../cron/use-cron-trigger-controller'
@@ -100,8 +98,8 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
         () => {
           beginManualRun(key, requestedAt)
 
-          // The answer is recorded even when this surface has closed or its scope moved on: the click
-          // stays pending (per machine + agent) until its own run shows up in the history.
+          // The answer (which run was this click's) is recorded even when this surface has closed or
+          // its scope moved on, so a remounted history still labels that row.
           return mutate(async () => {
             const response = await triggerCronJob(job.id, scopeFor(job))
             answerManualRun(key, requestedAt, response)
@@ -112,21 +110,18 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
         () => notify({ kind: 'info', title: c.triggerNow, message: title(job) })
       )
 
-      // A finished one-shot can remove itself: with no routine left there is no history to wait on.
-      if (!$cronJobs.get().some(candidate => routineManualRunKey(source, candidate) === key)) {
-        settleManualRun(key, requestedAt)
-      }
-
       // A surface that closed meanwhile says nothing more about it.
       if (triggerControllerRef.current === controller && run.started && run.value) {
         notify({ kind: 'success', title: c.triggered, message: title(job) })
       }
     } catch (err) {
-      settleManualRun(key, requestedAt)
-
       if (triggerControllerRef.current === controller) {
         notifyError(err, c.failedTrigger)
       }
+    } finally {
+      // The request is over: a run still going shows in the job's ledger (`live_execution`), which
+      // keeps the routine live without waiting on a history row nothing may ever read.
+      settleManualRun(key, requestedAt)
     }
   }
 
@@ -172,17 +167,10 @@ export function useRoutineActions(source: RoutineSource): RoutineActions {
     }
   }
 
-  // A click is pending until the run its trigger named is in the job's ledger or history; a run the
-  // scheduler fired (moments before or after the click) never settles it.
+  // A click is pending while its trigger is out, on every surface of this window.
   const manualPending = (job: CronJob) => manualRuns.has(manualKey(job))
   const isLive = (job: CronJob) => jobRunInFlight(job) || triggering.has(routineKey(job)) || manualPending(job)
   const anyLive = source.jobs.some(isLive) || stopping.size > 0
-
-  useEffect(() => {
-    for (const job of source.jobs) {
-      settleManualRunIfSeen(routineManualRunKey(source, job), [job.latest_execution?.id, job.live_execution?.id])
-    }
-  }, [manualRuns, source])
 
   // While anything runs here, re-read until it settles; the backend's own events refresh the rest.
   useEffect(() => {

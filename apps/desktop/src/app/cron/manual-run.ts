@@ -3,13 +3,15 @@ import { atom } from 'nanostores'
 /**
  * Which run a Run-now click produced. A gateway that names it answers the trigger with a top-level
  * `manual_execution_id`: the ledger attempt the click claimed, the same id its run-history row carries
- * as `cron_execution_id`. The click's pending state settles on that exact id, whatever state the row
- * is in by then (the trigger waits for the run, so it is usually already finished). Never on timing:
- * a scheduled run that started a moment before or after the click is not this click's run, and
- * neither is any row already in the history.
+ * as `cron_execution_id`. That id labels the click's own row; never timing (a scheduled run that
+ * started a moment before or after the click is not this click's run).
  *
- * Legacy fallback: a gateway that predates the field names no id, so the trigger's own answer is the
- * only evidence left and settles the click; no history row is labelled as this click's run.
+ * The click's pending (busy) state covers only the trigger request. The trigger waits for the run, so
+ * by its answer the run is finished or the job's ledger shows it live (`live_execution`), which keeps
+ * the routine busy on its own. Waiting for its history row instead left the click busy for good
+ * whenever that row was never read (history not open, or the run already behind the ledger's newest).
+ *
+ * Legacy fallback: a gateway that predates the field names no id; no history row is labelled.
  */
 export function manualExecutionId(response: unknown): null | string {
   if (!response || typeof response !== 'object') {
@@ -33,76 +35,38 @@ export function manualRunKey(scope: ManualRunScope, jobId: string): string {
 
 export interface ManualRun {
   requestedAt: number
-  /** undefined while the trigger is out; then the id the gateway named. */
-  executionId?: string
 }
 
-/** Clicks still waiting on their run, per machine + agent + routine. Module-level so a surface that
- *  remounts (or reconnects) while the trigger is out still learns which run was its own. */
+/** Clicks whose trigger is still out, per machine + agent + routine. Module-level so a surface that
+ *  remounts (or reconnects) while the trigger is out still shows the click as pending. */
 export const $manualRuns = atom<ReadonlyMap<string, ManualRun>>(new Map())
 
 /** Last click per routine in this window. null means the gateway supplied no run ID. */
 export const $manualRunIds = atom<ReadonlyMap<string, null | string>>(new Map())
 
-function setRun(key: string, run: ManualRun | null) {
-  const next = new Map($manualRuns.get())
-
-  if (run) {
-    next.set(key, run)
-  } else {
-    next.delete(key)
-  }
-
-  $manualRuns.set(next)
-}
-
 export function beginManualRun(key: string, requestedAt: number) {
-  setRun(key, { requestedAt })
+  $manualRuns.set(new Map($manualRuns.get()).set(key, { requestedAt }))
 }
 
-/** Record the trigger's answer for the click made at `requestedAt`; an answer naming no run is the
- *  legacy fallback and settles the click at once. */
+/** Record which run the trigger's answer for the click made at `requestedAt` named (null when an older
+ *  gateway named none). The click itself settles when its request ends (`settleManualRun`). */
 export function answerManualRun(key: string, requestedAt: number, response: unknown) {
   if ($manualRuns.get().get(key)?.requestedAt !== requestedAt) {
     return
   }
 
-  const executionId = manualExecutionId(response)
-
-  setRun(key, executionId ? { executionId, requestedAt } : null)
-  $manualRunIds.set(new Map($manualRunIds.get()).set(key, executionId))
+  $manualRunIds.set(new Map($manualRunIds.get()).set(key, manualExecutionId(response)))
 }
 
-/** Drop the click made at `requestedAt` (failed, timed out, or its run seen); a newer click survives. */
-export function settleManualRun(key: string, requestedAt?: number) {
-  const current = $manualRuns.get().get(key)
-
-  if (current && (requestedAt === undefined || current.requestedAt === requestedAt)) {
-    setRun(key, null)
-  }
-}
-
-/** Whether `ids` (run-history `cron_execution_id`s, or the job's ledger attempts) include the click's
- *  own run. Only an exact id counts; a click still waiting on its answer is never settled here. */
-export function manualRunSeen(run: ManualRun | undefined, ids: Iterable<null | string | undefined>): boolean {
-  if (!run?.executionId) {
-    return false
+/** Drop the click made at `requestedAt` once its request ended (answered, failed or timed out); a
+ *  newer click on the same routine survives. */
+export function settleManualRun(key: string, requestedAt: number) {
+  if ($manualRuns.get().get(key)?.requestedAt !== requestedAt) {
+    return
   }
 
-  for (const id of ids) {
-    if (id === run.executionId) {
-      return true
-    }
-  }
+  const next = new Map($manualRuns.get())
 
-  return false
-}
-
-/** Settle the click under `key` once one of `ids` is its run. */
-export function settleManualRunIfSeen(key: string, ids: Iterable<null | string | undefined>) {
-  const run = $manualRuns.get().get(key)
-
-  if (run && manualRunSeen(run, ids)) {
-    settleManualRun(key, run.requestedAt)
-  }
+  next.delete(key)
+  $manualRuns.set(next)
 }

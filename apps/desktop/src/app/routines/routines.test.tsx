@@ -558,9 +558,10 @@ describe('the run history', () => {
     expect(screen.getByText('Script exited 1')).toBeTruthy()
   })
 
-  it('keeps Run now pending past a scheduled run until its own named run is in the history', async () => {
-    const now = Date.now() / 1000
-    const scheduled = run('cron_job-brief_sched', { cron_execution_id: 'exec-sched', started_at: now })
+  // The trigger answers once its run is over; a scheduled run that finished since is the job's newest
+  // attempt, and the click's own row is not in the loaded history (older, or the history never opened).
+  async function answerRunNowBehindScheduledRun(history: ReturnType<typeof run>[]) {
+    const scheduled = run('cron_job-brief_sched', { cron_execution_id: 'exec-sched', started_at: Date.now() / 1000 })
     const trigger = deferred<CronJob>()
     api.getCronJobRuns.mockResolvedValue([scheduled])
     api.triggerCronJob.mockReturnValue(trigger.promise)
@@ -571,18 +572,24 @@ describe('the run history', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.actions.runNow }))
     await screen.findByRole('button', { name: en.cron.control.stop })
 
-    // A scheduled run that started within the same second finished and is the newest attempt; the
-    // click's own run (named by the trigger) is not in the history yet, so it is still pending.
     const sched = { ...brief, latest_execution: { id: 'exec-sched', status: 'completed' } } as CronJob
     api.getCronJobs.mockResolvedValue([sched, failing, paused])
+    api.getCronJobRuns.mockResolvedValue(history.length ? [...history, scheduled] : [scheduled])
     await act(async () => trigger.resolve({ ...sched, manual_execution_id: 'exec-manual' } as CronJob))
     await act(async () => notifyCronChanged())
-    expect(screen.getByRole('button', { name: en.cron.control.stop })).toBeTruthy()
+  }
 
-    // Its own run lands, already finished (a reconnect read): that exact row settles it and is labelled.
-    api.getCronJobRuns.mockResolvedValue([run('cron_job-brief_manual', { cron_execution_id: 'exec-manual' }), scheduled])
-    await act(async () => notifyCronChanged())
+  it('ends Run now with its trigger even when its own run never shows in the history', async () => {
+    await answerRunNowBehindScheduledRun([])
+
     await screen.findByRole('button', { name: copy.actions.runNow })
+    expect(screen.queryByRole('button', { name: en.cron.control.stop })).toBeNull()
+  })
+
+  it('labels only the run its trigger named', async () => {
+    await answerRunNowBehindScheduledRun([run('cron_job-brief_manual', { cron_execution_id: 'exec-manual' })])
+
+    await waitFor(() => expect(within(screen.getByRole('table')).getAllByRole('row')).toHaveLength(3))
     const [, mine, theirs] = within(screen.getByRole('table')).getAllByRole('row')
     expect(within(mine).getByText(copy.runNowRun, { exact: false })).toBeTruthy()
     expect(within(theirs).queryByText(copy.runNowRun, { exact: false })).toBeNull()

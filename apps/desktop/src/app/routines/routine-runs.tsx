@@ -8,7 +8,7 @@ import { type CronJob, getCronJobRuns, type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { $changeEventsAvailable, $cronChangeTick } from '@/store/live-sync'
 
-import { $manualRunIds, settleManualRunIfSeen } from '../cron/manual-run'
+import { $manualRunIds } from '../cron/manual-run'
 import { isCronRunRow, openCronRun, reconcileCronRunVerdicts } from '../cron/open-cron-run'
 import { PageCard, PageSection } from '../redesign/page-section'
 import { StatusLabel } from '../redesign/status-label'
@@ -84,14 +84,6 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
   const manualKey = routineManualRunKey(source, job)
   // The run this window's last Run now produced, by the id its trigger named (none on older gateways).
   const manualRunId = useStore($manualRunIds).get(manualKey)
-
-  // A pending Run now settles on its own run's row, finished or not; any other row (a scheduled run,
-  // an older attempt) leaves it pending.
-  useEffect(() => {
-    if (runs.data) {
-      settleManualRunIfSeen(manualKey, runs.data.map(run => run.cron_execution_id))
-    }
-  }, [manualKey, manualRunId, runs.data])
   const starting = live && !list.some(run => runChip(run, job) === 'running')
   // A full batch may have more behind it; a short one is the whole history.
   const more = list.length >= limit && limit < RUNS_CAP

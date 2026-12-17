@@ -449,18 +449,20 @@ def lost_turn_progress(conn, members, targets):
     thing stored after it. A finished turn lost only its commit or delivery: regenerating it would
     answer twice. A typed row (``display_kind``: the shutdown's failed-turn notice, a timeline card)
     is machinery, never the turn's answer, and so is the partial reply or interrupt banner the
-    interrupted agent closed its turn with (``finish_reason='interrupted'``)."""
+    interrupted agent closed its turn with (``finish_reason='interrupted'``). A reply hidden only until
+    its silence verdict settles (``pending_silence_turn``) is the answer."""
     ids = [i for row, payload in members for i in _turn_ids(row, payload)]
     marks = ','.join('?' * len(targets))
     first = conn.execute(f"SELECT MIN(id) FROM messages WHERE session_id IN ({marks}) AND role='user' "
                          f"AND platform_message_id IN ({','.join('?' * len(ids))})", (*targets, *ids)).fetchone()[0]
     if first is None:
         return False, False
-    last = conn.execute(f"SELECT role, tool_calls, content, display_kind, finish_reason FROM messages "
+    last = conn.execute(f"SELECT role, tool_calls, content, display_kind, display_metadata, finish_reason FROM messages "
                         f"WHERE session_id IN ({marks}) AND id > ? "
                         "AND role IN ('user','assistant','tool') ORDER BY id DESC LIMIT 1", (*targets, first)).fetchone()
+    held = last is not None and 'pending_silence_turn' in json.loads(last['display_metadata'] or '{}')
     finished = (last is not None and last['role'] == 'assistant' and not last['tool_calls']
-                and not last['display_kind'] and last['finish_reason'] != 'interrupted'
+                and (held or not last['display_kind']) and last['finish_reason'] != 'interrupted'
                 and bool((last['content'] or '').strip()))
     return True, finished
 

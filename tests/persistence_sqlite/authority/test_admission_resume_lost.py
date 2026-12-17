@@ -137,3 +137,22 @@ def test_a_lost_batch_resumes_as_the_one_execution_it_was_or_not_at_all(seeded):
         for fenced in (*batches["stopped"], *batches["answered"]):
             assert get(db, fenced)["status"] == "unknown"
         store.admissions.claim(epoch=epoch, session_id="lost", head=head, batch=(sibling,))
+
+
+def test_a_reply_held_for_its_silence_verdict_is_the_turns_answer(seeded):
+    """A local wake stores its final reply hidden until settlement decides whether it was silent."""
+    def seed(db, epoch):
+        db.create_session("s1", source="desktop")
+        lost = admit(db, "s1", "r1")["admission_id"]
+        claim(db, "s1")
+        db.append_message("s1", role="user", content="r1", platform_message_id=lost)
+        db.append_message("s1", role="assistant", content="All good.", display_kind="hidden",
+                          display_metadata={"pending_silence_turn": "t1", "silence_admission_id": lost})
+        return lost
+
+    _path, store, lost = seeded(seed)
+    db = BackendSeed(store)
+    epoch = begin_epoch(db, "owner-2")
+    recover(db, epoch)
+    assert store.admissions.resume_lost(epoch=epoch, cutoff=time.time() - 900, max_attempts=2) == []
+    assert get(db, lost)["status"] == "unknown"

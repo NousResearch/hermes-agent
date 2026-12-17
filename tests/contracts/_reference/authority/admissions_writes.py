@@ -38,7 +38,8 @@ def _lost_turn_progress(members: list, entries: list) -> tuple[bool, bool]:
         return False, False
     after = [entry.message for entry in entries[own[0] + 1:] if entry.message.role in ("user", "assistant", "tool")]
     last = after[-1] if after else None
-    finished = (last is not None and last.role == "assistant" and not last.tool_calls and not last.display_kind
+    held = last is not None and "pending_silence_turn" in (last.display_metadata or {})
+    finished = (last is not None and last.role == "assistant" and not last.tool_calls and (held or not last.display_kind)
                 and last.finish_reason != "interrupted"
                 and isinstance(last.content, str) and bool(last.content.strip()))
     return True, finished

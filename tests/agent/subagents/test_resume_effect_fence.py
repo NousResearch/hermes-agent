@@ -102,6 +102,22 @@ def test_resolution_is_for_one_attempt_not_all_future_writes(remote, first):
     assert not effect_fence.refusal("successor", "remote_submit", {"ticket": "T-1"})
 
 
+def test_reused_provider_id_and_unknown_result_cannot_hide_a_new_attempt(remote):
+    history = _killed_after_write()
+    history[-1]["_tool_call_uids"] = {"call_1": "first"}
+    first, = effect_fence.reconcile(SID, OWNER, SESSION, history)
+    assert effect_fence.approve(SID, OWNER, first["operation"])
+    history.append({"role": "tool", "tool_call_id": "call_1", "_tool_call_uid": "first", "content": "ok"})
+    history.extend(_killed_after_write())
+    history[-1]["_tool_call_uids"] = {"call_1": "second"}
+    history.append({"role": "tool", "tool_call_id": "call_1", "_tool_call_uid": "second",
+                    "effect_disposition": "unknown", "content": "no receipt"})
+    second, = effect_fence.reconcile(SID, OWNER, SESSION, history)
+    assert second["operation"] != first["operation"]
+    assert _call({"ticket": "T-1"})["status"] == "blocked"
+    assert remote["writes"] == 0
+
+
 def test_bridged_call_fenced_and_write_file_readback(remote, tmp_path):
     """The crash shape a real child leaves (probe: SIGKILL mid-tool): the deferred tool ran through the
     ``tool_call`` bridge, so the transcript names the wrapper; the fence binds the underlying call. ``write_file``

@@ -19,6 +19,7 @@ import random
 import threading
 import time
 from dataclasses import dataclass
+from agent.subagents.effect_fence import refusal as fenced_refusal
 from typing import Any, Callable, Optional
 
 from agent.display import (
@@ -711,10 +712,8 @@ def _dispatch_authorized_once(
         block_message, ref.args = resolve() if authorization_gate is None else authorization_gate.run(resolve)
         state.args = ref.args
     block_body = None if block_message is None else {"error": block_message}
-    if block_body is None:  # a resumed child's agent-loop and registry calls alike (agent/subagents/effect_fence.py)
-        from agent.subagents.effect_fence import refusal as fenced_refusal
-        if receipt := fenced_refusal(getattr(agent, "session_id", None), ref.name, ref.args):
-            block_body, block_error_type = json.loads(receipt), "effect_fence"
+    if block_body is None and (receipt := fenced_refusal(getattr(agent, "session_id", None), ref.name, ref.args)):
+        block_body, block_error_type = json.loads(receipt), "effect_fence"
 
     # Checked once, after plugin modify hooks (which may replace arguments) and
     # before guardrails or real dispatch: a copied compression marker in an

@@ -331,6 +331,14 @@ def _prepare_tool_result_metadata(sid: str, tool_call_id: str, name: str, args: 
     return {"tool_result_metadata": metadata} if metadata else {}
 
 
+def _mcp_app_view_ref(session: dict, tool_call_id: str):
+    if not str(tool_call_id or "").strip() or not session.get("session_key"):
+        return None
+    from tools.mcp import app_host
+
+    return app_host.view_ref(session["session_key"], tool_call_id)
+
+
 def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result: str):
     session = _sessions.get(sid)
     prepared = session.setdefault("tool_result_metadata", {}) if session is not None else {}
@@ -346,6 +354,8 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
         metadata = _prepare_tool_result_metadata(sid, tool_call_id, name, args, result).get("tool_result_metadata", {})
         prepared.pop(tool_call_id, None)
     payload.update(metadata)
+    if session is not None and (view := _mcp_app_view_ref(session, tool_call_id)) is not None:
+        payload["mcp_app"] = view  # the view's unguessable token: the Desktop renders it (methods_mcp_apps)
     started_at = session.setdefault("tool_started_at", {}).pop(tool_call_id, None) if session is not None else None
     duration_s = time.time() - started_at if started_at else None
     if duration_s is not None:
@@ -371,7 +381,7 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
         if session is not None:
             _cache_todo_state(session, todo_state)
     from agent.display import is_neutral_failure
-    if (_tool_progress_enabled(sid) or payload.get("inline_diff") or _tool_lifecycle_required_for_ui(name)
+    if (_tool_progress_enabled(sid) or payload.get("inline_diff") or payload.get("mcp_app") or _tool_lifecycle_required_for_ui(name)
             or is_todo_tool_name(name) or _connector_tool_lifecycle(name, args)
             or (_tool_result_needs_user(result) and not is_neutral_failure(name, result))):
         _emit_tool_lifecycle("tool.complete", sid, name, args, payload)

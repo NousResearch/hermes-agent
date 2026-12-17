@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.sqlite_safe_read import UntrackableConnectionError
 from persistence.core.errors import PersistenceError
 from persistence.housekeeping.maintenance import SessionChangeWindow, SessionFingerprint
@@ -97,7 +98,9 @@ def _read_session_window(
                 max_rows=max_rows, named_ids=tracked_ids, since_revision=since_revision,
                 max_outside=MAX_DELTA_SESSION_IDS, busy_timeout_s=busy_timeout_s,
             )
-    except (PersistenceError, UntrackableConnectionError, OSError, ValueError):  # unreadable, locked, foreign or unknown-provider store
+    # ConfigBackendUnavailable is a SystemExit: the reader loads the profile's config, and a backend that
+    # cannot serve it must read as unknown here, not end the shared watcher thread.
+    except (PersistenceError, UntrackableConnectionError, OSError, ValueError, ConfigBackendUnavailable):  # unreadable, locked, foreign or unknown-provider store, or no config backend
         return None
 
 

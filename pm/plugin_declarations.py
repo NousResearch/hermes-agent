@@ -338,14 +338,12 @@ _LOCK_ARTIFACTS = re.compile(r"^sdist = \{[^\n]*\}\n|^wheels = \[\n(?:[ \t][^\n]
 def _load_lock_graph(text: str) -> dict:
     """uv.lock's dependency graph: the document without its artifact URLs and hashes.
 
-    Pure-Python ``tomllib`` spends ~0.1 s (0.3 s on a 2 vCPU host) on the full megabyte-class lock,
-    and every launch's currency check walks it. Dropping the artifact entries first cuts that ~9x.
-    A lock the pattern does not fit (hand-edited, another writer) parses whole, as before.
+    Pure-Python ``tomllib`` spends ~0.2 s (0.3 s on a 2 vCPU host) on the full megabyte-class lock,
+    and every launch's currency check walks it. Dropping the artifact entries first cuts that ~10x.
+    Artifact entries the pattern does not match stay in the text; the closure never reads them. A
+    hand-written lock the pattern cuts mid-value fails to parse here, as a corrupt one does.
     """
-    try:
-        return tomllib.loads(_LOCK_ARTIFACTS.sub("", text))
-    except tomllib.TOMLDecodeError:
-        return tomllib.loads(text)
+    return tomllib.loads(_LOCK_ARTIFACTS.sub("", text))
 
 
 def _select_lock_root(packages: list, project_root: Path, canonicalize_name) -> dict | None:

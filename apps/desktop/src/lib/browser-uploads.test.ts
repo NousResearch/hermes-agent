@@ -60,6 +60,22 @@ describe('browser upload routing', () => {
     ])
   })
 
+  it.each([
+    ['video/mp4', 'mp4'],
+    ['video/x-m4v', 'm4v'],
+    ['video/x-ms-wmv', 'wmv'],
+    ['video/x-flv', 'flv']
+  ])('stages a MIME-only %s clip and refuses oversized clips before upload', async (type, extension) => {
+    const { desktop, uploads } = await onMini()
+    const file = new File(['movie'], 'clipboard', { type })
+    const path = await desktop.stageFileForAttach!(file)
+
+    expect(desktop.getStagedFileDisplayName?.(path)).toBe(`clipboard.${extension}`)
+    Object.defineProperty(file, 'size', { value: 64 * 1024 * 1024 + 1 })
+    await expect(desktop.stageFileForAttach!(file)).rejects.toThrow('64 MiB')
+    expect(uploads.map(url => url.pathname)).toEqual(['/api/relay/mini/api/chat/media-upload'])
+  })
+
   it('stages files on the gateway and profile that opened the picker', async () => {
     const { desktop, local, uploads } = await onMini()
     vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(function (this: HTMLInputElement) {

@@ -10,7 +10,6 @@ import {
   useRef
 } from 'react'
 
-import { clipboardMediaDrops } from '@/app/chat/hooks/use-composer-actions'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
@@ -865,12 +864,8 @@ export function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
-    const clips = onAttachDroppedItems ? clipboardMediaDrops(event.clipboardData) : []
-
-    if (clips.length > 0) {
+    if (handleFilePaste(event.clipboardData)) {
       event.preventDefault()
-      triggerHaptic('selection')
-      void onAttachDroppedItems?.(clips)
 
       return
     }
@@ -1396,9 +1391,14 @@ export function ChatBar({
     handleDragLeave,
     handleDragOver,
     handleDrop,
+    handleFilePaste,
     handleInputDragOver,
     handleInputDrop
-  } = useComposerDrop({ cwd, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId })
+  } = useComposerDrop({
+    cwd, inputDisabled, insertInlineRefs, onAttachDroppedItems, recordUndoPoint, requestMainFocus, sessionId,
+    queueEntryId: queueEdit?.entryId,
+    sessionKey: activeQueueSessionKey
+  })
 
   const {
     cancelDictation,

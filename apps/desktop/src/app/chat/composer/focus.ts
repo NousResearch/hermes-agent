@@ -16,6 +16,8 @@ import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
+import type { DroppedFile } from '../hooks/use-composer-actions'
+
 import { $floatingComposerOwner } from './floating-state'
 import type { InlineRefInput } from './inline-refs'
 import { placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
@@ -60,7 +62,14 @@ interface AttachImagesDetail {
   target: ComposerTarget
 }
 
+interface FilePasteDetail {
+  files: DroppedFile[]
+  handled: boolean
+  surfaceId: string
+}
+
 const FOCUS_EVENT = 'hermes:composer-focus'
+const FILE_PASTE_EVENT = 'hermes:composer-file-paste'
 const INSERT_EVENT = 'hermes:composer-insert'
 const INSERT_REPLY_EVENT = 'hermes:composer-insert-reply'
 const ATTACH_IMAGES_EVENT = 'hermes:composer-attach-images'
@@ -232,11 +241,8 @@ const dispatch = <T>(name: string, detail: T) => {
   window.setTimeout(() => window.dispatchEvent(new CustomEvent<T>(name, { detail })), 0)
 }
 
-/** Submit is the one bus mutation that must preserve the chat visible at click
- * time. Deferring it lets a parent click handler/tab reveal switch the active
- * keep-alive pane before subscribers run, so the task is dropped or claimed by
- * another composer. Other bus events intentionally defer for focus restoration.
- */
+/** A submit, file paste or first typed character belongs to the chat visible
+ * at the gesture. Other bus events intentionally defer for focus restoration. */
 const dispatchNow = <T>(name: string, detail: T) => {
   if (typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent<T>(name, { detail }))
@@ -509,6 +515,27 @@ export const requestComposerAttachImages = (
 
 export const onComposerAttachImagesRequest = (handler: (detail: AttachImagesDetail) => void) =>
   subscribe<AttachImagesDetail>(ATTACH_IMAGES_EVENT, handler)
+
+/** Pin the visible editor before a tab or session change can redirect the batch. */
+export function requestComposerFilePaste(files: DroppedFile[]): boolean {
+  const surfaceId = getVisibleComposerSurfaceId(resolveActive('insert'))
+
+  if (!surfaceId) {
+    return false
+  }
+
+  const detail = { files, handled: false, surfaceId }
+  dispatchNow<FilePasteDetail>(FILE_PASTE_EVENT, detail)
+
+  return detail.handled
+}
+
+export const onComposerFilePaste = (surfaceId: string, paste: (files: DroppedFile[]) => boolean) =>
+  subscribe<FilePasteDetail>(FILE_PASTE_EVENT, detail => {
+    if (!detail.handled && detail.surfaceId === surfaceId) {
+      detail.handled = paste(detail.files)
+    }
+  })
 
 /** Insert typed ref chips (carrying a display label) into a composer — the
  * structured cousin of {@link requestComposerInsert}, used for session links. */

@@ -807,36 +807,48 @@ export const requestComposerDictation = (target: ComposerTarget | 'active' = 'ac
 export const onComposerDictationRequest = (handler: (target: ComposerTarget) => void) =>
   subscribe<{ target: ComposerTarget }>(DICTATION_EVENT, ({ target }) => handler(target))
 
+/** Mounted composer surfaces that are actually visible to the user (neither in an
+ *  inactive keep-alive tab nor hidden beneath a route cover such as Library/Settings). */
+const visibleModelMenuSurfaces = (): HTMLElement[] =>
+  typeof document === 'undefined'
+    ? []
+    : queryAllVisible<HTMLElement>('[data-composer-target]').filter(el => !el.closest('[data-route-covered]'))
+
 /** The chat surface inside the zone the pointer is over, if any. Mirrors the
  *  tab verbs' hover-first targeting (`tabTargetGroupId`, #74447): the model
  *  hotkey lands in the pane you're pointing at without clicking into it first.
- *  Hidden keep-alive tabs are skipped like every document-wide lookup. */
-const composerTargetInHoveredZone = (): ComposerTarget | null => {
+ *  Hidden keep-alive tabs and route-covered surfaces are skipped. */
+const composerTargetInHoveredZone = (surfaces: readonly HTMLElement[]): ComposerTarget | null => {
   const zone = $hoveredTreeGroup.get()
 
-  if (!zone || typeof document === 'undefined') {
+  if (!zone) {
     return null
   }
 
-  const surface = queryAllVisible<HTMLElement>('[data-composer-target]').find(
-    el => el.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup === zone
-  )
+  const surface = surfaces.find(el => el.closest<HTMLElement>('[data-tree-group]')?.dataset.treeGroup === zone)
 
   return (surface?.dataset.composerTarget as ComposerTarget | undefined) ?? null
 }
 
 /** Toggle ONE composer's model menu — the `composer.modelPicker` hotkey.
  *  Targets the pane under the pointer first (the tab-verb convention), then
- *  the active composer. Returns false when no chat surface is on screen at
- *  all (settings, profiles…), so the caller can fall back to the full
- *  model-picker dialog instead of dispatching into the void. */
+ *  the active visible composer. Returns false when no visible chat surface is
+ *  on screen (settings, library, profiles…), so the caller can fall back to the
+ *  full model-picker dialog instead of dispatching into a hidden pill. */
 export const requestModelMenuToggle = (): boolean => {
-  if (typeof document !== 'undefined' && !queryVisible('[data-composer-target]')) {
+  const surfaces = visibleModelMenuSurfaces()
+
+  if (typeof document !== 'undefined' && surfaces.length === 0) {
     return false
   }
 
+  const hovered = composerTargetInHoveredZone(surfaces)
+  const active = resolveActive('modelMenu')
+  const activeVisible = surfaces.some(el => el.dataset.composerTarget === active)
+  const fallback = (surfaces[0]?.dataset.composerTarget as ComposerTarget | undefined) ?? active
+
   dispatch<{ target: ComposerTarget }>(MODEL_MENU_EVENT, {
-    target: composerTargetInHoveredZone() ?? resolveActive('modelMenu')
+    target: hovered ?? (activeVisible ? active : fallback)
   })
 
   return true

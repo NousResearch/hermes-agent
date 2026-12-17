@@ -131,6 +131,26 @@ def render_persistent_instructions(template: str, kwargs: dict[str, Any]) -> str
             .replace("{{ async_message_tool }}", async_tool))
 
 
+# A sentence that points the model at Codex's hosted ``clock`` tool.
+_CLOCK_SENTENCE = re.compile(r"[^.!?\n<>]*clock\.curr_time[^.!?\n<>]*[.!?]?")
+
+
+def _clock_wording(text: str, kwargs: dict[str, Any]) -> str:
+    """An update as it is first sent in a request that carries no hosted ``clock`` tool: a sentence that
+    names ``clock.curr_time`` says to run ``date -u`` when the request has a terminal tool, and goes when
+    it has none. Decided once, when the update enters the ledger; replays send the stored text."""
+    if "clock.curr_time" not in text or any(
+            isinstance(tool, dict) and tool.get("type") == "clock" for tool in kwargs.get("tools") or ()):
+        return text
+    terminal = "terminal" in _tool_names(kwargs)
+
+    def reword(match: re.Match) -> str:
+        if not terminal:
+            return ""
+        return match.group(0).replace("use clock.curr_time", "run `date -u`").replace("clock.curr_time", "`date -u`")
+    return _CLOCK_SENTENCE.sub(reword, text)
+
+
 def persistent_turn_eligible(agent: Any, model: Any) -> bool:
     """Direct ChatGPT/Codex OAuth on the official backend with GPT-6.3 Astra (incl. ``-900k``)."""
     from agent.codex_headers import is_official_codex_base_url
@@ -353,7 +373,8 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
         if state.ledger and anchor < state.ledger[-1].anchor:
             anchor = len(base)
         span = min(anchor + 1, len(base))
-        state.ledger.append(_Ledger(anchor, _hash(base[:span]), [_developer(text) for text in updates], span))
+        rendered = [_developer(_clock_wording(text, api_kwargs)) for text in updates]
+        state.ledger.append(_Ledger(anchor, _hash(base[:span]), rendered, span))
         if unsent is not None:  # until the endpoint answers, a refusal can take these updates back
             setattr(agent, UNSENT_ATTR, unsent)
 

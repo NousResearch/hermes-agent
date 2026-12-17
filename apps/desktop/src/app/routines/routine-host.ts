@@ -4,7 +4,14 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 
 import type { DesktopAgentRoster, DesktopConnectionsRegistry } from '@/global'
-import { type CronDeliveryTarget, type CronJob, getGlobalModelOptions, getOwnerCronDeliveryTargets, getSkills, type SkillInfo } from '@/hermes'
+import {
+  type CronDeliveryTarget,
+  type CronJob,
+  getGlobalModelOptions,
+  getOwnerCronDeliveryTargets,
+  getSkills,
+  type SkillInfo
+} from '@/hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
 
@@ -14,7 +21,7 @@ import { cronModelChoiceValue, parseCronModelChoiceValue } from '../cron/cron-jo
 import { MODEL_DEFAULT, type RoutineDraft } from './routine-draft'
 import { agentChatTarget, deliveryTargets } from './routine-model'
 
-// "Run on": the machine a routine runs on. The sheet's own machine is `connectionId: null`; another is
+// "Run on": the machine a routine runs on. The sheet's origin machine is `connectionId: null`; another is
 // a saved connection the app is already signed in to (the fleet roster lists it reachable and not
 // waiting on a sign-in). Choosing another machine never moves anything: a new routine is created
 // there, and an existing one is copied there as a separate, paused routine. What the routine relies
@@ -22,11 +29,14 @@ import { agentChatTarget, deliveryTargets } from './routine-model'
 // until each gap is corrected by hand: nothing local-only is carried over or dropped silently.
 
 export interface RunOnChoice {
-  /** null: the machine the Routines page is showing. */
+  /** null: the machine the sheet opened on (its origin), even after the window moves elsewhere. */
   connectionId: null | string
   label: string
   /** That machine's agents, by profile name. */
   profiles: string[]
+  /** The chosen machine no longer answers (signed out, unreachable or removed). Kept so the sheet
+   *  still names it; Save is blocked while it is chosen. */
+  unavailable?: boolean
 }
 
 function machineLabel(
@@ -41,43 +51,109 @@ function machineLabel(
   )
 }
 
-/** The window's machine first, then every other machine the app is signed in to that answers and
- *  lists an agent. Nothing to choose (one entry) when there is no other such machine. */
+/** Every label the registry and roster know right now, by connection id: remembered so a machine
+ *  that disappears keeps its own name instead of borrowing another's. */
+export function knownMachineLabels(
+  roster: DesktopAgentRoster | null,
+  registry: DesktopConnectionsRegistry | null
+): Record<string, string> {
+  const labels: Record<string, string> = {}
+
+  for (const source of roster?.sources ?? []) {
+    if (source.label) {
+      labels[source.connectionId] = source.label
+    }
+  }
+
+  for (const row of registry?.connections ?? []) {
+    if (row.label) {
+      labels[row.id] = row.label
+    }
+  }
+
+  return labels
+}
+
+const profilesOn = (roster: DesktopAgentRoster | null, connectionId: null | string) =>
+  (roster?.agents ?? [])
+    .filter(agent => agent.connectionId === connectionId && agent.reachable !== false)
+    .map(agent => agent.profile)
+
+/** The origin machine first, then every other machine the app is signed in to that answers and lists
+ *  an agent, then the pinned choice when it no longer qualifies (marked unavailable, under its own
+ *  name). A label never falls back to the window's: only an unknown origin reads as `windowLabel`. */
 export function runOnChoices(
   roster: DesktopAgentRoster | null,
   registry: DesktopConnectionsRegistry | null,
-  windowId: null | string,
-  windowLabel: string
+  originId: null | string,
+  windowLabel: string,
+  pinned: null | string = null,
+  remembered: Readonly<Record<string, string>> = {}
 ): RunOnChoice[] {
+  const labelOf = (id: null | string) => machineLabel(id, roster, registry) || (id === null ? '' : remembered[id] || '')
+
   const own: RunOnChoice = {
     connectionId: null,
-    label: machineLabel(windowId, roster, registry) || windowLabel,
-    profiles: []
+    label: labelOf(originId) || (originId === null || originId === 'local' ? windowLabel : originId),
+    profiles: originId === null ? [] : profilesOn(roster, originId)
   }
 
   const others = (roster?.sources ?? [])
-    .filter(source => source.connectionId !== windowId && source.reachable && !source.needsSignIn)
+    .filter(source => source.connectionId !== originId && source.reachable && !source.needsSignIn)
     .map(source => ({
       connectionId: source.connectionId,
-      label: machineLabel(source.connectionId, roster, registry) || source.connectionId,
-      profiles: (roster?.agents ?? [])
-        .filter(agent => agent.connectionId === source.connectionId && agent.reachable !== false)
-        .map(agent => agent.profile)
+      label: labelOf(source.connectionId) || source.connectionId,
+      profiles: profilesOn(roster, source.connectionId)
     }))
     .filter(choice => choice.profiles.length > 0)
 
-  return [own, ...others]
+  const lost =
+    pinned !== null && !others.some(choice => choice.connectionId === pinned)
+      ? [{ connectionId: pinned, label: labelOf(pinned) || pinned, profiles: [], unavailable: true }]
+      : []
+
+  return [own, ...others, ...lost]
 }
 
-export function useRunOnChoices(windowLabel: string): RunOnChoice[] {
+/** The machine the window showed when the sheet opened: the first one it resolves to, kept while the
+ *  window switches elsewhere, so "this machine" keeps meaning the one the routine came from. */
+function usePinnedOrigin(windowId: null | string): null | string {
+  const [origin, setOrigin] = useState(windowId)
+
+  if (origin === null && windowId !== null) {
+    setOrigin(windowId)
+  }
+
+  return origin ?? windowId
+}
+
+function useRememberedLabels(roster: DesktopAgentRoster | null, registry: DesktopConnectionsRegistry | null) {
+  const [remembered, setRemembered] = useState<Record<string, string>>(() => knownMachineLabels(roster, registry))
+
+  useEffect(() => setRemembered(prev => ({ ...prev, ...knownMachineLabels(roster, registry) })), [registry, roster])
+
+  return remembered
+}
+
+export function useRunOnChoices(
+  windowLabel: string,
+  pinned: null | string = null
+): { choices: RunOnChoice[]; origin: null | string; windowId: null | string } {
   const roster = useStore($fleetRoster)
   const registry = useStore($connectionsRegistry)
   const windowId = useSimplifiedOwner()
+  const origin = usePinnedOrigin(windowId)
+  const remembered = useRememberedLabels(roster, registry)
 
   // The roster is read on demand, never on a timer: opening the sheet asks (throttled) for a fresh one.
   useEffect(() => void refreshFleetRoster(), [])
 
-  return useMemo(() => runOnChoices(roster, registry, windowId, windowLabel), [registry, roster, windowId, windowLabel])
+  const choices = useMemo(
+    () => runOnChoices(roster, registry, origin, windowLabel, pinned, remembered),
+    [origin, pinned, registry, remembered, roster, windowLabel]
+  )
+
+  return { choices, origin, windowId }
 }
 
 /** The agent a routine gets on another machine: the same name when that machine has it, else its
@@ -101,6 +177,8 @@ export function localOnlyOf(job: CronJob | null): LocalOnly {
 }
 
 export interface HostGaps {
+  /** The routine's agent, when the machine does not list it. */
+  profile: null | string
   /** The pinned model, when the machine's signed-in providers do not offer it. */
   model: null | string
   skills: string[]
@@ -109,6 +187,8 @@ export interface HostGaps {
 }
 
 export interface HostFacts {
+  /** The machine's agents; absent when not checked. */
+  profiles?: readonly string[]
   models?: ModelOptionsResult
   skills?: SkillInfo[]
   targets?: CronDeliveryTarget[]
@@ -120,9 +200,12 @@ export function hostGaps(draft: RoutineDraft, facts: HostFacts, localOnly: Local
 
   const modelOffered =
     draft.model === MODEL_DEFAULT ||
-    offered.some(provider => (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === draft.model))
+    offered.some(provider =>
+      (provider.models ?? []).some(model => cronModelChoiceValue(provider.slug, model) === draft.model)
+    )
 
-  const skillNames = new Set((facts.skills ?? []).map(skill => skill.name))
+  // A skill turned off there does not run there.
+  const skillNames = new Set((facts.skills ?? []).filter(skill => skill.enabled !== false).map(skill => skill.name))
   const ready = new Set((facts.targets ?? []).filter(target => target.home_target_set).map(target => target.id))
 
   return {
@@ -133,6 +216,7 @@ export function hostGaps(draft: RoutineDraft, facts: HostFacts, localOnly: Local
     }),
     localOnly: Boolean(localOnly.workdir || localOnly.chained.length),
     model: modelOffered ? null : modelName(draft.model),
+    profile: facts.profiles && !facts.profiles.includes(draft.profile) ? draft.profile : null,
     skills: draft.skills.filter(skill => !skillNames.has(skill))
   }
 }
@@ -145,7 +229,7 @@ function modelName(value: string): string {
 }
 
 export function hasGaps(gaps: HostGaps): boolean {
-  return Boolean(gaps.model || gaps.skills.length || gaps.channels.length || gaps.localOnly)
+  return Boolean(gaps.profile || gaps.model || gaps.skills.length || gaps.channels.length || gaps.localOnly)
 }
 
 export type HostCheck =
@@ -154,7 +238,29 @@ export type HostCheck =
   | { state: 'failed'; retry: () => void }
   | { state: 'checked'; gaps: HostGaps }
 
-const scopeOf = (draft: RoutineDraft) => ({ connectionId: draft.connectionId, profile: draft.profile })
+/** Where a draft actually goes: its chosen machine, else the origin. `here` only while the origin is
+ *  still the window's machine; once the window moves, the origin is checked like any other machine. */
+export interface HostTarget {
+  connectionId: null | string
+  here: boolean
+  /** The target's agents when known (the profile gap), else null. */
+  profiles: null | readonly string[]
+}
+
+export function hostTarget(
+  draft: Pick<RoutineDraft, 'connectionId'>,
+  origin: null | string,
+  windowId: null | string,
+  host: RunOnChoice | undefined
+): HostTarget {
+  if (draft.connectionId !== null) {
+    return { connectionId: draft.connectionId, here: false, profiles: host?.profiles ?? [] }
+  }
+
+  const moved = origin !== null && origin !== windowId
+
+  return { connectionId: origin, here: !moved, profiles: moved && host?.profiles.length ? host.profiles : null }
+}
 
 /** The model catalog of the agent a routine runs as, on the machine it runs on. */
 export function hostModelsQuery(connectionId: null | string, profile: string) {
@@ -164,28 +270,45 @@ export function hostModelsQuery(connectionId: null | string, profile: string) {
   }
 }
 
-/** Asks the chosen machine what it has, only for what the routine relies on. `here` for the sheet's
- *  own machine: its routines save exactly as before. */
-export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly): HostCheck {
-  const remote = draft.connectionId !== null
-  const scope = scopeOf(draft)
+interface Asked {
+  isError: boolean
+  isFetching: boolean
+  isPending: boolean
+  refetch: () => unknown
+}
+
+/** A check authorizes only from settled answers: a failed one (stale data or not) fails, and one still
+ *  loading or refreshing is checking, never its previous answer. */
+export function askedState(asked: readonly Asked[]): 'checking' | 'failed' | 'settled' {
+  if (asked.some(query => query.isError)) {
+    return 'failed'
+  }
+
+  return asked.some(query => query.isPending || query.isFetching) ? 'checking' : 'settled'
+}
+
+/** Asks the target machine what it has, only for what the routine relies on. `here` for the sheet's
+ *  own machine while the window still shows it: its routines save exactly as before. */
+export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly, target: HostTarget): HostCheck {
+  const remote = !target.here
+  const scope = { connectionId: target.connectionId, profile: draft.profile }
   const needsModel = remote && draft.model !== MODEL_DEFAULT
   const needsSkills = remote && draft.skills.length > 0
   const needsTargets = remote && deliveryTargets(draft.deliver).length > 0
 
-  const models = useQuery({ ...hostModelsQuery(draft.connectionId, draft.profile), enabled: needsModel })
+  const models = useQuery({ ...hostModelsQuery(target.connectionId, draft.profile), enabled: needsModel })
 
   const skills = useQuery({
     enabled: needsSkills,
     queryFn: () => getSkills(scope),
-    queryKey: ['routine-host-skills', draft.connectionId ?? '', draft.profile]
+    queryKey: ['routine-host-skills', target.connectionId ?? '', draft.profile]
   })
 
   // The same key the delivery field reads, so the two share one answer.
   const targets = useQuery({
     enabled: needsTargets,
     queryFn: () => getOwnerCronDeliveryTargets(scope),
-    queryKey: ['cron-delivery-targets', draft.connectionId ?? '', draft.profile]
+    queryKey: ['cron-delivery-targets', target.connectionId ?? '', draft.profile]
   })
 
   if (!remote) {
@@ -193,21 +316,27 @@ export function useHostCheck(draft: RoutineDraft, localOnly: LocalOnly): HostChe
   }
 
   const asked = [needsModel && models, needsSkills && skills, needsTargets && targets].filter(query => query !== false)
-  const failed = asked.filter(query => query.isError)
+  const state = askedState(asked)
 
-  if (failed.length) {
-    return { retry: () => failed.forEach(query => void query.refetch()), state: 'failed' }
+  if (state === 'failed') {
+    return { retry: () => asked.filter(query => query.isError).forEach(query => void query.refetch()), state: 'failed' }
   }
 
-  if (asked.some(query => query.isPending)) {
+  if (state === 'checking') {
     return { state: 'checking' }
   }
 
-  return {
-    gaps: hostGaps(draft, { models: models.data, skills: skills.data, targets: targets.data }, localOnly),
-    state: 'checked'
+  const facts = {
+    models: models.data,
+    profiles: target.profiles ?? undefined,
+    skills: skills.data,
+    targets: targets.data
   }
+
+  return { gaps: hostGaps(draft, facts, draft.connectionId === null ? NO_LOCAL_ONLY : localOnly), state: 'checked' }
 }
+
+const NO_LOCAL_ONLY: LocalOnly = { chained: [], workdir: null }
 
 /** Save goes ahead only on the sheet's own machine or once the chosen one has answered with no gaps. */
 export function hostBlocksSave(check: HostCheck): boolean {
@@ -217,8 +346,14 @@ export function hostBlocksSave(check: HostCheck): boolean {
 export interface RunOn {
   choices: RunOnChoice[]
   check: HostCheck
-  /** The chosen machine (the sheet's own when none is). */
+  /** The chosen machine; the origin's choice when none is. Never another machine's: a chosen machine
+   *  that disappears stays here, marked unavailable. */
   host: RunOnChoice | undefined
+  /** The machine the sheet opened on (what `connectionId: null` means), kept when the window switches.
+   *  Send it as the request pin; never resolve null from the window at submit time. */
+  origin: null | string
+  /** The chosen machine no longer answers. Folded into `blocked`. */
+  unavailable: boolean
   /** Editing with another machine chosen: saving makes a paused copy there. */
   copying: boolean
   blocked: boolean
@@ -226,30 +361,41 @@ export interface RunOn {
   dropLocalOnly: () => void
 }
 
-/** Run on for one sheet: the choices, the chosen machine's check, and picking (which moves the draft's
- *  agent to one that machine has, and back to the sheet's own agent on this machine). */
+/** Run on for one sheet: the choices, the target machine's check, and picking (which moves the draft's
+ *  agent to one that machine has, and back to the sheet's own agent on the origin). Dropping what only
+ *  the origin has applies to the machine it was dropped for: choosing another machine brings it back. */
 export function useRunOn(
   job: CronJob | null,
   draft: RoutineDraft,
   set: (patch: Partial<RoutineDraft>) => void,
   windowLabel: string
 ): RunOn {
-  const choices = useRunOnChoices(windowLabel)
+  const { choices, origin, windowId } = useRunOnChoices(windowLabel, draft.connectionId)
   const [homeProfile] = useState(draft.profile)
-  const [localOnly, setLocalOnly] = useState(() => localOnlyOf(job))
-  const check = useHostCheck(draft, localOnly)
+  const [droppedFor, setDroppedFor] = useState<{ on: null | string } | null>(null)
+
+  if (droppedFor && droppedFor.on !== draft.connectionId) {
+    setDroppedFor(null)
+  }
+
+  const localOnly = useMemo(() => (droppedFor ? NO_LOCAL_ONLY : localOnlyOf(job)), [droppedFor, job])
+  const host = choices.find(choice => choice.connectionId === draft.connectionId) ?? choices[0]
+  const unavailable = Boolean(host?.unavailable)
+  const check = useHostCheck(draft, localOnly, hostTarget(draft, origin, windowId, host))
 
   return {
-    blocked: hostBlocksSave(check),
+    blocked: unavailable || hostBlocksSave(check),
     check,
     choices,
     copying: Boolean(job) && draft.connectionId !== null,
-    dropLocalOnly: () => setLocalOnly({ chained: [], workdir: null }),
-    host: choices.find(choice => choice.connectionId === draft.connectionId) ?? choices[0],
+    dropLocalOnly: () => setDroppedFor({ on: draft.connectionId }),
+    host,
+    origin,
     pick: choice =>
       set({
         connectionId: choice.connectionId,
         profile: choice.connectionId === null ? homeProfile : agentOnHost(draft.profile, choice.profiles)
-      })
+      }),
+    unavailable
   }
 }

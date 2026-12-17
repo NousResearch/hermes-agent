@@ -182,7 +182,7 @@ async def background(connection, ref, params):
     holder = [None]
 
     def body():
-        from tui_gateway.methods_prompt import _final_response_text
+        from tui_gateway.methods_prompt import _side_result_text
         with _side_scope(authority, policy, task_id):
             agent = holder[0] = _side_agent(authority, policy, live, task_id)
             try:
@@ -191,7 +191,7 @@ async def background(connection, ref, params):
                 # AIAgent.close() is the owner boundary (memory, tool subprocesses, clients).
                 with contextlib.suppress(Exception):
                     agent.close()
-        return _final_response_text(result)
+        return _side_result_text(result)
 
     return _spawn(authority, ref, task_id, 'background.complete', body, holder=holder)
 

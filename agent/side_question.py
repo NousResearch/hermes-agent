@@ -21,6 +21,10 @@ SIDE_QUESTION_TASK = "side_question"
 # Fork path: the model may waste an iteration on a (denied) tool call first.
 _FORK_MAX_ITERATIONS = 3
 
+
+class SideQuestionFailed(RuntimeError):
+    """The fork's turn ended failed without raising; the message is the failure copy it produced."""
+
 # Fallback one-shot path: per-message and total character budgets.
 _PER_MESSAGE_CHAR_CAP = 2000
 _TRANSCRIPT_CHAR_BUDGET = 24000
@@ -123,6 +127,8 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
         result = fork.run_conversation(user_message=f"{_FORK_PROMPT}\n\nSide question: {question}",
                                        conversation_history=_digest_history(snapshot) if routed else snapshot)
         answer = (result or {}).get("final_response", "") or ""
+        if answer and (result or {}).get("failed"):
+            raise SideQuestionFailed(answer.strip())
         if not answer and result and result.get("error"):
             raise RuntimeError(str(result["error"]))
         return answer.strip()
@@ -150,8 +156,9 @@ def answer_side_question(
     timeout: float = 180.0, on_fork: Optional[Callable[[Any], None]] = None,
     should_stop: Optional[Callable[[], bool]] = None,
 ) -> str:
-    """Fork when ``parent_agent`` is live, else (or on empty answer / failure) the one-shot
-    digest. Raises on failure — callers surface the error on their own UI.
+    """Fork when ``parent_agent`` is live, else (or on an empty fork answer) the one-shot
+    digest. A fork that returns failure copy raises ``SideQuestionFailed`` (no fallback).
+    Raises on failure — callers surface the error on their own UI.
 
     ``on_fork`` receives the fork once built (and ``None`` after its teardown) so the caller can
     interrupt it; ``should_stop()`` true after the fork skips the one-shot fallback."""
@@ -166,6 +173,8 @@ def answer_side_question(
             if answer:
                 return answer
             logger.warning("/btw fork returned an empty answer; falling back to one-shot")
+        except SideQuestionFailed:
+            raise  # a failed turn is the answer to report, not an empty one to retry as a one-shot
         except Exception:
             logger.warning("/btw cache-parity fork failed; falling back to one-shot", exc_info=True)
     if should_stop is not None and should_stop():

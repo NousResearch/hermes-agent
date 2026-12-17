@@ -126,8 +126,8 @@ did not select it. In release mode a skipped required job **fails** the gate
   skip.
 - Jobs that need R2 read the secret into job `env` and skip their steps when
   it is empty (a job-level `if:` cannot read `secrets`). This applies to
-  `archive-inputs`, the `canary-release` R2 prune, and
-  `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
+  `archive-inputs`, the `canary-release` R2 prune, `deploy-site` →
+  `publish-catalogs-cdn`, and `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
   stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
   `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
@@ -553,7 +553,7 @@ merge:
 |---|---|---|
 | `js-autofix.yml`, **auto-fix lint issues & formatting** | `push: main` touching `*.js/cjs/mjs/ts/tsx` or npm manifests; `workflow_dispatch` | `generate-patch` (no write access) runs `oxlint --fix`. `apply-patch` (write access, never runs repo code) runs only when there are fixes. It pushes `bot/js-autofix` and opens an auto-merge PR. |
 | `archive-inputs.yml`, **Archive pinned PM inputs** | `push: main` on `pm/lock.json`, `pm/artifact-mirror.json`, `scripts/termux/runtime_libs.json`, its script, itself; `workflow_dispatch`; `workflow_call(sha)` | Verifies every pinned HTTP input and archives it to R2 (env `release-signing`). The archive step is skipped with a notice when R2 secrets are missing. |
-| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
+| `deploy-site.yml`, **Deploy Site** | `push: main` on `apps/docs/**`, `website/**`, `skills/**`, `optional-skills/**`, `plugin-catalog/**`, itself; `release: published`; `workflow_dispatch` (`skills_index_run_id`, `rebuild_skills_index`) | `deploy-docs` (GitHub Pages, upstream repo only) runs on every trigger. `publish-catalogs-cdn` (env `release-signing`, `main` only) then uploads the same `model-catalog.json`, `plugin-catalog.json`, `skills-index.json`, `plugin-stars.json` and `plugins.json` bytes to R2 under `catalogs/` and purges those CDN77 paths, so `https://hermes-assets.nousresearch.com/catalogs/<name>.json` follows Pages. `deploy-vercel` (Vercel hook) runs only on `release` or dispatch, **not** on path pushes. Shared `pages` group, queued. |
 | `deploy-docs-vercel.yml`, **Deploy Docs (Vercel)** | `push: main` on `apps/docs/**`, itself; `workflow_dispatch` | Upstream `main` only (a branch dispatch is skipped before it can take the concurrency slot). Uploads `apps/docs` (no Git history, so no page dates) as the `hermes-docs` production deployment (`hermesagent.com/docs`) and lets Vercel build it, since Vercel's own builds receive the microfrontends routing and a CI token cannot read it. Signs in through the Vercel OIDC policy `hermes-agent-docs-main` (this repo's `main`, `hermes-docs` only). Fails when production does not serve the new deployment (usually an Instant Rollback) or the installation page does not answer 200. Job-level `docs-vercel-production` group; a newer pending run replaces an older one, since each deploys the tip of `main`. |
 | `skills-index.yml`, **Build Skills Index** | `schedule` 06:00 and 18:00 UTC; `push: main` on its script or itself; `workflow_dispatch` | `build-index` runs on the upstream repo only. `trigger-deploy` dispatches `deploy-site.yml` with the new index, and only on schedule or dispatch (not on the path push). |
 

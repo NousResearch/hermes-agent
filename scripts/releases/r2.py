@@ -825,6 +825,10 @@ _MUTABLE_WIN_ALIAS_KEYS = frozenset({
 
 def cache_control_for(key: str) -> str | None:
     """APT indexes are mutable; by-hash indexes and versioned packages are not."""
+    if key.startswith("catalogs/"):
+        # Feeds every install polls: deploy-site.yml purges them after each upload, and this
+        # bounds how stale a copy can be if that purge is lost.
+        return "public, max-age=300"
     if key.startswith("ci-cache/"):
         return "private, no-store"
     if key.startswith("releases/channels/"):
@@ -1183,6 +1187,7 @@ def put(
     file: str,
     key_is_full: bool = False,
     immutable: bool = False,
+    content_type: str | None = None,
 ) -> None:
     """Upload one artifact. `key` is a filename archived under
     releases/tag/<tag>/ unless `key_is_full`. `immutable=True` sends
@@ -1191,7 +1196,7 @@ def put(
     now = amz_timestamp()
     key_path = key if key_is_full else staging_key_for(tag, key)
     conditions = {"If-None-Match": "*"} if immutable else {}
-    put_object(creds, base, bucket, key_path, file, now, content_type_for(key), conditions)
+    put_object(creds, base, bucket, key_path, file, now, content_type or content_type_for(key), conditions)
 
 
 # ---------------------------------------------------------------------------
@@ -1626,6 +1631,7 @@ def prune(
 
 USAGE = """usage:
   python -m scripts.releases.r2 put --tag vX.Y.Z --key <filename> --file <path> [--key-is-full] [--immutable]
+  python -m scripts.releases.r2 put --key-is-full --key <full key> --file <path> [--content-type <mime>]
   python -m scripts.releases.r2 finalize --tag vX.Y.Z --dir <staging-dir> [--variant light]
   python -m scripts.releases.r2 list [--prefix <p>]
   python -m scripts.releases.r2 prune-canaries --keep-days <n> [--dry-run]
@@ -1633,9 +1639,10 @@ USAGE = """usage:
   --key-is-full: the --key is a FULL object key (e.g. releases/win32/stable/...),
                  not a filename to archive under releases/tag/<tag>/.
   --immutable:   send If-None-Match: * (refuse to overwrite an existing object).
+  --content-type: the object's Content-Type, for a key the release table does not map.
 """
 
-_VALUE_FLAGS = {"--tag", "--key", "--file", "--prefix", "--keep-days", "--dir", "--variant"}
+_VALUE_FLAGS = {"--tag", "--key", "--file", "--prefix", "--keep-days", "--dir", "--variant", "--content-type"}
 _BOOL_FLAGS = {"--dry-run", "--key-is-full", "--immutable"}
 
 
@@ -1665,7 +1672,7 @@ def main(argv: list[str] | None = None) -> None:
     if cmd == "put":
         tag = args.get("tag") or os.environ.get("HERMES_PAYLOAD_TAG")
         key, file = args.get("key"), args.get("file")
-        if not tag or not key or not file:
+        if not (tag or args.get("key-is-full")) or not key or not file:
             print(USAGE, file=sys.stderr)
             raise SystemExit(2)
         immutable = bool(args.get("immutable"))
@@ -1677,11 +1684,12 @@ def main(argv: list[str] | None = None) -> None:
                 re.search(r"-mac-(?:arm64|x64)\.(?:zip|dmg)(?:\.blockmap)?$", key_path)
             )
         put(
-            tag=tag,
+            tag=str(tag or ""),
             key=key,
             file=file,
             key_is_full=bool(args.get("key-is-full")),
             immutable=bool(args.get("immutable")) or immutable,
+            content_type=str(args.get("content-type") or "") or None,
         )
     elif cmd == "finalize":
         tag, dir_path = args.get("tag"), args.get("dir")

@@ -131,6 +131,17 @@ def test_dry_run_lists_paths_without_credentials_or_requests(monkeypatch, capsys
     assert f"purge /{HEAD}" in capsys.readouterr().out
 
 
+def test_purge_keys_sends_exactly_the_named_paths_without_listing_r2(configured, monkeypatch):
+    def explode(prefix):
+        raise AssertionError("purge-keys names its objects; it must not list the bucket")
+
+    monkeypatch.setattr(cdn77.r2, "list_objects", explode)
+    sent = []
+    keys = ["catalogs/skills-index.json", "catalogs/model-catalog.json", "catalogs/model-catalog.json"]
+    assert cdn77.purge_keys(keys, send=lambda request: sent.append(json.loads(request.data)) or {"id": "j"}) == 2
+    assert sent == [{"paths": ["/catalogs/model-catalog.json", "/catalogs/skills-index.json"]}]
+
+
 def test_since_accepts_github_timestamps():
     assert cdn77.parse_since("2026-12-08T10:00:00Z") == cdn77.parse_since("2026-12-08T11:00:00+01:00")
     assert cdn77.parse_since("2026-12-08T10:00:00") == cdn77.parse_since("2026-12-08T10:00:00Z")

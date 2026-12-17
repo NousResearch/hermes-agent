@@ -251,6 +251,21 @@ jobs:
           cmp apps/docs/public/oauth/client-metadata.json "$pages/out/oauth/client-metadata.json"
           cp -R "$pages/out" apps/docs/out
 
+      - name: Keep the client feeds for the CDN mirror
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: client-catalogs
+          path: |
+            apps/docs/.cache/catalogs/model-catalog.json
+            apps/docs/.cache/catalogs/plugin-catalog.json
+            apps/docs/.cache/catalogs/skills-index.json
+            apps/docs/.cache/catalogs/plugin-stars.json
+            apps/docs/.cache/catalogs/plugins.json
+          include-hidden-files: true  # the feeds sit under .cache/
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Stage deployment
         run: |
           mkdir -p _site/docs
@@ -366,3 +381,55 @@ jobs:
           script: |
             await require('./apps/docs/scripts/deploy-pages.cjs')({github, context, core,
               artifactId: process.env.PAGES_ARTIFACT_ID});
+
+  # Feeds that installs and CI poll. hermes-assets (CDN77 in front of the release R2 bucket) serves
+  # them without the docs host's redirect; Pages keeps serving the old URLs.
+  publish-catalogs-cdn:
+    name: Mirror the client feeds to hermes-assets
+    needs: deploy-docs
+    if: github.repository == 'NousResearch/hermes-agent' && github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    environment: release-signing
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+      CDN77_API_TOKEN: ${{ secrets.CDN77_API_TOKEN }}
+      CDN77_CDN_ID: ${{ vars.CDN77_CDN_ID }}
+      FEEDS: model-catalog.json plugin-catalog.json skills-index.json plugin-stars.json plugins.json
+    steps:
+      # A job-level `if` cannot read `secrets`; an unprovisioned environment skips, it does not go red.
+      - name: Report the unprovisioned mirror
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID == ''
+        run: echo "::notice::CLOUDFLARE_R2_* secrets are not configured; the catalogs were not mirrored to R2."
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID != ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Download the feeds Pages just published
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          name: client-catalogs
+          path: ${{ runner.temp }}/catalogs
+      # Runner Python: the release transport is stdlib-only.
+      - name: Upload the feeds to R2 and purge their CDN77 copies
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID != ''
+        env:
+          CATALOG_DIR: ${{ runner.temp }}/catalogs
+        run: |
+          set -euo pipefail
+          keys=()
+          for feed in $FEEDS; do
+            python3 -m scripts.releases.r2 put --key-is-full --key "catalogs/$feed" \
+              --file "$CATALOG_DIR/$feed" --content-type application/json
+            keys+=("catalogs/$feed")
+          done
+          python3 -m scripts.releases.cdn77 purge-keys "${keys[@]}"

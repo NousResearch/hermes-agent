@@ -12,7 +12,11 @@ Immutable and private objects (``r2.cache_control_for``) are never overwritten, 
 them cannot be stale and they are not purged.
 
     python -m scripts.releases.cdn77 purge --since <ISO-8601 run creation> [--dry-run]
+    python -m scripts.releases.cdn77 purge-keys [--dry-run] KEY...
     python -m scripts.releases.cdn77 prefetch --tag <archive ref> FILE...
+
+``purge-keys`` purges exactly the named keys, for a job that overwrites a known set of objects
+outside ``releases/`` (deploy-site.yml's ``catalogs/`` feeds).
 
 ``prefetch`` asks CDN77 to pull freshly staged immutable objects into its cache, so the first
 runner that downloads them (the arm64 acceptance leg on a slow link) never waits on a cold
@@ -135,6 +139,30 @@ def prefetch(
     return len(paths)
 
 
+def _target(dry_run: bool) -> tuple[str, str] | None:
+    """(cdn_id, token) to purge with; None (after a warning) when unprovisioned and not a dry run."""
+    token, cdn_id = os.environ.get("CDN77_API_TOKEN", ""), os.environ.get("CDN77_CDN_ID", "")
+    if not dry_run and not (token and cdn_id):
+        print("::warning::CDN77 purge skipped: CDN77_API_TOKEN and CDN77_CDN_ID are not both set")
+        return None
+    return cdn_id, token
+
+
+def _purge_all(target: tuple[str, str], paths: list[str], *, dry_run: bool,
+               send: Callable[[urllib.request.Request], dict]) -> int:
+    for path in paths:
+        print(f"purge {path}")
+    if dry_run:
+        return len(paths)
+    for chunk in batches(paths):
+        job = purge_paths(*target, chunk, send=send)
+        ignored = job.get("ignored_paths") or []
+        print(f"OK cdn77: purge job {job.get('id', '?')} queued for {len(chunk)} paths")
+        if ignored:
+            print(f"::warning::CDN77 ignored {len(ignored)} paths: {ignored[:5]}")
+    return len(paths)
+
+
 def purge(
     since: int,
     *,
@@ -142,26 +170,28 @@ def purge(
     send: Callable[[urllib.request.Request], dict] = _send,
 ) -> int:
     """Purge every mutable R2 object written since ``since``; returns how many paths."""
-    token, cdn_id = os.environ.get("CDN77_API_TOKEN", ""), os.environ.get("CDN77_CDN_ID", "")
-    if not dry_run and not (token and cdn_id):
-        print("::warning::CDN77 purge skipped: CDN77_API_TOKEN and CDN77_CDN_ID are not both set")
+    target = _target(dry_run)
+    if target is None:
         return 0
     keys = updated_keys(r2.list_objects(PREFIX), since)
     paths = url_paths(keys, r2.public_base_url())
     if not paths:
         print("CDN77: no mutable R2 object changed since the run began; nothing to purge")
         return 0
-    for path in paths:
-        print(f"purge {path}")
-    if dry_run:
-        return len(paths)
-    for chunk in batches(paths):
-        job = purge_paths(cdn_id, token, chunk, send=send)
-        ignored = job.get("ignored_paths") or []
-        print(f"OK cdn77: purge job {job.get('id', '?')} queued for {len(chunk)} paths")
-        if ignored:
-            print(f"::warning::CDN77 ignored {len(ignored)} paths: {ignored[:5]}")
-    return len(paths)
+    return _purge_all(target, paths, dry_run=dry_run, send=send)
+
+
+def purge_keys(
+    keys: list[str],
+    *,
+    dry_run: bool = False,
+    send: Callable[[urllib.request.Request], dict] = _send,
+) -> int:
+    """Purge the public URL paths of exactly ``keys``; returns how many paths."""
+    target = _target(dry_run)
+    if target is None:
+        return 0
+    return _purge_all(target, url_paths(sorted(set(keys)), r2.public_base_url()), dry_run=dry_run, send=send)
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -170,12 +200,18 @@ def main(argv: list[str] | None = None) -> None:
     cmd = sub.add_parser("purge", help="purge the objects written since a run began")
     cmd.add_argument("--since", required=True, help="ISO-8601 time; objects modified at or after it are purged")
     cmd.add_argument("--dry-run", action="store_true", help="list the paths without calling CDN77")
+    exact = sub.add_parser("purge-keys", help="purge exactly the named object keys")
+    exact.add_argument("--dry-run", action="store_true", help="list the paths without calling CDN77")
+    exact.add_argument("keys", nargs="+", help="object keys, e.g. catalogs/model-catalog.json")
     warm = sub.add_parser("prefetch", help="warm the CDN for freshly staged archive objects")
     warm.add_argument("--tag", required=True, help="archive ref the files were staged under")
     warm.add_argument("files", nargs="+", help="staged files (their basenames are the object names)")
     args = parser.parse_args(argv)
     if args.command == "prefetch":
         prefetch(args.tag, args.files)
+        return
+    if args.command == "purge-keys":
+        purge_keys(args.keys, dry_run=args.dry_run)
         return
     purge(parse_since(args.since), dry_run=args.dry_run)
 

@@ -746,6 +746,18 @@ def test_put_page_object_carries_html_type_and_no_store(r2_server):
     assert headers["Cache-Control"] == "no-store"
 
 
+def test_cli_put_of_a_catalog_feed_is_json_that_clients_may_cache_briefly(r2_server, tmp_path):
+    """deploy-site.yml mirrors each catalog with `put --key-is-full` and no release tag."""
+    feed = tmp_path / "model-catalog.json"
+    feed.write_bytes(b'{"version": 1}')
+    r2.main(["put", "--key-is-full", "--key", "catalogs/model-catalog.json", "--file", str(feed),
+             "--content-type", "application/json"])
+    assert r2_server.store["catalogs/model-catalog.json"][0] == b'{"version": 1}'
+    headers = next(r[2] for r in r2_server.requests if r[0] == "PUT")
+    assert headers["Content-Type"] == "application/json"
+    assert headers["Cache-Control"] == "public, max-age=300"
+
+
 def test_put_immutable_conflict_verifies_remote_bytes(r2_server):
     import tempfile
 

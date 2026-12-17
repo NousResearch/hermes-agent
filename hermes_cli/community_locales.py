@@ -23,6 +23,7 @@ import tempfile
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
+from string import Formatter
 from typing import Any, Mapping
 
 from agent.i18n_layers import (
@@ -146,6 +147,29 @@ def _atomic_write(path: Path, data: bytes) -> None:
         raise
 
 
+def _matching_fields(text: str, english: str) -> bool:
+    """Keep the same format arguments, conversions and widths, in any order."""
+    def fields(template: str) -> set[tuple[str, str, str | None]]:
+        return {(name, spec, conv) for _, name, spec, conv in Formatter().parse(template) if name is not None}
+
+    try:
+        return fields(text) == fields(english)
+    except ValueError:
+        return False
+
+
+def locale_data_current(entry: Any, lang: str) -> bool:
+    """An overlay is not proof that we fetched this pin's data."""
+    from utils import read_json_or_empty
+    if not is_language_id(lang):
+        return False
+    data = read_json_or_empty(community_cache_dir(get_hermes_home()) / f"{lang}.json")
+    source, surfaces = data.get("source"), data.get("surfaces")
+    return (data.get("version") == 2 and data.get("lang") == lang
+            and isinstance(source, dict) and source.get("sha") == entry.sha and source.get("name") == entry.name
+            and isinstance(surfaces, dict) and all(isinstance(surfaces.get(s), dict) for s in _surfaces(entry)))
+
+
 def install_locale_data(entry: Any, lang: str, *, home: Path | str | None = None) -> None:
     """Fetch and validate every declared surface of *lang* from a community catalog *entry*, then write
     them atomically as ONE JSON object, ``<home>/cache/community-locales/<lang>.json`` (default: the
@@ -161,8 +185,13 @@ def install_locale_data(entry: Any, lang: str, *, home: Path | str | None = None
         name = _file_name(lang_id, surface)
         label = f"{src.name}@{src.sha[:12]}:locales/{name}"
         surfaces[surface] = _validate(_fetch(_raw_url(src, name), label), label)
+    if CORE_SURFACE in surfaces:
+        from agent.i18n import DEFAULT_LANGUAGE, _load_bundled
+        english = _load_bundled(DEFAULT_LANGUAGE)
+        surfaces[CORE_SURFACE] = {key: value for key, value in surfaces[CORE_SURFACE].items()
+                                  if _matching_fields(value, english.get(key, ""))}
     document = {
-        "version": 1, "lang": lang_id, "surfaces": surfaces,
+        "version": 2, "lang": lang_id, "surfaces": surfaces,
         "source": {"name": src.name, "repo": str(entry.repo), "sha": src.sha, "subdir": src.subdir},
     }
     target = community_cache_dir(home or get_hermes_home()) / f"{lang_id}.json"

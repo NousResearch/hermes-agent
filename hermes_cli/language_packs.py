@@ -54,14 +54,12 @@ class LanguagePackError(RuntimeError):
 def language_pack_entry(lang: str) -> Optional[Any]:
     """Install exactly the provider the offline picker advertised."""
     from agent.i18n import offered_language_packs
-    from hermes_cli.plugin_catalog import entry_from_mapping, get_catalog_dir
-    import hermes_yaml
+    from hermes_cli.plugin_catalog import get_catalog_entry
 
     offer = offered_language_packs().get(lang)
     if offer is None:
         return None
-    path = get_catalog_dir() / f"{offer.entry}.yaml"
-    entry = entry_from_mapping(hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig")), str(path))
+    entry = get_catalog_entry(offer.entry)
     if not entry or entry.name != offer.entry or entry.tier != offer.tier or lang not in entry.provides_locales:
         raise LanguagePackError("Language catalog changed. Restart Hermes and try again.")
     return entry
@@ -85,20 +83,17 @@ def ensure_language_pack(lang: str) -> None:
     with _install_lock(entry.name):
         if entry.tier == "community":
             # Data-only path: the community pack's locale files, never its plugin code.
-            from agent.i18n_layers import overlay_surfaces
-            from hermes_constants import get_hermes_home
-            from hermes_cli.community_locales import install_locale_data
+            from hermes_cli.community_locales import install_locale_data, locale_data_current
             from hermes_cli.plugins_cmd_catalog import raise_if_removed
             raise_if_removed(entry.name, entry.repo)
-            available = overlay_surfaces(get_hermes_home())
-            if not all((lang_id, surface) in available for surface in entry.locale_surfaces):
+            if not locale_data_current(entry, lang_id):
                 install_locale_data(entry, lang_id)
             return
         _ensure_entry(entry, lang_id)
 
 
 @contextmanager
-def _install_lock(entry_name: str) -> Iterator[None]:
+def _install_lock(entry_name: str, wait: float = _LOCK_WAIT_SECONDS) -> Iterator[None]:
     """One installer per (profile home, pack), across threads and processes: one pack serves many
     languages, and a second clone of it would fail on the first one's update lock. The file lock is
     per process (POSIX), so threads here also queue on an in-process lock."""
@@ -108,8 +103,14 @@ def _install_lock(entry_name: str) -> Iterator[None]:
     lock = get_hermes_home() / "cache" / "language-pack-locks" / f"{entry_name}.lock"
     with _lock_holders_guard:
         thread_lock, holder = _locks.setdefault(str(lock), (threading.Lock(), threading.local()))
-    with thread_lock, _file_lock(lock, holder, _LOCK_WAIT_SECONDS, f"language pack '{entry_name}' install busy"):
-        yield
+    message = f"language pack '{entry_name}' install busy"
+    if not thread_lock.acquire(timeout=wait):
+        raise TimeoutError(message)
+    try:
+        with _file_lock(lock, holder, wait, message):
+            yield
+    finally:
+        thread_lock.release()
 
 
 def _ensure_entry(entry: Any, lang_id: str) -> None:
@@ -245,12 +246,16 @@ def _upgrade(home: Path, say: Callable[[str], None]) -> UpgradeOutcome:
         return UpgradeOutcome.NOT_NEEDED
     state = _UpgradeState(home)
     served = state.served(saved)
-    if served and _installed_dir(served) is not None:
+    if served and _installed_dir(served) is not None and _is_enabled(served):
         return UpgradeOutcome.ALREADY  # recorded before: no catalog scan on every start
     from agent.i18n import installed_languages, resolve_language_id
     lang = resolve_language_id(raw, str(home))
     if not lang or lang == DEFAULT_LANGUAGE or lang in installed_languages(str(home)):
         return UpgradeOutcome.NOT_NEEDED  # English, or the user's overlay (or a loaded pack) supplies it
+    # Before regional community packs were offered, pt-BR profiles used official pt.
+    # Keep that fallback without rewriting the preference or downloading community code.
+    if lang == "pt-br":
+        lang = "pt"
     entry = language_pack_entry(lang)
     if entry is None:
         return UpgradeOutcome.NOT_NEEDED  # no catalog pack offers it
@@ -284,7 +289,7 @@ def _upgrade_official(home: Path, entry: Any, lang: str, saved: str, state: _Upg
     from hermes_cli.default_plugins import installer_lock
     say(f"Installing the official '{entry.name}' language pack for your saved display language '{lang}'…")
     try:
-        with installer_lock(_STARTUP_INSTALLER_WAIT), _install_lock(entry.name):
+        with installer_lock(_STARTUP_INSTALLER_WAIT), _install_lock(entry.name, wait=0):
             settled = _settled_locally(home, entry, lang, saved, state, say)  # another process, meanwhile
             if settled is not None:
                 return settled

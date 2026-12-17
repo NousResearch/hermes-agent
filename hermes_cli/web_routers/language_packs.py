@@ -111,6 +111,8 @@ async def install_language(body: LanguageInstall, profile: Optional[str] = None)
         with _profile_scope(profile):
             try:
                 ensure_language_pack(lang)
+            except TimeoutError as exc:
+                raise HTTPException(status_code=503, detail="Language installer busy. Try again shortly.") from exc
             except LanguagePackError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
             return {"lang": lang}

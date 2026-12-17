@@ -82,6 +82,12 @@ def test_saved_official_language_installs_the_pinned_official_pack_unattended(us
     assert len(installs) == 1
 
 
+def test_legacy_brazilian_preference_keeps_official_portuguese(use_home, installs):
+    use_home("display:\n  language: pt-BR\n")
+    assert lp.upgrade_saved_language(say=lambda _: None) is UpgradeOutcome.INSTALLED
+    assert [call["name"] for call in installs] == [_OFFICIAL]
+
+
 def test_a_removed_pack_is_not_reinstalled_on_later_starts(use_home, installs, monkeypatch):
     use_home("display:\n  language: de\n")
     assert lp.upgrade_saved_language(say=lambda _m: None) is UpgradeOutcome.INSTALLED
@@ -96,7 +102,7 @@ def test_a_removed_pack_is_not_reinstalled_on_later_starts(use_home, installs, m
 
 
 def test_community_only_language_is_never_installed_automatically(use_home, installs, monkeypatch):
-    use_home("display:\n  language: pt-br\n")
+    use_home("display:\n  language: ca\n")
     said: list[str] = []
     assert lp.upgrade_saved_language(say=said.append) is UpgradeOutcome.COMMUNITY
     _new_process(monkeypatch)

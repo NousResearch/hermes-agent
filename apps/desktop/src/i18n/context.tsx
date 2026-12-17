@@ -290,7 +290,8 @@ export function I18nProvider({
       const previousLocale = localeRef.current
       const generation = scopeGenerationRef.current
 
-      userLocaleRef.current = true
+      const previousUserChoice = userLocaleRef.current
+      const previousRequested = requestedRef.current
       setSaveError(null)
       setIsSavingLocale(true)
 
@@ -305,6 +306,7 @@ export function I18nProvider({
           return
         }
 
+        userLocaleRef.current = true
         setLocaleState(next)
         requestedRef.current = next
         $requestedLocale.set(next)
@@ -325,6 +327,9 @@ export function I18nProvider({
         // The write still belongs to the GET's captured origin, but its late
         // outcome must not roll another profile's chrome back to this one.
         if (generation === scopeGenerationRef.current) {
+          userLocaleRef.current = previousUserChoice
+          requestedRef.current = previousRequested
+          $requestedLocale.set(previousRequested)
           setLocaleState(previousLocale)
           setSaveError(nextError)
         }

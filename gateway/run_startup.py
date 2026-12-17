@@ -59,7 +59,9 @@ def recover_left_core_in(home: Path, *, hydrate_secrets: bool = True) -> list[st
     from gateway.run import _profile_runtime_scope
     from hermes_cli.catalog_platforms import recover_in
     from hermes_cli.left_core_migration import defer_startup_notice, recover_at_startup
+    from hermes_cli.language_packs import upgrade_saved_language
     with _profile_runtime_scope(Path(home), hydrate_secrets=hydrate_secrets):
+        upgrade_saved_language(say=defer_startup_notice)
         return recover_at_startup(gateway_start=True) + recover_in(Path(home), report=defer_startup_notice)
 
 

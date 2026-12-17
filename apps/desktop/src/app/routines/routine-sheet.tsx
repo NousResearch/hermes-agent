@@ -51,7 +51,7 @@ import {
   validateDraft
 } from './routine-draft'
 import { DeliveryField, ScheduleField } from './routine-fields'
-import { type RunOn, useRunOn } from './routine-host'
+import { agentOnHost, type RunOn, useRunOn } from './routine-host'
 import { HostNotice, RunOnField } from './routine-host-fields'
 import { routineTitle } from './routine-model'
 import { AdvancedFields, AgentField, type StartFrom, StartFromField, useHasAgentChoice } from './routine-sheet-fields'
@@ -254,7 +254,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   // A retry belongs to this draft on this machine, even if its text changes after a lost response.
   const [staged, setStaged] = useState<null | PausedAttempt>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const byMachine = useRef(new Map<null | string, Partial<RoutineDraft>>())
+  const byMachine = useRef(new Map<null | string, Pick<RoutineDraft, 'deliver' | 'model' | 'profile' | 'skills'>>())
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
   const showFields = Boolean(job) || start === 'blank' || Boolean(template)
@@ -270,8 +270,11 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       target.pick(choice)
       const previous = byMachine.current.get(choice.connectionId)
 
+      const original = byMachine.current.get(null)
       if (previous) {
         set(previous)
+      } else if (original) {
+        set({ ...original, profile: agentOnHost(original.profile, choice.profiles) })
       }
     }
   }

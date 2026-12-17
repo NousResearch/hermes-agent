@@ -970,6 +970,35 @@ describe('choosing the machine a routine runs on', () => {
     )
   })
 
+  it('starts an unvisited machine from the origin, not the previous machine’s fixes', async () => {
+    const roster = $fleetRoster.get()!
+    $fleetRoster.set({
+      ...roster,
+      agents: [...roster.agents, { ...roster.agents[1], connectionId: 'lab', connectionLabel: 'Lab box' }],
+      sources: [...roster.sources, { ...roster.sources[1], connectionId: 'lab', label: 'Lab box' }]
+    })
+    api.getSkills.mockImplementation(async (scope: { connectionId: string }) =>
+      scope.connectionId === 'lab' ? [{ name: 'google-workspace' }] : [])
+    api.createCronJob.mockResolvedValue(brief)
+    renderPage()
+    const fields = within(await openNewRoutine())
+    const choose = async (name: string) => {
+      fireEvent.click(fields.getByRole('combobox', { name: copy.runOn }))
+      fireEvent.click(await screen.findByRole('option', { name }))
+    }
+    fireEvent.click(fields.getByRole('radio', { name: new RegExp(copy.template) }))
+    fireEvent.click(await fields.findByRole('button', { name: /Workday start reminder/ }))
+    await choose('Cloud box')
+    fireEvent.click(await fields.findByRole('button', { name: copy.runWithoutSkills }))
+    await choose('Lab box')
+    const create = screen.getByRole<HTMLButtonElement>('button', { name: en.cron.createAction })
+    await waitFor(() => expect(create.disabled).toBe(false))
+    await act(async () => fireEvent.click(create))
+    expect(api.createCronJob).toHaveBeenCalledWith(
+      expect.objectContaining({ skills: ['google-workspace'] }), { connectionId: 'lab', profile: 'default' }
+    )
+  })
+
   it('does not bind a paused attempt before validation or erase the original model on return', async () => {
     renderPage()
     const created = await openNewRoutine()

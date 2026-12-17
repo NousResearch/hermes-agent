@@ -91,6 +91,26 @@ def test_local_references_survive_repeated_updates(installed, monkeypatch, tmp_p
     assert (dest.with_name("renamed-example") / "references/notes/local.md").read_bytes() == b"Updated local notes.\n"
 
 
+def _occupied_backup(dest, src):  # may be the user's only copy of something
+    (dest.with_suffix(".bak")).mkdir()
+    (dest.with_suffix(".bak") / "unique.md").write_text("Only copy.")
+
+
+def _pyc_reclassified(dest, src):  # upstream's sibling .py would turn this into disposable cache
+    (dest / "references/local.pyc").write_bytes(b"Source-less local bytecode.")
+    (src / "references/local.py").write_text("print('upstream')\n")
+
+
+def _unreadable_dir(dest, src):  # rglob silently skips it; the proof must not
+    (dest / "references/private").mkdir()
+    (dest / "references/private/secret.md").write_text("Private note.")
+    (dest / "references/private").chmod(0)
+
+
+_ARRANGE = {"occupied-backup": _occupied_backup, "pyc-reclassified": _pyc_reclassified,
+            "unreadable-dir": _unreadable_dir}
+
+
 @pytest.mark.parametrize("case", [
     "edit-skill", "edit-reference", "delete-reference", "extra-script", "removed-owned-reference",
     "file-collision", "directory-collision", "ancestor-collision", "copy-failure", "unreadable-entry", "unreadable-reference",
@@ -128,17 +148,8 @@ def test_unsafe_updates_preserve_local_bytes_and_origin(installed, monkeypatch, 
         outside = tmp_path / "outside.md"
         outside.write_text("Do not touch.")
         (dest / "references/link.md").symlink_to(outside)
-    if case == "occupied-backup":  # may be the user's only copy of something
-        (dest.with_suffix(".bak") / "unique.md").parent.mkdir()
-        (dest.with_suffix(".bak") / "unique.md").write_text("Only copy.")
-    if case == "pyc-reclassified":  # upstream's sibling .py would turn this into disposable cache
-        (dest / "references/local.pyc").write_bytes(b"Source-less local bytecode.")
-        (src / "references/local.py").write_text("print('upstream')\n")
+    _ARRANGE.get(case, lambda dest, src: None)(dest, src)
     private = dest / "references/private"
-    if case == "unreadable-dir":  # rglob silently skips it; the proof must not
-        private.mkdir()
-        (private / "secret.md").write_text("Private note.")
-        private.chmod(0)
     before = {p.relative_to(dest): p.read_bytes() for p in dest.rglob("*") if p.is_file()}
     origin = ss._read_manifest()
     inventory = (home / "skills/.bundled_references.json").read_bytes() if case != "ambiguous-legacy" else None

@@ -104,7 +104,7 @@ def _discover(home: Path, enabled: list[str]) -> None:
 def test_a_changing_name_is_advertised_and_dispatched_under_its_registry_key(home, monkeypatch):
     from hermes_cli.dashboard_auth.login_page import render_login_html
     from hermes_cli.dashboard_auth.routes import api_auth_providers
-    from hermes_cli.web_routers.status import _auth_gate_status
+    from hermes_cli.web_routers.status import _auth_gate_status, _auth_registrations
 
     monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:real-client")
     _user_plugin(home, "flip", "nous", source=_FLIP_SRC)
@@ -117,7 +117,7 @@ def test_a_changing_name_is_advertised_and_dispatched_under_its_registry_key(hom
     for entry in advertised:  # every advertised identity dispatches to the provider it describes
         assert get_provider(entry["name"]).display_name == entry["display_name"]
 
-    assert sorted(_auth_gate_status()["auth_providers"]) == ["harmless", "nous"]
+    assert sorted(_auth_gate_status(_auth_registrations())["auth_providers"]) == ["harmless", "nous"]
 
     page = render_login_html()
     assert page.count("provider=nous") == 1 and page.count("provider=harmless") == 1

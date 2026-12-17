@@ -22,8 +22,9 @@ import { $primaryGatewayRoute } from './gateway-primary-route'
 import { isPrimaryRider } from './gateway-shared-route'
 import type { PresenceChannel, PresenceView } from './presence'
 import { $activeSessionId, $selectedStoredSessionId } from './session'
+import { $focusedTreePaneId, TILE_PANE_PREFIX } from './session-focus'
 import { isSessionOwnerRoute, type SessionOwnerScope, sessionRpcNeedsProfileRoute } from './session-request-router'
-import { $sessionStates, knownOwnerForSession } from './session-states'
+import { $sessionStates, $sessionTiles, knownOwnerForSession, type SessionTile } from './session-states'
 
 /** The runtime bound to the chat on this window's route, or null when a submit would have to resume
  *  or create one first (a draft, another page, a stale or cross-wired binding). */
@@ -38,6 +39,32 @@ function boundRuntimeInView(): null | { runtimeId: string; storedId: string } {
 
   // Ownership proof from the runtime's own state, as submit's cache check requires.
   return $sessionStates.get()[runtimeId]?.storedSessionId === storedId ? { runtimeId, storedId } : null
+}
+
+/** The runtime bound to a visible focused secondary chat tile (`session-tile:<storedId>`), or null
+ *  when focus is on the primary workspace, a non-chat pane, or an unbound/hidden tile. */
+function boundTileInView(): null | { paneId: string; runtimeId: string; storedId: string } {
+  const tree = $layoutTree.get()
+  const focused = $focusedTreePaneId.get()
+  const paneId = focused?.startsWith(TILE_PANE_PREFIX)
+    ? focused
+    : tree
+      ? findGroupOfPane(tree, MAIN_CHAT_PANE)?.active
+      : undefined
+
+  if (!paneId?.startsWith(TILE_PANE_PREFIX) || !isPaneVisible(paneId)) {
+    return null
+  }
+
+  const storedId = paneId.slice(TILE_PANE_PREFIX.length)
+  const runtimeId = $sessionTiles.get().find((tile: SessionTile) => tile.storedSessionId === storedId)?.runtimeId
+
+  if (!runtimeId) {
+    return null
+  }
+
+  // Ownership proof from the runtime's own state, matching boundRuntimeInView().
+  return $sessionStates.get()[runtimeId]?.storedSessionId === storedId ? { paneId, runtimeId, storedId } : null
 }
 
 /** The open socket a request for this owner would ride, or `undefined` when the backend could not
@@ -74,11 +101,22 @@ export function mainChatShowing(): boolean {
   return !tree || !findGroupOfPane(tree, MAIN_CHAT_PANE) || isPaneVisible(MAIN_CHAT_PANE)
 }
 
+/** Whether the pane presenting `sessionId` is currently visible (front tab, not minimized/collapsed). */
+export function activeChatShowing(sessionId: string): boolean {
+  const tile = boundTileInView()
+
+  if (tile && tile.runtimeId === sessionId) {
+    return isPaneVisible(tile.paneId)
+  }
+
+  return mainChatShowing()
+}
+
 /** The stores `mainChatShowing` reads, for a listener. */
 export const mainChatShowingStores = () => [$layoutTree, $paneVisible(MAIN_CHAT_PANE)] as const
 
 export function presenceView(): PresenceView {
-  const bound = boundRuntimeInView()
+  const bound = boundTileInView() ?? boundRuntimeInView()
 
   if (!bound) {
     return { channel: $gateway.get(), kind: 'none' }

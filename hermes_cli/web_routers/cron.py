@@ -369,18 +369,17 @@ def _recorded_output_writers(canonical_job_id: str) -> dict[str, list[tuple[str,
         return {}
 
 
-def _exact_output_writer(content: bytes, claims: Optional[list[tuple[str, str]]]) -> Optional[str]:
-    """The execution that wrote this doc, only when its record proves it: the file's bytes match
-    exactly one claimant's recorded digest. A same-second rerun overwrites the file, so a stale
-    claimant no longer matches; identical output from two runs matches both and names neither.
-    A legacy doc has no record and is never attributed (no time-window guess)."""
+def _output_doc_writers(content: bytes, claims: Optional[list[tuple[str, str]]]) -> set[str]:
+    """The executions whose recorded write is exactly this doc's bytes. One proves the doc's
+    writer; a same-second rerun overwrites the file, so a stale claimant no longer matches;
+    identical output from two runs matches both, and the file names neither. A legacy doc has no
+    record and matches nobody (no time-window guess)."""
     if not claims:
-        return None
+        return set()
     from cron.executions import output_doc_digest
 
     digest = output_doc_digest(content)
-    writers = {execution_id for execution_id, recorded in claims if recorded == digest}
-    return writers.pop() if len(writers) == 1 else None
+    return {execution_id for execution_id, recorded in claims if recorded == digest}
 
 
 def _execution_contains(
@@ -471,9 +470,11 @@ def _list_cron_output_runs(
             "id": f"cron_output:{canonical_job_id}:{path.stem}",
             **_cron_output_run_row(started_at, preview or "Script-only run", preview),
         }
-        writer = _exact_output_writer(content, recorded.get(path.name)) if content is not None else None
-        if writer:
-            doc["cron_execution_id"] = writer
+        writers = _output_doc_writers(content, recorded.get(path.name)) if content is not None else set()
+        if len(writers) == 1:
+            doc["cron_execution_id"] = next(iter(writers))
+        elif writers:  # identical same-second output: each claimant wrote these exact bytes
+            doc["_output_claimants"] = sorted(writers)
         docs.append(doc)
     writers = {execution_id for claims in recorded.values() for execution_id, _ in claims}
     for attempt in attempts:  # its doc is known (or overwritten/pruned): never a guess candidate
@@ -658,6 +659,10 @@ def _reconcile_cron_runs(
 
     for doc in docs:
         doc_ts = float(doc.get("started_at") or 0)
+        claimants = doc.pop("_output_claimants", None)
+        if claimants and _fold_into_claimants(doc, claimants, terminal, by_execution, represented,
+                                              merged, canonical_job_id):
+            continue
         writer = doc.get("cron_execution_id")
         if writer:
             owner = next(((i, a) for i, a in terminal if a["id"] == writer), None)
@@ -690,7 +695,9 @@ def _reconcile_cron_runs(
         if index in represented:
             continue
         when = attempt["finished_at"] or attempt["claimed_at"]
-        if matches(when, legacy):
+        # A legacy session names no execution, so it may claim only an attempt whose write was
+        # never recorded; one that recorded its doc (since overwritten) is never absorbed by time.
+        if not attempt.get("output_recorded") and matches(when, legacy):
             continue
         error = attempt["error"]
         merged.append({
@@ -702,6 +709,37 @@ def _reconcile_cron_runs(
         })
     merged.sort(key=lambda r: float(r.get("started_at") or 0), reverse=True)
     return merged[:limit]
+
+
+def _fold_into_claimants(
+    doc: dict[str, Any], claimants: list[str], terminal: list[tuple[int, dict[str, Any]]],
+    by_execution: dict[str, dict[str, Any]], represented: set[int], merged: list[dict[str, Any]],
+    canonical_job_id: str,
+) -> bool:
+    """Represent a doc several executions recorded byte-identical writes of by each claimant's own
+    row, never by a third anonymous one. Which of them the file last came from is unknowable, so
+    no row takes the doc's id; each row names its own attempt and shows bytes that attempt is
+    recorded to have written. Only when every claimant is a terminal attempt here: otherwise the
+    doc keeps its anonymous row (returns False)."""
+    owners = {a["id"]: (index, a) for index, a in terminal if a["id"] in claimants}
+    if len(owners) != len(claimants):
+        return False
+    for execution_id in claimants:
+        index, attempt = owners[execution_id]
+        represented.add(index)
+        if execution_id in by_execution:
+            continue
+        # The file name keeps whole seconds only, shared by every claimant: each row sorts by its
+        # own attempt's recorded time, as a ledger-only row does.
+        when = attempt["finished_at"] or attempt["claimed_at"]
+        merged.append({
+            **doc,
+            "started_at": when, "last_active": when, "ended_at": when,
+            "id": f"cron_output:{canonical_job_id}:exec:{index}",
+            "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"]),
+            "cron_execution_id": execution_id,
+        })
+    return True
 
 
 def _with_execution_outcomes(

@@ -272,16 +272,20 @@ def output_doc_digest(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
 
 
-def record_execution_output(job_id: str, name: str, output: str) -> None:
-    """Record the output doc (file name + content digest) the execution firing *job_id* in this
-    context just wrote; outside such a fire there is nothing to record. Best-effort: a ledger
+def record_execution_output(
+    job_id: str, name: str, output: str, *, execution_id: Optional[str] = None,
+) -> None:
+    """Record the output doc (file name + content digest) its execution just wrote: *execution_id*
+    when the caller knows it exactly (receipt recovery saves outside the fire), else the execution
+    firing *job_id* in this context; with neither there is nothing to record. Best-effort: a ledger
     failure must never lose the output itself."""
     from cron.execution_identity import current_cron_execution
 
-    execution = current_cron_execution()
-    if execution is None or execution.job_id != str(job_id):
-        return
-    execution_id = execution.execution_id
+    if execution_id is None:
+        execution = current_cron_execution()
+        if execution is None or execution.job_id != str(job_id):
+            return
+        execution_id = execution.execution_id
     # Text mode writes "\n" as os.linesep and nothing else; digest those exact bytes.
     written = output.replace("\n", os.linesep) if os.linesep != "\n" else output
     try:

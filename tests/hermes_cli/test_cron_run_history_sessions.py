@@ -298,10 +298,16 @@ def test_script_rows_name_the_execution_recorded_at_write_never_a_guess(owner, m
 
     assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (tick, 'tick out')
     assert 'cron_execution_id' not in doc(25) and legacy.exists()
-    assert 'cron_execution_id' not in doc(3605)
     named = [r['cron_execution_id'] for r in runs.values() if r.get('cron_execution_id')]
     assert sorted(named) == sorted([manual, tick, same_a, same_b])  # each exactly once
     assert {r['cron_execution_id'] for r in runs.values() if ':exec:' in r['id']} == {manual, same_a, same_b}
+    # The identical same-second doc names neither writer and adds no third row: both recorded
+    # exactly these bytes, so each one's own row shows them.
+    same_doc = f"cron_output:{job}:{(start + timedelta(seconds=3605)).strftime('%Y-%m-%d_%H-%M-%S')}"
+    assert same_doc not in runs and len(runs) == 5  # manual, tick doc, legacy doc, same_a, same_b
+    assert {r['preview'] for r in runs.values() if r.get('cron_execution_id') in {same_a, same_b}} == {'same'}
+    # The overwritten first writer's row never borrows the bytes that replaced its doc.
+    assert next(r for r in runs.values() if r.get('cron_execution_id') == manual)['preview'] is None
 
     # The surviving file switches versions just as the reader opens it in binary mode.
     # Its preview and attribution must still describe the same bytes.
@@ -315,3 +321,23 @@ def test_script_rows_name_the_execution_recorded_at_write_never_a_guess(owner, m
     monkeypatch.setattr(Path, 'read_bytes', switched)
     runs = {r['id']: r for r in _runs(job)}
     assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (manual, 'manual out')
+
+
+def test_recorded_writers_keep_their_rows_beside_a_nearby_legacy_session():
+    """A legacy session names no execution, so time never lets it swallow an attempt whose write
+    the ledger recorded (identical same-second output, or a doc a rerun overwrote). Byte-identical
+    claimants of one doc each keep exactly one row, ordered by their own recorded times."""
+    legacy = {'id': 'cron_job_20261216_000000', 'title': 'legacy', 'started_at': 990.0,
+              'last_active': 1010.0, 'ended_at': 1010.0}
+    attempts = [{'id': ex, 'status': 'completed', 'error': '', 'claimed_at': claimed,
+                 'finished_at': finished, 'output_recorded': True}
+                for ex, claimed, finished in (('b', 1000.1, 1000.8), ('a', 999.5, 1000.4),
+                                              ('overwritten', 999.0, 1000.2))]
+    doc = {'id': 'cron_output:job:doc', 'title': 'same', 'preview': 'same', 'source': 'cron_output',
+           'started_at': 1000.0, '_output_claimants': ['a', 'b']}
+
+    rows = cron_routes._reconcile_cron_runs([legacy], [doc], attempts, 'job', 10)
+
+    assert [r.get('cron_execution_id') or r['id'] for r in rows] == [
+        'b', 'a', 'overwritten', 'cron_job_20261216_000000']
+    assert [r['preview'] for r in rows[:2]] == ['same', 'same'] and rows[2]['preview'] is None

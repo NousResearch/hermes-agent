@@ -65,7 +65,6 @@ import {
   removePreparedSubmission,
   writePreparedSubmission
 } from './prepared-submissions'
-import { truncateSubmitParams } from './rewind'
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
 import { captureSubmissionDestination, destinationAfterCreate, sameAuthorityPublishedOwner } from './submission-destination'
 import {
@@ -1403,8 +1402,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // (client saw idle, server still unwinding) redirects or interrupts
           // the live turn with text the user explicitly queued.
           ...delivery,
-          ...(titlePreview && { title_preview: titlePreview }),
-          ...truncateSubmitParams(undefined, undefined, options?.truncateBeforeRowId)
+          ...(titlePreview && { title_preview: titlePreview })
         })
 
         const prepared: NonNullable<typeof retained> = retained ?? {

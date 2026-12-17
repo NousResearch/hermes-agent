@@ -39,7 +39,7 @@ interface SnapshotRow {
 }
 
 interface RewindReceipt {
-  /** Client-side: the target was derived but not rewound; the resend truncates it atomically. */
+  /** Client-side: the target was derived but not rewound; the resend is a separate turn. */
   deferred?: boolean
   /** Client-side: the snapshot row a freshly derived rewind named (a replayed receipt has none). */
   derivedRowId?: number
@@ -175,7 +175,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     turnsBack: number,
     intent: 'retry' | 'undo',
     // An attached /retry: derive the target only and never rewind; the resend is a new turn.
-    atomicResend = false
+    deriveOnly = false
   ): Promise<undefined | { count: number; content: unknown; deferred?: boolean; id?: unknown; timestamp?: unknown }> {
     const { render, sessionId, storedSessionId } = out
     const nothing = intent === 'retry' ? copy().retryNothing : copy().undoNothing
@@ -191,7 +191,7 @@ export function sessionCommandHandlers<C extends { arg: string }>(env: SessionCo
     })
 
     const replay = Number(replayed?.rewound_count ?? 0) > 0
-    const receipt = replay ? replayed : await deriveAndRewind(out, turnsBack, intent, atomicResend)
+    const receipt = replay ? replayed : await deriveAndRewind(out, turnsBack, intent, deriveOnly)
     const cut = replay ? (pendingRewindCuts.get(sessionId) ?? turnsBack) : turnsBack
     pendingRewindCuts.delete(sessionId)
 

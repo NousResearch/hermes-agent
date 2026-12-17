@@ -862,9 +862,6 @@ export interface SubmitTextOptions {
   /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
    *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
   onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
-  /** Rewind+resend (`prompt.submit` truncate_before_row_id). Atomic only on the legacy sidecar: the
-   *  canonical client splits it into a rewind THEN the submit, so attached /retry never uses it. */
-  truncateBeforeRowId?: number
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */

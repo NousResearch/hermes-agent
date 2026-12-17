@@ -470,9 +470,8 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
     ``cron`` platform config (``_get_platform_tools``, which strips _DEFAULT_OFF_TOOLSETS so fresh
     installs run without ``moa``). A lookup failure fails CLOSED: the run errors out.
 
-    1. Per-job ``enabled_toolsets`` (set via ``cronjob`` tool on create/update). Keeps the agent's
-    job-scoped toolset override intact — #6130. Enabled MCP servers are layered on per
-    ``_merge_mcp_into_per_job_toolsets`` so a native-toolset allowlist does not silently strip MCP tools.
+    1. Per-job ``enabled_toolsets`` (#6130), unknown names dropped (``cron.toolset_names``), MCP servers layered on
+    per ``_merge_mcp_into_per_job_toolsets`` so a native-toolset allowlist does not silently strip MCP tools.
     An explicitly-set EMPTY list is a zero-toolset allowlist, not a clear to the platform default —
     it is falsy, so it must be compared with ``is not None``, else it fell through to the config
     default and widened an unattended job back to every toolset (#82010). 2.
@@ -488,7 +487,8 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str]:
             # Explicit zero: no toolsets at all — no MCP merge either, else every enabled server
             # would ride back in and widen the allowlist the operator just emptied (#82010).
             return []
-        return _merge_mcp_into_per_job_toolsets(list(per_job), cfg or {})
+        from cron.toolset_names import usable_cron_toolsets
+        return _merge_mcp_into_per_job_toolsets(usable_cron_toolsets(list(per_job), job.get("id", "?"), cfg), cfg or {})
     try:
         from tools.toolsets import _get_platform_tools  # lazy: avoid heavy import at cron module load
         return sorted(_get_platform_tools(cfg or {}, "cron"))

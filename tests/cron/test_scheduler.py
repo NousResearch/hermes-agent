@@ -183,10 +183,10 @@ class TestPerJobToolsetMcpMerge:
         job = {"enabled_toolsets": None}
         with pytest.raises(RuntimeError, match="toolset resolution failed"):
             _resolve_cron_enabled_toolsets(job, {"platform_toolsets": "oops"})
-        # Per-job lists never touch the platform resolver: an unknown name still resolves.
+        # Per-job lists never touch the platform resolver: a known name still resolves.
         assert _resolve_cron_enabled_toolsets(
-            {"enabled_toolsets": ["nonexistent_ts"]}, {"platform_toolsets": "oops", "mcp_servers": {}}
-        ) == ["nonexistent_ts"]
+            {"enabled_toolsets": ["terminal"]}, {"platform_toolsets": "oops", "mcp_servers": {}}
+        ) == ["terminal"]
 
 class TestResolveOrigin:
 

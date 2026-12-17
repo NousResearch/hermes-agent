@@ -110,9 +110,12 @@ import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
   beginComposerComposition,
+  composerPlainText,
   deleteChipBeforeCaret,
   deleteSelectionInEditor,
+  editorUsesBlockLineBreaks,
   insertComposerContentsAtCaret,
+  insertLineBreakAtCaret,
   RICH_INPUT_SLOT
 } from './rich-editor'
 import { useComposerScope, useComposerSurfaceId } from './scope'
@@ -1323,6 +1326,23 @@ export function ChatBar({
 
         queueDraft()
       }
+
+      return
+    }
+
+    // WebKit stores Shift+Enter as a block, which the editor's model and cleanup read as
+    // junk (#152086): there the break is put in by the editor itself, in the model's shape.
+    // An empty composer keeps the native path — its block is cleaned up and nothing sticks.
+    if (
+      event.key === 'Enter' &&
+      event.shiftKey &&
+      editorUsesBlockLineBreaks() &&
+      composerPlainText(event.currentTarget) !== ''
+    ) {
+      event.preventDefault()
+      recordUndoPoint()
+      insertLineBreakAtCaret(event.currentTarget)
+      flushEditorToDraft(event.currentTarget)
 
       return
     }

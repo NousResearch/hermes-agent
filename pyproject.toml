@@ -337,7 +337,7 @@ voice = [
   # av>=11, so pin av until a faster-whisper release carries it.
   "av==18.1.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
   "sounddevice==0.5.6",
-  "numpy==2.5.4",
+  "numpy==2.5.5",
 ]
 # Wake engines are optional. Bundles include the engines supported by their
 # target. PM installs the selected engine on first use for source installs.
@@ -357,7 +357,7 @@ wake = [
   "pypinyin==0.55.0",
   "pvporcupine==4.0.3",
   "sounddevice==0.5.6",
-  "numpy==2.5.4",
+  "numpy==2.5.5",
 ]
 # Platform sub-extras / alias extras — declared so pm.extras.ANCHORS names
 # only real extras (contract: tests/pm/test_extras.py). Each is
@@ -372,7 +372,7 @@ stt-whisper = [
   # Same av pin as [voice]: PyAV 19 breaks faster-whisper 1.2.1 (#135245).
   "av==18.1.1; (platform_machine != 'ARM64' or sys_platform != 'win32') and (platform_machine != 'x86_64' or platform_system != 'Darwin') and sys_platform != 'android'",
 ]
-audio-io = ["sounddevice==0.5.6", "numpy==2.5.4"]
+audio-io = ["sounddevice==0.5.6", "numpy==2.5.5"]
 # WeChat voice decode (speech/transcription/transcriber.py self-heal path).
 silk = ["pilk==0.2.4"]
 # Wake-engine sub-extras — lazy per-engine installs so a user who only wants

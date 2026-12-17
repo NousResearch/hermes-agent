@@ -13,8 +13,8 @@ from typing import Any, Generator, Optional
 from persistence.sqlite._state.dbfile import collect_state_db_stats, count_db_holders, iter_deleted_sqlite_sidecar_holders
 from persistence.sqlite._state.holders import describe_holder_pid, foreign_state_db_holders, held_store_refusal, read_only_db_uri
 from persistence.sqlite._state.repair import (
-    _db_opens_cleanly, _exclusive_repair_db_guard, _live_writer_holds_db, repair_state_db_schema,
-    state_db_has_structural_damage,
+    _db_opens_cleanly, _exclusive_repair_db_guard, _install_integrity_check_lease, _live_writer_holds_db,
+    repair_state_db_schema, state_db_has_structural_damage,
 )
 from persistence import PermanentStoreError, StoreContention
 from persistence.core.admin import WRITE_PROBE_SKIPPED, RepairGuard
@@ -30,48 +30,12 @@ logger = logging.getLogger("gateway.lifecycle_ledger")
 # Above this the snapshot copy a held store needs costs more than the probe is worth; should_fix still probes.
 _WRITE_PROBE_SNAPSHOT_MAX_BYTES = 1 << 30
 
-# The integrity check holds a phase-owned startup-watchdog lease renewed from a SQLite progress handler. Without a
-# deadline the handler always returns 0 so it never aborts the check, and the ok/absent/first-complaint verdicts
-# stay fail-closed. With a deadline the handler returns non-zero once it passes, so SQLite aborts the scan and the
-# caller can bound a pathological store.
+# The integrity check holds this phase's startup-watchdog lease (``_install_integrity_check_lease``).
 _INTEGRITY_CHECK_LEASE_PHASE = "state_db_unclean_integrity_check"
-_INTEGRITY_CHECK_LEASE_S = 900.0
-# VM instructions between progress-handler invocations; each invocation is a
-# monotonic-clock compare, renewing at most every _INTEGRITY_CHECK_LEASE_RENEW_S.
-_INTEGRITY_CHECK_PROGRESS_OPS = 100_000
-_INTEGRITY_CHECK_LEASE_RENEW_S = 60.0
 
 # SQLite file header: bytes 18 (write version) / 19 (read version) are 1 for rollback-journal, 2 for WAL.
 _HEADER_VERSION_BYTES = {"delete": (1, 1), "wal": (2, 2)}
 _MODE_BY_HEADER_VERSION = {v: k for k, v in _HEADER_VERSION_BYTES.items()}
-
-
-def _install_integrity_check_lease(conn: sqlite3.Connection, *, deadline_at: Optional[float] = None) -> None:
-    """Claim the integrity-check lease and renew it from a SQLite progress handler.
-
-    ``report_startup_progress`` is a no-op when no watchdog is armed and never raises.
-    Without ``deadline_at`` the handler always returns 0: it must never abort the verdict
-    PRAGMA. With ``deadline_at`` (a ``time.monotonic`` timestamp) it returns non-zero once
-    that instant is reached, so SQLite raises ``OperationalError: interrupted`` and the
-    caller can bound the scan. Synchronous by design: no checker worker thread can outlive
-    the check.
-    """
-    from hermes_startup_watchdog import report_startup_progress
-
-    report_startup_progress(_INTEGRITY_CHECK_LEASE_S, phase=_INTEGRITY_CHECK_LEASE_PHASE)
-    last_renew = time.monotonic()
-
-    def _on_progress() -> int:
-        nonlocal last_renew
-        now = time.monotonic()
-        if now - last_renew >= _INTEGRITY_CHECK_LEASE_RENEW_S:
-            last_renew = now
-            report_startup_progress(_INTEGRITY_CHECK_LEASE_S, phase=_INTEGRITY_CHECK_LEASE_PHASE)
-        if deadline_at is not None and now >= deadline_at:
-            return 1
-        return 0
-
-    conn.set_progress_handler(_on_progress, _INTEGRITY_CHECK_PROGRESS_OPS)
 
 
 def _header_mode(db_path: Path) -> str:
@@ -221,7 +185,7 @@ class DoctorAdmin(AdminFile):
             from hermes_cli.sqlite_safe_read import connect_tracked  # tracked: raw byte probes must see this reader
 
             with closing(connect_tracked(str(path), tracking_path=path)) as conn:
-                _install_integrity_check_lease(conn, deadline_at=deadline_at)
+                _install_integrity_check_lease(conn, phase=_INTEGRITY_CHECK_LEASE_PHASE, deadline_at=deadline_at)
                 row = conn.execute("PRAGMA quick_check(1)").fetchone()
         except Exception as exc:  # health: allow BLE001 -- every failure is reported as a string; the check never raises
             if (deadline_at is not None and isinstance(exc, sqlite3.OperationalError)

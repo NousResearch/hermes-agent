@@ -125,6 +125,10 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
     apply()
 
     for (const win of BrowserWindow.getAllWindows()) {
+      if (win.isDestroyed() || win.webContents.isDestroyed()) {
+        continue
+      }
+
       win.webContents.send(USER_DEVICE_CHANGED_CHANNEL, state())
     }
   }

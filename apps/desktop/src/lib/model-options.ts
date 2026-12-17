@@ -1,6 +1,8 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
+import type { QueryFunctionContext } from '@tanstack/react-query'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { contextPickBase } from '@/lib/context-variant'
 import { queryClient } from '@/lib/query-client'
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
@@ -18,6 +20,39 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
     provider.name === currentProvider ||
     (provider.aliases?.includes(currentProvider) ?? false)
   )
+}
+
+/** Whether the backend offers GPT-6.3 Astra Persistent reasoning for `model` on this catalog row
+ *  (`capabilities.persistent_reasoning`, the only signal; never inferred from the slug). A `-900k`
+ *  pick the row lists answers for itself; one it does not list falls back to its base model. */
+export function persistentReasoningOffered(
+  capabilities: Readonly<Record<string, ModelCapabilities>> | null | undefined,
+  model: string | null | undefined
+): boolean {
+  const id = (model ?? '').trim()
+
+  if (!id || !capabilities) {
+    return false
+  }
+
+  const own = capabilities[id]
+
+  if (own) {
+    return own.persistent_reasoning === true
+  }
+
+  const base = contextPickBase(id)
+
+  return base ? capabilities[base]?.persistent_reasoning === true : false
+}
+
+/** The picker's provider order on every surface: Nous Portal first when the catalog has it, then
+ *  alphabetical by name. Stable across switches (the backend floats the CURRENT provider first). */
+export function compareCatalogProviders(
+  a: Pick<ModelOptionProvider, 'name' | 'slug'>,
+  b: Pick<ModelOptionProvider, 'name' | 'slug'>
+): number {
+  return Number(b.slug === 'nous') - Number(a.slug === 'nous') || a.name.localeCompare(b.name)
 }
 
 /** A row connected by pasting a key: the onboarding key catalog's rule (no auth type, or `api_key`). */
@@ -138,7 +173,54 @@ export function customDefaultSupersedesPick(pickProvider: string, defaultProvide
   return key.length > 0 && pick === key
 }
 
+// A pricing poll or remount can start a new read even after the original fetch was cancelled.
+// Keep the exact query's optimistic selection until the owning switch settles.
+const pendingCatalogs = new WeakSet<object>()
+const queuedCatalogs = new WeakMap<object, { model: string; provider: string; after?: number }>()
+
+// A deferred receipt confirms the queue, not the active inference route.
+function catalogHeld(query: object) {
+  return pendingCatalogs.has(query) || queuedCatalogs.has(query)
+}
+
+export function queueCatalogPick(query: object | undefined, pick?: { model: string; provider: string }, after?: number) {
+  if (!query) {
+    return
+  }
+  if (pick) {
+    queuedCatalogs.set(query, { model: pick.model, provider: pick.provider, after })
+  } else {
+    queuedCatalogs.delete(query)
+  }
+}
+
+export function releaseCatalogPick(query: object | undefined, model: unknown, provider?: unknown, revision?: number) {
+  if (!query) {
+    return false
+  }
+  const queued = queuedCatalogs.get(query)
+  if (!queued || queued.model !== model || (provider && queued.provider !== provider)) {
+    return false
+  }
+  // A deferred receipt reports the current revision, not the future commit.
+  if (revision !== undefined && queued.after !== undefined && revision <= queued.after) {
+    return false
+  }
+  return queuedCatalogs.delete(query)
+}
+
+export function markCatalogPending(query: object | undefined, pending: boolean) {
+  if (query) {
+    if (pending) {
+      pendingCatalogs.add(query)
+    } else {
+      pendingCatalogs.delete(query)
+    }
+  }
+}
+
 export interface ModelOptionsRequest {
+  catalog?: Pick<QueryFunctionContext, 'client' | 'queryKey'>
   pickerUsage?: boolean
   /** When false, include ambient/unconfigured providers (onboarding/setup
    *  surfaces). Chat pickers default to true so only explicitly configured
@@ -156,6 +238,11 @@ export interface ModelOptionsRequest {
   sessionId?: null | string
 }
 
+/** Provider setup needs the Desktop route alias, not the gateway's resolved catalog profile. */
+export function modelSetupOwner(connectionId: null | string | undefined, catalogProfile: string, setupProfile?: string) {
+  return { connectionId, profile: setupProfile ?? catalogProfile }
+}
+
 export function modelOptionsQueryKey(
   profile: null | string | undefined,
   sessionId?: null | string,
@@ -167,8 +254,8 @@ export function modelOptionsQueryKey(
   return ['model-options', profileKey, sessionId || 'global', ...(ownerKey ? ['owner', ownerKey] : [])] as const
 }
 
-function hasSelectableModels(options: ModelOptionsResult | null | undefined): boolean {
-  return options?.providers?.some(provider => (provider.models?.length ?? 0) > 0) ?? false
+function hasPickerRows(options: ModelOptionsResult | null | undefined): boolean {
+  return options?.providers?.some(provider => provider.reauth_required === true || (provider.models?.length ?? 0) > 0) ?? false
 }
 
 function restModelOptions(
@@ -215,7 +302,13 @@ function modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, reque
   return params
 }
 
+/** A profile catalog or optimistic model pick can supply choices, never session-owned quotas. */
+export function withoutRouteUsage(providers: ModelOptionProvider[]): ModelOptionProvider[] {
+  return providers.map(({ usage: _usage, plan_usage: _planUsage, ...row }) => row)
+}
+
 export async function requestModelOptions({
+  catalog,
   explicitOnly = true,
   gateway,
   pickerUsage = false,
@@ -224,6 +317,12 @@ export async function requestModelOptions({
   request,
   sessionId
 }: ModelOptionsRequest): Promise<ModelOptionsResult> {
+  if (catalog) {
+    const query = catalog.client.getQueryCache().find<ModelOptionsResult>({ queryKey: catalog.queryKey, exact: true })
+    if (query?.state.data && catalogHeld(query)) {
+      return query.state.data
+    }
+  }
   const dispatch = request ?? (gateway ? gateway.request.bind(gateway) : null)
 
   if (dispatch) {
@@ -238,7 +337,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && (pickerUsage || hasSelectableModels(gatewayOptions))) {
+    if (gatewayOptions && (pickerUsage || hasPickerRows(gatewayOptions))) {
       return gatewayOptions
     }
 
@@ -251,9 +350,10 @@ export async function requestModelOptions({
       try {
         const restOptions = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 
-        if (hasSelectableModels(restOptions)) {
+        if (hasPickerRows(restOptions)) {
           return {
             ...restOptions,
+            ...(sessionId ? { providers: withoutRouteUsage(restOptions.providers) } : {}),
             ...(gatewayOptions?.provider ? { provider: gatewayOptions.provider } : {}),
             ...(gatewayOptions?.model ? { model: gatewayOptions.model } : {})
           }
@@ -271,5 +371,7 @@ export async function requestModelOptions({
     throw gatewayError
   }
 
-  return restModelOptions(explicitOnly, refresh, pickerUsage, profile)
+  const options = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
+
+  return sessionId ? { ...options, providers: withoutRouteUsage(options.providers) } : options
 }

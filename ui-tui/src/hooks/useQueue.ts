@@ -17,6 +17,7 @@ import {
   removePendingInput,
   savePendingInput
 } from '../lib/pendingInputs.js'
+import { rpcErrorMessage } from '../lib/rpc.js'
 
 export interface QueueItem {
   display: string
@@ -302,7 +303,7 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
         session_id, admission_id: row.admission_id,
         ...(unknown ? { execution_generation: row.execution_generation } : {})
       }) ?? Promise.resolve()).catch((error: Error) => {
-        if (getUiState().sid === session_id) { patchUiState({ status: t('canonical.queue.discardFailed', error.message) }) }
+        if (getUiState().sid === session_id) { patchUiState({ status: t('canonical.queue.discardFailed', rpcErrorMessage(error)) }) }
 
         throw error
       })

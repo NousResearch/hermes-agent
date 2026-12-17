@@ -11,6 +11,7 @@ import re
 from typing import Callable
 
 from hermes_cli import goals
+from hermes_cli.goals import plan_file
 
 logger = logging.getLogger(__name__)
 
@@ -55,6 +56,14 @@ def _resume(mgr, arg, render):
     if turns is not None and not 1 <= turns <= _MAX_CONTINUE_TURNS:
         return GoalCommandResult(render("gateway.goal.continue_range", "/goal continue: N must be 1-{max} turns.",
                                         max=_MAX_CONTINUE_TURNS), error=True)
+    plan = mgr.state.plan if mgr.has_goal() else None
+    if plan and (problem := plan_file.read_revision(plan.path)[1]):
+        # No turn starts against a plan the agent cannot read: ask the user for it instead.
+        return GoalCommandResult(render(
+            "gateway.goal.plan_missing", "⏸ The linked plan {path} is unavailable ({problem}), so the goal stays "
+            "paused rather than working from memory. Where is the plan now? Restore it, or link its new location "
+            "with /goal planfile <path> (or /goal planfile clear), then /goal resume.",
+            path=plan.path, problem=problem), error=True)
     state = mgr.resume(max_turns=turns)
     if state is None:
         return GoalCommandResult(render("gateway.goal.no_resume", "No goal to resume."))
@@ -152,6 +161,23 @@ def _subgoal_remove(mgr, arg, render):
                                     index=index, text=removed))
 
 
+def _planfile(mgr, arg, render):
+    """``/goal planfile [<path> | clear]``: show, link or unlink the goal's authoritative plan file."""
+    if not mgr.has_goal():
+        return GoalCommandResult(render("gateway.subgoal.no_goal", "No active goal. Set one with /goal <text>."))
+    if not arg:
+        return GoalCommandResult(plan_file.describe(mgr.state.plan))
+    if arg.lower() == "clear":
+        return GoalCommandResult(render("gateway.goal.plan_cleared", "✓ Plan file unlinked.") if mgr.unlink_plan()
+                                 else render("gateway.goal.plan_none", "No plan file linked."))
+    plan = mgr.link_plan(arg)
+    return GoalCommandResult(render(
+        "gateway.goal.plan_linked",
+        "📋 Plan file linked: {path} (revision {revision}). Every progress check re-reads it and the file wins "
+        "over anything remembered; if it goes missing the goal pauses and asks you instead of guessing.",
+        path=plan.path, revision=plan.revision))
+
+
 # The /subgoal forms as /goal verbs: ``add <text>``, ``remove <N|all>``, bare ``subgoals`` lists them.
 _SUBGOAL_HANDLERS = {"add": _subgoal_add, "remove": _subgoal_remove}
 
@@ -168,7 +194,7 @@ _BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "stat
 _RESUME_VERBS = frozenset({"resume", "continue", "unpause"})
 _TURN_COUNT = re.compile(r"[+-]?\d+")
 # First words that make a command goal control (the gateway busy path dispatches these).
-_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", *_SUBGOAL_HANDLERS}
+_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", "planfile", *_SUBGOAL_HANDLERS}
 
 
 def _bare_control(mgr, verb, rest, render):
@@ -283,6 +309,9 @@ def dispatch_goal_command(
         if verb == "gate":
             prefix = "/goal gate"
             return _gate(mgr, rest, authorize_gate)
+        if verb == "planfile":
+            prefix = "/goal planfile"
+            return _planfile(mgr, rest, render)
         if subgoal_handler := _SUBGOAL_HANDLERS.get(verb):
             prefix = f"/goal {verb}"
             if not mgr.has_goal():

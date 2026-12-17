@@ -138,6 +138,13 @@ class GatewayGoalManager(_Remote):
     def clear_gates(self):
         return self._rpc("clear_gates")
 
+    def link_plan(self, path):
+        from hermes_cli.goals.plan_file import GoalPlan
+        return GoalPlan.from_dict(self._rpc("link_plan", path))
+
+    def unlink_plan(self):
+        return bool(self._rpc("unlink_plan"))
+
     def wait_on(self, pid, reason=""):
         return self._rpc("wait_on", int(pid), reason=reason)
 

@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli.goals.plan_file import GoalPlan, link_plan, plan_block, read_revision
 from hermes_time import safe_strftime
 from session_rules.automation import DEFAULT_MAX_TURNS
 
@@ -579,6 +580,8 @@ class GoalState:
     # Bumped by each fresh round (/goal resume|continue): a judge that read the previous round must not
     # save over it (``GoalManager._save``'s compare-and-set keys on it with created_at + goal).
     round: int = 0
+    # /goal planfile <path>: the file each progress check re-reads as the authority (plan_file.py).
+    plan: Optional[GoalPlan] = None
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -602,6 +605,7 @@ class GoalState:
             waiting_reason=data.get("waiting_reason"),
             blocker_verify_pending=bool(data.get("blocker_verify_pending")),
             contract=GoalContract.from_dict(data.get("contract")),
+            plan=GoalPlan.from_dict(data.get("plan")),
             gates=[
                 GoalGate.from_dict(g) for g in (data.get("gates") or [])
                 if isinstance(g, dict) and str(g.get("command") or "").strip()
@@ -1217,6 +1221,18 @@ _JUDGE_CONFIG_HINT = (
 )
 
 
+def _base_continuation_prompt(s: GoalState) -> str:
+    # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
+    if s.has_contract():
+        contract_block = s.contract.render_block()
+        if s.subgoals:
+            contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
+        return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
+    if s.subgoals:
+        return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
+    return CONTINUATION_PROMPT_TEMPLATE.format(goal=s.goal)
+
+
 def _identity(state: GoalState) -> tuple:
     """What a slow judge's save must still match: the same goal, in the same round."""
     return (state.created_at, state.goal, state.round)
@@ -1286,7 +1302,7 @@ class GoalManager:
         sub = f", {len(s.subgoals)} subgoal{'s' if len(s.subgoals) != 1 else ''}" if s.subgoals else ""
         con = ", contract" if self.has_contract() else ""
         gat = f", {len(s.gates)} gate{'s' if len(s.gates) != 1 else ''}" if s.gates else ""
-        meta = f"{turns}{sub}{con}{gat}"
+        meta = f"{turns}{sub}{con}{gat}" + (", plan file" if s.plan else "")
         if s.status == "active":
             if s.waiting_on_session and _session_waiting(s.waiting_on_session):
                 return f"⏳ Goal (parked on {s.waiting_reason or f'session {s.waiting_on_session}'}, {meta}): {s.goal}"
@@ -1359,6 +1375,22 @@ class GoalManager:
             contract=contract if contract is not None else GoalContract(),
         )
         return self._save()
+
+    def link_plan(self, path: str) -> GoalPlan:
+        """Make ``path`` (resolved in the session workspace) the goal's authoritative plan file."""
+        state = self._require_goal()
+        cwd, refusal = _gate_workspace()
+        if refusal:
+            raise ValueError(refusal)
+        state.plan = link_plan(path, cwd)
+        self._save()
+        return state.plan
+
+    def unlink_plan(self) -> bool:
+        state = self._require_goal()
+        had, state.plan = state.plan is not None, None
+        self._save()
+        return had
 
     def set_contract(self, contract: GoalContract) -> Optional[GoalState]:
         """Attach or replace the completion contract on the active goal."""
@@ -1813,6 +1845,16 @@ class GoalManager:
         state.turns_used += 1
         state.last_turn_at = time.time()
 
+        # A linked plan that cannot be read stops the loop before gates or the judge: nothing may be
+        # judged done, or continued, against a plan the agent can no longer check.
+        if state.plan and (problem := read_revision(state.plan.path)[1]):
+            return self._pause_decision(
+                f"linked plan unavailable: {state.plan.path} ({problem})", "continue", problem,
+                f"⏸ Goal paused — the linked plan {state.plan.path} is unavailable ({problem}). I will not "
+                "rebuild it from memory. Where is the plan now? Restore it, or link its new location with "
+                "/goal planfile <path>, then /goal resume.",
+            )
+
         # Gates run BEFORE the judge: a failing gate is deterministic evidence the goal is not done,
         # so the judge is skipped and the gate's output drives the next turn (same turn budget).
         gate_decision = self._check_gates()
@@ -1880,9 +1922,10 @@ class GoalManager:
         if state.turns_used >= state.max_turns:
             return self._budget_pause(state, "continue", reason)
 
+        prompt = self.next_continuation_prompt()  # before the save: it records the plan revision shown
         self._save()
         return _decision(
-            "active", True, self.next_continuation_prompt(), "continue", reason,
+            "active", True, prompt, "continue", reason,
             f"↻ Continuing toward goal ({state.turns_used}/{state.max_turns}): {reason}",
         )
 
@@ -1890,15 +1933,15 @@ class GoalManager:
         s = self._state
         if not s or s.status != "active":
             return None
-        # Contract first (it carries the verification surface); subgoals fold in as extra criteria.
-        if s.has_contract():
-            contract_block = s.contract.render_block()
-            if s.subgoals:
-                contract_block = f"{contract_block}\n{_render_extra_criteria(s.subgoals)}"
-            return CONTINUATION_PROMPT_WITH_CONTRACT_TEMPLATE.format(goal=s.goal, contract_block=contract_block)
-        if s.subgoals:
-            return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(goal=s.goal, subgoals_block=s.render_subgoals_block())
-        return CONTINUATION_PROMPT_TEMPLATE.format(goal=s.goal)
+        prompt = _base_continuation_prompt(s)
+        if s.plan is None:
+            return prompt
+        # Re-read the linked plan now: the prompt names its current revision (a new user turn, so the
+        # cached prefix is untouched). The revision shown is kept on the state; the judged turn's save
+        # persists it, so the next check can say the file changed.
+        block, revision = plan_block(s.plan)
+        s.plan.revision = revision or s.plan.revision
+        return f"{prompt}\n\n{block}"
 
     def render_contract(self) -> str:
         """Public helper for the /goal show + /goal draft slash commands."""

@@ -59,6 +59,7 @@ import { deriveBusySubmitState } from './busy-submit-state'
 import { ComposerDockGlow, ComposerPopoutChrome, QueuedEditBanner } from './chat-bar-parts'
 import { ComposerCodingStatus } from './coding-status'
 import { useCompactControlsSheet } from './compact-controls-sheet'
+import { applyComposerListEnter, composerListMarkerOnSpace } from './composer-lists'
 import { ComposerTopSlot } from './composer-top-slot'
 import {
   acceptsTriggerCompletion,
@@ -1157,11 +1158,21 @@ export const ChatBar = memo(function ChatBar({
     // means, instead of submitting as plain text the backend never resolves.
     //
     // Both conversions only ever run on Space, and both bail before mutating
-    // otherwise. One undo point covers the pair: the URL attempt does not mutate
-    // on its false path, so the pre-edit state holds when the path attempt runs.
+    // otherwise. One undo point covers all three conditional edits: each banks
+    // the pre-edit state only when it is about to mutate, so a declining attempt
+    // leaves that state valid for the next one.
+    // A typed list marker at the start of a line opens a bullet: `- `, `* `
+    // and `+ ` become the composer's `• ` (serialized back to `- ` on send).
+    // It runs before the chip-on-space pair because a bare marker line can
+    // never be a URL or a path.
     if (
       event.key === ' ' &&
-      withUndoPoint(beforeEdit => chipTypedUrlOnSpace(event, beforeEdit) || chipTypedPathOnSpace(event, beforeEdit))
+      withUndoPoint(
+        beforeEdit =>
+          composerListMarkerOnSpace(event.currentTarget, beforeEdit) ||
+          chipTypedUrlOnSpace(event, beforeEdit) ||
+          chipTypedPathOnSpace(event, beforeEdit)
+      )
     ) {
       event.preventDefault()
       flushEditorToDraft(event.currentTarget)
@@ -1396,6 +1407,16 @@ export const ChatBar = memo(function ChatBar({
       const hasLivePayload = editorText.trim().length > 0 || attachments.length > 0
 
       if (blockEnter(hasLivePayload)) {
+        return
+      }
+
+      // Enter inside a list item edits the list instead of sending: it opens
+      // the next item (same marker, numbered lists increment) or leaves an
+      // empty one. Cmd/Ctrl+Enter still queues, and the Send button still
+      // sends while the caret is in a list — the Codex composer's rule.
+      if (applyComposerListEnter(event.currentTarget, event.repeat, recordUndoPoint)) {
+        flushEditorToDraft(event.currentTarget)
+
         return
       }
 

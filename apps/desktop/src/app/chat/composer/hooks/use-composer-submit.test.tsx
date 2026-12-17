@@ -540,6 +540,14 @@ describe('useComposerSubmit external request routing', () => {
 })
 
 describe('useComposerSubmit busy-turn routing', () => {
+  it('steers composer bullets as Markdown', async () => {
+    const h = renderSubmitHook({ busy: true, busyInputMode: 'steer', text: '• first\n• second' })
+
+    act(() => h.hook.result.current.steerDraft('steer'))
+
+    await waitFor(() => expect(h.onSteer).toHaveBeenCalledWith('- first\n- second', 'steer'))
+  })
+
   it('honors configured busy mode while explicit steering and queueing override it on every surface', async () => {
     for (const scopeTarget of ['main', 'tile:stored-session'] as const) {
       for (const mode of ['interrupt', 'queue', 'steer', null] as const) {

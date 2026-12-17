@@ -149,6 +149,22 @@ describe('useComposerQueue park integration', () => {
     } finally { $connection.set(null) }
   })
 
+  it('sends composer bullets as Markdown and clears the raw draft after canonical queue acceptance', async () => {
+    $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
+    const { draftRef, hook, onSubmit } = renderQueueHook({ busy: true, draft: '• first\n• second' })
+
+    try {
+      await act(async () => {
+        await hook.result.current.queueCurrentDraft()
+      })
+
+      expect(onSubmit).toHaveBeenCalledWith('- first\n- second', expect.objectContaining({ fromQueue: true }))
+      expect(draftRef.current).toBe('')
+    } finally {
+      $connection.set(null)
+    }
+  })
+
   it('removes only the queued file occurrence when an edit beats the ACK', async () => {
     $connection.set({ mode: 'local', wsUrl: 'ws://localhost/api/ws?native_dial=unminted' } as HermesConnection)
     const sent = { id: 'clip', occurrenceId: 'sent', label: 'clip.mp4', kind: 'file' as const }

@@ -192,6 +192,7 @@ def _body_profile(profile):
 DESTRUCTIVE = {
     "memory-reset": lambda c, p, t: c.post(f"/api/memory/reset{_q(p)}", json={"target": "all"}),
     "webhook-delete": lambda c, p, t: c.delete(f"/api/webhooks/alerts{_q(p)}"),
+    "webhook-rotate-secret": lambda c, p, t: c.post(f"/api/webhooks/alerts/rotate-secret{_q(p)}"),
     "hook-delete": lambda c, p, t: c.request(
         "DELETE", f"/api/ops/hooks{_q(p)}", json={"event": "pre_tool_call", "command": "/bin/true"}),
     "hook-create": lambda c, p, t: c.post(
@@ -222,7 +223,7 @@ def test_destructive_route_refuses_an_unnamed_profile_while_multiplexing(
     assert seams == {"spawn": [], "db": [], "pool_home": []}, f"{route} reached a backend anyway"
     for home in homes.values():
         assert (home / "memories" / "MEMORY.md").exists()
-        assert "alerts" in json.loads((home / "webhook_subscriptions.json").read_text())
+        assert json.loads((home / "webhook_subscriptions.json").read_text())["alerts"]["secret"] == "s"
         assert _hooks(home) == {"pre_tool_call": [{"command": "/bin/true"}]}
 
 
@@ -232,6 +233,9 @@ FILE_EFFECTS = {
                      lambda home: not (home / "memories" / "MEMORY.md").exists()),
     "webhook-delete": (DESTRUCTIVE["webhook-delete"],
                        lambda home: "alerts" not in json.loads((home / "webhook_subscriptions.json").read_text())),
+    "webhook-rotate-secret": (
+        DESTRUCTIVE["webhook-rotate-secret"],
+        lambda home: json.loads((home / "webhook_subscriptions.json").read_text())["alerts"]["secret"] != "s"),
     "hook-delete": (DESTRUCTIVE["hook-delete"], lambda home: not _hooks(home)),
     "hook-create": (DESTRUCTIVE["hook-create"],
                     lambda home: any(e.get("command") == "/bin/armed"

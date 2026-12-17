@@ -307,6 +307,24 @@ async def set_webhook_enabled(name: str, body: WebhookEnabledToggle, profile: Op
     return {"ok": True, "name": key, "enabled": bool(body.enabled)}
 
 
+@router.post("/api/webhooks/{name}/rotate-secret")
+async def rotate_webhook_secret(name: str, profile: Optional[str] = None):
+    """New HMAC secret for one route, same record otherwise; the old secret stops verifying on
+    the gateway's next request (hot reload). The new value is returned here once, never on list."""
+    profile = destructive_profile(profile, "POST /api/webhooks/{name}/rotate-secret")
+
+    def _run():
+        import hermes_cli.webhook as wh
+
+        try:
+            key, route = wh.rotate_subscription_secret(name)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"No subscription named '{exc.args[0]}'") from exc
+        return {**_webhook_route_summary(key, route, wh._get_webhook_base_url()), "secret": route["secret"]}
+
+    return await config_scoped_to_thread(profile, _run)
+
+
 # --- Gateway lifecycle: spawn the real `hermes gateway <verb>` so behaviour
 # matches the CLI exactly (status is surfaced by /api/status).
 

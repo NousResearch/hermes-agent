@@ -9,11 +9,15 @@ user's local history rather than a send queue.
 from __future__ import annotations
 
 import json
+import sqlite3
+import threading
+import time
 from datetime import datetime, timedelta, timezone, UTC
 
 import pytest
 
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
+from hermes_cli.observability.shared_metrics.store import _SCHEMA_BUSY_TIMEOUT_MS
 from hermes_cli.observability.shared_metrics_sender import (
     MAX_ATTEMPTS,
     MAX_PACKAGES_PER_PASS,
@@ -1122,3 +1126,69 @@ def test_withdrawal_settles_claim_without_new_delivery_metric(store, monkeypatch
     assert len(posts) == 1
     assert outcome.sent + outcome.deferred == 1
     assert events == []
+
+
+def _hold_write_lock_briefly(database_path, duration_seconds: float) -> threading.Thread:
+    """Acquire a real SQLite IMMEDIATE write lock in a background thread and release it after duration_seconds."""
+    acquired = threading.Event()
+    errors: list[BaseException] = []
+
+    def worker() -> None:
+        conn = sqlite3.connect(database_path)
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            acquired.set()
+            time.sleep(duration_seconds)  # health: allow HX013 -- hold SQLite write lock past 250ms default busy timeout
+            conn.rollback()
+        except BaseException as exc:
+            errors.append(exc)
+            acquired.set()
+        finally:
+            conn.close()
+
+    thread = threading.Thread(target=worker, daemon=True)
+    thread.start()
+    assert acquired.wait(timeout=5.0), "timed out waiting for lock holder to acquire BEGIN IMMEDIATE"
+    assert not errors, f"lock holder failed: {errors[0]!r}"
+    return thread
+
+
+class TestLockContention:
+    """The background sender has no deferral queue and must wait out brief SQLite write locks."""
+
+    def test_write_uses_longer_store_busy_timeout(self, store):
+        sender = _sender(store, FakeTransport())
+        with sender._write() as connection:
+            timeout_ms = connection.execute("PRAGMA busy_timeout").fetchone()[0]
+        assert timeout_ms == _SCHEMA_BUSY_TIMEOUT_MS
+
+    def test_claim_waits_out_brief_write_lock_contention(self, store):
+        _add_package(store, "pkg-1", "2026-08-26")
+        transport = FakeTransport(FakeResponse(202))
+        holder = _hold_write_lock_briefly(store.database_path, 0.45)
+        try:
+            outcome = _sender(store, transport).send_pending()
+        finally:
+            holder.join(timeout=5.0)
+        assert not holder.is_alive()
+        assert outcome.sent == 1
+        assert len(transport.calls) == 1
+        assert _row(store, "pkg-1")["send_state"] == "sent"
+
+    def test_post_202_mark_waits_out_brief_write_lock_contention(self, store):
+        _add_package(store, "pkg-1", "2026-08-26")
+        holders: list[threading.Thread] = []
+
+        def transport(endpoint, payload, *, timeout):
+            holders.append(_hold_write_lock_briefly(store.database_path, 0.45))
+            return FakeResponse(202)
+
+        try:
+            outcome = _sender(store, transport).send_pending()
+        finally:
+            for holder in holders:
+                holder.join(timeout=5.0)
+        assert len(holders) == 1 and not holders[0].is_alive()
+        assert outcome.sent == 1
+        assert outcome.deferred == 0
+        assert _row(store, "pkg-1")["send_state"] == "sent"

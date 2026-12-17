@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone, UTC
 from agent.retry_utils import parse_retry_after_seconds
 from hermes_cli.sqlite_util import write_txn
 
-from .shared_metrics.store import _isoformat, _utc_now
+from .shared_metrics.store import _SCHEMA_BUSY_TIMEOUT_MS, _isoformat, _utc_now
 
 logger = logging.getLogger(__name__)
 
@@ -241,8 +241,12 @@ class SharedMetricsSender:
 
     @contextmanager
     def _write(self):
-        """One store connection inside a write transaction."""
-        with self._store._connection() as connection:
+        """One store connection inside a write transaction.
+
+        The sender runs on a background thread with no deferral queue, so it uses
+        the store's longer busy timeout instead of the 250 ms interactive-path cap.
+        """
+        with self._store._connection(busy_timeout_ms=_SCHEMA_BUSY_TIMEOUT_MS) as connection:
             with write_txn(connection):
                 yield connection
 

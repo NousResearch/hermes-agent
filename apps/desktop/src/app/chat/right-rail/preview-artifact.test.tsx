@@ -1,10 +1,12 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setSessionOwnerResolver } from '@/api/client'
 import type { ClientSessionState } from '@/app/types'
 import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, upsertArtifact } from '@/store/artifacts'
 import { $currentCwd } from '@/store/session'
-import { $sessionStates } from '@/store/session-states'
+import { $sessionStates, knownOwnerForSession } from '@/store/session-states'
 
 import { ArtifactPreview } from './preview-artifact'
 
@@ -122,6 +124,8 @@ describe('ArtifactPreview', () => {
     window.hermesDesktop = { normalizePreviewTarget } as never
     $currentCwd.set('/repo/primary')
     $sessionStates.set({ 'rt-b': { cwd: '/repo/b', storedSessionId: 'chat-b' } as ClientSessionState })
+    // chat-b is a local chat with a known owner; chat-gone has none.
+    setSessionOwnerResolver(id => (id === 'chat-b' ? { connectionId: LOCAL_CONNECTION_ID, profile: 'default' } : null))
     const spec = JSON.stringify({ steps: [{ label: 'Handle' }], sources: [{ path: 'src/app.ts' }] })
     const result = upsertArtifact('chat-b', { kind: 'explainer', language: 'json', title: 'Trace' }, spec)!
     const target = artifactPreviewTarget($artifactRegistry.get()['chat-b']!.find(r => r.id === result.artifactId)!)
@@ -134,13 +138,15 @@ describe('ArtifactPreview', () => {
       cleanup()
       normalizePreviewTarget.mockClear()
 
-      // An owner the renderer knows nothing about: no folder, no crash, no primary folder either.
+      // An owner the renderer knows nothing about: the card still renders, but nothing is
+      // resolved anywhere — not against no folder, and never against the primary's.
       await act(async () => {
         render(<ArtifactPreview sessionId="chat-gone" target={target} />)
       })
-      await waitFor(() => expect(normalizePreviewTarget).toHaveBeenCalledWith('src/app.ts', undefined))
-      expect(normalizePreviewTarget).not.toHaveBeenCalledWith('src/app.ts', '/repo/primary')
+      expect(screen.getAllByText('app.ts').length).toBeGreaterThan(0)
+      expect(normalizePreviewTarget).not.toHaveBeenCalled()
     } finally {
+      setSessionOwnerResolver(knownOwnerForSession)
       $sessionStates.set({})
       $currentCwd.set('')
     }

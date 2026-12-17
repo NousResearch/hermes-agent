@@ -609,7 +609,8 @@ def _do_listing(backend, action, args, key, **_):
 def _step_stops(payload: dict[str, Any]) -> bool:
     """A step that did not land, or whose verdict asks to escalate (suspected no-op), ends the batch: the single
     action would have handed that verdict to the model before any further input."""
-    verdict = payload.get("verdict") if isinstance(payload.get("verdict"), dict) else {}
+    verdict = payload.get("verdict")
+    verdict = verdict if isinstance(verdict, dict) else {}
     return (payload.get("ok") is not True or "error" in payload or payload.get("effect") == "suspected_noop"
             or verdict.get("decision") == "escalate")
 

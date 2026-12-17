@@ -4,6 +4,54 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by ja.ts.
 export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: '操作を記録',
+    startHint: 'このタブの静止画を端末内で記録します。ログイン時は一時停止します。',
+    recording: (elapsed, frames) => `記録中 · ${elapsed} · ${frames} 枚`,
+    paused: 'アカウント入力中かページを確認できないため、記録を一時停止しています。',
+    localOnly: '端末内のみ · 送信なし',
+    stepPlaceholder: '手順名',
+    markStep: '手順を記す',
+    stop: '停止',
+    cancel: 'キャンセルして破棄',
+    revision: (revision) => `リビジョン ${revision}`,
+    revisionUnknown: 'リビジョン不明',
+    heldBack: (count) => `プライバシー保護のため ${count} 枚を除外`,
+    ended: reason =>
+      ({
+        'guest-gone': 'ページが閉じたため停止',
+        'left-tab': 'タブを離れたため停止',
+        'limit-bytes': 'サイズ上限で停止',
+        'limit-duration': '2 分の上限で停止',
+        'limit-frames': '枚数の上限で停止',
+        'stopped': '停止済み'
+      })[reason] ?? '停止済み',
+    frameOf: (index, total) => `${index} / ${total} 枚目`,
+    steps: '手順',
+    noFrames: '画像は記録されませんでした。',
+    discard: '記録を破棄',
+    recordAgain: '再記録',
+    replayTitle: '記録を再生',
+    driftHead: (recorded, now) =>
+      `リビジョン不一致: 記録時は ${recorded}、現在のワークスペースは ${now} です。表示中のパッチは現在のもので、記録時のビルドではありません。`,
+    driftUncommitted: (recorded, now) =>
+      `リビジョン不一致: 未コミットの変更が記録時と異なります (記録時 ${recorded}、現在 ${now})。表示中のパッチは現在のものです。`,
+    driftUnknown: 'リビジョン不一致: ワークスペースを再確認できませんでした。パッチが記録と一致しない可能性があります。',
+    fileTruncated: lines => `ほか ${lines} 行は非表示`,
+    frameOmitted: index => `フレーム ${index} は省略済み`,
+    omissionNote: '省略したフレームはこの再生で非表示になります。何も送信されません。',
+    omit: 'フレームを省略',
+    omittedSummary: list => `省略: ${list}`,
+    openReview: 'レビューで開く',
+    patchBranch: 'ブランチの変更',
+    patchFilesCapped: (shown, total) => `${total} ファイル中 ${shown} ファイルを表示中。残りはレビューで開いてください。`,
+    patchLoading: 'ローカルのパッチを読み込み中…',
+    patchNone: 'このワークスペースに変更はありません。',
+    patchTitle: 'テスト対象のパッチ',
+    patchUncommitted: '未コミットの変更',
+    patchUnavailable: 'ローカルのパッチはありません: この記録にはローカルの git ワークスペースがありません。',
+    restore: 'フレームを戻す'
+  },
   embeddedPreviewHint: '埋め込みプレビューを許可しないサイトもあります。元のページをブラウザーのタブで開いてください。',
   appFailedToBoot: 'プレビューアプリの起動に失敗しました',
   serverNotFound: 'サーバーが見つかりません',

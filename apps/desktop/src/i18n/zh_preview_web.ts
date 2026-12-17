@@ -4,6 +4,53 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by zh.ts.
 export const zhPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: '录制操作',
+    startHint: '以静帧记录此标签页，仅保存在本机。出现登录字段时暂停。',
+    recording: (elapsed, frames) => `录制中 · ${elapsed} · ${frames} 帧`,
+    paused: '已暂停：检测到账户输入或无法检查页面。不会采集画面。',
+    localOnly: '仅限本机 · 不发送',
+    stepPlaceholder: '步骤名称',
+    markStep: '标记步骤',
+    stop: '停止',
+    cancel: '取消并丢弃',
+    revision: (revision) => `版本 ${revision}`,
+    revisionUnknown: '版本未知',
+    heldBack: (count) => `为保护隐私已跳过 ${count} 帧`,
+    ended: reason =>
+      ({
+        'guest-gone': '已停止：页面已关闭',
+        'left-tab': '已停止：已离开此标签页',
+        'limit-bytes': '已达大小上限',
+        'limit-duration': '已达 2 分钟上限',
+        'limit-frames': '已达帧数上限',
+        'stopped': '已停止'
+      })[reason] ?? '已停止',
+    frameOf: (index, total) => `第 ${index} 帧，共 ${total} 帧`,
+    steps: '步骤',
+    noFrames: '未采集任何画面。',
+    discard: '丢弃录制内容',
+    recordAgain: '重新录制',
+    replayTitle: '操作回放',
+    driftHead: (recorded, now) => `版本不一致：录制时为 ${recorded}，工作区现在为 ${now}。显示的是当前补丁，而非录制时的版本。`,
+    driftUncommitted: (recorded, now) =>
+      `版本不一致：未提交的更改与录制时不同（当时 ${recorded}，现在 ${now}）。显示的是当前补丁。`,
+    driftUnknown: '版本不一致：无法重新检查此工作区，补丁可能与录制内容不符。',
+    fileTruncated: lines => `另有 ${lines} 行未显示`,
+    frameOmitted: index => `第 ${index} 帧已省略`,
+    omissionNote: '省略的帧在此回放中隐藏。不会发送任何内容。',
+    omit: '省略此帧',
+    omittedSummary: list => `已省略：${list}`,
+    openReview: '在审查中打开',
+    patchBranch: '分支更改',
+    patchFilesCapped: (shown, total) => `显示 ${total} 个文件中的 ${shown} 个。其余请在审查中打开。`,
+    patchLoading: '正在读取本地补丁…',
+    patchNone: '此工作区没有更改。',
+    patchTitle: '测试的补丁',
+    patchUncommitted: '未提交的更改',
+    patchUnavailable: '没有本地补丁：此录制没有本地 git 工作区。',
+    restore: '恢复此帧'
+  },
   embeddedPreviewHint: '部分网站不允许嵌入式预览。请在浏览器标签页中打开原始页面。',
   appFailedToBoot: '预览应用启动失败',
   serverNotFound: '未找到服务器',

@@ -4,6 +4,54 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by es.ts.
 export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Grabar recorrido',
+    startHint: 'Captura imágenes de esta pestaña en este equipo. Se pausa al iniciar sesión.',
+    recording: (elapsed, frames) => `Grabando · ${elapsed} · imágenes: ${frames}`,
+    paused: 'En pausa: acceso a una cuenta o página no verificable. No se captura nada.',
+    localOnly: 'Solo local · no se envía nada',
+    stepPlaceholder: 'Nombre del paso',
+    markStep: 'Marcar paso',
+    stop: 'Detener',
+    cancel: 'Cancelar y descartar',
+    revision: (revision) => `Revisión ${revision}`,
+    revisionUnknown: 'Revisión desconocida',
+    heldBack: (count) => `Imágenes omitidas por privacidad: ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Detenido: página cerrada',
+        'left-tab': 'Detenido: saliste de la pestaña',
+        'limit-bytes': 'Límite de tamaño alcanzado',
+        'limit-duration': 'Detenido tras 2 minutos',
+        'limit-frames': 'Límite de imágenes alcanzado',
+        'stopped': 'Detenido'
+      })[reason] ?? 'Detenido',
+    frameOf: (index, total) => `Imagen ${index} de ${total}`,
+    steps: 'Pasos',
+    noFrames: 'No se capturaron imágenes.',
+    discard: 'Descartar grabación',
+    recordAgain: 'Volver a grabar',
+    replayTitle: 'Revisar recorrido',
+    driftHead: (recorded, now) =>
+      `La revisión no coincide: grabado en ${recorded}, el espacio de trabajo está ahora en ${now}. El parche mostrado es el actual, no el grabado.`,
+    driftUncommitted: (recorded, now) =>
+      `La revisión no coincide: los cambios sin confirmar difieren de la grabación (${recorded} entonces, ${now} ahora). El parche mostrado es el actual.`,
+    driftUnknown: 'La revisión no coincide: no se pudo volver a comprobar el espacio de trabajo, así que el parche puede no coincidir con la grabación.',
+    fileTruncated: lines => `Líneas no mostradas: ${lines}`,
+    frameOmitted: index => `Fotograma ${index} omitido`,
+    omissionNote: 'Los fotogramas omitidos se ocultan en esta reproducción. No se envía nada.',
+    omit: 'Omitir fotograma',
+    omittedSummary: list => `Omitidos: ${list}`,
+    openReview: 'Abrir en Revisión',
+    patchBranch: 'Cambios de la rama',
+    patchFilesCapped: (shown, total) => `Se muestran ${shown} de ${total} archivos. Abre Revisión para ver el resto.`,
+    patchLoading: 'Leyendo el parche local…',
+    patchNone: 'No hay cambios en este espacio de trabajo.',
+    patchTitle: 'Parche probado',
+    patchUncommitted: 'Cambios sin confirmar',
+    patchUnavailable: 'Sin parche local: la grabación no tiene un espacio de trabajo git local.',
+    restore: 'Restaurar fotograma'
+  },
   embeddedPreviewHint:
     'Algunos sitios bloquean las vistas previas incrustadas. Abre la página original en una pestaña del navegador.',
   appFailedToBoot: 'La app de vista previa no arrancó',

@@ -4,6 +4,54 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by de.ts.
 export const dePreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Ablauf aufnehmen',
+    startHint: 'Diesen Tab als Einzelbilder lokal aufzeichnen. Bei Anmeldefeldern pausiert die Aufnahme.',
+    recording: (elapsed, frames) => `Aufnahme · ${elapsed} · Bilder: ${frames}`,
+    paused: 'Pausiert: Kontoeingabe erkannt oder Seite nicht prüfbar. Keine Aufnahme.',
+    localOnly: 'Nur lokal · kein Versand',
+    stepPlaceholder: 'Schrittname',
+    markStep: 'Schritt markieren',
+    stop: 'Stopp',
+    cancel: 'Abbrechen und verwerfen',
+    revision: (revision) => `Revision ${revision}`,
+    revisionUnknown: 'Revision unbekannt',
+    heldBack: (count) => `Aus Datenschutzgründen ausgelassene Bilder: ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Gestoppt: Seite geschlossen',
+        'left-tab': 'Gestoppt: Tab verlassen',
+        'limit-bytes': 'Größenlimit erreicht',
+        'limit-duration': 'Nach 2 Minuten gestoppt',
+        'limit-frames': 'Bildlimit erreicht',
+        'stopped': 'Gestoppt'
+      })[reason] ?? 'Gestoppt',
+    frameOf: (index, total) => `Bild ${index} von ${total}`,
+    steps: 'Schritte',
+    noFrames: 'Keine Bilder aufgenommen.',
+    discard: 'Aufnahme verwerfen',
+    recordAgain: 'Erneut aufnehmen',
+    replayTitle: 'Ablauf ansehen',
+    driftHead: (recorded, now) =>
+      `Revision weicht ab: aufgenommen bei ${recorded}, der Arbeitsbereich steht jetzt bei ${now}. Gezeigt wird der aktuelle Patch, nicht der aufgenommene Stand.`,
+    driftUncommitted: (recorded, now) =>
+      `Revision weicht ab: nicht committete Änderungen unterscheiden sich von der Aufnahme (damals ${recorded}, jetzt ${now}). Gezeigt wird der aktuelle Patch.`,
+    driftUnknown: 'Revision weicht ab: Der Arbeitsbereich ließ sich nicht erneut prüfen; der Patch passt eventuell nicht zur Aufnahme.',
+    fileTruncated: lines => `Weitere Zeilen ausgeblendet: ${lines}`,
+    frameOmitted: index => `Bild ${index} ausgelassen`,
+    omissionNote: 'Ausgelassene Bilder sind in dieser Wiedergabe verborgen. Es wird nichts gesendet.',
+    omit: 'Bild auslassen',
+    omittedSummary: list => `Ausgelassen: ${list}`,
+    openReview: 'In Review öffnen',
+    patchBranch: 'Änderungen im Branch',
+    patchFilesCapped: (shown, total) => `${shown} von ${total} Dateien angezeigt. Den Rest in Review öffnen.`,
+    patchLoading: 'Lokaler Patch wird gelesen…',
+    patchNone: 'Keine Änderungen in diesem Arbeitsbereich.',
+    patchTitle: 'Getesteter Patch',
+    patchUncommitted: 'Nicht committete Änderungen',
+    patchUnavailable: 'Kein lokaler Patch: Die Aufnahme hat keinen lokalen Git-Arbeitsbereich.',
+    restore: 'Bild wiederherstellen'
+  },
   embeddedPreviewHint:
     'Manche Websites blockieren eingebettete Vorschauen. Öffne die Originalseite in einem Browser-Tab.',
   appFailedToBoot: 'Die Vorschau-App konnte nicht gestartet werden',

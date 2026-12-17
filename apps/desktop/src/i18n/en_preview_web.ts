@@ -64,5 +64,53 @@ export const enPreviewWeb: Translations['preview']['web'] = {
   vaultFilled: label => `Filled ${label}. Review the form, then sign in.`,
   vaultFillFailed: 'Could not fill the login',
   vaultLoadFailed: 'Could not load saved logins',
-  vaultPageNotReady: 'The page is still loading. Try again when it has finished.'
+  vaultPageNotReady: 'The page is still loading. Try again when it has finished.',
+  evidence: {
+    start: 'Record evidence',
+    startHint: 'Record this tab as still frames for review. Stays on this computer; sign-in fields pause it.',
+    recording: (elapsed, frames) => `Recording evidence · ${elapsed} · ${frames} ${frames === 1 ? 'frame' : 'frames'}`,
+    paused: 'Paused: this page shows account entry or could not be checked. Nothing is captured.',
+    localOnly: 'Local only · nothing is sent',
+    stepPlaceholder: 'Step name',
+    markStep: 'Mark step',
+    stop: 'Stop',
+    cancel: 'Cancel and discard',
+    revision: revision => `Revision ${revision}`,
+    revisionUnknown: 'Revision unknown',
+    heldBack: count => `${count} ${count === 1 ? 'frame' : 'frames'} held back for privacy`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Stopped: the page closed',
+        'left-tab': 'Stopped: you left this tab',
+        'limit-bytes': 'Stopped at the size limit',
+        'limit-duration': 'Stopped at the 2 minute limit',
+        'limit-frames': 'Stopped at the frame limit',
+        stopped: 'Stopped'
+      })[reason] ?? 'Stopped',
+    frameOf: (index, total) => `Frame ${index} of ${total}`,
+    steps: 'Steps',
+    noFrames: 'No frames were captured.',
+    discard: 'Discard recording',
+    recordAgain: 'Record again',
+    replayTitle: 'Evidence replay',
+    driftHead: (recorded, now) =>
+      `Revision mismatch: recorded at ${recorded}, the workspace is now at ${now}. The patch shown is the current one, not the build that was recorded.`,
+    driftUncommitted: (recorded, now) =>
+      `Revision mismatch: uncommitted changes differ from the recording (${recorded} then, ${now} now). The patch shown is the current one.`,
+    driftUnknown: 'Revision mismatch: could not re-check this workspace, so the patch may not match the recording.',
+    fileTruncated: lines => `${lines} more ${lines === 1 ? 'line' : 'lines'} not shown`,
+    frameOmitted: index => `Frame ${index} omitted`,
+    omissionNote: 'Omitted frames are hidden in this replay. Nothing is sent anywhere.',
+    omit: 'Omit frame',
+    omittedSummary: list => `Omitted: ${list}`,
+    openReview: 'Open in Review',
+    patchBranch: 'Branch changes',
+    patchFilesCapped: (shown, total) => `Showing ${shown} of ${total} files. Open Review for the rest.`,
+    patchLoading: 'Reading the local patch…',
+    patchNone: 'No changes in this workspace.',
+    patchTitle: 'Patch under test',
+    patchUncommitted: 'Uncommitted changes',
+    patchUnavailable: 'No local patch: the recording has no local git workspace.',
+    restore: 'Restore frame'
+  }
 }

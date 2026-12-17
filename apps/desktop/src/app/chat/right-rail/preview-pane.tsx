@@ -9,6 +9,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { requestComposerAttachImages, requestComposerFocus, requestComposerInsert } from '@/app/chat/composer/focus'
 import { openGuestContextMenu } from '@/app/context-menu/store'
 import { PanelEmpty } from '@/app/overlays/panel'
+import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
 import { PreviewDocumentFrame } from '@/components/ui/preview-document-frame'
 import { Tip } from '@/components/ui/tooltip'
 import { type Translations, useI18n } from '@/i18n'
@@ -81,6 +82,8 @@ import {
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
+import { withEvidencePresence } from './preview-evidence'
+import { createPreviewEvidenceGuest, PreviewEvidencePanel } from './preview-evidence-panel'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
 import { usePreviewGuestOffscreen } from './preview-guest-offscreen'
@@ -1568,6 +1571,9 @@ export function PreviewPane({
             consoleState={consoleState}
             copy={copy}
             draftNote={draftNote}
+            evidenceSessionId={sessionId}
+            evidenceTabId={tabId}
+            evidenceWebview={webviewRef}
             isWebPreview={isWebPreview}
             loadError={loadError}
             onCancelDraft={() => void cancelAnnotateDraft()}
@@ -1595,6 +1601,9 @@ function PreviewAnnotateAndConsoleOverlays({
   consoleState,
   copy,
   draftNote,
+  evidenceSessionId,
+  evidenceTabId,
+  evidenceWebview,
   isWebPreview,
   loadError,
   onCancelDraft,
@@ -1619,6 +1628,9 @@ function PreviewAnnotateAndConsoleOverlays({
   consoleState: ReturnType<typeof previewConsoleState>
   copy: ReturnType<typeof useI18n>['t']['preview']['web']
   draftNote: string
+  evidenceSessionId: string | undefined
+  evidenceTabId: string | undefined
+  evidenceWebview: React.RefObject<PreviewWebview | null>
   isWebPreview: boolean
   loadError: unknown
   onCancelDraft: () => void
@@ -1648,6 +1660,19 @@ function PreviewAnnotateAndConsoleOverlays({
           placeholder={copy.commentPlaceholder}
           saveLabel={copy.saveComment}
           title={copy.commentTitle(annotate.stack.nextNumber)}
+        />
+      ) : null}
+      {usesWebview && isWebPreview && !loadError && !annotate.mode ? (
+        <PreviewEvidencePanel
+          guest={lifetime =>
+            withEvidencePresence(
+              createPreviewEvidenceGuest(evidenceWebview.current, lifetime),
+              () => evidenceWebview.current,
+              isElementInHiddenPane
+            )
+          }
+          sessionId={evidenceSessionId}
+          tabId={evidenceTabId}
         />
       ) : null}
       {portal && annotate.mode && isWebPreview && !loadError ? (

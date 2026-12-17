@@ -4,6 +4,54 @@ import type { Translations } from './types'
 
 // The in-app browser pane's copy (`preview.web`), composed by fr.ts.
 export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> = {
+  evidence: {
+    start: 'Enregistrer le parcours',
+    startHint: 'Captures locales de cet onglet. Pause lors de la connexion.',
+    recording: (elapsed, frames) => `Enregistrement · ${elapsed} · images : ${frames}`,
+    paused: 'En pause : saisie de compte ou page impossible à vérifier. Aucune capture.',
+    localOnly: 'En local · aucun envoi',
+    stepPlaceholder: 'Nom de l’étape',
+    markStep: 'Marquer l’étape',
+    stop: 'Arrêter',
+    cancel: 'Annuler et supprimer',
+    revision: (revision) => `Révision ${revision}`,
+    revisionUnknown: 'Révision inconnue',
+    heldBack: (count) => `Images omises par confidentialité : ${count}`,
+    ended: reason =>
+      ({
+        'guest-gone': 'Arrêt : page fermée',
+        'left-tab': 'Arrêt : onglet quitté',
+        'limit-bytes': 'Taille limite atteinte',
+        'limit-duration': 'Arrêt après 2 minutes',
+        'limit-frames': 'Nombre maximal d’images atteint',
+        'stopped': 'Arrêté'
+      })[reason] ?? 'Arrêté',
+    frameOf: (index, total) => `Image ${index} sur ${total}`,
+    steps: 'Étapes',
+    noFrames: 'Aucune image capturée.',
+    discard: 'Supprimer l’enregistrement',
+    recordAgain: 'Réenregistrer',
+    replayTitle: 'Revoir le parcours',
+    driftHead: (recorded, now) =>
+      `Révision différente : enregistré à ${recorded}, l'espace de travail est maintenant à ${now}. Le correctif affiché est l'actuel, pas celui enregistré.`,
+    driftUncommitted: (recorded, now) =>
+      `Révision différente : les modifications non validées diffèrent de l'enregistrement (${recorded} alors, ${now} maintenant). Le correctif affiché est l'actuel.`,
+    driftUnknown: "Révision différente : impossible de revérifier l'espace de travail, le correctif peut ne pas correspondre à l'enregistrement.",
+    fileTruncated: lines => `Lignes non affichées : ${lines}`,
+    frameOmitted: index => `Image ${index} omise`,
+    omissionNote: 'Les images omises sont masquées dans cette relecture. Rien n’est envoyé.',
+    omit: "Omettre l'image",
+    omittedSummary: list => `Omises : ${list}`,
+    openReview: 'Ouvrir dans Revue',
+    patchBranch: 'Modifications de la branche',
+    patchFilesCapped: (shown, total) => `${shown} fichiers affichés sur ${total}. Ouvrez Revue pour le reste.`,
+    patchLoading: 'Lecture du correctif local…',
+    patchNone: 'Aucune modification dans cet espace de travail.',
+    patchTitle: 'Correctif testé',
+    patchUncommitted: 'Modifications non validées',
+    patchUnavailable: "Aucun correctif local : l'enregistrement n'a pas d'espace de travail git local.",
+    restore: "Restaurer l'image"
+  },
   embeddedPreviewHint:
     "Certains sites bloquent les aperçus intégrés. Ouvrez la page d'origine dans un onglet du navigateur.",
   appFailedToBoot: "Échec du démarrage de l'application d'aperçu",

@@ -4149,6 +4149,44 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       restartFailed: string
       hideConsole: string
       showConsole: string
+      evidence: {
+        start: string
+        startHint: string
+        recording: (elapsed: string, frames: number) => string
+        paused: string
+        localOnly: string
+        stepPlaceholder: string
+        markStep: string
+        stop: string
+        cancel: string
+        revision: (revision: string) => string
+        revisionUnknown: string
+        heldBack: (count: number) => string
+        ended: (reason: 'guest-gone' | 'left-tab' | 'limit-bytes' | 'limit-duration' | 'limit-frames' | 'stopped') => string
+        frameOf: (index: number, total: number) => string
+        steps: string
+        noFrames: string
+        discard: string
+        recordAgain: string
+        replayTitle: string
+        driftHead: (recorded: string, now: string) => string
+        driftUncommitted: (recorded: number, now: number) => string
+        driftUnknown: string
+        fileTruncated: (lines: number) => string
+        frameOmitted: (index: number) => string
+        omissionNote: string
+        omit: string
+        omittedSummary: (list: string) => string
+        openReview: string
+        patchBranch: string
+        patchFilesCapped: (shown: number, total: number) => string
+        patchLoading: string
+        patchNone: string
+        patchTitle: string
+        patchUncommitted: string
+        patchUnavailable: string
+        restore: string
+      }
       hideDevTools: string
       openDevTools: string
       goBack: string

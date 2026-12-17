@@ -208,6 +208,16 @@ TERMINAL_SUBAGENT_STATUSES = frozenset({
 })
 
 
+class RuleProposal(Params):
+    """The narrow rule an ``always`` answer would save (``approval/expired_rules.py::rule_proposal``):
+    this profile's ``command_allowlist`` entries for these detector keys. Present only when saving
+    one is safe, so a client offers "save a rule for next time" on an expired card only then."""
+
+    kind: Literal["command_patterns"]
+    scope: Literal["profile"]
+    pattern_keys: list[str]
+
+
 class PendingApproval(OpenModel):
     """One unresolved ``approval/gate.py`` gateway queue entry as ``server._approval_request_payload``
     renders it (command redacted; ``choices`` precomputed). The key set is owned by the approval tool."""
@@ -223,6 +233,7 @@ class PendingApproval(OpenModel):
     choices: list[str] | None = None
     tool_name: str | None = None
     why: str | None = None
+    rule_proposal: RuleProposal | None = None
 
 
 class MessageReaction(OpenModel):

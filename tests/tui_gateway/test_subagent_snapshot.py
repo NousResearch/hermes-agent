@@ -354,9 +354,10 @@ def test_list_surfaces_failed_delegations_that_outlived_the_live_roster(runtime)
     assert snapshot["subagents"] == []
     assert [(d["delegation_id"], d["goal"], d["status"]) for d in snapshot["delegations"]] == [
         ("d-mine", "d-mine goal", "error"), ("d-fan", "task 24", "failed")]
-    assert snapshot["outcomes"] == [{"delegation_id": "d-mine", "task_index": 0, "status": "error"}] + [
+    # Failure summaries are newest first; the renderer appends outcomes oldest first and evicts from the front.
+    assert snapshot["outcomes"] == [
         {"delegation_id": "d-fan", "task_index": i, "status": "failed" if i == 24 else "completed"}
-        for i in range(25)]
+        for i in range(25)] + [{"delegation_id": "d-mine", "task_index": 0, "status": "error"}]
 
 
 def test_idle_reloaded_chat_reads_its_finished_fanout_by_stored_key(runtime):

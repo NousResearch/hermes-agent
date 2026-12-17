@@ -83,7 +83,7 @@ async def test_senderless_message_is_not_attributed_to_thread_opener(adapter):
 
     adapter.handle_message.assert_awaited_once()
     source = adapter.handle_message.call_args.args[0].source
-    assert source.user_id != "U_OPENER"
+    assert source.user_id is None
     assert _bare_runner()._is_user_authorized(source) is False
 
 

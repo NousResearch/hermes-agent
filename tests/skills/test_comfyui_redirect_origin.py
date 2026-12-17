@@ -167,3 +167,16 @@ def test_same_origin_307_still_resends_submission(common_mod, monkeypatch, two_o
     assert result == {"prompt_id": "ok"}
     assert [(m, p) for m, p, _h, _b in source_seen] == [("POST", "/prompt"), ("POST", "/api/prompt")]
     assert source_seen[0][3] == source_seen[1][3]
+
+
+@pytest.mark.parametrize("code", [307, 308])
+@pytest.mark.parametrize("location", ["http://[invalid", "/bad-\xff"])
+def test_malformed_redirect_returns_submission_status(common_mod, monkeypatch, two_origins, code, location):
+    common, runner = common_mod
+    _select(common, monkeypatch, "requests")
+    source_url, routes, seen, _, _ = two_origins
+    routes["/prompt"] = (code, location)
+    comfy = runner.ComfyRunner(host=source_url, client_id="c")
+
+    assert comfy.submit({"1": {"class_type": "Example", "inputs": {}}})["_http_error"] == code
+    assert len(seen) == 1

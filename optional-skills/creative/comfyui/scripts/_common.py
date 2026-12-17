@@ -576,11 +576,16 @@ if HAS_REQUESTS:
             self.trace = trace or _Attempt()
 
         def get_redirect_target(self, resp):  # type: ignore[override]
-            target = super().get_redirect_target(resp)
-            if (target is not None and resp.status_code in (307, 308) and resp.request.body
-                    and not _same_origin(resp.request.url, urljoin(resp.url, target))):
-                return None  # the caller gets the 3xx; the body never reaches the new origin
-            return target
+            if resp.status_code not in (307, 308) or not resp.request.body:
+                return super().get_redirect_target(resp)
+            try:
+                target = super().get_redirect_target(resp)
+                if target is None:
+                    return None
+                destination = urljoin(resp.url, target)
+            except ValueError:
+                return None
+            return target if _same_origin(resp.request.url, destination) else None
 
         def rebuild_auth(self, prepared_request, response):  # type: ignore[override]
             self.trace.redirected = True

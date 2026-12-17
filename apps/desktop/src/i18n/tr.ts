@@ -155,7 +155,7 @@ export const trOverrides: TranslationOverrides = {
     },
     messaging: {
       title: 'Mesajlaşma',
-      text: 'Telegram, Slack, Discord ve daha fazlası üzerinden Hermes\'e ulaşın.'
+      text: 'Hermes\'e Telegram, Slack, Discord ve daha fazlasından ulaşın.'
     },
     rightPane: {
       title: 'İş alanı',
@@ -519,28 +519,28 @@ export const trOverrides: TranslationOverrides = {
     },
     sectionEntries: {
       sessions: {
-        title: 'Session panel',
-        detail: 'Session'ları yönetin, pinleyin ve düzenleyin'
+        title: 'Sohbet paneli',
+        detail: 'Sohbet'leri yönetin, pinleyin ve düzenleyin'
       },
       system: {
-        title: 'Sistem panel',
-        detail: 'Gateway durumu, loglar ve tanılama'
+        title: 'Sistem paneli',
+        detail: 'Mesajlaşma gateway durumu, loglar ve tanılama'
       },
       usage: {
-        title: 'Kullanım panel',
-        detail: 'Token, maliyet ve yetenek aktivitesi'
+        title: 'Kullanım paneli',
+        detail: 'Kimlik bilgileri, maliyet ve yetenek aktivitesi'
       }
     },
     providerNavigate: 'Gezin',
-    providerSessions: 'Session',
+    providerSessions: 'Sohbet',
     refresh: 'Yenile',
     refreshing: 'Yenileniyor...',
     noResults: 'Eşleşen sonuç bulunamadı.',
-    pinSession: "Session'ı pinle",
+    pinSession: "Sohbet'i pinle",
     unpinSession: 'Pin iptali',
-    exportSession: "Session'ı dışa aktar",
-    deleteSession: "Session'ı sil",
-    noSessions: 'Henüz session yok',
+    exportSession: "Sohbet'i dışa aktar",
+    deleteSession: "Sohbet'i sil",
+    noSessions: 'Henüz sohbet yok',
     gatewayRunning: "Mesajlaşma gateway'ı çalışıyor",
     gatewayStopped: "Mesajlaşma gateway'ı durdu",
     hermesActiveSessions: (version: string, count: number) => `Hermes ${version} · Aktif session ${count}`,
@@ -594,7 +594,7 @@ export const trOverrides: TranslationOverrides = {
     groupAriaGrouped: 'Tek liste olarak sessionlar göster',
     messaging: {
       title: 'Hermes'in masa başında olmama vakti',
-      text: 'Telegram, Discord, Slack ve daha fazlası — aynı agent, aynı memory'
+      text: 'Telegram, Discord, Slack ve daha fazlasını — aynı ajan, aynı hafıza'
     },
     artifacts: {
       title: 'Hermes tarafından oluşturulan her şey',

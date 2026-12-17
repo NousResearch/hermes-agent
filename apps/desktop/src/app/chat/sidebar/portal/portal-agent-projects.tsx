@@ -66,6 +66,7 @@ import { $selectedStoredSessionId } from '@/store/session'
 import { noteUserSessionOpen } from '@/store/session-open-intent'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
+import { PROJECT_SESSION_PAGE, useRevealedRows } from '../projects/model'
 import { drawableProjectIcon, ProjectAppearancePicker } from '../projects/project-appearance'
 import { newChatOpensNewTab, newSessionSplitTarget, startSimplifiedAgentSession } from '../simplified-new-session-model'
 import type { SimplifiedAgent } from '../use-simplified-agents'
@@ -431,7 +432,9 @@ interface ProjectChatsProps {
   onStartChat: (event?: { ctrlKey?: boolean; metaKey?: boolean }) => void
   open: boolean
   renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
+  searching?: boolean
   sessions: SessionInfo[]
+  showMoreLabel?: (more: number) => string
   worktreeTags?: PortalWorktreeTags
 }
 
@@ -448,9 +451,19 @@ function ProjectChats({
   onStartChat,
   open,
   renderChats,
+  searching = false,
   sessions,
+  showMoreLabel,
   worktreeTags
 }: ProjectChatsProps) {
+  // Mount one page at a time, like the single-profile overview row: a project
+  // can hold hundreds of chats, and expanding it must not dump every loaded
+  // session into the sidebar. Search results stay whole — every match is
+  // what the user asked for.
+  const page = useRevealedRows(sessions, PROJECT_SESSION_PAGE)
+  const shownSessions = searching ? sessions : page.shown
+  const moreCount = searching ? 0 : page.more
+
   if (!open) {
     return null
   }
@@ -480,7 +493,17 @@ function ProjectChats({
       )}
       {sessions.length > 0 ? (
         <>
-          {renderChats(sessions, worktreeTags)}
+          {renderChats(shownSessions, worktreeTags)}
+          {moreCount > 0 && showMoreLabel && (
+            <button
+              className="portal-session-more w-full justify-start"
+              data-slot="portal-project-show-more"
+              onClick={page.showMore}
+              type="button"
+            >
+              {showMoreLabel(moreCount)}
+            </button>
+          )}
           {hasMore && onLoadOlder && (
             <button
               className="portal-session-more w-full justify-start"
@@ -765,7 +788,9 @@ function PortalProjectRow({
         onStartChat={startChatInProject}
         open={open}
         renderChats={renderChats}
+        searching={searching}
         sessions={sessions}
+        showMoreLabel={more => t.sidebar.showMoreIn(more, project.name)}
         worktreeTags={worktreeTags}
       />
     </div>

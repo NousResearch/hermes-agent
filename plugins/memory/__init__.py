@@ -266,8 +266,12 @@ def load_selected_provider(manager) -> None:
     fire from discovery on (the first gateway message, a forced re-discovery), not only from the first
     agent build, which registers the rest as before. Nothing to do while *manager* still holds its hooks.
     Bounded by ``plugins.load_timeout_seconds`` like a general plugin's load: a provider still loading
-    then hooks in once it finishes. A provider that fails is logged; the agent build reports it."""
+    then hooks in once it finishes. A caller that holds the discovery lock (a plugin go-live) would starve
+    that bounded load, which takes the lock: the provider loads on the caller's thread, unbounded like an
+    agent build's load, or, in the plugin host, hooks in once the caller releases the lock. A provider
+    that fails is logged; the agent build reports it."""
     from hermes_cli.config import load_config
+    from hermes_cli.plugin_isolation import ISOLATION_HOST, isolation_mode
     from hermes_cli.plugins_loader import _resolve_plugin_load_timeout
     from hermes_cli.profile_memory_config import active_memory_provider
 
@@ -291,12 +295,17 @@ def load_selected_provider(manager) -> None:
             logger.warning("Memory provider %r failed to load at plugin discovery; its hooks are not registered",
                            name, exc_info=True)
 
-    if timeout <= 0:
+    held = manager._discovery_lock._is_owned()  # a worker's collect() would wait for this thread
+    # A provider in the plugin host registers from RPC threads that need that lock too: never inline then.
+    hosted = held and isolation_mode() == ISOLATION_HOST and not _is_bundled(find_provider_dir(name) or Path("/"))
+    if (timeout <= 0 or held) and not hosted:
         load()
         return
     worker = threading.Thread(target=contextvars.copy_context().run, args=(load,), daemon=True,
                               name=f"memory-provider-hooks-{name}")
     worker.start()
+    if hosted:
+        return
     worker.join(timeout)
     if worker.is_alive():
         logger.warning("Memory provider %r did not load within %gs at plugin discovery; its hooks follow once it does",

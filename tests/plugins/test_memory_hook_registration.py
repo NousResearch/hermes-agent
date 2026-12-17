@@ -321,9 +321,31 @@ def unselected():
     return {"contexts": contexts(), "imported": imported}
 
 
+def go_live():
+    import time
+    from hermes_cli.plugins_activation import go_live_outcome
+    plugins.discover_plugins()
+    in_the_pass = []  # who answers when the go-live pass reports the reloaded plugin, its lock still held
+    plugins.get_plugin_manager().on_plugins_reloaded(lambda keys: in_the_pass.append(contexts()))
+    started = time.monotonic()
+    go_live_outcome("plain")  # what installing, enabling or updating a plugin runs
+    returned_early = time.monotonic() - started < 10
+    for thread in threading.enumerate():
+        if thread.name.startswith("memory-provider-hooks-"):
+            thread.join(60)
+    try:
+        return {"returned_early": returned_early, "in_the_pass": in_the_pass, "after": contexts(),
+                "warned": any("did not load" in w for w in warnings)}
+    finally:
+        for manager in plugins._known_plugin_managers():
+            host = getattr(manager, "_plugin_host_instance", None)
+            if host is not None:
+                host.shutdown()
+
+
 SCENARIOS = {"first_message": first_message, "force": force, "listing": listing,
              "selected_later": selected_later, "homes": homes, "failing": failing, "hosted": hosted,
-             "agent_build": agent_build, "slow": slow, "unselected": unselected}
+             "agent_build": agent_build, "slow": slow, "unselected": unselected, "go_live": go_live}
 print(json.dumps(SCENARIOS[sys.argv[1]]()), flush=True)
 '''
 
@@ -423,3 +445,24 @@ def test_slow_selected_provider_does_not_hold_discovery(tmp_path):
     home = _home(tmp_path / "home", selected="chosen", config="plugins:\n  load_timeout_seconds: 2\n",
                  chosen=_SLOW_PROVIDER.format(name="chosen"))
     assert _run(home, "slow") == {"returned_early": True, "warned": True}
+
+
+def _go_live_home(path: Path, isolation: str, timeout: int = 20) -> Path:
+    home = _home(path, plain=_PLAIN_PLUGIN, chosen=_PROVIDER.format(name="chosen"))
+    (home / "config.yaml").write_text(f"plugins:\n  enabled: [plain]\n  isolation: {isolation}\n"
+                                      f"  load_timeout_seconds: {timeout}\nmemory:\n  provider: chosen\n")
+    return home
+
+
+def test_plugin_go_live_hooks_in_the_selected_provider_within_its_pass(tmp_path):
+    """A go-live re-discovers under the discovery lock it holds: the provider's load cannot wait for it."""
+    assert _run(_go_live_home(tmp_path / "home", "in_process"), "go_live") == {
+        "returned_early": True, "in_the_pass": [["plain", "chosen"]], "after": ["plain", "chosen"], "warned": False}
+
+
+@pytest.mark.parametrize("timeout", [20, 0], ids=["bounded", "inline"])
+def test_plugin_go_live_under_host_isolation_hooks_in_the_provider_once_it_ends(tmp_path, timeout):
+    """The host's registrations need the lock the go-live holds: they follow its pass, which does not wait."""
+    outcome = _run(_go_live_home(tmp_path / "home", "host", timeout), "go_live")
+    assert (outcome["returned_early"], outcome["after"], outcome["warned"]) == (
+        True, ["plain@host", "chosen@host"], False)

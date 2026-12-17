@@ -100,6 +100,39 @@ The gateway does not load project-local plugins. Every Hermes session (`hermes`,
 
 To use a plugin, install it as a user plugin (`~/.hermes/plugins/` or `hermes plugins install`) and enable it with `hermes plugins enable <name>`.
 
+### Plugins a project recommends [#project-recommendations]
+
+A repository can suggest plugins without shipping any code: it lists their names in `.hermes/recommended-plugins.yaml` at the project root (the folder holding `.git`).
+
+```yaml
+plugins:
+  - repo-notes
+```
+
+This is off unless you turn it on:
+
+```bash
+hermes config set plugins.project_recommendations true
+```
+
+Then, inside the project, review and accept the suggestions:
+
+```bash
+hermes plugins project          # what this project recommends and the state of each
+hermes plugins project accept   # accept every eligible one (or name some)
+hermes plugins project revoke   # take the acceptance back
+```
+
+An accepted plugin's tools are on for **new chats started in that project only**. Other projects, and chats already open, keep their tools, and your profile's config is never changed. Your acceptance is stored in your Hermes home (`project_plugin_consent.json`, keyed by the project's path), not in the repository, so a cloned repo cannot accept for you.
+
+What qualifies:
+
+- Only plugins you have already installed and enabled yourself. Hermes never installs, enables or loads anything because a project named it, and it still never loads `./.hermes/plugins/`.
+- Only plugins that add tools and nothing else. A plugin with hooks, middleware or slash commands runs for every session on the gateway, so a recommendation cannot scope it to one project; use a separate profile for it instead.
+- To keep an eligible plugin's tools out of your other chats, turn its toolset off in `hermes tools`. If it is on there, it is already in every chat and the project changes nothing.
+
+A new chat in the project shows a one-line notice naming what is on, what is waiting for your acceptance and what was not applied.
+
 ## What plugins can do
 
 Every `ctx.*` API below is available inside a plugin's `register(ctx)` function.

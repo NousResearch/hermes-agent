@@ -659,7 +659,11 @@ def local_session_info(authority, ref):
             info['client'] = client
         from agent.session_client_env import NOT_LOCAL_WARNING
         # Session-start notices main's TUI already renders as ``config_warning``.
-        notices = (project_plugins_warning(policy), NOT_LOCAL_WARNING if policy.client_env_remote else None)
+        from hermes_cli.plugins_project import session_notice
+        profile_toolsets = set(policy.toolsets) - set(policy.project_toolsets)
+        notices = (project_plugins_warning(policy),
+                   session_notice(policy.cwd, policy.config(secrets=False), profile_toolsets, policy.project_toolsets),
+                   NOT_LOCAL_WARNING if policy.client_env_remote else None)
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))

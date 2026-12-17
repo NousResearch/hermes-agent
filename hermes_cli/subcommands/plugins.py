@@ -224,4 +224,14 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
             "(config_schema and requires_env). Without a terminal, prints them instead.")
     plugins_config.add_argument("name", help="Plugin name or key to configure")
 
+    plugins_project = plugins_subparsers.add_parser(
+        "project", help="Review the plugins this project recommends; accept them for chats started here",
+        description="A project lists plugin names in .hermes/recommended-plugins.yaml. Accepting turns "
+            "their tools on for new chats started in that project only; the choice is stored in your "
+            "Hermes home, never in the repository. Needs plugins.project_recommendations: true.")
+    plugins_project.add_argument("project_action", nargs="?", choices=("status", "accept", "revoke"),
+                                 default="status", help="status (default), accept or revoke")
+    plugins_project.add_argument("names", nargs="*", help="Recommended plugin names (default: all)")
+    plugins_project.add_argument("--dir", default=None, help="Project folder (default: current directory)")
+
     plugins_parser.set_defaults(func=cmd_plugins)

@@ -8,8 +8,21 @@ Bodies are rebound onto server.py's globals (method_ctx.bind_module) and referen
 """
 
 import logging
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    from collections.abc import Callable
+
+    _ok: Callable[..., dict]
+    _err: Callable[..., dict]
+    _load_cfg: Callable[[], dict]
+    _load_cfg_raw: Callable[[], dict]
+    _save_cfg: Callable[[dict], None]
+    _write_config_changes: Callable[..., None]
+    _resolve_session_platform: Callable[[], str]
 
 logger = logging.getLogger(__name__)
 _registry = HandlerRegistry()
@@ -237,7 +250,7 @@ def _(rid, params: dict) -> dict:
     recorded = record_desktop_connections(
         day=params.get("day"), inventory=params.get("inventory"), used_kinds=params.get("used_kinds"),
         used_count=params.get("used_count"), switches=params.get("switches"))
-    return _ok(rid, {"recorded": recorded})  # ty: ignore[unresolved-reference]
+    return _ok(rid, {"recorded": recorded})
 # ---- end v5 desktop ----
 
 

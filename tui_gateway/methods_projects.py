@@ -382,6 +382,7 @@ def _project_tree_row(entry) -> dict:
         "title": s.title, "title_source": None if s.title_source is None else s.title_source.value, "preview": entry.preview,
         "started_at": s.started_at or 0, "ended_at": s.ended_at, "last_active": entry.last_active or s.started_at or 0,
         "source": s.source, "archived": bool(s.archived), "pinned": bool(s.pinned),
+        "unread": bool(entry.unread), "last_read_at": s.last_read_at,
         "message_count": s.message_count or 0, "tool_call_count": s.tool_call_count or 0,
         "input_tokens": s.input_tokens or 0, "output_tokens": s.output_tokens or 0,
         "actual_cost_usd": s.actual_cost_usd, "estimated_cost_usd": s.estimated_cost_usd, "model": s.model,

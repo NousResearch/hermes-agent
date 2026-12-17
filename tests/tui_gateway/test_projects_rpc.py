@@ -899,6 +899,39 @@ def test_projects_tree_leaves_messaging_sessions_to_their_own_section(monkeypatc
     assert [s["id"] for s in home["previewSessions"]] == ["local-chat"]
 
 
+def test_projects_tree_session_rows_carry_read_state(monkeypatch, tmp_path):
+    """``projects.tree`` and ``projects.project_sessions`` rows expose the shared read state (#171466)."""
+    from persistence_assembly import open_persistence, profile_scope
+
+    launch_home = _profile_dir(tmp_path, "launch")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _bind_profiles(monkeypatch, tmp_path, {"default": launch_home})
+    project = _create_project(launch_home, "Launch", repo, use=True)
+    for session_id in ("untracked-session", "read-session", "unread-session"):
+        _create_session(launch_home, session_id, repo)
+    with open_persistence(profile_scope(home=launch_home)) as db:
+        assert db.sessions.set_read("read-session", read=True) is True
+        assert db.sessions.set_read("unread-session", read=False) is True
+
+    with _serving_launch_profile(launch_home):
+        tree = _call("projects.tree")
+        drill = _call("projects.project_sessions", {"project_id": project["id"]})
+
+    workspace = next(p for p in tree["projects"] if p["label"] == "Launch")
+    previews = {s["id"]: s for s in workspace["previewSessions"]}
+    lane = drill["project"]["repos"][0]["groups"][0]
+    lane_rows = {s["id"]: s for s in lane["sessions"]}
+    for rows in (previews, lane_rows):
+        assert set(rows) == {"untracked-session", "read-session", "unread-session"}
+        assert rows["untracked-session"]["unread"] is False
+        assert rows["untracked-session"]["last_read_at"] is None
+        assert rows["read-session"]["unread"] is False
+        assert rows["read-session"]["last_read_at"] > 0
+        assert rows["unread-session"]["unread"] is True
+        assert rows["unread-session"]["last_read_at"] == 0.0
+
+
 def test_project_tree_rows_name_every_lineage_segment():
     """A row names its segments in ``_lineage_ids`` whether or not it has a compression root: a compression tip
     carries its chain, a local conversation reset once carries both segments with no root, a plain row None."""

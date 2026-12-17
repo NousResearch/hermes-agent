@@ -236,6 +236,7 @@ it('logs profile names literally and keeps the profile switch error separate', a
     'default',
     error
   )
+  expect(warn.mock.calls.find(([, profile]) => profile === 'work%s')?.[3]).toBe(error)
 })
 
 it('picking a profile the gateway does not serve is refused with the reason and dials nothing', async () => {

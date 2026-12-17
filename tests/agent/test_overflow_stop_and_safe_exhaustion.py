@@ -2,8 +2,8 @@
 
 ``compression_exhausted`` makes the gateway move future input off the session, so overflow recovery
 may set it only for a context overflow or a 413 whose bytes are mostly prior turns (#167519), and
-only after a compaction pass that ran to completion. A Stop during overflow or turn-start
-compaction must end the turn ``interrupted``, not with a failure verdict.
+never when the last compaction pass aborted or timed out. A Stop during any compaction, request
+shrink, or compressed-retry pause must end the turn ``interrupted``, not with a failure verdict.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ def _recovery(*, attempts: int, compress=None, messages=None):
     )
 
 
-def _payload_too_large(attempts, *, new_turn_dominates=False, pass_outcome=None):
+def _payload_too_large(attempts, *, new_turn_dominates=False, pass_outcome=None, last_pass_aborted=False):
     from agent.turn_overflow import _recover_payload_too_large
     from agent.turn_retry_state import TurnRetryState
 
@@ -47,13 +47,14 @@ def _payload_too_large(attempts, *, new_turn_dominates=False, pass_outcome=None)
     if new_turn_dominates:
         messages = [{"role": "assistant", "content": "y" * 40}, {"role": "user", "content": "z" * 4_000}]
     st = _recovery(attempts=attempts, messages=messages)
+    st.agent.context_compressor._last_compress_aborted = last_pass_aborted
     if pass_outcome is not None:
         st.agent._compress_context = _ending_pass(st.agent, pass_outcome)
     return _recover_payload_too_large(st, TurnRetryState()).result
 
 
 def _ending_pass(agent, outcome):
-    """A compaction pass that returns its input unchanged after ``outcome``."""
+    """A no-progress compaction pass that ends aborted (``_last_compress_aborted``) or timed out."""
     from agent.conversation_compression import mark_context_compression_timed_out
 
     def _pass(msgs, system, **_kw):
@@ -65,17 +66,14 @@ def _ending_pass(agent, outcome):
     return _pass
 
 
-def _context_length(attempts, error="prompt is too long: 150000 tokens", *, timed_out=False):
-    from agent.conversation_compression import mark_context_compression_timed_out
+def _context_length(attempts, error="prompt is too long: 150000 tokens", *, pass_outcome=None, last_pass_aborted=False):
     from agent.turn_overflow import _recover_context_length
     from agent.turn_retry_state import TurnRetryState
 
     st = _recovery(attempts=attempts)
-    if timed_out:
-        def _pass(msgs, system, **kw):
-            mark_context_compression_timed_out(st.agent)
-            return msgs, system
-        st.agent._compress_context = _pass
+    st.agent.context_compressor._last_compress_aborted = last_pass_aborted
+    if pass_outcome is not None:
+        st.agent._compress_context = _ending_pass(st.agent, pass_outcome)
     return _recover_context_length(st, TurnRetryState(), error).result
 
 
@@ -100,9 +98,12 @@ def _partial_stream_overflow():
     (lambda: _payload_too_large(0), True),
     (lambda: _payload_too_large(0, pass_outcome="aborted"), False),
     (lambda: _payload_too_large(0, pass_outcome="timed_out"), False),
+    (lambda: _payload_too_large(3, last_pass_aborted=True), False),
     (lambda: _payload_too_large(3, new_turn_dominates=True), False),
     (lambda: _payload_too_large(0, new_turn_dominates=True), False),
-    (lambda: _context_length(0, timed_out=True), False),
+    (lambda: _context_length(0, pass_outcome="timed_out"), False),
+    (lambda: _context_length(0, pass_outcome="aborted"), False),
+    (lambda: _context_length(3, last_pass_aborted=True), False),
     (lambda: _context_length(3, _OUTPUT_CAP_ERROR), False),
     (lambda: _context_length(0, "max_tokens exceeds the model's output limit"), False),
     (_partial_stream_overflow, False),
@@ -110,8 +111,9 @@ def _partial_stream_overflow():
     (lambda: _context_length(0), True),
 ], ids=[
     "413-history-attempt-cap", "413-history-no-progress", "413-history-summariser-aborted",
-    "413-history-summariser-timeout", "413-new-turn-attempt-cap", "413-new-turn-no-progress",
-    "summariser-timeout", "output-cap-attempt-cap",
+    "413-history-summariser-timeout", "413-history-attempt-cap-after-aborted-pass",
+    "413-new-turn-attempt-cap", "413-new-turn-no-progress",
+    "summariser-timeout", "summariser-aborted", "overflow-attempt-cap-after-aborted-pass", "output-cap-attempt-cap",
     "output-cap-unparsed", "partial-stream-overflow", "overflow-attempt-cap", "overflow-no-progress",
 ])
 def test_only_a_history_overflow_sets_compression_exhausted(producer, exhausts):
@@ -196,7 +198,6 @@ def test_stop_arriving_during_pause_ends_compressed_retry_early():
     from agent.turn_retry_state import TurnRetryState
 
     agent = _agent()
-    agent._interrupt_requested = False
     retry = TurnRetryState()
     ticks = []
 
@@ -232,7 +233,6 @@ def test_stop_wins_in_restart_after_compression_even_when_pause_is_zero(monkeypa
 
 
 def test_stop_during_mid_turn_pre_api_compaction_wins_over_timeout_exhaustion():
-    """Stop racing a real mid-turn pre-API compression timeout must end interrupted, never compression_exhausted."""
     from agent.conversation_compression import mark_context_compression_timed_out
 
     agent = _agent()
@@ -262,22 +262,6 @@ def test_stop_during_mid_turn_pre_api_compaction_wins_over_timeout_exhaustion():
     assert result["interrupted"] is True and not result.get("failed")
     assert "pre_api" in triggers
     agent.client.chat.completions.create.assert_not_called()
-
-
-def test_aborted_summariser_pass_in_overflow_recovery_keeps_session():
-    """An aborted summariser pass (auth/quota/network/truncated via _last_compress_aborted=True)
-    did not prove the transcript cannot shrink, so overflow recovery keeps the session."""
-    from agent.turn_overflow import _recover_context_length
-    from agent.turn_retry_state import TurnRetryState
-
-    st = _recovery(attempts=0)
-    st.agent.context_compressor._last_compress_aborted = True
-    st.agent._compress_context = lambda msgs, system, **kw: (msgs, system)
-
-    verdict = _recover_context_length(st, TurnRetryState(), "prompt is too long: 250000 tokens")
-    assert verdict.action == "return" and verdict.result is not None
-    assert verdict.result["failed"] is True
-    assert "compression_exhausted" not in verdict.result
 
 
 def test_stop_during_long_context_tier_compaction_ends_interrupted_without_fallthrough():
@@ -319,7 +303,6 @@ def test_stop_during_long_context_tier_compaction_ends_interrupted_without_fallt
 def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
     """The real idle pass runs; Stop pressed inside its compaction skips preflight and the prune."""
     import time
-    from types import SimpleNamespace
 
     from agent.turn_context_compaction import run_turn_start_compaction
 
@@ -347,9 +330,10 @@ def test_stop_during_turn_start_idle_compaction_skips_preflight_and_prune():
     assert later == []
 
 
+@pytest.mark.parametrize("shrank", [True, False], ids=["shrank", "could-not-shrink"])
 @pytest.mark.parametrize("retry_path", ["image-shrink", "strip-vision"])
-def test_stop_during_a_413_request_shrink_ends_interrupted_without_another_request(retry_path):
-    """The 413 shrink paths retry with ``continue``; a Stop that landed meanwhile ends the turn."""
+def test_stop_during_a_413_request_shrink_ends_interrupted_without_another_request(retry_path, shrank):
+    """A Stop that landed during a 413 image shrink or vision strip ends the turn, whatever the shrink did."""
     from agent.turn_overflow import _recover_payload_too_large
     from agent.turn_retry_state import TurnRetryState
 
@@ -360,7 +344,7 @@ def test_stop_during_a_413_request_shrink_ends_interrupted_without_another_reque
 
     def shrank_then_stopped(*_a, **_k):
         agent._interrupt_requested = True
-        return True
+        return shrank
 
     image_target = 1_000 if retry_path == "image-shrink" else None
     if retry_path == "strip-vision":

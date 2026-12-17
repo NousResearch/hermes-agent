@@ -15,6 +15,7 @@ class Agent(StatusOutputMixin):
     _mute_post_response = False
     _executing_tools = False
     _interrupt_requested = False
+    context_compressor = None
     model = "fixture"
     tools = []
     max_iterations = 1

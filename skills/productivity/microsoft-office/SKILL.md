@@ -1,6 +1,6 @@
 ---
 name: microsoft-office
-description: Create, read, and edit Word, PowerPoint, and Excel files.
+description: Use when reading or editing Word, PowerPoint or Excel files.
 version: 2.1.0
 author: Nous Research
 license: MIT

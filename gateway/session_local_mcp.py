@@ -29,6 +29,7 @@ logger = logging.getLogger(__name__)
 PRIVATE_KEY = ('editor_mcp',)
 _HELD_LOCK = threading.Lock()
 _RELIST_TIMEOUT = 5  # seconds an admission start waits on a held server's tools/list
+_REVIVE_TIMEOUT = 5  # seconds a borrow waits on a held server that dropped and is reconnecting
 
 
 def _json(value):
@@ -179,12 +180,14 @@ def _disconnect(held, scope):
 
 
 @contextmanager
-def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
+def _borrowed(authority, scope, servers, names, cwd, *, partial=False, hold=False):
     """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
     selection being frozen) may leave a server out; an execution needs every server its manifest
-    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
+    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains
+    or it ``hold``s it for one."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers
+    from tools.mcp.runtime import wake_disconnected_mcp_servers
     held = _held(authority, scope)
     # The cwd too: stdio servers run in it, so a committed workspace move respawns them there.
     wanted = fingerprint([servers, cwd])
@@ -198,6 +201,9 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
                 _disconnect(held, scope)
             connected = _connected(scope, names)
             if len(connected) != len(names):
+                # A held server that dropped is still known: registering it only nudges its reconnect
+                # and returns at once, so wait for it here.
+                wake_disconnected_mcp_servers(timeout=_REVIVE_TIMEOUT)
                 register_mcp_servers(_configs(servers, names, cwd))
                 connected = _connected(scope, names)
             held.fingerprint = wanted
@@ -211,7 +217,7 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
         finally:
             with held.lock:
                 held.users -= 1
-                if not held.users and not _viewed(authority, scope):
+                if not held.users and not hold and not _viewed(authority, scope):
                     _disconnect(held, scope)
 
 
@@ -229,10 +235,11 @@ def release_editor_mcp(authority, session_ids):
                 _disconnect(held, scope)
 
 
-def rebind_editor_mcp(authority, sid, policy, servers):
+def rebind_editor_mcp(authority, sid, policy, servers, *, hold=False):
     """``(policy, manifest changed)``: *policy* with its editor selection freshly discovered from
     *servers* under *sid*'s own scope (blocking). A broken server is left out of the frozen selection
-    (main skipped it too), so no later execution respawns it."""
+    (main skipped it too), so no later execution respawns it. ``hold`` keeps the discovered
+    connections open with no viewer yet."""
     old = json.loads(policy.editor_mcp_json or 'null')
     toolsets = {name for name in policy.toolsets if not _frozen_toolset(old, name)}
     data = None
@@ -245,7 +252,8 @@ def rebind_editor_mcp(authority, sid, policy, servers):
             # Fresh discovery: a held connection keeps the schemas it was first frozen with.
             _disconnect(held, scope)
         names = _server_names(scope, servers)
-        with _borrowed(authority, scope, servers, names, policy.cwd, partial=True) as (schemas, connected):
+        with _borrowed(authority, scope, servers, names, policy.cwd, partial=True,
+                       hold=hold) as (schemas, connected):
             for i in sorted(set(names) - set(connected)):
                 logger.warning("Editor MCP server %r failed discovery; session %s continues without it",
                                servers[i].get('name'), sid)
@@ -260,9 +268,14 @@ def rebind_editor_mcp(authority, sid, policy, servers):
 
 
 def bind_editor_mcp(authority, sid, policy, servers):
+    """A ``session.create``'s selection. It is discovered before the creating client attaches as the
+    viewer, and closing it then made the first turn spawn every server again seconds later: a
+    single-instance server (Xcode's ``mcpbridge``, #168213) hangs on that respawn. So the
+    connections stay open for the viewer; a create that fails first closes them
+    (``AuthorityConnection.create``)."""
     if not servers:
         return policy
-    policy, _ = rebind_editor_mcp(authority, sid, policy, servers)
+    policy, _ = rebind_editor_mcp(authority, sid, policy, servers, hold=True)
     attach_editor_mcp(authority, policy, servers)
     return policy
 

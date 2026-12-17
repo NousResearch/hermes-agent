@@ -33,7 +33,7 @@ from agent.model_metadata import (
 from agent.process_transport import is_local_server
 from agent.turn_failure_copy import site_copy, stamp_failure
 from agent.turn_interrupt_exit import (
-    end_turn_on_interrupt, is_interrupt_requested, restart_after_compression,
+    end_turn_on_compression_interrupt, is_interrupt_requested, restart_after_compression,
 )
 from agent.turn_retry_state import TurnRetryState
 
@@ -42,24 +42,17 @@ logger = logging.getLogger("agent.conversation_loop")
 _RETRY_HINT = "   💡 Try /new to start a fresh conversation, or /compress to retry compression."
 
 _AttemptKind = Literal["payload_too_large", "context_overflow", "output_cap"]
-_ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str, bool]] = {
+_ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str]] = {
     "payload_too_large": (
         "payload_too_large",
         "❌ Max compression attempts ({cap}) reached for payload-too-large error.",
         "%s413 compression failed after %d attempts.",
-        True,  # history-bloat 413 (#167519); _recover_payload_too_large keeps the session when the new turn dominates
     ),
     "context_overflow": (
-        "context_overflow",
-        "❌ Max compression attempts ({cap}) reached.",
-        "%sContext compression failed after %d attempts.",
-        True,
+        "context_overflow", "❌ Max compression attempts ({cap}) reached.", "%sContext compression failed after %d attempts.",
     ),
     "output_cap": (
-        "context_overflow",
-        "❌ Max compression attempts ({cap}) reached.",
-        "%sContext compression failed after %d attempts.",
-        False,
+        "context_overflow", "❌ Max compression attempts ({cap}) reached.", "%sContext compression failed after %d attempts.",
     ),
 }
 
@@ -69,6 +62,25 @@ _ATTEMPT_EXHAUSTED: dict[_AttemptKind, tuple[str, str, str, bool]] = {
 _UNEXPLAINED_REJECTION_FRACTION = 0.5
 
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
+
+
+def _pass_proved_nothing(agent: Any) -> bool:
+    """The last compaction pass aborted (summariser failure, configured abort, overload) or hit the
+    host timeout, so it did not show the history cannot shrink: overflow recovery keeps the session.
+    Plugin ContextEngines may not declare the flag, hence getattr."""
+    return (
+        getattr(getattr(agent, "context_compressor", None), "_last_compress_aborted", False) is True
+        or context_compression_timed_out(agent)
+    )
+
+
+def _payload_too_large_verdict(agent: Any, user_dominates: bool) -> dict[str, Any]:
+    """``fail_turn`` kwargs for a 413 compaction could not fix (#167519): a fresh session only when
+    prior turns are most of the bytes and the pass ran to completion."""
+    return {
+        "compression_exhausted": not user_dominates and not _pass_proved_nothing(agent),
+        "reason": (FailoverReason.payload_too_large if user_dominates else FailoverReason.context_overflow).value,
+    }
 
 
 def _summary_server_failure_aborted(agent: Any, *, correlated_only: bool = False) -> bool:
@@ -160,26 +172,32 @@ class _Recovery(OverflowVerdict):
             "failed": True,
         }, reason, retryable)
         if compression_exhausted:
-            # Signal the gateway's context-recovery contract (#98722): the bloated transcript stays
-            # intact while future input can move to a fresh session after genuine context exhaustion.
             result["compression_exhausted"] = True
         result.update(extra)
         return self.done("return", result)
 
-    def count_attempt(self, kind: _AttemptKind) -> Optional[OverflowVerdict]:
-        """Bump ``compression_attempts``; return the terminal verdict once the cap is exceeded
-        (``context_overflow`` and history-bloat ``payload_too_large`` set ``compression_exhausted``)."""
+    def count_attempt(self, kind: _AttemptKind, *, compression_exhausted: bool, **verdict: Any) -> Optional[OverflowVerdict]:
+        """Bump ``compression_attempts``; once the cap is exceeded, return the terminal verdict with
+        the caller's ``compression_exhausted`` (and any other ``fail_turn`` kwargs in ``verdict``)."""
         self.compression_attempts += 1
         cap = self.max_compression_attempts
         if self.compression_attempts <= cap:
             return None
-        copy_key, notice_tpl, log_tpl, exhausted = _ATTEMPT_EXHAUSTED[kind]
+        copy_key, notice_tpl, log_tpl = _ATTEMPT_EXHAUSTED[kind]
         return self.fail_turn(
             site_copy(copy_key, model=self.agent.model),
             notices=(notice_tpl.format(cap=cap), _RETRY_HINT),
             log=(log_tpl, self.agent.log_prefix, cap),
-            compression_exhausted=exhausted,
+            compression_exhausted=compression_exhausted, **verdict,
         )
+
+    def stopped(self, _retry: TurnRetryState) -> OverflowVerdict:
+        """End the turn for a Stop that landed during compaction or a request shrink."""
+        stopped = end_turn_on_compression_interrupt(
+            self.agent, _retry, messages=self.messages, conversation_history=self.conversation_history,
+            api_call_count=self.api_call_count,
+        )
+        return self.done("break") if stopped is None else self.done("return", stopped)
 
     def compress(
         self, request_tokens: int, _retry: TurnRetryState, *, fail_on_timeout: bool = False,
@@ -203,17 +221,10 @@ class _Recovery(OverflowVerdict):
             overflow_reason=self.overflow_reason,
         )
         if is_interrupt_requested(agent):
-            # A pass cut short by Stop proves nothing about the history: end as interrupted.
             self.conversation_history = conversation_history_after_compression(
                 agent, self.messages, self.conversation_history
             )
-            stopped = end_turn_on_interrupt(
-                agent, _retry, messages=self.messages, conversation_history=self.conversation_history,
-                api_call_count=self.api_call_count,
-                abort_message="Interrupt detected during context compression, aborting.",
-                interrupt_text="Operation interrupted: compressing the conversation after a context overflow.",
-            )
-            return self.done("break") if stopped is None else self.done("return", stopped)
+            return self.stopped(_retry)
         # Rotation may abort with an adopted (grown, fully durable) parent: only correlated 5xx telemetry defers it.
         same, deferred = self.messages is before, None
         if same and compression_skipped_due_to_lock(agent):
@@ -360,7 +371,7 @@ def _try_shrink_413_images(st: _Recovery, _retry: TurnRetryState, error_msg: str
         f"📐 Request payload too large — shrank inline images "
         f"({total_api_bytes:,} → {new_api_bytes:,} bytes), retrying..."
     )
-    return st.done("continue")
+    return st.stopped(_retry) if is_interrupt_requested(st.agent) else st.done("continue")
 
 
 def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg: str = "") -> OverflowVerdict:
@@ -382,16 +393,12 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
             notices=("❌ This message alone exceeds the provider's request size limit — not compressing history.",),
             log=("%s413 payload too large: current user turn exceeds declared limit (%s).",
                  agent.log_prefix, error_msg[:200]),
-            compression_exhausted=False,
             reason=FailoverReason.payload_too_large.value,
         )
 
     user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
-    exhausted = st.count_attempt("payload_too_large")
+    exhausted = st.count_attempt("payload_too_large", **_payload_too_large_verdict(agent, user_dominates))
     if exhausted is not None:
-        if user_dominates and exhausted.result is not None:
-            exhausted.result.pop("compression_exhausted", None)
-            exhausted.result["failure_reason"] = FailoverReason.payload_too_large.value
         return exhausted
     agent._buffer_diagnostic_status(
         f"⚠️  Request payload too large — compression attempt "
@@ -438,19 +445,14 @@ def _recover_payload_too_large(st: _Recovery, _retry: TurnRetryState, error_msg:
             "📐 Compression could not reduce the request further — "
             "removed retained vision payloads and retrying..."
         )
-        return st.done("continue")
+        return st.stopped(_retry) if is_interrupt_requested(agent) else st.done("continue")
 
     user_dominates = _user_turn_dominates_payload(st.api_messages, st.messages)
     return st.fail_turn(
         site_copy("payload_too_large", model=agent.model),
         notices=("❌ Payload too large and cannot compress further.", _RETRY_HINT),
         log=("%s413 payload too large. Cannot compress further.", agent.log_prefix),
-        compression_exhausted=not user_dominates,
-        reason=(
-            FailoverReason.payload_too_large.value
-            if user_dominates
-            else FailoverReason.context_overflow.value
-        ),
+        **_payload_too_large_verdict(agent, user_dominates),
     )
 
 
@@ -473,7 +475,7 @@ def _clamp_output_cap(st: _Recovery, _retry: TurnRetryState, available_out: int,
         f"context_length unchanged at {old_ctx:,})"
     )
     # Still count against compression_attempts so a recurring error can't loop forever.
-    exhausted = st.count_attempt("output_cap")
+    exhausted = st.count_attempt("output_cap", compression_exhausted=False)
     if exhausted is not None:
         return exhausted
     # Also compress history so the retry doesn't spin on max_tokens alone; dropping the
@@ -601,7 +603,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             reason=FailoverReason.server_error.value, retryable=True,
         )
 
-    exhausted = st.count_attempt("context_overflow")
+    exhausted = st.count_attempt("context_overflow", compression_exhausted=True)
     if exhausted is not None:
         return exhausted
     agent._buffer_diagnostic_status(COMPRESSION_RETRY_TOO_LARGE_STATUS_TEMPLATE.format(
@@ -624,11 +626,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
         st.provider_overflow_recovery_pending = True
         return st.done("break")
 
-    # Can't compress further and already at minimum tier. If the summariser itself aborted
-    # (auth, quota, network, truncated summary — _TERMINAL_SUMMARY_FAILURES), it did NOT prove
-    # the conversation cannot shrink, so keep the session instead of resetting it. Plugin context
-    # engines (ContextEngine ABC) do not declare the flag, so it is read like line 74's probe.
-    aborted = getattr(agent.context_compressor, "_last_compress_aborted", False) is True
+    # Can't compress further and already at minimum tier.
     return st.fail_turn(
         site_copy("context_overflow", model=agent.model),
         notices=(
@@ -636,7 +634,7 @@ def _recover_context_length(st: _Recovery, _retry: TurnRetryState, error_msg: st
             _RETRY_HINT,
         ),
         log=("%sContext length exceeded: %s tokens. Cannot compress further.", agent.log_prefix, f"{new_tokens:,}"),
-        compression_exhausted=not aborted,
+        compression_exhausted=not _pass_proved_nothing(agent),
     )
 
 

@@ -29,7 +29,7 @@ def abort_turn_on_interrupt(
     """Announce ``abort_message``, close any open tool sequence with ``interrupt_text``,
     persist, clear the interrupt and return the ``interrupted`` result dict (with a leftover
     ``pending_steer`` unless the interrupt is the user's own Stop)."""
-    agent._vprint(f"{agent.log_prefix}⚡ {abort_message}", force=True)
+    agent._vprint(f"{agent.log_prefix}⚡ {abort_message}", force=True, diagnostic=True)
     # Empty-response recovery can leave a synthetic assistant+nudge pair after an
     # already-executed tool result. Strip only that request-local scaffold before
     # closing, so this exit owner can persist its specific interrupt reason.
@@ -66,33 +66,42 @@ def end_turn_on_interrupt(
     )
 
 
+def end_turn_on_compression_interrupt(
+    agent: Any, _retry: Optional[TurnRetryState], *, messages: list[dict[str, Any]],
+    conversation_history: Any, api_call_count: int,
+) -> Optional[dict[str, Any]]:
+    """``end_turn_on_interrupt`` for a Stop that landed while overflow recovery compacted or shrank
+    the request: a pass cut short proves nothing about the history, so the turn ends interrupted."""
+    return end_turn_on_interrupt(
+        agent, _retry, messages=messages, conversation_history=conversation_history,
+        api_call_count=api_call_count,
+        abort_message="Interrupt detected during context compression, aborting.",
+        interrupt_text="Operation interrupted: compressing the conversation after a context overflow.",
+    )
+
+
 def interruptible_backoff_sleep(
     agent: Any, wait_time: float, _retry: Optional[TurnRetryState], *,
     messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int,
     abort_message: str, interrupt_text: str, activity_label: str,
 ) -> Optional[dict[str, Any]]:
     """Sleep ``wait_time`` in 200 ms slices so interrupts are honoured promptly, touching
-    activity every ~30 s so the gateway's inactivity monitor knows we are alive.
-
-    Checks ``is_interrupt_requested(agent)`` once before entering the wait loop (so zero-wait
-    still honours Stop) and returns ``end_turn_on_interrupt``'s verdict on interrupt, or
-    ``None`` when the wait completed."""
-    if is_interrupt_requested(agent):
-        return end_turn_on_interrupt(
-            agent, _retry, messages=messages, conversation_history=conversation_history,
-            api_call_count=api_call_count, abort_message=abort_message, interrupt_text=interrupt_text,
-        )
+    activity every ~30 s so the gateway's inactivity monitor knows we are alive. Returns
+    ``end_turn_on_interrupt``'s verdict on interrupt (a zero wait still honours a pending Stop),
+    else ``None``."""
     sleep_end = time.time() + wait_time
     _touch_counter = 0
-    while time.time() < sleep_end:
+    while True:
         if is_interrupt_requested(agent):
             return end_turn_on_interrupt(
                 agent, _retry, messages=messages, conversation_history=conversation_history,
                 api_call_count=api_call_count, abort_message=abort_message, interrupt_text=interrupt_text,
             )
+        if time.time() >= sleep_end:
+            break
         time.sleep(0.2)
         _touch_counter += 1
-        if _touch_counter % 150 == 0:  # 150 × 0.2s = 30s
+        if _touch_counter % 150 == 0:
             agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
     # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
     # the per-iteration pre-expiry adoption does not run between retries.

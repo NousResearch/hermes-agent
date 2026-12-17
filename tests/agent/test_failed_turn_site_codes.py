@@ -30,7 +30,7 @@ def _recovery():
 
 
 def test_overflow_exhaustion_is_non_retryable_context_overflow_with_slash_commands():
-    verdict = _recovery().count_attempt("context_overflow")
+    verdict = _recovery().count_attempt("context_overflow", compression_exhausted=True)
     result = verdict.result
     assert result["failed"] is True and result["compression_exhausted"] is True
     assert result["failure_reason"] == "context_overflow" and result["failure_retryable"] is False

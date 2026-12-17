@@ -42,7 +42,7 @@ def language_pack_entry(lang: str) -> Optional[Any]:
     if offer is None:
         return None
     path = get_catalog_dir() / f"{offer.entry}.yaml"
-    entry = entry_from_mapping(hermes_yaml.safe_load(path.read_text(encoding="utf-8")), str(path))
+    entry = entry_from_mapping(hermes_yaml.safe_load(path.read_text(encoding="utf-8-sig")), str(path))
     if not entry or entry.name != offer.entry or entry.tier != offer.tier or lang not in entry.provides_locales:
         raise LanguagePackError("Language catalog changed. Restart Hermes and try again.")
     return entry

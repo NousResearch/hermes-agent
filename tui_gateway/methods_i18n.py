@@ -88,6 +88,7 @@ def _(rid, params: dict) -> dict:
             reset_language_cache()
         return _ok(rid, {"lang": lang})
     except Exception as e:
+        logging.getLogger(__name__).warning("Language installation failed", exc_info=True)
         return _err(rid, _I18N_ERR, str(e))
 
 

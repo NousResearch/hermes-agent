@@ -138,7 +138,7 @@ class DirectoryCatalog(Mapping[str, str]):
         try:
             return _catalog_mapping(self.path, hermes_yaml.safe_load(self._data.decode("utf-8-sig")))
         except Exception as exc:
-            logger.warning("Skipping broken locale file %s: %s", self.path, exc)
+            logger.warning("Skipping broken locale file %s: %s", self.path, exc, exc_info=True)
             return {}
 
     def __getitem__(self, key: str) -> str:
@@ -263,7 +263,7 @@ def _community_surfaces(home: Path | str, lang: str) -> dict[str, dict[str, str]
         return {}
     import json
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         surfaces = data["surfaces"] if isinstance(data, dict) and data.get("lang") == lang else None
         if not isinstance(surfaces, dict):
             raise ValueError("missing 'surfaces' mapping for this language")

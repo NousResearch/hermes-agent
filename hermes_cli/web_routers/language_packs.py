@@ -82,7 +82,7 @@ def _read_catalog(lang: str) -> dict:
     if path.stat().st_size > _MAX_CATALOG_BYTES:
         raise HTTPException(status_code=422, detail=f"The '{lang}' dashboard catalog is too large.")
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=422, detail=f"The '{lang}' dashboard catalog is unreadable.") from exc
     if not isinstance(data, dict) or not _is_data(data):

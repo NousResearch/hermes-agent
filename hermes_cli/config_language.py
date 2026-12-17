@@ -13,6 +13,7 @@ surface (``hermes config set``, ``/language``, ``hermes setup language``) calls 
 
 from __future__ import annotations
 
+import logging
 from typing import Optional
 
 DISPLAY_LANGUAGE_KEY = "display.language"
@@ -25,7 +26,7 @@ def _refresh_language_layers() -> None:
         from hermes_cli.plugins import discover_plugins
         discover_plugins()
     except Exception:
-        pass  # a broken plugin tree must not block setting a bundled language
+        logging.getLogger(__name__).warning("Language discovery failed; using local layers", exc_info=True)
     reset_language_cache()  # packs registered during discovery must be visible to this check
 
 

@@ -3001,7 +3001,6 @@ def set_config_value(key: str, value: str, force: bool = False):
     if not is_known and not force and _is_wrong_prefix_suggestion(key, suggestion):
         from hermes_cli.config_key_notices import unknown_subkey_refusal
         _exit_invalid(unknown_subkey_refusal(key, suggestion))
-
     if key == "display.language":
         from hermes_cli.config_language import LanguageSelectionError, select_display_language
         try:

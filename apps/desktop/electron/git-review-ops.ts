@@ -437,11 +437,12 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
   // than silently listing some other comparison.
   const ends = scope === 'range' ? rangeEnds(baseRef) : null
 
-  try {
-    if (ends) {
-      return await rangeList((await rangeReadGit(cwd, gitBin, read)).git, ends)
-    }
+  // A pinned range answers missing or throws a retryable failure; never the empty list below.
+  if (ends) {
+    return rangeList(await rangeReadGit(cwd, gitBin, read), ends)
+  }
 
+  try {
     if (scope === 'branch' || scope === 'lastTurn') {
       const base = scope === 'branch' ? await branchBase(git) : baseRef
 
@@ -561,11 +562,9 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
     const ends = rangeEnds(baseRef)
     const ranged = await rangeReadGit(cwd, gitBin, read)
 
-    // Both trees can survive a pruned snapshot blob: a failed read is the range being gone,
-    // never an empty diff.
-    return ranged.git.diff([...NO_DRIVER_DIFF_FLAGS, ...ends, '--', spec]).catch(() => {
-      throw new Error(RANGE_UNAVAILABLE)
-    })
+    // Both trees can survive a pruned snapshot blob: a failed read is the range being gone once
+    // git confirms it, never an empty diff.
+    return rangeGit(ranged, ends, ['diff', ...NO_DRIVER_DIFF_FLAGS, ...ends, '--', spec])
   }
 
   if (staged) {
@@ -724,96 +723,202 @@ function rangeEnds(spec: unknown): [string, string] {
   return [base, head]
 }
 
-// A pinned range reads its snapshot trees through the repository's private
-// store (as an alternate: never written). No store → the plain read, where a
-// snapshot id then reads as missing.
-async function rangeReadGit(cwd: string, gitBin, read: { env: NodeJS.ProcessEnv; git: ReturnType<typeof simpleGitFor> }) {
-  const run: GitRun = (args, at) =>
-    execGit(gitBin || 'git', readGitArgs(args), { cwd: at, env: read.env, timeoutMs: 30_000 })
-
-  const extra = await storeReadEnv(run, cwd).catch(() => ({}))
-
-  return Object.keys(extra).length > 0 ? ((await readGitFor(cwd, gitBin, extra)) ?? read) : read
-}
-
-/** Every id still names a tree-ish here (a pruned snapshot or a foreign id does not). */
-async function objectsPresent(git, ids: string[]): Promise<boolean> {
-  for (const id of ids) {
-    const present = await git.raw(['cat-file', '-e', `${id}^{tree}`]).then(
-      () => true,
-      () => false
-    )
-
-    if (!present) {
-      return false
-    }
-  }
-
-  return true
+type RangeRead = {
+  cwd: string
+  env: NodeJS.ProcessEnv
+  git: ReturnType<typeof simpleGitFor>
+  gitBin: string
+  store: null | string
 }
 
 const RANGE_UNAVAILABLE = 'Review range unavailable: missing'
+// A read that failed while every object is (or may be) still here: retryable, never "gone".
+const RANGE_FAILED = 'Review range read failed'
 
-async function rangeList(git, [base, head]: [string, string]) {
+// A pinned range reads its snapshot trees through the repository's private store (as an
+// alternate: never written). No store → the plain read, where a snapshot id then reads as missing.
+// Git that could not say where its objects live is a failed read (throws), never "no store": a
+// read without the store would have git itself confirm a snapshot it merely could not see.
+async function rangeReadGit(cwd: string, gitBin, read: { env: NodeJS.ProcessEnv; git: ReturnType<typeof simpleGitFor> }): Promise<RangeRead> {
+  let located = false
+
+  const run: GitRun = async (args, at) => {
+    const result = await execGit(gitBin || 'git', readGitArgs(args), { cwd: at, env: read.env, timeoutMs: 30_000 })
+    located = result.code === 0
+
+    return result
+  }
+
+  const extra = await storeReadEnv(run, cwd).catch(() => null)
+
+  if (!extra || !located) {
+    throw new Error(RANGE_FAILED)
+  }
+
+  const store = extra.GIT_ALTERNATE_OBJECT_DIRECTORIES ?? null
+  const ranged = store ? await readGitFor(cwd, gitBin, extra) : read
+
+  if (!ranged) {
+    throw new Error(RANGE_FAILED)
+  }
+
+  return { ...ranged, cwd, gitBin: gitBin || 'git', store }
+}
+
+/** `present`, `gone` or `unknown`. `gone` only when git itself answered that an object of the
+ *  range is absent: a quiet `rev-parse --verify` exit 1 for an end's tree, or (`blobs`) a `?`
+ *  line from `rev-list --missing=print` over the objects the two trees do not share. A timeout,
+ *  a spawn failure or any other git error is `unknown`. */
+async function rangeState(
+  read: Pick<RangeRead, 'cwd' | 'env' | 'gitBin'>,
+  [base, head]: [string, string],
+  blobs: boolean
+): Promise<'gone' | 'present' | 'unknown'> {
+  const run = (args: string[]) =>
+    execGit(read.gitBin, readGitArgs(args), { cwd: read.cwd, env: read.env, timeoutMs: 30_000, maxOutputBytes: 32 * 1024 * 1024 }).catch(
+      () => null
+    )
+
+  const trees: string[] = []
+
+  for (const id of [base, head]) {
+    const result = await run(['rev-parse', '--verify', '--quiet', `${id}^{tree}`])
+
+    if (result?.code === 1 && !result.stdout.trim() && !result.stderr.trim()) {
+      return 'gone'
+    }
+
+    const tree = result?.stdout.trim() ?? ''
+
+    if (result?.code !== 0 || !OBJECT_ID.test(tree)) {
+      return 'unknown'
+    }
+
+    trees.push(tree)
+  }
+
+  if (blobs) {
+    for (const [added, other] of [
+      [trees[1], trees[0]],
+      [trees[0], trees[1]]
+    ]) {
+      const result = await run(['rev-list', '--objects', '--missing=print', added, '--not', other])
+
+      if (result?.code !== 0) {
+        return 'unknown'
+      }
+
+      if (result.stdout.split('\n').some(line => line.startsWith('?'))) {
+        return 'gone'
+      }
+    }
+  }
+
+  return 'present'
+}
+
+/** stdout of a pinned range read. A failure (exit code checked here: simple-git resolves a
+ *  signal-killed git as empty output) rejects as missing once git confirms an object of the range
+ *  gone, else as a retryable failure; never an empty comparison. */
+async function rangeGit(read: RangeRead, ends: [string, string], args: string[]): Promise<string> {
+  const result = await execGit(read.gitBin, readGitArgs(args), { cwd: read.cwd, env: read.env, timeoutMs: 30_000 }).catch(
+    () => null
+  )
+
+  if (result?.code === 0) {
+    return result.stdout
+  }
+
+  throw new Error((await rangeState(read, ends, true)) === 'gone' ? RANGE_UNAVAILABLE : RANGE_FAILED)
+}
+
+async function rangeList(read: RangeRead, ends: [string, string]) {
   const missing = { files: [], base: null, unavailable: 'missing' as const }
+  const state = await rangeState(read, ends, false)
 
-  if (!(await objectsPresent(git, [base, head]))) {
+  if (state === 'gone') {
     return missing
   }
 
-  // Both trees present yet a blob pruned (a snapshot's staged draft): the read fails, and that is
-  // the range being gone, not a turn that changed nothing.
-  const summary = await git.diffSummary([base, head]).catch(() => null)
-
-  if (!summary) {
-    return missing
+  if (state === 'unknown') {
+    throw new Error(RANGE_FAILED)
   }
 
-  const files = summary.files.slice(0, REVIEW_FILE_CAP).map(file => ({
-    path: resolveRenamePath(file.file),
-    added: 'insertions' in file ? file.insertions : 0,
-    removed: 'deletions' in file ? file.deletions : 0,
-    status: 'M',
-    staged: false
-  }))
+  // Both trees present yet a blob pruned (a snapshot's staged draft): the read fails, and once git
+  // confirms the blob gone that is the range being gone, not a turn that changed nothing.
+  let numstat: string
+
+  try {
+    numstat = await rangeGit(read, ends, ['diff', ...NO_DRIVER_DIFF_FLAGS, '--numstat', ...ends, '--'])
+  } catch (error) {
+    if (String(error).includes(RANGE_UNAVAILABLE)) {
+      return missing
+    }
+
+    throw error
+  }
+
+  const files = numstat
+    .split('\n')
+    .map(line => line.split('\t'))
+    .filter(parts => parts.length >= 3)
+    .slice(0, REVIEW_FILE_CAP)
+    .map(([added, removed, ...name]) => ({
+      path: resolveRenamePath(name.join('\t')),
+      added: added === '-' ? 0 : Number(added) || 0,
+      removed: removed === '-' ? 0 : Number(removed) || 0,
+      status: 'M',
+      staged: false
+    }))
 
   files.sort((a, b) => a.path.localeCompare(b.path))
-  await fillUntrackedCounts(git, files)
+  await fillUntrackedCounts(read.git, files)
 
-  return { files, base }
+  return { files, base: ends[0] }
 }
 
 // Where an agent on this machine can read a pinned range, asked for only when the user clicks
 // "Ask the agent to review". Ends the repository already holds (real commits) need nothing extra:
 // `objects` stays null. A snapshot tree lives only in the private store, so its objects directory
-// is named for a read-only alternate; never the contents. Absent everywhere → unavailable.
+// is named for a read-only alternate; never the contents. Absent everywhere → unavailable; a probe
+// git could not answer throws instead.
 async function reviewRangeAccess(
   repoPath,
   spec,
   gitBin
 ): Promise<{ base: string; head: string; objects: null | string } | { unavailable: 'missing' }> {
-  const [base, head] = rangeEnds(spec)
+  const ends = rangeEnds(spec)
+  const [base, head] = ends
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review access' })
   const read = await readGitFor(cwd, requireGit(gitBin))
 
   if (!read) {
-    return { unavailable: 'missing' }
+    throw new Error(RANGE_FAILED)
   }
 
-  if (await objectsPresent(read.git, [base, head])) {
+  const plain = await rangeState({ cwd, env: read.env, gitBin: gitBin || 'git' }, ends, false)
+
+  if (plain === 'present') {
     return { base, head, objects: null }
   }
 
-  const run: GitRun = (args, at) =>
-    execGit(gitBin || 'git', readGitArgs(args), { cwd: at, env: read.env, timeoutMs: 30_000 })
-  const objects = await storeReadEnv(run, cwd).catch(() => ({}) as NodeJS.ProcessEnv)
-  const store = objects.GIT_ALTERNATE_OBJECT_DIRECTORIES
+  const ranged = await rangeReadGit(cwd, gitBin, read)
 
-  if (!store || !(await objectsPresent((await rangeReadGit(cwd, gitBin, read)).git, [base, head]))) {
+  if (plain === 'unknown') {
+    throw new Error(RANGE_FAILED)
+  }
+
+  if (!ranged.store) {
     return { unavailable: 'missing' }
   }
 
-  return { base, head, objects: store }
+  const state = await rangeState(ranged, ends, false)
+
+  if (state === 'unknown') {
+    throw new Error(RANGE_FAILED)
+  }
+
+  return state === 'gone' ? { unavailable: 'missing' } : { base, head, objects: ranged.store }
 }
 
 // Name the working tree as it is now (tracked + untracked, .gitignore honoured)

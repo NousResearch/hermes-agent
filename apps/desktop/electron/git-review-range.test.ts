@@ -257,6 +257,53 @@ test('a turn whose draft blob was pruned reads as missing, not empty; other scop
   assert.match(await reviewDiff(root, 'draft.py', 'uncommitted', null, false, 'git'), /\+pruned draft/)
 })
 
+// A real git behind a wrapper that dies (killed, as on a timeout) for one kind of call: what a
+// transient failure looks like to the review ops, with real git answering everything else.
+function flakyGit(dir: string, failing: string): string {
+  const bin = path.join(dir, 'flaky-git')
+  const real = execFileSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+
+  fs.writeFileSync(
+    bin,
+    `#!/bin/sh\ncase " $* " in *" ${failing} "*) kill -9 $$ ;; esac\nexec ${JSON.stringify(real)} "$@"\n`,
+    { mode: 0o755 }
+  )
+
+  return bin
+}
+
+for (const [failing, reads] of [
+  ['diff', ['list', 'diff']], // the read itself
+  ['--path-format=absolute', ['list', 'diff', 'access']], // the store lookup
+  ['--verify', ['list', 'access']] // the presence probe (a diff that reads needs none)
+] as const) {
+  test.skipIf(process.platform === 'win32')(`a git call that could not run (${failing}) never reads as a pruned turn`, async () => {
+    const { root, write } = makeRepo()
+    const start = await reviewSnapshot(root, 'git')
+    write('draft.py', 'kept draft\n')
+    const end = await reviewSnapshot(root, 'git')
+
+    assert.ok(start && end)
+
+    const spec = `${start.tree}..${end.tree}`
+    const flaky = flakyGit(fs.mkdtempSync(path.join(os.tmpdir(), 'flaky-git-')), failing)
+    tempDirs.push(path.dirname(flaky))
+
+    const calls = {
+      access: () => reviewRangeAccess(root, spec, flaky),
+      diff: () => reviewDiff(root, 'draft.py', 'range', spec, false, flaky),
+      list: () => reviewList(root, 'range', spec, flaky)
+    }
+
+    for (const name of reads) {
+      await assert.rejects(calls[name](), /read failed/, name)
+    }
+
+    assert.deepEqual(paths(await reviewList(root, 'range', spec, 'git')), ['draft.py'])
+    assert.match(await reviewDiff(root, 'draft.py', 'range', spec, false, 'git'), /\+kept draft/)
+  })
+}
+
 test('rows listed from a nested folder open their own diff, glob characters literal', async () => {
   const { git, root, write } = makeRepo()
   const nested = path.join(root, 'apps', 'desktop')

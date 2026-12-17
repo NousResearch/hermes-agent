@@ -185,6 +185,16 @@ it('Tab and Right arrow fill the draft with the ghost and never send it', async 
   expect(dispatchSubmission).not.toHaveBeenCalled()
 })
 
+it('accepting a ghost that arrived after Esc primed backtrack ends the prime', async () => {
+  const { setInput, stdin } = mount('run the tests')
+
+  $backtrackPrime.set({ count: 2, sid: 'owner' })
+  stdin.send('\t')
+  await vi.waitFor(() => expect(setInput).toHaveBeenCalledWith('run the tests'))
+
+  expect($backtrackPrime.get()).toBeNull()
+})
+
 it('Esc dismisses the painted ghost and still primes backtrack', async () => {
   const onEvent = handler()
 

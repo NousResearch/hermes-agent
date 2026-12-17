@@ -9,8 +9,8 @@ scopes. A finding names the rule, the configuration path and the reason, never a
 
 A result is kept per (home, platform, judged groups) until the profile's ``config.yaml`` or the
 managed overlay, the registered field schemas, the tool registry, the platform's required values or
-the file system facts R4 and R6 rest on (where a listed directory resolves, which git repository
-holds the working directory) change, which is looked at no more than once per
+the file system facts R4 and R6 rest on (where a listed directory resolves, whether the working
+directory exists and which git repository holds it) change, which is looked at no more than once per
 :data:`SIGNATURE_INTERVAL_S`: an edit on the host reaches the next message at most that late, and no
 message parses the file. A result the check could not judge is judged again after that interval.
 """
@@ -152,6 +152,10 @@ class _Subject:
 
 def _resolved(path: str) -> str:
     return str(Path(path).resolve())
+
+
+def _is_dir(path: str) -> bool:
+    return Path(path).is_dir()
 
 
 def _git_root(path: str) -> Optional[str]:
@@ -369,8 +373,8 @@ def _lookup(mapping: Any, dotted: str) -> Any:
 
 def _working_dir(subject: _Subject) -> Iterator[str]:
     """R6: the terminal starts and project context files are found where ``terminal.cwd`` points, up
-    to the root of the git repository holding it; a placeholder or relative value falls back to
-    directories outside the profile."""
+    to the root of the git repository holding it; a placeholder or relative value, or a directory that
+    does not exist, falls back to directories outside the profile (the process's own working directory)."""
     if problem := _cwd_problem(subject, _section(subject.config, "terminal").get("cwd")):
         yield f"terminal.cwd: {problem}"
 
@@ -381,6 +385,8 @@ def _cwd_problem(subject: _Subject, value: Any) -> Optional[str]:
     if not text or text in CWD_PLACEHOLDERS or not Path(text).is_absolute() \
             or not _within(subject.observe(_resolved, text), home):
         return "is not an absolute path inside the profile's home"
+    if not subject.observe(_is_dir, text):
+        return "is not an existing directory"
     root = subject.observe(_git_root, text)
     if root is not None and not _within(root, home):
         return "lies in a git repository whose root is outside the profile's home"

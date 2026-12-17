@@ -1149,7 +1149,7 @@ value:
 | R3 | sets `context_references.enabled: false` | files and URLs a member names with `@` |
 | R4 | sets `gateway.media_delivery_caches` to `own` or `none`, `gateway.strict: true` and `gateway.trust_recent_files: false`, and lists in `gateway.media_delivery_allow_dirs` only directories below the profile's home | attachments from other profiles' caches and from recent files anywhere on the host |
 | R5 | holds the values the platform requires of restricted profiles (Discord: `discord.history_backfill: false`), and belongs to a profile that does not own the receiving bot | other people's channel messages; settings the bot's adapter reads from its own environment before `config.yaml` |
-| R6 | sets `terminal.cwd` to an absolute path inside the profile's home that lies in no git repository whose root is outside it | a working directory, and the project context files collected from it, outside the profile |
+| R6 | sets `terminal.cwd` to an absolute path of an existing directory inside the profile's home that lies in no git repository whose root is outside it | a working directory, and the project context files collected from it, outside the profile |
 | R7 | names no external `memory.provider`, or one that registered access-group fields in this profile, with valid values set by the group | a memory provider that keeps one store for every group of the profile |
 | R8 | lists nobody in `approvals.approvers` (unset, `[]` and `["*"]` pass), sets `approvals.mode: manual` (unset reads as the default, `smart`), sets none of `approvals.unattended_mode`, `approvals.cron_mode` and `approvals.single_query_mode` to approve, lists nothing in `command_allowlist`, keeps the built-in `security.approval.transport`, and the gateway does not run with `--yolo` | approvers who answer every turn of the profile; dangerous commands nobody is asked about, or only a model (`smart`), a saved allowlist or a plugin transport decides |
 
@@ -1248,7 +1248,7 @@ platform_toolsets_exact: [discord]
 context_references: {enabled: false}
 gateway: {strict: true, trust_recent_files: false, media_delivery_caches: none}
 discord: {history_backfill: false}
-terminal: {cwd: "<absolute path of the members profile>/workspace"}
+terminal: {cwd: "<absolute path of the members profile>/workspace"}  # a directory that exists (R6)
 memory: {provider: "", memory_enabled: false, user_profile_enabled: false}
 approvals: {mode: manual}              # a person decides each flagged command (R8)
 ```

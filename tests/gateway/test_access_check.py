@@ -55,7 +55,8 @@ def _fresh_state(monkeypatch):
 
 
 def _recipe(profile_home: Path) -> dict:
-    """The restricted profile of the documented recipe."""
+    """The restricted profile of the documented recipe, its working directory created."""
+    (profile_home / "workspace").mkdir(exist_ok=True)
     return {
         "platform_toolsets": {"discord": []},
         "platform_toolsets_exact": ["discord"],
@@ -162,6 +163,7 @@ def test_values_read_as_the_baseline_pass(home, change):
     (_set("terminal.cwd", "workspace"), "R6"),
     (_set("terminal.cwd", lambda profile_home: str(profile_home.parent)), "R6"),
     (_set("terminal.cwd", lambda profile_home: str(profile_home / ".." / "mods")), "R6"),
+    (_set("terminal.cwd", lambda profile_home: str(profile_home / "nowhere")), "R6"),
     (_set("memory.provider", "kb_memory"), "R7"),
     (_set("memory", "kb_memory"), "R7"),
     (_set("memory.provider", "../elsewhere"), "R7"),
@@ -183,6 +185,7 @@ def test_values_read_as_the_baseline_pass(home, change):
         "caches-unknown", "strict-unset", "strict-unknown", "trust-unset", "trust-on", "allow-root",
         "allow-home-itself", "allow-one-outside", "backfill-unset",
         "backfill-true", "cwd-unset", "cwd-placeholder", "cwd-relative", "cwd-outside", "cwd-dotdot",
+        "cwd-missing",
         "provider-without-fields", "memory-not-mapping", "provider-unsafe-name", "approver-listed",
         "approvals-off", "approvals-off-yaml-bool", "unattended-approve", "approvals-smart", "approvals-mode-unset",
         "cron-approve", "single-query-approve", "allowlist-star", "allowlist-pattern-key", "plugin-transport",
@@ -249,7 +252,6 @@ def test_a_required_value_counts_where_the_platform_loader_reads_it(home):
 def test_a_working_directory_in_a_git_repository_rooted_outside_the_home_fails(home, tmp_path):
     """Project context files (AGENTS.md) are collected from the git root down to the directory."""
     profile_home = _profile(home)
-    (profile_home / "workspace").mkdir()
     assert _check(profile_home).ok and _check(profile_home).ok  # the second look is a kept result
     (tmp_path / ".git").mkdir()
     assert _check(profile_home).findings == (
@@ -262,11 +264,21 @@ def test_a_working_directory_swapped_for_a_symlink_is_seen_without_a_config_chan
     outside = tmp_path / "elsewhere"
     outside.mkdir()
     profile_home = _profile(home)
-    (profile_home / "workspace").mkdir()
     assert _check(profile_home).ok and _check(profile_home).ok  # the second look is a kept result
     (profile_home / "workspace").rmdir()
     (profile_home / "workspace").symlink_to(outside)
     assert _check(profile_home).findings == ("R6 terminal.cwd: is not an absolute path inside the profile's home",)
+
+
+def test_a_working_directory_that_does_not_exist_fails(home):
+    """The turn would work in, and read project context files from, the gateway process's own working
+    directory. Whether it exists is looked at again without a config change."""
+    profile_home = _profile(home)
+    assert _check(profile_home).ok and _check(profile_home).ok  # the second look is a kept result
+    (profile_home / "workspace").rmdir()
+    assert _check(profile_home).findings == ("R6 terminal.cwd: is not an existing directory",)
+    (profile_home / "workspace").mkdir()
+    assert _check(profile_home).ok
 
 
 def test_toolsets_are_resolved_as_the_profile_sees_them(home):

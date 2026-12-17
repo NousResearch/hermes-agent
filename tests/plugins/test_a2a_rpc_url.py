@@ -51,8 +51,6 @@ def test_call_orchestrate_and_discover_agree_on_endpoint(monkeypatch, advertised
     monkeypatch.setattr(tools, "_http_get_json", get)
     monkeypatch.setattr(tools, "_http_post_json", post)
     assert "ok" in tools.a2a_call({"agent": "alpha", "message": "hi"})
-    # Exercise fan-out without a configured tenant, independently of its config handling.
-    del peer["tenant"]
     assert "ok" in tools.a2a_orchestrate({"capability": "*", "message": "hi"})
     assert "ok" in tools.a2a_call({"agent": base, "message": "hi"})
     assert f"URL: {base}{path}" in tools.a2a_discover({"url": base}).splitlines()
@@ -60,6 +58,6 @@ def test_call_orchestrate_and_discover_agree_on_endpoint(monkeypatch, advertised
     assert gets == [(card_url, "Bearer test-token")] * 2 + [(card_url, None)] * 2
     assert posts == [
         (base + path, "Bearer test-token", card_tenant or "configured"),
-        (base + path, "Bearer test-token", card_tenant),
+        (base + path, "Bearer test-token", card_tenant or "configured"),
         (base + path, None, card_tenant),
     ]

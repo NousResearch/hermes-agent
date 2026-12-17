@@ -8,8 +8,9 @@ projections put a verb that IS run back on that anchor:
   option operand is never mistaken for the program (``timeout -s KILL 5 reboot``).
 * ``carried_command_variants`` re-scans the LITERAL command string a carrier would run: GNU
   ``env -S`` / ``--split-string`` and the ``-c`` / ``--command`` argument of ``su`` / ``runuser``,
-  plus wrapper-peeled spellings of ``sh -c`` payloads. Computed strings (``sh -c "$(...)"``,
-  ``echo cmd | sh``) and argv grammars such as ``find -exec`` are out of reach for a static scan.
+  plus wrapper-peeled spellings of ``sh -c`` payloads, and the argv a ``find -exec`` / ``-execdir`` /
+  ``-ok`` / ``-okdir`` action runs. Computed strings (``sh -c "$(...)"``, ``echo cmd | sh``) are out
+  of reach for a static scan.
 
 This is heuristic hardening of the in-process approval floor, not a security boundary.
 """
@@ -17,6 +18,9 @@ This is heuristic hardening of the in-process approval floor, not a security bou
 import itertools
 import os
 import re
+
+from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.parser_budget import _scan_shell
 
 # Adapted from Adolanium's wrapper-operand parser in #58643.
 _WRAPPER_WORDS = frozenset({
@@ -94,6 +98,13 @@ _SU_VALUE_LONG = frozenset({"--shell", "--group", "--supp-group", "--whitelist-e
 _SU_COMMAND_LONG = frozenset({"--command", "--session-command"})
 
 _MAX_CARRIER_DEPTH = 3
+
+# find's primaries that run a program on each match (findutils' insert_exec_ok). The program's argv
+# ends at a `;` word, or for -exec / -execdir at a `+` right after a `{}` word.
+_FIND_ACTIONS = {"-exec": True, "-execdir": True, "-ok": False, "-okdir": False}
+_FIND_NAMES = frozenset({"find", "gfind"})
+# Words that open, join or negate find expressions: never the program of an action.
+_FIND_EXPRESSION_WORDS = frozenset({"(", ")", "!", ","})
 
 
 def _short_bundle(base: str, word: str) -> tuple[str, str | None, str]:
@@ -296,8 +307,69 @@ def _su_command_payload(args: list[str]) -> str | None:
     return None
 
 
+def _command_words(command: str) -> list[tuple[str, int, int]]:
+    """``(value, start, end)`` for each argv word of one bounded *command*. The value is the word as
+    the program receives it, quotes and escapes removed; a substitution stays whole and as written,
+    so a `;` or `)` inside `$(...)` or `$((...))` neither splits a word nor ends the list.
+    Redirections (`2>/dev/null`, `> out`) are the shell's, not the program's, and are left out."""
+    words, value, begin = [], [], None
+    for kind, i, j, quote in _scan_shell(command, subst="uq", brace=True):
+        if kind == "esc" and command[i + 1] == "\n":
+            continue  # a line continuation is gone before the shell splits words
+        if kind == "char" and quote is None and command[i].isspace():
+            if begin is not None:
+                words.append(("".join(value), begin, i))
+                value, begin = [], None
+            continue
+        if begin is None:
+            begin = i
+        if kind == "esc":
+            # In double quotes a backslash escapes only $ ` " \ and stays before anything else.
+            value.append(command[i + 1] if quote is None or command[i + 1] in '$`"\\' else command[i:j])
+        elif kind != "quote":
+            value.append(command[i:j])
+    if begin is not None:
+        words.append(("".join(value), begin, len(command)))
+    argv, target = [], False
+    for word in words:
+        if target:
+            target = False  # the file a bare `>` or `2>` names
+        elif redirect := _LEADING_REDIRECT_RE.match(command, word[1], word[2]):
+            target = redirect.end() == word[2]
+        else:
+            argv.append(word)
+    return argv
+
+
+def _find_action_payloads(command: str):
+    """The source text of the program and arguments each action of one bounded find *command* runs.
+    find runs that argv itself, so its first word sits at a command position. An action word that
+    is another primary's operand (`-name -exec -o ...`) is followed by an expression word, never a
+    program, except as the file of `-fprintf FILE FORMAT`; one followed by anything else makes find
+    reject the command, so reading it as an action only refuses what would not run. find rejects
+    the whole command when an action has no program or no terminator, so nothing after one is read."""
+    command = expand_ansi_c_quotes(command)  # `$';'` is find's `;`, as `$'-exec'` is its -exec
+    words = _command_words(command)  # words[0] is find
+    action = 1
+    while action + 1 < len(words):
+        program, plus = action + 1, _FIND_ACTIONS.get(words[action][0])
+        if (plus is None or words[action - 1][0] == "-fprintf" or words[program][0].startswith("-")
+                or words[program][0] in _FIND_EXPRESSION_WORDS):
+            action += 1
+            continue
+        stop = program
+        while stop < len(words) and not (words[stop][0] == ";" or (
+                plus and words[stop][0] == "+" and words[stop - 1][0] == "{}")):
+            stop += 1
+        if stop in (program, len(words)):
+            return
+        yield command[words[program][1]:words[stop - 1][2]]
+        action = stop + 1
+
+
 def _carried_payloads(command: str):
-    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run."""
+    """Literal command strings that env -S, su -c, runuser -c or a shell -c would run, and the argv
+    of each find action."""
     from approval.detection.patterns import (
         _deobfuscate_shell_word_for_detection, _env_split_payload, _execution_flag_findings,
         _iter_shell_command_word_spans, _iter_top_level_shell_segments, _shell_command_segment,
@@ -310,6 +382,9 @@ def _carried_payloads(command: str):
     for segment in _iter_top_level_shell_segments(command):
         for start, _, word in _iter_shell_command_word_spans(segment):
             name = re.split(r"[\\/]", _deobfuscate_shell_word_for_detection(word))[-1].lower()
+            if name in _FIND_NAMES:
+                yield from _find_action_payloads(_shell_command_segment(segment, start))
+                continue
             if name not in ("env", "su", "runuser"):
                 continue
             # Bound the carrier at its own command's end: in `echo "$(su -c 'x')"` the `)"` closing
@@ -352,8 +427,9 @@ def hardline_detection_variants(command: str, capped: list[str] | None = None):
     """The shared detection variants plus the hardline-only command-position projections:
     exec wrappers (nice, timeout, command, doas ...) peeled using the original quote state so the
     verb lands on the _CMDPOS anchor, and literal command strings carried by env -S / su -c /
-    runuser -c / sh -c scanned as commands of their own. Kept out of the dangerous layer, whose
-    unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as `| bash`."""
+    runuser -c / sh -c / find -exec scanned as commands of their own. Kept out of the dangerous
+    layer, whose unanchored rules (pipe-to-shell sinks) would read a peeled `|| sudo bash` as
+    `| bash`."""
     from approval.detection.patterns import _command_detection_variants
     from approval.detection.quoted_newlines import _mask_quoted_newlines
 

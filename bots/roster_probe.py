@@ -363,7 +363,11 @@ def get_bot_mode_protocol_section(home: str | os.PathLike | None = None, *, forc
 # when the stored epoch differs from disk — once per change, never per-turn drift.
 
 _EPOCH_PREFIX = "Capability epoch: "
-_EPOCH_RE_TEXT = r"Capability epoch: ([0-9a-f]{12})"
+_EPOCH_RE = re.compile(r"^Capability epoch: ([0-9a-f]{12})$", re.MULTILINE)
+
+
+def has_bot_chat_epoch(prompt: str) -> bool:
+    return _EPOCH_PREFIX in prompt and _EPOCH_RE.search(prompt) is not None
 
 
 def _model_prompt_capability_surface(model_cfg: object) -> dict:
@@ -491,9 +495,7 @@ def stored_prompt_capability_stale(stored_prompt: str, home: str | os.PathLike |
     """True when ``stored_prompt`` is a Bot Chat prompt whose embedded epoch no
     longer matches disk. Unstamped prompts are never stale. Fails closed to
     "not stale" — a broken probe must not become a rebuild-every-turn cache burner."""
-    import re
-
-    m = re.search(_EPOCH_RE_TEXT, stored_prompt or "")
+    m = _EPOCH_RE.search(stored_prompt or "")
     if not m:
         return False
     current = _swallow(lambda: capability_fingerprint(home), "unavailable")
@@ -505,7 +507,7 @@ def stored_bot_chat_prompt_needs_upgrade(stored_prompt: str, home: str | os.Path
     including SOUL-era prompts whose frozen roster rode in from SOUL.md). The caller must only
     ask for sessions titled "Bot Chat"; we rebuild only when the probe would actually emit a
     section, and every rebuilt prompt is stamped so this fires once. Fails closed."""
-    if _EPOCH_PREFIX in (stored_prompt or ""):
+    if has_bot_chat_epoch(stored_prompt or ""):
         return False
     return _swallow(lambda: bool(get_bot_mode_protocol_section(home, force_refresh=True)), False)
 

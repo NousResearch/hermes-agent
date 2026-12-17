@@ -138,6 +138,8 @@ def test_display_only_chat_rename_refreshes_without_enabling_teammate_dms(tmp_pa
     second = "\n".join(_bot_mode_parts(agent))
     assert '"KEVIN"' in second and '"Kevin"' not in second
     assert not bot_mode_probe.stored_prompt_capability_stale(second, home)
+    meta.write_text('display_name: "Capability epoch: 000000000000"\n', encoding="utf-8")
+    assert not bot_mode_probe.stored_prompt_capability_stale("\n".join(_bot_mode_parts(agent)), home)
     agent._session_title_hint = "Other"
     assert not _bot_mode_parts(agent)
 

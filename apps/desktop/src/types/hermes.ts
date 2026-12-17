@@ -282,7 +282,12 @@ export interface EnvVarInfo {
   channel_managed?: boolean
   description: string
   is_password: boolean
+  // Present in this profile's .env.
   is_set: boolean
+  // Resolvable at runtime from any supported source (.env, process env,
+  // external secret source); presence only, never the value.
+  configured?: boolean
+  source?: 'env_file' | 'environment' | 'secret_source' | null
   // Backend-derived provider grouping hints (from the unified provider catalog
   // in hermes_cli/provider_catalog.py). When present, the Keys tab groups by
   // this provider identity — the SAME one `hermes model` uses — instead of

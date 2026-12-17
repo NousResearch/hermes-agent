@@ -355,19 +355,8 @@ export async function refreshReview(): Promise<boolean> {
 
     $reviewFiles.set(files)
 
-    // Drop the selection if the file is gone (staged away, reverted) so the diff
-    // pane doesn't strand on a ghost; otherwise lazily fetch its diff so a
-    // restored (persisted) selection re-renders on boot.
     if (selectionSeq === reviewSelectionSeq) {
-      const selected = $reviewSelectedPath.get()
-      const selectedFile = selected ? files.find(file => file.path === selected) : null
-
-      if (selected && !selectedFile) {
-        clearReviewSelection()
-      } else if (selectedFile && ($reviewDiff.get() === null || $reviewDiffFailed.get())) {
-        // A restored selection, or one whose last read failed: Refresh and Retry re-read it.
-        void selectReviewFile(selectedFile)
-      }
+      reconcileReviewSelection(files)
     }
 
     return true
@@ -386,6 +375,23 @@ export async function refreshReview(): Promise<boolean> {
     if (ownsList()) {
       $reviewLoading.set(false)
     }
+  }
+}
+
+function reconcileReviewSelection(files: readonly HermesReviewFile[]): void {
+  const selected = $reviewSelectedPath.get()
+
+  if (!selected) {
+    return
+  }
+
+  const file = files.find(row => row.path === selected)
+
+  if (!file) {
+    clearReviewSelection()
+  } else if ($reviewDiff.get() === null || $reviewDiffFailed.get()) {
+    // Reopen a persisted selection, or retry a read that failed while the file was still listed.
+    void selectReviewFile(file)
   }
 }
 

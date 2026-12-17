@@ -2467,7 +2467,7 @@ requires-dist = [
     { name = "mautrix", extras = ["encryption"], marker = "sys_platform == 'linux' and extra == 'matrix-e2ee'", specifier = "==0.21.2" },
     { name = "mcp", marker = "extra == 'computer-use'", specifier = "==2.3.0" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = "==2.3.0" },
-    { name = "microsoft-teams-apps", marker = "extra == 'teams'", specifier = "==2.1.1" },
+    { name = "microsoft-teams-apps", marker = "extra == 'teams'", specifier = "==2.3.0" },
     { name = "misaki", extras = ["en"], marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'kittentts') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'kittentts') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'kittentts')", git = "https://github.com/NousResearch/misaki.git?rev=f03fd2be7346952a83d3d4845c217fc7667f322d" },
     { name = "mistralai", marker = "extra == 'mistral'", specifier = "==2.10.1" },
     { name = "modal", marker = "extra == 'modal'", specifier = "==1.6.2" },
@@ -3465,28 +3465,30 @@ wheels = [
 
 [[package]]
 name = "microsoft-teams-api"
-version = "2.1.1"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
+    { name = "httpx2" },
     { name = "microsoft-teams-cards" },
     { name = "microsoft-teams-common" },
     { name = "opentelemetry-api" },
     { name = "pydantic" },
     { name = "pyjwt", extra = ["crypto"] },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b1/ab/cd8e78d3aa2bde791493aae7477ac2be92a44284d52838c91784f6e94cd4/microsoft_teams_api-2.1.1.tar.gz", hash = "sha256:b477006fc070d5315edd2042736c78cf52f5008167d9662804b7a0c5f07ac780", size = 64496, upload-time = "2026-10-16T22:45:57.842Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ce/10/ddf187ee63ae3278083f56c4443f8cf7b838e6232bd4ba189929e5fca0df/microsoft_teams_api-2.3.0.tar.gz", hash = "sha256:53723159e676bfb6449808f12d7b8b0613b75e2283413a1aead6740e02cc3c77", size = 68821, upload-time = "2026-12-11T20:53:25.088Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/d9/dc/94accf394b6c74f343d415ee359b9aa846943e470963bbf5844a757773e0/microsoft_teams_api-2.1.1-py3-none-any.whl", hash = "sha256:795602d6abc97e4dca334f2478fc0b07968fcc78f3aa5718e2d42fdd8f94dad6", size = 174477, upload-time = "2026-10-16T22:46:05.193Z" },
+    { url = "https://files.pythonhosted.org/packages/99/79/c8903c84bf3fcc22dcb436c93555afae6020a15a4b09c8ad6f2a25763cf6/microsoft_teams_api-2.3.0-py3-none-any.whl", hash = "sha256:9c265df6745ca11afd4245f00356a983336e23874d90593127eeb04271826aa9", size = 183123, upload-time = "2026-12-11T20:53:33.916Z" },
 ]
 
 [[package]]
 name = "microsoft-teams-apps"
-version = "2.1.1"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "cryptography" },
     { name = "dependency-injector" },
     { name = "fastapi" },
+    { name = "httpx2" },
     { name = "microsoft-teams-api" },
     { name = "microsoft-teams-common" },
     { name = "msal" },
@@ -3495,31 +3497,32 @@ dependencies = [
     { name = "pyjwt", extra = ["crypto"] },
     { name = "python-dotenv" },
     { name = "uvicorn" },
+    { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/72/fc/d045e348f63a1abc6496c2cfd0ce4c9db309c91c945909a14b5d5dfde812/microsoft_teams_apps-2.1.1.tar.gz", hash = "sha256:d0ba52d41cdc44cc3dbe5ac549ee0a9dc84392884a69e7f4e29c2e0e688f57b3", size = 228707, upload-time = "2026-10-16T22:45:59.073Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/9b/fa5d4f36b69303aa67dcb12f6b8d13ff612d8ea320bfe0d848691c8bee75/microsoft_teams_apps-2.3.0.tar.gz", hash = "sha256:9df6eb43aa8938f6afe7d728a70eb57b12e7af19e27613d7f80580ca6b0713d6", size = 422558, upload-time = "2026-12-11T20:53:26.716Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/6d/65/da0ff6ade74ebba93e2a311b25b9249e0e799a8ebaa677485510d0c6d519/microsoft_teams_apps-2.1.1-py3-none-any.whl", hash = "sha256:91c1932bb22a88619ef7144c45e7023e09e05acc3c358c81d21b42f90792faeb", size = 146158, upload-time = "2026-10-16T22:46:06.442Z" },
+    { url = "https://files.pythonhosted.org/packages/43/9f/bdc9288c5e32978a7e430e68227f0d613bf2f985c341e8ebc6b525a34759/microsoft_teams_apps-2.3.0-py3-none-any.whl", hash = "sha256:61cd9423fb3029d715d2a414c519be839df2cd15501afd0f665d8c7959f9e6d0", size = 223966, upload-time = "2026-12-11T20:53:35.561Z" },
 ]
 
 [[package]]
 name = "microsoft-teams-cards"
-version = "2.1.1"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7f/cd/bae4f1057b75f1531a095567c02db31c1aff1e835237fa64c095d5a06921/microsoft_teams_cards-2.1.1.tar.gz", hash = "sha256:22add69316354320fbea1ac31e7069c07ff920b01579d515f1778e52d9f56c75", size = 27853, upload-time = "2026-10-16T22:46:00.876Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e8/84/7512357748537244515bff43d30283e960bfcf630e9be26f218f127c63ea/microsoft_teams_cards-2.3.0.tar.gz", hash = "sha256:af6273f00568b59a6eef4046b2446ac46865825abbdac89d26158786c018353f", size = 27851, upload-time = "2026-12-11T20:53:29.283Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/41/34/9c5ac7581f081c23ea49572c0f25da35bacd8ba114e1342542d6eaed7009/microsoft_teams_cards-2.1.1-py3-none-any.whl", hash = "sha256:5308d7f651b320be53b50b6ef9f9fa26710e69d894c21fe4c691d64c19636dd0", size = 29520, upload-time = "2026-10-16T22:46:08.202Z" },
+    { url = "https://files.pythonhosted.org/packages/96/2e/bdd4a754d55827e359d0183d6f1581b8a92460e548ae4e9750c41436761c/microsoft_teams_cards-2.3.0-py3-none-any.whl", hash = "sha256:efa391f4401755989a33ff42951048291ef82a7ac460c28acf84c0adea48ead1", size = 29520, upload-time = "2026-12-11T20:53:38.337Z" },
 ]
 
 [[package]]
 name = "microsoft-teams-common"
-version = "2.1.1"
+version = "2.3.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "httpx" },
+    { name = "httpx2" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/58/13/dad758a38c1a1e30a26b11be6a0aa1d593b82f3d77ff4092e6fad836deb0/microsoft_teams_common-2.1.1.tar.gz", hash = "sha256:506857ffcc1deadc0212ba9c633ae0d0052b5c702ae908f06485c9657d652f55", size = 12073, upload-time = "2026-10-16T22:46:01.72Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/33/92/cdadc2c35ca0e313238898e612b6b2d0c1d5f7120d327de3c1f35d5d7807/microsoft_teams_common-2.3.0.tar.gz", hash = "sha256:d1ed7e23662d644e9897c693b9ba1c2a50151e2e584132e3b67f073927282f4c", size = 12577, upload-time = "2026-12-11T20:53:30.436Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/12/2d/1618a54efd738cb8ed32fa0673b987caf091ab3e12a4bb881cc1a146b0dc/microsoft_teams_common-2.1.1-py3-none-any.whl", hash = "sha256:12b9866feaf41896b887189a7995d2923875db18c876db2a9afb8622a23f2ab8", size = 17733, upload-time = "2026-10-16T22:46:09.128Z" },
+    { url = "https://files.pythonhosted.org/packages/6d/1b/6a6fc16548713456ff120010cf08e3c00d67dcd66046b01e3bfd47ace8fd/microsoft_teams_common-2.3.0-py3-none-any.whl", hash = "sha256:24b5e9f26f6337f2b23e2f68549484b21a10a6431ca241d964de04ab5161da98", size = 18509, upload-time = "2026-12-11T20:53:39.603Z" },
 ]
 
 [[package]]

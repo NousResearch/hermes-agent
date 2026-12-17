@@ -784,7 +784,10 @@ class GatewayInboundMixin(
         """Interrupt path: redirect text-only corrections when supported, else ``agent.interrupt()``."""
         # Text-only corrections redirect the live turn (preserving displayed context) when the
         # runtime supports it; media/voice and older runtimes use the interrupt path below.
-        _can_redirect = getattr(running_agent, "_supports_active_turn_redirect", False) is True
+        _can_redirect = (
+            getattr(running_agent, "_supports_active_turn_redirect", False) is True
+            and not self._agent_has_active_subagents(running_agent)
+        )
         if self._hm_text_only(event) and _can_redirect and hasattr(running_agent, "redirect"):
             if self._redirect_active_turn(running_agent, (event.text or "").strip(), _quick_key, event):
                 logger.debug("PRIORITY redirect for session %s", _quick_key)
@@ -880,7 +883,7 @@ class GatewayInboundMixin(
         # in-flight delegate_task work (/stop reached its handler above — still an escape hatch).
         # Compression protection: an interrupt would start a new turn on the pre-rotation parent
         # while compression rotates the id away, forking orphaned siblings.
-        if self._agent_has_active_subagents(running_agent):
+        if self._agent_has_active_subagents(running_agent) and not self._is_explicit_busy_interrupt(source):
             _demote = "because the running agent has active subagents (#30170)"
         elif await self._session_has_compression_in_flight(_quick_key):
             _demote = "because context compression is in flight (#56391)"

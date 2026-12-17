@@ -73,6 +73,7 @@ async def busy_config(connection, ref, params, *, write=False):
         # UI negotiation is not a settings write and must not rebuild frozen
         # launch policy, toolsets, history, or the retained AIAgent.
         live.busy_input_mode = params['value']
+        live.busy_input_explicit = (params['value'] == 'interrupt')
     value = getattr(live, 'busy_input_mode', None)
     if value is None:
         from gateway.session_policy import policy_for_source
@@ -256,6 +257,9 @@ async def correct(connection, ref, params, *, verb):
         if not callable(method):
             raise AuthorityRefusal('execution_not_ready')
         accepted = method(params['text'], **spoken)
+        if verb == 'steer':
+            from gateway.run_busy import GatewayBusySessionMixin
+            accepted = bool(GatewayBusySessionMixin._steer_active_subagents(agent, params['text'])) or accepted
         if accepted:
             person_input_joined(authority, ref)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),

@@ -37,6 +37,21 @@ export const jaApproval: Partial<ApprovalCopy> = {
     alwaysDescription:
       'サイトがこのプロファイルの許可済みサイトに追加されます。Hermes はどのチャットでも再度尋ねません。'
   },
+  spoken: {
+    asksCommand: who => `${who} がコマンドの実行を求めています`,
+    asksAccess: who => `${who} がフォルダーへのアクセスを求めています`,
+    asksNetwork: who => `${who} がウェブサイトへのアクセスを求めています`,
+    position: (index, total) => `${total} 件中 ${index} 件目`,
+    needed: card => `承認が必要です: ${card}`,
+    runLasts: run => `${run} は今回だけ許可します。`,
+    allowLasts: (allow, until) => `${allow}: ${until}。`,
+    approvedOnce: target => `今回のみ承認: ${target}`,
+    allowed: target => `許可しました: ${target}`,
+    allowedSession: target => `このセッションで許可: ${target}`,
+    alwaysAllowed: target => `常に許可: ${target}`,
+    rejected: target => `拒否しました: ${target}`,
+    denied: target => `拒否しました: ${target}`
+  },
   device: {
     badge: 'あなたのコンピューター',
     badgeHint: 'エージェントのマシンではなく、あなたのコンピューターで実行されました。'

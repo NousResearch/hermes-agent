@@ -892,6 +892,9 @@ export const zhRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '机器未连接',
       allowSession: '允许本对话',
+      spoken: {
+        allowedSession: target => `本对话已允许：${target}`
+      },
       alwaysDescription: pattern =>
         `这会将“${pattern}”模式加入永久允许列表 (~/.hermes/config.yaml)。智能体对类似命令将不再询问，包括当前对话和未来对话。`
     },

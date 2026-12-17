@@ -34,6 +34,22 @@ export interface ApprovalCopy {
     alwaysTitle: string
     alwaysDescription: string
   }
+  /** Heard, not seen: a card's spoken name and description, and the one live line per arrival / answer. */
+  spoken: {
+    asksCommand: (requester: string) => string
+    asksAccess: (requester: string) => string
+    asksNetwork: (requester: string) => string
+    position: (index: number, total: number) => string
+    needed: (card: string) => string
+    runLasts: (run: string) => string
+    allowLasts: (allow: string, until: string) => string
+    approvedOnce: (target: string) => string
+    allowed: (target: string) => string
+    allowedSession: (target: string) => string
+    alwaysAllowed: (target: string) => string
+    rejected: (target: string) => string
+    denied: (target: string) => string
+  }
   /** On a tool row whose call ran on the user's computer (`device: "user"`). */
   device: UserDeviceBadgeCopy
 }

@@ -767,7 +767,10 @@ export const ruRedesign: RedesignOverlay = {
       gatewayDisconnected: 'Hermes не подключён',
       alwaysDescription: pattern =>
         `Это добавит паттерн «${pattern}» в ваш постоянный список разрешений (~/.hermes/config.yaml). Агент больше не будет спрашивать о подобных командах — ни в этом чате, ни в будущих.`,
-      allowSession: 'Разрешить в этом чате'
+      allowSession: 'Разрешить в этом чате',
+      spoken: {
+        allowedSession: target => `Разрешено в этом чате: ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: 'Hermes не подключён'

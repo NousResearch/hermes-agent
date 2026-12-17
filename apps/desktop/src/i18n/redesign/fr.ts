@@ -928,7 +928,10 @@ export const frRedesign: RedesignOverlay = {
         'Le délai d’approbation a expiré — la commande n’a pas été exécutée. Demandez à l’agent de réessayer ou augmentez la limite dans Paramètres → Sécurité → Délai d’approbation.',
       alwaysDescription: pattern =>
         `Cela ajoute le motif « ${pattern} » à votre liste d’autorisation permanente (~/.hermes/config.yaml). L’agent ne redemandera plus pour ce type de commande — que ce soit dans cette discussion ou dans une discussion future.`,
-      allowSession: 'Autoriser pour cette discussion'
+      allowSession: 'Autoriser pour cette discussion',
+      spoken: {
+        allowedSession: target => `Autorisé pour cette discussion : ${target}`
+      }
     },
     clarify: {
       gatewayDisconnected: "Hermes n'est pas connecté"

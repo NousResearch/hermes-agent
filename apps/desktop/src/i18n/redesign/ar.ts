@@ -635,6 +635,9 @@ export const arRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: 'الجهاز غير متصل',
       allowSession: 'السماح لهذه المحادثة',
+      spoken: {
+        allowedSession: target => `تم السماح لهذه المحادثة: ${target}`
+      },
       alwaysDescription: pattern =>
         `يضيف هذا النمط «${pattern}» إلى قائمة السماح الدائمة (~/.hermes/config.yaml). لن يسأل الوكيل مجددًا عن أوامر كهذه — في هذه المحادثة أو في أي محادثة مستقبلية.`
     },

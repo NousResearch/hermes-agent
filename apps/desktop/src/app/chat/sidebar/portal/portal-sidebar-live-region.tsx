@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 
+import { queryAllVisible } from '@/components/pane-shell/pane-visibility'
 import type { SessionInfo } from '@/hermes'
 import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
+import { sessionApprovalStackSize } from '@/store/prompts'
 import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-state'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
 
@@ -41,6 +43,17 @@ export function resolveSidebarAnnouncement(
   }
 
   return null
+}
+
+/** An open chat's approval stack has its own live region that speaks a card's arrival with who asks
+ *  and for what. Announcing the same arrival here too would make a screen reader say it twice. */
+function approvalSpokenOnScreen(storedId: string): boolean {
+  return queryAllVisible<HTMLElement>('[data-approval-stack][data-stored-session-id]').some(
+    stack =>
+      stack.dataset.storedSessionId === storedId &&
+      !stack.closest('[inert],[aria-hidden="true"]') &&
+      sessionApprovalStackSize(stack.dataset.sessionId ?? null).get() > 0
+  )
 }
 
 interface Announcement {
@@ -90,7 +103,7 @@ export function PortalSidebarLiveRegion({ sessions }: { sessions: readonly Sessi
           t.sidebar.row
         )
 
-        if (candidate) {
+        if (candidate && !(currentState === 'needs-input' && approvalSpokenOnScreen(session.id))) {
           ;(currentState === 'needs-input' ? urgent : rest).push(candidate)
         }
       }

@@ -844,6 +844,9 @@ export const zhHantRedesign: RedesignOverlay = {
       },
       gatewayDisconnected: '機器未連線',
       allowSession: '允許本對話',
+      spoken: {
+        allowedSession: target => `本對話已允許：${target}`
+      },
       alwaysDescription: pattern =>
         `這會將「${pattern}」模式加入永久允許清單（~/.hermes/config.yaml）。智慧體對類似指令將不再詢問，包括目前對話和未來對話。`
     },

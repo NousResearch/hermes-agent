@@ -26,7 +26,7 @@ def gh_cli(method: str, path: str, **fields) -> Any:
             cmd += ["-F", f"{key}={str(value).lower()}"]
         else:
             cmd += ["-f", f"{key}={value}"]
-    out = subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+    out = subprocess.run(cmd, check=True, stdout=subprocess.PIPE, text=True).stdout
     return json.loads(out) if out.strip() else {}
 
 
@@ -49,7 +49,8 @@ def open_pin_pr(gh: Gh, sha: str, version: str, summary: str, dry_run: bool = Fa
     if dry_run:
         current = Path(ENTRY).read_text(encoding="utf-8")
     else:
-        entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref="main")
+        main = gh("GET", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
+        entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=main)
         current = base64.b64decode(entry["content"]).decode()
     updated = repin(current, sha, version)
     if updated == current:
@@ -57,28 +58,32 @@ def open_pin_pr(gh: Gh, sha: str, version: str, summary: str, dry_run: bool = Fa
     if version_tuple(version) <= version_tuple(manifest_version(current)):
         return "no newer language pack version"
     title = f"chore(catalog): pin hermes-language-packs to {sha[:12]} ({version})"
-    body = f"Moves `{ENTRY}` to the latest translations commit.\n\n{summary}\n\n" \
+    old, = re.findall(r"(?m)^sha: ([0-9a-fA-F]{40})\s*$", current)
+    body = f"[Review the upstream changes](https://github.com/{PACKS}/compare/{old}...{sha}).\n\n{summary}\n\n" \
            f"Pin: `{sha}` · version `{version}`. Only `sha:` and `version:` change. Opened by the core catalog workflow."
     if dry_run:
         return f"DRY RUN\n{title}\n\n{body}"
-    main = gh("GET", f"repos/{REPO}/git/ref/heads/main")["object"]["sha"]
-    try:
-        gh("POST", f"repos/{REPO}/git/refs", ref=f"refs/heads/{BRANCH}", sha=main)
-    except subprocess.CalledProcessError:
-        diff = gh("GET", f"repos/{REPO}/compare/main...{BRANCH}")
+    # Reuse a proposal only until its base pin lands. A rebase-merged branch may still exist.
+    branch = f"{BRANCH}-{old}"
+    refs = gh("GET", f"repos/{REPO}/git/matching-refs/heads/{branch}")
+    branch_text = current
+    if not any(r["ref"] == f"refs/heads/{branch}" for r in refs):
+        gh("POST", f"repos/{REPO}/git/refs", ref=f"refs/heads/{branch}", sha=main)
+    else:
+        diff = gh("GET", f"repos/{REPO}/compare/{main}...{branch}")
         if any(f["filename"] != ENTRY or f["status"] != "modified" for f in diff["files"]):
             raise ValueError("pin branch has unrelated changes")
-        branch_entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=BRANCH)
+        branch_entry = gh("GET", f"repos/{REPO}/contents/{ENTRY}", ref=branch)
         branch_text = base64.b64decode(branch_entry["content"]).decode()
         if repin(branch_text, sha, version) != updated:
             raise ValueError("pin branch has unrelated catalog edits; reconcile manually")
         if version_tuple(manifest_version(branch_text)) > version_tuple(version):
             return "pin branch already proposes a newer version"
         entry = branch_entry
-    if base64.b64decode(entry["content"]).decode() != updated:
-        gh("PUT", f"repos/{REPO}/contents/{ENTRY}", message=title, branch=BRANCH, sha=entry["sha"],
+    if branch_text != updated:
+        gh("PUT", f"repos/{REPO}/contents/{ENTRY}", message=title, branch=branch, sha=entry["sha"],
            content=base64.b64encode(updated.encode()).decode())
-    open_prs = gh("GET", f"repos/{REPO}/pulls", head=f"{REPO.split('/')[0]}:{BRANCH}", state="open", base="main")
+    open_prs = gh("GET", f"repos/{REPO}/pulls", head=f"{REPO.split('/')[0]}:{branch}", state="open", base="main")
     if open_prs:
         pr = open_prs[0]
         if len(open_prs) != 1 or pr["head"]["repo"]["full_name"] != REPO:
@@ -88,7 +93,7 @@ def open_pin_pr(gh: Gh, sha: str, version: str, summary: str, dry_run: bool = Fa
             return f"PR #{number} already up to date"
         gh("PATCH", f"repos/{REPO}/pulls/{number}", title=title, body=body)
         return f"updated PR #{number}"
-    made = gh("POST", f"repos/{REPO}/pulls", title=title, head=BRANCH, base="main", body=body)
+    made = gh("POST", f"repos/{REPO}/pulls", title=title, head=branch, base="main", body=body)
     return f"opened PR #{made['number']}"
 
 
@@ -104,7 +109,7 @@ def version_tuple(version: str) -> tuple[int, ...]:
 
 
 def propose(gh: Gh, dry_run: bool) -> str:
-    if gh("GET", f"repos/{PACKS}")["visibility"] != "public" and not dry_run:
+    if gh("GET", f"repos/{PACKS}")["visibility"] != "public":
         raise ValueError("refusing to publish an internal pack pin")
     sha = gh("GET", f"repos/{PACKS}/git/ref/heads/main")["object"]["sha"]
     if not _SHA.fullmatch(sha):

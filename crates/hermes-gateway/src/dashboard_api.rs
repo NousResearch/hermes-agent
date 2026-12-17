@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -16,7 +16,10 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hermes_core::{HermesError, Message, SecretScope, SessionId};
+use hermes_core::{
+    DEFAULT_PROFILE, HermesConfig, HermesError, HermesResult, Message, SecretScope, SessionId,
+    validate_profile_name,
+};
 use hermes_security::Redactor;
 use hermes_storage::{CronRunRecord, MemoryEntry, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
@@ -62,6 +65,12 @@ const MAX_SKILLS_CATALOG: usize = 500;
 const MAX_SKILL_LABEL_CHARS: usize = 128;
 /// Maximum characters retained per skill description in `GET /v1/skills`.
 const MAX_SKILL_DESCRIPTION_CHARS: usize = 512;
+/// Maximum number of MCP servers returned by `GET /api/mcp`.
+const MAX_MCP_LIST_ENTRIES: usize = 256;
+/// Maximum directory entries inspected when enumerating `profiles/` in `GET /api/profiles`.
+const MAX_PROFILE_SCAN_ENTRIES: usize = 10_000;
+/// Maximum number of profiles returned by `GET /api/profiles`.
+const MAX_PROFILE_LIST_ENTRIES: usize = 1_000;
 
 /// Refuse dashboard mutations on managed installations or pinned environment keys.
 ///
@@ -125,6 +134,9 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
         .route("/api/jobs/{id}/resume", post(resume_job))
         .route("/api/jobs/{id}/run", post(run_job))
         .route("/api/config", get(get_config))
+        .route("/api/mode", get(get_mode))
+        .route("/api/mcp", get(list_mcp))
+        .route("/api/profiles", get(list_profiles))
         .route("/api/memory", get(list_memory).put(upsert_memory))
         .route("/api/memory/search", get(search_memory))
         .route("/api/memory/{scope}/{key}", delete(delete_memory))
@@ -240,6 +252,51 @@ struct SessionsResponse {
 #[derive(Serialize)]
 struct JobsResponse {
     jobs: Vec<hermes_storage::CronJobRecord>,
+}
+
+#[derive(Serialize)]
+struct ModeResponse {
+    mode: &'static str,
+    configured: bool,
+    available_modes: Vec<&'static str>,
+    scope: &'static str,
+}
+
+#[derive(Serialize)]
+#[allow(clippy::struct_excessive_bools)]
+struct McpServerSummary {
+    name: String,
+    transport: String,
+    enabled: bool,
+    has_command: bool,
+    argument_count: usize,
+    has_endpoint: bool,
+    pinned_tool_count: usize,
+    require_pinned_tools: bool,
+    allow_private: bool,
+}
+
+#[derive(Serialize)]
+struct McpListResponse {
+    count: usize,
+    total_count: usize,
+    truncated: bool,
+    configured: bool,
+    servers: Vec<McpServerSummary>,
+}
+
+#[derive(Serialize)]
+struct ProfileSummary {
+    name: String,
+    active: bool,
+}
+
+#[derive(Serialize)]
+struct ProfilesResponse {
+    count: usize,
+    active: Option<String>,
+    truncated: bool,
+    profiles: Vec<ProfileSummary>,
 }
 
 #[derive(Serialize)]
@@ -511,6 +568,9 @@ async fn capabilities() -> Response {
                 "/api/jobs/{id}/resume",
                 "/api/jobs/{id}/run",
                 "/api/config",
+                "/api/mode",
+                "/api/mcp",
+                "/api/profiles",
                 "/api/memory",
                 "/api/memory/search",
                 "/api/memory/{scope}/{key}",
@@ -572,7 +632,7 @@ async fn list_toolsets(State(state): State<Arc<RuntimeState>>) -> Response {
         .into_response()
 }
 
-fn sanitize_skill_field(raw: &str, secrets: Option<&SecretScope>, max_chars: usize) -> String {
+fn sanitize_catalog_field(raw: &str, secrets: Option<&SecretScope>, max_chars: usize) -> String {
     let initial = Redactor::redact_text(raw, secrets);
     let stripped: String = initial
         .chars()
@@ -598,14 +658,14 @@ async fn list_skills(State(state): State<Arc<RuntimeState>>) -> Response {
     let secrets = state.secrets();
     let mut catalog: BTreeMap<String, (String, Option<String>)> = BTreeMap::new();
     for (raw_name, raw_description, raw_category) in entries {
-        let name = sanitize_skill_field(&raw_name, secrets, MAX_SKILL_LABEL_CHARS);
+        let name = sanitize_catalog_field(&raw_name, secrets, MAX_SKILL_LABEL_CHARS);
         if name.is_empty() {
             continue;
         }
         let description =
-            sanitize_skill_field(&raw_description, secrets, MAX_SKILL_DESCRIPTION_CHARS);
+            sanitize_catalog_field(&raw_description, secrets, MAX_SKILL_DESCRIPTION_CHARS);
         let category = raw_category
-            .map(|value| sanitize_skill_field(&value, secrets, MAX_SKILL_LABEL_CHARS))
+            .map(|value| sanitize_catalog_field(&value, secrets, MAX_SKILL_LABEL_CHARS))
             .filter(|value| !value.is_empty());
         catalog.entry(name).or_insert((description, category));
     }
@@ -839,6 +899,327 @@ async fn get_config(State(state): State<Arc<RuntimeState>>) -> Response {
         })),
     )
         .into_response()
+}
+
+async fn get_mode(State(state): State<Arc<RuntimeState>>) -> Response {
+    let configured = state.agent.plan_mode_configured();
+    let enabled = state.agent.plan_mode_enabled();
+    let mode = if enabled { "plan" } else { "standard" };
+    let available_modes = if configured {
+        vec!["standard", "plan"]
+    } else {
+        vec!["standard"]
+    };
+    (
+        StatusCode::OK,
+        Json(ModeResponse {
+            mode,
+            configured,
+            available_modes,
+            scope: "agent",
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirProbe {
+    Dir,
+    Missing,
+    Symlink,
+    NotDir,
+}
+
+fn probe_dir_nofollow(path: &Path, label: &str) -> HermesResult<DirProbe> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => Ok(DirProbe::Symlink),
+        Ok(meta) if meta.is_dir() => Ok(DirProbe::Dir),
+        Ok(_) => Ok(DirProbe::NotDir),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(DirProbe::Missing),
+        Err(error) => Err(HermesError::Io(std::io::Error::new(
+            error.kind(),
+            format!("inspect {label}: {}", error.kind()),
+        ))),
+    }
+}
+
+fn sanitize_config_load_error(error: &HermesError) -> HermesError {
+    match error {
+        HermesError::Security(_) => HermesError::Security("refusing unsafe config file".to_owned()),
+        HermesError::Validation(_) | HermesError::Protocol(_) => {
+            HermesError::Validation("invalid config file".to_owned())
+        }
+        HermesError::NotFound(_) => HermesError::NotFound("config file not found".to_owned()),
+        HermesError::Conflict(_) => HermesError::Conflict("config conflict".to_owned()),
+        HermesError::Io(io) => HermesError::Io(std::io::Error::new(
+            io.kind(),
+            format!("read config file: {}", io.kind()),
+        )),
+        _ => HermesError::Config("failed to load config file".to_owned()),
+    }
+}
+
+fn load_config_for_mcp(hermes_home: &Path) -> HermesResult<Option<HermesConfig>> {
+    match probe_dir_nofollow(hermes_home, "hermes home directory")? {
+        DirProbe::Dir => {}
+        DirProbe::Missing => return Ok(None),
+        DirProbe::Symlink => {
+            return Err(HermesError::Security(
+                "refusing symlink hermes home directory".to_owned(),
+            ));
+        }
+        DirProbe::NotDir => {
+            return Err(HermesError::Security(
+                "refusing non-directory hermes home path".to_owned(),
+            ));
+        }
+    }
+    let config_path = hermes_home.join("config.yaml");
+    match std::fs::symlink_metadata(&config_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(HermesError::Security(
+                "refusing symlink config file".to_owned(),
+            ));
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(HermesError::Security(
+                "refusing non-regular config file".to_owned(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(HermesError::Io(std::io::Error::new(
+                error.kind(),
+                format!("inspect config file: {}", error.kind()),
+            )));
+        }
+    }
+    HermesConfig::load(&config_path)
+        .map(Some)
+        .map_err(|error| sanitize_config_load_error(&error))
+}
+
+async fn list_mcp(State(state): State<Arc<RuntimeState>>) -> Response {
+    let Some(hermes_home) = state.hermes_home.clone() else {
+        return (
+            StatusCode::OK,
+            Json(McpListResponse {
+                count: 0,
+                total_count: 0,
+                truncated: false,
+                configured: false,
+                servers: Vec::new(),
+            }),
+        )
+            .into_response();
+    };
+    let loaded = match crate::server::run_blocking_storage(&state.storage_permits, move || {
+        load_config_for_mcp(&hermes_home)
+    })
+    .await
+    {
+        Ok(config) => config,
+        Err(error) => return store_failure(&error),
+    };
+    let Some(config) = loaded else {
+        return (
+            StatusCode::OK,
+            Json(McpListResponse {
+                count: 0,
+                total_count: 0,
+                truncated: false,
+                configured: false,
+                servers: Vec::new(),
+            }),
+        )
+            .into_response();
+    };
+    let secrets = state.secrets();
+    let total_count = config.mcp_servers.len();
+    let truncated = total_count > MAX_MCP_LIST_ENTRIES;
+    let servers: Vec<McpServerSummary> = config
+        .mcp_servers
+        .iter()
+        .take(MAX_MCP_LIST_ENTRIES)
+        .map(|(raw_name, server)| McpServerSummary {
+            name: sanitize_catalog_field(raw_name, secrets, MAX_SKILL_LABEL_CHARS),
+            transport: sanitize_catalog_field(&server.transport, secrets, MAX_SKILL_LABEL_CHARS),
+            enabled: server.enabled,
+            has_command: server.command.is_some(),
+            argument_count: server.args.len(),
+            has_endpoint: server.url.is_some(),
+            pinned_tool_count: server.pinned_tool_hashes.len(),
+            require_pinned_tools: server.require_pinned_tools,
+            allow_private: server.allow_private,
+        })
+        .collect();
+    let count = servers.len();
+    (
+        StatusCode::OK,
+        Json(McpListResponse {
+            count,
+            total_count,
+            truncated,
+            configured: true,
+            servers,
+        }),
+    )
+        .into_response()
+}
+
+fn resolve_profile_base(hermes_home: &Path) -> (PathBuf, String) {
+    if let (Some(raw_name), Some(profiles_dir)) = (
+        hermes_home.file_name().and_then(|name| name.to_str()),
+        hermes_home.parent(),
+    ) && profiles_dir.file_name().and_then(|name| name.to_str()) == Some("profiles")
+        && let Some(base_dir) = profiles_dir.parent()
+        && !base_dir.as_os_str().is_empty()
+        && raw_name != DEFAULT_PROFILE
+        && validate_profile_name(raw_name).is_ok()
+    {
+        return (base_dir.to_path_buf(), raw_name.to_owned());
+    }
+    (hermes_home.to_path_buf(), DEFAULT_PROFILE.to_owned())
+}
+
+fn insert_bounded_profile_name(
+    names: &mut BTreeSet<String>,
+    candidate: String,
+    limit: usize,
+    truncated: &mut bool,
+) {
+    if names.contains(&candidate) {
+        return;
+    }
+    if names.len() < limit {
+        names.insert(candidate);
+        return;
+    }
+    *truncated = true;
+    if names.last().is_some_and(|largest| candidate < *largest) {
+        let _ = names.pop_last();
+        names.insert(candidate);
+    }
+}
+
+fn read_profiles_for_home(hermes_home: &Path, limit: usize) -> HermesResult<ProfilesResponse> {
+    let (base_dir, active) = resolve_profile_base(hermes_home);
+    match probe_dir_nofollow(&base_dir, "profile root directory")? {
+        DirProbe::Dir => {}
+        DirProbe::Missing => {
+            return Ok(ProfilesResponse {
+                count: 0,
+                active: Some(active),
+                truncated: false,
+                profiles: Vec::new(),
+            });
+        }
+        DirProbe::Symlink => {
+            return Err(HermesError::Security(
+                "refusing symlink profile directory".to_owned(),
+            ));
+        }
+        DirProbe::NotDir => {
+            return Err(HermesError::Validation(
+                "profile root must be a directory".to_owned(),
+            ));
+        }
+    }
+    let mut names = BTreeSet::new();
+    let mut truncated = false;
+    insert_bounded_profile_name(
+        &mut names,
+        DEFAULT_PROFILE.to_owned(),
+        limit,
+        &mut truncated,
+    );
+    let profiles_dir = base_dir.join("profiles");
+    match probe_dir_nofollow(&profiles_dir, "profiles directory")? {
+        DirProbe::Dir => {
+            if hermes_home != base_dir
+                && probe_dir_nofollow(hermes_home, "hermes home directory")? == DirProbe::Symlink
+            {
+                return Err(HermesError::Security(
+                    "refusing symlink hermes home directory".to_owned(),
+                ));
+            }
+            let reader = std::fs::read_dir(&profiles_dir).map_err(|error| {
+                HermesError::Io(std::io::Error::new(
+                    error.kind(),
+                    format!("read profiles directory: {}", error.kind()),
+                ))
+            })?;
+            for (scanned, entry) in reader.enumerate() {
+                if scanned >= MAX_PROFILE_SCAN_ENTRIES {
+                    truncated = true;
+                    break;
+                }
+                let Ok(entry) = entry else {
+                    continue;
+                };
+                let raw_name = entry.file_name();
+                let Some(name_str) = raw_name.to_str() else {
+                    continue;
+                };
+                if validate_profile_name(name_str).is_err() {
+                    continue;
+                }
+                if probe_dir_nofollow(&entry.path(), "profile entry")? != DirProbe::Dir {
+                    continue;
+                }
+                insert_bounded_profile_name(&mut names, name_str.to_owned(), limit, &mut truncated);
+            }
+        }
+        DirProbe::Missing => {}
+        DirProbe::Symlink => {
+            return Err(HermesError::Security(
+                "refusing symlink profiles directory".to_owned(),
+            ));
+        }
+        DirProbe::NotDir => {
+            return Err(HermesError::Validation(
+                "profiles path must be a directory".to_owned(),
+            ));
+        }
+    }
+    let profiles: Vec<ProfileSummary> = names
+        .into_iter()
+        .map(|name| ProfileSummary {
+            active: name == active,
+            name,
+        })
+        .collect();
+    let count = profiles.len();
+    Ok(ProfilesResponse {
+        count,
+        active: Some(active),
+        truncated,
+        profiles,
+    })
+}
+
+async fn list_profiles(State(state): State<Arc<RuntimeState>>) -> Response {
+    let Some(hermes_home) = state.hermes_home.clone() else {
+        return (
+            StatusCode::OK,
+            Json(ProfilesResponse {
+                count: 0,
+                active: None,
+                truncated: false,
+                profiles: Vec::new(),
+            }),
+        )
+            .into_response();
+    };
+    match crate::server::run_blocking_storage(&state.storage_permits, move || {
+        read_profiles_for_home(&hermes_home, MAX_PROFILE_LIST_ENTRIES)
+    })
+    .await
+    {
+        Ok(response) => (StatusCode::OK, Json(response)).into_response(),
+        Err(error) => store_failure(&error),
+    }
 }
 
 async fn managed_lock_state(state: &RuntimeState) -> bool {
@@ -1411,6 +1792,7 @@ fn job_run_failure(error: &HermesError) -> Response {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use std::collections::HashSet;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Mutex, RwLock};
 
     use async_trait::async_trait;
@@ -2505,6 +2887,8 @@ mod tests {
         next_error: Mutex<Option<HermesError>>,
         compact_handler: Mutex<Option<CompactHandler>>,
         undo_handler: Mutex<Option<UndoHandler>>,
+        plan_configured: AtomicBool,
+        plan_enabled: AtomicBool,
     }
 
     impl ConfigurableAgent {
@@ -2517,6 +2901,8 @@ mod tests {
                 next_error: Mutex::new(None),
                 compact_handler: Mutex::new(None),
                 undo_handler: Mutex::new(None),
+                plan_configured: AtomicBool::new(false),
+                plan_enabled: AtomicBool::new(false),
             }
         }
 
@@ -2582,6 +2968,14 @@ mod tests {
                 return Err(error);
             }
             Ok(self.skills.clone())
+        }
+
+        fn plan_mode_configured(&self) -> bool {
+            self.plan_configured.load(Ordering::Acquire)
+        }
+
+        fn plan_mode_enabled(&self) -> bool {
+            self.plan_enabled.load(Ordering::Acquire)
         }
 
         async fn compact_session(
@@ -3489,6 +3883,390 @@ mod tests {
             assert!(!text.contains("secret"), "{text}");
             let body: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(body["error"]["message"], expected_msg);
+        }
+    }
+
+    async fn spawn_fixture_at_home(
+        agent: Arc<dyn GatewayAgent>,
+        bearer_token: &str,
+        hermes_home: Option<PathBuf>,
+    ) -> (String, JoinHandle<()>) {
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let pairing = Arc::new(Mutex::new(
+            PairingGate::new(b"dashboard-test-pairing").unwrap(),
+        ));
+        let options = TestRouterOptions {
+            bearer_token: Some(Zeroizing::new(bearer_token.to_owned())),
+            store: Some(store),
+            hermes_home,
+            ..TestRouterOptions::default()
+        };
+        let (router, _, _) = build_router_for_test_with_options(agent, pairing, options).unwrap();
+        spawn_router(router).await
+    }
+
+    #[tokio::test]
+    async fn dashboard_mode_mcp_profiles_require_auth_and_advertise_capabilities() {
+        let agent = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let fixture = spawn_agent_fixture(agent, Some("dashboard-token"), true).await;
+        let client = reqwest::Client::new();
+
+        for path in ["/api/mode", "/api/mcp", "/api/profiles"] {
+            let resp = client
+                .get(format!("{}{path}", fixture.base))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+
+        let caps: Value = client
+            .get(format!("{}/v1/capabilities", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let endpoints = caps["endpoints"].as_array().unwrap();
+        for expected in ["/api/mode", "/api/mcp", "/api/profiles"] {
+            assert!(
+                endpoints.iter().any(|entry| entry == expected),
+                "missing {expected} in {endpoints:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_mode_reports_configured_and_enabled_states() {
+        let agent = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let fixture = spawn_agent_fixture(
+            Arc::clone(&agent) as Arc<dyn GatewayAgent>,
+            Some("tok"),
+            true,
+        )
+        .await;
+        let client = reqwest::Client::new();
+        let url = format!("{}/api/mode", fixture.base);
+
+        let unconfigured: Value = client
+            .get(&url)
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            unconfigured,
+            json!({
+                "mode": "standard",
+                "configured": false,
+                "available_modes": ["standard"],
+                "scope": "agent"
+            })
+        );
+
+        agent.plan_configured.store(true, Ordering::Release);
+        let off: Value = client
+            .get(&url)
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            off,
+            json!({
+                "mode": "standard",
+                "configured": true,
+                "available_modes": ["standard", "plan"],
+                "scope": "agent"
+            })
+        );
+
+        agent.plan_enabled.store(true, Ordering::Release);
+        let on: Value = client
+            .get(&url)
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            on,
+            json!({
+                "mode": "plan",
+                "configured": true,
+                "available_modes": ["standard", "plan"],
+                "scope": "agent"
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn dashboard_mcp_lists_secret_free_metadata_and_handles_missing_and_symlinks() {
+        let client = reqwest::Client::new();
+
+        // No hermes_home -> empty 200.
+        let agent_none = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let (base_none, srv_none) = spawn_fixture_at_home(agent_none, "tok", None).await;
+        let resp_none = client
+            .get(format!("{base_none}/api/mcp"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_none.status(), StatusCode::OK);
+        assert_eq!(
+            resp_none.json::<Value>().await.unwrap(),
+            json!({
+                "count": 0,
+                "total_count": 0,
+                "truncated": false,
+                "configured": false,
+                "servers": []
+            })
+        );
+        srv_none.abort();
+
+        // Missing config.yaml -> empty 200.
+        let agent = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let fixture = spawn_agent_fixture(agent, Some("tok"), true).await;
+        let url = format!("{}/api/mcp", fixture.base);
+        let resp_missing = client.get(&url).bearer_auth("tok").send().await.unwrap();
+        assert_eq!(resp_missing.status(), StatusCode::OK);
+        assert_eq!(
+            resp_missing.json::<Value>().await.unwrap(),
+            json!({
+                "count": 0,
+                "total_count": 0,
+                "truncated": false,
+                "configured": false,
+                "servers": []
+            })
+        );
+
+        // Populated config.yaml -> sorted secret-free metadata only.
+        let pin_a = "a".repeat(64);
+        let pin_b = "b".repeat(64);
+        let yaml = format!(
+            "mcp_servers:\n  zeta:\n    transport: https\n    url: https://mcp.example.com/secret-url-tok\n    bearer_token_env: SECRET_MCP_BEARER_ENV\n    enabled: true\n    require_pinned_tools: true\n    allow_private: false\n    pinned_tool_hashes:\n      search: {pin_a}\n      fetch: {pin_b}\n  alpha:\n    transport: stdio\n    command: /opt/secret-bin/mcp\n    args:\n      - --token\n      - secret-arg-val\n    enabled: false\n"
+        );
+        std::fs::write(fixture.home.path().join("config.yaml"), yaml).unwrap();
+        let resp = client.get(&url).bearer_auth("tok").send().await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let raw = resp.text().await.unwrap();
+        for forbidden in [
+            "secret-url-tok",
+            "SECRET_MCP_BEARER_ENV",
+            "secret-bin",
+            "secret-arg-val",
+            "bearer_token_env",
+            "\"command\"",
+            "\"args\"",
+            "\"url\"",
+            &pin_a,
+        ] {
+            assert!(!raw.contains(forbidden), "leaked {forbidden} in {raw}");
+        }
+        let body: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(
+            body,
+            json!({
+                "count": 2,
+                "total_count": 2,
+                "truncated": false,
+                "configured": true,
+                "servers": [
+                    {
+                        "name": "alpha",
+                        "transport": "stdio",
+                        "enabled": false,
+                        "has_command": true,
+                        "argument_count": 2,
+                        "has_endpoint": false,
+                        "pinned_tool_count": 0,
+                        "require_pinned_tools": false,
+                        "allow_private": false
+                    },
+                    {
+                        "name": "zeta",
+                        "transport": "https",
+                        "enabled": true,
+                        "has_command": false,
+                        "argument_count": 0,
+                        "has_endpoint": true,
+                        "pinned_tool_count": 2,
+                        "require_pinned_tools": true,
+                        "allow_private": false
+                    }
+                ]
+            })
+        );
+
+        // Symlinked config.yaml fails closed with static Forbidden and no path echo.
+        #[cfg(unix)]
+        {
+            let target = tempdir().unwrap();
+            let target_file = target.path().join("outside-secret-target.yaml");
+            std::fs::write(&target_file, "mcp_servers: {}\n").unwrap();
+            let config_path = fixture.home.path().join("config.yaml");
+            std::fs::remove_file(&config_path).unwrap();
+            std::os::unix::fs::symlink(&target_file, &config_path).unwrap();
+            let resp_sym = client.get(&url).bearer_auth("tok").send().await.unwrap();
+            assert_eq!(resp_sym.status(), StatusCode::FORBIDDEN);
+            let sym_text = resp_sym.text().await.unwrap();
+            assert!(!sym_text.contains("outside-secret-target"), "{sym_text}");
+            assert!(
+                !sym_text.contains(&fixture.home.path().display().to_string()),
+                "{sym_text}"
+            );
+            let sym_body: Value = serde_json::from_str(&sym_text).unwrap();
+            assert_eq!(sym_body["error"]["message"], "Forbidden");
+        }
+    }
+
+    #[tokio::test]
+    async fn dashboard_profiles_lists_sorted_profiles_detects_active_and_rejects_symlinks() {
+        let client = reqwest::Client::new();
+
+        // No hermes_home -> empty 200 with active: null.
+        let agent_none = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let (base_none, srv_none) = spawn_fixture_at_home(agent_none, "tok", None).await;
+        let resp_none = client
+            .get(format!("{base_none}/api/profiles"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_none.status(), StatusCode::OK);
+        assert_eq!(
+            resp_none.json::<Value>().await.unwrap(),
+            json!({
+                "count": 0,
+                "active": null,
+                "truncated": false,
+                "profiles": []
+            })
+        );
+        srv_none.abort();
+
+        let base_dir = tempdir().unwrap();
+        let profiles_dir = base_dir.path().join("profiles");
+        std::fs::create_dir_all(profiles_dir.join("work")).unwrap();
+        std::fs::create_dir_all(profiles_dir.join("alpha")).unwrap();
+        std::fs::create_dir_all(profiles_dir.join("bad..name")).unwrap();
+        std::fs::create_dir_all(profiles_dir.join(".hidden")).unwrap();
+        std::fs::write(profiles_dir.join("not-a-dir"), "nope").unwrap();
+        #[cfg(unix)]
+        let _outside = {
+            let outside = tempdir().unwrap();
+            std::os::unix::fs::symlink(outside.path(), profiles_dir.join("linked")).unwrap();
+            outside
+        };
+
+        let agent_default = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let (base_url, srv_default) =
+            spawn_fixture_at_home(agent_default, "tok", Some(base_dir.path().to_path_buf())).await;
+        let raw_default = client
+            .get(format!("{base_url}/api/profiles"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(
+            !raw_default.contains(&base_dir.path().display().to_string()),
+            "{raw_default}"
+        );
+        assert_eq!(
+            serde_json::from_str::<Value>(&raw_default).unwrap(),
+            json!({
+                "count": 3,
+                "active": "default",
+                "truncated": false,
+                "profiles": [
+                    { "name": "alpha", "active": false },
+                    { "name": "default", "active": true },
+                    { "name": "work", "active": false }
+                ]
+            })
+        );
+        srv_default.abort();
+
+        // Named profile home (<base>/profiles/work) marks work active.
+        let agent_work = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+        let (work_url, srv_work) =
+            spawn_fixture_at_home(agent_work, "tok", Some(profiles_dir.join("work"))).await;
+        let work_body: Value = client
+            .get(format!("{work_url}/api/profiles"))
+            .bearer_auth("tok")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(
+            work_body,
+            json!({
+                "count": 3,
+                "active": "work",
+                "truncated": false,
+                "profiles": [
+                    { "name": "alpha", "active": false },
+                    { "name": "default", "active": false },
+                    { "name": "work", "active": true }
+                ]
+            })
+        );
+        srv_work.abort();
+
+        // Deterministic truncation keeps lexicographically smallest entries.
+        let bounded = read_profiles_for_home(base_dir.path(), 2).unwrap();
+        assert!(bounded.truncated);
+        assert_eq!(bounded.count, 2);
+        let bounded_names: Vec<&str> = bounded.profiles.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(bounded_names, vec!["alpha", "default"]);
+
+        // Symlinked profiles/ directory fails closed with static Forbidden and no path echo.
+        #[cfg(unix)]
+        {
+            let sym_base = tempdir().unwrap();
+            let sym_target = tempdir().unwrap();
+            let secret_dir = sym_target.path().join("secret-profiles-target");
+            std::fs::create_dir_all(&secret_dir).unwrap();
+            std::os::unix::fs::symlink(&secret_dir, sym_base.path().join("profiles")).unwrap();
+            let agent_sym = Arc::new(ConfigurableAgent::new("hermes", Vec::new()));
+            let (sym_url, srv_sym) =
+                spawn_fixture_at_home(agent_sym, "tok", Some(sym_base.path().to_path_buf())).await;
+            let resp_sym = client
+                .get(format!("{sym_url}/api/profiles"))
+                .bearer_auth("tok")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp_sym.status(), StatusCode::FORBIDDEN);
+            let sym_text = resp_sym.text().await.unwrap();
+            assert!(!sym_text.contains("secret-profiles-target"), "{sym_text}");
+            assert!(
+                !sym_text.contains(&sym_base.path().display().to_string()),
+                "{sym_text}"
+            );
+            assert_eq!(
+                serde_json::from_str::<Value>(&sym_text).unwrap()["error"]["message"],
+                "Forbidden"
+            );
+            srv_sym.abort();
         }
     }
 }

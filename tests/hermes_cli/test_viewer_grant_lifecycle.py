@@ -129,6 +129,10 @@ def test_a_login_from_before_grants_is_enrolled_at_its_refresh_and_can_then_be_r
     assert set(_rows(grants, app)) == {"New laptop"}
     assert gated.browser().get("/api/auth/me", headers=bearer(old_at)).status_code == 200
 
+    if names_logins:
+        ticket = gated.browser().post("/api/auth/ws-ticket", headers=bearer(old_at))
+        assert ticket.status_code == 200
+
     with gated.browser().websocket_connect(url + quote(old_at)) as old_socket, \
             gated.browser().websocket_connect(url + quote(laptop_at)) as laptop_socket:
         real = time.time
@@ -144,6 +148,8 @@ def test_a_login_from_before_grants_is_enrolled_at_its_refresh_and_can_then_be_r
         grants.revoke(app, rows["Old phone"]["id"])
         assert _close_code(old_socket, 2.0 if names_logins else 0.5) == (4401 if names_logins else None)
         assert _close_code(laptop_socket, 0.5) is None
+    if names_logins:
+        viewer_fixtures._assert_ticket_revoked(gated, ticket)
     new_at = renewed.json()["access_token"]
     assert gated.browser().get("/api/auth/me", headers=bearer(new_at)).status_code == 401
     assert gated.browser().post("/auth/native/refresh", json={"refresh_token": old_rt}).status_code == 401

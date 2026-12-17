@@ -113,6 +113,11 @@ credential are named there with why none can be signed out alone.
   `POST /api/webapp-access/viewers/<id>/revoke` answer only the Hermes app on
   the machine itself (the same authority as Web Access); a remote viewer gets
   403.
+- A native app signed in before the device list was available appears after
+  it refreshes. If its provider cannot identify the same login across refreshes,
+  signing it out blocks the refreshed credentials but cannot cancel the earlier
+  access token or disconnect sockets opened with it. That token works until it
+  expires, and those sockets can stay connected until they close.
 - **Session token** connections cannot be revoked one at a time: every device
   holds the same deployment token. The inventory reports that method as not
   individually revocable; rotate the token (`hermes webapp --sign-out` for the

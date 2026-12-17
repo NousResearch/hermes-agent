@@ -87,6 +87,10 @@ def test_a_ticket_the_phone_minted_opens_nothing_after_revoke(gated, grants, mon
     minted = gated.browser().post("/api/auth/ws-ticket", headers={"Authorization": f"Bearer {phone_at}"})
     assert minted.status_code == 200
     grants.revoke(gated.server.app, grants.inventory(gated.server.app)[0]["id"])
+    _assert_ticket_revoked(gated, minted)
+
+
+def _assert_ticket_revoked(gated, minted):
     url = f"ws://hermes.lan:9120/api/ws?ticket={quote(minted.json()['ticket'])}"
     from starlette.websockets import WebSocketDisconnect
     try:

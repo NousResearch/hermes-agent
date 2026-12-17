@@ -28,7 +28,7 @@ def _isolate_slack_env(monkeypatch):
         "GATEWAY_ALLOWED_USERS",
     ):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setenv("SLACK_ALLOWED_USERS", "U_OPENER")
+    monkeypatch.setenv("SLACK_ALLOWED_USERS", "U_OPENER,U_SENDER")
 
 
 @pytest.fixture()
@@ -38,6 +38,7 @@ def adapter():
     a._app.client = AsyncMock()
     a._app.client.users_info = AsyncMock(
         return_value={"user": {"is_bot": False, "profile": {"display_name": "Person"}}})
+    a._app.client.conversations_replies = AsyncMock(return_value={"messages": []})
     a._bot_user_id = "U_BOT"
     a._team_bot_user_ids = {"T_TEAM": "U_BOT"}
     a._running = True
@@ -80,19 +81,19 @@ async def test_senderless_message_is_not_attributed_to_thread_opener(adapter):
 
     await adapter._handle_slack_message(_thread_message())
 
-    for call in adapter.handle_message.call_args_list:
-        source = call.args[0].source
-        assert source.user_id != "U_OPENER"
-        assert _bare_runner()._is_user_authorized(source) is False
+    adapter.handle_message.assert_awaited_once()
+    source = adapter.handle_message.call_args.args[0].source
+    assert source.user_id != "U_OPENER"
+    assert _bare_runner()._is_user_authorized(source) is False
 
 
 @pytest.mark.asyncio
 async def test_message_keeps_its_own_sender_in_an_opened_thread(adapter):
     await _open_thread(adapter)
 
-    await adapter._handle_slack_message(_thread_message(user="U_OPENER"))
+    await adapter._handle_slack_message(_thread_message(user="U_SENDER"))
 
     source = adapter.handle_message.call_args.args[0].source
-    assert source.user_id == "U_OPENER"
+    assert source.user_id == "U_SENDER"
     assert source.thread_id == "171.000"
     assert _bare_runner()._is_user_authorized(source) is True

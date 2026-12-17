@@ -527,14 +527,15 @@ def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
 
 
 # install root -> the currency verdict this launch computed before activation. check_runtime consumes
-# it instead of recomputing the same stamp a second later in the same process; a launch that then
-# runs maintenance (the owed update tail, boot bootstrap's steps) drops it, since that maintenance
-# may change what is current.
+# it instead of recomputing the same stamp a second later in the same process. It is dropped before
+# maintenance that may change what is current can run (the owed update tail, boot bootstrap's
+# steps), whether this launch or another one runs it.
 _LAUNCH_CURRENCY: dict[Path, bool] = {}
 
 
 def forget_launch_currency() -> None:
-    """Maintenance ran after this launch's verdict: :func:`check_runtime` judges currency again."""
+    """Maintenance may run after this launch's verdict, here or in another launch: :func:`check_runtime`
+    judges currency again."""
     _LAUNCH_CURRENCY.clear()
 
 
@@ -548,9 +549,10 @@ def _launch_venv_is_current(root: Path) -> bool:
     leases first, so it cannot be collected under modules already loaded from it. Those modules
     stay loaded: they are what activation selects a moment later, and evicting a C extension
     such as ``_ruamel_yaml`` breaks its re-import (every C parse then fails and re-reads pure).
-    A stale verdict relaunches into a fresh process; a generation built for another Python, or
-    one that cannot import the checker, asks the worker exactly as before. Only a current
-    verdict is kept, for :func:`check_runtime`.
+    A stale verdict either relaunches into a fresh process or, with no repair to run, boots the
+    generation it imported from; a generation built for another Python, or one that cannot import
+    the checker, asks the worker. Only a current verdict answered here is kept, for
+    :func:`check_runtime`.
     """
     import pm
 

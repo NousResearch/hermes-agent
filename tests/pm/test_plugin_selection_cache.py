@@ -183,8 +183,7 @@ def test_the_shared_cache_keeps_only_the_selection_and_no_deleted_profile(root):
 
 
 def test_one_selection_pass_reads_and_writes_the_cache_once_whatever_the_profile_count(root, monkeypatch):
-    """Every launch reads the selection of every profile: a per-home load and rewrite of the shared
-    file made a cold or edited cache cost one read and one write of the whole file per profile."""
+    """One selection pass loads and writes the shared cache at most once, however many profiles it reads."""
     for name in ("p1", "p2", "p3", "p4"):
         _write(root / "profiles" / name, f"plugins:\n  enabled: [{name}-plug]\n")
     _write(root, "plugins:\n  enabled: [root-plug]\n")

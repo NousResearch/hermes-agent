@@ -344,7 +344,8 @@ def _load_lock_graph(text: str) -> dict:
     Pure-Python ``tomllib`` spends ~0.2 s (0.3 s on a 2 vCPU host) on the full megabyte-class lock,
     and every launch's currency check walks it. Dropping the artifact entries first cuts that ~10x.
     Artifact entries the pattern does not match stay in the text; the closure never reads them. A
-    hand-written lock the pattern cuts mid-value fails to parse here, as a corrupt one does.
+    hand-written lock the pattern cuts mid-value can fail to parse here; its closure is then None
+    (:func:`_parse_core_base_closure`), as a corrupt lock's is.
     """
     return tomllib.loads(_LOCK_ARTIFACTS.sub("", text))
 

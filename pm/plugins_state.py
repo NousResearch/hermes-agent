@@ -175,8 +175,8 @@ def _selection_fields(config: dict[str, Any]) -> dict[str, Any]:
 class _SelectionCache:
     """One selection pass's view of the cross-launch cache: loaded once, written at most once.
 
-    Every launch checks the venv against EVERY profile's selection, and PM's runtime parses YAML in pure
-    Python (~30 ms per config), so nine profiles cost a quarter of a second each time. The key is a digest
+    Every launch checks the venv against EVERY profile's selection, so an unchanged config.yaml is not
+    parsed again (a PM-runtime reader parses YAML in pure Python). The key is a digest
     of the file's bytes, as :func:`read_home_selection`'s own cache compares bytes: a stat signature can
     stay equal across a same-size rewrite on a coarse-timestamp filesystem, and this cache outlives the
     process. A remote config backend never uses it.

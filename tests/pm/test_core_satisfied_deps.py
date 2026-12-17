@@ -1286,7 +1286,7 @@ def test_an_extra_or_group_named_like_an_artifact_table_stays_in_the_lock_graph(
 
 
 def test_marker_environment_of_this_interpreter_needs_no_child(monkeypatch):
-    """Every launch asked its own interpreter for its PEP 508 environment through a child Python."""
+    """This interpreter's marker environment is answered in-process, identical to the child probe's."""
     import subprocess as real_subprocess
 
     expected = json.loads(real_subprocess.run(

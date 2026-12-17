@@ -50,6 +50,37 @@ _normcase = os.path.normcase
 _INTERPRETER_PREFIX_STRS = tuple(_normcase(os.fspath(p)) for p in _INTERPRETER_PREFIXES)
 
 
+def _checkout_probe_paths(checkout: Path) -> tuple[str, ...]:
+    """Install-identity paths the checkout itself reads outside its tree: a linked worktree's
+    git dirs (update markers), the payload manifest beside the tree, and the install stamps
+    PM's store lookup probes on every ancestor. A worktree under the default install's
+    .worktrees/, or the default install itself, puts them in the home."""
+    paths = [parent / name for parent in checkout.parents for name in ("manifest.json", "install-stamp.json")]
+    try:
+        line = (checkout / ".git").read_text(encoding="utf-8").strip()
+    except OSError:
+        line = ""
+    if line.startswith("gitdir:"):
+        gitdir = (checkout / line.removeprefix("gitdir:").strip()).resolve()
+        paths.append(gitdir)
+        try:
+            paths.append((gitdir / (gitdir / "commondir").read_text(encoding="utf-8").strip()).resolve())
+        except OSError:
+            pass
+    return tuple(_normcase(os.fspath(p)) for p in paths)
+
+
+# Read-only: tests must still never write these.
+_CHECKOUT_PROBE_STRS = _checkout_probe_paths(Path(__file__).resolve().parent.parent)
+
+
+def _exempt(absolute: str, *, metadata: bool, read: bool) -> bool:
+    """The interpreter's own installation, or a read of the checkout's install probes."""
+    if any(_within(absolute, p) or (metadata and _contains(absolute, p)) for p in _INTERPRETER_PREFIX_STRS):
+        return True
+    return read and any(_within(absolute, probe) for probe in _CHECKOUT_PROBE_STRS)
+
+
 def _within(path: str, prefix: str) -> bool:
     """``Path(path).is_relative_to(prefix)`` for two normalized, case-folded absolute strings."""
     if path == prefix:
@@ -74,7 +105,7 @@ class HomeIOGuard:
         self.checking = threading.local()
         self.directories: dict[int, Path] = {}
 
-    def check(self, value, *, dir_fd=None, metadata=False, destructive=False):
+    def check(self, value, *, dir_fd=None, metadata=False, destructive=False, read=False):
         if value is None or isinstance(value, int) or getattr(self.checking, "active", False):
             return
         self.checking.active = True
@@ -117,9 +148,8 @@ class HomeIOGuard:
             # The interpreter's own installation (a PM-managed python under ~/.hermes/tools):
             # stdlib source reads (linecache, traceback) are not Hermes state either, nor is
             # realpath() walking up through its ancestors.
-            for prefix in _INTERPRETER_PREFIX_STRS:
-                if _within(absolute, prefix) or (metadata and _contains(absolute, prefix)):
-                    return
+            if _exempt(absolute, metadata=metadata, read=read):
+                return
             # Check the lexical path first: resolving must not probe a protected
             # tree merely to decide that the original path was forbidden.
             for root in roots:
@@ -177,15 +207,16 @@ class HomeIOGuard:
         )
 
     def install(self, monkeypatch):
-        def wrap(module, name, parameters, *, metadata=False, destructive=False):
+        def wrap(module, name, parameters, *, metadata=False, destructive=False, read=False):
             original = getattr(module, name)
 
             @wraps(original)
             def guarded(*args, **kwargs):
+                change = destructive(args, kwargs) if callable(destructive) else destructive
                 for index, (parameter, descriptor) in enumerate(parameters):
                     value = args[index] if index < len(args) else kwargs.get(parameter)
                     self.check(value, dir_fd=kwargs.get(descriptor) if descriptor else None, metadata=metadata,
-                               destructive=destructive(args, kwargs) if callable(destructive) else destructive)
+                               destructive=change, read=read and not change)
                 return original(*args, **kwargs)
 
             monkeypatch.setattr(module, name, guarded)
@@ -195,13 +226,13 @@ class HomeIOGuard:
             return any(flag in mode for flag in "wax+")
 
         for module in (builtins, io):
-            wrap(module, "open", (("file", None),), destructive=open_writes)
+            wrap(module, "open", (("file", None),), destructive=open_writes, read=True)
         for name in ("mkdir", "unlink", "remove", "rmdir", "chmod", "utime"):
             wrap(os, name, (("path", "dir_fd"),), destructive=name != "mkdir")
         for name in ("stat", "lstat", "readlink", "access"):
-            wrap(os, name, (("path", "dir_fd"),), metadata=True)
+            wrap(os, name, (("path", "dir_fd"),), metadata=True, read=True)
         for name in ("makedirs", "listdir", "scandir"):
-            wrap(os, name, (("name" if name == "makedirs" else "path", None),))
+            wrap(os, name, (("name" if name == "makedirs" else "path", None),), read=name != "makedirs")
         for name in ("rename", "replace"):
             wrap(os, name, (("src", "src_dir_fd"), ("dst", "dst_dir_fd")), destructive=True)
         wrap(shutil, "rmtree", (("path", "dir_fd"),), destructive=True)
@@ -211,7 +242,8 @@ class HomeIOGuard:
 
         @wraps(original_open)
         def guarded_open(path, flags, *args, **kwargs):
-            self.check(path, dir_fd=kwargs.get("dir_fd"), destructive=bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)))
+            change = bool(flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC))
+            self.check(path, dir_fd=kwargs.get("dir_fd"), destructive=change, read=not change)
             fd = original_open(path, flags, *args, **kwargs)
             candidate = Path(os.fsdecode(path))
             if kwargs.get("dir_fd") is not None and not candidate.is_absolute():

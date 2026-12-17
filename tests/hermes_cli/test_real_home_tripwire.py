@@ -216,6 +216,31 @@ def test_checkout_inside_a_guarded_root_is_not_hermes_state():
         guard.check(PROJECT_ROOT.parent / "config.yaml")
 
 
+def test_linked_worktree_probes_under_a_guarded_root_are_read_only(tmp_path, monkeypatch):
+    """A worktree under the default install's .worktrees/ reads its own git dirs (update
+    markers) and the payload manifest beside it; both sit in the home. Reads pass, writes don't."""
+    from tests import home_io_guard
+    from tests.home_io_guard import HomeIOGuard
+
+    home = tmp_path / "home"
+    common = home / "hermes-agent" / ".git"
+    gitdir = common / "worktrees" / "lane"
+    gitdir.mkdir(parents=True)
+    (gitdir / "commondir").write_text("../..\n", encoding="utf-8")
+    checkout = home / "hermes-agent" / ".worktrees" / "lane"
+    checkout.mkdir(parents=True)
+    (checkout / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
+    monkeypatch.setattr(home_io_guard, "_CHECKOUT_PROBE_STRS", home_io_guard._checkout_probe_paths(checkout))
+    guard = HomeIOGuard(lambda: [home])
+    for path in (gitdir / "hermes-update-pull", common / "HEAD", checkout.parent / "manifest.json",
+                 checkout.parent / "install-stamp.json", home / "install-stamp.json"):
+        guard.check(path, read=True)
+        with pytest.raises(AssertionError, match="REAL hermes home"):
+            guard.check(path, destructive=True)
+    with pytest.raises(AssertionError, match="REAL hermes home"):
+        guard.check(home / "config.yaml", read=True)
+
+
 @pytest.mark.parametrize("kind", ["environments", "test-environment"])
 def test_pm_generation_dir_around_the_running_venv_is_the_interpreter(tmp_path, kind):
     """scripts/run_tests.sh runs ``<home>/installs/<key>/<kind>/<gen>/venv`` with HOME pointed at the

@@ -108,6 +108,23 @@ function codeTitle(language: string, content: string): string {
   return language
 }
 
+function detectHtmlArtifact(clean: string, trimmed: string): ArtifactDetection | null {
+  const isDocument = HTML_DOC_RE.test(trimmed)
+
+  if (
+    (isDocument && trimmed.length >= HTML_DOC_MIN_CHARS) ||
+    (!isDocument && trimmed.length >= HTML_FRAGMENT_MIN_CHARS && HTML_TAG_RE.test(trimmed))
+  ) {
+    return {
+      kind: 'html',
+      language: clean,
+      title: titleFromTag(trimmed, 'title') || titleFromTag(trimmed, 'h1') || 'HTML'
+    }
+  }
+
+  return null
+}
+
 export function detectArtifact(language: string | undefined, code: string | undefined): ArtifactDetection | null {
   const trimmed = (code ?? '').trim()
 
@@ -118,20 +135,7 @@ export function detectArtifact(language: string | undefined, code: string | unde
   const clean = sanitizeLanguageTag(language || '')
 
   if (HTML_LANGUAGES.has(clean)) {
-    const isDocument = HTML_DOC_RE.test(trimmed)
-
-    if (
-      (isDocument && trimmed.length >= HTML_DOC_MIN_CHARS) ||
-      (!isDocument && trimmed.length >= HTML_FRAGMENT_MIN_CHARS && HTML_TAG_RE.test(trimmed))
-    ) {
-      return {
-        kind: 'html',
-        language: clean,
-        title: titleFromTag(trimmed, 'title') || titleFromTag(trimmed, 'h1') || 'HTML'
-      }
-    }
-
-    return null
+    return detectHtmlArtifact(clean, trimmed)
   }
 
   if (clean === 'svg') {
@@ -148,7 +152,7 @@ export function detectArtifact(language: string | undefined, code: string | unde
     // An interactive code explainer the user asked to open in the side panel
     // becomes a rail artifact; `inline` (the default) stays a transcript embed
     // through the rich-fence registry. Unparseable/partial JSON stays inline,
-    // where the embed falls back to the plain code block.
+    // where the embed shows a placeholder instead of exposing raw data.
     const spec = parseExplainer(trimmed)
 
     return spec?.placement === 'panel'

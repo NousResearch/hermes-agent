@@ -21,7 +21,7 @@ REPLY_FILE = os.path.join(os.path.dirname(os.path.abspath(LOG)), "fake_reply.md"
 
 def _reply_text() -> str:
     try:
-        with open(REPLY_FILE, encoding="utf-8") as fh:
+        with open(REPLY_FILE, encoding="utf-8-sig") as fh:
             return fh.read() or "done"
     except OSError:
         return "done"

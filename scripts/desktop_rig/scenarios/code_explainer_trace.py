@@ -42,7 +42,7 @@ def _reply(leg, spec, lead="Here is the trace."):
 
 def _requests(leg):
     path = leg.out_dir.parent / "requests.jsonl"
-    return len(path.read_text(encoding="utf-8").splitlines()) if path.exists() else 0
+    return len(path.read_text(encoding="utf-8-sig").splitlines()) if path.exists() else 0
 
 
 def _key(leg, key, code, vk, text=None):

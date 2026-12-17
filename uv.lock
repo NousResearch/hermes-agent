@@ -2529,8 +2529,8 @@ requires-dist = [
     { name = "sherpa-onnx", marker = "extra == 'wake-sherpa'", specifier = "==1.13.8" },
     { name = "sherpa-onnx-core", marker = "extra == 'wake'", specifier = "==1.13.8" },
     { name = "sherpa-onnx-core", marker = "extra == 'wake-sherpa'", specifier = "==1.13.8" },
-    { name = "slack-bolt", marker = "extra == 'messaging'", specifier = "==1.30.0" },
-    { name = "slack-bolt", marker = "extra == 'slack'", specifier = "==1.30.0" },
+    { name = "slack-bolt", marker = "extra == 'messaging'", specifier = "==1.31.1" },
+    { name = "slack-bolt", marker = "extra == 'slack'", specifier = "==1.31.1" },
     { name = "slack-sdk", marker = "extra == 'messaging'", specifier = "==3.45.0" },
     { name = "slack-sdk", marker = "extra == 'slack'", specifier = "==3.45.0" },
     { name = "snowballstemmer", marker = "python_full_version >= '3.14'", specifier = "==3.1.1" },
@@ -6231,14 +6231,14 @@ wheels = [
 
 [[package]]
 name = "slack-bolt"
-version = "1.30.0"
+version = "1.31.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "slack-sdk" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/e3/4f/5ba15533d66da2e7174334cc0e2805142e5390c9f4c5f31633df78b17006/slack_bolt-1.30.0.tar.gz", hash = "sha256:af38258d41f801ad9c74503090e0f39accd66c49f667f7e55c97fcdb0e51b886", size = 131180, upload-time = "2026-07-15T20:47:33.679Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/65/ea/108087895b0cd3f9c330530aa2c24c4051cd0795db78ef4771aa37d2e0b7/slack_bolt-1.31.1.tar.gz", hash = "sha256:2949240d2bf17a6f4570d9d09146dc41244a0f895eb24d542ce21935d979fc47", size = 135003, upload-time = "2026-12-09T03:47:22.868Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2f/ee/1a7a286cf98fa3f4eeffaabc090e82f58f058ab4812aa1d7421d92c2637a/slack_bolt-1.30.0-py2.py3-none-any.whl", hash = "sha256:81f5bc46e79516d23d5e2a31dded6304dd1b8b6b72c0083f2f31d5d801e262c4", size = 235341, upload-time = "2026-07-15T20:47:32.113Z" },
+    { url = "https://files.pythonhosted.org/packages/3c/5d/692ec3653423073df7a65c653f885aee6f1e12707a7e18feac4bd3f59d83/slack_bolt-1.31.1-py2.py3-none-any.whl", hash = "sha256:7baea96815c356a0b0d0d2515e1b9a47ef581af2d5405601700ac68ccc4b0a3e", size = 236311, upload-time = "2026-12-09T03:47:21.467Z" },
 ]
 
 [[package]]

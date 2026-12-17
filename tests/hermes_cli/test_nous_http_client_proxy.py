@@ -42,7 +42,7 @@ class _Recorder:
                 self.send_response(403)
                 self.end_headers()
 
-            def log_message(self, *_):
+            def log_message(self, format, *args):
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

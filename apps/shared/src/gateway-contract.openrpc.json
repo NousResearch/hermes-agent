@@ -403,6 +403,24 @@
       }
     },
     {
+      "name": "command.learn_prompt",
+      "summary": "Build the built-in /learn prompt without dispatching a command or starting a turn.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/LearnPromptParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/CommandDispatchResult"
+        }
+      }
+    },
+    {
       "name": "command.resolve",
       "summary": "Canonical registry command for a name or alias.",
       "params": [
@@ -24069,6 +24087,20 @@
           "surfaces"
         ],
         "title": "LanguageOption",
+        "type": "object"
+      },
+      "LearnPromptParams": {
+        "additionalProperties": false,
+        "properties": {
+          "arg": {
+            "title": "Arg",
+            "type": "string"
+          }
+        },
+        "required": [
+          "arg"
+        ],
+        "title": "LearnPromptParams",
         "type": "object"
       },
       "LearningAxis": {

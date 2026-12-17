@@ -81,7 +81,7 @@ afterEach(() => {
 
 describe('confirmed slash submit', () => {
   it('sends /learn as one direct prompt on the chat its create minted, guard in hand', async () => {
-    fixture.replies['command.dispatch'] = { message: 'LEARN PROMPT', type: 'send' }
+    fixture.replies['command.learn_prompt'] = { message: 'LEARN PROMPT', type: 'send' }
     const { ambient, confirmed, create, run, settle, submitPromptText, verify } = setup()
 
     await run('/learn the repo')
@@ -90,10 +90,10 @@ describe('confirmed slash submit', () => {
     expect(create).toHaveBeenCalledWith('/learn the repo', expect.objectContaining({ confirmed }))
     expect(verify).not.toHaveBeenCalled()
     // Direct prompt: no slash worker, and the dispatch went to Alice's chat, not Bob's socket.
-    expect(fixture.routed.map(call => call.method)).toEqual(['command.dispatch'])
+    expect(fixture.routed.map(call => call.method)).toEqual(['command.learn_prompt'])
     expect(fixture.routed[0]!.owner).toEqual({ connectionId: 'conn-alice', profile: 'alice' })
     expect(ambient.mock.calls.map(([method]) => method)).not.toContain('slash.exec')
-    expect(ambient.mock.calls.map(([method]) => method)).not.toContain('command.dispatch')
+    expect(ambient.mock.calls.map(([method]) => method)).not.toContain('command.learn_prompt')
 
     const [text, options] = submitPromptText.mock.calls[0]! as unknown as [string, Record<string, any>]
     expect(text).toBe('LEARN PROMPT')
@@ -107,7 +107,8 @@ describe('confirmed slash submit', () => {
   it.each([
     ['a desktop action', '/new title'],
     ['a picker', '/model'],
-    ['an empty command', '/ '],
+    ['an unverified backend command', '/custom-plugin do something'],
+    ['an empty command', '/ ']
   ])('refuses %s before any effect', async (_label, command) => {
     const { ambient, create, run, settle, submitPromptText } = setup()
 
@@ -123,13 +124,13 @@ describe('confirmed slash submit', () => {
     ['an alias', { target: 'learn', type: 'alias' }],
     ['a prefill', { message: 'draft', type: 'prefill' }]
   ])('refuses %s reply without following it', async (_label, reply) => {
-    fixture.replies['command.dispatch'] = reply
+    fixture.replies['command.learn_prompt'] = reply
     const { run, settle, submitPromptText } = setup()
 
     await run('/learn x')
 
     expect(settle).toHaveBeenCalledWith({ reason: 'invalid', status: 'unavailable' })
-    expect(fixture.routed.map(call => call.method)).toEqual(['command.dispatch'])
+    expect(fixture.routed.map(call => call.method)).toEqual(['command.learn_prompt'])
     expect(submitPromptText).not.toHaveBeenCalled()
   })
 

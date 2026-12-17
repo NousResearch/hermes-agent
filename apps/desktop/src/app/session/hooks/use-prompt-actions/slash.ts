@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
+import type { ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
@@ -89,10 +90,8 @@ import {
   CONFIRMED_SLASH_BUSY,
   CONFIRMED_SLASH_INVALID,
   CONFIRMED_SLASH_NOT_ADMITTED,
-  confirmedSlashDispatchAllowed,
   confirmedSlashSurfaceAllowed,
-  confirmedTargetBusy,
-  type SlashConfirmedGuard
+  confirmedTargetBusy
 } from './slash-confirmed'
 import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { sessionCommandHandlers } from './slash-session-commands'
@@ -255,7 +254,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
   return useCallback(
     async (
       rawCommand: string,
-      options?: SubmitTextOptions & { confirmed?: SlashConfirmedGuard; recordInput?: boolean; typed?: boolean }
+      options?: SubmitTextOptions & { recordInput?: boolean; typed?: boolean }
     ) => {
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
       const initialSelectedId = selectedStoredSessionIdRef.current
@@ -283,7 +282,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       let handedOff = false
       let createdRuntimeId: null | string = null
 
-      const refuseConfirmed = (result: Parameters<SlashConfirmedGuard['settle']>[0]) => {
+      const refuseConfirmed = (result: Parameters<ConfirmedSubmitGuard['settle']>[0]) => {
         confirmed?.settle(result)
 
         return false
@@ -343,7 +342,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             // The guard rides into the create (it checks the owner there, after the journal wait);
             // the slash then talks to the chat that create minted, never the ambient socket it
             // entered on: a Bob-ambient draft pinned to Alice runs on Alice.
-            const overrides: SessionCreateOverrides & { confirmed?: SlashConfirmedGuard } = { confirmed }
+            const overrides: SessionCreateOverrides = { confirmed }
             const created = await createBackendSessionForSend(preview, confirmed ? overrides : undefined)
 
             if (created) {
@@ -657,8 +656,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         }
       }
 
-      // A confirmed slash: command.dispatch directly (no slash worker), and only a direct prompt
-      // (`send` / `skill`) goes on, into submit with the guard. A session this call created was
+      // A confirmed slash: use a prompt-only RPC (never command.dispatch), and only a direct prompt
+      // (`send`) goes on, into submit with the guard. A session this call created was
       // already checked by its create; comparing ambient state after that activation would judge
       // the socket it left, so only a pre-existing session is verified here.
       async function runConfirmedExec(
@@ -685,31 +684,23 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
         try {
           dispatch = parseCommandDispatch(
-            await requestGateway<unknown>('command.dispatch', { session_id: sessionId, name, arg })
+            await requestGateway<unknown>('command.learn_prompt', { arg })
           )
         } catch {
           return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
         }
 
-        if (!dispatch || !confirmedSlashDispatchAllowed(dispatch.type)) {
-          // Quick / plugin output already ran on the backend: show it, but it admitted no prompt.
-          if (dispatch && (dispatch.type === 'exec' || dispatch.type === 'plugin')) {
-            render(dispatch.output ?? '(no output)')
-
-            return void refuseConfirmed(CONFIRMED_SLASH_NOT_ADMITTED)
-          }
-
-          // Alias, prefill or an unreadable reply: nothing ran, nothing to show.
+        if (dispatch?.type !== 'send') {
           return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
         }
 
-        const message = ('message' in dispatch ? dispatch.message : '')?.trim() ?? ''
+        const message = dispatch.message?.trim() ?? ''
 
         if (!message) {
           return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
         }
 
-        // The command.dispatch round trip may have let a turn start: never queued behind it.
+        // The prompt-builder round trip may have let a turn start: never queued behind it.
         if (confirmedTargetBusy(sessionId, storedSessionId, busyRef.current)) {
           return void refuseConfirmed(CONFIRMED_SLASH_BUSY)
         }
@@ -1670,7 +1661,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           confirmed &&
           (options?.fromQueue ||
             !recordInput ||
-            !confirmedSlashSurfaceAllowed(surface) ||
+            typedName !== name ||
+            !confirmedSlashSurfaceAllowed(name, surface) ||
             desktopRetiredSlashNotice(`/${name}`, submittingSession))
         ) {
           return void refuseConfirmed(CONFIRMED_SLASH_INVALID)

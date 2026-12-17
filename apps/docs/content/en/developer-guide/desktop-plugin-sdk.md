@@ -760,8 +760,10 @@ host.composer: {
 
 **Confirmed submit.** `submitConfirmed` is the opt-in variant for a plugin that
 hands a chat work on the user's behalf and must report what happened (a "Send to
-/learn" button). It only takes `'new'`, the fresh draft on screen, and resolves
-exactly once:
+/learn" button). It only takes `'new'`, the fresh draft on screen. Send plain text
+or the built-in `/learn` prompt. Other slash commands are refused before dispatch;
+`/learn` bypasses quick commands and plugins with the same name and requires a
+gateway with `command.learn_prompt`. The request resolves exactly once:
 
 - `accepted`: the backend admitted this prompt. The result comes from the
   send's own admission, never from a busy flag or a new session appearing, so

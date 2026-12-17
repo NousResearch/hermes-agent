@@ -344,6 +344,9 @@ def test_terminal_tool_call_payloads_streams_terminal_calls_since_a_time(backend
     # CONTRACT: each payload comes with its row's session, so a caller can pair a call with its own session's result.
     assert [(sid, [call["id"] for call in json.loads(p)]) for sid, p in payloads] == [(S, ["call-1"]), (OTHER, ["other"])]
     assert list(store_b.messages.terminal_tool_call_payloads(since_ts=0.0)) == []
+    # CONTRACT: ``session_ids`` narrows the read to those sessions; an empty list reads nothing.
+    assert [sid for sid, _p in repo.terminal_tool_call_payloads(since_ts=0.0, session_ids=[OTHER])] == [OTHER]
+    assert list(repo.terminal_tool_call_payloads(since_ts=0.0, session_ids=[])) == []
 
 
 def test_blocked_tool_result_payloads_stream_marked_tool_rows_since_a_time(backend, scope_a, scope_b):

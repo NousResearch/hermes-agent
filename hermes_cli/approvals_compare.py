@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from functools import partial
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Optional
 
 from hermes_cli.approvals_suggest import (
@@ -75,19 +77,24 @@ def _recorded_outcome(content) -> Optional[str]:
     return None
 
 
-def _resolve_commands(messages, candidates) -> dict:
-    """Resolve only unambiguous IDs. Keep one command or a conflict marker per candidate ID."""
-    ids = {call_id for _session, call_id in candidates}
-    commands: dict = {}
-    by_id: dict = {}
-    for session_id, call_id, command in _iter_terminal_calls(messages, 0.0):
-        if call_id not in ids:
-            continue
-        if by_id.setdefault(call_id, command) != command:
-            by_id[call_id] = None
-        if (session_id, call_id) in candidates:
-            commands[(session_id, call_id)] = command
-    return {key: cmd for key, cmd in commands.items() if by_id[key[1]] is not None}
+def _resolve_commands(messages, candidates, scanned: dict) -> dict:
+    """``{(session_id, call_id): command}`` for the candidates whose call is unambiguous.
+
+    A result answers a call in its own session, so ids are compared per session: ``call_0`` in two
+    sessions is two calls, while one id two different commands share inside a session resolves to
+    nothing. ``scanned`` caches each session's ``{call_id: command or None}`` across batches, so a
+    session's history is read at most once however many batches ask about it."""
+    fresh = list(dict.fromkeys(session for session, _call in candidates if session not in scanned))
+    if fresh:
+        for session in fresh:
+            scanned[session] = {}
+        narrowed = SimpleNamespace(terminal_tool_call_payloads=partial(
+            messages.terminal_tool_call_payloads, session_ids=fresh))
+        for session_id, call_id, command in _iter_terminal_calls(narrowed, 0.0):
+            calls = scanned[session_id]
+            if calls.setdefault(call_id, command) != command:
+                calls[call_id] = None
+    return {key: cmd for key in candidates if (cmd := scanned[key[0]].get(key[1])) is not None}
 
 
 def recent_decisions(db_path: Optional[Path] = None, limit: int = DEFAULT_LIMIT) -> list[tuple[str, str]]:
@@ -97,6 +104,7 @@ def recent_decisions(db_path: Optional[Path] = None, limit: int = DEFAULT_LIMIT)
     if path is None or limit <= 0:
         return []
     decisions: dict = {}
+    scanned: dict = {}
     # Non-WAL stores hold a non-reentrant mutex until the result stream closes.
     # Resolve the matching calls on a separate read-only connection.
     with open_persistence_reader(path) as store, open_persistence_reader(path) as calls:
@@ -114,7 +122,7 @@ def recent_decisions(db_path: Optional[Path] = None, limit: int = DEFAULT_LIMIT)
                         break
                 if not candidates:
                     break
-                resolved = _resolve_commands(calls.messages, candidates)
+                resolved = _resolve_commands(calls.messages, candidates, scanned)
                 for key, recorded in candidates.items():
                     if key in resolved and len(decisions) < limit:
                         decisions[key] = (resolved[key], recorded)

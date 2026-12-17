@@ -73,11 +73,11 @@ def test_real_terminal_refusals_classify_as_recorded(manual_gate):
     assert _recorded_outcome(gateway) == "denied"
 
 
-def _seed(store, n, ts, command, result):
+def _seed(store, n, ts, command, result, session="s1"):
     call_id = f"call_{n}"
     calls = json.dumps([{"id": call_id, "type": "function",
                          "function": {"name": "terminal", "arguments": json.dumps({"command": command})}}])
-    seed_messages(store, "s1",
+    seed_messages(store, session,
                   {"role": "assistant", "content": "", "tool_calls": calls, "timestamp": ts},
                   {"role": "tool", "content": result, "tool_call_id": call_id, "tool_name": "terminal",
                    "timestamp": ts + 0.5})
@@ -117,3 +117,35 @@ def test_recent_decisions_newest_first_across_windows_and_rules_redacted(tmp_pat
     assert "vault.example.internal" not in wire and "origin" not in wire
     assert result["decisions"][1]["rule"] == "approvals.deny rule"
     assert db.read_bytes() == before  # read-only
+
+
+def test_call_ids_resolve_per_session_and_each_session_is_scanned_once(tmp_path, monkeypatch):
+    """``call_0`` in two sessions is two decisions; an id two commands share inside one session is
+    dropped; and however many batches a run takes, each session's calls are read once, only its own."""
+    from persistence.sqlite.conversation.messages import SQLiteMessageRepository
+    denied = json.dumps({"output": "", "exit_code": -1, "status": "blocked",
+                         "error": "BLOCKED: Command denied by user."})
+    now = 2_000_000_000.0
+    with open_persistence(profile_scope(home=tmp_path), eager=True) as store:
+        for session in ("s1", "s2", "s3"):
+            seed_session(store, session, "cli")
+        _seed(store, 0, now - 900, "git push --force origin one", denied, session="s1")
+        _seed(store, 0, now - 800, "git push --force origin two", denied, session="s2")
+        for n in (7, 8, 9):  # newest, and ambiguous: each id answers two different commands in s3
+            _seed(store, n, now - 100 + n, f"rm -rf ./a{n}", denied, session="s3")
+            _seed(store, n, now - 200 + n, f"rm -rf ./b{n}", "", session="s3")
+    reads = []
+    original = SQLiteMessageRepository.terminal_tool_call_payloads
+
+    def spy(self, **kwargs):
+        reads.append(kwargs.get("session_ids"))
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(SQLiteMessageRepository, "terminal_tool_call_payloads", spy)
+    db = tmp_path / "state.db"
+    assert recent_decisions(db, limit=1) == [("git push --force origin two", "denied")]
+    assert reads == [["s3"], ["s2"]]  # two batches of two; s3 is not read again for its third id
+    reads.clear()
+    assert [c for c, _ in recent_decisions(db, limit=10)] == ["git push --force origin two",
+                                                              "git push --force origin one"]
+    assert sorted(s for ids in reads for s in ids) == ["s1", "s2", "s3"]

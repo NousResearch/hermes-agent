@@ -463,10 +463,12 @@ class MessageReadsMixin(MessageBase):
         record = self._ns(scope)["cooldowns"].get(str(session_id))
         return CooldownSnapshot(present=True, until=None if record is None else record.until, error=None if record is None else record.error)
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
+    def terminal_tool_call_payloads(self, *, since_ts: float, session_ids: Optional[Sequence[str]] = None) -> Iterator[tuple[str, str]]:
         scope = self._backend.scope
+        wanted = None if session_ids is None else set(session_ids)
         rows = sorted(((session_id, row) for session_id, transcript in self._ns(scope)["transcripts"].items() for row in transcript.rows
-                       if row.message.role == "assistant" and row.message.tool_calls and row.epoch >= since_ts), key=lambda pair: pair[1].id)
+                       if (wanted is None or session_id in wanted)
+                       and row.message.role == "assistant" and row.message.tool_calls and row.epoch >= since_ts), key=lambda pair: pair[1].id)
         payloads = [(session_id, json.dumps(list(row.message.tool_calls))) for session_id, row in rows]
         # The store's ``tool_calls LIKE '%terminal%'``: ASCII-case-insensitive, over the whole stored payload.
         return iter([(session_id, payload) for session_id, payload in payloads if "terminal" in payload.lower()])

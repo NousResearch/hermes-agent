@@ -784,17 +784,20 @@ class SQLiteMessageRepository:
             return CooldownSnapshot(present=False)
         return CooldownSnapshot(present=True, until=row["cooldown_until"], error=row["error"])
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
+    def terminal_tool_call_payloads(self, *, since_ts: float, session_ids: Optional[Sequence[str]] = None) -> Iterator[tuple[str, str]]:
+        sql = ("SELECT session_id, tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL "
+               "AND tool_calls LIKE '%terminal%' AND timestamp >= ?")
+        # Chunked so a long session list stays under SQLite's bound-parameter limit.
+        ids = list(dict.fromkeys(session_ids)) if session_ids is not None else None
+        chunks = [ids[i:i + 500] for i in range(0, len(ids), 500)] if ids is not None else [None]
         holder = self._store.holder()
         with _refusals(holder):
             with holder._read_ctx() as conn:
-                cur = conn.execute(
-                    "SELECT session_id, tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL "
-                    "AND tool_calls LIKE '%terminal%' AND timestamp >= ?",
-                    (since_ts,),
-                )
-                while rows := cur.fetchmany(2000):
-                    yield from ((session_id, raw) for session_id, raw in rows)
+                for chunk in chunks:
+                    where = "" if chunk is None else f" AND session_id IN ({','.join('?' * len(chunk))})"
+                    cur = conn.execute(sql + where, (since_ts, *(chunk or ())))
+                    while rows := cur.fetchmany(2000):
+                        yield from ((session_id, raw) for session_id, raw in rows)
 
     def blocked_tool_result_payloads(self, *, since_ts: float, newest_first: bool = False) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         holder = self._store.holder()

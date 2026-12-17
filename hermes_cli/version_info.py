@@ -253,9 +253,19 @@ def _stamp_version_info() -> VersionInfo | None:
         if live_commit and live_commit != commit:
             return None
 
-    base_version = data.get("baseVersion") or "unknown"
-    display_version = data.get("displayVersion") or base_version
-    distance = data.get("distance")
+    raw_base = data.get("baseVersion")
+    placeholder = raw_base == "0.0.0"
+    base_version = "unknown" if not raw_base or placeholder else raw_base
+    raw_display = data.get("displayVersion")
+    if raw_display == "0.0.0":
+        display_version = (
+            f"git.{commit[:7]}{'.dirty' if data.get('dirty') else ''}"
+            if base_version == "unknown"
+            else base_version
+        )
+    else:
+        display_version = raw_display or base_version
+    distance = None if placeholder else data.get("distance")
     if isinstance(distance, str):
         distance = _parse_nonnegative(distance)
 

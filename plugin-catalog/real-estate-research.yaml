@@ -1,0 +1,18 @@
+name: real-estate-research
+title: Real Estate Research
+repo: https://github.com/FuelMyAgent/real-estate-research
+sha: d1d26282fd585b0a09c45e799fe4de8c50763f8e
+version: "1.0.1"
+description: "Research property from chat: homes and commercial listings for sale and to rent in the US (Compass, HAR, Trulia, Crexi), the UK and Ireland (Rightmove, OnTheMarket, PropertyPal), Spain, Portugal and Italy (Idealista, Immobiliare.it), Germany (Immowelt), Australia and New Zealand (Domain, realestate.co.nz), the UAE (Dubizzle, Property Finder) and Pakistan (Zameen); sold prices and comparables (HM Land Registry, Rightmove, NYC rolling sales); New Jersey and county assessor and tax records; building permits; agent and broker contacts for business outreach; and neighborhood reports with FBI crime data, GreatSchools ratings, WAQI air quality, internet providers and Census figures. Six workflow skills (property search, sold-price check, property records, neighborhood report, agent and broker leads, cost estimate) drive twenty-six Actors on Apify's hosted MCP server (Streamable HTTP at https://mcp.apify.com). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — every tool call goes to Apify's hosted MCP server at mcp.apify.com and starts a pay-per-result run of an Actor published by the plugin's author (Apify user muhammadafzal), who is paid for each run; runs are billed to the user's own Apify account (about USD 0.002 to 0.06 per row, USD 0.25 per Rightmove market report, plus USD 0.005 to 0.017 per run; searches that find nothing charge only the start fee). Places, filters, addresses or parcel IDs and agent search terms are sent to Apify; the Actors read public listing pages, public registers and open-data portals and never sign in to a portal, and the results are kept in the user's Apify datasets. Skills show a private owner only for the parcel the user asked about, never search for a person's property by name, and keep permit contacts off unless the user asks for a contractor. The skills name the Actors as the author's paid Actors, show the cost and wait for a yes before the first paid run. Apify sign-in is OAuth, which Hermes runs only for a server in the user's own config, so the README has the user add the same-name server with `hermes mcp add property-research --auth oauth`; that entry replaces the package's own, so the user adds `trust: untrusted` to it to keep Hermes asking before each paid run. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry. Independent tool, not affiliated with the portals, registers, data publishers or Apify. Sold-price summaries are not valuations."
+maintainer: FuelMyAgent
+tier: community
+category: tools
+docs_url: https://github.com/FuelMyAgent/real-estate-research#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

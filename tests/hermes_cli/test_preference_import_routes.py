@@ -204,3 +204,20 @@ def test_ordinary_staging_waits_while_an_import_checks_and_stages(client, homes,
     assert applied["staged"] is True and staged_elsewhere.is_set()
     assert landed_inside == [False]  # the agent's stage queued behind the import, not inside its window
     assert _pending_contents(homes["worker"]) == [["Works on firmware for drones"], ["Likes tea"]]
+
+def test_preview_names_each_clash_with_one_opaque_group_the_apply_check_shares(client, homes):
+    # worker has "Name: Alex" saved: both names below clash with it AND with each other.
+    text = "- Name: Joe\n- City: Oslo\n- Name: Ken\n- City: Bergen\n- Likes tea\n- Name: Joe\n"
+    preview = _preview(client, "worker", text)
+    rows = [(c["text"], c["kind"], c["group"]) for c in preview["candidates"]]
+    names, cities = rows[0][2], rows[1][2]
+    assert names and cities and names != cities
+    assert rows == [("Name: Joe", "conflict", names), ("City: Oslo", "conflict", cities),
+                    ("Name: Ken", "conflict", names), ("City: Bergen", "conflict", cities),
+                    ("Likes tea", "new", None), ("Name: Joe", "duplicate", None)]
+    # A lone saved conflict competes with nothing else in the paste.
+    assert [c["group"] for c in _preview(client, "worker", "- Name: Alexandra\n")["candidates"]] == [None]
+    # Whatever a client does with the groups, apply still refuses two values of one subject.
+    both = _apply(client, "worker", preview["preview_token"],
+                  [{"text": "City: Oslo"}, {"text": "City: Bergen"}], text)
+    assert both.status_code == 409 and both.json()["detail"]["facts"] == ["City: Oslo", "City: Bergen"]

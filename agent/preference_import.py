@@ -32,7 +32,7 @@ import secrets
 import threading
 from collections import OrderedDict
 from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import Enum
 from typing import Any, Iterable, Literal, Optional
 
@@ -76,6 +76,9 @@ class Candidate:
     kind: Kind
     existing: Optional[str] = None  # the saved (or other pasted) fact a duplicate/conflict points at
     reason: str = ""  # refused: too_long/unsafe; duplicate: pending; conflict: in_paste
+    # Opaque id shared by the lines that give one subject different values (``_clashes``): picking
+    # one excludes the others. ``None`` when nothing else in the paste competes with this line.
+    group: Optional[str] = None
 
     @property
     def selected(self) -> bool:
@@ -190,10 +193,24 @@ def _classify(text: str, saved: list[str], user_entries: list[str], pending: lis
     return Candidate(text, Kind.NEW)
 
 
+_PICKABLE = frozenset({Kind.NEW, Kind.CONFLICT, Kind.ACTION})
+
+
+def _clashes(candidates: list[Candidate], kinds: frozenset[Kind] = _PICKABLE) -> list[list[int]]:
+    """The one grouping rule for preview and apply: indices of ``kinds`` lines sharing a subject,
+    for each subject given two or more different values. At most one line of a group is written."""
+    by_subject: dict[str, list[int]] = {}
+    for i, c in enumerate(candidates):
+        if c.kind in kinds and (subject := _fact(c.text)[0]) is not None:
+            by_subject.setdefault(subject, []).append(i)
+    return [idxs for idxs in by_subject.values() if len({_fact(candidates[i].text)[1] for i in idxs}) > 1]
+
+
 def classify(lines: Iterable[str], store: MemoryStore, pending: Optional[list[str]] = None) -> list[Candidate]:
     """Every line against the saved entries (USER.md + MEMORY.md), the pending writes and the
-    rest of the paste. Lines giving one subject different values all become conflicts, so
-    "Name: Joe" and "Name: Ken" in one paste are never both preselected."""
+    rest of the paste. Lines giving one subject different values all become conflicts sharing one
+    opaque ``group``, so "Name: Joe" and "Name: Ken" in one paste are never both preselected and
+    clients exclude them from each other without inferring the grouping themselves."""
     user_entries = list(store.user_entries)
     saved = user_entries + list(store.memory_entries)
     pending = _pending_user_adds() if pending is None else pending
@@ -202,17 +219,13 @@ def classify(lines: Iterable[str], store: MemoryStore, pending: Optional[list[st
     for line in lines:
         out.append(_classify(line, saved, user_entries, pending, seen))
         seen.add(_fact(line))
-    by_subject: dict[str, list[int]] = {}
-    for i, c in enumerate(out):
-        if c.kind in (Kind.NEW, Kind.CONFLICT, Kind.ACTION) and (subject := _fact(c.text)[0]) is not None:
-            by_subject.setdefault(subject, []).append(i)
-    for idxs in by_subject.values():
-        if len({_fact(out[i].text)[1] for i in idxs}) < 2:
-            continue
+    for n, idxs in enumerate(_clashes(out), start=1):
         for i in idxs:
-            if out[i].kind is not Kind.CONFLICT:
-                other = next(out[j].text for j in idxs if _fact(out[j].text) != _fact(out[i].text))
-                out[i] = Candidate(out[i].text, Kind.CONFLICT, existing=other, reason="in_paste")
+            c = out[i]
+            if c.kind is not Kind.CONFLICT:
+                other = next(out[j].text for j in idxs if _fact(out[j].text) != _fact(c.text))
+                c = Candidate(c.text, Kind.CONFLICT, existing=other, reason="in_paste")
+            out[i] = replace(c, group=f"g{n}")
     return out
 
 
@@ -274,11 +287,9 @@ def _operations(picked: list[Selection], store: MemoryStore) -> tuple[list[dict[
     skipped: dict[str, list[str]] = {"duplicate": [], "refused": []}
     replaced: set[str] = set()
     candidates = classify([s.text for s in picked], store)
-    values: dict[str, set[str]] = {}
-    for c in candidates:
-        if c.kind is not Kind.REFUSED and (fact := _fact(c.text))[0] is not None:
-            values.setdefault(fact[0], set()).add(fact[1])
-    if clashing := [c.text for c in candidates if len(values.get(_fact(c.text)[0] or "", ())) > 1]:
+    # A picked duplicate still names its value: "Name: Alex" (saved) beside "Name: Bob" is a clash.
+    groups = _clashes(candidates, frozenset(Kind) - {Kind.REFUSED})
+    if clashing := [candidates[i].text for i in sorted(i for idxs in groups for i in idxs)]:
         raise ImportRefused(409, "conflicting_picks",
                             "These facts give the same subject different values; keep only one.", facts=clashing)
     for candidate, choice in zip(candidates, picked):

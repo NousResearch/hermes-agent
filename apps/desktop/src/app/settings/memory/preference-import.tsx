@@ -51,50 +51,6 @@ export function defaultChoice(candidate: PreferenceImportCandidate): PreferenceC
   return candidate.selected ? 'on' : 'off'
 }
 
-/** For each line, the group of lines that give its subject different values, or -1: in-paste
- *  conflicts link through `existing` (the other pasted line), and saved conflicts that point at the
- *  same saved fact share its subject. Picking one line of a group drops the others' picks. */
-export function conflictGroups(candidates: readonly PreferenceImportCandidate[]): number[] {
-  const parent = candidates.map((_, index) => index)
-
-  const root = (index: number): number => {
-    while (parent[index] !== index) {
-      index = parent[index] = parent[parent[index]]
-    }
-
-    return index
-  }
-
-  const conflicts = new Map<string, number>()
-  const savedFacts = new Map<string, number>()
-  candidates.forEach((candidate, index) => {
-    if (candidate.kind === 'conflict' && !conflicts.has(candidate.text)) {
-      conflicts.set(candidate.text, index)
-    }
-  })
-  candidates.forEach((candidate, index) => {
-    if (candidate.kind !== 'conflict' || candidate.existing === null) {
-      return
-    }
-
-    const saved = !inPaste(candidate)
-    const other = saved ? savedFacts.get(candidate.existing) : conflicts.get(candidate.existing)
-
-    if (saved && other === undefined) {
-      savedFacts.set(candidate.existing, index)
-    }
-
-    if (other !== undefined) {
-      parent[root(index)] = root(other)
-    }
-  })
-
-  const sizes = new Map<number, number>()
-  candidates.forEach((_, index) => sizes.set(root(index), (sizes.get(root(index)) ?? 0) + 1))
-
-  return candidates.map((_, index) => ((sizes.get(root(index)) ?? 0) > 1 ? root(index) : -1))
-}
-
 const PICKED: Partial<Record<PreferenceChoice, PreferenceImportResolution>> = {
   both: 'add',
   on: 'add',
@@ -482,10 +438,12 @@ interface PickStepProps {
 
 function PickStep({ busy, choices, error, onBack, onChange, onSave, p, preview }: PickStepProps) {
   const count = importPicks(preview.candidates, choices).length
-  const groups = conflictGroups(preview.candidates)
 
-  // Picking a line drops the picks of the lines that give its subject a different value.
-  const set = (index: number, choice: PreferenceChoice) =>
+  // Picking a line drops the picks of the lines the server put in its conflict group (one subject,
+  // different values). A backend without groups leaves every pick alone; its save refuses a clash.
+  const set = (index: number, choice: PreferenceChoice) => {
+    const group = preview.candidates[index]?.group
+
     onChange(
       preview.candidates.map((candidate, i) => {
         const current = choices[i] ?? defaultChoice(candidate)
@@ -494,13 +452,14 @@ function PickStep({ busy, choices, error, onBack, onChange, onSave, p, preview }
           return choice
         }
 
-        if (PICKED[choice] && groups[index] !== -1 && groups[i] === groups[index] && PICKED[current]) {
+        if (PICKED[choice] && group && candidate.group === group && PICKED[current]) {
           return inPaste(candidate) ? 'off' : 'keep'
         }
 
         return current
       })
     )
+  }
 
   return (
     <div className="grid gap-3">

@@ -1925,6 +1925,9 @@ export interface PreferenceImportCandidate {
    *  Conflict: `in_paste` (another pasted line gives the subject a different value; nothing saved). */
   reason: '' | 'in_paste' | 'pending' | 'too_long' | 'unsafe'
   selected: boolean
+  /** Opaque id the server gives every line that names the same subject with a different value: at
+   *  most one line of a group is saved. Null when nothing competes; absent from older backends. */
+  group?: null | string
 }
 
 export interface PreferenceImportUsage {

@@ -319,10 +319,10 @@ describe('import from another assistant', () => {
     $profiles.set([profile('default'), profile('worker')])
     vi.mocked(previewPreferenceImport).mockResolvedValue({
       candidates: [
-        { ...candidate('Name: Joe', 'conflict', 'Name: Ken'), reason: 'in_paste' },
-        { ...candidate('Name: Ken', 'conflict', 'Name: Joe'), reason: 'in_paste' },
-        candidate('City: Oslo', 'conflict', 'City: Rome'),
-        { ...candidate('City: Bergen', 'conflict', 'City: Oslo'), reason: 'in_paste' }
+        { ...candidate('Name: Joe', 'conflict', 'Name: Ken'), group: 'g1', reason: 'in_paste' },
+        { ...candidate('Name: Ken', 'conflict', 'Name: Joe'), group: 'g1', reason: 'in_paste' },
+        { ...candidate('City: Oslo', 'conflict', 'City: Rome'), group: 'g2' },
+        { ...candidate('City: Bergen', 'conflict', 'City: Oslo'), group: 'g2', reason: 'in_paste' }
       ],
       preview_token: 'tok-paste',
       usage: { limit: 1375, used: 0 },
@@ -431,8 +431,8 @@ describe('import from another assistant', () => {
     $profiles.set([profile('default'), profile('worker')])
     vi.mocked(previewPreferenceImport).mockResolvedValue({
       candidates: [
-        candidate('City: Oslo', 'conflict', 'City: Rome'),
-        candidate('City: Bergen', 'conflict', 'City: Rome')
+        { ...candidate('City: Oslo', 'conflict', 'City: Rome'), group: 'g1' },
+        { ...candidate('City: Bergen', 'conflict', 'City: Rome'), group: 'g1' }
       ],
       preview_token: 'tok-saved-pair',
       usage: { limit: 1375, used: 0 },
@@ -456,6 +456,42 @@ describe('import from another assistant', () => {
       { previewToken: 'tok-saved-pair', text: '- City: Oslo\n- City: Bergen' },
       [{ resolution: 'add', text: 'City: Bergen' }]
     )
+  })
+
+  it('excludes picks only by the server group, and leaves a clash to the save on a backend without groups', async () => {
+    $profiles.set([profile('default'), profile('worker')])
+    const lines = (grouped: boolean) => [
+      // Nothing on these rows links them; only the server's opaque id says they compete.
+      { ...candidate('Name: Joe', 'conflict', 'Name: Alex'), group: grouped ? 'x7' : undefined },
+      { ...candidate('Called Joey', 'new'), group: grouped ? 'x7' : undefined },
+      // Old backend shape: an in-paste pair with links but no group.
+      { ...candidate('Pet: cat', 'conflict', 'Pet: dog'), reason: 'in_paste' as const },
+      { ...candidate('Pet: dog', 'conflict', 'Pet: cat'), reason: 'in_paste' as const }
+    ]
+    vi.mocked(previewPreferenceImport).mockResolvedValueOnce({
+      candidates: lines(true),
+      preview_token: 'tok-grouped',
+      usage: { limit: 1375, used: 0 },
+      user_profile_enabled: true
+    })
+
+    openAndPaste('worker', '- Name: Joe\n- Called Joey\n- Pet: cat\n- Pet: dog')
+    fireEvent.click(screen.getByText('Preview'))
+    await screen.findByText('Pick what worker should know')
+
+    const row = (text: string) => screen.getByText(text, { selector: 'span' }).closest('li') as HTMLElement
+
+    fireEvent.click(within(row('Name: Joe')).getByText('Replace'))
+    expect(within(row('Called Joey')).getByRole('checkbox').getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(within(row('Called Joey')).getByRole('checkbox'))
+    expect(within(row('Name: Joe')).getByRole('button', { name: 'Keep saved' }).getAttribute('aria-pressed')).toBe('true')
+
+    // Without groups the client infers nothing: both disagreeing lines stay ticked for the save to refuse.
+    fireEvent.click(within(row('Pet: cat')).getByRole('checkbox'))
+    fireEvent.click(within(row('Pet: dog')).getByRole('checkbox'))
+    expect(within(row('Pet: cat')).getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
+    expect(within(row('Pet: dog')).getByRole('checkbox').getAttribute('aria-checked')).toBe('true')
+    expect(screen.getByText('Save 3 facts')).toBeTruthy()
   })
 
   it('keeps the preview editable when the selected facts exceed the budget', async () => {

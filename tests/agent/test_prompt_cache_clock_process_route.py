@@ -16,6 +16,7 @@ import pytest
 import providers as _providers
 from agent.prompt_cache_clock import (
     cache_window, prompt_cache_is_cold, prompt_cache_warm_until, record_attempt_sent, record_cache_response,
+    requested_cache_tier,
 )
 from agent.usage_pricing import normalize_usage
 from providers import register_provider
@@ -49,11 +50,11 @@ def _process_agent(name, spec):
     )
 
 
-def _turn(agent, raw_usage, *, sent_at, monkeypatch):
+def _turn(agent, raw_usage, *, sent_at, monkeypatch, **payload):
     import agent.prompt_cache_clock as clock
 
     monkeypatch.setattr(clock.time, "time", lambda: sent_at)
-    record_attempt_sent(agent, {"messages": [{"role": "user", "content": "hi"}]})  # no cache_control marker
+    record_attempt_sent(agent, {"messages": [{"role": "user", "content": "hi"}], **payload})  # no cache_control marker
     usage = normalize_usage(raw_usage, provider=agent.provider, api_mode=agent.api_mode)
     return record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
                                  base_url=agent.base_url, api_mode=agent.api_mode)
@@ -87,3 +88,12 @@ def test_a_process_route_is_never_cold_on_rules_it_did_not_declare(registry, mon
     _turn(declared, _READ, sent_at=T0, monkeypatch=monkeypatch)
     assert cache_window(declared).confidence == "unknown"
     assert not prompt_cache_is_cold(declared, now=T0 + 10 * 60)
+
+    # OpenAI cache options on that marker-less request prove no Anthropic tier and stretch no expiry.
+    openai_options = {"prompt_cache_options": {"ttl": "30m"}, "prompt_cache_retention": "24h"}
+    assert requested_cache_tier({"messages": [], **openai_options}, provider="process-claude",
+                                base_url="process://process-claude", api_mode="chat_completions", model="m") is None
+    unsplit = {k: v for k, v in _WRITE_1H.items() if k != "cache_creation"}
+    assert _turn(declared, unsplit, sent_at=T0, monkeypatch=monkeypatch, **openai_options).confidence == "unknown"
+    event = _turn(declared, _WRITE_1H, sent_at=T0, monkeypatch=monkeypatch, **openai_options)
+    assert (event.tier, event.confidence, event.estimated_until) == ("1h", "proven", T0 + 3600)

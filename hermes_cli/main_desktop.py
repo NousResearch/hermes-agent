@@ -1377,7 +1377,7 @@ def _desktop_launch_options() -> tuple[list[str], str, str, str, bool]:
     return flags, disable_gpu, password_store, ozone_hint, renderer_accessibility
 
 
-def _register_linux_desktop_entry(defer: bool = False):
+def _register_linux_desktop_entry(*, env: dict, defer: bool = False):
     """Install the XDG desktop entry for Hermes Desktop (Linux only, best-effort).
 
     ``Exec`` and ``Icon`` are absolute so the entry works outside a login shell.
@@ -1390,8 +1390,11 @@ def _register_linux_desktop_entry(defer: bool = False):
     from hermes_cli.main import PROJECT_ROOT
     try:
         from hermes_cli.linux_desktop_entry import DeferredDesktopEntryInstall, install_desktop_entry, is_supported
-        if not is_supported():
+        if not is_supported() or env.get("HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION") == "1":
             return None
+        # XDG discovers the entry without changing the user's default. Use Electron's
+        # existing opt-out so it does not also try to take over the scheme on startup.
+        env["HERMES_DESKTOP_SKIP_PROTOCOL_REGISTRATION"] = "1"
         if defer:
             deferred = DeferredDesktopEntryInstall(PROJECT_ROOT)
             deferred.start()
@@ -1797,7 +1800,7 @@ def cmd_gui(args: argparse.Namespace):
     # reports the window on screen (#111906). --build-only spawns no app: write now.
     from hermes_cli.linux_desktop_entry import launched_from_shell
     build_only = bool(getattr(args, "build_only", False))
-    deferred_entry = _register_linux_desktop_entry(defer=launched_from_shell() and not build_only)
+    deferred_entry = _register_linux_desktop_entry(env=env, defer=launched_from_shell() and not build_only)
 
     # --build-only: produce the artifact but do NOT launch. The installer's
     # --update flow drives the rebuild headlessly and launches the desktop
@@ -1853,6 +1856,7 @@ def cmd_gui(args: argparse.Namespace):
     launch_command.extend(_explicit_profile_args())
     if not source_mode:
         desktop_launch_notice(f"→ Launching packaged Hermes Desktop: {' '.join(launch_command)}")
+    launch_command.extend(_desktop_link_args(args))
     # The launch target is ready; the fixups above finished mutating the
     # packaged tree. Electron is the long-lived handoff, so release the build
     # lock now — an open Desktop window must never block a future rebuild.
@@ -1897,6 +1901,12 @@ def cmd_gui(args: argparse.Namespace):
     if deferred_entry is not None:
         deferred_entry.finish()
     sys.exit(launch_result.returncode)
+
+
+def _desktop_link_args(args: argparse.Namespace) -> list[str]:
+    """Keep the URL out of launch notices. It can contain private query parameters."""
+    link = getattr(args, "link", None)
+    return [link] if link else []
 
 
 def _explicit_profile_args() -> list[str]:
@@ -1972,7 +1982,7 @@ def _launch_bundled_desktop(
     launch_command.extend(_explicit_profile_args())
     # An AppImage runs from beside its own file, never from the shared store.
     launch_cwd = layout.launcher.parent if layout.appimage else layout.app_root
-    pid = launch_detached(launch_command, env=env, cwd=launch_cwd)
+    pid = launch_detached(launch_command + _desktop_link_args(args), env=env, cwd=launch_cwd)
     print(f"→ Launched Hermes Desktop: {' '.join(launch_command)} (pid {pid})")
     sys.exit(0)
 

@@ -1,7 +1,7 @@
 //! `hermes-platforms`: production-grade, pure-Rust adapters for extended chat
 //! platforms.
 //!
-//! The crate ships two adapters on top of the shared
+//! The crate ships four adapters on top of the shared
 //! [`hermes_gateway::PlatformAdapter`] contract:
 //!
 //! - [`whatsapp`]: WhatsApp Cloud API (Graph API `v21.0`) with webhook
@@ -9,7 +9,12 @@
 //!   parsing, pairing-gated senders, and chunked outbound text delivery;
 //! - [`msgraph`]: Microsoft Graph / Teams change notifications with
 //!   `clientState` verification, subscription-token validation, and outbound
-//!   plain-text chat/channel messages.
+//!   plain-text chat/channel messages;
+//! - [`ntfy`]: self-hosted ntfy notifications with SSRF-validated server URLs,
+//!   strictly validated topics, and chunked plain-text publishing;
+//! - [`matrix`]: self-hosted Matrix Client-Server `m.room.message` delivery
+//!   with strictly validated room ids, SSRF-validated homeserver URLs, and
+//!   chunked sends under unique transaction ids.
 //!
 //! [`delivery`] provides the shared outbound plumbing: UTF-8-boundary-safe
 //! text chunking, a bounded idempotent delivery ledger, and a media sniffer
@@ -32,6 +37,8 @@
 #![forbid(unsafe_code)]
 
 pub mod delivery;
+/// Self-hosted Matrix Client-Server outbound adapter.
+pub mod matrix;
 pub mod msgraph;
 /// Self-hosted ntfy notification adapter.
 pub mod ntfy;
@@ -55,6 +62,7 @@ pub use delivery::{
     sanitize_attachment_stem, sniff_media_kind, validate_media_payload,
     write_long_reply_attachment,
 };
+pub use matrix::{MatrixAdapter, MatrixConfig};
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
 pub use ntfy::{NtfyAdapter, NtfyConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};
@@ -328,7 +336,7 @@ async fn read_error_body_bounded(mut response: reqwest::Response, max_bytes: usi
 
 /// Scrub secrets and any echoed `bearer_token` from an upstream error string
 /// before bounding it to [`MAX_ERROR_BODY_CHARS`].
-fn scrub_error_preview(raw: &str, bearer_token: &str) -> String {
+pub(crate) fn scrub_error_preview(raw: &str, bearer_token: &str) -> String {
     let stripped = if bearer_token.is_empty() {
         raw.to_owned()
     } else {
@@ -336,6 +344,22 @@ fn scrub_error_preview(raw: &str, bearer_token: &str) -> String {
     };
     let redacted = Redactor::redact_text(&stripped, None);
     redacted.chars().take(MAX_ERROR_BODY_CHARS).collect()
+}
+
+/// Render a server URL as `scheme://host[:port]path` for `Debug` output,
+/// dropping any userinfo, query, or fragment that could leak credentials.
+pub(crate) fn scrub_url_for_debug(raw: &str) -> String {
+    let Ok(url) = Url::parse(raw) else {
+        return "[REDACTED_URL]".to_owned();
+    };
+    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
+        return "[REDACTED_URL]".to_owned();
+    };
+    let port = match url.port() {
+        Some(port) => format!(":{port}"),
+        None => String::new(),
+    };
+    format!("{}://{host}{port}{}", url.scheme(), url.path())
 }
 
 /// POST a JSON payload with a bearer token, translating transport and HTTP

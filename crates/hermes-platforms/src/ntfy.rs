@@ -24,9 +24,8 @@ use std::fmt;
 use async_trait::async_trait;
 use hermes_core::{HermesError, HermesResult};
 use hermes_gateway::{OutboundMessage, PlatformAdapter};
-use hermes_security::{Redactor, SsrfPolicy};
+use hermes_security::SsrfPolicy;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use url::Url;
 use zeroize::Zeroizing;
 
 use crate::delivery::chunk_platform_text;
@@ -162,7 +161,7 @@ impl fmt::Debug for NtfyConfig {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("NtfyConfig")
-            .field("server_url", &scrub_server_url(&self.server_url))
+            .field("server_url", &crate::scrub_url_for_debug(&self.server_url))
             .field(
                 "auth_token",
                 &self.auth_token.as_ref().map(|_| "[REDACTED]"),
@@ -202,10 +201,27 @@ fn normalize_server_url(raw: &str, allow_private: bool) -> HermesResult<String> 
     Ok(trimmed.trim_end_matches('/').to_owned())
 }
 
-/// Validate a non-empty, control-character-free bearer token.
+/// Validate a non-empty, control-character-free bearer token that is safe to
+/// embed in an `Authorization` header.
+///
+/// The token must round-trip through [`HeaderValue::from_str`] as
+/// `Bearer {token}` so it can never inject headers or fail later during
+/// request construction; the token value itself is never echoed.
+///
+/// # Errors
+/// Returns a validation error for empty, oversized, control-character-bearing
+/// tokens (header injection) and tokens with non-ASCII or otherwise
+/// header-invalid characters.
 fn validate_auth_token(raw: &str) -> HermesResult<String> {
     validate_identity_field("ntfy auth token", raw, MAX_TOKEN_CHARS)?;
-    Ok(raw.trim().to_owned())
+    let trimmed = raw.trim();
+    let header = Zeroizing::new(format!("Bearer {trimmed}"));
+    if HeaderValue::from_str(header.as_str()).is_err() {
+        return Err(HermesError::Validation(
+            "ntfy auth token must contain only valid HTTP header characters".to_owned(),
+        ));
+    }
+    Ok(trimmed.to_owned())
 }
 
 /// Validate an ntfy topic name.
@@ -479,34 +495,12 @@ impl PlatformAdapter for NtfyAdapter {
 /// Map a reqwest transport failure to a bounded, secret-free provider error.
 ///
 /// The URL is stripped from the error and the configured token (plus generic
-/// secret patterns, via [`Redactor::redact_text`]) is redacted before the
-/// detail is embedded.
+/// secret patterns) is redacted by [`crate::scrub_error_preview`] before the
+/// detail is embedded, so the message is always bounded to the shared error
+/// preview budget.
 fn transport_error(error: reqwest::Error, token: Option<&str>) -> HermesError {
-    let detail = error.without_url().to_string();
-    let stripped = match token {
-        Some(token) if !token.is_empty() => detail.replace(token, "[REDACTED]"),
-        _ => detail,
-    };
-    HermesError::Provider(format!(
-        "ntfy publish transport failure: {}",
-        Redactor::redact_text(&stripped, None)
-    ))
-}
-
-/// Render a server URL as `scheme://host[:port]path` for [`Debug`] output,
-/// dropping any userinfo, query, or fragment that could leak credentials.
-fn scrub_server_url(raw: &str) -> String {
-    let Ok(url) = Url::parse(raw) else {
-        return "[REDACTED_URL]".to_owned();
-    };
-    let Some(host) = url.host_str().filter(|host| !host.is_empty()) else {
-        return "[REDACTED_URL]".to_owned();
-    };
-    let port = match url.port() {
-        Some(port) => format!(":{port}"),
-        None => String::new(),
-    };
-    format!("{}://{host}{port}{}", url.scheme(), url.path())
+    let detail = crate::scrub_error_preview(&error.without_url().to_string(), token.unwrap_or(""));
+    HermesError::Provider(format!("ntfy publish transport failure: {detail}"))
 }
 
 #[cfg(test)]
@@ -827,5 +821,37 @@ mod tests {
             .await;
         assert!(result.is_err());
         assert_eq!(captured.lock().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn non_ascii_auth_token_is_rejected_without_echoing() {
+        // Non-ASCII printable characters pass the identity check but can
+        // never form a valid HTTP header value, so they must be rejected
+        // upfront without echoing the token.
+        let error = NtfyConfig::new()
+            .with_auth_token("tok-é-secret")
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("HTTP header"), "{error}");
+        assert!(!error.contains("tok-é-secret"), "{error}");
+        assert!(!error.contains('é'), "{error}");
+
+        assert!(NtfyConfig::new().with_auth_token("ascii-token").is_ok());
+    }
+
+    #[test]
+    fn transport_detail_redacts_token_and_bounds_length() {
+        // Transport details are bounded to the shared preview budget even
+        // for oversized upstream strings, and never leak the token.
+        let token = "tok-ntfy-secret-9876543210";
+        let raw = format!("connect failed for {token} and {}", "x".repeat(2_000));
+        let detail = crate::scrub_error_preview(&raw, token);
+        assert!(
+            detail.chars().count() <= crate::MAX_ERROR_BODY_CHARS,
+            "detail not bounded: {}",
+            detail.chars().count()
+        );
+        assert!(!detail.contains(token), "{detail}");
+        assert!(detail.contains("[REDACTED]"), "{detail}");
     }
 }

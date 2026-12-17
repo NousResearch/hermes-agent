@@ -176,12 +176,119 @@ def test_a_locked_store_is_not_hermes(tmp_path, lock_exclusively):
     assert data_cleanup._is_hermes_state_db(db) is False
 
 
-def test_checking_another_apps_folder_adds_nothing_to_it(tmp_path):
+def test_checking_another_apps_folder_adds_nothing_to_it(tmp_path, monkeypatch):
     app = tmp_path / "code" / "app"
     _db(app / "state.db", "CREATE TABLE kv (k)")
     (app / "config.yaml").write_text("name: app\n", encoding="utf-8")
+    # Uninstall checks the folder HERMES_HOME names, so the folder under test is the current home.
+    monkeypatch.setenv("HERMES_HOME", str(app))
     before = sorted(p.name for p in app.iterdir())
     assert data_cleanup._is_hermes_state_db(app / "state.db") is False
     # SQLite's own -wal/-shm sidecars aside, the folder holds what it held.
     after = sorted(p.name for p in app.iterdir() if not p.name.endswith(("-wal", "-shm")))
     assert after == before
+
+
+# --- the current home's configuration plays no part in reading a file ---
+
+
+@pytest.fixture
+def current_home(tmp_path, monkeypatch):
+    home = tmp_path / "current-home"
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return home
+
+
+def test_the_downgrade_and_restore_checks_leave_the_current_home_alone(tmp_path, current_home):
+    inspected = tmp_path / "inspected"
+    _versioned(inspected / "state.db", "7")
+    snap = _hermes_like(tmp_path / "snap" / "state.db", "lost")
+    restored = _hermes_like(tmp_path / "restored" / "state.db")
+    assert _schema_reasons(inspected) == (7, ())
+    assert update_cmd_maint._tables_missing_after_restore(restored, snap) == ["lost"]
+    assert not current_home.exists()
+
+
+def test_a_current_home_naming_another_store_provider_reads_the_same_answers(tmp_path, current_home):
+    current_home.mkdir()
+    (current_home / "config.yaml").write_text("persistence:\n  provider: not-installed\n", encoding="utf-8")
+    inspected = tmp_path / "inspected"
+    _versioned(inspected / "state.db", "7")
+    snap = _hermes_like(tmp_path / "snap" / "state.db", "lost")
+    restored = _hermes_like(tmp_path / "restored" / "state.db")
+    assert _schema_reasons(inspected) == (7, ())
+    assert update_cmd_maint._tables_missing_after_restore(restored, snap) == ["lost"]
+    assert data_cleanup._is_hermes_state_db(restored) is True
+
+
+# --- a backend without the admin capability: each caller keeps its "cannot read" answer ---
+
+
+@pytest.fixture
+def no_physical_admin(monkeypatch):
+    import persistence_assembly
+    from persistence.core.admin import PHYSICAL_ADMIN, AdminUnsupported
+
+    monkeypatch.setattr(persistence_assembly, "open_store_admin",
+                        lambda *a, **k: AdminUnsupported(PHYSICAL_ADMIN, "in_memory"))
+
+
+def test_without_admin_the_downgrade_check_reads_schema_unavailable(tmp_path, no_physical_admin):
+    db = _versioned(tmp_path / "state.db", "999")
+    with pytest.raises(ValueError, match="in_memory store has no physical_admin"):
+        git_safety._read_state_db_schema_version(db)
+    assert _schema_reasons(tmp_path) == (None, ("state_db_schema_unavailable",))
+
+
+def test_without_admin_the_restore_check_and_home_guard_cannot_read(tmp_path, no_physical_admin):
+    snap = _hermes_like(tmp_path / "snap" / "state.db", "extra")
+    restored = _hermes_like(tmp_path / "home" / "state.db")
+    assert update_cmd_maint._tables_missing_after_restore(restored, snap) is None
+    assert data_cleanup._is_hermes_state_db(restored) is False
+
+
+def test_a_symlink_loop_the_door_cannot_resolve_reads_as_unreadable(tmp_path, monkeypatch):
+    """Python 3.11 and 3.12 raise RuntimeError resolving a symlink loop; each check keeps its unreadable answer."""
+    import persistence_assembly
+
+    def loop(*_a, **_k):
+        raise RuntimeError("Symlink loop from 'state.db'")
+
+    monkeypatch.setattr(persistence_assembly, "open_store_admin", loop)
+    db = _versioned(tmp_path / "state.db", "999")
+    with pytest.raises(OSError, match="Symlink loop"):
+        git_safety._read_state_db_schema_version(db)
+    assert _schema_reasons(tmp_path) == (None, ("state_db_schema_unavailable",))
+    assert update_cmd_maint._tables_missing_after_restore(db, db) is None
+    assert data_cleanup._is_hermes_state_db(db) is False
+
+
+def test_each_check_waits_its_own_lock_timeout(tmp_path, monkeypatch):
+    import persistence_assembly
+
+    real = persistence_assembly.open_store_admin
+    waits: list[tuple[str, float]] = []
+
+    class Recording:
+        def __init__(self, admin):
+            self._admin = admin
+
+        def schema_version_of(self, path, *, timeout_s):
+            waits.append(("schema_version_of", timeout_s))
+            return self._admin.schema_version_of(path, timeout_s=timeout_s)
+
+        def table_names_of(self, path, *, timeout_s):
+            waits.append(("table_names_of", timeout_s))
+            return self._admin.table_names_of(path, timeout_s=timeout_s)
+
+    monkeypatch.setattr(persistence_assembly, "open_store_admin", lambda *a, **k: Recording(real(*a, **k)))
+    db = _hermes_like(tmp_path / "state.db")
+
+    git_safety._read_state_db_schema_version(db)
+    assert waits == [("schema_version_of", 1)]
+    waits.clear()
+    data_cleanup._is_hermes_state_db(db)
+    assert waits == [("table_names_of", 1)]
+    waits.clear()
+    update_cmd_maint._tables_missing_after_restore(db, db)
+    assert waits == [("table_names_of", 5.0), ("table_names_of", 5.0)]

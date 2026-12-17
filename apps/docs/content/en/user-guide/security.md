@@ -412,6 +412,46 @@ already running stays approved in that session until it next writes the file
 removed it for safety reasons, restart.
 :::
 
+### Project-scoped approvals (`approvals.project_scope`)
+
+"Always" applies to every folder this profile works in. To approve a finding for one repository
+only, opt in:
+
+```yaml
+approvals:
+  project_scope: true   # default: false
+```
+
+Terminal command prompts then offer a **project** answer (on the TUI/Desktop gateway card, after
+"session"). It is offered only when Hermes can check, right before each command runs, which project
+the command runs in:
+
+- the local terminal backend only (never remote, SSH or container backends, `execute_code`, plugin
+  approval rules or file-write prompts), and
+- the command's starting directory (its `workdir`, else the session's current directory) is inside
+  a git work tree. Hermes resolves symlinks first and takes the nearest folder holding `.git`.
+
+A project answer is bound to this profile, the canonical root of that work tree and the root
+folder's device/inode. Every later command is checked against its own starting directory, so a
+sibling repository, a nested repository or submodule, and a folder symlinked in from elsewhere
+ask again. A project answer adds no session-wide approval. Stricter policy still wins: the
+hardline floor and `approvals.deny` run first, `cron_mode`/`single_query_mode`/`unattended_mode`
+never read project approvals, and one-run-only prompts (unreadable commands, a smart-approval DENY
+override) never offer it. `once`, `session` and `always` behave exactly as before.
+
+Project approvals live in `~/.hermes/approvals/project_grants.json` (per profile). List or revoke
+them:
+
+```bash
+hermes approvals project                         # list
+hermes approvals project --revoke --root ~/src/app
+hermes approvals project --revoke                # remove all
+```
+
+A folder deleted and recreated at the same path may reuse the old inode; revoke a project's
+approvals when you retire it. Turning `project_scope` off stops honouring saved project approvals
+without deleting them.
+
 ### Mining Approval History (`hermes approvals suggest`)
 
 Instead of answering the same prompt session after session, you can mine your

@@ -21,28 +21,35 @@ class ProcessNotificationBatch:
 
     def _live(self, registry) -> list:
         return [(event, text) for event, text in self.notifications
-                if not registry.is_completion_consumed(event.get("session_id", ""))]
+                if event.get("type", "completion") != "completion"
+                or not registry.is_completion_consumed(event.get("session_id", ""))]
 
     def render(self, registry) -> str | None:
-        messages = [text for _event, text in self._live(registry)]
+        live = self._live(registry)
+        messages = [text for _event, text in live]
         if not messages:
             return None
         if len(messages) == 1:
             return messages[0]
+        if any(event.get("type", "completion") != "completion" for event, _ in live):
+            return "\n\n".join(messages)
         header = (f"[IMPORTANT: {len(messages)} background processes completed. "
                   "Treat these results as one batch and give one consolidated response; "
                   "preserve failures and actionable results.]")
         return "\n\n".join((header, *messages))
 
     def display_text(self, registry) -> str:
-        return process_completion_display_text([event for event, _text in self._live(registry)])
+        events = [event for event, _text in self._live(registry)]
+        if any(event.get("type", "completion") != "completion" for event in events):
+            return f"{len(events)} background results"
+        return process_completion_display_text(events)
 
 
 def group_process_notifications(notifications):
-    """Group consecutive completions only; watches and delegations are barriers."""
+    """One result batch per drain; liveness ticks retain their own presentation."""
     batch = []
     for event, text in notifications:
-        if event.get("type", "completion") == "completion":
+        if event.get("type", "completion") in ("completion", "async_delegation", "watch_match", "watch_disabled"):
             batch.append((event, text))
         else:
             if batch:

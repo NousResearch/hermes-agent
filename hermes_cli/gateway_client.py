@@ -66,6 +66,8 @@ DISCONNECTED = ("Gateway disconnected; turn outcome is unknown. "
                 "Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.")
 # A request refused before it reached any socket: nothing is in doubt, so never DISCONNECTED.
 NOT_SENT = "Gateway disconnected before the request was sent; nothing was sent."
+NO_ANSWER = ("Hermes is taking too long to answer; it may be busy, and it may still finish this. "
+            "Wait a moment before trying again; if it keeps happening, run `hermes gateway restart`.")
 
 
 class GatewayRPCError(GatewayClientError):

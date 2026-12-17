@@ -817,11 +817,11 @@ def drop_thinking_only_and_merge_users(
         if prev is not None and prev.get("role") == "user" and m.get("role") == "user":
             content = _merge_user_content(prev.get("content", ""), m.get("content", ""))
         if content is _UNMERGEABLE:
-            # Not a user pair, or an unknown content shape: append separately (the latter violates
-            # alternation, but is safer than raising in a hot path).
-            merged.append(m)
+            merged.append(m)  # Keep unknown shapes separate rather than failing the send.
         else:
             merged[-1] = {**prev, "content": content}  # copy so caller dicts are never mutated
+            if m.get("_delegated_brief"):  # prefill can end on a user row
+                merged[-1]["_delegated_brief"] = True
             merges += 1
     if dropped == 0 and merges == 0:
         return messages

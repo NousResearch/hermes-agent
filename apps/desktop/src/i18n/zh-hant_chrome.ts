@@ -329,6 +329,9 @@ export const zhHantChrome = {
       poolLimited: (limited: number, total: number) => `${limited}/${total} 個帳戶已限額`,
       poolAccount: (number: number) => `帳戶 ${number}`,
       poolUnknown: '用量暫時無法取得',
+      sessionExpired: '工作階段已過期',
+      sessionExpiredDetail: '你的工作階段已過期。請重新連線以繼續。',
+      signInExpired: (provider: string) => (provider ? `${provider} 登入已過期` : '登入已過期'),
       poolUnavailable: '請重新登入',
       usageTip: (provider: string) => `${provider} 即將達到用量上限。`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -349,6 +352,7 @@ export const zhHantChrome = {
       xhigh: '極高',
       max: '最高',
       ultra: '超高',
+      persistent: '持續',
       sendsOnRoute: (level: string) => `此路由實際傳送 ${level}`,
       updateFailed: '模型選項更新失敗',
       fastFailed: '快速模式更新失敗',

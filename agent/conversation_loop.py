@@ -698,6 +698,20 @@ def _print_billing_or_entitlement_guidance(
     ))
 
 
+def _bot_prompt_belongs_here(agent, prompt: str) -> bool:
+    """A branch copies its parent's prompt, not its Bot Chat identity or permissions."""
+    from bots.roster_probe import has_bot_chat_epoch
+
+    if not has_bot_chat_epoch(prompt):
+        return True
+    from agent.system_prompt import is_bot_chat
+    try:
+        return is_bot_chat(agent)
+    except Exception:
+        logger.debug("Cannot verify Bot Chat membership; rebuilding", exc_info=True)
+        return False
+
+
 def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
     """Bot Chat capability epoch check for a stored prompt.
 
@@ -712,7 +726,6 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
         return False
     try:
         from bots.roster_probe import (
-            BOT_CHAT_TITLE,
             stored_bot_chat_prompt_needs_upgrade,
             stored_prompt_capability_stale,
         )
@@ -726,16 +739,9 @@ def _bot_chat_prompt_stale(agent, stored_prompt: str | None) -> bool:
             return True
         if not getattr(agent, "_bot_mode_protocol", True):
             return False
-        title = str(getattr(agent, "_session_title_hint", "") or "").strip()
-        if not title and agent._session_db and agent.session_id:
-            try:
-                from agent.agent_init_session import agent_interface
-                store = agent_interface(agent)
-                title = str((store.sessions.get_title(agent.session_id) if store is not None
-                             else agent._session_db.get_session_title(agent.session_id)) or "").strip()
-            except Exception:
-                title = ""
-        return title == BOT_CHAT_TITLE and bool(stored_bot_chat_prompt_needs_upgrade(stored_prompt, home))
+        from agent.system_prompt import is_bot_chat
+        agent._bot_chat_prompt_owner = is_bot_chat(agent)
+        return agent._bot_chat_prompt_owner and bool(stored_bot_chat_prompt_needs_upgrade(stored_prompt, home))
     except Exception:
         return False
 
@@ -844,7 +850,8 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 agent.session_id, exc,
             )
 
-    if stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt):
+    if (stored_prompt and _stored_prompt_matches_runtime(agent, stored_prompt)
+            and _bot_prompt_belongs_here(agent, stored_prompt)):
         # NULL/empty rows never reach this probe: they already rebuild below.
         if _bot_chat_prompt_stale(agent, stored_prompt):
             logger.info(
@@ -852,7 +859,6 @@ def _restore_or_build_system_prompt(agent, system_message, conversation_history)
                 "adopt the new capability surface (one-time prefix-cache break).",
                 agent.session_id,
             )
-            agent._session_title_hint = "Bot Chat"
             # Read BEFORE the build: this rebuild also satisfies any pending prompt refresh.
             refresh_request = requested_epoch(agent)
             # The skills index cache (LRU + disk snapshot) does not watch the skills
@@ -1808,6 +1814,7 @@ def run_conversation(
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
+    *, hold_silence_reply: bool = False,
 ) -> dict[str, Any]:
     """Run one turn (see ``_run_conversation_turn``) and export the current-turn boundary.
 
@@ -1824,6 +1831,7 @@ def run_conversation(
     from agent.turn_observer_lifecycle import observe_turn_completion
     from tools.vision_tools_history_budget import native_turn_images
 
+    agent._hold_silence_reply = hold_silence_reply is True
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     turn_tool_tally.reset(agent)
@@ -1864,6 +1872,8 @@ def run_conversation(
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
     turn_tool_tally.export(agent, result)
     _close_durable_failed_turn(agent, result)
+    from agent.reply_delivery import export_pending_reply
+    export_pending_reply(agent, result)
     return result
 
 

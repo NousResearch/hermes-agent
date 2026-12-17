@@ -40,6 +40,7 @@ def _redact_terminal_error_text(value: Any) -> str:
 
 from agent.delegation_context import is_delegated_child_context
 from tools.registry import tool_error
+from tools.user_device.routes import machine_shell_chain
 from terminal_backends.lifecycle import (
     _call_in_flight, _cleanup_inactive_envs, _create_configured_env,
     _evict_environment_for_task, cleanup_all_environments, drain_teardown_workers, ensure_task_env,
@@ -294,7 +295,8 @@ def session_cwd_key(task_id: Optional[str]) -> str:
     if task_id and bound_env_type(resolve_task_overrides(task_id)):
         # A task bound to another machine (``device``: the user's computer) keeps its own record: the
         # session key is the agent machine's, and a ``cd`` there must never move this machine's cwd.
-        return task_id
+        chain = machine_shell_chain(task_id)
+        return chain[0] if chain else task_id
     session_key = get_current_session_key(default="")
     if is_delegated_child_context() or is_truthy_value(get_session_env("HERMES_CRON_SESSION", "")):
         return task_id or session_key
@@ -416,7 +418,9 @@ def register_task_env_overrides(task_id: str, overrides: dict[str, Any]):
 
 def clear_task_env_overrides(task_id: str):
     """Drop a task's overrides, cwd record and container alias (rollout cleanup)."""
-    _task_env_overrides.pop(_qualify_task_key(task_id), None)
+    overrides = _task_env_overrides.pop(_qualify_task_key(task_id), {})
+    for key in overrides.get("ssh_child_cwds", ()):
+        clear_session_cwd(key)
     clear_session_cwd(task_id)
     with _container_alias_lock:
         _container_aliases.pop(task_id, None)
@@ -446,6 +450,8 @@ def _shell_state_chain(task_id: Optional[str]) -> tuple[str, ...]:
     """*task_id* plus its aliased ancestors, root excluded: a delegated child reads and
     writes its own shell snapshot, seeded from the nearest ancestor's (the root's is the
     environment's own). Empty for a task with no alias (#84536)."""
+    if bound := machine_shell_chain(task_id):
+        return bound
     chain: list[str] = []
     key = task_id
     with _container_alias_lock:
@@ -1614,7 +1620,9 @@ def _refuse_missing_local_workdir(workdir: str, env: Any) -> None:
         raise _Rejected(_error_json(
             f"workdir {workdir} does not exist or is not accessible; the command did not run. "
             "Create it first or pass an existing directory.",
-            exit_code=126, status="error",
+            # ``executed: False`` is the structured "refused before execution" marker the
+            # compaction stub keys on; exit 126 alone reads as a command that ran and failed.
+            exit_code=126, status="error", executed=False,
         ))
 
 

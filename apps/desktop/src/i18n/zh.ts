@@ -296,7 +296,13 @@ export const zhOverrides = {
         status === null ? '服务器返回了错误。请重试。' : `服务器返回了错误 (${status})。请重试。`,
       openaiRejectedApiKey: 'OpenAI 拒绝了该 API key。',
       openaiTtsNeedsKey: 'OpenAI TTS 需要 VOICE_TOOLS_OPENAI_KEY 或 OPENAI_API_KEY。',
-      codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。'
+      codeSkewRestartRequired: '更新后此后端仍在运行旧代码。请重启以加载新代码。',
+      gatewayNoReply: 'Hermes 响应时间过长，可能正忙。请稍后重试。',
+      gatewayDisconnected: '与 Hermes 的连接已断开。它会自动重新连接；请稍后重试。',
+      gatewayConnectionChanged: '处理过程中 Hermes 重新连接了。请重试。',
+      gatewayNotConnected: 'Hermes 尚未连接。请稍后重试。',
+      gatewayUnreachable: '无法连接到 Hermes。请确认它正在运行，然后重试。',
+      gatewayRestarting: 'Hermes 正在重启。请稍后重试。'
     },
     voice: {
       configureSpeechToText: '配置语音转文字后即可使用语音模式。',
@@ -469,6 +475,7 @@ export const zhOverrides = {
       'session.focusSearch': '搜索会话',
       'session.togglePin': '固定/取消固定当前会话',
       'session.archive': '归档当前会话',
+      'session.undoArchive': '撤销归档',
       'conversation.scrollPageUp': '向上翻动一页会话',
       'conversation.scrollPageDown': '向下翻动一页会话',
       'workspace.newWorktree': '新建工作树',
@@ -3538,6 +3545,7 @@ export const zhOverrides = {
     placeholderStarting: '正在启动 Hermes…',
     placeholderReconnecting: '正在重新连接 Hermes…',
     placeholderFollowUp: '发送后续消息',
+    useSuggestion: '使用建议',
     browseAllSessions: '浏览所有会话…',
     newSessionPlaceholders: [
       '我们要构建什么？',
@@ -4328,6 +4336,7 @@ export const zhOverrides = {
       xhigh: '极高',
       max: '最高',
       ultra: '超高',
+      persistent: '持续',
       sendsOnRoute: (level: string) => `此路由实际发送 ${level}`,
       updateFailed: '模型选项更新失败',
       fastFailed: '快速模式更新失败',

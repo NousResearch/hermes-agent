@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import queue
+import re
 import sys
 import threading
 from collections import OrderedDict
@@ -660,11 +661,10 @@ DEVELOPER_ROLE_MODELS = ("gpt-5", "codex")
 
 # The renderer works even when a terminal session has no Desktop tools pinned.
 DESKTOP_REPLY_HINT = (
-    "You are chatting inside the Hermes desktop app, a graphical chat surface. Markdown renders with full GitHub "
-    "flavor (tables, syntax-highlighted code, math via $...$, task lists, callouts). Deliver files by writing "
-    "MEDIA:/absolute/path/to/file — any file type: images/audio/video render inline, everything else becomes a "
-    "card with Download and preview buttons. Remote image URLs render via ![alt](url); local files ONLY via MEDIA: "
-    "(local markdown images are blocked)."
+    "Hermes app chat (desktop, web or mobile). For setup, give one plain next step; skip internals unless "
+    "needed or requested. GitHub Markdown renders (tables, highlighted code, $...$ math, tasks, callouts). "
+    "Local files ONLY via MEDIA:/absolute/path/to/file (local Markdown images blocked): images/audio/video "
+    "inline, others as cards with Download and preview. Remote images: ![alt](url)."
 )
 
 # Hints for core surfaces only. A messaging platform's hint ships with its plugin
@@ -1357,6 +1357,11 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
         skills_by_category.setdefault(category, []).append((entry["load_name"], desc))
 
 
+# Everything str.splitlines() ends a line on. An index row is one physical line (the turn-delta
+# parser reads rows by line), so a description's line breaks render as spaces; tabs/NBSP stay.
+_ROW_BREAK_RE = re.compile("[\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029]+")
+
+
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
     compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
@@ -1387,7 +1392,7 @@ def _render_skills_index(
             continue
         rows: dict[str, str] = {}
         for name, desc in sorted(entries, key=lambda x: x[0]):  # stable: first entry per name wins
-            rows.setdefault(name, desc)
+            rows.setdefault(name, _ROW_BREAK_RE.sub(" ", desc))
         # A one-skill category is a single top-level row: its header would only repeat what the row
         # says (a skill at the top of the tree is its own category, so the name printed twice).
         indent = "  " if len(rows) == 1 else "    "

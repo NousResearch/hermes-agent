@@ -215,6 +215,8 @@ def test_a_refreshed_catalog_publishes_programs_with_its_timestamp(catalog):
     assert "access_programs" in wire(agent())["extra_body"]
     (key,) = tiers._catalogs
     tiers.remember_catalog(key, [{"slug": "gpt-6-sol", "available_access_programs": {"cyber": ["standard"]}}])
-    _tiers, _fetched_at, programs = tiers._catalogs[key]
-    assert programs == {"gpt-6-sol": frozenset({"standard"})}
+    record = tiers._catalogs[key]
+    assert record.programs == {"gpt-6-sol": frozenset({"standard"})}
+    # Every field rides the same record: no companion map can lag the published timestamp.
+    assert record.reasoning_levels == {} and set(record.persistent_messages) == {"gpt-6-sol"}
     assert "access_programs" not in (wire(agent()).get("extra_body") or {})

@@ -14,7 +14,7 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
 
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 
 import {
   destroyKeepaliveAgents,
@@ -24,6 +24,7 @@ import {
   isTransientTransportError,
   jsonAgentFor,
   shouldRetryRequest,
+  withRequestDeadline,
   withRetry
 } from './api-transport'
 
@@ -453,4 +454,104 @@ describe('htmlResponseError', () => {
       htmlResponseError('https://gateway.example.com/api/profiles', 302, 'https://gateway.example.com/login').message
     ).toMatch(/authentication proxy/)
   })
+})
+
+describe('withRequestDeadline', () => {
+  it('destroys and rejects a request whose socket never arrives, exactly once', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const destroyed: Error[] = []
+      const request = {
+        destroy(error?: Error) {
+          destroyed.push(error as Error)
+        }
+      }
+      const resolve = vi.fn()
+      const reject = vi.fn()
+      const settle = withRequestDeadline<unknown>(request, 250, resolve, reject)
+
+      expect(vi.getTimerCount()).toBe(1)
+
+      await vi.advanceTimersByTimeAsync(249)
+
+      expect(destroyed).toEqual([])
+      expect(reject).not.toHaveBeenCalled()
+
+      await vi.advanceTimersByTimeAsync(1)
+
+      expect(destroyed).toHaveLength(1)
+      expect(destroyed[0].message).toBe('Timed out connecting to Hermes backend after 250ms')
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(reject).toHaveBeenCalledWith(destroyed[0])
+      // Fired timer is gone, and the loser (a destroyed request's 'error'
+      // event, a late response) cannot settle the promise again.
+      expect(vi.getTimerCount()).toBe(0)
+
+      settle.reject(new Error('socket hang up'))
+      settle.resolve('late response')
+
+      expect(reject).toHaveBeenCalledTimes(1)
+      expect(resolve).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('clears the timer when the request settles first', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const destroy = vi.fn()
+      const resolve = vi.fn()
+      const settle = withRequestDeadline<unknown>({ destroy }, 100, resolve, vi.fn())
+
+      settle.resolve('fast')
+      await vi.advanceTimersByTimeAsync(500)
+
+      expect(resolve).toHaveBeenCalledWith('fast')
+      expect(destroy).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('rejects a request queued behind a stalled socket pool', async () => {
+    // The reported shape: the pool's only socket is held by a stalled read, so
+    // a later request never gets one — `req.setTimeout` never arms — and
+    // pre-fix it waited forever.
+    const server = http.createServer(() => {
+      // Never respond: the first request holds the pool's only socket.
+    })
+    const base = await listen(server)
+    const agent = new http.Agent({ keepAlive: true, maxSockets: 1 })
+    const hung = http.request(new URL(`${base}/api/sessions`), { agent, method: 'GET' })
+
+    hung.on('error', () => undefined)
+    hung.end()
+
+    const queued = (): Promise<unknown> =>
+      new Promise((resolve, reject) => {
+        const req = http.request(new URL(`${base}/api/sessions`), { agent, method: 'GET' })
+        const { reject: fail, resolve: settle } = withRequestDeadline<unknown>(req, 100, resolve, reject)
+
+        req.on('error', fail)
+        req.on('response', res => {
+          res.resume()
+          res.on('end', () => settle('ok'))
+        })
+        req.end()
+      })
+
+    try {
+      await expect(queued()).rejects.toThrow('Timed out connecting to Hermes backend after 100ms')
+      // The deadline dropped the queued request, not the stalled one.
+      expect(hung.destroyed).toBe(false)
+    } finally {
+      hung.destroy()
+      agent.destroy()
+      server.close()
+    }
+  }, 10_000)
 })

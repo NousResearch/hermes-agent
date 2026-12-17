@@ -634,8 +634,8 @@ async def backend_migration_apply(body: Optional[ApplyBody] = None, profile: Opt
     requested_at = time.time()
     try:
         launch = await asyncio.to_thread(_launch, _apply_argv(body), target)
-    except (OSError, RuntimeError) as exc:
-        return _refuse(host, 500, "spawn_failed", f"Could not start the move: {exc}")
+    except (OSError, RuntimeError):
+        return _refuse(host, 500, "spawn_failed", "Could not start the move.")
     if launch.outcome == "unsupported":
         # Exit 6: the backend became manual-only between this route's plan and the launcher's (nothing
         # started). The same answer as the pre-check above, its steps from a fresh plan (sanitized and
@@ -673,8 +673,8 @@ async def backend_migration_restore(profile: Optional[str] = None):
     requested_at = time.time()
     try:
         launch = await asyncio.to_thread(_launch, list(RESTORE_ARGV), target)
-    except (OSError, RuntimeError) as exc:
-        return _refuse(host, 500, "spawn_failed", f"Could not start the undo: {exc}")
+    except (OSError, RuntimeError):
+        return _refuse(host, 500, "spawn_failed", "Could not start the undo.")
     return _launched(host, target, launch, "move or undo", requested_at=requested_at)
 
 

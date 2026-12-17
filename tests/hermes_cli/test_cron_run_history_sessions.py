@@ -299,7 +299,7 @@ def test_script_rows_name_the_execution_recorded_at_write_never_a_guess(owner, m
     assert (doc(15)['cron_execution_id'], doc(15)['preview']) == (tick, 'tick out')
     assert 'cron_execution_id' not in doc(25) and legacy.exists()
     named = [r['cron_execution_id'] for r in runs.values() if r.get('cron_execution_id')]
-    assert sorted(named) == sorted([manual, tick, same_a, same_b])  # each exactly once
+    assert named == [same_b, same_a, tick, manual]  # once each, newest finish first, not filename time
     assert {r['cron_execution_id'] for r in runs.values() if ':exec:' in r['id']} == {manual, same_a, same_b}
     # The identical same-second doc names neither writer and adds no third row: both recorded
     # exactly these bytes, so each one's own row shows them.

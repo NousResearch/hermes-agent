@@ -696,8 +696,13 @@ def _reconcile_cron_runs(
                 continue
             represented.add(owner[0])
             if writer not in by_execution:
-                merged.append({**doc, "title": _execution_status_title(
-                    owner[1]["status"], owner[1]["error"], doc["title"])})
+                # Use the same clock as ledger-only rows, not the file's whole-second timestamp.
+                attempt = owner[1]
+                when = attempt["finished_at"] or attempt["claimed_at"]
+                merged.append({
+                    **doc, "started_at": when, "last_active": when, "ended_at": when,
+                    "title": _execution_status_title(attempt["status"], attempt["error"], doc["title"]),
+                })
             continue
         candidates = [(index, a) for index, a in terminal
                       if index not in paired and _execution_contains(a, doc_ts)]

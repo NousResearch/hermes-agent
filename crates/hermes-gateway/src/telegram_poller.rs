@@ -20,8 +20,8 @@ use tokio::task::{JoinHandle, JoinSet};
 
 use crate::adapters::{
     InlineKeyboardButton, InlineKeyboardMarkup, MAX_SANITIZED_ERROR_BYTES, TELEGRAM_PLATFORM,
-    TelegramAdapter, TelegramCallbackQuery, TelegramIncomingMessage, TelegramUpdate,
-    chunk_markdown_message, sanitize_error_text,
+    TelegramAdapter, TelegramCallbackQuery, TelegramDraftStreamer, TelegramIncomingMessage,
+    TelegramUpdate, chunk_markdown_message, sanitize_error_text,
 };
 use crate::guard::{SessionTurnCoordinator, parse_approval_callback_data};
 use crate::server::{
@@ -42,6 +42,10 @@ const MAX_PENDING_CHATS: usize = 128;
 const MAX_CHAT_QUEUE_LEN: usize = 64;
 /// Conservative raw-Markdown budget per rich chunk to leave room for HTML tags.
 const TELEGRAM_RICH_CHUNK_CHARS: usize = 3_800;
+/// Maximum accumulated `TextDelta` bytes buffered for one streaming draft.
+const MAX_TELEGRAM_DRAFT_BUFFER_BYTES: usize = 32 * 1024;
+/// Notice delivered to the chat when a Telegram agent turn fails.
+const FAILURE_NOTICE: &str = "The Hermes turn failed safely; please retry.";
 const MAX_OFFSET_FILE_BYTES: u64 = 64;
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
 const MAX_OFFSET_LOCK_RETRIES: usize = 3;
@@ -223,6 +227,11 @@ pub struct TelegramPollerConfig {
     /// Markdown. Defaults to `false` so existing plain-text payloads are
     /// unchanged unless explicitly enabled.
     pub rich_html: bool,
+    /// Whether agent turns stream throttled `TextDelta` draft previews through
+    /// a [`TelegramDraftStreamer`] rendered as Telegram HTML, finalizing the
+    /// draft message in place when the turn completes. Defaults to `false` so
+    /// existing plain-text, non-streaming behavior is unchanged.
+    pub streaming_drafts: bool,
 }
 
 impl Default for TelegramPollerConfig {
@@ -238,6 +247,7 @@ impl Default for TelegramPollerConfig {
             offset_path: None,
             bot_username: None,
             rich_html: false,
+            streaming_drafts: false,
         }
     }
 }
@@ -288,6 +298,13 @@ impl TelegramPollerConfig {
     /// Return this configuration with opt-in rich HTML final replies changed.
     pub fn with_rich_html(mut self, v: bool) -> Self {
         self.rich_html = v;
+        self
+    }
+
+    /// Enable or disable throttled streaming draft previews for Telegram turns.
+    #[must_use]
+    pub fn with_streaming_drafts(mut self, v: bool) -> Self {
+        self.streaming_drafts = v;
         self
     }
 }
@@ -2520,6 +2537,7 @@ impl TelegramPoller {
             } else {
                 (None, None, None)
             };
+        let mut finished_draft: Option<TelegramDraftStreamer> = None;
         let result = if *prebooked.0.borrow()
             || coord_cancel_check.as_ref().is_some_and(|rx| *rx.borrow())
         {
@@ -2539,15 +2557,30 @@ impl TelegramPoller {
                     "turn cancelled before execution".to_owned(),
                 ))
             } else {
+                let initial_draft = if self.config.streaming_drafts {
+                    match TelegramDraftStreamer::new(chat_id, message_thread_id) {
+                        Ok(streamer) => Some(streamer),
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %format_safe_log_error(&error),
+                                "failed to initialize Telegram draft streamer; falling back"
+                            );
+                            None
+                        }
+                    }
+                } else {
+                    None
+                };
                 let (events_tx, events_rx) =
                     mpsc::channel(crate::server::TURN_EVENT_CHANNEL_CAPACITY);
-                let event_task = AbortOnDrop::new(tokio::spawn(forward_telegram_approvals(
+                let event_task = AbortOnDrop::new(tokio::spawn(forward_telegram_events(
                     Arc::clone(&self.adapter),
                     Arc::clone(&self.approval_broker),
                     session_id.clone(),
                     chat_id.to_owned(),
                     message_thread_id,
                     events_rx,
+                    initial_draft,
                 )));
                 let outcome = run_controlled_turn_prebooked_with_broker(
                     Arc::clone(&self.agent),
@@ -2559,24 +2592,37 @@ impl TelegramPoller {
                     prebooked,
                 )
                 .await;
-                event_task.finish().await;
+                // The channel closes only after every TextDelta was forwarded,
+                // so no draft update can race the finalize below.
+                finished_draft = event_task.finish().await.flatten();
                 outcome
             }
         };
         match result {
             Ok(output) => {
-                self.send_final_reply(chat_id, &output.content, message_thread_id)
-                    .await
+                if let Some(mut streamer) = finished_draft {
+                    streamer.finish(&self.adapter, &output.content, None).await
+                } else {
+                    self.send_final_reply(chat_id, &output.content, message_thread_id)
+                        .await
+                }
             }
             Err(error) => {
                 tracing::warn!(error = %format_safe_log_error(&error), "Telegram agent turn failed");
-                self.adapter
-                    .send_chunked_in_thread(
-                        chat_id,
-                        "The Hermes turn failed safely; please retry.",
-                        message_thread_id,
-                    )
-                    .await
+                let notified = match finished_draft {
+                    Some(mut streamer) if streamer.message_id().is_some() => streamer
+                        .finish(&self.adapter, FAILURE_NOTICE, None)
+                        .await
+                        .is_ok(),
+                    _ => false,
+                };
+                if notified {
+                    Ok(())
+                } else {
+                    self.adapter
+                        .send_chunked_in_thread(chat_id, FAILURE_NOTICE, message_thread_id)
+                        .await
+                }
             }
         }
     }
@@ -2667,22 +2713,32 @@ impl Drop for CoordinatorTurnGuard {
     }
 }
 
-struct AbortOnDrop(Option<JoinHandle<()>>);
+/// Guarded task handle that aborts its task on drop and yields its output on
+/// `finish`. The default `()` keeps approval-bridge callers unchanged.
+struct AbortOnDrop<T = ()>(Option<JoinHandle<T>>);
 
-impl AbortOnDrop {
-    fn new(handle: JoinHandle<()>) -> Self {
+impl<T> AbortOnDrop<T> {
+    fn new(handle: JoinHandle<T>) -> Self {
         Self(Some(handle))
     }
 
-    async fn finish(mut self) {
-        if let Some(handle) = self.0.as_mut() {
-            let _ = handle.await;
-        }
+    /// Poll the guarded task to completion without disarming its abort-on-drop
+    /// guard until it resolves, keeping it cancel-safe inside `tokio::select!`.
+    async fn join_ref(&mut self) -> Option<T> {
+        let handle = self.0.as_mut()?;
+        let joined = handle.await.ok();
         self.0 = None;
+        joined
+    }
+
+    /// Await the guarded task and return its output, or `None` when the task
+    /// was aborted or panicked before completing.
+    async fn finish(mut self) -> Option<T> {
+        self.join_ref().await
     }
 }
 
-impl Drop for AbortOnDrop {
+impl<T> Drop for AbortOnDrop<T> {
     fn drop(&mut self) {
         if let Some(handle) = self.0.take() {
             handle.abort();
@@ -2800,55 +2856,213 @@ fn approval_inline_keyboard(call_id: &str) -> Option<InlineKeyboardMarkup> {
     InlineKeyboardMarkup::new(vec![buttons]).ok()
 }
 
+#[cfg(test)]
 async fn forward_telegram_approvals(
     adapter: Arc<TelegramAdapter>,
     broker: Arc<GatewayApprovalBroker>,
     session_id: SessionId,
     chat_id: String,
     message_thread_id: Option<i64>,
-    mut events: mpsc::Receiver<AgentEvent>,
+    events: mpsc::Receiver<AgentEvent>,
 ) {
-    while let Some(event) = events.recv().await {
-        if let AgentEvent::ApprovalRequested {
-            call_id,
-            tool,
-            command_preview,
-            reason,
-            ..
-        } = event
-        {
-            broker.associate_call_id(&call_id, session_id.as_str());
-            let message = format!(
-                "Approval required for {tool}.\n{reason}\n{command_preview}\n\n/approve {call_id}\n/deny {call_id}"
+    forward_telegram_events(
+        adapter,
+        broker,
+        session_id,
+        chat_id,
+        message_thread_id,
+        events,
+        None,
+    )
+    .await;
+}
+
+fn spawn_draft_update(
+    adapter: &Arc<TelegramAdapter>,
+    chat_id: &str,
+    session_id: &SessionId,
+    mut streamer: TelegramDraftStreamer,
+    snapshot: String,
+) -> AbortOnDrop<TelegramDraftStreamer> {
+    let adapter = Arc::clone(adapter);
+    let chat_id = chat_id.to_owned();
+    let session_id = session_id.clone();
+    AbortOnDrop::new(tokio::spawn(async move {
+        if let Err(error) = streamer.update(&adapter, &snapshot).await {
+            tracing::warn!(
+                error = %format_safe_log_error(&error),
+                chat_id = %chat_id,
+                session_id = session_id.as_str(),
+                "Telegram draft preview update failed"
             );
-            let keyboard = approval_inline_keyboard(&call_id);
-            let delivery = if let Some(keyboard) = keyboard
-                .as_ref()
-                .filter(|_| message.chars().count() <= 4_096)
-            {
-                adapter
-                    .send_plain_message(&chat_id, &message, message_thread_id, Some(keyboard))
-                    .await
-            } else {
-                adapter
-                    .send_chunked_in_thread(&chat_id, &message, message_thread_id)
-                    .await
-            };
-            if let Err(error) = delivery {
-                tracing::warn!(
-                    error = %format_safe_log_error(&error),
-                    chat_id = %chat_id,
-                    session_id = session_id.as_str(),
-                    call_id = %crate::server::sanitize_audit_identifier(&call_id),
-                    "failed to deliver Telegram approval prompt; denying pending approval fail-closed"
-                );
-                if !broker.respond_for_session(session_id.as_str(), &call_id, ApprovalChoice::Deny)
-                {
-                    let _ = broker.deny_for_session(session_id.as_str());
+        }
+        streamer
+    }))
+}
+
+async fn join_in_flight(
+    in_flight: &mut Option<AbortOnDrop<TelegramDraftStreamer>>,
+) -> Option<TelegramDraftStreamer> {
+    match in_flight.as_mut() {
+        Some(handle) => handle.join_ref().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Forward turn events to Telegram, optionally streaming draft previews.
+///
+/// Approval prompts are delivered exactly as `forward_telegram_approvals`
+/// does, including fail-closed denial when delivery fails. When `draft` is
+/// present, `TextDelta` fragments accumulate into a byte-bounded buffer and
+/// drive at most one in-flight [`TelegramDraftStreamer`] preview task off the
+/// event loop so slow draft edits or HTTP 429 backoff never head-of-line block
+/// approval prompts or overflow the bounded event channel. `ReasoningDelta`
+/// and every other variant are ignored so chain-of-thought never leaks into
+/// chats, and a sealed reply segment restarts the buffer so a follow-up
+/// segment previews fresh. Transient draft errors are logged and skipped so
+/// the turn stays alive. Any single in-flight draft task is awaited and its
+/// streamer is returned for finalization once the event channel closes.
+async fn forward_telegram_events(
+    adapter: Arc<TelegramAdapter>,
+    broker: Arc<GatewayApprovalBroker>,
+    session_id: SessionId,
+    chat_id: String,
+    message_thread_id: Option<i64>,
+    mut events: mpsc::Receiver<AgentEvent>,
+    mut draft: Option<TelegramDraftStreamer>,
+) -> Option<TelegramDraftStreamer> {
+    let mut in_flight: Option<AbortOnDrop<TelegramDraftStreamer>> = None;
+    let mut draft_buffer = String::new();
+    let mut dirty = false;
+    let mut draft_enabled = draft.is_some();
+
+    loop {
+        tokio::select! {
+            biased;
+            maybe_event = events.recv() => {
+                let Some(event) = maybe_event else {
+                    break;
+                };
+                match event {
+                    AgentEvent::ApprovalRequested {
+                        call_id,
+                        tool,
+                        command_preview,
+                        reason,
+                        ..
+                    } => {
+                        broker.associate_call_id(&call_id, session_id.as_str());
+                        let message = format!(
+                            "Approval required for {tool}.\n{reason}\n{command_preview}\n\n/approve {call_id}\n/deny {call_id}"
+                        );
+                        let keyboard = approval_inline_keyboard(&call_id);
+                        let delivery = if let Some(keyboard) = keyboard
+                            .as_ref()
+                            .filter(|_| message.chars().count() <= 4_096)
+                        {
+                            adapter
+                                .send_plain_message(
+                                    &chat_id,
+                                    &message,
+                                    message_thread_id,
+                                    Some(keyboard),
+                                )
+                                .await
+                        } else {
+                            adapter
+                                .send_chunked_in_thread(&chat_id, &message, message_thread_id)
+                                .await
+                        };
+                        if let Err(error) = delivery {
+                            tracing::warn!(
+                                error = %format_safe_log_error(&error),
+                                chat_id = %chat_id,
+                                session_id = session_id.as_str(),
+                                call_id = %crate::server::sanitize_audit_identifier(&call_id),
+                                "failed to deliver Telegram approval prompt; denying pending approval fail-closed"
+                            );
+                            if !broker.respond_for_session(
+                                session_id.as_str(),
+                                &call_id,
+                                ApprovalChoice::Deny,
+                            ) {
+                                let _ = broker.deny_for_session(session_id.as_str());
+                            }
+                        }
+                    }
+                    AgentEvent::TextDelta { delta } if draft_enabled => {
+                        let before = draft_buffer.len();
+                        append_bounded_utf8(
+                            &mut draft_buffer,
+                            &delta,
+                            MAX_TELEGRAM_DRAFT_BUFFER_BYTES,
+                        );
+                        if draft_buffer.len() > before {
+                            dirty = true;
+                            if let Some(streamer) = draft.take() {
+                                dirty = false;
+                                in_flight = Some(spawn_draft_update(
+                                    &adapter,
+                                    &chat_id,
+                                    &session_id,
+                                    streamer,
+                                    draft_buffer.clone(),
+                                ));
+                            }
+                        }
+                    }
+                    AgentEvent::ReplySegmentSealed { .. } if draft_enabled => {
+                        draft_buffer.clear();
+                        dirty = false;
+                    }
+                    // Reasoning deltas and every other variant never reach Telegram.
+                    _ => {}
+                }
+            }
+            completed = join_in_flight(&mut in_flight), if in_flight.is_some() => {
+                in_flight = None;
+                if let Some(streamer) = completed {
+                    if dirty {
+                        dirty = false;
+                        in_flight = Some(spawn_draft_update(
+                            &adapter,
+                            &chat_id,
+                            &session_id,
+                            streamer,
+                            draft_buffer.clone(),
+                        ));
+                    } else {
+                        draft = Some(streamer);
+                    }
+                } else {
+                    // Spawned task panicked or was aborted; disable further draft previews.
+                    draft_enabled = false;
+                    dirty = false;
                 }
             }
         }
     }
+
+    if let Some(pending) = in_flight.take() {
+        draft = pending.finish().await;
+    }
+    draft
+}
+
+/// Append `delta` to `buffer` without growing it past `max_bytes` bytes.
+///
+/// Truncation walks back to a UTF-8 character boundary so multi-byte
+/// characters are never split and the append never panics.
+fn append_bounded_utf8(buffer: &mut String, delta: &str, max_bytes: usize) {
+    let budget = max_bytes.saturating_sub(buffer.len());
+    if budget == 0 {
+        return;
+    }
+    let mut end = delta.len().min(budget);
+    while end > 0 && !delta.is_char_boundary(end) {
+        end -= 1;
+    }
+    buffer.push_str(&delta[..end]);
 }
 
 fn has_valid_message_ids(message: &TelegramIncomingMessage, sender_id: i64) -> bool {
@@ -2896,7 +3110,7 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 
     use axum::body::Body;
     use axum::extract::{Path, State};
@@ -3029,6 +3243,7 @@ mod tests {
         send_message_failures: Arc<AtomicUsize>,
         api_error_description: Arc<Mutex<Option<String>>>,
         before_get_updates: Arc<Mutex<Option<BeforeGetUpdates>>>,
+        next_message_id: Arc<AtomicI64>,
     }
 
     impl MockApi {
@@ -3110,6 +3325,11 @@ mod tests {
                 .unwrap()
                 .pop_front()
                 .unwrap_or_else(|| json!([]))
+        } else if matches!(method.as_str(), "sendMessage" | "editMessageText") {
+            // Draft streaming needs Telegram's message identifiers on sends
+            // and edits; other methods discard the result body. The counter is
+            // incremented before reporting so identifiers stay positive.
+            json!({ "message_id": api.next_message_id.fetch_add(1, Ordering::SeqCst) + 1 })
         } else {
             json!({})
         };
@@ -3368,6 +3588,57 @@ mod tests {
                 content: prompt.to_owned(),
                 usage: hermes_core::TokenUsage::default(),
             })
+        }
+    }
+
+    /// Emits one streamed draft fragment, then finishes with a final reply.
+    struct StreamingDraftAgent;
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for StreamingDraftAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            events: Option<crate::server::EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            if let Some(events) = events {
+                let _ = events
+                    .send(AgentEvent::TextDelta {
+                        delta: "partial".to_owned(),
+                    })
+                    .await;
+            }
+            Ok(crate::server::TurnOutput {
+                content: "final reply".to_owned(),
+                usage: hermes_core::TokenUsage::default(),
+            })
+        }
+    }
+
+    /// Emits one streamed draft fragment, then fails the turn.
+    struct FailingDraftAgent;
+
+    #[async_trait::async_trait]
+    impl GatewayAgent for FailingDraftAgent {
+        async fn execute_turn(
+            &self,
+            _session_id: &SessionId,
+            _prompt: &str,
+            events: Option<crate::server::EventSender>,
+            _cancel: watch::Receiver<bool>,
+        ) -> HermesResult<crate::server::TurnOutput> {
+            if let Some(events) = events {
+                let _ = events
+                    .send(AgentEvent::TextDelta {
+                        delta: "partial work".to_owned(),
+                    })
+                    .await;
+            }
+            Err(HermesError::Provider(
+                "scripted turn failure for draft fallback".to_owned(),
+            ))
         }
     }
 
@@ -6069,6 +6340,336 @@ mod tests {
             .map(|(_, payload)| payload)
             .unwrap();
         assert_eq!(payload["parse_mode"], "HTML");
+    }
+
+    #[test]
+    fn append_bounded_utf8_preserves_char_boundaries_and_caps_bytes() {
+        let mut buffer = String::new();
+        append_bounded_utf8(&mut buffer, "héllo", 6);
+        assert_eq!(buffer, "héllo");
+
+        // A four-byte emoji never splits: the six-byte budget keeps only one.
+        let mut emoji = String::new();
+        append_bounded_utf8(&mut emoji, "😀😀", 6);
+        assert_eq!(emoji, "😀");
+
+        // An existing buffer consumes the byte budget first.
+        let mut partial = String::from("ab");
+        append_bounded_utf8(&mut partial, "c😀", 3);
+        assert_eq!(partial, "abc");
+
+        let mut exhausted = String::from("xyz");
+        append_bounded_utf8(&mut exhausted, "more", 3);
+        assert_eq!(exhausted, "xyz");
+
+        let mut zero = String::new();
+        append_bounded_utf8(&mut zero, "text", 0);
+        assert_eq!(zero.len(), 0);
+    }
+
+    #[test]
+    fn streaming_drafts_config_defaults_off_and_builder_round_trips() {
+        let config = TelegramPollerConfig::default();
+        assert!(!config.streaming_drafts);
+        let enabled = config.with_streaming_drafts(true);
+        assert!(enabled.streaming_drafts);
+        assert!(!enabled.with_streaming_drafts(false).streaming_drafts);
+    }
+
+    #[tokio::test]
+    async fn forward_telegram_events_streams_drafts_and_keeps_approvals() {
+        let fixture = Fixture::new("42", "").await;
+        let streamer = TelegramDraftStreamer::new("42", None)
+            .unwrap()
+            .with_min_interval(Duration::ZERO);
+        let (tx, rx) = mpsc::channel(16);
+        let forwarder = tokio::spawn(forward_telegram_events(
+            Arc::clone(&fixture.adapter),
+            Arc::clone(&fixture.broker),
+            SessionId("telegram-42".to_owned()),
+            "42".to_owned(),
+            None,
+            rx,
+            Some(streamer),
+        ));
+        tx.send(AgentEvent::TextDelta {
+            delta: "Hello ".to_owned(),
+        })
+        .await
+        .unwrap();
+        tx.send(AgentEvent::ReasoningDelta {
+            delta: "secret reasoning".to_owned(),
+        })
+        .await
+        .unwrap();
+        tx.send(AgentEvent::ApprovalRequested {
+            call_id: "call-1".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "echo hi".to_owned(),
+            reason: "test".to_owned(),
+            risk: "high".to_owned(),
+        })
+        .await
+        .unwrap();
+        tx.send(AgentEvent::ReplySegmentSealed {
+            session_id: SessionId("telegram-42".to_owned()),
+            next_segment: 1,
+        })
+        .await
+        .unwrap();
+        tx.send(AgentEvent::TextDelta {
+            delta: "world".to_owned(),
+        })
+        .await
+        .unwrap();
+        // Keep `tx` open until the single in-flight background draft task finishes
+        // flushing the coalesced post-seal preview, then close to reclaim `streamer`.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let edited = fixture
+                    .api
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|(method, _)| method == "editMessageText");
+                if edited {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("coalesced draft edit did not flush in time");
+        drop(tx);
+        let streamer = forwarder.await.unwrap().unwrap();
+        assert!(streamer.message_id().is_some());
+
+        let calls = fixture.api.calls.lock().unwrap().clone();
+        let serialized: Vec<String> = calls
+            .iter()
+            .map(|(_, payload)| payload.to_string())
+            .collect();
+        assert!(
+            serialized
+                .iter()
+                .all(|body| !body.contains("secret reasoning")),
+            "reasoning leaked into Telegram: {serialized:?}"
+        );
+        let edits: Vec<&Value> = calls
+            .iter()
+            .filter(|(method, _)| method == "editMessageText")
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(edits.len(), 1);
+        assert_eq!(edits[0]["text"], "world");
+        assert!(calls.iter().any(|(method, payload)| {
+            method == "sendMessage"
+                && payload["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("Hello"))
+        }));
+        assert!(calls.iter().any(|(method, payload)| {
+            method == "sendMessage"
+                && payload["text"]
+                    .as_str()
+                    .is_some_and(|text| text.starts_with("Approval required"))
+        }));
+    }
+
+    #[tokio::test]
+    async fn streaming_drafts_finalize_in_place_without_duplicate_reply() {
+        let mut fixture = Fixture::new("42", "").await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .streaming_drafts = true;
+        fixture
+            .poller
+            .process_update(&update(1, 42, 42, "hello"))
+            .await
+            .unwrap();
+        let calls = fixture.api.calls.lock().unwrap().clone();
+        let replies: Vec<&Value> = calls
+            .iter()
+            .filter(|(method, payload)| {
+                method == "sendMessage" && payload["text"] == "mock agent reply"
+            })
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(replies.len(), 1, "draft must not be duplicated: {calls:?}");
+        assert_eq!(replies[0]["parse_mode"], "HTML");
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(method, _)| method == "editMessageText")
+                .count(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn streaming_drafts_edit_partial_in_place_on_ok_turn() {
+        let mut fixture = Fixture::with_agent("42", "", Arc::new(StreamingDraftAgent)).await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .streaming_drafts = true;
+        fixture
+            .poller
+            .process_update(&update(1, 42, 42, "hello"))
+            .await
+            .unwrap();
+        let calls = fixture.api.calls.lock().unwrap().clone();
+        let sends: Vec<&Value> = calls
+            .iter()
+            .filter(|(method, _)| method == "sendMessage")
+            .map(|(_, payload)| payload)
+            .collect();
+        let edits: Vec<&Value> = calls
+            .iter()
+            .filter(|(method, _)| method == "editMessageText")
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(sends.len(), 1, "expected 1 sendMessage: {calls:?}");
+        assert_eq!(sends[0]["text"], "partial");
+        assert_eq!(edits.len(), 1, "expected 1 editMessageText: {calls:?}");
+        assert_eq!(edits[0]["text"], "final reply");
+        assert_eq!(
+            sends
+                .iter()
+                .filter(|payload| payload["text"] == "final reply")
+                .count(),
+            0
+        );
+    }
+
+    #[derive(Clone, Default)]
+    struct StalledDraftApi {
+        draft_started: Arc<tokio::sync::Notify>,
+        release_draft: Arc<tokio::sync::Notify>,
+        approval_delivered: Arc<tokio::sync::Notify>,
+    }
+
+    async fn stalled_draft_handler(
+        State(state): State<StalledDraftApi>,
+        Path((_token, method)): Path<(String, String)>,
+        Json(payload): Json<Value>,
+    ) -> Response {
+        let text = payload["text"].as_str().unwrap_or_default();
+        let message_id = if method == "sendMessage" && !text.starts_with("Approval required") {
+            state.draft_started.notify_one();
+            state.release_draft.notified().await;
+            77
+        } else {
+            if method == "sendMessage" && text.starts_with("Approval required") {
+                state.approval_delivered.notify_one();
+            }
+            78
+        };
+        Json(json!({ "ok": true, "result": { "message_id": message_id } })).into_response()
+    }
+
+    #[tokio::test]
+    async fn forward_telegram_events_delivers_approval_while_draft_update_is_stalled() {
+        let api = StalledDraftApi::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(stalled_draft_handler))
+            .with_state(api.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let adapter = Arc::new(
+            TelegramAdapter::with_loopback_api_base(TEST_TOKEN, base, "unused-adapter-gate")
+                .unwrap(),
+        );
+        let broker = Arc::new(GatewayApprovalBroker::new());
+        let streamer = TelegramDraftStreamer::new("42", None)
+            .unwrap()
+            .with_min_interval(Duration::ZERO);
+        let (tx, rx) = mpsc::channel(16);
+        let forwarder = tokio::spawn(forward_telegram_events(
+            adapter,
+            broker,
+            SessionId("telegram-42".to_owned()),
+            "42".to_owned(),
+            None,
+            rx,
+            Some(streamer),
+        ));
+
+        tx.send(AgentEvent::TextDelta {
+            delta: "slow draft".to_owned(),
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), api.draft_started.notified())
+            .await
+            .expect("draft sendMessage did not start");
+
+        tx.send(AgentEvent::ApprovalRequested {
+            call_id: "call-urgent".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "echo ok".to_owned(),
+            reason: "needs review".to_owned(),
+            risk: "high".to_owned(),
+        })
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(2), api.approval_delivered.notified())
+            .await
+            .expect("approval prompt was blocked by stalled draft update");
+        assert!(!forwarder.is_finished());
+
+        api.release_draft.notify_one();
+        drop(tx);
+        let returned = tokio::time::timeout(Duration::from_secs(2), forwarder)
+            .await
+            .expect("forwarder did not finish after releasing draft")
+            .unwrap()
+            .expect("streamer should be recovered");
+        assert_eq!(returned.message_id(), Some(77));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn streaming_drafts_replace_failed_turn_with_failure_notice() {
+        let mut fixture = Fixture::with_agent("42", "", Arc::new(FailingDraftAgent)).await;
+        Arc::get_mut(&mut fixture.poller)
+            .unwrap()
+            .config
+            .streaming_drafts = true;
+        fixture
+            .poller
+            .process_update(&update(1, 42, 42, "hello"))
+            .await
+            .unwrap();
+        let calls = fixture.api.calls.lock().unwrap().clone();
+        assert!(calls.iter().any(|(method, payload)| {
+            method == "sendMessage" && payload["text"] == "partial work"
+        }));
+        let edits: Vec<&Value> = calls
+            .iter()
+            .filter(|(method, _)| method == "editMessageText")
+            .map(|(_, payload)| payload)
+            .collect();
+        assert_eq!(
+            edits.len(),
+            1,
+            "draft must be finalized exactly once: {calls:?}"
+        );
+        assert_eq!(edits[0]["text"], FAILURE_NOTICE);
+        assert_eq!(
+            calls
+                .iter()
+                .filter(|(method, payload)| {
+                    method == "sendMessage" && payload["text"] == FAILURE_NOTICE
+                })
+                .count(),
+            0
+        );
     }
 
     #[tokio::test]

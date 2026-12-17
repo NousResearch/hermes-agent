@@ -2531,8 +2531,8 @@ requires-dist = [
     { name = "sherpa-onnx-core", marker = "extra == 'wake-sherpa'", specifier = "==1.13.8" },
     { name = "slack-bolt", marker = "extra == 'messaging'", specifier = "==1.31.1" },
     { name = "slack-bolt", marker = "extra == 'slack'", specifier = "==1.31.1" },
-    { name = "slack-sdk", marker = "extra == 'messaging'", specifier = "==3.45.0" },
-    { name = "slack-sdk", marker = "extra == 'slack'", specifier = "==3.45.0" },
+    { name = "slack-sdk", marker = "extra == 'messaging'", specifier = "==3.51.0" },
+    { name = "slack-sdk", marker = "extra == 'slack'", specifier = "==3.51.0" },
     { name = "snowballstemmer", marker = "python_full_version >= '3.14'", specifier = "==3.1.1" },
     { name = "sounddevice", marker = "extra == 'audio-io'", specifier = "==0.5.6" },
     { name = "sounddevice", marker = "extra == 'voice'", specifier = "==0.5.6" },
@@ -6243,11 +6243,11 @@ wheels = [
 
 [[package]]
 name = "slack-sdk"
-version = "3.45.0"
+version = "3.51.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/24/74/a4b30685bc76846b70baa9edaa45ba577ce5a28fc9e474b51524bb2aa932/slack_sdk-3.45.0.tar.gz", hash = "sha256:1ab794452f238b59db0d8a4d346263d65190288add53ec67a05751d8e7402486", size = 259739, upload-time = "2026-10-01T22:24:56.998Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1f/a8/bacb6da1f3e05387cc90ce76f0f45c7274553c890757cc6f8584aa121586/slack_sdk-3.51.0.tar.gz", hash = "sha256:6c63e6e00ef08df3afcf5b64f092a3311d83bd3d64d1bb8f13e4dfe6c515a7b9", size = 298071, upload-time = "2026-12-11T04:55:49.377Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/af/58/d54e4564946a9a3276f3de2905d18b66977977d4ba0fd7d11164df3c73cb/slack_sdk-3.45.0-py2.py3-none-any.whl", hash = "sha256:6356d4486d1a3ad156462c5544ab1b9c076ff426a250495c08f51b7ad71eb8fb", size = 322681, upload-time = "2026-10-01T22:24:55.133Z" },
+    { url = "https://files.pythonhosted.org/packages/c9/92/b71098893e6751231de9c6ea312135987be6d0d3d67a88247ece69c7f509/slack_sdk-3.51.0-py3-none-any.whl", hash = "sha256:f40ce872d64d13dfa260b12f9cd0f762ad90504f358ed4acab6f61683f9ab5b5", size = 356453, upload-time = "2026-12-11T04:55:47.378Z" },
 ]
 
 [[package]]

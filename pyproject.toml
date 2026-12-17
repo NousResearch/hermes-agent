@@ -282,11 +282,11 @@ messaging = [
   "aiohttp==3.14.5",
   "brotlicffi==1.2.1.0",
   "slack-bolt==1.31.1",
-  "slack-sdk==3.45.0",
+  "slack-sdk==3.51.0",
   "qrcode==7.4.2",
 ] # aiohttp 3.14.5: prior CVEs + GHSA-9xw5-w5jj-pvcg/GHSA-2g87-pp6c-29x5/GHSA-5wr8-gcqf-gqf3 family
 cron = [] # croniter is now a core dependency; this extra kept for back-compat
-slack = ["slack-bolt==1.31.1", "slack-sdk==3.45.0", "aiohttp==3.14.5"]
+slack = ["slack-bolt==1.31.1", "slack-sdk==3.51.0", "aiohttp==3.14.5"]
 # Matrix gateway deps. The adapter runs fine on plain `mautrix` and degrades
 # gracefully without it (import stubs). `mautrix[encryption]` pulls
 # `python-olm`, whose vendored libolm (archived 2023) cannot build on Windows or

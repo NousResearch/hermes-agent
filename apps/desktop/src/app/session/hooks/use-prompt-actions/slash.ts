@@ -524,10 +524,14 @@ export function useSlashCommand(deps: SlashCommandDeps) {
        *  `attachments` (`[]` when every file is an `@file:` ref) so the gateway refuses them for any other
        *  command; that refusal returns false, having run and rendered nothing. */
       async function runAttachedFork(
-        { name, arg }: SlashActionCtx,
-        resolved: NonNullable<Awaited<ReturnType<typeof withSlashOutput>>>,
-        probe = false
+        ctx: SlashActionCtx,
+        resolved: NonNullable<Awaited<ReturnType<typeof withSlashOutput>>>
       ): Promise<boolean> {
+        const probe = !isAttachedFork(ctx)
+        if (probe && !mayAliasAttachedFork(ctx)) {
+          return false
+        }
+        const { name, arg } = ctx
         const { sessionId, storedSessionId, render: renderSlashOutput } = resolved
         try {
           const fork = await prepareSlashMessage(arg, sessionId, storedSessionId, requestGateway)
@@ -724,13 +728,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
         }
 
-        if (isAttachedFork(ctx)) {
-          await runAttachedFork(ctx, resolved)
-
-          return
-        }
-
-        if (mayAliasAttachedFork(ctx) && (await runAttachedFork(ctx, resolved, true))) {
+        if (await runAttachedFork(ctx, resolved)) {
           return
         }
 

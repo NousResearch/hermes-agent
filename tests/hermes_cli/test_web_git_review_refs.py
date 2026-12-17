@@ -161,7 +161,8 @@ def _signed_in() -> TestClient:
 @pytest.mark.parametrize("site", ["cross-site", "same-site"])
 def test_cookie_review_reads_from_another_page_are_refused(password_gate, repo, marker, site):
     client = _signed_in()
-    for route, params in _option_requests(repo, marker):
+    target = ("/api/git/review/resolve-target", {"path": str(repo), "ref": "HEAD"})
+    for route, params in [*_option_requests(repo, marker), target]:
         resp = client.get(route, params=params, headers={"Sec-Fetch-Site": site, "Sec-Fetch-Mode": "navigate"})
         assert resp.status_code == 403, (route, resp.text)
     assert marker.read_text(encoding="utf-8") == MARKER
@@ -175,6 +176,8 @@ def test_cookie_review_reads_from_another_page_are_refused(password_gate, repo, 
 def test_cookie_review_reads_from_own_page_are_served(password_gate, repo, headers):
     client = _signed_in()
     head = _git(repo, "rev-parse", "HEAD")
+    resolved = client.get("/api/git/review/resolve-target", params={"path": str(repo), "ref": "HEAD"}, headers=headers)
+    assert resolved.status_code == 200, resolved.text
     resp = client.get("/api/git/review/list", params={"path": str(repo), "scope": "lastTurn", "base": head},
                       headers=headers)
     assert resp.status_code == 200, resp.text

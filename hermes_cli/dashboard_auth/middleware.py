@@ -96,7 +96,9 @@ _OTHER_PAGE_WRITE_DETAIL = "Cookie-authenticated writes must come from this dash
 _OTHER_PAGE_FETCH_SITES = frozenset({"same-site", "cross-site"})
 #: GET routes that run git with revisions taken from the query string: a cookie request to them
 #: that the browser says another page made is refused like a write.
-_OTHER_PAGE_REFUSED_READS = frozenset({"/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse"})
+_OTHER_PAGE_REFUSED_READS = frozenset({
+    "/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse", "/api/git/review/resolve-target",
+})
 
 
 def _own_origin_writes(request: Request) -> bool:

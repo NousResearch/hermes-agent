@@ -16,6 +16,7 @@ import { hostHas } from '@/lib/host-capabilities'
 import { Archive, ArchiveOff, FolderOpen, Loader2, Trash2 } from '@/lib/icons'
 import { purgeInFlightTurnJournals } from '@/lib/inflight-turn-journal'
 import { formatCombo } from '@/lib/keybinds/combo'
+import { forgetArchivedSession } from '@/store/archive-undo'
 import { confirm } from '@/store/confirm'
 import { bindingsFor } from '@/store/keybinds'
 import { $sessionsChangeTick } from '@/store/live-sync'
@@ -212,6 +213,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       try {
         await setSessionArchived(session.id, false, sessionOwnerRouteFromRow(session) ?? session.profile)
+        forgetArchivedSession(session.id, session)
         removeLocalSession(rowKey)
         // Surface it again in the sidebar without waiting for a full refresh, and
         // lift any optimistic eviction so the grouped tree shows it again too.
@@ -245,6 +247,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
 
       try {
         await deleteSession(session.id, sessionOwnerRouteFromRow(session) ?? session.profile)
+        forgetArchivedSession(session.id, session)
         // Permanent delete bypasses removeSession, so retire the persisted
         // unread state here too rather than leaving it to rot.
         forgetSessionUnread([session.id, session._lineage_root_id], session.profile)

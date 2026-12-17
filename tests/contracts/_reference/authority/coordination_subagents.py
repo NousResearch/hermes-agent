@@ -48,6 +48,10 @@ def _stored(document: Mapping[str, Any]) -> dict[str, Any]:
     return value
 
 
+def _mark_cancel(row: dict[str, Any], state: SubagentState, note: str) -> None:
+    row["document"]["auto_cancel"] = {"state": state.value, "note": note}
+
+
 def _owed(row: Mapping[str, Any]) -> bool:
     return bool(row["document"].get("auto_promised")) and row["document"].get("auto_gave_up") is None
 
@@ -154,8 +158,18 @@ class SubagentRecords:
     def _upsert(self, subagent_id: str, write: SubagentWrite, now: float) -> None:
         document = {k: v for k, v in _stored(write.document).items() if k not in _RUN_ONLY}
         previous = self._row(subagent_id)
+        state = S(write.state)
+        pinned = bool(write.pinned)
+        if previous is not None and (cancel := previous["document"].get("auto_cancel")):
+            if state == S.RUNNING:
+                document["auto_cancel"] = cancel
+            elif state == S.RESUMABLE:
+                state = S(cancel["state"])
+                pinned = pinned and state != S.STOPPED
+                document.pop("auto_gave_up", None)
+                document.update(auto_promised=False, auto_note=cancel["note"])
         self._subagents()[subagent_id] = {
-            "subagent_id": subagent_id, "state": S(write.state).value, "pinned": bool(write.pinned), "stop_cause": write.stop_cause,
+            "subagent_id": subagent_id, "state": state.value, "pinned": pinned, "stop_cause": write.stop_cause,
             "owner_pid": write.owner_pid, "owner_started_at": write.owner_started_at, "document": document,
             "created_at": previous["created_at"] if previous is not None else now, "updated_at": now, "expires_at": write.expires_at}
 
@@ -297,7 +311,7 @@ class SubagentRecords:
         row = self._row(subagent_id)
         if row is None or row["state"] != S.CLAIMED or row["document"].get("auto_claim") is not None:
             return False
-        row["document"]["auto_cancel"] = {"state": S(state).value, "note": note}
+        _mark_cancel(row, S(state), note)
         row["updated_at"] = time.time() if now is None else now
         return True
 
@@ -326,11 +340,16 @@ class SubagentRecords:
             return f"{AUTO_RESUME_CANCELLED}: {reason}"
         return None
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
         row = self._row(subagent_id)
-        if row is None:
+        if (row is None or row["owner_pid"] != owner_pid or row["document"].get("auto_last_at") != claimed_at
+                or row["document"].get("auto_attempts") != attempts + 1):
             return
         document = row["document"]
+        if not _unstarted_auto_claim(row):
+            if kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT) and row["state"] in (S.STOPPED, S.SUPERSEDED):
+                document["auto_attempts"] = attempts
+            return
         if kind == AutoRefusal.CANCELLED:
             document["auto_attempts"] = attempts
         elif kind == AutoRefusal.TRANSIENT:
@@ -338,8 +357,7 @@ class SubagentRecords:
         else:
             document.update(auto_off=note, auto_note=note)
         document.pop("auto_claim", None)
-        if row["state"] == S.CLAIMED and row["owner_pid"] == owner_pid:
-            row["state"] = S.RESUMABLE.value
+        row["state"] = S.RESUMABLE.value
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = time.time() if now is None else now
@@ -380,6 +398,15 @@ class SubagentRecords:
         if not selectors:
             return 0
         units = {row["delegation_id"] for row in self._table("async_delegations").values() if any(row[column] == value for column, value in selectors)}
+        for row in self._subagents().values():
+            unit = row["document"].get("unit_id")
+            if unit not in units:
+                continue
+            delegation = self._table("async_delegations")[unit]
+            if delegation["state"] == "running":
+                delegation["delivery_state"] = "dropped"
+            if row["state"] == S.RUNNING and row["document"].get("auto_cancel") is None:
+                _mark_cancel(row, S.SUPERSEDED, note)
         rows = [row for row in self._subagents().values()
                 if row["state"] == S.CLAIMED or (row["state"] == S.RESUMABLE and (not promised_only or _owed(row))) or (row["state"] == S.EXPIRED and _owed(row))]
         now, moved = time.time(), 0

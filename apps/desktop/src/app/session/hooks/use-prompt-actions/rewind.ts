@@ -25,12 +25,13 @@ import {
   hasUnresolvedToolCall,
   textPart
 } from '@/lib/chat-messages'
-import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import { readDesktopFileDataUrl, readDesktopFileDataUrlLocalFirst } from '@/lib/desktop-fs'
 import type { ComposerAttachment } from '@/store/composer'
 import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
+import { localResendPaths, resendableRefs } from './resend-refs'
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
@@ -311,7 +312,8 @@ async function uploadRetryImages(
   requestGateway: RequestGateway,
   sessionId: string,
   storedSessionId: null | string | undefined,
-  paths: readonly string[]
+  paths: readonly string[],
+  localPaths: ReadonlySet<string> = new Set()
 ): Promise<{ mime: string; path: string }[]> {
   if (!paths.length) {
     return []
@@ -333,8 +335,11 @@ async function uploadRetryImages(
     const label = path.split(/[\\/]/).pop() || path
     // A remote canonical owner stages bytes over HTTP: read through the session's
     // own FS route (local bridge or `/api/fs/read-data-url`) instead of assuming
-    // this client can see the path.
-    const previewUrl = await readDesktopFileDataUrl(path, { owner, sessionId })
+    // this client can see the path. A dropped file whose upload never staged it is
+    // on this machine: read it here first.
+    const previewUrl = localPaths.has(path)
+      ? await readDesktopFileDataUrlLocalFirst(path)
+      : await readDesktopFileDataUrl(path, { owner, sessionId })
     const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
     const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
 
@@ -449,9 +454,9 @@ export async function runRewindSubmit(
   // `attachments`; legacy stages into its pending-image queue and references it
   // inline. `legacyWire` also flips if a real legacy peer rejects the canonical
   // fields at admission (version skew), so the retry matches its contract.
-  const allRefs = attachmentRefs ?? []
+  const allRefs = resendableRefs(attachmentRefs)
   const fileRefs = allRefs.filter(ref => !ref.startsWith('@image:'))
-  const imagePaths = retryImagePaths(attachmentRefs)
+  const imagePaths = retryImagePaths(allRefs)
   const hasImages = allRefs.some(ref => ref.startsWith('@image:'))
   let legacyWire = !serverOwnsComposerQueue(recovery?.storedSessionId ?? sessionId)
   let canonicalImagesStaged = false
@@ -479,7 +484,13 @@ export async function runRewindSubmit(
       return
     }
 
-    imageAttachments = await uploadRetryImages(requestGateway, targetId, recovery?.storedSessionId, imagePaths)
+    imageAttachments = await uploadRetryImages(
+      requestGateway,
+      targetId,
+      recovery?.storedSessionId,
+      imagePaths,
+      localResendPaths(attachmentRefs)
+    )
     canonicalImagesStaged = true
   }
 
@@ -942,6 +953,8 @@ export interface RestoreTarget {
 }
 
 export interface RestorePlan {
+  /** The turn's `@file:` / `@image:` refs, resent with its text (an image is staged again). */
+  attachmentRefs?: string[]
   sourceIndex: number
   /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
@@ -950,6 +963,10 @@ export interface RestorePlan {
   truncateMessageId?: string
   truncateRowId?: number
 }
+
+/** A re-run user turn's attachment refs, carried so the resend includes them. */
+const sourceAttachmentRefs = ({ attachmentRefs }: ChatMessage): { attachmentRefs?: string[] } =>
+  attachmentRefs?.length ? { attachmentRefs: [...attachmentRefs] } : {}
 
 /** Resolve the user turn to rewind to; throws with a user-facing reason. */
 export function planRestore(messages: ChatMessage[], messageId: string, target?: RestoreTarget): RestorePlan {
@@ -970,7 +987,8 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
   const sourceText = chatMessageText(source).trim()
   const text = (sourceText || target?.text?.trim() || '').trim()
 
-  if (!text) {
+  // An attachment-only turn (an image with no caption) restores by resending its attachments.
+  if (!text && !resendableRefs(source.attachmentRefs).length) {
     throw new Error('Cannot restore an empty message.')
   }
 
@@ -984,6 +1002,7 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
       : target.userOrdinal
 
   return {
+    ...sourceAttachmentRefs(source),
     sourceIndex,
     sourceText: sourceText || text,
     text,
@@ -998,6 +1017,8 @@ export function planRestore(messages: ChatMessage[], messageId: string, target?:
 // ---------------------------------------------------------------------------
 
 export interface EditPlan {
+  /** The edited turn's `@file:` / `@image:` refs: an edit changes the text, not the attachments. */
+  attachmentRefs?: string[]
   editedMessage: ChatMessage
   isFailedTurn: boolean
   sourceIndex: number
@@ -1014,7 +1035,7 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
   const sourceId = edited.sourceId || edited.parentId
   const text = appendText(edited)
 
-  if (!sourceId || !text || edited.role !== 'user') {
+  if (!sourceId || edited.role !== 'user') {
     return null
   }
 
@@ -1025,11 +1046,17 @@ export function planEdit(messages: ChatMessage[], edited: AppendMessage): EditPl
     return null
   }
 
+  // Clearing the text of a turn that carries attachments still resends them; with nothing to send it is no edit.
+  if (!text && !resendableRefs(source.attachmentRefs).length) {
+    return null
+  }
+
   // Failed turn: the optimistic user msg never reached the gateway, so a
   // truncate-by-ordinal would 422 — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, sourceIndex)
 
   return {
+    ...sourceAttachmentRefs(source),
     editedMessage: { ...source, parts: [textPart(text)] },
     isFailedTurn,
     sourceIndex,

@@ -136,3 +136,20 @@ test('explicit dispose kills the PTY and drops the session', async () => {
   assert.equal(write({}, session.id, 'echo hi'), false)
   assert.equal(dispose({}, session.id), false)
 })
+
+test.each(['write', 'resize'] as const)('%s returns false if the PTY closes before exit delivery', async operation => {
+  const { fake, session } = await startSession()
+  const invoke = handles.map.get(`hermes:terminal:${operation}`) as (
+    event: unknown,
+    id: string,
+    data: unknown
+  ) => boolean
+  const data = operation === 'write' ? 'hello' : { cols: 90, rows: 30 }
+
+  assert.equal(invoke({}, session.id, data), true)
+  fake.pty[operation].mockImplementationOnce(() => {
+    throw new Error('PTY closed')
+  })
+  assert.equal(invoke({}, session.id, data), false)
+  fireExit(fake, { exitCode: 0, signal: null })
+})

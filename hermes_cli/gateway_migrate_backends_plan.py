@@ -1,4 +1,4 @@
-"""Plan + preflight for ``hermes gateway migrate --backends --apply --dry-run``: which old backend would
+"""Plan + preflight for ``hermes gateway migrate --backends``: which old backend would
 move, to which address, what would be copied, and every reason it cannot happen. Changes nothing.
 
 The old backend (``hermes dashboard`` / ``hermes serve``) is found by the report's own detection
@@ -80,13 +80,15 @@ class BackendPlan:
     old_port: Optional[int] = None
     new_host: Optional[str] = None
     new_port: Optional[int] = None
-    keep_webapp: bool = False
     no_service: bool = False
     powershell: bool = False  # Windows: commands in messages are typed in PowerShell
     carry: dict[str, str] = field(default_factory=dict)  # VALUES: never printed; only the names are shown
     old_argv: list[str] = field(default_factory=list)  # the exact argv (in memory only; ``rec`` has it redacted)
     generate_secret: bool = False
     public_url: Optional[str] = None
+    prior_webapp: Optional[str] = None
+    nous_callback: Optional[str] = None
+    registration_action: Optional[str] = None
     auth_before: Optional[dict] = None
     gateway: dict = field(default_factory=dict)
     linger: Optional[bool] = None
@@ -125,9 +127,7 @@ class BackendPlan:
         return [first] + ([companion] if companion and companion != first else [])
 
     def config_writes(self) -> dict:
-        values: dict = {}
-        if not self.keep_webapp:
-            values.update({"webapp.enabled": True, "webapp.host": self.new_host, "webapp.port": self.new_port})
+        values: dict = {"webapp.enabled": True, "webapp.host": self.new_host, "webapp.port": self.new_port}
         if self.public_url:
             values["webapp.public_url"] = self.public_url
         return values
@@ -178,7 +178,7 @@ class BackendPlan:
             "home": self.home, "old_backend": self.rec or None,
             "old_address": format_address(self.old_host, self.old_port) if self.old_host is not None else None,
             "new_address": format_address(self.new_host, self.new_port) if self.new_host is not None else None,
-            "keep_webapp_address": self.keep_webapp,
+            "keep_webapp_address": False,
             "copy_env_keys": sorted(self.carry), "generate_secret": self.generate_secret,
             "public_url": self.public_url, "auth_before": self.auth_before, "gateway": self.gateway,
             "linger": self.linger, "webapp_bundle_missing": self.bundle_missing,
@@ -647,7 +647,7 @@ def public_url_steps(hermes: str, public_url) -> list[str]:
 
 def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optional[BackendItem], *, env_keys=(),
                  home: Optional[str] = None, no_service: bool = False, public_url=None,
-                 keep_address: bool = False, headless: bool = False) -> list[str]:
+                 headless: bool = False) -> list[str]:
     """The steps an operator runs by hand, in order, one shell line each (prose lines start with ``#``).
     Every ``hermes`` command names *home* (``-p PROFILE`` or ``HERMES_HOME=``).
 
@@ -694,9 +694,7 @@ def manual_steps(old_host: Optional[str], old_port: Optional[int], item: Optiona
                 f"# publish {port} on the gateway's container and restart it, so its gateway serves the address"]
     steps = ([f"{hermes} config set webapp.enabled true"] if headless
              else [f"{hermes} webapp --build-only", f"{hermes} config set webapp.enabled true"])
-    if keep_address:
-        pass  # --keep-webapp-address: the Webapp stays where webapp.host/webapp.port already put it
-    elif known:
+    if known:
         steps += [f"{hermes} config set webapp.host {old_host}", f"{hermes} config set webapp.port {old_port}"]
     else:
         steps.append(f"# set the old backend's address: {hermes} config set webapp.host HOST, then webapp.port PORT")
@@ -761,29 +759,29 @@ def _manual_public_url(plan: BackendPlan, host) -> None:
     if item is None:
         return
     env = _manual_launcher_env(item, _supervisor_kind(item, host), host)
-    if problem := resolve_public_url(host.effective_config(), backend_url_env(host, env))[1]:
-        plan.blockers.append(_url_blocker(problem))
+    _public_url(plan, host.effective_config(), backend_url_env(host, env))
     if blocker := launcher_template_blocker(host, env or None, *_env_line_names(item, host, from_unit=True)):
         plan.blockers.append(blocker)
 
 
-def _select(plan: BackendPlan, items: list[BackendItem], address, host) -> None:
+def _potential_owner(item: BackendItem) -> bool:
+    """A loaded launchd job or boot-enabled service can start even when it is idle."""
+    if item.supervisor in _NEVER_TOUCHED:
+        return False
+    return (item.running or item.supervisor not in ("systemd", "nix-systemd")
+            or item.state in ("enabled", "enabled-runtime", "linked", "linked-runtime", None))
+
+
+def _select(plan: BackendPlan, items: list[BackendItem], host) -> None:
     """Fill ``candidates`` / ``unsupported`` with this home's backends (Desktop-owned never)."""
-    mine = [i for i in items if i.supervisor not in _NEVER_TOUCHED and _for_this_home(i, host, plan)]
+    mine = [i for i in items if _potential_owner(i) and _for_this_home(i, host, plan)]
     for i in items:
         if i.running and i.this_home is None and i.supervisor not in _NEVER_TOUCHED:
             plan.notices.append(f"Skipped pid {i.pid}: its HERMES_HOME could not be read.")
-    if address is not None:
-        want = (_canonical(address[0]), address[1])
-        found = [_address_text(_address_of(i, host)) for i in mine]
-        mine = [i for i in mine if (a := _address_of(i, host)) is not None and _key(a) == want]
-        if not mine:
-            plan.blockers.append(f"No old backend of this home listens on {format_address(*address)}; "
-                                 f"found: {', '.join(found) or 'none'}.")
     if len(mine) > 1:
-        where = ", ".join(_address_text(_address_of(i, host)) for i in mine)
-        hint = "Pick one with --address HOST:PORT." if address is None else "The supplied address is not unique."
-        plan.blockers.append(f"More than one old backend serves this home ({where}). {hint}")
+        where = ", ".join(f"{i.unit or i.pid} ({_address_text(_address_of(i, host))})" for i in mine)
+        plan.blockers.append(f"More than one old backend serves this home: {where}. To avoid a second session "
+                             "owner, stop and disable all but the one to migrate, then run this again.")
         return
     for item in mine:
         kind = _supervisor_kind(item, host)
@@ -791,10 +789,6 @@ def _select(plan: BackendPlan, items: list[BackendItem], address, host) -> None:
             plan.unsupported.append(_unsupported_entry(item, kind, host))
         else:
             plan.candidates.append(item)
-
-
-def _key(address: tuple[str, int]) -> tuple[str, int]:
-    return _canonical(address[0]), address[1]
 
 
 def _argv_of(item: BackendItem, host) -> list[str]:
@@ -966,11 +960,10 @@ def _loopback_public_url(address: Optional[tuple[str, int]]) -> str:
     return dial_origin(_canonical(address[0].strip()), address[1])
 
 
-def _secret_source_address(item: Optional[BackendItem], host, keep_webapp: bool) -> Optional[tuple[str, int]]:
-    """Where the Webapp would serve after the move (:func:`_target`); None while that is unknown or blocked,
-    since the old backend's port is wrong once the Webapp is already enabled on another address."""
-    old = _address_of(item, host) if item is not None else None
-    return _target(host, old, keep_webapp)[0] if old is not None else None
+def _external_secrets(cfg: dict) -> bool:
+    secrets = cfg.get("secrets")
+    return isinstance(secrets, dict) and any(isinstance(v, dict) and v.get("enabled") is True
+                                              for v in secrets.values())
 
 
 def secret_source_blocker(host, *, address: Optional[tuple[str, int]] = None, nix: bool = False) -> Optional[str]:
@@ -978,11 +971,10 @@ def secret_source_blocker(host, *, address: Optional[tuple[str, int]] = None, ni
     after the ``.env`` loads, so which public URL the old backend serves cannot be told, unless
     ``webapp.public_url`` is already set (the plan then copies none)."""
     cfg = host.effective_config()
-    webapp, secrets = cfg.get("webapp"), cfg.get("secrets")
+    webapp = cfg.get("webapp")
     if isinstance(webapp, dict) and webapp.get("public_url"):
         return None
-    if not (isinstance(secrets, dict) and any(isinstance(v, dict) and v.get("enabled") is True
-                                                for v in secrets.values())):
+    if not _external_secrets(cfg):
         return None
     from hermes_constants import get_managed_system
 
@@ -1007,9 +999,42 @@ def secret_source_blocker(host, *, address: Optional[tuple[str, int]] = None, ni
 
 
 def _public_url(plan: BackendPlan, cfg: dict, env: Optional[dict]) -> None:
-    plan.public_url, problem = resolve_public_url(cfg, env)
+    from gateway.webapp_listener import _public_url as accepted_public_url
+    webapp = cfg.get("webapp")
+    pinned = accepted_public_url(webapp.get("public_url")) if isinstance(webapp, dict) else None
+    old_url, problem = resolve_public_url(cfg, env)
     if problem:
         plan.blockers.append(_url_blocker(problem))
+    if pinned and plan.new_host is not None and plan.new_port is not None:
+        # A proxy can legitimately use another port or prefix, but it must be the old backend's proxy.
+        dashboard, _ = resolve_public_url({"dashboard": cfg.get("dashboard")}, env)
+        if not _matches_origin(plan.new_host, plan.new_port, pinned, dashboard, cfg):
+            plan.blockers.append("webapp.public_url points to a different address than the old backend. "
+                                 "If a reverse proxy serves the old backend, set dashboard.public_url to the "
+                                 "same proxy URL as webapp.public_url. Or remove webapp.public_url "
+                                 "and set it again after migrating.")
+            return
+    plan.public_url = pinned or old_url
+
+
+def _matches_origin(bind: str, port: int, pinned: str, dashboard: Optional[str], cfg: dict) -> bool:
+    from urllib.parse import urlsplit
+    if dashboard:
+        return pinned == dashboard
+    if pinned in (f"http://{format_address(bind, port)}", _loopback_public_url((bind, port))):
+        return True
+    parts = urlsplit(pinned)
+    loopback = ("localhost", "127.0.0.1", "::1")
+    if (_canonical(bind) in loopback and parts.hostname in loopback and parts.port == port
+            and parts.scheme == "http" and not parts.path):
+        return True
+    # A secret source can supply the browser URL; the operator's explicit pin is the only evidence.
+    if _external_secrets(cfg):
+        return parts.port is None or parts.port == port
+    if bind not in ("0.0.0.0", "::") or parts.port != port:
+        return False
+    from hermes_cli.webapp_access import lan_address
+    return parts.hostname == lan_address() and parts.scheme == "http"
 
 
 def _url_blocker(problem: str) -> str:
@@ -1018,7 +1043,7 @@ def _url_blocker(problem: str) -> str:
             f"not printed here).")
 
 
-def _address(plan: BackendPlan, host, keep_webapp: bool) -> None:
+def _address(plan: BackendPlan, host) -> None:
     """Rule 1 (never widen exposure) and rule 10 (never guess between addresses)."""
     address = backend_address(plan.old_argv)
     if address is None:
@@ -1027,30 +1052,20 @@ def _address(plan: BackendPlan, host, keep_webapp: bool) -> None:
                              "Nothing changed.")
         return
     plan.old_host, plan.old_port = address
-    target, problems = _target(host, address, keep_webapp)
-    plan.blockers += problems
-    if target is not None:
-        plan.keep_webapp = keep_webapp
-        plan.new_host, plan.new_port = target
+    _target(plan, host, address)
 
 
-def _target(host, old: tuple[str, int], keep_webapp: bool) -> tuple[Optional[tuple[str, int]], list[str]]:
-    """Where the Webapp would serve, and why it cannot: the same rules for an automatic and a by-hand move."""
-    settings = host.webapp_settings()
-    if keep_webapp:
-        if not settings.enabled:
-            return None, ["--keep-webapp-address needs the Webapp already enabled (webapp.enabled: true); "
-                          "it is off in this home."]
-        return (settings.host, settings.port), []
+def _target(plan: BackendPlan, host, old: tuple[str, int]) -> None:
+    """The Webapp takes exactly the old bind, never a broader fallback."""
     accepted = host.accepted_webapp_host(old[0])
     if accepted is None:
-        return None, [f"The old backend binds {old[0]}; the gateway's webapp.host takes only loopback, a wildcard "
-                      f"or one IP address, and widening the bind is never done. Nothing changed."]
+        plan.blockers.append(f"The old backend binds {old[0]}; the gateway's webapp.host takes only loopback, a "
+                             "wildcard or one IP address, and widening the bind is never done. Nothing changed.")
+        return
+    plan.new_host, plan.new_port = accepted, old[1]
+    settings = host.webapp_settings()
     if settings.enabled and (_canonical(settings.host), settings.port) != (_canonical(accepted), old[1]):
-        return None, [f"The Webapp is already enabled on {format_address(settings.host, settings.port)}, not on the "
-                      f"old backend's {format_address(*old)}. Re-run with --keep-webapp-address to retire the old "
-                      f"backend and keep the Webapp where it is."]
-    return (accepted, old[1]), []
+        plan.prior_webapp = format_address(settings.host, settings.port)
 
 
 def _proposed_webapp(plan: BackendPlan, host) -> None:
@@ -1120,25 +1135,13 @@ def _turns_unknown(host, pid: Optional[int], start_time, *, old: bool = False) -
     return why or "its turn activity could not be read"
 
 
-def _manual_target(plan: BackendPlan, host, keep_webapp: bool) -> None:
+def _manual_target(plan: BackendPlan, host) -> None:
     """A by-hand move prints webapp.host/port commands: they pass the same checks as an automatic move."""
-    item, why, _steps = plan.unsupported[0]
-    address = _address_of(item, host) if item else None
-    if address is None:
-        return
-    if keep_webapp:
-        problems = ["--keep-webapp-address is not planned for a by-hand move: its printed steps set the Webapp "
-                    "to the old backend's address. Stop the old backend through its supervisor and leave webapp.* "
-                    "as it is."]
-    else:
-        target, problems = _target(host, address, False)
-        if target is not None:
-            reason = host.proposed_webapp_reason(*target, None)
-            problems = [f"After the move the gateway would still refuse the Webapp: {reason}. Fix it in "
-                        f"config.yaml and re-run. Nothing changed."] if reason else []
-    if problems:
-        plan.blockers += problems
-        plan.unsupported[0] = (item, why, [])  # no steps that would set a refused or conflicting address
+    item = plan.unsupported[0][0]
+    if item and (address := _address_of(item, host)):
+        _target(plan, host, address)
+        if plan.new_host is not None:
+            _proposed_webapp(plan, host)
 
 
 def _gateway(plan: BackendPlan, host, force_interrupt: bool) -> None:
@@ -1368,14 +1371,18 @@ HERMES_CLOUD_REFUSAL = ("This agent is run by Hermes Cloud, whose Portal uses it
                         "the gateway here.")
 
 
-def build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
-    plan = _build_plan(host, address=address, keep_webapp=keep_webapp, force_interrupt=force_interrupt)
+def build_plan(host, *, force_interrupt=False) -> BackendPlan:
+    plan = _build_plan(host, force_interrupt=force_interrupt)
     if plan.no_service:  # built last, from the selected target, once every check has run
         steps = [] if plan.blockers else manual_steps(
             plan.new_host, plan.new_port, plan.item, home=plan.home, no_service=True,
-            public_url=(plan.public_url, None), keep_address=plan.keep_webapp, headless=plan.is_serve)
+            public_url=(plan.public_url, None), headless=plan.is_serve)
         plan.unsupported.append((None, _UNSUPPORTED["no-service"] + _turns_note(plan.running_turns, force_interrupt),
                                  steps))
+    if plan.prior_webapp and plan.new_host is not None and plan.new_port is not None:
+        undo = " --restore puts the prior Webapp configuration back." if plan.shows_steps else ""
+        plan.notices.append(f"The Webapp will move from {plan.prior_webapp} to "
+                            f"{format_address(plan.new_host, plan.new_port)}.{undo}")
     if plan.blockers:  # no step, in text or JSON, while anything blocks the move
         plan.unsupported = [(item, why, []) for item, why, _steps in plan.unsupported]
     return plan
@@ -1399,13 +1406,13 @@ def _owner_problem(host) -> Optional[str]:
     return None
 
 
-def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False) -> BackendPlan:
+def _build_plan(host, *, force_interrupt=False) -> BackendPlan:
     plan = BackendPlan(home=str(host.home))
     plan.powershell = host.os_family() == "win32"
     if problem := host.config_problem():
         plan.blockers.append(f"{problem}: fix it and re-run the dry run. Nothing changed.")
         return plan
-    _select(plan, host.backends(), address, host)
+    _select(plan, host.backends(), host)
     if plan.powershell and not (plan.candidates or plan.unsupported or plan.blockers) and (
             hidden := host.windows_hidden_backend()):
         plan.blockers.append(hidden)  # an elevated or other-session backend: the scan cannot read it
@@ -1434,12 +1441,12 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         selected = plan.candidates[0] if plan.candidates else plan.unsupported[0][0]
         if problem := secret_source_blocker(
             host,
-            address=_secret_source_address(selected, host, keep_webapp and bool(plan.candidates)),
+            address=_address_of(selected, host) if selected is not None else None,
             nix=selected is not None and selected.supervisor in ("nix-systemd", "nix-launchd"),
         ):
             plan.blockers.append(problem)
     if plan.unsupported:
-        _manual_target(plan, host, keep_webapp)
+        _manual_target(plan, host)
         _manual_public_url(plan, host)
         if not plan.blockers:
             _manual_turns(plan, host, force_interrupt)
@@ -1451,7 +1458,7 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
     plan.rec, env = _record(plan.item, host)
     plan.old_argv = _argv_of(plan.item, host)
     cfg = host.effective_config()
-    _address(plan, host, keep_webapp)
+    _address(plan, host)
     if plan.old_host is None:
         return plan
     _credentials(plan, env, host, cfg)
@@ -1460,6 +1467,8 @@ def _build_plan(host, *, address=None, keep_webapp=False, force_interrupt=False)
         _proposed_webapp(plan, host)
     _gateway(plan, host, force_interrupt)
     _auth_and_turns(plan, host, force_interrupt)
+    from hermes_cli.gateway_migrate_backends_browser import plan_sign_in
+    plan_sign_in(plan, host)
     plan.bundle_missing = None if plan.is_serve else host.bundle_missing()
     if plan.rec["supervisor"] == "systemd" and _own_cgroup_inside(plan):
         plan.blockers.append(f"This command runs inside {plan.rec['unit']} itself, so stopping that unit would end "
@@ -1532,7 +1541,7 @@ def _plan_body(plan: BackendPlan) -> list[str]:
         return lines
     if plan.new_host is not None:
         lines.append(f"  new backend:   the gateway's Webapp on {format_address(plan.new_host, plan.new_port)}"
-                     + (" (kept where it is)" if plan.keep_webapp else " (same bind and port: exposure unchanged)"))
+                     " (same bind and port: exposure unchanged)")
     lines += [f"  sign-in:       {signin}", f"  .env copies:   {copy} (names only; values are never printed)"]
     if plan.generate_secret:
         lines.append("  signing key:   generate HERMES_DASHBOARD_BASIC_AUTH_SECRET so sign-ins survive restarts")
@@ -1545,6 +1554,5 @@ def _plan_body(plan: BackendPlan) -> list[str]:
         steps = [s["title"] for s in plan.step_titles() if s["name"] != "preflight"]
         lines += ["", "  Steps:", *[f"    {n}. {s}" for n, s in enumerate(steps, 1)]]
     from hermes_cli.gateway_migrate_backends_browser import after_move_lines
-    new = format_address(plan.new_host, plan.new_port) if plan.new_host is not None else "its address"
     return lines + ["  Any failure after step 1 undoes what was changed and verifies the old backend answers again.",
-                    *after_move_lines(plan, hermes_command(plan.home, powershell=plan.powershell), old, new)]
+                    *after_move_lines(plan, hermes_command(plan.home, powershell=plan.powershell), old)]

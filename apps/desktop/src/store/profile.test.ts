@@ -133,6 +133,24 @@ describe('ensureGatewayProfile → $connection sync (#46651)', () => {
     expect($connection.get()?.mode).toBe('local')
   })
 
+  it('logs the profile name as data and keeps the descriptor error separate', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const error = new Error('backend unreachable')
+    getConnection.mockRejectedValue(error)
+
+    try {
+      await ensureGatewayProfile('team-%s')
+
+      expect(warn).toHaveBeenCalledWith(
+        '[profile] descriptor lookup for "%s" failed; keeping the previous connection',
+        'team-%s',
+        error
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
   it('does not churn $connection when the target is already the active profile', async () => {
     $activeGatewayProfile.set('vps-remote')
     $connection.set(remoteConn())

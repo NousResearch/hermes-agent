@@ -1899,8 +1899,8 @@ def _(rid, params: dict, session: dict) -> dict:
         return busy
     removed, rewound = 0, None
     with session["history_lock"]:
-        if session.get("running"):
-            return busy
+        if error := _undo_target_error(rid, session, busy):  # ty: ignore[unresolved-reference]  # bound by rpc_dispatch
+            return error
         history = _history_without_ephemeral_scaffolding(session.get("history", []))
         # Truncate from the last *real* user turn (not a timeline marker / compaction handoff).
         from session_rules.turns import user_originated_turn_view

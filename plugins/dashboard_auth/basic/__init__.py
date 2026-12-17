@@ -226,6 +226,11 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         # With ``session_ttl_seconds`` above the refresh TTL, the access token is all a late logout has.
         self._revoke(_unsign(access_token, self._secret, "access") if access_token else None)
 
+    def session_key(self, *, token: str) -> str:
+        # The session id every token of one login carries, across refreshes and spellings.
+        payload = _unsign(token, self._secret, "access") or _unsign(token, self._secret, "refresh")
+        return str(payload.get("sid") or "") if payload else ""
+
     # ---- internals ---------------------------------------------------------
 
     def _revoke(self, payload: Optional[dict]) -> None:

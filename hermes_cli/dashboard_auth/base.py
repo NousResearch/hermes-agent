@@ -162,6 +162,14 @@ class DashboardAuthProvider(ABC):
         """Logout's revoke by the access token, for a provider whose access token can outlive the
         refresh token (and its cookie). Best-effort, must not raise; the default does nothing."""
 
+    def session_key(self, *, token: str) -> str:
+        """A stable, non-secret name for the login *token* (an access or refresh token this provider
+        issued) belongs to, shared by every spelling and rotation of that login's tokens, or ``""``.
+        Revoking one signed-in device (``dashboard_auth.viewer_grants``) keeps a digest of it so the
+        login stays refused across a restart even when the token is presented re-encoded. Read no
+        network; a hook that raises answers ``""``. The default answers ``""``."""
+        return ""
+
     def issued_to_native_app(self, *, token: str) -> bool:
         """Whether access token *token* was issued straight to a native app by this provider's IdP
         rather than through a browser login, so the gateway's Webapp behind the gate lets it work on

@@ -188,11 +188,11 @@ def verify_bearer(request: Request, token: str):
     a ``ProviderError`` (``scan_session_providers``: raised only when no provider admits the token,
     naming the first unreachable one) means answer 503. A token of a revoked device grant
     (``viewer_grants``) is refused before any provider sees it."""
-    if viewer_grants.refused(token):
+    if viewer_grants.refused(request, token):
         return None
     session = _verify_bearer_unrecorded(request, token)
     if session is not None:
-        viewer_grants.touch(token, request)
+        viewer_grants.touch(request, token)
     return session
 
 
@@ -271,7 +271,7 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
     request.state.session = new_session
-    viewer_grants.rotate(old_refresh_token, new_session)
+    viewer_grants.rotate(request, old_refresh_token, new_session)
     response = await call_next(request)
     set_session_cookies(
         response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
@@ -385,7 +385,7 @@ async def gated_auth_middleware(
         # A login on the gateway's Webapp holds only while the browser credential it was bound to is
         # in use; signing out replaced it. The cookies stay and open nothing until it signs in again.
         return _unauth_response(request, reason="signed_out")
-    if viewer_grants.refused(at, _rt):
+    if viewer_grants.refused(request, at, _rt):
         # This device's grant was revoked on its own; other devices keep theirs.
         return _session_expired_response(request)
     # An absent AT with a present RT is the COMMON expiry case (the AT cookie's Max-Age tracks
@@ -409,7 +409,7 @@ async def gated_auth_middleware(
             return _session_expired_response(request)
         return await _serve_refreshed(request, call_next, *refreshed, old_refresh_token=_rt)
 
-    viewer_grants.touch(at, request)
+    viewer_grants.touch(request, at)
     request.state.session = session
     response = await call_next(request)
     if not provider_hint and session.provider:

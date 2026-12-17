@@ -335,7 +335,7 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
                     "provider": getattr(session, "provider", None),
                 })
                 from hermes_cli.dashboard_auth import viewer_grants
-                viewer_grants.track_socket(ws, viewer_grants.grant_of(token))
+                viewer_grants.track_socket(ws, viewer_grants.grant_of(ws, token))
                 audit_log(
                     AuditEvent.TOKEN_AUTH_SUCCESS,
                     provider=getattr(session, "provider", None),
@@ -407,7 +407,7 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
         reject(refusal)
         return "ticket_invalid", "ticket"
     from hermes_cli.dashboard_auth import viewer_grants
-    if viewer_grants.grant_refused(info.get(viewer_grants.TICKET_KEY)):
+    if viewer_grants.grant_refused(ws, info.get(viewer_grants.TICKET_KEY)):
         reject("ticket minted by a revoked device")
         return "ticket_invalid", "ticket"
     if info.get("provider") == "bot-desktop":

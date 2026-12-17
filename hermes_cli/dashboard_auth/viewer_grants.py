@@ -4,30 +4,41 @@ Every sign-in this listener completes for one device (a native app's RFC 8252 si
 ``/auth/native/token``, or a browser's cookie login) becomes a *grant*: an opaque id, the device's
 own label (``X-Hermes-Device-Name``, else its User-Agent), the signed-in account and provider, its
 scope, and when and from where it last made contact. A refresh rotates the grant's tokens and keeps
-the grant. Only digests of the tokens are indexed; the refresh token itself stays in this process's
-memory so a revoke can also ask the provider to end it (``DashboardAuthProvider.revoke_session``).
+the grant.
 
 :func:`revoke` ends one grant without touching the others: every token it ever held is refused from
 then on (bearer, cookie, socket ``?token=``, socket tickets it minted, ``/auth/native/refresh``) and
 every socket it opened is closed with ``web_session_sockets.SIGNED_OUT_CODE``. Sockets of other
 grants, the agent runs they watch and the machine's connection registry are untouched.
 
+The inventory and its revocations survive a restart: they are kept in ``STORE_PATH`` under the
+listener's home (the gateway home on its Webapp, ``app.state.webapp_home``; else the Hermes home),
+written atomically with mode 0600. The file holds no token: only SHA-256 digests of the tokens a
+grant held and, for a provider that names the login a token belongs to
+(``DashboardAuthProvider.session_key``: the password provider's session id), a digest of that name,
+so a revoked login stays refused under any spelling or rotation of its tokens even when the provider
+keeps no record of its own. The refresh token stays in this process's memory only, so a revoke in the
+process that issued the grant also asks the provider to end it (``revoke_session``); after a restart
+the stored refusal alone holds. Another process sharing the home (a dashboard beside the gateway)
+sees a revocation at its next check: the file is re-read when it changes and writes merge it first.
+
 A credential every device shares (the deployment session token, the loopback browser credential)
 is never a grant: revoking it would sign every device out, so :func:`provider_capabilities` says so
-and the only remedy stays rotating it (``hermes webapp --sign-out``). The inventory lives in memory:
-after a restart it starts empty and previously issued tokens keep working until they expire.
+and the only remedy stays rotating it (``hermes webapp --sign-out``).
 """
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import hashlib
+import json
 import logging
 import secrets
 import threading
 import time
 import weakref
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Optional
 
 _log = logging.getLogger(__name__)
@@ -35,14 +46,25 @@ _log = logging.getLogger(__name__)
 DEVICE_HEADER = "x-hermes-device-name"
 #: Ticket ``extra`` key carrying the grant a socket ticket was minted under.
 TICKET_KEY = "viewer_grant"
+#: Where a listener's home keeps its grants (digests only, mode 0600).
+STORE_PATH = Path("dashboard_auth") / "viewer-grants.json"
 _MAX_LABEL = 80
-#: Bound on remembered grants (revoked ones are kept so their tokens stay refused).
+#: Bound on remembered live grants (revoked ones are kept so their tokens stay refused).
 _MAX_GRANTS = 512
+#: How long a token stays linked to a live grant, and a live grant without contact is kept: the
+#: longest the bundled providers' refresh tokens last (``webapp_sign_in.REFRESH_TOKEN_LIFETIME``).
+_TOKEN_LIFETIME = 30 * 24 * 60 * 60
+#: How long a revoked grant stays refused: three token lifetimes, for providers issuing longer ones.
+_REVOKED_RETENTION = 3 * _TOKEN_LIFETIME
+#: Last-contact updates reach the file at most this often per grant.
+_CONTACT_WRITE_INTERVAL = 60
 #: Shared credentials: one secret every device holds, so no single device can be revoked.
 _SHARED_PROVIDERS = {
     "session-token": "Every device signs in with the same deployment session token, so one device "
                      "cannot be revoked alone. Rotate the token to sign every device out.",
 }
+_STORED_FIELDS = ("id", "device", "kind", "provider", "user", "created_at", "last_contact", "last_ip",
+                  "revoked_at")
 
 
 @dataclass
@@ -55,20 +77,159 @@ class _Grant:
     created_at: int
     last_contact: int
     last_ip: str
-    refresh_token: str = ""
     revoked_at: int = 0
-    digests: set[str] = field(default_factory=set)
+    refresh_token: str = ""  # this process's memory only; never written
+    digests: dict[str, int] = field(default_factory=dict)  # token digest -> when it was linked
+    session_keys: set[str] = field(default_factory=set)  # digests of the provider's login name
     sockets: dict[int, tuple[Any, Any]] = field(default_factory=dict)  # id -> (weakref, loop)
+    saved_contact: int = 0
+
+
+@dataclass
+class _Store:
+    path: Optional[Path]
+    grants: dict[str, _Grant] = field(default_factory=dict)
+    by_digest: dict[str, str] = field(default_factory=dict)
+    by_key: dict[str, str] = field(default_factory=dict)
+    stamp: Optional[tuple[int, int]] = None  # (mtime_ns, size) of the file as last read or written
 
 
 _lock = threading.Lock()
-_grants: dict[str, _Grant] = {}
-_by_digest: dict[str, str] = {}
+_stores: dict[Optional[Path], _Store] = {}
 
 
 def _digest(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
+
+# ---- the store ----------------------------------------------------------------------------------
+
+def _home_of(conn) -> Optional[Path]:
+    """The home whose grants *conn* (a request or socket on the listener, or its app) uses."""
+    scope = getattr(conn, "scope", None)
+    app = scope.get("app") if isinstance(scope, dict) else conn
+    home = getattr(getattr(app, "state", None), "webapp_home", None)
+    if home is not None:
+        return Path(home)
+    try:
+        from hermes_constants import get_hermes_home
+        return Path(get_hermes_home())
+    except Exception:  # health: allow BLE001 -- no home resolvable: grants live in memory only
+        return None
+
+
+def _store_locked(conn) -> _Store:
+    home = _home_of(conn)
+    store = _stores.get(home)
+    if store is None:
+        store = _stores[home] = _Store(path=None if home is None else home / STORE_PATH)
+    _sync_locked(store)
+    return store
+
+
+def _file_stamp(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def _sync_locked(store: _Store) -> None:
+    """Merge the file into *store* when it changed since this process last read or wrote it."""
+    path = store.path
+    stamp = None if path is None else _file_stamp(path)
+    if path is None or stamp is None or stamp == store.stamp:
+        return
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError) as exc:  # the grants this process holds stay; a write replaces it
+        _log.warning("Could not read the signed-in device list: %s", exc)
+        return
+    store.stamp = stamp
+    for row in (raw.get("grants") if isinstance(raw, dict) else None) or []:
+        if isinstance(row, dict) and isinstance(row.get("id"), str):
+            _merge_locked(store, row)
+
+
+def _merge_locked(store: _Store, row: dict) -> None:
+    grant = store.grants.get(row["id"])
+    if grant is None:
+        try:
+            grant = _Grant(**{k: row[k] for k in _STORED_FIELDS})
+        except (KeyError, TypeError):
+            return
+        grant.saved_contact = grant.last_contact
+        store.grants[grant.id] = grant
+    else:
+        grant.revoked_at = grant.revoked_at or int(row.get("revoked_at") or 0)
+        grant.last_contact = max(grant.last_contact, int(row.get("last_contact") or 0))
+    for d, linked in (row.get("digests") or {}).items():
+        if isinstance(linked, int):
+            grant.digests.setdefault(d, linked)
+            store.by_digest[d] = grant.id
+    for k in row.get("session_keys") or []:
+        if isinstance(k, str):
+            grant.session_keys.add(k)
+            store.by_key[k] = grant.id
+    if grant.revoked_at:  # revoked by another process: drop what this one still held
+        grant.refresh_token = ""
+        for ws, loop in _end_live_locked(grant):
+            _close_on(ws, loop)
+
+
+def _row(grant: _Grant) -> dict:
+    row = {k: getattr(grant, k) for k in _STORED_FIELDS}
+    row["digests"] = dict(grant.digests)
+    row["session_keys"] = sorted(grant.session_keys)
+    return row
+
+
+def _save_locked(store: _Store) -> None:
+    """Write *store*, merged with the file first so another process's grants and revocations stay."""
+    _sync_locked(store)
+    _prune_locked(store)
+    if store.path is None:
+        return
+    from utils import atomic_json_write
+
+    try:
+        store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        atomic_json_write(store.path, {"version": 1, "grants": [_row(g) for g in store.grants.values()]},
+                          indent=None, mode=0o600)
+        store.stamp = _file_stamp(store.path)
+        for grant in store.grants.values():
+            grant.saved_contact = grant.last_contact
+    except OSError as exc:  # this process still refuses it; a restart would not
+        _log.warning("Could not save the signed-in device list: %s", exc)
+
+
+def _prune_locked(store: _Store) -> None:
+    now = int(time.time())
+    for grant in list(store.grants.values()):
+        if grant.revoked_at:
+            if grant.revoked_at + _REVOKED_RETENTION <= now:
+                _forget_locked(store, grant)
+        elif grant.last_contact + _TOKEN_LIFETIME <= now:
+            _forget_locked(store, grant)
+        else:  # tokens past their lifetime no longer open anything; a revoked grant keeps them all
+            for d in [d for d, linked in grant.digests.items() if linked + _TOKEN_LIFETIME <= now]:
+                del grant.digests[d]
+                store.by_digest.pop(d, None)
+    live = [g for g in store.grants.values() if not g.revoked_at]
+    for grant in sorted(live, key=lambda g: g.last_contact)[: max(0, len(live) - _MAX_GRANTS)]:
+        _forget_locked(store, grant)
+
+
+def _forget_locked(store: _Store, grant: _Grant) -> None:
+    store.grants.pop(grant.id, None)
+    for d in grant.digests:
+        store.by_digest.pop(d, None)
+    for k in grant.session_keys:
+        store.by_key.pop(k, None)
+
+
+# ---- lookups ------------------------------------------------------------------------------------
 
 def _label(request) -> str:
     headers = getattr(request, "headers", None) or {}
@@ -82,19 +243,51 @@ def _ip(request) -> str:
     return getattr(client, "host", "") or ""
 
 
-def _prune_locked() -> None:
-    if len(_grants) <= _MAX_GRANTS:
-        return
-    for grant in sorted(_grants.values(), key=lambda g: g.last_contact)[: len(_grants) - _MAX_GRANTS]:
-        if not grant.revoked_at:  # revoked grants stay so their tokens stay refused
-            _forget_locked(grant)
+def _session_key(provider_name: str, provider, token: str) -> str:
+    """Digest of the login *token* belongs to as *provider* names it, or ``""``."""
+    hook = getattr(provider, "session_key", None)
+    if not token or not callable(hook):
+        return ""
+    try:
+        key = hook(token=token)
+    except Exception:  # health: allow BLE001 -- a hook that raises names no login
+        return ""
+    return hashlib.sha256(f"{provider_name}\0{key}".encode()).hexdigest() if key else ""
 
 
-def _forget_locked(grant: _Grant) -> None:
-    _grants.pop(grant.id, None)
-    for d in grant.digests:
-        _by_digest.pop(d, None)
+def _keyed_grant_locked(store: _Store, token: str) -> Optional[_Grant]:
+    """The grant whose provider login *token* names (any spelling or rotation of its tokens)."""
+    if not store.by_key:
+        return None
+    from hermes_cli.dashboard_auth.registry import list_provider_entries
 
+    for entry in list_provider_entries():
+        if (k := _session_key(entry.name, entry.provider, token)) and (gid := store.by_key.get(k)):
+            return store.grants.get(gid)
+    return None
+
+
+def _grant_locked(store: _Store, token: str) -> Optional[_Grant]:
+    grant = store.grants.get(store.by_digest.get(_digest(token), ""))
+    return grant if grant is not None else _keyed_grant_locked(store, token)
+
+
+def _link_locked(store: _Store, grant: _Grant, session) -> None:
+    from hermes_cli.dashboard_auth import get_provider
+
+    provider = get_provider(grant.provider)
+    now = int(time.time())
+    for token in (session.access_token, session.refresh_token):
+        if token:
+            d = _digest(token)
+            grant.digests.setdefault(d, now)
+            store.by_digest[d] = grant.id
+            if k := _session_key(grant.provider, provider, token):
+                grant.session_keys.add(k)
+                store.by_key[k] = grant.id
+
+
+# ---- the listener's calls -----------------------------------------------------------------------
 
 def issue(request, session, *, kind: str) -> Optional[str]:
     """Record a sign-in this listener just completed for one device; returns its grant id. Shared
@@ -108,73 +301,75 @@ def issue(request, session, *, kind: str) -> Optional[str]:
         user=session.email or session.display_name or session.user_id, created_at=now,
         last_contact=now, last_ip=_ip(request), refresh_token=session.refresh_token or "")
     with _lock:
-        _grants[grant.id] = grant
-        _link_locked(grant, session)
-        _prune_locked()
+        store = _store_locked(request)
+        store.grants[grant.id] = grant
+        _link_locked(store, grant, session)
+        _save_locked(store)
     return grant.id
 
 
-def _link_locked(grant: _Grant, session) -> None:
-    for token in (session.access_token, session.refresh_token):
-        if token:
-            d = _digest(token)
-            grant.digests.add(d)
-            _by_digest[d] = grant.id
-
-
-def rotate(old_refresh_token: str, session) -> None:
+def rotate(request, old_refresh_token: str, session) -> None:
     """A refresh rotated *old_refresh_token* into *session*: the grant keeps its id and gains the
     new tokens (the old ones stay linked, so a revoke refuses them as well)."""
     if not old_refresh_token:
         return
     with _lock:
-        grant = _grants.get(_by_digest.get(_digest(old_refresh_token), ""))
+        store = _store_locked(request)
+        grant = store.grants.get(store.by_digest.get(_digest(old_refresh_token), ""))
         if grant is None or grant.revoked_at:
             return
-        _link_locked(grant, session)
+        _link_locked(store, grant, session)
         grant.refresh_token = session.refresh_token or grant.refresh_token
         grant.last_contact = int(time.time())
+        _save_locked(store)
 
 
-def grant_of(token: str) -> Optional[str]:
-    """The live grant id *token* belongs to, or None."""
+def grant_of(conn, token: str) -> Optional[str]:
+    """The live grant id *token* belongs to on *conn*'s listener, or None."""
     if not token:
         return None
     with _lock:
-        grant = _grants.get(_by_digest.get(_digest(token), ""))
+        store = _store_locked(conn)
+        grant = store.grants.get(store.by_digest.get(_digest(token), ""))
         return grant.id if grant is not None and not grant.revoked_at else None
 
 
-def refused(*tokens: Optional[str]) -> bool:
-    """Whether any of *tokens* belongs to a revoked grant."""
+def refused(conn, *tokens: Optional[str]) -> bool:
+    """Whether any of *tokens* belongs to a revoked grant on *conn*'s listener, by its digest or by
+    the provider login it names."""
     with _lock:
+        store = _store_locked(conn)
         for token in tokens:
             if token:
-                grant = _grants.get(_by_digest.get(_digest(token), ""))
+                grant = _grant_locked(store, token)
                 if grant is not None and grant.revoked_at:
                     return True
     return False
 
 
-def grant_refused(grant_id: Optional[str]) -> bool:
+def grant_refused(conn, grant_id: Optional[str]) -> bool:
     """Whether grant *grant_id* (as carried by a socket ticket) was revoked."""
     if not grant_id:
         return False
     with _lock:
-        grant = _grants.get(grant_id)
+        grant = _store_locked(conn).grants.get(grant_id)
         return grant is not None and bool(grant.revoked_at)
 
 
-def touch(token: str, request=None) -> None:
-    """Record contact by the grant *token* belongs to."""
+def touch(request, token: str) -> None:
+    """Record contact by the grant *token* belongs to (written at most once a minute per grant)."""
     if not token:
         return
     with _lock:
-        grant = _grants.get(_by_digest.get(_digest(token), ""))
-        if grant is not None and not grant.revoked_at:
-            grant.last_contact = int(time.time())
-            if request is not None and (ip := _ip(request)):
-                grant.last_ip = ip
+        store = _store_locked(request)
+        grant = store.grants.get(store.by_digest.get(_digest(token), ""))
+        if grant is None or grant.revoked_at:
+            return
+        grant.last_contact = int(time.time())
+        if ip := _ip(request):
+            grant.last_ip = ip
+        if grant.last_contact - grant.saved_contact >= _CONTACT_WRITE_INTERVAL:
+            _save_locked(store)
 
 
 def track_socket(ws, grant_id: Optional[str]) -> None:
@@ -186,7 +381,7 @@ def track_socket(ws, grant_id: Optional[str]) -> None:
     except RuntimeError:
         return
     with _lock:
-        grant = _grants.get(grant_id)
+        grant = _store_locked(ws).grants.get(grant_id)
         if grant is None:
             return
         for key in [k for k, (ref, _l) in grant.sockets.items() if ref() is None]:
@@ -213,18 +408,26 @@ def _close_on(ws, loop) -> bool:
     return True
 
 
-def revoke(grant_id: str) -> Optional[dict[str, Any]]:
-    """Revoke one grant: refuse its tokens, close its sockets, ask its provider to end the refresh
-    token. None when no such grant exists. Idempotent."""
+def _end_live_locked(grant: _Grant) -> list[tuple[Any, Any]]:
+    live = [(ws, loop) for ref, loop in grant.sockets.values() if (ws := ref()) is not None]
+    grant.sockets.clear()
+    return live
+
+
+def revoke(conn, grant_id: str) -> Optional[dict[str, Any]]:
+    """Revoke one grant on *conn*'s listener: refuse its tokens (kept on disk, so a restart does not
+    let them back), close its sockets, and ask its provider to end the refresh token when this
+    process still holds it. None when no such grant exists. Idempotent."""
     with _lock:
-        grant = _grants.get(grant_id)
+        store = _store_locked(conn)
+        grant = store.grants.get(grant_id)
         if grant is None:
             return None
         grant.revoked_at = grant.revoked_at or int(time.time())
-        live = [(ws, loop) for ref, loop in grant.sockets.values() if (ws := ref()) is not None]
-        grant.sockets.clear()
+        live = _end_live_locked(grant)
         refresh_token, grant.refresh_token = grant.refresh_token, ""
         provider_name = grant.provider
+        _save_locked(store)
     closed = sum(_close_on(ws, loop) for ws, loop in live)
     if refresh_token:
         _revoke_at_provider(provider_name, refresh_token)
@@ -246,11 +449,11 @@ def _revoke_at_provider(name: str, refresh_token: str) -> None:
         _log.warning("Provider %s failed to revoke a device grant", name, exc_info=True)
 
 
-def inventory() -> list[dict[str, Any]]:
-    """Every recorded grant, newest contact first; never a token."""
+def inventory(conn) -> list[dict[str, Any]]:
+    """Every recorded grant on *conn*'s listener, newest contact first; never a token."""
     with _lock:
         rows = []
-        for g in _grants.values():
+        for g in _store_locked(conn).grants.values():
             open_sockets = sum(1 for ref, _l in g.sockets.values() if ref() is not None)
             rows.append({
                 "id": g.id, "device": g.device, "kind": g.kind, "provider": g.provider,
@@ -280,6 +483,6 @@ def provider_capabilities() -> list[dict[str, Any]]:
 
 
 def _reset_for_tests() -> None:
+    """Forget every loaded store, as a new process starts with only the files."""
     with _lock:
-        _grants.clear()
-        _by_digest.clear()
+        _stores.clear()

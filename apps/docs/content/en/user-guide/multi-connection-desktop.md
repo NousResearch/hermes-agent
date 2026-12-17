@@ -111,8 +111,13 @@ they are watching, and the machine's saved connections are untouched.
   holds the same deployment token. The inventory reports that method as not
   individually revocable; rotate the token (`hermes webapp --sign-out` for the
   Webapp's browser credential) to sign every such device out.
-- The inventory is kept in memory: after a gateway restart it starts empty, and
-  tokens issued before the restart keep working until they expire.
+- The list and every revocation survive a gateway restart: a revoked device
+  stays signed out and the others stay signed in. They are kept in
+  `dashboard_auth/viewer-grants.json` in the gateway's home (owner-only file
+  permissions), which holds fingerprints of the tokens, never the tokens
+  themselves. A device revoked after a restart is refused by that record alone;
+  for the Username & Password sign-in it also covers re-encoded copies of the
+  same login.
 
 ## Organizing session groups
 

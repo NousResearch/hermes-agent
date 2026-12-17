@@ -802,6 +802,17 @@
   padding-inline-start: 1.125rem;
 }
 
+/* An outside marker paints in this gutter and .aui-md clips at its left edge.
+   1.125rem fits a bullet but not "10." in a proportional face or "1." in a
+   monospace chat font (Settings > Appearance), so ordered lists size the gutter
+   in ch to follow the font's digit width. 3.5ch fits markers up to 99. */
+:root[data-shell='portal']
+  :is([data-slot='aui_assistant-message-content'], [data-room-transcript])
+  .aui-md
+  :where(ol) {
+  padding-inline-start: 3.5ch;
+}
+
 :root[data-shell='portal'] :is([data-slot='aui_assistant-message-content'], [data-room-transcript]) .aui-md li {
   margin-block: 0.125rem;
   padding-inline-start: 0.125rem;

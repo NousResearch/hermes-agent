@@ -505,10 +505,53 @@ def _wire_step(step: Step) -> dict:
             "failed": step.failed, "cost_usd": step.cost_usd, "priced": step.priced, "included": step.included}
 
 
+def _wire_key(step: Step) -> tuple:
+    """The owner ledger's key for *step*: rows sharing it are one destination and add up. A hostless model row
+    with a known place (one folded past the wire cap) keeps its place in the key, so it never joins a row
+    elsewhere."""
+    if step.kind in {"tools", "web", "other"}:
+        return (step.kind, step.name, step.place)
+    key = (step.kind, step.task, step.name, step.host)
+    return key + (step.place,) if not step.host and step.place is not Place.UNKNOWN else key
+
+
+def _add_step(into: Step, step: Step) -> None:
+    into.calls += step.calls
+    into.failed += step.failed
+    into.cost_usd += step.cost_usd
+    into.priced += step.priced
+    into.included += step.included
+
+
+def _coalesce(steps: Iterable[Step], key=_wire_key) -> list[Step]:
+    out: dict[tuple, Step] = {}
+    for step in steps:
+        entry = out.get(key(step))
+        if entry is None:
+            out[key(step)] = replace(step)
+        else:
+            _add_step(entry, step)
+    return list(out.values())
+
+
+def _fit_wire(steps: list[Step]) -> list[Step]:
+    """At most ``_WIRE_MAX_STEPS`` rows. Rows past the cap are folded by (kind, place) into nameless rows that keep
+    their calls, failures and cost, so a late cloud call still reads as cloud, plus one unknown-place marker so
+    work whose destination was dropped never reads as local-only."""
+    if len(steps) <= _WIRE_MAX_STEPS:
+        return steps
+    marker = Step("other", "", "", Place.UNKNOWN)
+    keep = _WIRE_MAX_STEPS - 1 - len(_KIND_LABELS) * len(Place)
+    folded = _coalesce(
+        (replace(s, name="", host="", task="") for s in steps[keep:]), key=lambda s: (s.kind, s.place))
+    return steps[:keep] + folded + [marker]
+
+
 def export_observations(session_ids: Iterable[str]) -> dict:
     """Worker side: what this process observed for *session_ids* (a session and the ids it continued under),
     subagents folded in as ``subagent`` steps. Each ledger is read once, so a session reachable twice (listed
-    and linked as a child) is never counted twice."""
+    and linked as a child) is never counted twice. Rows for one destination (subagents on the same model) are
+    merged before the wire cap; see :func:`_fit_wire` for what happens past it."""
     seen: set[str] = set()
     steps: list[Step] = []
     observed_tools = 0
@@ -520,7 +563,7 @@ def export_observations(session_ids: Iterable[str]) -> dict:
             steps += _collect(sid, "", seen)
             if ledger is not None:
                 observed_tools += ledger.observed_tools
-    return {"v": _WIRE_VERSION, "steps": [_wire_step(s) for s in steps[:_WIRE_MAX_STEPS]],
+    return {"v": _WIRE_VERSION, "steps": [_wire_step(s) for s in _fit_wire(_coalesce(steps))],
             "observed_tools": observed_tools}
 
 
@@ -565,17 +608,11 @@ def merge_observations(session_id: str, payload: Any) -> bool:
     with _lock:
         ledger = _ledger(session_id)
         for step in incoming:
-            key = (step.kind, step.task, step.name, step.host)
-            if step.kind in {"tools", "web", "other"}:
-                key = (step.kind, step.name, step.place)
+            key = _wire_key(step)
             entry = ledger.steps.get(key)
             if entry is None:
                 ledger.steps[key] = step
-                continue
-            entry.calls += step.calls
-            entry.failed += step.failed
-            entry.cost_usd += step.cost_usd
-            entry.priced += step.priced
-            entry.included += step.included
+            else:
+                _add_step(entry, step)
         ledger.observed_tools += payload["observed_tools"]
     return True

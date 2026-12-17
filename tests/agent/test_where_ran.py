@@ -231,3 +231,35 @@ def test_worker_round_trip_preserves_pricing_and_rejects_invalid_numbers():
     for bad in ({"cost_usd": math.nan}, {"cost_usd": math.inf}, {"cost_usd": -0.5}, {"cost_usd": True},
                 {"priced": 3}, {"included": False}, {"cost_usd": 0.5, "priced": 0}):
         assert not merge_observations(_sid(), payload | {"steps": [good | bad]}), bad
+
+
+@pytest.mark.parametrize("late_cloud", [True, False])
+def test_worker_snapshot_past_the_row_cap_keeps_totals_and_never_reads_local(late_cloud):
+    """More destinations than the wire carries: repeat destinations (subagents on one model) merge first, the rest
+    fold without losing calls, retries or cost, a late cloud call still reads as cloud, and an all-local
+    session whose rows were folded is no longer claimed local-only."""
+    from agent.where_ran import _WIRE_MAX_STEPS, export_observations, merge_observations
+
+    worker = _sid()
+    for _ in range(200):  # 200 subagents on one local model: one destination, one row
+        kid = _sid()
+        link_child(worker, kid)
+        note_model_call(kid, kind="planner", model="c", base_url=_ENDPOINTS["device"], ok=True)
+    assert len(export_observations([worker])["steps"]) == 1
+    for i in range(_WIRE_MAX_STEPS + 40):
+        note_model_call(worker, kind="auxiliary", task=f"t{i}", model="a", base_url=_ENDPOINTS["device"], ok=False)
+        note_model_call(worker, kind="auxiliary", task=f"t{i}", model="a", base_url=_ENDPOINTS["device"], ok=True,
+                        cost_usd=0.01, cost_status="estimated")
+    if late_cloud:
+        note_model_call(worker, kind="auxiliary", task="late", model="a", base_url=_ENDPOINTS["cloud"], ok=True,
+                        cost_usd=0.5, cost_status="estimated")
+    payload = export_observations([worker])
+    assert len(payload["steps"]) <= _WIRE_MAX_STEPS
+    owner = _sid()
+    assert merge_observations(owner, payload)
+    sent, got = receipt(worker).steps, receipt(owner).steps
+    for attr in ("calls", "failed", "priced"):
+        assert sum(getattr(s, attr) for s in got) == sum(getattr(s, attr) for s in sent), attr
+    assert round(sum(s.cost_usd for s in got), 6) == round(sum(s.cost_usd for s in sent), 6)
+    assert receipt(owner).verdict is (Verdict.CLOUD if late_cloud else Verdict.UNKNOWN)
+    assert receipt(worker).verdict is (Verdict.CLOUD if late_cloud else Verdict.LOCAL)

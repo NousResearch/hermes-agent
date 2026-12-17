@@ -17,7 +17,10 @@ SESSION_KEY = "test-project-offer"
 
 @pytest.mark.parametrize("surface,offered", [("tui", True), ("desktop", True), ("telegram", False),
                                              ("discord", False), ("acp", False), ("", False)])
-def test_gate_offers_project_only_to_native_viewer_surfaces(monkeypatch, tmp_path, surface, offered):
+def test_gate_offers_project_only_to_native_viewer_surfaces(monkeypatch, tmp_path, native_viewer, surface, offered):
+    from types import SimpleNamespace
+    from gateway.session_policy import _ACTIVE_POLICY
+    _ACTIVE_POLICY.set(SimpleNamespace(platform=surface, source="gui" if surface == "desktop" else surface))
     mod._gateway_queues.clear()
     mod._gateway_notify_cbs.clear()
     for k in ("HERMES_CRON_SESSION", "HERMES_YOLO_MODE", "HERMES_INTERACTIVE", "HERMES_EXEC_ASK"):

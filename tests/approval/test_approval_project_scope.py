@@ -15,7 +15,7 @@ COMMAND = "rm -rf .git"
 
 
 @pytest.fixture
-def gateway(monkeypatch, tmp_path):
+def gateway(monkeypatch, tmp_path, native_viewer):
     mod._gateway_queues.clear()
     mod._gateway_notify_cbs.clear()
     mod._session_approved.clear()

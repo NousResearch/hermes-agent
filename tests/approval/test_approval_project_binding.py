@@ -25,7 +25,7 @@ def _repo(path):
 
 
 @pytest.fixture
-def gateway(monkeypatch):
+def gateway(monkeypatch, native_viewer):
     mod._gateway_queues.clear()
     mod._gateway_notify_cbs.clear()
     mod._session_approved.clear()
@@ -114,7 +114,7 @@ def test_project_approvals_carry_a_binding_that_rechecks_project_profile_and_gra
 
 
 @pytest.fixture
-def terminal(monkeypatch, tmp_path):
+def terminal(monkeypatch, tmp_path, native_viewer):
     """A local terminal whose guard verdict is stubbed and whose backend never runs anything."""
     import tools.terminal_tool as tt
     from terminal_backends.local import LocalEnvironment

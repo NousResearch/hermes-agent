@@ -40,7 +40,7 @@ from approval.floors import (
 )
 from approval.gateway_wait import _await_gateway_decision
 from approval.project_grants import active_project, grant_project, project_grant_covers
-from approval.project_offer import project_offer as _project_offer, project_offer_fields
+from approval.project_offer import native_viewer_turn, project_offer as _project_offer, project_offer_fields
 from approval.provenance import allowlisted_result, preapproved_result
 from approval.prompt import _present_with_selected_transport, _transport_choice, prompt_dangerous_approval
 from approval.smart import _smart_verdict
@@ -494,7 +494,8 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
         if any(alias in session for alias in aliases):
             return "session"
     # Read outside _lock: the project store is a file, re-read against the live workspace per check.
-    if project_grant_covers(aliases):
+    # Only the native viewer's own turn may rely on a saved project grant (see approval.project_offer).
+    if native_viewer_turn() and project_grant_covers(aliases):
         return "project"
     return None
 
@@ -505,14 +506,17 @@ def _project_binding(project, keys) -> dict:
     saved project grant covered. The terminal tool rechecks it right before the command runs."""
     return {"root": getattr(project, "root", None), "device": getattr(project, "device", None),
             "inode": getattr(project, "inode", None), "profile": getattr(project, "profile", None),
-            "keys": list(keys)}
+            "generation": getattr(project, "generation", None), "keys": list(keys)}
 
 
 def project_binding_holds(binding: dict, session_key: str) -> bool:
     """Recheck a ``project_binding`` at execution, inside ``command_workspace(<cwd it runs in>)``:
-    the project (root, device/inode, profile) read NOW must be the one the approval was for, and every
-    key a saved grant covered must still be approved. Anything unreadable fails closed."""
+    the turn must still be the native viewer's own, the project (root, device/inode, generation,
+    profile) read NOW must be the one the approval was for, and every key a saved grant covered must
+    still be approved. Anything unreadable fails closed."""
     try:
+        if not native_viewer_turn():
+            return False
         current = active_project()
         if current is None or binding.get("root") is None:
             return False
@@ -1202,7 +1206,8 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                            description=description, outcome="unrecognized_answer", noun=spec.noun)
         # A smart-DENY owner override or a manual-only class is always one operation, even if an older
         # client returns "session" or "always".
-        if choice == "project" and project_offer is None:
+        # A fresh project grant is written only for the native viewer's own turn, checked again at answer time.
+        if choice == "project" and (project_offer is None or not native_viewer_turn()):
             choice = "once"
         if not one_shot:
             _persist_choice(session_key, choice, pattern_keys, project=project_offer)

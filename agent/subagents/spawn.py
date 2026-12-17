@@ -637,12 +637,14 @@ def delegate_task(
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
-    credentials_cfg: Optional[dict[str, Any]] = None,
+    credentials_cfg: Optional[dict[str, Any]] = None, request_id: Optional[str] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
     (per-task beats top-level; capability is depth-derived). Returns JSON with one results entry per task, or a
-    dispatch handle when running in the background."""
+    dispatch handle when running in the background. ``request_id`` is the caller's id for this call (the model's
+    tool_call_id): a resend of the same request returns the original receipt instead of spawning again
+    (``dispatch_receipts``)."""
     if parent_agent is None:
         return tool_error("delegate_task requires a parent agent context.")
     from tools.context import host_feature_refusal
@@ -665,6 +667,18 @@ def delegate_task(
             "(`p` in /agents) or the `delegation.pause` RPC before retrying."
         )
 
+    from agent.subagents.dispatch_receipts import admit
+    payload = {"goal": goal, "context": context, "tasks": tasks, "role": role, "output_schema": output_schema,
+               "images": images, "background": background, "credentials_cfg": credentials_cfg}
+    return admit(parent_agent, request_id, payload, lambda admission: _spawn(
+        goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
+        credentials_cfg, admission))
+
+
+def _spawn(goal, context, tasks, max_iterations, role, background, output_schema, images, parent_agent,
+           credentials_cfg, admission) -> str:
+    """The spawn path of :func:`delegate_task`, run at most once per caller request (``admission`` is its held
+    claim, or None without a request id)."""
     top_role = _normalize_role(role)
     # background applies to single tasks AND batches: a batch is ONE async unit
     # that joins on every child and re-enters as a single consolidated message.
@@ -737,6 +751,8 @@ def delegate_task(
         task_list, context, model=creds.get("model"), provider=creds.get("provider"),
         home=_live_home,
     )
+    if admission is not None:  # from here on children may start: a lost reply must not respawn them
+        admission.note_delegation(live_deleg_id)
     if refused:  # settled before anything runs: transcripts and manifest show the refusal (async units skip them)
         _settle_refused_transcripts(refused, live_deleg_id, live_writers, _live_home)
     _announce_batch(parent_agent, len(task_list), live_deleg_id)

@@ -1722,7 +1722,8 @@ def _resolve_sequential_dispatch(agent, ref: _ToolCallRef, messages: list) -> _S
         from tools.registry import registry
         return _SequentialDispatch(
             lambda next_args: call_with_arg_checks(
-                registry.get_entry(function_name), next_args, agent._dispatch_delegate_task),
+                registry.get_entry(function_name), next_args,
+                lambda a: agent._dispatch_delegate_task(a, request_id=tool_call_id)),
             spinner=spinner, is_delegate=True)
     if is_context_engine_tool(agent, function_name):
         return _SequentialDispatch(

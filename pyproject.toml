@@ -587,7 +587,7 @@ dev = [
   "mcp==2.3.0",
   "httpx2==2.18.1",
   "starlette==1.10.0",
-  "ty==1.1.0",
+  "ty==1.4.0",
   "ruff==0.15.22",
   "setuptools==84.2.1",
 ] # starlette: CVE-2026-48710; setuptools: 84.1.0 (GHSA-xmj3-9gf7-h52w; torch >=2.13 requires setuptools 83+)
@@ -715,11 +715,8 @@ override-dependencies = [
 # (#135589). Exact pins follow the same 3-day rule. The permanent exemption is CA
 # trust stores: a release that revokes or distrusts a compromised CA must reach
 # the lock the day it ships, because holding it back keeps the bad root trusted.
-# `ty` is temporarily bounded to a fixed UTC cutoff right after Astral's stable
-# 1.1.0 upload (2026-12-03T11:10:26Z), so no newer `ty` release can bypass the
-# 3-day quarantine; remove once 1.1.0 clears the 3-day window (after 2026-12-06).
 exclude-newer = "3 days"
-exclude-newer-package = { certifi = false, ty = "2026-12-03T12:00:00Z" }
+exclude-newer-package = { certifi = false }
 
 [tool.setuptools]
 # Root single-file modules are derived by setup.py at build time from the

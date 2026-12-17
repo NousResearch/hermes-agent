@@ -58,6 +58,27 @@ async def test_finished_process_resumes_the_parent_with_no_viewer(tmp_path, monk
 
 
 @pytest.mark.asyncio
+async def test_process_waiting_for_input_resumes_the_parent_with_no_viewer(tmp_path, monkeypatch):
+    """A PTY job stopped at ``[y/N]`` never exits, so a note would leave it blocked until a human
+    returned; its one input-wait notice runs as the parent's turn like an exit does."""
+    runner, authority, ref, _actor = await _local(tmp_path, monkeypatch)
+    try:
+        target = _target(runner, authority, ref)
+        evt = dict(_process_event(authority, ref, target, 'proc_asks'), type='watch_match', input_wait=True,
+                   event_id='evt-asks', pattern='waiting for input', prompt='Apply? [y/N]', quiet_seconds=61,
+                   output='RESULT_proc_asks Apply? [y/N]', suppressed=0)
+        from gateway.run import _format_gateway_process_notification
+        text = _format_gateway_process_notification(evt)
+        assert await runner._inject_watch_notification(text, evt) is not False
+        seen = _turns(runner, authority, target, 'proc_asks')
+        await authority._drain(ref)
+        assert len(seen) == 1 and 'may be waiting for input' in seen[0][0]
+        assert _notes(authority, target, 'proc_asks') == []
+    finally:
+        close_stores_under(authority.persistence.scope.profile_dir)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('reason', ['ws_orphan_reap', 'startup_orphan_reap', 'agent_close'])
 async def test_row_ended_without_the_user_reopens_for_the_result(tmp_path, monkeypatch, reason):
     """The orphan reaper ends the row of a viewer that vanished (a sleeping laptop): that is not the
@@ -123,6 +144,7 @@ def test_resume_predicate_covers_results_not_diagnostics():
     assert completion_resumes_parent({'type': 'async_delegation', 'role': 'cron_run', '_sibling_resumes': True})
     for kind in ('watch_match', 'watch_disabled', 'heartbeat', 'cron'):
         assert not completion_resumes_parent({'type': kind})
+    assert completion_resumes_parent({'type': 'watch_match', 'input_wait': True})
 
 
 @pytest.mark.asyncio

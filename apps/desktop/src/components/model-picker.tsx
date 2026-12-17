@@ -18,12 +18,14 @@ import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { type ReactElement, useMemo, useRef, useState } from 'react'
 
+import { ExpiredProviderLabel, splitExpiredProviders } from '@/components/expired-provider'
 import { useI18n } from '@/i18n'
 import {
   catalogProviderMatches,
   compareCatalogProviders,
   findCatalogProvider,
   modelOptionsQueryKey,
+  modelSetupOwner,
   requestModelOptions
 } from '@/lib/model-options'
 import { currentPickerSelection } from '@/lib/model-status-label'
@@ -43,14 +45,14 @@ import {
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
 import type { HermesGateway } from '../hermes'
-import { startManualOnboarding } from '../store/onboarding'
+import { startManualOnboarding, startManualProviderOAuth } from '../store/onboarding'
 
 import { InlineNotice } from './notifications'
 import { ProviderStatusChip } from './provider-status-chip'
 import { PersistentUsageHeading } from './provider-usage-heading'
 import { Badge } from './ui/badge'
 import { Button } from './ui/button'
-import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from './ui/command'
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSeparator } from './ui/command'
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from './ui/dialog'
 import { HighlightMatches } from './ui/highlight-matches'
 import { Skeleton } from './ui/skeleton'
@@ -219,13 +221,16 @@ export function ModelPickerDialog({
   // Reuses the entire onboarding flow (OAuth rows, API-key form, device-code,
   // model-confirm) instead of duplicating provider UI here. Closes the picker
   // so the onboarding overlay isn't rendered underneath it.
-  const addProvider = () => {
-    const ownerProfile = setupProfile ?? profile
+  const openProviderSetup = (slug?: string) => {
+    const target = modelSetupOwner(ownerConnectionId, profile, setupProfile)
+    const scope = ownerConnectionId === undefined ? target.profile : target
 
-    startManualOnboarding(
-      undefined,
-      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: ownerProfile } : ownerProfile
-    )
+    if (slug === undefined) {
+      startManualOnboarding(undefined, scope)
+    } else {
+      startManualProviderOAuth(slug, scope)
+    }
+
     onOpenChange(false)
   }
 
@@ -272,6 +277,7 @@ export function ModelPickerDialog({
               loading={loading}
               loadingModels={loadingModels}
               offerCustom={slugEntry}
+              onReauth={openProviderSetup}
               onSelectCustomModel={selectCustomModel}
               onSelectModel={selectModel}
               owner={owner}
@@ -285,7 +291,7 @@ export function ModelPickerDialog({
           <Button className="mr-auto" onClick={enterSlug} variant="ghost">
             {copy.addCustomModelAction}
           </Button>
-          <Button onClick={addProvider} variant="ghost">
+          <Button onClick={() => openProviderSetup()} variant="ghost">
             {copy.addProvider}
           </Button>
           <Button onClick={() => onOpenChange(false)} variant="outline">
@@ -306,6 +312,7 @@ function ModelResults({
   currentProvider,
   downloads,
   loadingModels,
+  onReauth,
   onSelectModel,
   onSelectCustomModel,
   offerCustom,
@@ -319,6 +326,7 @@ function ModelResults({
   currentProvider: string
   downloads: { jobId: string; target: string }[]
   loadingModels: Record<string, LocalModelLoadProgress>
+  onReauth: (provider: string) => void
   onSelectModel: (provider: ModelOptionProvider, model: string) => void
   onSelectCustomModel: (provider: ModelOptionProvider, model: string) => void
   /** Offer the typed id as a custom model even while catalog rows match. */
@@ -369,7 +377,8 @@ function ModelResults({
   // mid-session.
   const localModelsShown = localModelsSelectable()
 
-  const configured = providers
+  const { available, expired } = splitExpiredProviders(providers, q)
+  const configured = available
     .filter(p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG))
     // The current provider stays on top (its row is where Enter lands); then Nous, then by name.
     .sort(
@@ -392,7 +401,8 @@ function ModelResults({
     downloads: provider.slug === LOCAL_PROVIDER_SLUG ? visibleDownloads : []
   }))
 
-  const hasMatches = groups.some(g => g.models.length > 0 || g.downloads.length > 0)
+  const hasGroups = groups.some(g => g.models.length > 0 || g.downloads.length > 0)
+  const hasMatches = expired.length > 0 || hasGroups
 
   // A typed id nothing lists: one row per configured provider, current
   // provider first, so the slug is one Enter away and remembered afterwards.
@@ -409,6 +419,12 @@ function ModelResults({
 
   return (
     <>
+      {expired.map(provider => (
+        <CommandItem key={provider.slug} onSelect={() => onReauth(provider.slug)} value={`reauth:${provider.slug}`}>
+          <ExpiredProviderLabel provider={provider} />
+        </CommandItem>
+      ))}
+      {expired.length > 0 && (hasGroups || customProviders.length > 0) && <CommandSeparator alwaysRender className="mx-0 my-1" />}
       {groups.map(({ provider, models, downloads: groupDownloads }) => {
         if (models.length === 0 && groupDownloads.length === 0) {
           return null

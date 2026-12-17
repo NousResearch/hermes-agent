@@ -1,7 +1,7 @@
-import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
+import type { HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
 import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
-import { type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
+import { browserApi, type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
 import { droppedMediaKind } from '@/lib/media-attachments'
 import { notify, readableError } from '@/store/notifications'
 
@@ -207,8 +207,6 @@ function selectBrowserFiles(
   fallbackProfile: null | string,
   onStaged: OnStaged
 ): Promise<string[]> {
-  if (options?.directories) {return Promise.resolve([])}
-
   const { promise, reject, resolve } = Promise.withResolvers<string[]>()
   const input = document.createElement('input')
   input.type = 'file'
@@ -285,12 +283,11 @@ function selectBrowserFiles(
 }
 
 interface BrowserUploadsOptions {
-  api: <T>(request: HermesApiRequest) => Promise<T>
-  bootstrap: BrowserBootstrap
   /** The serving gateway's base path. The preview wrapper runs on this origin, so its own scripts
-   *  come from here even when *bootstrap* is a relayed gateway's. */
+   *  come from here even when the upload goes to a relayed gateway. */
   assetsBasePath: string
-  currentProfile: () => string | null
+  /** Resolve both before a picker or encode can yield to a gateway switch. */
+  currentTarget: () => { bootstrap: BrowserBootstrap; profile: string | null }
   /** Blob URLs handed to the page; the installer revokes them on unload. */
   objectUrls: Set<string>
   /** Only sandbox-wrapped HTML is eligible for the preview opener. */
@@ -299,10 +296,8 @@ interface BrowserUploadsOptions {
 
 /** Browser bytes become server-side files the agent can read: images, drops, pastes, picks. */
 export function createBrowserUploadsBridge({
-  api,
-  bootstrap,
   assetsBasePath,
-  currentProfile,
+  currentTarget,
   objectUrls,
   previewUrls
 }: BrowserUploadsOptions): Pick<
@@ -329,6 +324,12 @@ export function createBrowserUploadsBridge({
     rememberBounded(displayNames, path, name)
   }
 
+  const stageFileForAttach = async (file: File) => {
+    const { bootstrap, profile } = currentTarget()
+
+    return stageBrowserFile(bootstrap, file, profile, rememberStaged)
+  }
+
   const saveBuffer = async (data: ArrayBuffer | Uint8Array, ext: string) => {
     const source = data instanceof Uint8Array ? data : new Uint8Array(data)
     const bytes = new Uint8Array(source.byteLength)
@@ -350,11 +351,10 @@ export function createBrowserUploadsBridge({
     }
 
     if (imageMime) {
-      // Route by the profile active at the paste, not after the encode.
-      const profile = currentProfile()
+      const { bootstrap, profile } = currentTarget()
       const dataUrl = await blobToDataUrl(new Blob([bytes], { type: imageMime }))
 
-      const uploaded = await api<{ path?: string }>({
+      const uploaded = await browserApi<{ path?: string }>(bootstrap, {
         body: {
           data_url: dataUrl,
           filename: `desktop-upload${extension}`
@@ -386,10 +386,14 @@ export function createBrowserUploadsBridge({
     getStagedMediaMime: (path: string) => stagedMediaMimes.get(path),
     getStagedFileForAttach: (path: string) => stagedUploads.get(path),
     saveImageBuffer: saveBuffer,
-    savePastedText: (text: string) => stageBrowserFile(
-      bootstrap, new File([text], 'pasted.txt', { type: 'text/plain' }), currentProfile(), rememberStaged
-    ),
-    selectPaths: options => selectBrowserFiles(bootstrap, options, currentProfile(), rememberStaged),
-    stageFileForAttach: (file: File) => stageBrowserFile(bootstrap, file, currentProfile(), rememberStaged)
+    savePastedText: (text: string) => stageFileForAttach(new File([text], 'pasted.txt', { type: 'text/plain' })),
+    selectPaths: async options => {
+      if (options?.directories) {return []}
+
+      const { bootstrap, profile } = currentTarget()
+
+      return selectBrowserFiles(bootstrap, options, profile, rememberStaged)
+    },
+    stageFileForAttach
   }
 }

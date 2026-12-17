@@ -494,6 +494,7 @@ export const zhHantChat = {
     newChatsProfile: name => `新聊天將使用設定檔 ${name}。`,
     setProfileFailed: '設定設定檔失敗',
     sttDisabled: '設定中已停用語音轉文字。',
+    sttCheckFailed: '無法確認此代理是否已啟用語音轉文字。請再試一次。',
     stopFailed: '停止失敗',
     stopRetry: '重試',
     regenerateFailed: '重新生成失敗',

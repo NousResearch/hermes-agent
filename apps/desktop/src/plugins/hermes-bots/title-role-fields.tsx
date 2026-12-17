@@ -6,7 +6,7 @@
 import { Input } from '@hermes/plugin-sdk'
 
 import { BOT_ROLE_MAX } from './bot-role'
-import { labeled } from './dialog-parts'
+import { FieldHint, labeled } from './dialog-parts'
 import { useBots } from './i18n'
 
 interface TitleRoleFieldsProps {
@@ -16,16 +16,21 @@ interface TitleRoleFieldsProps {
   placeholder: string
   role: string
   title: string
+  /** Optional hint shown under the Title input (New agent's `titleHint`). */
+  titleHint?: string
 }
 
-export function TitleRoleFields({ onRole, onTitle, placeholder, role, title }: TitleRoleFieldsProps) {
+export function TitleRoleFields({ onRole, onTitle, placeholder, role, title, titleHint }: TitleRoleFieldsProps) {
   const b = useBots()
 
   return (
     <>
       {labeled(
         b.editor.title,
-        <Input onChange={event => onTitle(event.target.value)} placeholder={placeholder} value={title} />
+        <>
+          <Input onChange={event => onTitle(event.target.value)} placeholder={placeholder} value={title} />
+          {titleHint ? <FieldHint>{titleHint}</FieldHint> : null}
+        </>
       )}
       {labeled(
         b.editor.role,

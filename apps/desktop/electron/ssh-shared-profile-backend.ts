@@ -19,10 +19,17 @@
  * that can only exit with the same error. Renderer scope races ask for exactly
  * that, e.g. a version read carrying the new connection with the previous
  * connection's local profile.
+ *
+ * A default backend attached to the host's gateway (ssh-gateway-attach.ts) is
+ * not shared either: its socket ticket binds to the default profile's home, so
+ * every frame without a `profile` would be answered for `default`, and a
+ * `gateway.standalone` profile is not served by that gateway at all. The
+ * profile's own SSH scope attaches as `--profile <p>`, bound to its own home.
  */
 
 import { normalizeSshConfig } from './connection-config'
 import type { RegistryConnection } from './connection-registry'
+import { isRemoteGatewayDescriptor } from './local-gateway'
 
 export interface SharedSshProfileScope {
   connectionId: string
@@ -143,6 +150,10 @@ export async function resolveSharedSshProfileBackend<T extends { baseUrl?: strin
 
     served = new Set(names)
     servedProfiles.set(cacheKey, served)
+  }
+
+  if (isRemoteGatewayDescriptor(base)) {
+    return null
   }
 
   return { ...base, profile: key, connectionId: source.id, sharedRemote: true, remoteProfile: '' }

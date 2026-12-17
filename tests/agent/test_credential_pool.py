@@ -1222,15 +1222,15 @@ def test_least_used_strategy_selects_lowest_count(tmp_path, monkeypatch):
     """least_used strategy should select the credential with the lowest request_count."""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     monkeypatch.setattr(
-        "agent.credential_pool.get_pool_strategy",
+        "agent.credential_pool.pool.get_pool_strategy",
         lambda _provider: "least_used",
     )
     monkeypatch.setattr(
-        "agent.credential_pool._seed_from_singletons",
+        "agent.credential_pool.seeding._seed_from_singletons",
         lambda provider, entries: (False, set()),
     )
     monkeypatch.setattr(
-        "agent.credential_pool._seed_from_env",
+        "agent.credential_pool.seeding._seed_from_env",
         lambda provider, entries: (False, set()),
     )
     _write_auth_store(
@@ -1939,3 +1939,41 @@ def test_an_exhaustion_newer_than_the_reset_still_binds(tmp_path, monkeypatch):
     live._persist()
     assert _disk_entry(tmp_path)["last_status"] == "exhausted"
     assert live.select() is None
+
+
+# ---------------------------------------------------------------------------
+# Security: error messages must not leak API keys to auth.json (GH-71994).
+# ---------------------------------------------------------------------------
+
+
+def test_normalize_error_context_redacts_api_keys():
+    """Error messages containing API keys must be redacted before persisting.
+
+    Upstream providers (Anthropic, OpenAI, xAI) sometimes echo back the key
+    in error responses.  _normalize_error_context must scrub these so
+    _mark_exhausted / to_dict never writes raw keys to auth.json.
+    """
+    from agent.credential_pool import _normalize_error_context
+
+    cases = [
+        ("Invalid API key: sk-ant-abc123def456ghi789", "sk-ant-abc123def456ghi789"),
+        ("Authentication failed: sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef", "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef"),
+        ("Bad xai-key xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234", "xai-ABCDEFGHIJKLMNOPQRSTUVWXYZ1234"),
+    ]
+    for raw_msg, full_secret in cases:
+        ctx = _normalize_error_context({"message": raw_msg})
+        result = ctx.get("message", "")
+        assert full_secret not in result, (
+            f"Full secret not redacted in: {result!r}"
+        )
+        # Redacted output should still contain some text (not empty)
+        assert len(result) > 0, f"Redaction produced empty message for: {raw_msg!r}"
+
+
+def test_normalize_error_context_preserves_non_secret_messages():
+    """Messages without secrets should pass through unchanged."""
+    from agent.credential_pool import _normalize_error_context
+
+    msg = "Rate limit exceeded. Retry after 60 seconds."
+    ctx = _normalize_error_context({"message": msg})
+    assert ctx["message"] == msg

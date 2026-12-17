@@ -13,7 +13,7 @@ route, so it applies to the compression tip the next turn writes.
 """
 import asyncio
 
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 CHAT_PICKS = frozenset({'model', 'reasoning'})
 
@@ -30,14 +30,19 @@ def _platform_key(live):
 
 def _apply_reasoning(runner, live, effort):
     """``/reasoning <level>`` (``None``: ``/reasoning reset``) as the chat would run it."""
+    if effort == 'persistent':
+        from gateway.session_mutation_model import refuse_persistent
+        route = _messaging_route(runner, live)
+        refuse_persistent(effort, *route, 'payload.effort')
+        return runner._apply_reasoning_selection(live.route, _platform_key(live), effort, resolved_route=route)
     return runner._apply_reasoning_selection(live.route, _platform_key(live), 'reset' if effort is None else effort)
 
 
 async def _pick_model(authority, owner, live, payload, row):
     """The chat's ``/model <name> [--provider p]`` resolution, guarded like a LOCAL pick, then committed
     as its session override. Returns the receipt fields, or the guard's confirmation request."""
-    from gateway.session_mutation_model import _Route, _selection_guard_refusal, is_model_reset
-    from gateway.slash_commands_model import _ModelSwitchContext
+    from gateway.session_mutation_model import _Route, _selection_guard_refusal, is_model_reset, resolve_model_pick
+    from gateway.slash_commands_model import _ModelSwitchContext, _model_switch_skew_guard
     from hermes_constants import get_hermes_home
     runner = authority.runner
     ctx = _ModelSwitchContext(session_key=live.route, source=live.source,
@@ -50,10 +55,18 @@ async def _pick_model(authority, owner, live, payload, row):
     # config.yaml's provider, or the record step overwrites it (as run_turn_prepare rehydrates).
     runner._rehydrate_session_model_override(live.route)
     ctx.apply_override(runner._session_model_override(live.route) or {})
-    result, error = await runner._perform_model_switch(ctx, payload['model'], payload.get('provider', ''), live.source)
-    if error is not None:
-        raise RuntimeStoreError('model_resolution_failed', detail=error)
-    snapshot = {'target': owner.session_id, 'target_revision': row['runtime_revision']}
+    # The slash-command wrapper formats failures as text and drops the resolved provider.
+    if error := _model_switch_skew_guard():
+        raise AuthorityRefusal('model_resolution_failed', detail=error)
+    result = await asyncio.to_thread(resolve_model_pick, raw_input=payload['model'],
+        current_provider=ctx.current_provider, current_model=ctx.current_model, current_base_url=ctx.current_base_url,
+        current_api_key=ctx.current_api_key, explicit_provider=payload.get('provider', ''), is_global=False,
+        user_providers=ctx.user_provs, custom_providers=ctx.custom_provs)
+    if payload.get('reasoning') == 'persistent':
+        from gateway.session_mutation_model import refuse_persistent
+        refuse_persistent(payload['reasoning'], result.target_provider, result.new_model,
+                          result.base_url, result.api_mode, 'payload.reasoning')
+    snapshot = {'target': owner.session_id, 'target_revision': row.revision}
     current = _Route(ctx.current_provider, ctx.current_model, ctx.current_base_url, ctx.current_api_key)
     refusal = await _selection_guard_refusal(authority, live, payload, snapshot, current, result)
     if refusal is not None:
@@ -75,16 +88,19 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
     pick on a compressed chat with ``stale_generation``. The receipt is keyed on that mount too: an
     exact retry answers its stored receipt without re-applying the override, and the commit bumps the
     mount's revision, so a retry of an older pick refuses ``revision_conflict``."""
-    from hermes_state_mutation_chat_pick import chat_pick_key, commit_chat_pick, prepare_chat_pick
-    from hermes_state_mutations import validate_action
+    from gateway.session_persistence import authority_persistence
+    from persistence.authority.runtime import ChatPickParams, SessionRuntimeState, chat_pick_key, parse_mutation
     operation, payload = params['operation'], params['payload']
-    validate_action(operation, payload)
-    key, digest = chat_pick_key(principal_id, owner.session_id, params)
-    fenced = dict(epoch=authority.epoch, key=key, digest=digest, session_id=owner.session_id, params=params)
-    prepared = await asyncio.to_thread(prepare_chat_pick, authority.db, **fenced)
-    if 'receipt' in prepared:
-        return prepared['receipt']
-    row = prepared['row']
+    parse_mutation(operation, payload)
+    pick = ChatPickParams(request_id=params['request_id'], operation=operation, payload=payload,
+                          expected_revision=params['expected_revision'],
+                          expected_generation=params.get('expected_generation'))
+    key, digest = chat_pick_key(principal_id, owner.session_id, pick)
+    runtime = authority_persistence(authority).runtime
+    fenced = dict(key=key, digest=digest, session_id=owner.session_id, params=pick)
+    row = await asyncio.to_thread(runtime.prepare_chat_pick, authority.epoch, **fenced)
+    if not isinstance(row, SessionRuntimeState):
+        return row  # an exact retry's stored receipt
     runner = authority.runner
     if operation == 'reasoning':
         await asyncio.to_thread(_apply_reasoning, runner, live, payload['effort'])
@@ -94,12 +110,12 @@ async def apply_chat_pick(authority, ref, owner, live, params, *, principal_id):
             fields = await _pick_model(authority, owner, live, payload, row)
     if fields.get('status') == 'confirmation_required':
         return {'session_id': ref.session_id, 'operation': operation, **fields}
-    result = {'session_id': ref.session_id, 'operation': operation, 'revision': row['runtime_revision'],
-              'execution_generation': row['runtime_generation'], **fields}
-    result = await asyncio.to_thread(commit_chat_pick, authority.db, **fenced, result=result)
-    from gateway.session_local import local_session_info
+    result = {'session_id': ref.session_id, 'operation': operation, 'revision': row.revision,
+              'execution_generation': row.generation, **fields}
+    result = await asyncio.to_thread(runtime.commit_chat_pick, authority.epoch, **fenced, result=result)
+    from gateway.session_local import publish_local_session_info
     # Every viewer repaints its model and reasoning pill, as after a LOCAL pick.
-    live.event_stream.publish(owner.session_id, local_session_info(authority, owner), event_type='session.info')
+    publish_local_session_info(authority, owner, live=live)
     return result
 
 
@@ -107,8 +123,16 @@ def messaging_route_info(runner, live):
     """``model`` and the effort fields a messaging chat's next turn resolves, without building an agent
     or resolving credentials: session ``/model`` > ``channel_overrides`` > config.yaml, and the session
     ``/reasoning`` > per-model > global level (``_resolve_session_reasoning_config``)."""
-    from gateway.run import _load_gateway_config, _resolve_gateway_model
     from gateway.session_local import effort_fields
+    provider, model, base_url, api_mode = _messaging_route(runner, live)
+    reasoning = runner._resolve_session_reasoning_config(source=live.source, session_key=live.route, model=model)
+    tier = runner._resolve_session_service_tier(source=live.source, session_key=live.route)
+    return {'model': model, 'provider': provider, **effort_fields(reasoning, tier, model, provider, base_url, api_mode)}
+
+
+def _messaging_route(runner, live):
+    from gateway.run import _load_gateway_config, _resolve_gateway_model
+    from gateway.session_local import _resolved_provider_identity
     config = _load_gateway_config()
     block = config.get('model')
     block = block if isinstance(block, dict) else {}
@@ -118,10 +142,11 @@ def messaging_route_info(runner, live):
         model, provider = channel.model or model, channel.provider or provider
     override = runner._session_model_override(live.route) or runner.session_store.get_model_override(live.route) or {}
     model = override.get('model') or model
-    provider, base_url = override.get('provider') or provider, override.get('base_url') or base_url
+    provider = override.get('provider') or provider
+    # A channel or session provider without an explicit endpoint uses its own default.
+    base_url = override.get('base_url') or (base_url if provider == block.get('provider') else None)
     # The wire level clamps per api_mode (a Codex app-server route keeps ``ultra``); config.yaml's
     # api_mode belongs to its own provider only.
     api_mode = override.get('api_mode') or (block.get('api_mode') if provider == block.get('provider') else None)
-    reasoning = runner._resolve_session_reasoning_config(source=live.source, session_key=live.route, model=model)
-    tier = runner._resolve_session_service_tier(source=live.source, session_key=live.route)
-    return {'model': model, **effort_fields(reasoning, tier, model, provider, base_url, api_mode)}
+    resolved_provider = _resolved_provider_identity(provider, None, base_url, model, config=config)
+    return resolved_provider, model, base_url, api_mode

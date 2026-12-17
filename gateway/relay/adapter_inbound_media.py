@@ -10,8 +10,9 @@ logger = logging.getLogger(__name__)
 async def localize_inbound_media(event, get_media_client) -> None:
     """Download connector re-hosted attachments to local temp paths — every NATIVE
     adapter presents inbound media as LOCAL FILE PATHS (vision/file tools consume
-    paths). Best-effort per entry: a failed download drops that entry, never the
-    message; with no client only re-host URLs are dropped (they'd 401 downstream)."""
+    paths). Best-effort per entry: a failed download drops that entry (leaving a
+    content-free note in the text), never the message; with no client only re-host
+    URLs are dropped (they'd 401 downstream)."""
     try:
         urls = list(getattr(event, "media_urls", None) or [])
         if not urls:
@@ -26,6 +27,8 @@ async def localize_inbound_media(event, get_media_client) -> None:
             if not isinstance(url, str) or not url:
                 continue
             if client is None:
+                # No connector origin to classify against: drop anything that could be
+                # a re-host (it would 401 downstream) rather than guess.
                 if "/relay/media/" not in url:
                     localized.append((url, mime, name, inlined))
                 continue
@@ -33,7 +36,7 @@ async def localize_inbound_media(event, get_media_client) -> None:
             got = await client.download_with_name(url, suggested_name=name or None)
             if got:
                 localized.append((got[0], mime, got[1], inlined))
-            elif "/relay/media/" not in url:
+            elif not client.is_relay_media_url(url):
                 # A public URL still has value as a URL; a dead re-host does not.
                 localized.append((url, mime, name, inlined))
         legacy_unflagged = not getattr(event, "media_text_inlined", None)
@@ -43,5 +46,9 @@ async def localize_inbound_media(event, get_media_client) -> None:
             # [] and [None, ...] mean the same, but the admission payload stores the list verbatim:
             # keep [] so a retry of a delivery committed before per-file flags still matches.
             event.media_text_inlined = []
+        if missing := len(urls) - len(localized):
+            # Same wording as native admission; no untrusted URL/name/MIME/error text.
+            note = "[The user sent an attachment (file) that could not be retrieved.]"
+            event.text = "\n".join(filter(None, [event.text, *([note] * missing)]))
     except Exception:
         logger.debug("relay inbound media localization failed", exc_info=True)

@@ -12,8 +12,8 @@ Routing, so no view ever loses a room it listed before:
 - a room only the standalone store holds runs locally (a gateway cannot have it);
 - a room handed to the gateway goes to the ROOT home's gateway, the only one that imports;
 - anything else (``groups.create``, rooms the gateway made) goes to the selected profile's gateway;
-- ``groups.list`` is that gateway's list plus the standalone rooms not handed over, plus, for a
-  named profile, its handed rooms read from the root gateway.
+- ``groups.list`` (and ``groups.list_all``) is that gateway's list plus the standalone rooms not
+  handed over, plus, for a named profile, its handed rooms read from the root gateway.
 
 The call runs locally only when no gateway serves the profile (``absent``, or an ``incompatible``
 one that never imports) and the room was not handed over: a handed room is never written to the
@@ -98,26 +98,26 @@ def _standalone_holder(room_id: str) -> str | None:
     """Where the standalone store says ``room_id`` lives: ``"gateway"`` (handed to the root
     gateway's store), ``"local"`` (any other room it holds: only this backend drives or mirrors
     it) or ``None`` (not a standalone room)."""
-    from contextlib import closing
-    from gateway.hosted_rooms import _read_connection, default_db_path
+    from gateway.hosted_rooms import default_db_path, room_state
     from gateway.hosted_rooms_gateway_import import handoff_gateway_id
-    source = default_db_path()
-    if not source.is_file():
+    from persistence.gateway.hosted_rooms import HostedRoomError
+    from tui_gateway.methods_groups import _active_store
+    if not default_db_path().is_file():
         return None
-    with closing(_read_connection(source)) as conn:
-        row = conn.execute("SELECT authority_gateway_id FROM hosted_rooms WHERE room_id=?",
-                           (room_id,)).fetchone()
-    if row is None:
+    try:
+        room = room_state(_active_store(), placement="shared", room_id=room_id, include_disbanded=True)
+    except HostedRoomError:  # no row for this id (or not an id a row can hold)
         return None
-    return "gateway" if str(row[0]) == handoff_gateway_id() else "local"
+    return "gateway" if str(room["authority_gateway_id"]) == handoff_gateway_id() else "local"
 
 
 def _standalone_rooms(params: dict | None = None) -> list[dict]:
     """The standalone store's rooms that were not handed to the gateway (the gateway-less list)."""
     from gateway.hosted_rooms import MAX_ROOM_LIST_LIMIT, default_db_path, list_rooms
+    from tui_gateway.methods_groups import _active_store
     if not default_db_path().is_file():
         return []
-    return local_rooms(list_rooms(default_db_path(), limit=MAX_ROOM_LIST_LIMIT,
+    return local_rooms(list_rooms(_active_store(), placement="shared", limit=MAX_ROOM_LIST_LIMIT,
                                   include_disbanded=bool(params and params.get("include_disbanded") is True)))
 
 
@@ -132,6 +132,10 @@ def _call(server, rid, home, endpoint, method: str, params: dict) -> dict:
         logger.warning("Group Chat %s: the gateway that owns it did not answer: %s", method, exc)
         return server._err(rid, OWNER_LOST_CODE, "The Hermes gateway did not answer. Try again.")
     result = result if isinstance(result, dict) else {}
+    if method == "groups.state":
+        # This backend's change watcher cannot see the owning gateway's live status (approvals, tools),
+        # so a view reached through it keeps its full-rate poll instead of trusting groups.changed.
+        result = {key: value for key, value in result.items() if key != "change_events"}
     if method == "groups.capabilities" and isinstance(result.get("methods"), list):
         # Advertise only what this wire can carry: the room methods it forwards.
         carried = forwarded()
@@ -162,8 +166,8 @@ def forward(server, rid, method: str, params: dict) -> dict | None:
             # answers for its own profile, so the view's profile does not travel with the call.
             home = _root_home()
             params = {key: value for key, value in params.items() if key != "profile"}
-        if method == "groups.list":
-            return _list(server, rid, home, params)
+        if method in ("groups.list", "groups.list_all"):
+            return _list(server, rid, home, params, method)
         endpoint = owner_endpoint(home)
     except _OwnerBusy as exc:
         return _busy(server, rid, exc, not_admitted)
@@ -179,10 +183,11 @@ def forward(server, rid, method: str, params: dict) -> dict | None:
     return _call(server, rid, home, endpoint, method, params)
 
 
-def _list(server, rid, home, params: dict) -> dict | None:
+def _list(server, rid, home, params: dict, method: str = "groups.list") -> dict | None:
     """One Group Chat list that hides no existing room: the profile's gateway rooms, plus (on the
     first page) the rooms only the standalone store holds and, for a named profile, the standalone
-    rooms already handed to the root gateway."""
+    rooms already handed to the root gateway. For ``groups.list_all`` the added rooms carry the
+    asking profile, as the gateway-less answer does: none of them lives in a profile's store."""
     from gateway.hosted_rooms import MAX_ROOM_LIST_LIMIT, default_db_path
     from gateway.hosted_rooms_gateway_import import handed_room_ids
     endpoint = owner_endpoint(home)
@@ -194,7 +199,7 @@ def _list(server, rid, home, params: dict) -> dict | None:
     if endpoint is None:
         reply = server._ok(rid, {"rooms": [], "next_offset": None})
     else:
-        reply = _call(server, rid, home, endpoint, "groups.list", params)
+        reply = _call(server, rid, home, endpoint, method, params)
     if "error" in reply or int(params.get("offset") or 0) != 0:
         return reply
     rooms = list(reply["result"].get("rooms") or [])
@@ -206,6 +211,10 @@ def _list(server, rid, home, params: dict) -> dict | None:
         if "error" in page:
             return page
         extra += [room for room in page["result"].get("rooms") or [] if str(room.get("room_id")) in handed]
+    if method == "groups.list_all":
+        from tui_gateway.methods_groups import _requested_profile
+        profile = _requested_profile(params)
+        extra = [{**room, "profile": profile} for room in extra]
     seen = {str(room.get("room_id")) for room in rooms}
     for room in extra:
         if str(room.get("room_id")) not in seen:

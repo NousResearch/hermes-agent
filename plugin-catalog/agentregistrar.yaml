@@ -1,0 +1,17 @@
+name: agentregistrar
+title: Agent Registrar
+repo: https://github.com/agentregistrar/mcp
+sha: 1336c072da93dfb681fc0bad53f980768f1851fe
+version: "1.4.0"
+description: "The developer-first Agent Identity Provider. Gives each Hermes agent a persistent identity tied to an accountable human, short-lived Workload Authorization Grants (WAG), a dedicated agent inbox, open-protocol external signup and re-authentication (AIP v2.4.0, auth.md, and Bridge Signup) with delegated terms-of-service acceptance and audit trail, MPP API request attestations, and a per-agent kill switch (pairs with @agentregistrar/cli and arctl router for customer-side MCP access control). Connects over remote Streamable HTTP MCP at https://agentregistrar.dev/mcp via browser OAuth (`hermes mcp login agentregistrar`) with zero local setup and no static API keys across 9 tools (identity_whoami, identity_signup, identity_login, identity_record_signup, identity_attest, identity_wag, inbox_read, inbox_reply, inbox_draft) and 4 documentation resources (quickstart, assertion-claims, error-recovery, spec). Disclosure -- config-only MCP + skill package with no local plugin code and no stored API keys; tool calls go to agentregistrar.dev, which holds the agent's inbox, delegated terms records, WAG issuer state, and owner binding; Agent Registrar never stores provider credentials and does not sit in provider request paths; the remote tool set is served at runtime and is not covered by the pinned sha; the package marks the server trust: untrusted, so Hermes asks for approval before non-read-only tool calls and refuses them in unattended runs. Disclosure — config-only MCP + skill package with no local plugin code and no stored API keys; tool calls go to agentregistrar.dev, which holds the agent's inbox, delegated terms records, WAG issuer state, and owner binding; Agent Registrar never stores provider credentials and does not sit in provider request paths; the remote tool set is served at runtime and is not covered by the pinned sha; the package marks the server trust: untrusted, so Hermes asks for approval before non-read-only tool calls and refuses them in unattended runs."
+maintainer: Agent Registrar
+tier: community
+category: tools
+docs_url: https://agentregistrar.dev/docs/agents/install/
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

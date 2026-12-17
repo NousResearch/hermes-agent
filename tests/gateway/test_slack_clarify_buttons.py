@@ -78,11 +78,10 @@ def _attach_auth_runner(adapter, auth_fn=None):
 
 
 def _clear_clarify_state():
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
     with cm._lock:
         cm._entries.clear()
         cm._session_index.clear()
-        cm._notify_cbs.clear()
 
 
 # ===========================================================================
@@ -215,7 +214,7 @@ class TestSlackSendClarify:
     async def test_retire_clarify_card_drops_buttons_and_makes_a_late_click_a_noop(self):
         """Gateway-driven retirement (timeout / prose / reset) rewrites the card and wins the race
         against a later button click on the same message."""
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
 
         adapter = _make_adapter()
         _attach_auth_runner(adapter)
@@ -244,7 +243,7 @@ class TestSlackSendClarify:
     async def test_other_click_keeps_the_card_retirable_until_the_clarify_ends(self):
         """'Other' is not terminal: the clarify stays pending for typed text, so a later
         timeout/reset must still be able to rewrite the '✏️ Awaiting typed answer' card."""
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
 
         adapter = _make_adapter()
         _attach_auth_runner(adapter)
@@ -278,7 +277,7 @@ class TestSlackClarifyChoiceAction:
 
     @pytest.mark.asyncio
     async def test_unauthorized_click_ignored(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
 
         adapter = _make_adapter()
         _attach_auth_runner(adapter, auth_fn=lambda _s: False)
@@ -311,7 +310,7 @@ class TestSlackClarifyOtherFlow:
 
     @pytest.mark.asyncio
     async def test_other_flips_to_text_mode_then_typed_reply_resolves(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
 
         adapter = _make_adapter()
         _attach_auth_runner(adapter)
@@ -345,7 +344,7 @@ class TestSlackClarifyOtherFlow:
 
         # Now the gateway text-intercept (platform-agnostic) resolves from the
         # user's next typed message. We exercise that leveraged path directly.
-        assert cm.resolve_text_response_for_session("sk-other", "my custom answer") is True
+        assert cm.attempt_text_response("cidO", "my custom answer") == cm.TEXT_RESOLVED
         with cm._lock:
             entry = cm._entries.get("cidO")
         assert entry.response == "my custom answer"

@@ -45,8 +45,30 @@ const HTTPS_JSON_AGENT = new https.Agent({ keepAlive: true, maxSockets: 50 })
 const HTTP_DOWNLOAD_AGENT = new http.Agent({ keepAlive: true, maxSockets: 8 })
 const HTTPS_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8 })
 
-function jsonAgentFor(protocol) {
+// A keep-alive pool can hold a socket whose peer (an SSH forward channel)
+// stalled mid-session: it stays open locally but never delivers, so the next
+// reuse dies with 'socket hang up' or times out while the backend is healthy
+// (#131765). A liveness confirmation asks for `freshSocket`: a one-shot,
+// un-pooled agent, so the answer cannot come from a stale pool entry and the
+// probe never queues behind bulk JSON traffic. Never use it for bulk calls.
+function jsonAgentFor(protocol, freshSocket = false) {
+  if (freshSocket) {
+    return protocol === 'https:'
+      ? new https.Agent({ keepAlive: false, maxSockets: 1 })
+      : new http.Agent({ keepAlive: false, maxSockets: 1 })
+  }
+
   return protocol === 'https:' ? HTTPS_JSON_AGENT : HTTP_JSON_AGENT
+}
+
+/** Per-call options of main.ts's fetchJsonForBackend. */
+interface BackendFetchOptions {
+  body?: unknown
+  freshSocket?: boolean
+  method?: string
+  profileScoped?: boolean
+  timeoutMs?: number
+  upload?: unknown
 }
 
 function downloadAgentFor(protocol) {
@@ -167,6 +189,73 @@ async function withRetry(makeAttempt, options: any = {}) {
   throw lastError
 }
 
+/** The slice of a `ClientRequest` a wall-clock deadline needs. */
+interface DeadlineRequest {
+  destroy(error?: Error): void
+}
+
+interface RequestSettlers<T> {
+  reject(error: unknown): void
+  resolve(value: T): void
+}
+
+/**
+ * Give one request a wall-clock deadline and settle its promise at most once.
+ *
+ * `req.setTimeout(timeoutMs)` only starts once the agent hands the request a
+ * socket: with the shared 50-socket JSON pool stalled behind unresponsive
+ * peers, a QUEUED request never arms that idle timer and waits forever — a hung
+ * gateway froze every caller (#HADESK-916). This timer starts at issue time,
+ * destroys the request (which also drops it from the agent's queue) and rejects
+ * directly: a queued request that never reached a socket does not reliably emit
+ * 'error' when destroyed.
+ *
+ * The deadline, the response and a transport error all race, so the returned
+ * pair settles once and clears the timer on the winner; a destroyed request's
+ * later 'error' is swallowed.
+ */
+function withRequestDeadline<T>(
+  req: DeadlineRequest,
+  timeoutMs: number,
+  resolve: (value: T) => void,
+  reject: (error: unknown) => void
+): RequestSettlers<T> {
+  let settled = false
+  let timer: ReturnType<typeof setTimeout> | null = null
+
+  const settle =
+    <V>(fn: (value: V) => void) =>
+    (value: V) => {
+      if (settled) {
+        return
+      }
+
+      settled = true
+
+      if (timer !== null) {
+        clearTimeout(timer)
+        timer = null
+      }
+
+      fn(value)
+    }
+
+  const fail = settle(reject)
+
+  timer = setTimeout(() => {
+    // Worded "connecting" on purpose: isCloudColdStart reads this exact prefix
+    // off the IPC-crossed message to park a sleeping Cloud machine instead of
+    // reporting a failed dial (cloud-cold-start.ts).
+    const error = new Error(`Timed out connecting to Hermes backend after ${timeoutMs}ms`)
+
+    req.destroy(error)
+    fail(error)
+  }, timeoutMs)
+  timer.unref?.()
+
+  return { reject: fail, resolve: settle(resolve) }
+}
+
 /**
  * The one error shape the REST helpers throw for an HTTP >= 400 response.
  *
@@ -268,6 +357,8 @@ function isSchemeOrSlashRedirect(requestUrl: string, location: null | string): b
   }
 }
 
+export type { BackendFetchOptions }
+
 export {
   destroyKeepaliveAgents,
   downloadAgentFor,
@@ -279,5 +370,6 @@ export {
   readJsonErrorBody,
   readStatusCode,
   shouldRetryRequest,
+  withRequestDeadline,
   withRetry
 }

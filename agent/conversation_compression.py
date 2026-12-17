@@ -31,7 +31,8 @@ from agent.auxiliary_client import AuxiliaryExplicitCancellation
 from agent.context_compressor_summary import accepts_keyword_argument
 from agent.context_engine import CompactionProgressText, automatic_compaction_status_message, sanitize_memory_context
 from agent.conversation_compression_codex import _compress_context_via_codex_app_server
-from agent.conversation_compression_deadline import resolve_context_compression_timeouts
+from agent.native_manual_compaction import has_new_native_compaction_checkpoint, wrap_compress_with_native_manual
+from agent.conversation_compression_deadline import CompressionClock, resolve_context_compression_timeouts
 from agent.conversation_compression_scaffolding import (
     _SYNTHETIC_USER_FLAGS, _message_text, _strip_stale_todo_snapshot, _strip_stale_todo_snapshot_from_row,
     _todo_snapshot_is_only_content, close_todo_snapshot, is_user_role_scaffolding,
@@ -426,6 +427,7 @@ class CompressionCommitFence:
         self._cancelled_lock_release: Optional[Callable[[], None]] = None
         self._cancelled_lock_release_requested = False
         # Touched per streamed token so waiters tell SLOW-but-alive from HUNG (no fixed wall-clock kill).
+        self.clock = CompressionClock(time.monotonic)
         self._last_progress = time.monotonic()
         self._progress_observed = False
         self._deadline: float | None = None
@@ -456,7 +458,7 @@ class CompressionCommitFence:
         if seconds <= 0 or not self._lock.acquire(blocking=False):
             return False
         try:
-            alive = self._deadline is not None and self._deadline > time.monotonic() and not self.is_cancelled
+            alive = self._deadline is not None and not self.deadline_exceeded and not self.is_cancelled
             if alive:
                 self._deadline += seconds
             return alive
@@ -465,7 +467,7 @@ class CompressionCommitFence:
 
     def touch_progress(self) -> None:
         """Record forward progress (a streamed token); a bare float store is atomic, so no lock."""
-        self._last_progress = time.monotonic()
+        self._last_progress = time.monotonic() - self.clock.credit()
         self._progress_observed = True
 
     @property
@@ -475,24 +477,17 @@ class CompressionCommitFence:
 
     @property
     def deadline_exceeded(self) -> bool:
-        deadline = self._deadline
+        deadline = self.deadline_monotonic
         return deadline is not None and time.monotonic() >= deadline
 
     @property
     def deadline_monotonic(self) -> float | None:
-        """Armed deadline (absolute monotonic); the worker's stream consumer stops when the host stops waiting.
-
-        :meth:`set_total_ceiling_seconds` documents this deadline as "shared by the host and worker", but
-        until #99692 only the host could read it — ``deadline_exceeded`` answers "is it past?" for a caller
-        that is already polling, which is useless to a worker blocked inside a provider stream. Publishing
-        the instant itself lets the worker's stream consumer stop at exactly the moment the host stops
-        waiting (see ``auxiliary_client.aux_stream_deadline``).
-        """
-        return self._deadline
+        """Live absolute deadline, including prompt reading and loopback suspend credit."""
+        return None if self._deadline is None else self._deadline + self.clock.credit()
 
     def seconds_since_progress(self) -> float:
         """Seconds since the worker last reported forward progress."""
-        return max(0.0, time.monotonic() - self._last_progress)
+        return max(0.0, time.monotonic() - self.clock.credit() - self._last_progress)
 
     def cancel_before_commit(self, cancel_event: Any = None) -> bool:
         """Cancel a pending commit (``True``), or block until an active commit finishes (``False``)."""
@@ -2620,11 +2615,8 @@ def _acquire_compression_lease(
     # /compress after an auto lock-skip falsely reports "already in progress".
     agent._compression_skipped_due_to_lock = None
     _try_acquire_lock, _lock_lookup_error = _resolve_lock_api(_lock_db, _lock_store)
-    _lock_ttl = 300.0
-    with contextlib.suppress(TypeError, ValueError):
-        _lock_ttl = float(getattr(agent, "_compression_lock_ttl_seconds", 300.0) or 300.0)
     lease = _CompressionLease(
-        agent, db=_lock_db, sid=_lock_sid, ttl=_lock_ttl,
+        agent, db=_lock_db, sid=_lock_sid, ttl=300.0,
         refresh_interval=getattr(agent, "_compression_lock_refresh_interval", None), commit_fence=commit_fence,
         lifecycle=lifecycle, store=_lock_store,
     )
@@ -3037,13 +3029,10 @@ def _salvage_or_refuse_grown_transcript(
     Compares like-for-like rough estimates; on growth tries one mechanical salvage pass, else treats the
     attempt as a refused no-op. Returns ``(compressed, None)`` to proceed or ``(None, prompt)`` when refused
     (caller releases the lease)."""
-    # Anti-growth guard at the COMMIT SITE: never persist a compression that makes the transcript larger
-    # (observed: 379K -> 687K when the generated summary plus retained reasoning exceeded what it replaced).
-    # Compare like-for-like (both rough estimates of the same message shape) so an "actual vs estimate"
-    # measurement mismatch cannot produce a false verdict. The gateway has a rotation-path-only guard
-    # (#83339), but in-place compaction commits inside this method via archive_and_compact — before the
-    # gateway can inspect the result — so the guard must live here to protect both paths. On growth, treat
-    # the attempt as a no-op: the original transcript stays untouched and durable.
+    # Anti-growth guard at the COMMIT SITE (in-place commits run before the gateway guard).
+    # Exempt newly attached native checkpoints: plaintext stays locally, while eligible replay shrinks the wire.
+    if has_new_native_compaction_checkpoint(original_messages, compressed):
+        return compressed, None
     _rough_in = estimate_messages_tokens_rough(original_messages)
     _rough_out = estimate_messages_tokens_rough(compressed)
     if _rough_out > _rough_in:
@@ -3727,9 +3716,8 @@ def _run_summary_phase(
             with contextlib.suppress(Exception):
                 setattr(agent.context_compressor, _name, _value)
         compressed = _run_summary_dispatch(
-            agent, messages, compress_fn, compress_kwargs, commit_fence=commit_fence,
-            attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event,
-        )
+            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic, check_stale=_raise_if_stale_attempt),
+            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
     except AuxiliaryExplicitCancellation:
         try:
             attempt.restore_compressor(agent.context_compressor)

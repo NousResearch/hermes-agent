@@ -10,6 +10,7 @@ import {
   useRef
 } from 'react'
 
+import { clipboardMediaDrops } from '@/app/chat/hooks/use-composer-actions'
 import { useTourMarker } from '@/app/chat/tour-marker'
 import { useHudComposerDrag } from '@/app/hud/composer-drag'
 import { ComposerSurfaceBacking } from '@/app/redesign/composer-surface-backing'
@@ -69,6 +70,7 @@ import { COMPOSER_DROP_ACTIVE_CLASS, COMPOSER_DROP_FADE_CLASS } from './drop-aff
 import { escapeHaltsTurn } from './escape-halts-turn'
 import { markActiveComposer } from './focus'
 import { HelpHint } from './help-hint'
+import { HistoryGhost, useHistorySuggestion } from './history-ghost'
 import { useAtCompletions } from './hooks/use-at-completions'
 import { useCardWaitingSubmit } from './hooks/use-card-waiting-submit'
 import { useComposerBusyInput } from './hooks/use-composer-busy-input'
@@ -91,6 +93,7 @@ import { useComposerVoice } from './hooks/use-composer-voice'
 import { useEmojiCompletions } from './hooks/use-emoji-completions'
 import { useComposerMicroActions } from './hooks/use-micro-actions'
 import { useMiddlewareSubmit } from './hooks/use-middleware-submit'
+import { usePromptSuggestion } from './hooks/use-prompt-suggestion'
 import { useSlashCompletions } from './hooks/use-slash-completions'
 import { useStatusDrawer } from './hooks/use-status-drawer'
 import { useSessionStatusPresence } from './hooks/use-status-presence'
@@ -103,6 +106,7 @@ import { usePortalAnnouncer } from './portal/portal-announcer'
 import { PortalComposerBelowCard, portalShellClass } from './portal/portal-composer-below-card'
 import { PortalComposerHost } from './portal/portal-composer-host'
 import { PreparedImageRecovery } from './prepared-image-recovery'
+import { PromptSuggestionHint } from './prompt-suggestion-hint'
 import { renderComposerQueueSlot, useComposerQueueScopeKey } from './queue-slot'
 import { RestoredDraftNotice } from './restored-draft-notice'
 import {
@@ -219,7 +223,7 @@ function ComposerAboveStrip({
   statusSessionId: string | null
 }) {
   return (
-    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')}>
+    <div className={cn(composerFloatingStrip, 'px-[5px] pb-1.5 empty:hidden')} data-slot="composer-above">
       <SendTargetHint />
       <ActionBadges sessionId={statusSessionId} />
       <PreparedImageRecovery
@@ -423,7 +427,6 @@ export function ChatBar({
   freshDraftKey,
   gateway,
   landing,
-  maxRecordingSeconds = 120,
   profile,
   queueSessionKey,
   sessionId,
@@ -443,6 +446,7 @@ export function ChatBar({
   onRemoveAttachment,
   onSteer,
   onSteerHidden,
+  onStartVoiceChat,
   onSubmit: onSubmitProp,
   onTranscribeAudio
 }: ChatBarProps) {
@@ -547,6 +551,7 @@ export function ChatBar({
   })
 
   const emoji = useEmojiCompletions()
+  const historySuggest = useHistorySuggestion({ gateway, profile, sessionId })
 
   const { t } = useI18n()
   const { backendTransition, disabled, inputDisabled, reconnecting } = useComposerConnection(gatewayDisabled, profile)
@@ -560,6 +565,7 @@ export function ChatBar({
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
   const {
     activeQueueSessionKeyRef,
+    attachEditor,
     clearDraft,
     draftScopeRef,
     draftRef,
@@ -702,6 +708,7 @@ export function ChatBar({
   // the submit decision tree, the send-with-restore primitive, and steer.
   const { queueDraft, steerDraft, submitDraft } = useComposerSubmit({
     busyInputMode,
+    compacting,
     activeQueueSessionKey,
     activeQueueSessionKeyRef,
     attachments,
@@ -723,6 +730,7 @@ export function ChatBar({
     onSteer,
     onSteerHidden,
     onSessionCreated: sessionCreated,
+    onPromptSent: historySuggest.remember,
     onSubmit,
     queueCurrentDraft,
     queueEdit,
@@ -857,6 +865,16 @@ export function ChatBar({
   }
 
   const handlePaste = (event: ClipboardEvent<HTMLDivElement>) => {
+    const clips = onAttachDroppedItems ? clipboardMediaDrops(event.clipboardData) : []
+
+    if (clips.length > 0) {
+      event.preventDefault()
+      triggerHaptic('selection')
+      void onAttachDroppedItems?.(clips)
+
+      return
+    }
+
     const imageBlobs = extractClipboardImageBlobs(event.clipboardData)
 
     if (imageBlobs.length > 0 && onAttachImageBlob) {
@@ -1399,11 +1417,11 @@ export function ChatBar({
     disabled: composerControlsDisabled,
     focusInput,
     insertText,
-    maxRecordingSeconds,
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
     onSteer,
     onSteerHidden,
+    onStartVoiceChat,
     onSubmit,
     onTranscribeAudio,
     // The dictation strip's ↑: the transcript lands in the draft and goes out as this turn. A
@@ -1440,6 +1458,28 @@ export function ChatBar({
     dictating: voiceStatus !== 'idle',
     onCancel: haltRun,
     target: scope.target
+  })
+
+  // The newest finished turn's next-prompt guess, painted as the empty editor's placeholder.
+  const promptSuggestion = usePromptSuggestion({
+    attachmentCount: attachments.length,
+    blocked: [
+      awaitingInput,
+      blockingPrompt,
+      compacting,
+      voiceStatus !== 'idle',
+      inputDisabled,
+      Boolean(queueEdit),
+      sessionLoading,
+      voiceConversationActive
+    ].some(Boolean),
+    busy,
+    draftRef,
+    editorRef,
+    insertText,
+    menuOpen: Boolean(trigger),
+    recordUndoPoint,
+    sessionId
   })
 
   // Keep the typed-stop interceptor (see onSubmit above) in sync with the
@@ -1532,6 +1572,7 @@ export function ChatBar({
         )}
         contentEditable={!inputDisabled}
         data-placeholder={placeholder}
+        {...promptSuggestion.editorProps}
         data-slot={RICH_INPUT_SLOT}
         dir={textDirection}
         onBeforeInput={handleEditorBeforeInput}
@@ -1541,14 +1582,22 @@ export function ChatBar({
         onDrop={handleInputDrop}
         onFocus={() => markActiveComposer(scope.target)}
         onInput={handleEditorInput}
-        onKeyDown={handleEditorKeyDown}
+        onKeyDown={promptSuggestion.withKeys(handleEditorKeyDown)}
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
-        ref={editorRef}
+        ref={attachEditor}
         role="textbox"
         suppressContentEditableWarning
       />
+      <HistoryGhost
+        candidates={historySuggest.candidates}
+        disabled={inputDisabled}
+        editorRef={editorRef}
+        onBeforeAccept={recordUndoPoint}
+        trigger={trigger}
+      />
+      <PromptSuggestionHint editorRef={editorRef} suggestion={promptSuggestion} />
       <ComposerDirectiveActions editorRef={editorRef} />
       <ComposerStateInput />
     </div>

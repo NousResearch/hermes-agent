@@ -52,18 +52,36 @@ const DEFAULT_LOGIN_TIMEOUT_MS = 5 * 60 * 1000
 // The loopback redirect path (the redirect_uri is 127.0.0.1:<port>/callback).
 const CALLBACK_PATH = '/callback'
 
+// The loopback listener closes after one response, so fonts must be inline.
+declare const __HERMES_CALLBACK_FONTS__: string
+const callbackFonts = typeof __HERMES_CALLBACK_FONTS__ === 'undefined' ? '' : __HERMES_CALLBACK_FONTS__
+
 // The minimal page the browser lands on after the redirect. No tokens, no
 // secrets — just a close affordance.
 const closePage = (heading: string) =>
-  '<!doctype html><meta charset="utf-8"><title>Hermes</title>' +
-  '<body style="font:15px system-ui;margin:3rem;text-align:center">' +
-  `<h2>${heading}</h2>` +
-  '<p>You can close this window and return to the app.</p>' +
-  '<script>setTimeout(()=>window.close(),800)</script>'
-
-const DONE_HTML = closePage('&#10003; Signed in to Hermes')
-const CANCELLED_HTML = closePage('Sign-in cancelled')
-const INCOMPLETE_HTML = closePage('Sign-in did not complete')
+  `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${heading} · Hermes</title>
+  <style>
+    ${callbackFonts}
+    body { margin: 0; background: #f2f2f2; color: #0000f2; font: 16px/1.5 "Mona Sans", system-ui, sans-serif; }
+    main { display: grid; place-content: center; min-height: 100svh; box-sizing: border-box; padding: 24px; text-align: center; }
+    h1 { margin: 0; font: 300 36px/1.1 Oswald, sans-serif; letter-spacing: -.04em; text-wrap: balance; }
+    p { margin: 16px 0 0; text-wrap: balance; }
+    @media (prefers-color-scheme: dark) { body { background: #0000f2; color: #f2f2f2; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>${heading}</h1>
+    <p>You can close this tab and return to Hermes.</p>
+  </main>
+  <script>setTimeout(() => window.close(), 800)</script>
+</body>
+</html>`
 
 /** The I/O shared by every loopback authorization (gateway or portal). */
 export interface LoopbackAuthorizationDeps {
@@ -172,13 +190,14 @@ export async function runLoopbackAuthorization<T>(
       try {
         ;({ code } = parseLoopbackCallback(url, state))
       } catch (err) {
-        reply(res, 200, parsed.searchParams.get('error') === 'access_denied' ? CANCELLED_HTML : INCOMPLETE_HTML)
+        const cancelled = parsed.searchParams.get('error') === 'access_denied'
+        reply(res, 200, closePage(cancelled ? 'Sign-in cancelled' : 'Sign-in did not complete'))
         fail(err instanceof Error ? err : new Error(String(err)))
 
         return
       }
 
-      reply(res, 200, DONE_HTML)
+      reply(res, 200, closePage('Signed in to Hermes'))
       finishWith(() => flow.redeem({ code, verifier, redirectUri }))
     })
 

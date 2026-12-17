@@ -11,7 +11,7 @@
     "smoke:spectrum": "node --test test/spectrum-compat.test.mjs"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=24"
   },
   "dependencies": {
     "@spectrum-ts/core": "12.10.1",
@@ -19,6 +19,7 @@
     "spectrum-ts": "12.10.1"
   },
   "overrides": {
+    "css-what": "8.1.0",
     "undici": "7.30.1",
     "protobufjs": "8.8.0",
     "@opentelemetry/resources": "2.12.0",

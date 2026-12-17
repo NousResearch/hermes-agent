@@ -25,6 +25,15 @@ from plugins.platforms.photon.adapter import PhotonAdapter
 from tests.waiting import async_wait_until
 
 
+@pytest.fixture(autouse=True)
+def supported_node(monkeypatch):
+    def version(cmd, **kwargs):
+        assert cmd[-1] == "--version"
+        return subprocess.CompletedProcess(cmd, 0, "v24.0.0\n")
+
+    monkeypatch.setattr(photon_adapter.subprocess, "run", version)
+
+
 def _make_adapter(monkeypatch: pytest.MonkeyPatch) -> PhotonAdapter:
     monkeypatch.setenv("PHOTON_PROJECT_ID", "test-project-id")
     monkeypatch.setenv("PHOTON_PROJECT_SECRET", "test-project-secret")
@@ -99,6 +108,27 @@ async def test_reap_noop_when_port_free(monkeypatch: pytest.MonkeyPatch) -> None
     await adapter._reap_stale_sidecar()
 
     assert kills == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom", [False, True])
+async def test_old_node_refused_before_install(monkeypatch: pytest.MonkeyPatch, custom: bool) -> None:
+    selected = "/custom/node" if custom else "/pm/node"
+    monkeypatch.setenv("PHOTON_NODE_BIN", selected if custom else "")
+    adapter = _make_adapter(monkeypatch)
+
+    def version(cmd, **kwargs):
+        assert cmd == [selected, "--version"]
+        return subprocess.CompletedProcess(cmd, 0, "v23.11.0\n")
+
+    async def unexpected_install():
+        pytest.fail("must reject unsupported Node before installing dependencies")
+
+    monkeypatch.setattr(photon_adapter.subprocess, "run", version)
+    monkeypatch.setattr(adapter, "_ensure_sidecar_deps", unexpected_install)
+    with pytest.raises(photon_adapter.PhotonSidecarStartupError, match="Node 24.*PHOTON_NODE_BIN") as err:
+        await adapter._start_sidecar()
+    assert not err.value.retryable
 
 
 @pytest.mark.asyncio

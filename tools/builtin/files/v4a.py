@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.builtin.files.models import PatchResult
 
-from tools.builtin.files.models import PatchResult
+from tools.builtin.files.models import PatchResult, _ending_of_line_at
 
 
 class PatchShape(Enum):
@@ -167,6 +167,19 @@ def _split_hunk(hunk: Hunk) -> tuple[list[str], list[str]]:
             [l.content for l in hunk.lines if l.prefix != '-'])
 
 
+def _kept_lines(hunk: Hunk) -> list[Optional[int]]:
+    """Per replace line, the search line a context line keeps (None for an added one):
+    the hunk says which of two identical lines survives, so its ending survives too."""
+    kept: list[Optional[int]] = []
+    search_index = 0
+    for line in hunk.lines:
+        if line.prefix != '-':
+            kept.append(search_index if line.prefix == ' ' else None)
+        if line.prefix != '+':
+            search_index += 1
+    return kept
+
+
 def _no_match_hint(error: Optional[str], search_pattern: str, content: str) -> str:
     """Best-effort 'Did you mean...' suffix; never lets a hint failure mask the real error."""
     with contextlib.suppress(Exception):
@@ -296,7 +309,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                 continue
             search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
             new_simulated, count, _strategy, match_error = fuzzy_find_and_replace(
-                simulated, search_pattern, replacement, replace_all=False)
+                simulated, search_pattern, replacement, replace_all=False, keep_line_endings=True,
+                kept_lines=_kept_lines(hunk))
             if count:
                 simulated = new_simulated
             elif not is_already_applied(simulated or "", search_pattern, replacement):
@@ -501,20 +515,26 @@ def _apply_move(op: PatchOperation, file_ops: Any) -> ApplyResult:
         True, f"# Moved: {op.file_path} -> {op.new_path}")
 
 
-def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tuple[Optional[str], Optional[str]]:
-    """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error)."""
+def _insert_addition_only(new_content: str, hunk: Hunk, lines: list[str]) -> tuple[Optional[str], Optional[str]]:
+    """Place an addition-only hunk after its context hint (or at EOF). Returns (content, error).
+    The added lines take the ending of the line they follow; nothing else changes."""
     if hunk.context_hint:
         occurrences, ambiguous = _hint_ambiguity(
             new_content, hunk.context_hint, " — provide a more unique hint")
         if ambiguous:
             return None, f"Addition-only hunk: {ambiguous}"
         if occurrences == 1:
-            eol = new_content.find('\n', new_content.find(hunk.context_hint))
+            hint_at = new_content.find(hunk.context_hint)
+            eol = new_content.find('\n', hint_at)
+            ending = _ending_of_line_at(new_content, hint_at) or '\n'
             if eol == -1:
-                return new_content + '\n' + insert_text, None
-            return new_content[:eol + 1] + insert_text + '\n' + new_content[eol + 1:], None
+                return new_content + ending + ending.join(lines), None
+            return (new_content[:eol + 1] + ending.join(lines) + ending
+                    + new_content[eol + 1:]), None
     # No hint / hint not found — append at end as a safe fallback.
-    return new_content.rstrip('\n') + '\n' + insert_text + '\n', None
+    ending = _ending_of_line_at(new_content, len(new_content)) or '\n'
+    separator = '' if not new_content or new_content.endswith('\n') else ending
+    return new_content + separator + ending.join(lines) + ending, None
 
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
@@ -533,13 +553,14 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            inserted, err = _insert_addition_only(new_content, hunk, replacement)
+            inserted, err = _insert_addition_only(new_content, hunk, replace_lines)
             if err or inserted is None:
                 return _fail(err or "Could not insert addition-only hunk")
             new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
-            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes)
+            new_content, search_pattern, replacement, replace_all=False, correction_notes=notes,
+            keep_line_endings=True, kept_lines=_kept_lines(hunk))
         if not (error and count == 0):
             if count > 0 and strategy is not None:
                 strategies.append(strategy)
@@ -551,7 +572,7 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             window_end = min(len(new_content), hint_pos + 2000)
             window_new, count, strategy, error = fuzzy_find_and_replace(
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
-                correction_notes=notes)
+                correction_notes=notes, keep_line_endings=True, kept_lines=_kept_lines(hunk))
             if count > 0:
                 if strategy is not None:
                     strategies.append(strategy)

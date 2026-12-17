@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
+from gateway.platforms.base_auto_tts import report_voice_reply
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.voice_realtime.calls import GrokVoiceCalls
@@ -622,7 +623,7 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
         """Generate TTS audio and send as a voice message before the text reply. The TTS tool
         may return one combined file or several separately valid ones (combination unavailable /
         over a platform limit); legacy single-file results keep working."""
-        audio_path, actual_paths = None, []
+        audio_path, actual_paths, error = None, [], None
         try:
             from speech.synthesis.text_normalize import _strip_markdown_for_tts
             from tools.tts_tool import text_to_speech_tool
@@ -639,17 +640,24 @@ class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
             except (json.JSONDecodeError, TypeError):
                 logger.warning("Auto voice reply TTS returned invalid JSON: %s",
                                raw[:200] if raw else raw)
+                error = "the speech engine returned an unreadable result"
                 return
             candidates = result.get("file_paths") or [result.get("file_path", audio_path)]
             paths = [str(p) for p in candidates if p and os.path.isfile(p)]
             if not result.get("success") or not paths:
                 logger.warning("Auto voice reply TTS failed: %s", result.get("error"))
+                error = result.get("error") or "the speech engine wrote no audio file"
                 return
             actual_paths = paths
             await self._deliver_voice_reply(event, actual_paths)
         except Exception as e:
             logger.warning("Auto voice reply failed: %s", e, exc_info=True)
+            error = str(e) or type(e).__name__
         finally:
+            # The chat hears why once per failure streak; a delivered voice reply re-arms it.
+            adapter = self._delivery_adapter_for(event.source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if adapter is not None and (error is not None or actual_paths):
+                await report_voice_reply(adapter, event.source, error)
             for p in ({audio_path, *actual_paths} - {None}):
                 with suppress(OSError):
                     os.unlink(p)

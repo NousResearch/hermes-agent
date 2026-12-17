@@ -23,7 +23,6 @@ class TestFetchOpenRouterModels:
 
 
     def test_falls_back_to_static_snapshot_on_fetch_failure(self, monkeypatch):
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         # Pin the remote manifest out too — otherwise the fallback silently
         # depends on whatever the deployed catalog currently contains.
         with patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=None), \
@@ -71,7 +70,6 @@ class TestFetchOpenRouterModels:
                 ("qwen/qwen3.7-max", ""),
             ],
         )
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
         with (
             patch("hermes_cli.model_catalog.get_curated_openrouter_models", return_value=[]),
             patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_Resp()),
@@ -1457,12 +1455,6 @@ class TestOpenRouterCatalogDiskCache:
     """A cold process must serve the curated OpenRouter picker list from disk within the TTL and
     fall through to the live fetch when the snapshot is expired or corrupt."""
 
-    @pytest.fixture(autouse=True)
-    def _reset(self, monkeypatch):
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-        yield
-        monkeypatch.setattr(_models_mod, "_openrouter_catalog_cache", None)
-
     @staticmethod
     def _install_network(monkeypatch, calls):
         payload = {"data": [{"id": "a/one", "supported_parameters": ["tools"],
@@ -1482,7 +1474,6 @@ class TestOpenRouterCatalogDiskCache:
         first = fetch_openrouter_models()
         assert calls and _models_mod._openrouter_catalog_disk_path().is_file()
 
-        _models_mod._openrouter_catalog_cache = None  # simulate a fresh process
         calls.clear()
         assert fetch_openrouter_models() == first
         assert calls == []
@@ -1498,7 +1489,6 @@ class TestOpenRouterCatalogDiskCache:
         assert fetch_openrouter_models() == [("a/one", "free")]
         assert len(calls) == 1
 
-        _models_mod._openrouter_catalog_cache = None
         path.write_text("{not json")
         assert fetch_openrouter_models() == [("a/one", "free")]
         assert len(calls) == 2

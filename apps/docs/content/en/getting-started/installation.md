@@ -129,6 +129,16 @@ also invoke setup and gateway configuration. `--non-interactive` on POSIX, or
 `-NonInteractive` on Windows, skips stages that need input. The optional
 `--include-desktop` / `-IncludeDesktop` stage builds the desktop from source.
 
+To decide about the background gateway service up front, pass
+`--install-gateway-service` / `-InstallGatewayService` or
+`--no-gateway-service` / `-NoGatewayService`; both work with
+`--non-interactive`. The first runs
+`hermes gateway install --if-missing --start-on-login --no-start-now`: the
+gateway is set to start at your next login (or with `hermes gateway start`),
+but the installer does not start it. A host with no service manager (a
+container, Termux) prints a warning and the install still succeeds. The second
+records that you do not want the service and installs nothing.
+
 On a terminal the scripts show one status line per step and write the output
 of git, uv and the builds to `logs/install.log` under the Hermes data
 directory; a failed step prints its last lines and the log path. CI (`CI` or
@@ -255,7 +265,7 @@ configuration, and launcher must belong to that user.
 
 4. Run `hermes doctor` from that account. Use the installed wrapper, not a
    hardcoded `venv/bin/hermes` path.
-5. For a Linux user service that must survive logout, enable lingering as an administrator:
+5. For a Linux user service that must survive logout, `hermes gateway install` tries non-root `loginctl enable-linger` automatically first. If your system denies non-root lingering, enable it once as an administrator:
 
    ```bash
    sudo loginctl enable-linger SERVICE_USER

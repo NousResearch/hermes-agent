@@ -41,7 +41,7 @@ automatically.
 
 ## Prerequisites
 
-- **Node.js 20 or newer**. Hermes uses its managed Node when available;
+- **Node.js 24 or newer**. Hermes uses its managed Node when available;
   `hermes pm install node` provisions the pin, with PATH as a fallback.
 - For managed cloud mode, a [Photon account][app] and a phone number that can
   receive iMessage
@@ -273,8 +273,8 @@ Common issues:
 - **`No iMessage line assigned yet`** — Spectrum is enabled but no line
   has been provisioned; re-run `hermes photon setup` or check the
   [dashboard][app].
-- **Sidecar won't start** — confirm `node --version` is 20+ and that
-  `hermes photon install-sidecar` completed without errors.
+- **Sidecar won't start** — check that `PHOTON_NODE_BIN`, if set, points to
+  Node 24 or later and that `hermes photon install-sidecar` completed without errors.
 
 ## Limits today
 

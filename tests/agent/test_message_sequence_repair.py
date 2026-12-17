@@ -796,22 +796,28 @@ def test_sanitize_drops_empty_tool_calls_array():
     assert assistant["content"] == "answer"
 
 
-@pytest.mark.parametrize("witness, stored, expected", [
-    (True, "u", 1), (False, "u", 2), (True, "other", 2),
-    (True, ["u", "u"], 1), (True, ["u", "other"], 3), (True, ["u", "u", "u"], 1),
+@pytest.mark.parametrize("witness, stored, repeat, expected", [
+    (True, "u", 1, 1), (False, "u", 1, 2), (True, "other", 1, 2),
+    (True, ["u", "u"], 1, 1), (True, ["u", "other"], 1, 3), (True, ["u", "u", "u"], 1, 1),
+    # One response repeating a provider id shares one uid across its calls.
+    (True, ["u", "u"], 2, 2), (True, ["u"] * 4, 2, 2), (True, ["u", "u", "other", "other"], 2, 6),
 ])
-def test_repair_does_not_reinsert_an_absorbed_summary_call(witness, stored, expected):
+def test_repair_does_not_reinsert_an_absorbed_summary_call(witness, stored, repeat, expected):
     from session_rules.turns import repair_message_sequence
 
     call = {"id": "k", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}
     summary = {"role": "assistant", "content": "summary", "_compressed_summary": True,
                "_absorbed_message_uids": ["tail"] if witness else [], "_tool_call_uids": {"k": stored},
-               "tool_calls": [call] * (len(stored) if isinstance(stored, list) else 1), "_row_id": 1}
+               "tool_calls": [call] * (len(stored) if isinstance(stored, list) else 1), "_row_id": 1,
+               "_db_persisted": True}
+    unchanged = len(summary["tool_calls"]) == expected
     tail = {"role": "assistant", "content": "", "message_uid": "tail", "_tool_call_uids": {"k": "u"},
-            "tool_calls": [dict(call)], "_row_id": 2}
+            "tool_calls": [dict(call) for _ in range(repeat)], "_row_id": 2}
     messages = [summary, tail, {"role": "tool", "tool_call_id": "k", "content": "actual"}]
     assert repair_message_sequence(None, messages) == 1
     assert len(summary["tool_calls"]) == expected
+    # A proven repeat that changes nothing keeps the row's persisted marker; real merges clear it.
+    assert summary.get("_db_persisted") is (True if unchanged else None)
     assert summary["_absorbed_row_ids"] == [2]
     assert messages[-1]["content"] == "actual"
     assert repair_message_sequence(None, messages) == 0

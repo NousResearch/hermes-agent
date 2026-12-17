@@ -1386,6 +1386,16 @@ def _is_codex_interim(m: dict) -> bool:
     )
 
 
+def _call_uid_slots(uids: Any, calls: list) -> list | None:
+    """One internal uid per call, in call order (repeated provider ids included), or None."""
+    queues = {k: _uid_occurrences(v) for k, v in per_occurrence_tool_call_uids(uids, calls).items()} \
+        if isinstance(uids, dict) else {}
+    slots = [(q.pop(0) if (q := queues.get(coalesce_tool_call_id(tc) if isinstance(tc, dict) else "")) else None)
+             for tc in calls]
+    ok = all(isinstance(uid, str) and uid for uid in slots) and not any(queues.values())
+    return slots if ok else None
+
+
 def _already_folded_calls(prev: dict, msg: dict, stored: list, incoming: list) -> bool:
     """Provider IDs are reusable. Require the absorbed row and every internal call identity."""
     if (not _has_compressed_summary_metadata(prev)
@@ -1394,13 +1404,8 @@ def _already_folded_calls(prev: dict, msg: dict, stored: list, incoming: list) -
     copies, remainder = divmod(len(stored), len(incoming))
     if not copies or remainder or stored != incoming * copies:
         return False
-    old, new = prev.get(TOOL_CALL_UIDS), msg.get(TOOL_CALL_UIDS)
-    if not isinstance(old, dict) or not isinstance(new, dict) or old.keys() != new.keys():
-        return False
-    ids = {coalesce_tool_call_id(tc) for tc in incoming if isinstance(tc, dict)}
-    return (len(ids) == len(incoming) and "" not in ids and ids == new.keys()
-            and all(isinstance(uid, str) and uid and _uid_occurrences(old[k]) == [uid] * copies
-                    for k, uid in new.items()))
+    old, new = _call_uid_slots(prev.get(TOOL_CALL_UIDS), stored), _call_uid_slots(msg.get(TOOL_CALL_UIDS), incoming)
+    return old is not None and new is not None and old == new * copies
 
 
 def _merge_assistant_into(prev: dict, msg: dict) -> bool:

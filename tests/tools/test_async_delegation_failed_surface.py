@@ -24,11 +24,12 @@ def home(tmp_path):
     ad._reset_for_tests()
 
 
-def _delegation(delegation_id, *, status, result, ui="ui-1", parent="agent-1", completed_at=None, **task):
+def _delegation(delegation_id, *, status, result, ui="ui-1", parent="agent-1", completed_at=None,
+                delivery="pending", **task):
     ad._persist_dispatch({"delegation_id": delegation_id, "session_key": "", "origin_ui_session_id": ui,
                           "parent_session_id": parent, "dispatched_at": time.time() - 60, **task})
     ad._persist_completion({"delegation_id": delegation_id, "status": status,
-                            "completed_at": completed_at or time.time()}, result)
+                            "completed_at": completed_at or time.time()}, result, delivery=delivery)
 
 
 def test_a_failed_single_delegation_is_listed_for_its_session():
@@ -241,26 +242,31 @@ def test_outcomes_never_return_part_of_a_call(monkeypatch):
                         {"delegation_id": "deleg_mid", "task_index": 0, "status": "completed"}]
 
 
-def _unit(did: str, indexes, *, n_tasks=2, ui="ui-1", completed=None, finish=True, call_indexes=None) -> None:
+def _unit(did: str, indexes, *, n_tasks=2, ui="ui-1", completed=None, finish=True, call_indexes=None,
+          delivery="pending") -> None:
     ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": ui,
                           "dispatched_at": time.time() - 60, "is_batch": True, "goals": [f"g{i}" for i in range(n_tasks)],
                           "task_indexes": list(indexes),
                           **({"call_task_indexes": call_indexes} if call_indexes is not None else {})})
     if finish:
         ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": completed or time.time()},
-                               {"results": [{"task_index": i, "status": "completed"} for i in indexes]})
+                               {"results": [{"task_index": i, "status": "completed"} for i in indexes]},
+                               delivery=delivery)
 
 
 @pytest.mark.parametrize("lost_by", ["terminal_cap", "read_window"])
 def test_a_call_whose_finished_unit_left_the_ledger_is_not_reported_as_its_survivor(lost_by):
     """Unit 1 of a two-task call finished, then leaves the read: the ledger's 50-row terminal cap prunes it
-    after 49 unrelated completions, or it finished before the 24 h window. Unit 2 alone must not read as the call."""
+    after 50 unrelated delivered completions, or it finished before the 24 h window. Unit 2 alone must not read as the call."""
     if lost_by == "terminal_cap":
-        _unit("deleg_split-1", [0])
-        for n in range(49):
-            _delegation(f"d-other-{n}", status="completed", goal="x", ui="ui-2", result={"status": "completed"})
+        # Delivered: a pending report is never counted or pruned, so only delivered rows fill and leave by the cap.
+        _unit("deleg_split-1", [0], delivery="delivered")
+        for n in range(50):  # with split-1, one past the cap, which the next dispatch's prune trims
+            _delegation(f"d-other-{n}", status="completed", goal="x", ui="ui-2", result={"status": "completed"},
+                        delivery="delivered")
         _unit("deleg_split-2", [1])
-        _delegation("d-next", status="completed", goal="y", ui="ui-2", result={"status": "completed"})  # its dispatch prunes
+        _delegation("d-next", status="completed", goal="y", ui="ui-2", result={"status": "completed"},
+                    delivery="delivered")  # its dispatch prunes
         assert ad.get_durable_delegation("deleg_split-1") is None
     else:
         _unit("deleg_split-1", [0], completed=time.time() - 25 * 3600)

@@ -47,15 +47,32 @@ class WorkerDelegationLedger:
 
     def dispatch(self, record, siblings=()):
         from agent.subagents.background import _ROUTING_KEYS
-        if any(record.get(key) for key in _ROUTING_KEYS):
-            raise WorkerPersistenceError('unsupported_producer')
-        # Reached from a tool callback, on Relay's loop (#139029).
-        return call_off_event_loop(self.store._apply, 'delegation.dispatch', {
-            key: record.get(key, '') for key in ('delegation_id', 'parent_session_id', 'session_key',
-                'origin_ui_session_id', 'origin_session_id', 'dispatched_at')} | {'task': {
-            key: record[key] for key in ('goal', 'goals', 'context', 'toolsets', 'role', 'model', 'is_batch', 'task_indexes',
-                                         'task_keys', 'call_task_indexes', 'inline')
-            if key in record}})['value']
+
+        route = {key: record.get(key, '') for key in DELEGATION_ROUTE_KEYS}
+        if route['parent_session_id'] != self.store.scope['session_id']:
+            raise WorkerPersistenceError('permission_denied')
+
+        def unit(item):
+            if any(item.get(key, '') != value for key, value in route.items()):
+                raise WorkerPersistenceError('permission_denied')
+            if any(item.get(key) for key in _ROUTING_KEYS):
+                raise WorkerPersistenceError('unsupported_producer')
+            return {'delegation_id': item['delegation_id'],
+                    'task': {key: item[key] for key in DELEGATION_TASK_FIELDS if key in item}}
+
+        payload = route | unit(record) | {'dispatched_at': record['dispatched_at']}
+        if siblings:
+            payload['siblings'] = [unit(item) for item in siblings]
+            for sibling in payload['siblings']:
+                for key in SHARED_DISPATCH_KEYS:
+                    if sibling['task'].get(key) != payload['task'].get(key):
+                        raise AuthorityRefusal('invalid_params')
+                    sibling['task'].pop(key, None)
+            dispatch_units(payload)
+        receipt = call_off_event_loop(self.store._apply, 'delegation.dispatch', payload)
+        if 'refused' in receipt:
+            # The owner committed the refusal as this sequence's receipt; the store stays healthy.
+            raise AuthorityRefusal(receipt['refused'], field=_RECEIPT_REFUSAL_FIELDS.get(receipt['refused']))
 
     def complete(self, event, result, delivery='pending'):
         return self.store._apply('delegation.complete', {'event': event, 'result': result}

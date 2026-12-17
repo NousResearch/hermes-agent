@@ -184,20 +184,20 @@ def _request_stop(subagent_id: str, *, agent: Any = None, surface: str = "TUI") 
     """``(stopped, never_starts)``. The stop flag is set under the registry lock, so ``never_starts`` is a
     guarantee: the record was still queued and its run had not claimed its start (:func:`_claim_queued_start`),
     so that run will see the flag and never start. A starting run (claimed, still leasing its credential) is
-    refused by :func:`_register_subagent` instead. *agent*: the child the caller resolved; a record now holding
-    another child (a recycled id) is not stopped."""
+    refused by :func:`_register_subagent` instead. *agent*: the child the caller authorized, stopped even if its
+    public id now names another child (only its own queued record can make ``never_starts`` true)."""
     with _active_subagents_lock:
         record = _active_subagents.get(subagent_id) or {}
         found = record.get("agent")
-        if found is None or (agent is not None and found is not agent):
+        agent = found if agent is None else agent
+        if agent is None:
             return False, False
-        agent = found
         agent._delegate_stop_requested = True  # read where a run that never started settles its record
-        never_starts = record.get("status") == "queued" and not record.get("start_claimed")
+        never_starts = found is agent and record.get("status") == "queued" and not record.get("start_claimed")
     try:
         ok = bool(request_hard_interrupt(agent, f"Interrupted via {surface} ({subagent_id})"))
     except Exception as exc:  # the child's own interrupt hook: any failure leaves the stop flag set
-        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc, exc_info=True)
+        logger.debug("interrupt_child(%s) failed: %s", subagent_id, exc, exc_info=True)
         ok = False
     # A child that never starts is stopped by the flag alone, whatever its interrupt hook did.
     return ok or never_starts, never_starts
@@ -208,6 +208,13 @@ def interrupt_subagent(subagent_id: str) -> bool:
     (cooperative: the flag propagates to in-flight tools and recurses into
     grandchildren via AIAgent.interrupt()). True iff a matching subagent was found."""
     return _request_stop(subagent_id)[0]
+
+
+def interrupt_child(agent: Any, subagent_id: str, *, source: str = "TUI") -> bool:
+    """Stop the authorized child object even if its public id is reassigned."""
+    if agent is None:  # nothing was authorized: never fall back to whatever the id names now
+        return False
+    return _request_stop(subagent_id, agent=agent, surface=source)[0]
 
 def _subagent_transport_matches(record, transport) -> bool:
     """Authority follows the owning session's LIVE transport slot, read at check time.
@@ -414,7 +421,7 @@ def _handle_control_action(action: str, subagent_id: Optional[str], message: Opt
                           "and spawn a corrected task, or steer it once action='list' shows it running.")
     never_starts = False
     if action == "stop":
-        ok, never_starts = _request_stop(sid)
+        ok, never_starts = _request_stop(sid, agent=record.get("agent"))
     else:
         ok = steer_subagent(sid, (message or "").strip())
     if ok and never_starts:

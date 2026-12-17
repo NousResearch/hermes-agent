@@ -224,11 +224,10 @@ def test_fail_fast_preserves_finished_work_stops_the_writers_and_names_the_trigg
 
 def test_stale_monitor_only_charges_time_to_the_group_holding_the_slot(monkeypatch):
     from agent.subagents import background as bg
-    from agent.subagents.batch import _dispatch_unit
+    from agent.subagents.batch import _unit_fields
 
     records = {}
     monkeypatch.setattr(bg, "_records", records)
-    monkeypatch.setattr(bg, "dispatch_async_delegation_batch", lambda **kw: kw)
     tasks = _tasks(2)
     children = [_Child(i) for i in range(2)]
     from agent.subagents.waves import WaveGate
@@ -238,7 +237,7 @@ def test_stale_monitor_only_charges_time_to_the_group_holding_the_slot(monkeypat
     for i, child in enumerate(children):
         unit = SimpleNamespace(children=[(i, tasks[i], child)], task_list=tasks, waves=gate, unit_key=(i,),
                                context=None, top_role="leaf", creds={"model": "m"}, live_writers=[])
-        dispatch = _dispatch_unit(unit, str(i), None, {})
+        dispatch = _unit_fields(unit, str(i))
         records[i] = dict(status="running", delegation_id=str(i), _started=True,
                           progress_fn=dispatch["progress_fn"], _progress_ts=1)
     assert gate._acquire((0,), 0, children[0], None) is None
@@ -410,7 +409,7 @@ def test_background_fail_fast_keeps_keys_trigger_and_stop_cause_through_to_the_p
     recorded = []
     real_record = batch_mod.record_unit_child
     monkeypatch.setattr(batch_mod, "record_unit_child", lambda uid, entry: recorded.append(dict(entry)) or real_record(uid, entry))
-    monkeypatch.setattr("agent.subagents.auto_resume.refuse_waiting_duplicates", lambda tasks, routes, parent: [
+    monkeypatch.setattr("agent.subagents.spawn.refuse_waiting_duplicates", lambda tasks, routes, parent: [
         replace(r, error="no route for this task") if i == 3 else r for i, r in enumerate(routes)])
     # The refused task sits in its own group: a same-group refusal would cancel the build group before it starts.
     _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 4, "independent_completions": True},
@@ -653,7 +652,7 @@ def _no_registry_leaks():
 def _refuse(monkeypatch, *indexes):
     from dataclasses import replace
 
-    monkeypatch.setattr("agent.subagents.auto_resume.refuse_waiting_duplicates", lambda tasks, routes, parent: [
+    monkeypatch.setattr("agent.subagents.spawn.refuse_waiting_duplicates", lambda tasks, routes, parent: [
         replace(r, error="no route for this task") if i in indexes else r for i, r in enumerate(routes)])
 
 

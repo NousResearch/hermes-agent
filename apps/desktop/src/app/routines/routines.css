@@ -379,6 +379,66 @@
   overflow-wrap: anywhere;
 }
 
+/* "Where it runs" (routine-device-card.tsx): host, the computer it needs, the last check of it. */
+.routines-device {
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
+  padding-block: 1.25rem;
+}
+
+.routines-device h2,
+.routines-device dt {
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.4;
+}
+
+.routines-device .routines-summary-facts {
+  grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr));
+}
+
+.routines-device dd > span {
+  display: block;
+}
+
+.routines-device-seen,
+.routines-device-require small {
+  display: block;
+  color: var(--ui-text-tertiary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.routines-device-gaps {
+  display: grid;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--ui-text-secondary);
+  font-size: var(--portal-type-ui-size);
+}
+
+.routines-device-gaps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.375rem;
+}
+
+.routines-device-gaps svg {
+  margin-top: 0.2rem;
+  color: var(--warning, currentColor);
+}
+
+.routines-device-require {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  color: var(--ui-text-primary);
+  font-size: var(--portal-type-ui-size);
+}
+
 /* ── Run history (HADESK-379): one table in a shared borderless PageCard. The card-table hook
    (page-section.css) gives the table the card's whole bleed, so a row's fill and the hairline above
    it run edge to edge, while every column stays on the page's text edge. */

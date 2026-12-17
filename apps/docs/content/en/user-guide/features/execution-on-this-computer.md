@@ -141,6 +141,23 @@ Each check is stamped on the routine as `device_probe` (`connected`, `checked_at
 shown alongside `requires_device` when you list routines, so you can tell how fresh the answer is.
 Hybrid mode does not make a routine portable: only `requires_device` says it needs your computer.
 
+In the Desktop app, open a routine in **Routines**: its **Where it runs** card shows, each on its own
+line, the machine it runs on, the computer it needs (or "Nothing on your computer" for a server-only
+routine) and the last check of that computer with its time (older than a day reads as possibly
+changed). For an agent on another machine, **Needs this computer** sets or clears the dependency on
+the computer you are using. Before it is turned on, and before such a routine is resumed, the app
+lists whatever here would leave the computer disconnected while you are away and asks you to
+confirm:
+
+- the agent's **This computer** setting is **Off**;
+- **Minimize to tray** is off, so closing Hermes disconnects it;
+- **Keep awake** is not **Always**, so a timed sleep disconnects it.
+
+A routine that needs a different computer is shown but not changed from here, and a browser window
+(which has no device bridge) says it cannot keep a computer connected. The check only decides whether
+a run may start: a routine's own run is a fresh session, so it does not gain the `device` parameter
+from this setting.
+
 ## For developers
 
 The wire contract is `client.capabilities {device}` (`UserDeviceDescriptor`, whose `off_profiles`

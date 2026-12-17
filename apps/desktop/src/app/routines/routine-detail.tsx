@@ -11,6 +11,8 @@ import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
 import { PageCard } from '../redesign/page-section'
 
+import { RoutineDeviceCard, UnattendedConfirm, useRoutineDeviceContext } from './routine-device-card'
+import { useRoutineDeviceCopy } from './routine-device-copy'
 import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
 import { RoutineRuns } from './routine-runs'
@@ -65,7 +67,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
   return (
     <div className="routines-detail">
       <PageHeader
-        actions={<RoutineHeaderActions actions={actions} job={job} />}
+        actions={<RoutineHeaderActions actions={actions} job={job} source={source} />}
         badge={<StatusChip status={routineStatus(job, live)} />}
         breadcrumb={
           <PageBreadcrumb
@@ -82,6 +84,7 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
       <div className="routines-detail-body">
         <RoutineBanner busy={actions.isBusy(job) || live} job={job} onRetry={() => void actions.runNow(job)} />
         <RoutineSummary job={job} />
+        <RoutineDeviceCard job={job} source={source} />
         <RoutineRuns job={job} live={live} onOpenSession={onOpenSession} source={source} />
       </div>
     </div>
@@ -89,15 +92,30 @@ export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: R
 }
 
 /** Run now (Run routine while paused; Stop while a run is live), Pause or Resume, and Edit, each with
- *  its tooltip on hover and on keyboard focus (rev 1406:23973). */
-function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: CronJob }) {
+ *  its tooltip on hover and on keyboard focus (rev 1406:23973). Resuming a routine that needs this
+ *  computer first names what here would leave it disconnected while unattended (routine-device.ts). */
+function RoutineHeaderActions({
+  actions,
+  job,
+  source
+}: {
+  actions: RoutineActions
+  job: CronJob
+  source: RoutineSource
+}) {
   const { t } = useI18n()
   const c = t.cron
   const copy = useRoutinesCopy()
+  const deviceCopy = useRoutineDeviceCopy()
+  const device = useRoutineDeviceContext(job, source)
+  const [confirmResume, setConfirmResume] = useState(false)
   const busy = actions.isBusy(job)
   const paused = routinePaused(job)
   const stopping = actions.isStopping(job)
   const toggle = paused ? c.resume : c.pause
+  const resumeGaps = paused && device.device ? device.gapsFor(device.device) : []
+
+  const pauseResume = () => (resumeGaps.length ? setConfirmResume(true) : void actions.pauseResume(job))
 
   return (
     <>
@@ -119,7 +137,7 @@ function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: 
           <Button
             aria-label={toggle}
             disabled={busy}
-            onClick={() => void actions.pauseResume(job)}
+            onClick={pauseResume}
             size="icon"
             variant="secondary"
           >
@@ -137,6 +155,14 @@ function RoutineHeaderActions({ actions, job }: { actions: RoutineActions; job: 
           <Codicon name="edit" />
         </Button>
       </Tip>
+      <UnattendedConfirm
+        confirmLabel={deviceCopy.resumeAnyway}
+        context={device}
+        gaps={resumeGaps}
+        onClose={() => setConfirmResume(false)}
+        onConfirm={() => actions.pauseResume(job)}
+        open={confirmResume}
+      />
     </>
   )
 }

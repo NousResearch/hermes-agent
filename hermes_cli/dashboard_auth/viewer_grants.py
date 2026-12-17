@@ -236,19 +236,36 @@ def _sync_locked(store: _Store) -> None:
     if not isinstance(rows, list):
         raise PersistenceError(f"The signed-in device list {path} is not a grant list")
     legacy = raw.get("version", 1) == 1  # digests held when each token was linked
+    # Validate the whole file before touching live grants. A malformed row must neither
+    # poison the in-memory cache nor be discarded by the next successful write.
+    if not all(_valid_grant_row(row) for row in rows):
+        raise PersistenceError("The signed-in device list contains an invalid device record")
     for row in rows:
-        if isinstance(row, dict) and isinstance(row.get("id"), str):
-            _merge_locked(store, row, legacy=legacy)
+        _merge_locked(store, row, legacy=legacy)
     store.stamp = stamp
+
+
+def _valid_grant_row(row: Any) -> bool:
+    if not isinstance(row, dict) or not row.get("id"):
+        return False
+    for key in _STORED_FIELDS:
+        value = row.get(key)
+        if key in ("created_at", "last_contact", "revoked_at"):
+            if type(value) is not int or value < 0:
+                return False
+        elif not isinstance(value, str):
+            return False
+    digests = row.get("digests", {})
+    keys = row.get("session_keys", [])
+    return (isinstance(digests, dict) and all(type(t) is int for t in digests.values())
+            and isinstance(keys, list) and all(isinstance(k, str) for k in keys)
+            and isinstance(row.get("bound_to", ""), str))
 
 
 def _merge_locked(store: _Store, row: dict, *, legacy: bool = False) -> None:
     grant = store.grants.get(row["id"])
     if grant is None:
-        try:
-            grant = _Grant(**{k: row[k] for k in _STORED_FIELDS})
-        except (KeyError, TypeError):
-            return
+        grant = _Grant(**{k: row[k] for k in _STORED_FIELDS})
         grant.saved_contact = grant.last_contact
         store.grants[grant.id] = grant
     else:

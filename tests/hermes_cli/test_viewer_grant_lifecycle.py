@@ -60,6 +60,30 @@ def test_revoked_cookie_gets_only_signed_out_status_after_restart(gated, grants)
     assert "profiles" not in public and "install_id" not in public
 
 
+def test_corrupt_grant_clears_logout_cookies_without_overwriting_the_store(gated, grants, monkeypatch):
+    import json
+
+    app = gated.server.app
+    monkeypatch.setattr(app.state, "ui_surface", "dashboard")
+    browser = gated.browser()
+    _sign_in_with_oauth(browser)
+    tokens = _tokens(browser)
+    path = grants._home_of(app) / grants.STORE_PATH
+    original = path.read_bytes()
+    data = json.loads(original)
+    data["grants"][0]["revoked_at"] = "invalid"
+    damaged = json.dumps(data).encode()
+    path.write_bytes(damaged)
+    grants._reset_for_tests()
+    response = browser.post("/auth/logout", headers={"Origin": WEBAPP}, follow_redirects=False)
+    assert response.status_code == 503
+    assert not set(tokens).intersection(browser.cookies.values())
+    assert path.read_bytes() == damaged
+    path.write_bytes(original)
+    row, = grants.inventory(app)
+    assert not row["revoked"]
+
+
 def test_failed_logout_clears_cookies_without_claiming_a_durable_revocation(gated, grants, monkeypatch):
     monkeypatch.setattr(gated.server.app.state, "ui_surface", "dashboard")
     browser = gated.browser()

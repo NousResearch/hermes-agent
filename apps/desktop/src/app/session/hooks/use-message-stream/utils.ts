@@ -317,6 +317,37 @@ export function replaceTurnWithContentRefused(messages: ChatMessage[], occurredA
   return [...messages.slice(0, userIndex), refused]
 }
 
+/** Whether a settled turn needs a stored-transcript read to show its whole exchange.
+ *
+ *  Having streamed the reply normally means this window owns the whole turn and a re-read
+ *  would be wasted work. That only holds for a turn it STARTED: an adopted turn (resumed
+ *  onto a session already running elsewhere) arrives reply-first, and a turn another surface
+ *  admitted into this open chat (a Bot DM, a peer turn) streams in with no prompt bubble of
+ *  its own; its completion receipt names the rendered user row(s) the window never showed.
+ *  A visible user message with no reply after an empty terminal frame still hydrates to
+ *  catch up (#88036), while visible assistant text with an empty terminal frame does not:
+ *  hydrate would replace the live bubble with a stored empty row (#95514). */
+export function shouldHydrateCompletedTurn(input: {
+  adoptedRunningTurn: boolean
+  completionError: string | null | undefined
+  finalText: string
+  hasInlineError: boolean
+  localVisibleText: string
+  missingReceiptUserRow: boolean
+  sawAssistantPayload: boolean
+  unresolvedUserTail: boolean
+}): boolean {
+  if (input.completionError || input.hasInlineError) {
+    return false
+  }
+
+  if ((input.unresolvedUserTail && input.finalText) || (input.localVisibleText && !input.finalText)) {
+    return false
+  }
+
+  return input.adoptedRunningTurn || !input.sawAssistantPayload || input.missingReceiptUserRow
+}
+
 export const SUBAGENT_EVENT_TYPES = new Set([
   'subagent.spawn_requested',
   'subagent.start',

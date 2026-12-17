@@ -23,6 +23,25 @@ export function receiptUserRowIds(receipt: PersistedTurn): number[] {
 export const isTurnUserBubble = (message: ChatMessage) =>
   message.role === 'user' && !message.hidden && !message.id.startsWith('user-queued-')
 
+/** Rendered user rows the completion receipt names that no on-screen message has bound yet.
+ *  A turn admitted by another surface (a Bot DM into the open canonical chat) streams into
+ *  this window without a prompt bubble; the completion must re-read history to paint both rows.
+ *  Only the explicit `user_row_ids` list counts: hidden prompts are intentionally omitted from it. */
+export function missingReceiptUserRowIds(
+  messages: readonly ChatMessage[],
+  receipt: PersistedTurn | null | undefined
+): number[] {
+  const listed = receipt?.user_row_ids
+
+  if (!Array.isArray(listed) || !listed.length || !listed.every(isRowId)) {
+    return []
+  }
+
+  const bound = new Set(messages.flatMap(message => (message.rowId === undefined ? [] : [message.rowId])))
+
+  return listed.filter(rowId => !bound.has(rowId))
+}
+
 /**
  * Give the turn's on-screen user bubbles the stored row ids its completion
  * receipt names. A host that queues the turn (the session authority) writes the

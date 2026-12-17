@@ -35,6 +35,7 @@ _FENCED = (PRESENT, UNRESOLVED)
 _lock = threading.Lock()
 _readbacks: dict[str, Callable[[dict[str, Any]], Optional[str]]] = {}
 _fences: dict[str, dict[str, dict[str, Any]]] = {}  # child session id -> occurrence -> op
+_refused: dict[str, set[str]] = {}  # child session id -> tools whose fenced call was refused this attempt
 
 
 def register_readback(tool: str, fn: Callable[[dict[str, Any]], Optional[str]]) -> None:
@@ -47,6 +48,8 @@ def carry_fence(previous: str, current: str) -> None:
     """Keep an interrupted child's unresolved operations across a compression rotation."""
     if previous and current and previous != current:
         with _lock:
+            if refused := _refused.pop(previous, None):
+                _refused.setdefault(current, set()).update(refused)
             if ops := _fences.get(previous):
                 _fences[current] = ops
                 _fences.pop(previous)
@@ -194,13 +197,22 @@ def refusal(session_id: Optional[str], tool: str, args: Any) -> Optional[str]:
         digest = operation_digest(tool, args)
         op = next((item for item in _fences.get(session_id, {}).values()
                    if item.get("digest", item["operation"]) == digest), None)
-    if op is None:
-        return None
+        if op is None:
+            return None
+        _refused.setdefault(session_id, set()).add(tool)
     return json.dumps({
         "status": "blocked", "operation": op["operation"], "tool": tool, "readback": op["status"],
         "error": (f"BLOCKED: this exact {tool} call may already have run before the restart ({op['status']}); "
                   "it was not submitted again. Look its effect up with a read, or report BLOCKED to your parent."),
     })
+
+
+def take_refusals(session_id: Optional[str]) -> list[str]:
+    """Names of the tools whose fenced call *session_id* tried and was refused since the last take (no arguments).
+    The child's completion carries them whatever its final prose says, so a parent never reads a run that hit the
+    fence as an ordinary success."""
+    with _lock:
+        return sorted(_refused.pop(session_id, ())) if session_id else []
 
 
 def release(session_id: str) -> None:

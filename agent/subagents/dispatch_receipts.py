@@ -22,8 +22,10 @@ result, naming its delegation ids). Only digests of the id and payload are store
 * same payload: the ORIGINAL receipt returns, marked ``replayed``; nothing new starts;
 * different payload: refused; nothing starts and the original receipt is not disclosed;
 * the original is still being admitted (a concurrent retry): waits briefly for its receipt, else refuses;
-* the original's admission never settled (the process died mid-admission): refused as unconfirmed, naming the
-  delegation id when it was known, since its children may be running.
+* the original's admission never settled (the process died mid-admission): the delegation ledger decides. A unit
+  it recorded for that delegation id started, so its receipt is replayed; an admission whose owner died before any
+  child could start (never reached ``note_delegation``) never started, so the resend runs; anything else is
+  unknown and is refused as unconfirmed, naming the delegation id when it was known (fails closed).
 
 A claim whose admission started nothing (a tool error before any child) is released, so a retry runs.
 """
@@ -41,6 +43,7 @@ from typing import Any, Callable, Optional
 logger = logging.getLogger(__name__)
 
 ADMITTING, ADMITTED = "admitting", "admitted"
+STARTED, NEVER_STARTED, UNKNOWN = "started", "never_started", "unknown"
 _CONCURRENT_WAIT_S = 10.0
 _RETENTION_S = 7 * 24 * 3600
 
@@ -145,8 +148,53 @@ def _replay(record: dict[str, Any]) -> str:
     return json.dumps(receipt, ensure_ascii=False)
 
 
-def _answer_existing(path: Path, owner: str, digest: str) -> str:
-    """Reply for a request whose record already exists (resend, concurrent retry, or crashed admission)."""
+def _process_started_at(pid: int) -> Any:
+    try:
+        from gateway.status import get_process_start_time
+        return get_process_start_time(pid)
+    except Exception:  # health: allow BLE001 -- no fingerprint: liveness falls back to the pid alone
+        return None
+
+
+def _ledger_unit(delegation_id: str) -> Optional[dict[str, Any]]:
+    """The delegation ledger's row for this call: the unit itself, or the first unit of a split call."""
+    from agent.subagents.background import _ledger_exists, get_durable_delegation, worker_ledger
+    if worker_ledger() is None and not _ledger_exists():
+        return None
+    return get_durable_delegation(delegation_id) or get_durable_delegation(f"{delegation_id}-1")
+
+
+def _crashed_admission(record: dict[str, Any]) -> tuple[str, Optional[dict[str, Any]]]:
+    """What became of an admission that never settled: ``started`` (with its ledger row), ``never_started`` or
+    ``unknown``. Any read failure is unknown."""
+    try:
+        if deleg := record.get("delegation_id"):
+            row = _ledger_unit(deleg)
+            return (STARTED, row) if row else (UNKNOWN, None)  # no row: a foreground run leaves none
+        if record.get("children_may_start"):
+            return UNKNOWN, None
+        from agent.subagents.background import _owner_liveness
+        alive, pid = _owner_liveness(), record.get("pid")
+        if alive is None or not isinstance(pid, int) or pid <= 0 or alive(pid, record.get("pid_started")):
+            return UNKNOWN, None  # the owner may still be admitting
+        return NEVER_STARTED, None  # its owner died before any child could start
+    except Exception:  # health: allow BLE001 -- an unreadable ledger proves nothing: stay refused
+        logger.debug("crashed admission lookup failed", exc_info=True)
+        return UNKNOWN, None
+
+
+def _recovered_receipt(path: Path, record: dict[str, Any], row: dict[str, Any]) -> str:
+    """Settle a crashed admission from its ledger row and replay that receipt."""
+    receipt = {"status": "dispatched", "delegation_id": record["delegation_id"], "ledger_state": row.get("state"),
+               "recovered_from": "delegation_ledger"}
+    record.update(state=ADMITTED, receipt=json.dumps(receipt))
+    _write(path, record)
+    return _replay(record)
+
+
+def _answer_existing(path: Path, owner: str, digest: str) -> Optional[str]:
+    """Reply for a request whose record already exists (resend, concurrent retry, or crashed admission); None when
+    the earlier admission demonstrably never started (its record is dropped, so this request may run)."""
     deadline = time.monotonic() + _CONCURRENT_WAIT_S
     while True:
         record = _read(path) or {}
@@ -159,6 +207,12 @@ def _answer_existing(path: Path, owner: str, digest: str) -> str:
         if record.get("pid") == os.getpid() and time.monotonic() < deadline:
             time.sleep(0.1)  # a concurrent retry in this process: wait for the original's receipt
             continue
+        verdict, row = _crashed_admission(record)
+        if verdict == STARTED and row is not None:
+            return _recovered_receipt(path, record, row)
+        if verdict == NEVER_STARTED:
+            path.unlink(missing_ok=True)
+            return None
         deleg = record.get("delegation_id")
         return _refusal(
             "an earlier admission of this exact request did not confirm"
@@ -173,9 +227,12 @@ class Admission:
         self.path, self.record = path, record
 
     def note_delegation(self, delegation_id: Optional[str]) -> None:
+        """Mark that children may start from here on (even without a delegation id): a crash after this is never
+        read as 'never started'."""
+        self.record["children_may_start"] = True
         if delegation_id:
             self.record["delegation_id"] = delegation_id
-            _write(self.path, self.record)
+        _write(self.path, self.record)
 
     def release(self) -> None:
         self.path.unlink(missing_ok=True)
@@ -204,15 +261,19 @@ def admit(parent_agent: Any, request_id: Optional[str], payload: dict[str, Any],
     path = _record_path(owner, request_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     digest = payload_digest(payload)
-    record = {"owner": owner, "payload": digest, "state": ADMITTING, "pid": os.getpid(), "at": time.time()}
+    record = {"owner": owner, "payload": digest, "state": ADMITTING, "pid": os.getpid(),
+              "pid_started": _process_started_at(os.getpid()), "at": time.time()}
     if not _claim(path, record):
-        return _answer_existing(path, owner, digest)
+        if (answer := _answer_existing(path, owner, digest)) is not None:
+            return answer
+        if not _claim(path, record):  # another resend took the freed claim first
+            return _answer_existing(path, owner, digest) or _refusal("a retry of this request is being admitted.")
     _prune(path.parent)
     held = Admission(path, record)
     try:
         result = run(held)
     except BaseException:
-        if not held.record.get("delegation_id"):
+        if not held.record.get("children_may_start"):
             held.release()  # raised before anything was dispatched: a retry may run
         raise  # else stays unconfirmed: its children may be running, so a resend is refused, never re-run
     held.settle(result)

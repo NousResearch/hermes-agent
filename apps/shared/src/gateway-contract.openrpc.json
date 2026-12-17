@@ -12379,6 +12379,18 @@
             "title": "Queued",
             "type": "boolean"
           },
+          "interrupt_admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interrupt Admission Id"
+          },
           "attachments": {
             "anyOf": [
               {

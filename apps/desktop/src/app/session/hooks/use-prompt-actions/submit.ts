@@ -482,21 +482,24 @@ function pausedOnLostTurn(storedSessionId: null | string | undefined, runtimeId:
   return Boolean(queueKey && queuePausedOnLostTurn(queueKey))
 }
 
-/** Whether a send to an owner-held queue is admitted behind work instead of starting a turn: a
- *  drain, a target mid-turn, or an owner FIFO paused on a lost turn. That last one holds every
- *  new send until the user's Discard; arming it as a turn start showed Stop on an idle session,
- *  since no turn goes live and the owner's running=false reads as a pre-start report. */
-function admitsToOwnerQueue(
+/** Capture the running turn before uploads. A slow attachment must never stop a successor.
+ *  Drains and lost-turn holds are queue admissions, not optimistic turn starts. */
+function submissionRoute(
   options: SubmitTextOptions | undefined,
-  guardSessionId: null | string,
+  sessionId: null | string,
   foregroundBusy: boolean,
   selectedStoredSessionId: null | string
-): boolean {
-  return Boolean(
-    options?.fromQueue ||
-      isTargetSessionBusy($sessionStates.get(), guardSessionId, foregroundBusy) ||
-      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), guardSessionId)
+) {
+  const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? sessionId)
+  const states = $sessionStates.get()
+  const busy = isTargetSessionBusy(states, sessionId, foregroundBusy)
+  const interruptId = serverQueue && options?.interruptTurn && sessionId ? states[sessionId]?.turnAdmissionId : null
+  const queueAdmission = serverQueue && !interruptId && Boolean(
+    options?.fromQueue || busy ||
+      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), sessionId)
   )
+
+  return { interruptId, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
 }
 
 function isPreAdmissionRefusal(error: unknown): boolean {
@@ -624,18 +627,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // one session's send on another session's turn.
       const hasSendable = Boolean(visibleText || attachments.length || hasImage)
 
-      const guardSessionId = options?.sessionId ?? activeSessionIdRef.current
-      const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? guardSessionId)
+      const { interruptId, queueAdmission, blocked } = submissionRoute(
+        options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
+      )
 
-      const queueAdmission =
-        serverQueue && admitsToOwnerQueue(options, guardSessionId, busyRef.current, selectedStoredSessionIdRef.current)
-
-      if (
-        !hasSendable ||
-        (!serverQueue &&
-          !options?.fromQueue &&
-          isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
-      ) {
+      if (!hasSendable || blocked) {
         return false
       }
 
@@ -1373,6 +1369,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           text,
           submission_id: submissionId,
           ...agentOnlyTextParam(text, options),
+          ...(interruptId && { interrupt_admission_id: interruptId }),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user

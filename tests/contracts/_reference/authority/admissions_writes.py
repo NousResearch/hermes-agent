@@ -43,7 +43,8 @@ class AdmissionWritesMixin:
                 raise rows.unknown("worker_execution", session_id)
             if blocked or workers:
                 return None
-            first = next((row for row in session_rows if row["status"] == "queued"), None)
+            first = min((row for row in session_rows if row["status"] == "queued"),
+                        key=lambda row: row["intent"] != "redirect", default=None)
             if head is not ANY_HEAD and (first["admission_id"] if first is not None else None) != head:
                 return False
             if first is None:

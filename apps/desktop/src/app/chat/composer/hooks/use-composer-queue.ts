@@ -470,15 +470,12 @@ export function useComposerQueue({
     // continuation has completed.
     const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
-      // Stop the current generation *before* submitting: cancelling after the
-      // upload could hit the new turn. The owner admits sends even mid-unwind.
-      if (interrupt) {
-        void Promise.resolve(onCancel())
-      }
+      // The owner must admit the attachment before it stops this turn. A
+      // separate Stop would let an older queued message claim the next slot.
       return Promise.resolve(
         onSubmit(interrupt ? text : (frozen.frozenTransport ?? frozen.text), {
           attachments: cloneAttachments(attachments),
-          ...(!interrupt && { fromQueue: true, displayText: frozen.displayText }),
+          ...(interrupt ? { interruptTurn: true } : { fromQueue: true, displayText: frozen.displayText }),
           sessionId: sessionId ?? null,
           storedSessionId: activeQueueSessionKey,
           ...(submissionId ? { submission_id: submissionId } : {})

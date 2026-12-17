@@ -23,6 +23,12 @@ The hold is in memory: a gateway restart releases it, as it ends the turn the St
 from dataclasses import asdict
 
 
+def next_queued(pending):
+    """Mirror the transactional claim: redirects first, otherwise keep admission order."""
+    return min((row for row in pending if row['status'] == 'queued'),
+               key=lambda row: row['intent'] != 'redirect', default=None)
+
+
 def holds_head(live, pending, first):
     """Whether the drain must leave ``first`` (the FIFO head) queued."""
     return first is not None and first['request_id'] in live.held_requests

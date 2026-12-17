@@ -1019,13 +1019,12 @@ class SessionAuthority:
         only): committed as ``kanban_card_v1``, it lets a card attempt lost across an owner restart
         settle interrupted (#134889 KB-8). Never a payload field: a client cannot supply it.
 
-        ``replaces``, ``supersedes``, ``api_target`` and ``hosted`` are the admission's typed write
-        checks (``AdmissionRepository.admit``).
-
-        ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
-        (``session_queue_hold``) when, and only when, this write admitted it as new."""
+        See ``AdmissionRepository.admit`` for the typed write checks. ``resumes_hold`` marks a
+        person's new input: only a fresh commit resumes the queue or interrupts its target."""
         received = TurnTrace(session_id=request.ref.session_id)  # per-turn hop trace (agent.stream_diag)
         self.authorize(actor, request.ref, 'session:submit')
+        if request.interrupt_admission_id:
+            self.authorize(actor, request.ref, 'session:control')
         if (transport := self.events.get(actor.transport_id)) is not None:
             note_device_connection(self, request.ref.session_id, transport)
         async with self.sessions[request.ref.session_id].mutation_lock:
@@ -1078,7 +1077,8 @@ class SessionAuthority:
             try:
                 row, created = store.admissions.admit(
                     epoch=self.epoch, principal_id=actor.subject, session_id=request.ref.session_id,
-                    request_id=request.request_id, payload=payload, intent=request.intent,
+                    request_id=request.request_id, payload=payload,
+                    intent='redirect' if request.interrupt_admission_id else request.intent,
                     gate=self.gate_refusal(queue_only=queue_only), replaces=replaces, supersedes=supersedes,
                     api_target=api_target, hosted=hosted)
                 return admission_row(row), created
@@ -1086,15 +1086,13 @@ class SessionAuthority:
                 self._release_refused_capture(request, payload)
                 raise
 
-        def admitted(result):
+        async def admitted(result):
             row, created = result
             if created and _trace is not None and row is not None:
                 park_turn_trace(row['admission_id'], _trace.mark('admitted'))
             if resumes_hold and created:
-                # In the commit's own loop step: an idempotent duplicate (a retry, or a submit racing
-                # under the same id) names the row the Stop held, and never resumes the queue.
-                from gateway.session_queue_hold import lift
-                lift(self.sessions[request.ref.session_id])
+                from gateway.session_busy_controls import accept_person_input
+                await accept_person_input(self, actor, request)
             return self._admitted(request.ref, None, row)
         from gateway.session_runtime_workers import tracked_write
         return await tracked_write(self, admit, then=admitted, ordered=True,
@@ -1523,8 +1521,8 @@ class SessionAuthority:
             pending = [admission_row(row) for row in await store.aio.admissions.list(session_id=ref.session_id)]
             if any(row['status'] == 'unknown' for row in pending):
                 raise AuthorityRefusal('unknown_execution')
-            first = next((row for row in pending if row['status'] == 'queued'), None)
-            from gateway.session_queue_hold import holds_head
+            from gateway.session_queue_hold import holds_head, next_queued
+            first = next_queued(pending)
             if holds_head(live, pending, first):
                 return 'held', first
             from gateway.config import Platform

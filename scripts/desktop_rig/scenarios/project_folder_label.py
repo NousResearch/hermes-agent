@@ -54,6 +54,26 @@ def new_chat_in(leg, cwd: str, text: str) -> str:
     return chat
 
 
+CHIPS = """[...document.querySelectorAll('[data-slot="portal-status-bar-chip"]')].map(e => e.innerText.trim())"""
+
+
+def create_project(leg, name: str, folder: Path) -> str:
+    return leg.eval(f"""(async () => {{ const p = await import('/src/store/projects.ts');
+      const made = await p.createProject({{ name: {json.dumps(name)}, folders: [{json.dumps(str(folder))}],
+        primaryPath: {json.dumps(str(folder))} }});
+      return made && made.id }})()""")
+
+
+def file_chat(leg, chat: str, project: str) -> bool:
+    """Move to project: the sidebar's membership-only write (cwd untouched)."""
+    return leg.eval(f"""(async () => {{
+      const g = await import('/src/store/gateway.ts');
+      const m = await import('/src/store/portal-projects-sync.ts');
+      const owner = {{ connectionId: g.activeGatewayConnectionId(), profile: 'default' }};
+      return await m.persistPortalSessionMembership(owner, {json.dumps(chat)},
+        {{ state: 'assigned', project_id: {json.dumps(project)} }}) }})()""")
+
+
 def label_for(leg, cwd: str) -> dict:
     return leg.eval(f"""(async () => {{ const p = await import('/src/store/projects.ts');
       const tree = p.$projectTree.get();
@@ -107,3 +127,27 @@ def run(leg) -> None:
     time.sleep(1)
     leg.record("notes_label", "Shop" if (leg.eval(LABEL) or "").startswith("Shop ") else leg.eval(LABEL))
     leg.shot("notes-new-chat")
+
+    # NFC-declared folder opened through its NFD spelling (macOS pickers), and its child.
+    cafe = fx / leg.name / token / "caf\u00e9"
+    cafe.mkdir(parents=True, exist_ok=True)
+    cafe_id = create_project(leg, f"Cafe {token}", cafe)
+    nfd = str(cafe).replace("caf\u00e9", "cafe\u0301")
+    leg.record("nfd_is_project", label_for(leg, nfd)["id"] == cafe_id)
+    leg.record("nfd_child_is_project", label_for(leg, f"{nfd}/src")["id"] == cafe_id)
+
+    # A parent project's lane filed from inside a nested project's folder.
+    root = fx / leg.name / token / "root"
+    deep = root / "child" / "deep"
+    deep.mkdir(parents=True, exist_ok=True)
+    parent_id = create_project(leg, f"Parent {token}", root)
+    file_chat(leg, new_chat_in(leg, str(deep), f"{token} deep chat"), parent_id)
+    child_id = create_project(leg, f"Child {token}", root / "child")
+    leg.eval("(async () => { await (await import('/src/store/projects.ts')).refreshProjectTree(); return true })()")
+    time.sleep(2)
+    hit = label_for(leg, str(deep))["id"]
+    leg.record("deep_owner", {child_id: "child", parent_id: "parent"}.get(hit, str(hit)))
+    open_draft_in(leg, str(deep))
+    time.sleep(2)
+    leg.record("deep_label", next((s.split(" ")[0] for s in leg.eval(CHIPS) if s.startswith(("Child ", "Parent "))), None))
+    leg.shot("nested-new-chat")

@@ -148,12 +148,17 @@ export function shellPath(nativePath: string, platform: NodeJS.Platform): string
 const CUA_DRIVER_NAMES = ['cua-driver', 'cua-driver.exe']
 
 /**
- * The newest PM install under a Hermes tools dir, else cua-driver on PATH. The pinned PM copy
- * wins, as it does for the backend's own driver (`resolve_cua_driver_cmd`): a stale driver left
- * on PATH (`~/.local/bin`) may predate the runtime contract the backend speaks.
+ * The cua-driver shipped in a bundled payload, else the newest PM install under a Hermes tools
+ * dir, else cua-driver on PATH. The bundled copy comes first, as the bundled Git does in
+ * `windowsGitCandidates`: it matches this app's version, while a PM copy in a user tools dir can
+ * be left over from an older install. The pinned PM copy wins over PATH, as it does for the
+ * backend's own driver (`resolve_cua_driver_cmd`): a stale driver left on PATH (`~/.local/bin`)
+ * may predate the runtime contract the backend speaks.
  */
 export function findCuaDriver(host: DescriptorHost): null | string {
-  for (const root of host.hermesToolsDirs) {
+  const roots = host.bundledToolsDir ? [host.bundledToolsDir, ...host.hermesToolsDirs] : host.hermesToolsDirs
+
+  for (const root of roots) {
     let entries: string[]
 
     try {

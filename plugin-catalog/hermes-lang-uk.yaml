@@ -10,8 +10,6 @@ version: "0.5.0"
 title: "Ukrainian for Hermes Agent"
 docs_url: https://github.com/angusvka-spec/hermes-lang-uk/blob/05dda20aaa702294e53c66862fae4f133a0179d2/README.md
 readme: true
-provides_locales: [uk]
-locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

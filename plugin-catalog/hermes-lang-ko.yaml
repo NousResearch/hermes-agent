@@ -10,8 +10,6 @@ requires_hermes: ">=0.21.6"
 docs_url: https://github.com/dandacompany/hermes-lang-ko#readme
 version: "0.2.4"
 platforms: []
-provides_locales: [ko]
-locale_surfaces: [core, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

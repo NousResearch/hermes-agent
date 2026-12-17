@@ -34,7 +34,7 @@ from starlette.concurrency import run_in_threadpool
 from hermes_cli import webapp_sign_in
 from hermes_cli.dashboard_auth import (
     completed_callbacks, get_provider, list_session_providers, native_flow)
-from hermes_cli.dashboard_auth import prefix as _prefix_mod
+from hermes_cli.dashboard_auth import prefix as _prefix_mod, viewer_grants
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import (
     InvalidCodeError, InvalidCredentialsError, ProviderError, Session)
@@ -182,6 +182,7 @@ def _set_session(resp, request: Request, session: Session) -> None:
         access_token_expires_in=access_token_max_age(session), use_https=detect_https(request),
         prefix=_prefix(request), provider=session.provider, gateway=webapp_sign_in.cookie_gateway(request))
     webapp_sign_in.bind(resp, request)
+    viewer_grants.issue(request, session, kind="browser")
 
 
 def _bearer_payload(session: Session) -> dict[str, Any]:
@@ -704,8 +705,12 @@ async def api_auth_ws_ticket(request: Request):
     # On the gateway's Webapp the ticket carries the login's sign-in binding, so the socket it opens
     # closes at sign-out (``hermes_cli.webapp_sign_in``).
     signed_in = webapp_sign_in.sign_in_of(request)
+    extra = {"sign_in": signed_in} if signed_in else {}
+    # The device grant the ticket was minted under, so revoking that device closes its socket too.
+    if grant := viewer_grants.grant_of(sess.access_token):
+        extra[viewer_grants.TICKET_KEY] = grant
     ticket = mint_ticket(user_id=sess.user_id, provider=sess.provider, issuer=sess.issuer,
-                         extra={"sign_in": signed_in} if signed_in else None)
+                         extra=extra or None)
     _audit(request, AuditEvent.WS_TICKET_MINTED, provider=sess.provider, user_id=sess.user_id)
     return {"ticket": ticket, "ttl_seconds": TTL_SECONDS}
 
@@ -728,6 +733,7 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
         _audit(request, AuditEvent.NATIVE_TOKEN_FAILURE, reason="invalid_code_or_pkce")
         raise _http(400, "Invalid or expired authorization code.")
     webapp_sign_in.gave_native_app(request, session)
+    viewer_grants.issue(request, session, kind="native-app")
     _audit(request, AuditEvent.NATIVE_TOKEN_SUCCESS, provider=session.provider,
            user_id=session.user_id)
     return _bearer_payload(session)
@@ -746,7 +752,8 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
     this listener gave a native app's sign-in (``webapp_sign_in.token_works_alone``)."""
     if not body.refresh_token:
         raise _http(400, "refresh_token required")
-    if not webapp_sign_in.token_works_alone(request, body.refresh_token):
+    if (viewer_grants.refused(body.refresh_token)
+            or not webapp_sign_in.token_works_alone(request, body.refresh_token)):
         _audit(request, AuditEvent.REFRESH_FAILURE, reason="not_a_native_sign_in")
         return JSONResponse(
             {"error": "session_expired",
@@ -768,6 +775,7 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
     if refreshed is not None:
         session = refreshed[0]
         webapp_sign_in.gave_native_app(request, session)
+        viewer_grants.rotate(body.refresh_token, session)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
         return _bearer_payload(session)

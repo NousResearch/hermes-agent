@@ -22,7 +22,7 @@ from fastapi.responses import JSONResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
-from hermes_cli.dashboard_auth import get_provider
+from hermes_cli.dashboard_auth import get_provider, viewer_grants
 from hermes_cli.dashboard_auth.audit import AuditEvent, audit_log
 from hermes_cli.dashboard_auth.base import ProviderError
 from hermes_cli.dashboard_auth.cookies import (
@@ -186,7 +186,17 @@ def verify_bearer(request: Request, token: str):
     native app (``DashboardAuthProvider.issued_to_native_app``), verified by that same provider, so
     no provider vouches for a token another one accepts. One ``verify_session`` per provider tried;
     a ``ProviderError`` (``scan_session_providers``: raised only when no provider admits the token,
-    naming the first unreachable one) means answer 503."""
+    naming the first unreachable one) means answer 503. A token of a revoked device grant
+    (``viewer_grants``) is refused before any provider sees it."""
+    if viewer_grants.refused(token):
+        return None
+    session = _verify_bearer_unrecorded(request, token)
+    if session is not None:
+        viewer_grants.touch(token, request)
+    return session
+
+
+def _verify_bearer_unrecorded(request: Request, token: str):
     if webapp_sign_in.access_token_works_alone(request, token):
         return _verify_access_token(request, access_token=token, audit=False)
 
@@ -255,11 +265,13 @@ def peek_session(request: Request):
         return None
 
 
-async def _serve_refreshed(request: Request, call_next, new_session, provider: str) -> Response:
+async def _serve_refreshed(request: Request, call_next, new_session, provider: str, *,
+                           old_refresh_token: str = "") -> Response:
     """Serve the request under a just-rotated session and write the rotated cookies back. Writing
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
     request.state.session = new_session
+    viewer_grants.rotate(old_refresh_token, new_session)
     response = await call_next(request)
     set_session_cookies(
         response, access_token=new_session.access_token, refresh_token=new_session.refresh_token,
@@ -373,6 +385,9 @@ async def gated_auth_middleware(
         # A login on the gateway's Webapp holds only while the browser credential it was bound to is
         # in use; signing out replaced it. The cookies stay and open nothing until it signs in again.
         return _unauth_response(request, reason="signed_out")
+    if viewer_grants.refused(at, _rt):
+        # This device's grant was revoked on its own; other devices keep theirs.
+        return _session_expired_response(request)
     # An absent AT with a present RT is the COMMON expiry case (the AT cookie's Max-Age tracks
     # the token TTL, so the browser evicts it first) — skip straight to refresh.
     session = None
@@ -392,8 +407,9 @@ async def gated_auth_middleware(
             return unreachable_response(str(e))
         if refreshed is None:
             return _session_expired_response(request)
-        return await _serve_refreshed(request, call_next, *refreshed)
+        return await _serve_refreshed(request, call_next, *refreshed, old_refresh_token=_rt)
 
+    viewer_grants.touch(at, request)
     request.state.session = session
     response = await call_next(request)
     if not provider_hint and session.provider:

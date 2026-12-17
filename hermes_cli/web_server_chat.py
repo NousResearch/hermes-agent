@@ -334,6 +334,8 @@ def _ws_auth_reason(ws: WebSocket, *, allow_internal: bool = False,
                     "user_id": getattr(session, "user_id", None),
                     "provider": getattr(session, "provider", None),
                 })
+                from hermes_cli.dashboard_auth import viewer_grants
+                viewer_grants.track_socket(ws, viewer_grants.grant_of(token))
                 audit_log(
                     AuditEvent.TOKEN_AUTH_SUCCESS,
                     provider=getattr(session, "provider", None),
@@ -404,6 +406,10 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
     if refusal is not None:
         reject(refusal)
         return "ticket_invalid", "ticket"
+    from hermes_cli.dashboard_auth import viewer_grants
+    if viewer_grants.grant_refused(info.get(viewer_grants.TICKET_KEY)):
+        reject("ticket minted by a revoked device")
+        return "ticket_invalid", "ticket"
     if info.get("provider") == "bot-desktop":
         # A display ticket admits one RFB bridge on /api/display/ws (a watch-only capability handed
         # to a screen viewer); it must not double as a login here.
@@ -417,6 +423,7 @@ def _consume_ws_ticket(ws: WebSocket, reject, socket: Optional[str] = None, *,
         ws._hermes_ticket_profile_home = info["profile_home"]
     if (admitted := admitted_with(info)) is not None:
         track(ws, admitted)
+    viewer_grants.track_socket(ws, info.get(viewer_grants.TICKET_KEY))
     if not protocol_ticket:
         return None, "ticket"
     # Select only the stable public protocol during accept. The ticket-bearing protocol is a

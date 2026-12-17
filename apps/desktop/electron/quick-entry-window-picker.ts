@@ -23,8 +23,63 @@ export interface QuickEntryWindowChoice {
 export type QuickEntryWindowList = { ok: false; reason: string } | { ok: true; windows: QuickEntryWindowChoice[] }
 
 export type QuickEntryWindowCaptureResult =
-  | { attachmentId: string; label: string; ok: true; preview: string }
+  | { attachmentId: string; label: string; ok: true; preview: string; region?: QuickEntryImageSize }
   | { ok: false; reason: 'expired' | 'screen-permission' | 'unavailable' }
+
+export interface QuickEntryImageSize {
+  height: number
+  width: number
+}
+
+/** A selection as fractions (0..1) of the captured image, so it survives any display scale. */
+export interface QuickEntryRegion {
+  height: number
+  width: number
+  x: number
+  y: number
+}
+
+export type QuickEntryWindowInspectResult =
+  | ({ ok: true; preview: string } & QuickEntryImageSize)
+  | { ok: false; reason: 'expired' }
+
+// Below this many captured pixels on either side a selection is a stray click.
+const MIN_REGION_PX = 4
+
+/**
+ * Map a fractional selection onto the captured PNG's own pixel grid. The
+ * capture is already in device pixels, so a 2x display and a 1x display give
+ * the same visible area for the same drag. Null for a malformed or tiny box.
+ */
+export function regionToPixels(region: unknown, size: QuickEntryImageSize): null | QuickEntryRegion {
+  if (!region || typeof region !== 'object') {
+    return null
+  }
+
+  const { height, width, x, y } = region as Record<string, unknown>
+  const parts = [x, y, width, height]
+
+  if (!parts.every(v => typeof v === 'number' && Number.isFinite(v))) {
+    return null
+  }
+
+  const [fx, fy, fw, fh] = parts as number[]
+
+  if (fx < 0 || fy < 0 || fw <= 0 || fh <= 0 || fx + fw > 1 + 1e-6 || fy + fh > 1 + 1e-6) {
+    return null
+  }
+
+  const left = Math.max(0, Math.round(fx * size.width))
+  const top = Math.max(0, Math.round(fy * size.height))
+  const right = Math.min(size.width, Math.round((fx + fw) * size.width))
+  const bottom = Math.min(size.height, Math.round((fy + fh) * size.height))
+
+  if (right - left < MIN_REGION_PX || bottom - top < MIN_REGION_PX) {
+    return null
+  }
+
+  return { height: bottom - top, width: right - left, x: left, y: top }
+}
 
 interface LabelledWindow {
   label: string
@@ -69,9 +124,13 @@ export function labelPickableWindows(windows: EnumeratedWindow[], selfPid: numbe
 
 interface PickerDependencies {
   capture: ReturnType<typeof createScreenshotCapture>
+  /** Cut a pixel rectangle out of a PNG; null when the image cannot be decoded. */
+  crop(png: Uint8Array, rect: QuickEntryRegion): null | Uint8Array
   enumerate(): Promise<EnumeratedWindow[] | EnumerationFailure>
-  /** Short preview for the chip the user reviews before sending. */
-  preview(png: Uint8Array): string
+  /** Preview data URL: the chip's short thumbnail, or a larger one to select a region on. */
+  preview(png: Uint8Array, maxHeight?: number): string
+  /** Pixel size of a PNG; null when it cannot be decoded. */
+  size(png: Uint8Array): null | QuickEntryImageSize
   /** Persist the PNG where composer images live; '' when the write failed. */
   save(png: Uint8Array): Promise<string>
   selfPid: number
@@ -82,6 +141,8 @@ interface PickerDependencies {
 // for its one submit. Both are owner-bound and single-use.
 const CHOICE_TTL_MS = 60_000
 const ATTACHMENT_TTL_MS = 10 * 60_000
+// The region selector fills the enlarged Quick Entry window.
+const REGION_PREVIEW_HEIGHT = 720
 
 export function createQuickEntryWindowPicker(deps: PickerDependencies) {
   const now = deps.now ?? Date.now
@@ -121,6 +182,12 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
       current.bounds.height > 0
       ? null
       : 'unavailable'
+  }
+
+  const held = (owner: number, attachmentId: unknown) => {
+    const entry = attachments.get(owner)
+
+    return entry && entry.id === attachmentId && entry.expires > now() ? entry : null
   }
 
   const dropOwner = <T extends { owner: number }>(map: Map<string, T>, owner: number) => {
@@ -223,6 +290,51 @@ export function createQuickEntryWindowPicker(deps: PickerDependencies) {
       attachments.set(owner, { id, expires: now() + ATTACHMENT_TTL_MS, label: choice.label, png: shot.png, timer })
 
       return { attachmentId: id, label: choice.label, ok: true, preview }
+    },
+
+    /** A larger local preview of the held capture to drag a region on. Nothing leaves main. */
+    inspect(owner: number, attachmentId: unknown): QuickEntryWindowInspectResult {
+      const entry = held(owner, attachmentId)
+      const size = entry && deps.size(entry.png)
+
+      return entry && size
+        ? { ok: true, preview: deps.preview(entry.png, REGION_PREVIEW_HEIGHT), ...size }
+        : { ok: false, reason: 'expired' }
+    },
+
+    /**
+     * Replace the held capture with just the selected rectangle, under a new
+     * single-use handle. The old handle dies first, so the full window can
+     * no longer be sent; a bad selection leaves the reviewed capture as it was.
+     */
+    crop(owner: number, attachmentId: unknown, region: unknown): QuickEntryWindowCaptureResult {
+      const entry = held(owner, attachmentId)
+      const size = entry && deps.size(entry.png)
+
+      if (!entry || !size) {
+        return { ok: false, reason: 'expired' }
+      }
+
+      const rect = regionToPixels(region, size)
+      const png = rect && deps.crop(entry.png, rect)
+
+      if (!rect || !png) {
+        return { ok: false, reason: 'unavailable' }
+      }
+
+      release(owner, entry.id)
+      const id = randomUUID()
+      const timer = setTimeout(() => release(owner, id), Math.max(0, entry.expires - now()))
+      timer.unref()
+      attachments.set(owner, { id, expires: entry.expires, label: entry.label, png, timer })
+
+      return {
+        attachmentId: id,
+        label: entry.label,
+        ok: true,
+        preview: deps.preview(png),
+        region: { height: rect.height, width: rect.width }
+      }
     },
 
     async claim(owner: number, attachmentId: unknown): Promise<{ label: string; path: string } | null> {

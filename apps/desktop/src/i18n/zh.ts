@@ -1509,7 +1509,13 @@ export const zhOverrides = {
       windowX11FrameUnavailable: '无法验证 X11 窗口边框。请使用为每个窗口提供独立边框的窗口管理器，或仅发送文本。',
       windowX11Unavailable: '无法列出窗口。请确认 X11 或 XWayland 正在运行，且已安装 xprop 和 xwininfo。',
       windowListFailed: '无法列出已打开的窗口。',
-      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。'
+      windowReattach: '窗口图像未发送。请重新附加该窗口以包含它。',
+      regionSelect: '区域…',
+      regionSource: '来自',
+      regionHint: '拖动框选要发送的部分。Enter 附加；Esc 保留整个窗口。',
+      regionAttach: '附加区域',
+      regionCancel: '保留整个窗口',
+      regionFailed: '无法裁剪该区域。整个窗口仍已附加。'
     },
     credentials: {
       pasteKey: '粘贴密钥',

@@ -1811,7 +1811,13 @@ export const frOverrides = {
       windowX11FrameUnavailable: 'Impossible de vérifier les cadres X11. Utilisez un gestionnaire qui attribue un cadre à chaque fenêtre ou envoyez seulement le texte.',
       windowX11Unavailable: 'Liste des fenêtres indisponible. Vérifiez que X11 ou XWayland fonctionne et que xprop et xwininfo sont installés.',
       windowListFailed: 'Impossible de lister les fenêtres ouvertes.',
-      windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.'
+      windowReattach: 'L’image de la fenêtre n’a pas été envoyée. Joignez de nouveau la fenêtre pour l’inclure.',
+      regionSelect: 'Zone…',
+      regionSource: 'De',
+      regionHint: 'Faites glisser sur la partie à envoyer. Entrée la joint ; Échap garde la fenêtre entière.',
+      regionAttach: 'Joindre la zone',
+      regionCancel: 'Garder la fenêtre entière',
+      regionFailed: 'Impossible de découper cette zone. La fenêtre entière reste jointe.'
     },
     credentials: {
       pasteKey: 'Coller la clé',

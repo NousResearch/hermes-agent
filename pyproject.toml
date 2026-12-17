@@ -402,7 +402,7 @@ google-chat = [
 # can re-sync exactly the pin from core.
 doc-extract = ["firecrawl-anydoc==0.2.4"]
 # Office/PDF authoring libraries for skills/productivity/{docx,xlsx,powerpoint,pdf}.
-# Baked into the Docker image (Dockerfile `--extra documents`), whose sealed
+# Baked into the Docker image (its Dockerfile builds `--all-extras`), whose sealed
 # venv has no pip and whose root fs resets on restart; ~25 MB there. Not in
 # [all]: plain installs keep the skills' persistent side environment instead.
 documents = [

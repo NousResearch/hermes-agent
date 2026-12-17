@@ -1,122 +1,137 @@
-// Health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
-import { FIELD_DESCRIPTIONS, FIELD_LABELS } from '@/app/settings/constants'
+import { defineLocale, type TranslationOverrides } from './define-locale'
 
-import { trAppTour } from './tr_app_tour'
-import { trApproval } from './tr_approval'
-import { trBackupTransfer } from './tr_backup_transfer'
-import { trBilling } from './tr_billing'
-import { trBoot } from './tr_boot'
-import { trCatalog } from './tr_catalog'
-import { trCatalogInstall } from './tr_catalog_install'
-import { trClarify } from './tr_clarify'
-import { trCloudSignIn } from './tr_cloud_sign_in'
-import { trConnectorAccounts } from './tr_connector_accounts'
-import { trConnectorCard } from './tr_connector_card'
-import { trCronControl } from './tr_cron_control'
-import { trGatewayAutostart } from './tr_gateway_autostart'
-import { trGatewayHost } from './tr_gateway_host'
-import { trGithubPrLink } from './tr_github_pr'
-import { trInbox } from './tr_inbox'
-import { trLinearIssueLink } from './tr_linear_issue'
-import { trLocalModels } from './tr_local_models'
-import { trMemoryLayers } from './tr_memory_layers'
-import { trModelMenu } from './tr_model_menu'
-import { trModelSettings } from './tr_model_settings'
-import { trNotices } from './tr_notices'
-import { trNotifications } from './tr_notifications'
-import { trOnboarding } from './tr_onboarding'
-import { trPersonalities } from './tr_personalities'
-import { trPluginPreviewAccess } from './tr_plugin_preview_access'
-import { trPluginUpdate } from './tr_plugin_update'
-import { trPluginUpdateAll } from './tr_plugin_update_all'
-import { trPreviewWeb } from './tr_preview_web'
-import { trProjects } from './tr_projects'
-import { trReportExport } from './tr_report_export'
-import { trSandbox } from './tr_sandbox'
-import { trSharedMetrics } from './tr_shared_metrics'
-import { trThemePicker } from './tr_theme_picker'
-import { trUninstallSection } from './tr_uninstall_section'
-import { trUpdateChannel } from './tr_update_channel'
-import { trUpdateWait } from './tr_update_wait'
-import { trSimplifiedAgentsCopy } from './simplified-agents'
-import type { TranslationOverrides } from './define-locale'
-import { trIntro } from './intro-tr'
-import { portalComposerCopy } from './portal-composer-copy'
-import { trSimplifiedAgents } from './simplified-agents'
-
-export const trOverrides = {
-  catalog: {
-    searchCategories: 'Kategorien suchen',
-    noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
-    clearSearch: 'Suche löschen',
-    showAllCategories: (count: number) => `Alle ${count} anzeigen`,
-    relevance: 'Relevanz'
-  },
-  githubPrLink: {
-    stateMerged: 'Gemergt',
-    stateOpen: 'Açık',
-    stateDraft: 'Yapılandırmalı',
-    stateClosed: 'Kapatılmış',
-    branch: 'Branch',
-    privateRepo: 'Güvenli Repositiv'
-  },
-  linearIssueLink: {
-    stateTriage: 'Triage',
-    stateBacklog: 'Bağlamlı',
-    stateUnstarted: 'Hazırlmış',
-    stateStarted: 'İşte',
-    stateCompleted: 'Bitilmiş',
-    stateCanceled: 'İptal edilmiş',
-    priorityUrgent: 'Acil',
-    priorityHigh: 'Yüksek',
-    priorityMedium: 'Orta',
-    priorityLow: 'Düşük',
-    priority: 'Öncelik',
-    assignee: 'Satırlanmış',
-    labels: 'Etiketler'
-  },
-  simplifiedAgents: simplifiedAgentsCopy['tr'],
-  gatewayGroupOpen: {
-    opening: 'Gruppenchat açılıyor…',
-    lookupFailed: "Bu grup Gateway'da bulunamadı. Bir kez daha deneyin.",
-    missing: 'Bu grup chat artık mevcut değil.'
-  },
-  sharedMetrics: trSharedMetrics,
-  inbox: trInbox,
-  firstRun: trFirstRun,
-  intro: trIntro,
-  connectors: trConnectorCard,
+export const trOverrides: TranslationOverrides = {
   connectorsPage: {
     title: 'Konnektörler',
-    searchPlaceholder: (count: number) => `${count} Uygulamalar aramak`,
+    searchPlaceholder: (count: number) => `${count} uygulama aramak`,
     filterCategory: 'Kategori',
     categoryAll: 'Tüm kategoriler',
-    uncategorised: 'Ayrılmamış',
+    uncategorised: 'Kategorisiz',
     residencyLocal: 'Bu cihazda',
     segment: {
-      all: 'Tüm',
+      all: 'Tümü',
       available: 'Mevcut',
       connected: 'Bağlı',
-      off: 'Çıkarmış'
+      off: 'Kapalı'
     },
     group: {
       connected: 'Bağlı',
-      connectedNote: 'Hata geçirilen bağlantılar önce.',
+      connectedNote: 'Kesik bağlantılar önce.',
       available: 'Mevcut',
-      off: 'Çıkarmış',
-      offNote: 'Anlamaya devam etmeyen oturumlar korunulur.'
-    }
+      off: 'Kapalı',
+      offNote: 'Oturumlar korunur.'
+    },
+    card: {
+      kindManaged: 'Yönetilen',
+      kindCustom: 'MCP · Özel',
+      kindPlugin: (plugin: string) => `MCP · Eklenti ${plugin}`,
+      inCatalog: 'Hermes kataloğunda',
+      open: (name: string) => `${name} aç`,
+      turnServerOn: (name: string) => `${name} aç`,
+      turnServerOff: (name: string) => `${name} kapat`,
+      state: {
+        accessExpired: 'Erişim süresi doldu',
+        available: 'Mevcut',
+        connected: 'Bağlı',
+        connecting: 'Bağlanıyor…',
+        connectionUnknown: 'Durum bilinmiyor',
+        couldNotConnect: 'Bağlanamadı',
+        offByYourOrganisation: 'Kuruluşunuzun tarafından kapalı',
+        offForYou: 'Sizin için kapalı',
+        serverConnecting: 'Bağlanıyor…',
+        serverError: 'Hata',
+        serverNeedsAuth: 'Kimlik doğrulama gerekli',
+        serverOff: 'Kapalı',
+        serverOn: 'Açık',
+        serverOnUnused: 'Açık, kullanılmıyor'
+      },
+      fact: {
+        tools: (count: number) => `${count} araç`,
+        toolsOff: (count: number) => `${count} araç kapalı`,
+        toolsOn: (count: number) => `${count} araç açık`,
+        toolsSomeOn: (total: number, on: number) => `${total} araç, ${on} açık`
+      },
+      verb: {
+        authenticate: 'Kimlik doğrula',
+        connect: 'Bağlan',
+        openLogs: 'Logları aç',
+        reconnect: 'Yeniden bağlan',
+        stopWaiting: 'Beklemeyi bırak',
+        tryAgain: 'Tekrar dene',
+        turnBackOn: 'Tekrar aç'
+      },
+      reason: {
+        finishSignIn: 'İstemci oturumunuzu tamamlamak için tarayıcıda devam edin.',
+        reconnect: 'Bu uygulamayı çalıştırmak için yeniden bağlanın.',
+        serverError: 'Sunucu bağlantıyı reddetti.',
+        serverNeedsAuth: 'Bu sunucunun yanıt vermesi için oturum açın.'
+      }
+    },
+    page: {
+      loading: 'Kataloğu ve bu bilgisayardaki sunucuları okuyor',
+      emptyTitle: 'Bu alanda henüz uygulama yok. Başlamak için bilgisayarda bir sunucu ekleyin.',
+      noMatchTitle: 'Eşleşen uygulama yok',
+      noMatchBody: 'Burada eşleşen yok. Sunucunuzu eklemek için Hermes\'e kendi MCP sunucunuzu verin.',
+      clearSearch: 'Aramayı temizle',
+      hostedFailedTitle: 'Barındırılan uygulamalara ulaşılamadı.',
+      hostedFailedBody: 'Bu bilgisayardaki sunucular etkilenmedi ve hâlâ çalışıyor. Hiçbir şey kapalı olmadı.',
+      retry: 'Tekrar dene',
+      matchesElsewhere: (count: number) => `${count} uygulama başka gruplarda da eşleşiyor.`,
+      showAllMatches: 'Tüm eşleşmeleri göster',
+      segmentNoMatch: (segment: string) => `${segment} içinde eşleşme olmadığı için tüm eşleşmeler gösteriliyor.`,
+      freeTierNote: 'Bağlantılar oturum açana kadar bu bilgisayarda kalır.',
+      signInLine: 'Yönetilen uygulamaları kullanmak için Nous oturum açın.',
+      signIn: 'Oturum aç',
+      managedUnavailable: 'Bu hesaplan için yönetilen uygulamalar henüz kullanılamaz.',
+      writeFailed: 'Bu değişiklik kaydedilmedi.',
+      refreshFailed: 'Araç listesi yenilenmedi.',
+      disconnectNoAccount: 'Burada ayırmak için Hermes\'e ait bir hesap yok. Sayfayı yenileyip tekrar deneyin.',
+      disconnectRefused:
+        'Nous bu aşamada oturumunuzu kaldıramadı. Uygulamayı anahtara dönüp kapatın, veya daha sonra tekrar deneyin.'
+    },
+    add: {
+      action: 'Kendi ekleyin',
+      title: 'Özel MCP\'ye bağlan',
+      hint: 'Bu cihazda mcp.json\'a yeni bir giriş',
+      pasteLabel: 'Komut veya yongayı yapıştır',
+      pastePlaceholder: 'npx -y @modelcontextprotocol/server-filesystem /path/to/dir',
+      pasteNoMatch: 'Burada okunan bir sunucu yok. Aşağıdaki alanları doldurun.',
+      name: 'Ad',
+      nameTaken: 'Bu ad zaten kullanılıyor.',
+      type: 'Tür',
+      typeStdio: 'STDIO',
+      typeHttp: 'Streamable HTTP',
+      command: 'Başlatma komutu',
+      args: 'Argümanlar',
+      addArg: '+ Argüman ekle',
+      envVars: 'Ortam değişkenleri',
+      addEnvVar: '+ Ortam değişkeni ekle',
+      passthrough: 'Ortam değişkeni passthrough',
+      addPassthrough: '+ Değişken ekle',
+      cwd: 'Çalışma dizini',
+      url: 'URL',
+      headers: 'Başlıklar',
+      addHeader: '+ Başlık ekle',
+      auth: 'Kimlik doğrulama',
+      authNone: 'Yok',
+      authOauth: 'OAuth',
+      authBearer: 'Bearer jetonu',
+      keyPlaceholder: 'KEY',
+      valuePlaceholder: 'değer',
+      removeRow: 'Bu satırı kaldır',
+      editJson: 'mcp.json\'u düzenle',
+      saveFailed: 'Bu sunucu kaydedilmedi.'
+    },
+    dialog: {
+      disconnect: 'Bağlantıyı kes',
+      disconnectTitle: (name: string) => `${name} bağlantısını kesin?`,
+      disconnectBody: 'Hermes bu hesabın olarak hareket etmeyi durdurur. Her zaman tekrar bağlanabilirsiniz.',
+      menuRefreshTools: 'Araçları yenile',
+      moreActions: 'Diğer eylemler',
+    },
   },
-  dialog: {
-    disconnect: 'Çıkış',
-    disconnectTitle: (name: string) => `Çıkış ${name}?`,
-    disconnectBody: 'Hermes bu hesabın olarak işe aslıyor. Her zaman tekrar bağlanabilirsiniz.',
-    menuRefreshTools: 'Araçları yenile',
-    moreActions: 'Diğer eylemler',
-  },
+  gatewayDevices: 'Kayıtlı bağlantılar',
+  gatewayManagedUpdatesEmpty: 'Güncellemelerini buradan yönetmek için Kayıtlı bağlantılar\'a bir SSH bağlantısı ekleyin.',
 }
 
-/** Fill `{name}` placeholders without ever interpolating user content. */
-export function trFormatModelPickerCopy(template: string, values: Record<string, string>): string {
-  return template.replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match)
-}
+export const tr = defineLocale(trOverrides)

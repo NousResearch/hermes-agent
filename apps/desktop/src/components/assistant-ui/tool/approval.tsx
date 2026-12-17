@@ -559,6 +559,25 @@ function DenyReasonForm({
   )
 }
 
+// Which policy asked, with saved rules (`backtick` spans) shown as code and a link to Safety settings.
+const ApprovalWhyLine: FC<{ label: string; why?: string }> = ({ label, why }) =>
+  why ? (
+    <p className="m-0 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)" data-slot="tool-approval-why">
+      {why.split('`').map((part, index) =>
+        index % 2 ? (
+          <code className="font-mono text-[0.95em] text-(--ui-text-primary)" key={index}>
+            {part}
+          </code>
+        ) : (
+          part
+        )
+      )}{' '}
+      <Button onClick={() => requestRoute(SAFETY_SETTINGS_ROUTE)} size="inline" variant="link">
+        {label}
+      </Button>
+    </p>
+  ) : null
+
 const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
@@ -612,22 +631,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
           {details}
         </pre>
       )}
-      {request.why && (
-        <p className="m-0 px-2.5 pb-1 text-xs leading-relaxed text-(--ui-text-secondary)" data-slot="tool-approval-why">
-          {request.why.split('`').map((part, index) =>
-            index % 2 ? (
-              <code className="font-mono text-[0.95em] text-(--ui-text-primary)" key={index}>
-                {part}
-              </code>
-            ) : (
-              part
-            )
-          )}{' '}
-          <Button onClick={() => requestRoute(SAFETY_SETTINGS_ROUTE)} size="inline" variant="link">
-            {copy.openSafetySettings}
-          </Button>
-        </p>
-      )}
+      <ApprovalWhyLine label={copy.openSafetySettings} why={request.why} />
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
           {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : copy.reject}

@@ -4,8 +4,10 @@ Sets the leg to Manual approvals with two saved command rules for ``chmod``, has
 for ``chmod 777 deploy-out`` (covered by neither), shoots the approval card, then follows its
 Safety settings link (head only) and denies the command:
 
-    just desktop-rig shoot scripts/desktop_rig/scenarios/approval_why_line.py \\
-        --expect "head.why_has_rule=True" --expect "head.safety_opened=True" --expect "head.rules_listed=True"
+    just desktop-rig up --leg l28base=origin/main --leg l28head=.
+    just desktop-rig shoot --run <run> scripts/desktop_rig/scenarios/approval_why_line.py \\
+        --expect "l28head.why_has_rule=True" --expect "l28head.safety_opened=True" \\
+        --expect "l28head.rules_listed=True" --expect "l28base.why_has_rule=False"
 """
 
 import json
@@ -21,7 +23,7 @@ WHY = '[data-slot="tool-approval-why"]'
 
 def _manual_with_rules(leg):
     config = leg.out_dir.parent / "legs" / leg.name / "home" / ".hermes" / "config.yaml"
-    text = config.read_text(encoding="utf-8")
+    text = config.read_text(encoding="utf-8-sig")
     if "\napprovals:" not in text:  # the rig seed sets neither key; JSON strings are valid YAML
         rules = "".join(f"\n  - {json.dumps(rule)}" for rule in RULES)
         config.write_text(f"{text.rstrip()}\napprovals:\n  mode: manual\ncommand_allowlist:{rules}\n", encoding="utf-8")

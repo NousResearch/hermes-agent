@@ -32,7 +32,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.where_ran import cancel_dispatch, note_extra_attempt, note_failed_attempt, note_unseen_failure
+from agent.where_ran import cancel_dispatch, note_extra_attempt, note_failed_attempt, note_unseen_failure, recorded_summary_attempt
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
@@ -2188,20 +2188,6 @@ def _chat_summary_attempt(agent, api_messages: list, api_request_id: str):
 _SUMMARY_ATTEMPT_BUILDERS = {"codex_responses": _codex_summary_attempt, "anthropic_messages": _anthropic_summary_attempt}
 
 
-def _recorded_summary_attempt(agent, attempt, retry_count):
-    from agent.where_ran import begin_dispatch, note_model_call, receipt_session_id, take_dispatch_route
-
-    begin_dispatch(agent)
-    try:
-        text = attempt(retry_count)
-    except BaseException:
-        note_failed_attempt(agent)
-        raise
-    model, endpoint = take_dispatch_route(agent)
-    note_model_call(receipt_session_id(agent), kind="planner", model=model, base_url=endpoint, ok=bool(text))
-    return text
-
-
 def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     """Request a summary when max iterations are reached. Returns the final response text."""
     warning = f"⚠️  Reached maximum iterations ({agent.max_iterations}). Requesting summary..."
@@ -2228,7 +2214,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
         # One retry on an empty summary; a summary empty once its <think> block is stripped is NOT retried.
         final_response = _EMPTY_SUMMARY_RESPONSE
         for retry_count in (0, 1):
-            text = _recorded_summary_attempt(agent, attempt, retry_count)
+            text = recorded_summary_attempt(agent, attempt, retry_count)
             if not text:
                 continue
             if "<think>" in text:

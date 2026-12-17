@@ -279,6 +279,20 @@ def note_failed_attempt(agent: Any) -> None:
         _note_route_failure(agent, route)
 
 
+def recorded_summary_attempt(agent: Any, attempt: Any, retry_count: int) -> str:
+    """The iteration limit summary bypasses the main loop; account for each retry here."""
+
+    begin_dispatch(agent)
+    try:
+        text = attempt(retry_count)
+    except BaseException:
+        note_failed_attempt(agent)
+        raise
+    model, endpoint = take_dispatch_route(agent)
+    note_model_call(receipt_session_id(agent), kind="planner", model=model, base_url=endpoint, ok=bool(text))
+    return text
+
+
 def note_extra_attempt(agent: Any) -> None:
     """A failed request inside the pending dispatch (a stream retry, a failed non-streaming probe) whose error
     never reaches the turn loop: noted on the dispatch's route, leaving the dispatch for its own note."""

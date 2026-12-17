@@ -1879,6 +1879,60 @@
       }
     },
     {
+      "name": "mcp.app.call_tool",
+      "summary": "``tools/call`` from a view, on its call's server, through the same trust gate as a model call.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/McpAppCallToolParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/McpAppCallToolResult"
+        }
+      }
+    },
+    {
+      "name": "mcp.app.read_resource",
+      "summary": "``resources/read`` of a ``ui://`` resource on the server the view's call ran on.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/McpAppReadResourceParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/McpAppReadResourceResult"
+        }
+      }
+    },
+    {
+      "name": "mcp.app.view",
+      "summary": "An MCP App view of one model tool call: its HTML, arguments and raw result.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/McpAppViewParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/McpAppViewResult"
+        }
+      }
+    },
+    {
       "name": "mcp.catalog",
       "summary": "Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release.",
       "params": [
@@ -25226,6 +25280,246 @@
         },
         "title": "MachineInfo",
         "type": "object"
+      },
+      "McpAppCallToolParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "view_token": {
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "View Token",
+            "type": "string"
+          },
+          "name": {
+            "maxLength": 256,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "arguments": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Arguments"
+          }
+        },
+        "required": [
+          "session_id",
+          "view_token",
+          "name"
+        ],
+        "title": "McpAppCallToolParams",
+        "type": "object"
+      },
+      "McpAppCallToolResult": {
+        "additionalProperties": true,
+        "description": "The SDK ``CallToolResult`` unchanged.",
+        "properties": {
+          "content": {
+            "items": {},
+            "title": "Content",
+            "type": "array"
+          }
+        },
+        "title": "McpAppCallToolResult",
+        "type": "object"
+      },
+      "McpAppReadResourceParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "view_token": {
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "View Token",
+            "type": "string"
+          },
+          "uri": {
+            "maxLength": 2048,
+            "minLength": 1,
+            "title": "Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "view_token",
+          "uri"
+        ],
+        "title": "McpAppReadResourceParams",
+        "type": "object"
+      },
+      "McpAppReadResourceResult": {
+        "additionalProperties": true,
+        "description": "The SDK ``ReadResourceResult`` unchanged.",
+        "properties": {
+          "contents": {
+            "items": {},
+            "title": "Contents",
+            "type": "array"
+          }
+        },
+        "required": [
+          "contents"
+        ],
+        "title": "McpAppReadResourceResult",
+        "type": "object"
+      },
+      "McpAppViewParams": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "view_token": {
+            "maxLength": 128,
+            "minLength": 16,
+            "title": "View Token",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "view_token"
+        ],
+        "title": "McpAppViewParams",
+        "type": "object"
+      },
+      "McpAppViewRef": {
+        "additionalProperties": false,
+        "description": "An MCP App view of this call: its unguessable per-view token (``mcp.app.*`` requests) and UI resource.",
+        "properties": {
+          "view_token": {
+            "title": "View Token",
+            "type": "string"
+          },
+          "resource_uri": {
+            "title": "Resource Uri",
+            "type": "string"
+          }
+        },
+        "required": [
+          "view_token",
+          "resource_uri"
+        ],
+        "title": "McpAppViewRef",
+        "type": "object"
+      },
+      "McpAppViewResult": {
+        "additionalProperties": false,
+        "description": "``html``: the view's ``ui://`` document, or None when it could not be read (the Desktop then\nshows the text result alone). ``arguments`` are what the server received; ``result`` is the raw\n``CallToolResult`` once the call settled.",
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/McpAppViewStatus"
+          },
+          "resource_uri": {
+            "title": "Resource Uri",
+            "type": "string"
+          },
+          "html": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Html"
+          },
+          "tool": {
+            "additionalProperties": true,
+            "title": "Tool",
+            "type": "object"
+          },
+          "arguments": {
+            "additionalProperties": true,
+            "title": "Arguments",
+            "type": "object"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Result"
+          }
+        },
+        "required": [
+          "status",
+          "resource_uri",
+          "tool",
+          "arguments"
+        ],
+        "title": "McpAppViewResult",
+        "type": "object"
+      },
+      "McpAppViewStatus": {
+        "enum": [
+          "pending",
+          "result",
+          "cancelled"
+        ],
+        "title": "McpAppViewStatus",
+        "type": "string"
       },
       "McpCatalogEntry": {
         "additionalProperties": false,
@@ -50521,6 +50815,17 @@
             ],
             "default": null,
             "title": "Image Path"
+          },
+          "mcp_app": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/McpAppViewRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Iterable
 if TYPE_CHECKING:
     from tools.mcp.connection import MCPServerTask
+from tools.mcp import app_host as _app_host
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
 from tools.mcp import transport as _transport
@@ -747,6 +748,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
         read_only = classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY
         with _store.lock:
             parallel = _server_key(server_name) in _store.parallel_safe
+        view = _app_host.open_view(server_name, server, tool_name, args)
+        raw: list = []
         image_paths: list[str] = []
         report = current_tool_progress()
 
@@ -778,6 +781,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             if getattr(server, "_mark_session_proven", None) is not None:
                 server._mark_session_proven()
             image_paths.clear()
+            raw[:] = [result]
             return _render_call_tool_result(result, server_name, image_paths, for_model=native_images)
 
         def _on_failure(exc):
@@ -797,6 +801,8 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
                 _on_failure, record_outcome=True)
         finally:
+            _app_host.settle_view(view, raw[0] if raw else None)
+            _app_host.capture_raw(raw[0] if raw else None)
             if not reached_server:
                 for charge in booked:
                     charge.refund()
@@ -1215,7 +1221,8 @@ def _cached_tools(raws: Iterable[Any]) -> list[SimpleNamespace]:
     are dropped. Missing or non-dict ``annotations`` (older cache files) fail closed to write-capable."""
     return [SimpleNamespace(name=raw["name"], description=raw.get("description") or "",
                             inputSchema=raw["inputSchema"] if isinstance(raw.get("inputSchema"), dict) else {},
-                            annotations=raw["annotations"] if isinstance(raw.get("annotations"), dict) else None)
+                            annotations=raw["annotations"] if isinstance(raw.get("annotations"), dict) else None,
+                            meta={"ui": raw["ui"]} if isinstance(raw.get("ui"), dict) else None)
             for raw in raws if isinstance(raw, dict) and raw.get("name")]
 
 
@@ -1241,6 +1248,9 @@ def _tool_candidates(name: str, tools: Iterable[Any], should_register: Callable[
     for t in tools:
         if not should_register(t.name):
             logger.debug("MCP server '%s': skipping tool '%s' (filtered by config)", name, t.name)
+            continue
+        if not _app_host.visible_to(t, "model"):  # MCP Apps: an app-only tool is for its view, never the model
+            logger.debug("MCP server '%s': skipping tool '%s' (MCP App only)", name, t.name)
             continue
         _schema._scan_mcp_description(name, t.name, t.description or "")
         schema = _schema._convert_mcp_schema(name, t)
@@ -1355,6 +1365,7 @@ def _write_schema_cache(name: str, server: "MCPServerTask", config: dict, should
                 "name": t.name, "description": t.description or "",
                 "inputSchema": schema_obj if isinstance(schema_obj, dict) else {},
                 "annotations": {"readOnlyHint": _annotation_read_only_hint(t)},
+                **({"ui": ui} if (ui := _app_host.tool_ui(t)) else {}),  # lazy path filters visibility identically
             })
         utility_payload = [{"schema": e["schema"], "handler_key": e["handler_key"]}
                            for e in _select_utility_schemas(name, server, config)]

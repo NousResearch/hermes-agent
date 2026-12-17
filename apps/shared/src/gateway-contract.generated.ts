@@ -2204,6 +2204,44 @@ export interface MachineInfo {
   wsl?: boolean | null
   container?: boolean | null
 }
+export interface McpAppViewParams {
+  session_id: string
+  profile?: string | null
+  view_token: string
+}
+/** ``html``: the view's ``ui://`` document, or None when it could not be read (the Desktop then shows the text result alone). ``arguments`` are what the server received; ``result`` is the raw ``CallToolResult`` once the call settled. */
+export interface McpAppViewResult {
+  status: McpAppViewStatus
+  resource_uri: string
+  html?: string | null
+  tool: Record<string, unknown>
+  arguments: Record<string, unknown>
+  result?: Record<string, unknown> | null
+}
+export type McpAppViewStatus = 'pending' | 'result' | 'cancelled'
+export interface McpAppReadResourceParams {
+  session_id: string
+  profile?: string | null
+  view_token: string
+  uri: string
+}
+/** The SDK ``ReadResourceResult`` unchanged. */
+export interface McpAppReadResourceResult {
+  contents: unknown[]
+  [key: string]: unknown
+}
+export interface McpAppCallToolParams {
+  session_id: string
+  profile?: string | null
+  view_token: string
+  name: string
+  arguments?: Record<string, unknown> | null
+}
+/** The SDK ``CallToolResult`` unchanged. */
+export interface McpAppCallToolResult {
+  content?: unknown[]
+  [key: string]: unknown
+}
 /** ``word`` is the token under the cursor (``@`` prefix = context reference); ``cwd`` / ``session_id`` pick the directory the listing resolves against. */
 export interface CompletePathParams {
   profile?: string | null
@@ -6650,6 +6688,12 @@ export interface ToolCompletePayload {
   revision?: number | null
   labels?: ToolLabel[] | null
   image_path?: string | null
+  mcp_app?: McpAppViewRef | null
+}
+/** An MCP App view of this call: its unguessable per-view token (``mcp.app.*`` requests) and UI resource. */
+export interface McpAppViewRef {
+  view_token: string
+  resource_uri: string
 }
 /** ``agent_callbacks`` tool_gen_callback. */
 export interface ToolGeneratingPayload {
@@ -7125,6 +7169,12 @@ export interface RpcMethods {
   'llm.oneshot': { params: LlmOneshotParams; result: LlmOneshotResult }
   /** Facts about the machine running this backend and its OS account, for the desktop first run. */
   'machine.facts': { params: Params; result: MachineFactsResult }
+  /** ``tools/call`` from a view, on its call's server, through the same trust gate as a model call. */
+  'mcp.app.call_tool': { params: McpAppCallToolParams; result: McpAppCallToolResult }
+  /** ``resources/read`` of a ``ui://`` resource on the server the view's call ran on. */
+  'mcp.app.read_resource': { params: McpAppReadResourceParams; result: McpAppReadResourceResult }
+  /** An MCP App view of one model tool call: its HTML, arguments and raw result. */
+  'mcp.app.view': { params: McpAppViewParams; result: McpAppViewResult }
   /** Deprecated: always ``{servers: []}`` (the bundled MCP catalog is gone); removed next release. */
   'mcp.catalog': { params: ProfileParams; result: McpCatalogResult }
   /** Add a server to the profile's config from a CLI preset and/or an explicit config. */
@@ -7566,6 +7616,9 @@ export const RPC_METHODS = [
   'learning.frames',
   'llm.oneshot',
   'machine.facts',
+  'mcp.app.call_tool',
+  'mcp.app.read_resource',
+  'mcp.app.view',
   'mcp.catalog',
   'mcp.servers.add',
   'mcp.servers.list',

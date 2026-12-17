@@ -23,7 +23,7 @@
 
 pub use hermes_core::ApprovalMode;
 
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use hermes_core::{ApprovalConfig, HermesResult};
 use regex::Regex;
@@ -388,13 +388,32 @@ struct ThreatRule {
     description: &'static str,
 }
 
+/// Process-wide compiled built-in threat table, compiled once on first use.
+///
+/// Any compilation failure is preserved as an owned message so [`ApprovalEngine::new`]
+/// still fails closed with [`SecurityViolation::Pattern`] without panicking.
+static COMPILED_THREAT_RULES: LazyLock<Result<Vec<ThreatRule>, String>> = LazyLock::new(|| {
+    let mut threats = Vec::with_capacity(THREAT_RULE_SPECS.len());
+    for &(source, risk, description) in THREAT_RULE_SPECS {
+        let pattern = Regex::new(source).map_err(|err| {
+            format!("built-in threat pattern '{source}' failed to compile: {err}")
+        })?;
+        threats.push(ThreatRule {
+            pattern,
+            risk,
+            description,
+        });
+    }
+    Ok(threats)
+});
+
 /// Fail-closed approval engine for shell commands and tool invocations.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct ApprovalEngine {
     mode: ApprovalMode,
-    allow_patterns: Vec<Regex>,
-    deny_patterns: Vec<Regex>,
-    threats: Vec<ThreatRule>,
+    allow_patterns: Arc<[Regex]>,
+    deny_patterns: Arc<[Regex]>,
+    threats: &'static [ThreatRule],
     session_allow: Vec<Regex>,
 }
 
@@ -417,26 +436,28 @@ impl ApprovalEngine {
         for raw in deny_patterns {
             compiled_deny.push(compile_pattern(&raw)?);
         }
-        let mut threats = Vec::with_capacity(THREAT_RULE_SPECS.len());
-        for &(source, risk, description) in THREAT_RULE_SPECS {
-            let pattern = Regex::new(source).map_err(|err| {
-                SecurityViolation::Pattern(format!(
-                    "built-in threat pattern '{source}' failed to compile: {err}"
-                ))
-            })?;
-            threats.push(ThreatRule {
-                pattern,
-                risk,
-                description,
-            });
-        }
+        let threats = match COMPILED_THREAT_RULES.as_ref() {
+            Ok(rules) => rules.as_slice(),
+            Err(message) => return Err(SecurityViolation::Pattern(message.clone()).into()),
+        };
         Ok(Self {
             mode,
-            allow_patterns: compiled_allow,
-            deny_patterns: compiled_deny,
+            allow_patterns: Arc::from(compiled_allow),
+            deny_patterns: Arc::from(compiled_deny),
             threats,
             session_allow: Vec::new(),
         })
+    }
+
+    /// Return a clone of this engine with `mode` replaced and compiled base patterns shared.
+    pub fn with_mode(&self, mode: ApprovalMode) -> Self {
+        Self {
+            mode,
+            allow_patterns: Arc::clone(&self.allow_patterns),
+            deny_patterns: Arc::clone(&self.deny_patterns),
+            threats: self.threats,
+            session_allow: self.session_allow.clone(),
+        }
     }
 
     /// The active approval mode.
@@ -641,13 +662,15 @@ impl ApprovalEngine {
             return self.evaluate_shell_code(code);
         }
 
-        for pattern in &self.deny_patterns {
-            if pattern.is_match(code) {
-                return ApprovalDecision::Deny {
-                    reason: format!("code snippet matches deny pattern '{}'", pattern.as_str()),
-                    risk: RiskLevel::Critical,
-                };
-            }
+        if let Some(pattern) = self
+            .deny_patterns
+            .iter()
+            .find(|pattern| pattern.is_match(code))
+        {
+            return ApprovalDecision::Deny {
+                reason: format!("code snippet matches deny pattern '{}'", pattern.as_str()),
+                risk: RiskLevel::Critical,
+            };
         }
         if let Some((risk, reason)) = self.match_threat(code) {
             if risk == RiskLevel::Critical {
@@ -670,16 +693,15 @@ impl ApprovalEngine {
         let mut gated: Option<(RiskLevel, String)> = None;
 
         for candidate in [code, backslash_joined.as_str(), pipe_joined.as_str()] {
-            for pattern in &self.deny_patterns {
-                if pattern.is_match(candidate) {
-                    return ApprovalDecision::Deny {
-                        reason: format!(
-                            "shell snippet matches deny pattern '{}'",
-                            pattern.as_str()
-                        ),
-                        risk: RiskLevel::Critical,
-                    };
-                }
+            if let Some(pattern) = self
+                .deny_patterns
+                .iter()
+                .find(|pattern| pattern.is_match(candidate))
+            {
+                return ApprovalDecision::Deny {
+                    reason: format!("shell snippet matches deny pattern '{}'", pattern.as_str()),
+                    risk: RiskLevel::Critical,
+                };
             }
             if let Some((risk, reason)) = self.match_threat(candidate) {
                 if risk == RiskLevel::Critical {
@@ -791,7 +813,7 @@ impl ApprovalEngine {
         already_analyzed: bool,
     ) -> Option<(RiskLevel, String)> {
         let mut best: Option<(RiskLevel, &'static str)> = None;
-        for rule in &self.threats {
+        for rule in self.threats {
             if rule.pattern.is_match(command) && best.is_none_or(|(risk, _)| rule.risk > risk) {
                 best = Some((rule.risk, rule.description));
             }
@@ -4966,5 +4988,49 @@ mod tests {
             assert_eq!(classify_risk(command), RiskLevel::Low, "{command:?}");
             assert_eq!(safe.evaluate_command(command), ApprovalDecision::Allow);
         }
+    }
+
+    #[test]
+    fn engines_share_compiled_threat_table_and_base_patterns_across_clones() {
+        let first = ApprovalEngine::new(ApprovalConfig {
+            mode: ApprovalMode::Smart,
+            allow_patterns: vec!["^cargo check$".to_owned()],
+            deny_patterns: vec!["^forbidden$".to_owned()],
+        })
+        .unwrap_or_else(|error| panic!("first engine must build: {error}"));
+        let second = engine();
+        assert_eq!(first.threats.len(), THREAT_RULE_SPECS.len());
+        assert!(std::ptr::eq(
+            first.threats.as_ptr(),
+            second.threats.as_ptr()
+        ));
+
+        let mut cloned = first.clone();
+        assert!(Arc::ptr_eq(&first.allow_patterns, &cloned.allow_patterns));
+        assert!(Arc::ptr_eq(&first.deny_patterns, &cloned.deny_patterns));
+        assert!(
+            cloned
+                .approve_pattern_for_session("^custom_unrecognized_tool$")
+                .is_ok()
+        );
+        assert_eq!(
+            cloned.evaluate_command("custom_unrecognized_tool"),
+            ApprovalDecision::Allow
+        );
+        assert!(matches!(
+            first.evaluate_command("custom_unrecognized_tool"),
+            ApprovalDecision::RequireApproval { .. }
+        ));
+        assert_eq!(first.session_allow.len(), 0);
+        assert_eq!(cloned.session_allow.len(), 1);
+
+        let yolo = first.with_mode(ApprovalMode::Yolo);
+        assert_eq!(yolo.mode(), ApprovalMode::Yolo);
+        assert!(Arc::ptr_eq(&first.allow_patterns, &yolo.allow_patterns));
+        assert!(Arc::ptr_eq(&first.deny_patterns, &yolo.deny_patterns));
+        assert!(matches!(
+            yolo.evaluate_command("forbidden"),
+            ApprovalDecision::Deny { .. }
+        ));
     }
 }

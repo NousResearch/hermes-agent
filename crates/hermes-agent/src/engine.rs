@@ -1,7 +1,7 @@
 //! Agent turn engine: prompt-stable sessions, streaming completions, guarded tool
 //! execution, `/steer` injection, context compression, and learning-loop nudges.
 
-use std::collections::{HashMap, HashSet, hash_map::Entry};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::ops::Deref;
 use std::path::PathBuf;
@@ -62,6 +62,12 @@ pub const MAX_SESSION_SUBSCRIBERS_PER_SESSION: usize = 64;
 /// Maximum total concurrent per-session event subscribers across all sessions.
 pub const MAX_SESSION_SUBSCRIBERS_TOTAL: usize = 1_024;
 
+/// Maximum number of distinct sessions retained in each in-memory approval cache.
+pub const MAX_TRACKED_APPROVAL_SESSIONS: usize = 1_024;
+
+/// Maximum number of blanket tool approvals retained for a single session.
+pub const MAX_APPROVED_TOOLS_PER_SESSION: usize = 64;
+
 /// Maximum tool-call entries accepted from a single provider assistant response.
 pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = MAX_PENDING_TOOL_CALLS;
 
@@ -96,6 +102,69 @@ pub struct TurnOutcome {
     pub compressed: bool,
 }
 
+/// Bounded in-memory per-session map evicting the least-recently-used entry when full.
+///
+/// Eviction is fail-closed for approval caches: an evicted session simply
+/// prompts again on its next approval-gated tool call.
+struct BoundedSessionMap<V> {
+    entries: HashMap<SessionId, V>,
+    order: VecDeque<SessionId>,
+    capacity: usize,
+}
+
+impl<V> BoundedSessionMap<V> {
+    fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            capacity,
+        }
+    }
+
+    fn touch(&mut self, session_id: &SessionId) {
+        if self.order.back() == Some(session_id) {
+            return;
+        }
+        if let Some(pos) = self.order.iter().position(|id| id == session_id) {
+            self.order.remove(pos);
+        }
+        self.order.push_back(session_id.clone());
+    }
+
+    fn get_mut(&mut self, session_id: &SessionId) -> Option<&mut V> {
+        if !self.entries.contains_key(session_id) {
+            return None;
+        }
+        self.touch(session_id);
+        self.entries.get_mut(session_id)
+    }
+
+    fn insert(&mut self, session_id: SessionId, value: V) {
+        if self.capacity == 0 {
+            return;
+        }
+        if let Some(existing) = self.entries.get_mut(&session_id) {
+            *existing = value;
+            self.touch(&session_id);
+            return;
+        }
+        while self.entries.len() >= self.capacity {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(session_id.clone());
+        self.entries.insert(session_id, value);
+    }
+
+    fn remove(&mut self, session_id: &SessionId) {
+        if self.entries.remove(session_id).is_some() {
+            self.order.retain(|id| id != session_id);
+        }
+    }
+}
+
 /// Mutable state shared by every clone of an [`AIAgent`].
 ///
 /// This type is public only to satisfy the public [`Deref`] implementation;
@@ -119,10 +188,14 @@ pub struct AgentInner {
     terminal: Arc<dyn TerminalBackend>,
     /// Background process registry handed to tools.
     bg_processes: Arc<BackgroundProcessRegistry>,
-    /// Per-session approval engines retaining session-wide approvals.
-    session_approvals: Mutex<HashMap<SessionId, ApprovalEngine>>,
-    /// Tool names approved for the remainder of each session.
-    session_approved_tools: Mutex<HashMap<SessionId, HashSet<String>>>,
+    /// Pre-compiled approval engine cloned for per-session overrides without recompiling regexes.
+    base_approval: ApprovalEngine,
+    /// Pre-compiled `Yolo` registry guard cloned per tool execution (retains deny patterns).
+    yolo_approval: ApprovalEngine,
+    /// Per-session approval engines retaining session-wide approvals (bounded, LRU-evicted).
+    session_approvals: Mutex<BoundedSessionMap<ApprovalEngine>>,
+    /// Tool names approved for the remainder of each session (bounded, LRU-evicted).
+    session_approved_tools: Mutex<BoundedSessionMap<HashSet<String>>>,
     /// Learning-loop cadence tracker.
     curator: Mutex<LearningCurator>,
     /// Ordered tool interceptors run before and after tool execution.
@@ -201,9 +274,11 @@ impl AIAgent {
             ));
         }
 
-        // Validate the configured approval patterns eagerly; per-session engines
-        // are created lazily below so one session cannot widen another's policy.
-        let _validated = ApprovalEngine::new(config.config.approval.clone())?;
+        // Validate and compile the configured approval patterns once; per-session
+        // engines and per-call `Yolo` guards clone this handle without recompiling
+        // regexes so one session cannot widen another's policy.
+        let base_approval = ApprovalEngine::new(config.config.approval.clone())?;
+        let yolo_approval = base_approval.with_mode(ApprovalMode::Yolo);
         let nudge_turns = if config.config.memory.enabled {
             config.config.memory.nudge_every_turns.max(1)
         } else {
@@ -235,8 +310,14 @@ impl AIAgent {
                 approval_handler,
                 terminal,
                 bg_processes,
-                session_approvals: Mutex::new(HashMap::new()),
-                session_approved_tools: Mutex::new(HashMap::new()),
+                base_approval,
+                yolo_approval,
+                session_approvals: Mutex::new(BoundedSessionMap::new(
+                    MAX_TRACKED_APPROVAL_SESSIONS,
+                )),
+                session_approved_tools: Mutex::new(BoundedSessionMap::new(
+                    MAX_TRACKED_APPROVAL_SESSIONS,
+                )),
                 curator: Mutex::new(curator),
                 interceptors,
                 turn_observers: RwLock::new(Vec::new()),
@@ -1305,34 +1386,38 @@ impl AIAgent {
 
     /// Return whether a tool name has a blanket approval recorded for this session.
     fn tool_is_session_approved(&self, session_id: &SessionId, tool_name: &str) -> bool {
-        match self.session_approved_tools.lock() {
-            Ok(sessions) => sessions
-                .get(session_id)
-                .is_some_and(|names| names.contains(tool_name)),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .get(session_id)
-                .is_some_and(|names| names.contains(tool_name)),
-        }
+        let mut sessions = match self.session_approved_tools.lock() {
+            Ok(sessions) => sessions,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        sessions
+            .get_mut(session_id)
+            .is_some_and(|names| names.contains(tool_name))
     }
 
     /// Remember a blanket tool approval for the remainder of one session.
+    ///
+    /// Fails closed when [`MAX_APPROVED_TOOLS_PER_SESSION`] is reached: the extra
+    /// tool is skipped so future calls continue prompting.
     fn approve_tool_for_session(&self, session_id: &SessionId, tool_name: &str) {
-        match self.session_approved_tools.lock() {
-            Ok(mut sessions) => {
-                sessions
-                    .entry(session_id.clone())
-                    .or_default()
-                    .insert(tool_name.to_owned());
+        let mut sessions = match self.session_approved_tools.lock() {
+            Ok(sessions) => sessions,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(names) = sessions.get_mut(session_id) {
+            if !names.contains(tool_name) && names.len() >= MAX_APPROVED_TOOLS_PER_SESSION {
+                tracing::warn!(
+                    limit = MAX_APPROVED_TOOLS_PER_SESSION,
+                    "session approved-tool cache reached capacity; skipping additional approval"
+                );
+                return;
             }
-            Err(poisoned) => {
-                poisoned
-                    .into_inner()
-                    .entry(session_id.clone())
-                    .or_default()
-                    .insert(tool_name.to_owned());
-            }
+            names.insert(tool_name.to_owned());
+            return;
         }
+        let mut names = HashSet::new();
+        names.insert(tool_name.to_owned());
+        sessions.insert(session_id.clone(), names);
     }
 
     fn is_mcp_tool_name(&self, name: &str) -> bool {
@@ -1347,7 +1432,7 @@ impl AIAgent {
         &self,
         session_id: &SessionId,
         call: &ToolCall,
-    ) -> HermesResult<ApprovalDecision> {
+    ) -> ApprovalDecision {
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
         let evaluation_name = if is_mcp_tool {
             format!("mcp::{}", call.name)
@@ -1358,17 +1443,12 @@ impl AIAgent {
             Ok(engines) => engines,
             Err(poisoned) => poisoned.into_inner(),
         };
-        match engines.entry(session_id.clone()) {
-            Entry::Vacant(entry) => {
-                let engine = ApprovalEngine::new(self.config.config.approval.clone())?;
-                Ok(entry
-                    .insert(engine)
-                    .evaluate_tool(&evaluation_name, &call.arguments))
-            }
-            Entry::Occupied(entry) => Ok(entry
-                .into_mut()
-                .evaluate_tool(&evaluation_name, &call.arguments)),
+        if let Some(engine) = engines.get_mut(session_id) {
+            return engine.evaluate_tool(&evaluation_name, &call.arguments);
         }
+        drop(engines);
+        self.base_approval
+            .evaluate_tool(&evaluation_name, &call.arguments)
     }
 
     /// Record a session approval pattern without widening any other session.
@@ -1381,13 +1461,14 @@ impl AIAgent {
             Ok(engines) => engines,
             Err(poisoned) => poisoned.into_inner(),
         };
-        let engine = match engines.entry(session_id.clone()) {
-            Entry::Vacant(entry) => {
-                entry.insert(ApprovalEngine::new(self.config.config.approval.clone())?)
-            }
-            Entry::Occupied(entry) => entry.into_mut(),
-        };
-        engine.approve_pattern_for_session(pattern)
+        if let Some(engine) = engines.get_mut(session_id) {
+            return engine.approve_pattern_for_session(pattern);
+        }
+        // Compile before inserting so an invalid regex cannot evict another session.
+        let mut engine = self.base_approval.clone();
+        engine.approve_pattern_for_session(pattern)?;
+        engines.insert(session_id.clone(), engine);
+        Ok(())
     }
 
     /// Ask the curator whether this turn warrants a learning nudge.
@@ -1671,7 +1752,7 @@ impl AIAgent {
                 .await;
         }
 
-        let decision = self.evaluate_tool_for_session(session_id, call)?;
+        let decision = self.evaluate_tool_for_session(session_id, call);
 
         match decision {
             ApprovalDecision::Allow => {
@@ -1788,9 +1869,7 @@ impl AIAgent {
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
     ) -> HermesResult<ToolResult> {
-        let mut approval_config = self.config.config.approval.clone();
-        approval_config.mode = ApprovalMode::Yolo;
-        let approval = ApprovalEngine::new(approval_config)?;
+        let approval = self.yolo_approval.clone();
         let path_policy = PathPolicy::new(&self.config.workspace_root)?;
         let subagent_runner = if delegation_depth < max_delegation_depth {
             let agent = Arc::new(self.clone());
@@ -2080,7 +2159,7 @@ mod tests {
 
     use hermes_core::{
         ApprovalMode, HermesConfig, HermesError, HermesHome, HermesResult, Message, Role,
-        SecretScope, TokenUsage,
+        SecretScope, SessionId, TokenUsage,
     };
     use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
     use hermes_skills::SkillManager;
@@ -2092,8 +2171,9 @@ mod tests {
     use tokio::sync::watch;
 
     use super::{
-        AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalHandler,
-        MAX_TOOL_CALLS_PER_RESPONSE, NullTerminal, ToolCall, approval_pattern_for_call,
+        AIAgent, AgentConfig, AllowAllApprovalHandler, ApprovalDecision, ApprovalHandler,
+        BoundedSessionMap, MAX_APPROVED_TOOLS_PER_SESSION, MAX_TOOL_CALLS_PER_RESPONSE,
+        MAX_TRACKED_APPROVAL_SESSIONS, NullTerminal, ToolCall, approval_pattern_for_call,
     };
 
     struct CountingTool {
@@ -2250,5 +2330,155 @@ mod tests {
                 call.name
             );
         }
+    }
+
+    #[test]
+    fn bounded_session_map_evicts_lru_and_cleans_order_on_remove() {
+        let s1 = SessionId("s1".to_owned());
+        let s2 = SessionId("s2".to_owned());
+        let s3 = SessionId("s3".to_owned());
+
+        let mut map = BoundedSessionMap::new(2);
+        map.insert(s1.clone(), 1_usize);
+        map.insert(s2.clone(), 2_usize);
+        // Touch s1 so s2 becomes the least-recently-used entry.
+        assert_eq!(map.get_mut(&s1).copied(), Some(1));
+        map.insert(s3.clone(), 3_usize);
+
+        assert!(map.get_mut(&s2).is_none());
+        assert_eq!(map.get_mut(&s1).copied(), Some(1));
+        assert_eq!(map.get_mut(&s3).copied(), Some(3));
+        assert_eq!(map.entries.len(), 2);
+        assert_eq!(map.order.len(), 2);
+
+        map.remove(&s1);
+        assert!(map.get_mut(&s1).is_none());
+        assert_eq!(map.entries.len(), 1);
+        assert_eq!(map.order.len(), 1);
+        assert!(!map.order.contains(&s1));
+
+        map.remove(&s3);
+        assert_eq!(map.entries.len(), 0);
+        assert_eq!(map.order.len(), 0);
+
+        let mut zero = BoundedSessionMap::new(0);
+        zero.insert(s1, 9_usize);
+        assert_eq!(zero.entries.len(), 0);
+        assert_eq!(zero.order.len(), 0);
+    }
+
+    #[test]
+    fn session_approval_caches_enforce_caps_and_evict_cleanly() {
+        let dir = tempdir().unwrap();
+        let home = HermesHome::new(dir.path().join("home"), "default").unwrap();
+        home.ensure_layout().unwrap();
+        let workspace = dir.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+
+        let mut config = HermesConfig::default();
+        config.approval.mode = ApprovalMode::Smart;
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let agent = AIAgent::new_scripted(
+            AgentConfig {
+                config,
+                context_window: 32_768,
+                workspace_root: workspace,
+                home,
+            },
+            store,
+            Vec::new(),
+        )
+        .unwrap();
+
+        let call = ToolCall {
+            id: "call-1".to_owned(),
+            name: "terminal".to_owned(),
+            arguments: serde_json::json!({"command": "custom_unrecognized_cmd"}),
+        };
+        let s0 = SessionId("s-0".to_owned());
+        let s1 = SessionId("s-1".to_owned());
+        let latest = SessionId(format!("s-{MAX_TRACKED_APPROVAL_SESSIONS}"));
+
+        // Evaluating a session without overrides must not allocate a cache entry.
+        assert!(matches!(
+            agent.evaluate_tool_for_session(&s0, &call),
+            ApprovalDecision::RequireApproval { .. }
+        ));
+        assert_eq!(agent.session_approvals.lock().unwrap().entries.len(), 0);
+
+        for idx in 0..=MAX_TRACKED_APPROVAL_SESSIONS {
+            agent
+                .approve_pattern_for_session(
+                    &SessionId(format!("s-{idx}")),
+                    "^custom_unrecognized_cmd$".to_owned(),
+                )
+                .unwrap();
+        }
+        assert!(matches!(
+            agent.evaluate_tool_for_session(&s0, &call),
+            ApprovalDecision::RequireApproval { .. }
+        ));
+        assert_eq!(
+            agent.evaluate_tool_for_session(&latest, &call),
+            ApprovalDecision::Allow
+        );
+        {
+            let guard = agent.session_approvals.lock().unwrap();
+            assert_eq!(guard.entries.len(), MAX_TRACKED_APPROVAL_SESSIONS);
+            assert_eq!(guard.order.len(), MAX_TRACKED_APPROVAL_SESSIONS);
+        }
+
+        // An invalid regex in a new session must not evict an existing session.
+        assert!(
+            agent
+                .approve_pattern_for_session(&SessionId("bad".to_owned()), "[".to_owned())
+                .is_err()
+        );
+        assert!(
+            agent
+                .session_approvals
+                .lock()
+                .unwrap()
+                .entries
+                .contains_key(&s1)
+        );
+
+        // Per-session tool approvals cap at MAX_APPROVED_TOOLS_PER_SESSION (fail-closed).
+        for idx in 0..MAX_APPROVED_TOOLS_PER_SESSION {
+            agent.approve_tool_for_session(&latest, &format!("tool-{idx}"));
+        }
+        let overflow_tool = format!("tool-{MAX_APPROVED_TOOLS_PER_SESSION}");
+        agent.approve_tool_for_session(&latest, &overflow_tool);
+        agent.approve_tool_for_session(&latest, "tool-0");
+        assert!(agent.tool_is_session_approved(&latest, "tool-0"));
+        assert!(!agent.tool_is_session_approved(&latest, &overflow_tool));
+
+        // Explicit eviction clears both entries and ordering metadata from both caches.
+        agent.evict_session_state(&latest);
+        assert!(!agent.tool_is_session_approved(&latest, "tool-0"));
+        {
+            let approvals = agent.session_approvals.lock().unwrap();
+            assert_eq!(approvals.entries.len(), MAX_TRACKED_APPROVAL_SESSIONS - 1);
+            assert_eq!(approvals.order.len(), MAX_TRACKED_APPROVAL_SESSIONS - 1);
+            assert!(!approvals.order.contains(&latest));
+        }
+        {
+            let tools = agent.session_approved_tools.lock().unwrap();
+            assert_eq!(tools.entries.len(), 0);
+            assert_eq!(tools.order.len(), 0);
+        }
+
+        // Per-session tool cache also evicts oldest session beyond MAX_TRACKED_APPROVAL_SESSIONS.
+        for idx in 0..=MAX_TRACKED_APPROVAL_SESSIONS {
+            agent.approve_tool_for_session(&SessionId(format!("t-{idx}")), "write_file");
+        }
+        assert!(!agent.tool_is_session_approved(&SessionId("t-0".to_owned()), "write_file"));
+        assert!(agent.tool_is_session_approved(
+            &SessionId(format!("t-{MAX_TRACKED_APPROVAL_SESSIONS}")),
+            "write_file"
+        ));
+        let tools = agent.session_approved_tools.lock().unwrap();
+        assert_eq!(tools.entries.len(), MAX_TRACKED_APPROVAL_SESSIONS);
+        assert_eq!(tools.order.len(), MAX_TRACKED_APPROVAL_SESSIONS);
     }
 }

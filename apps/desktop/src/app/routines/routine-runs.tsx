@@ -91,7 +91,7 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
     if (runs.data) {
       settleManualRunIfSeen(manualKey, runs.data.map(run => run.cron_execution_id))
     }
-  }, [manualKey, runs.data])
+  }, [manualKey, manualRunId, runs.data])
   const starting = live && !list.some(run => runChip(run, job) === 'running')
   // A full batch may have more behind it; a short one is the whole history.
   const more = list.length >= limit && limit < RUNS_CAP
@@ -104,6 +104,7 @@ export function RoutineRuns({ job, live, onOpenSession, source }: RoutineRunsPro
       headingId="routine-runs-title"
       title={copy.runs}
     >
+      {manualRunId === null ? <p className="routines-runs-empty">{copy.runNowUnidentified}</p> : null}
       {runs.isPending ? (
         <RunsSkeleton />
       ) : list.length === 0 && !starting ? (

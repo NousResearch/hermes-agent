@@ -35,11 +35,12 @@ describe('a Run now click settles only on the run its trigger named', () => {
   })
 
   it('settles at the answer when an older gateway names no run, labelling no row', () => {
+    $manualRunIds.set(new Map([[key, 'older-run']]))
     beginManualRun(key, 1000)
     answerManualRun(key, 1000, { id: 'job-1' })
 
     expect($manualRuns.get().has(key)).toBe(false)
-    expect($manualRunIds.get().has(key)).toBe(false)
+    expect($manualRunIds.get().get(key)).toBeNull()
     expect(manualExecutionId({ manual_execution_id: '  ' })).toBeNull()
     expect(manualExecutionId({ manual_execution_id: 7 })).toBeNull()
   })

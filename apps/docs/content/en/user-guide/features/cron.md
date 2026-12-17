@@ -43,6 +43,12 @@ Whichever provider a job resolves to, its provider-specific request settings (e.
 Cron-run sessions cannot recursively create more cron jobs. Hermes disables cron management tools inside cron executions to prevent runaway scheduling loops.
 :::
 
+## Finding the run you started
+
+In Desktop, choose **Run now** on a routine, then open **Run history**. The **From Run now** label marks the latest run you requested in this window. Desktop matches the run ID returned by the gateway, so a scheduled run at nearly the same time cannot take that label. The match still works if the run finishes before you reopen the routine.
+
+If the gateway returns no run ID, Desktop says so and leaves the history unmarked rather than guessing from the time.
+
 ## Admission recovery
 
 Agent-backed runs retain their fire identity until output and a durable delivery handoff are recorded.

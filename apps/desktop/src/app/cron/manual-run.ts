@@ -41,8 +41,8 @@ export interface ManualRun {
  *  remounts (or reconnects) while the trigger is out still learns which run was its own. */
 export const $manualRuns = atom<ReadonlyMap<string, ManualRun>>(new Map())
 
-/** The run each finished click produced (its history row's label), for this app session. */
-export const $manualRunIds = atom<ReadonlyMap<string, string>>(new Map())
+/** Last click per routine in this window. null means the gateway supplied no run ID. */
+export const $manualRunIds = atom<ReadonlyMap<string, null | string>>(new Map())
 
 function setRun(key: string, run: ManualRun | null) {
   const next = new Map($manualRuns.get())
@@ -69,13 +69,7 @@ export function answerManualRun(key: string, requestedAt: number, response: unkn
 
   const executionId = manualExecutionId(response)
 
-  if (!executionId) {
-    setRun(key, null)
-
-    return
-  }
-
-  setRun(key, { executionId, requestedAt })
+  setRun(key, executionId ? { executionId, requestedAt } : null)
   $manualRunIds.set(new Map($manualRunIds.get()).set(key, executionId))
 }
 

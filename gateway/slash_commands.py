@@ -741,9 +741,84 @@ class GatewaySlashCommandsMixin(
             return {"allowed_commands": {"help", "whoami", *policy.user_runnable_commands}}
         return {}
 
-    async def _handle_help_command(self, event: MessageEvent) -> str:
-        """Handle /help — list available commands; ``/help <page>`` is the paginated full list."""
+    def _commands_catalog_entries(self, event: MessageEvent) -> list[dict]:
+        """The command catalog for the /help picker, derived STRUCTURALLY from the registry, the
+        plugin command table and the skill-command table (never by parsing help text). Each entry is
+        ``{"command": name, "description": str}`` (name without the leading slash). Runs OFF the event
+        loop (a skill scan touches disk); callers await it through the executor. ``allowed_commands``
+        (a gated non-admin's slash-access floor) restricts the core registry the same way /help does."""
+        from hermes_cli.commands import (
+            COMMAND_REGISTRY, _resolve_config_gates, _is_gateway_available, _iter_plugin_command_entries,
+        )
+        allowed = self._catalog_options(event).get("allowed_commands")
+        allowed_set = None if allowed is None else set(allowed)
+        overrides = _resolve_config_gates()
+        entries: list[dict] = []
+        for cmd in COMMAND_REGISTRY:
+            if not _is_gateway_available(cmd, overrides):
+                continue
+            if allowed_set is not None and cmd.name not in allowed_set:
+                continue
+            entries.append({"command": cmd.name, "description": cmd.describe()})
+        # Plugin + skill commands are offered only to an ungated caller: the slash-access gate
+        # refuses a non-admin's skill commands, so listing them would advertise what /run then
+        # rejects (text /help hides them the same way for a gated caller).
+        if allowed_set is None:
+            for name, description, _hint in _iter_plugin_command_entries():
+                entries.append({"command": name, "description": description})
+            try:
+                from agent.skill_commands import get_skill_commands
+                skills = get_skill_commands()
+            except Exception:
+                logger.exception("Skill-command scan failed; the /help picker lists registry commands only")
+                skills = {}
+            for cmd_key, info in skills.items():
+                name = cmd_key.lstrip("/")
+                if not name:
+                    continue
+                entries.append({"command": name, "description": (info or {}).get("description") or ""})
+        return entries
+
+    async def _try_send_commands_picker(self, event: MessageEvent, entries: list[dict]) -> bool:
+        """Send the /help picker card when the adapter *type* supports it (like the choice picker);
+        a missing adapter/method or a failed send returns False so the caller falls back to text."""
+        adapter = self._delivery_adapter_for(event.source)
+        if adapter is None or getattr(type(adapter), "send_commands_picker", None) is None:
+            return False
+        from gateway.approval_actor import opener_authority
+
+        async def _run_picker_command(_chat_id, command: str) -> Optional[str]:
+            # Re-dispatch the tapped ``/<command>`` through the normal gateway path with the ORIGINAL
+            # source (chat_type / thread / provenance preserved - never a rebuilt DM source); the
+            # /help card send already happened, so return its text for the picker to show.
+            from gateway.platforms.event import MessageType
+            from gateway.session_ingress_context import carry_callback
+            turn = MessageEvent(text=f"/{command}", message_type=MessageType.TEXT, source=event.source)
+            carry_callback(event, turn)
+            return await self._handle_message(turn)
+
+        _run_picker_command.prompt_authority = opener_authority(event)  # only its opener (or an admin) taps it
+        try:
+            result = await adapter.send_commands_picker(
+                chat_id=event.source.chat_id, commands=entries, on_command_selected=_run_picker_command,
+                metadata=self._reply_metadata(event),
+            )
+            return bool(getattr(result, "success", False))
+        except Exception:
+            logger.exception("send_commands_picker failed; falling back to the text command list")
+            return False
+
+    async def _handle_help_command(self, event: MessageEvent) -> Optional[str]:
+        """Handle /help - a bare Telegram /help opens an inline command picker card; every other
+        form (and any non-Telegram platform, or a failed send) lists commands as text. ``/help <page>``
+        is the paginated full text list."""
         args = event.get_command_args().strip()
+        # A bare /help on Telegram opens the interactive picker card instead of a text dump. It reads
+        # the command catalog off the event loop (a skill scan touches disk) so a tap can run a command.
+        if not args and event.source.platform == Platform.TELEGRAM:
+            entries = await self._run_in_executor_with_context(self._commands_catalog_entries, event)
+            if await self._try_send_commands_picker(event, entries):
+                return None  # the picker card is the reply; suppress the text send
         # A page is the full listing, its own ``help-pages`` permission; without it the one-page help.
         paged = args.isdigit() and not self._check_slash_access(event.source, "help-pages")
         page_size = 15 if event.source.platform == Platform.TELEGRAM else 20  # Telegram messages are shorter

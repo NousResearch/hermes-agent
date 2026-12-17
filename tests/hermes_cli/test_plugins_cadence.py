@@ -147,7 +147,7 @@ def test_marker_write_skips_a_deleted_or_renamed_profile_home(tmp_path, monkeypa
     from tests.fixtures.dead_profile_home import dead_named_home
 
     home = dead_named_home(tmp_path, move)
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: home)
+    monkeypatch.setenv("HERMES_HOME", str(home))
     with pytest.raises(FileNotFoundError, match="Named profile home does not exist"):
         cad._markers_dir()
     cad.record_check_results([], {})  # its writer catches OSError: the write is skipped, not raised

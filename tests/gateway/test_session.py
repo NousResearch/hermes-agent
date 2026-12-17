@@ -1407,7 +1407,7 @@ class TestGatewaySessionDbRecovery:
         import hermes_constants
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         store = _bare_store(None, fts_at=time.monotonic())
         threshold = store._TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD
         with caplog.at_level(logging.WARNING, logger="gateway.session_transcript"):

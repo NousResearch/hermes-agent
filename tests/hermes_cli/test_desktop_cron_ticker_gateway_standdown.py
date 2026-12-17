@@ -18,7 +18,7 @@ def ticker_env(tmp_path, monkeypatch):
     """Isolated HERMES_HOME plus a seam recording whether the provider started."""
     import hermes_constants
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     started = {}
 
     class _Provider:
@@ -188,7 +188,7 @@ def test_fail_open_ticker_yields_to_the_multiplexer_serving_this_profile(tmp_pat
     satellite = tmp_path / "profiles" / "worker"
     satellite.mkdir(parents=True)
     monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: satellite)
+    monkeypatch.setenv("HERMES_HOME", str(satellite))
     started = {}
 
     class _InProcess(sp.InProcessCronScheduler):
@@ -222,7 +222,7 @@ def test_gated_out_fail_open_tick_leaves_the_gateway_store_status_alone(tmp_path
     from cron.scheduler_provider import InProcessCronScheduler
     from hermes_cli import web_server
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(profiles, "profiles_to_serve", _enumeration_fails)
     monkeypatch.setattr(profiles, "_check_gateway_running", lambda _home: True)
     monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", InProcessCronScheduler)

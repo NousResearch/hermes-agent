@@ -85,6 +85,7 @@ def test_full_uninstall_sweeps_macos_caches_and_dashboard_launchd(monkeypatch, t
         d.mkdir(parents=True)
         (d / "Cache").write_text("x", encoding="utf-8")
 
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))  # run_uninstall resolves the home it removes
     monkeypatch.setattr(uninstall, "get_project_root", lambda: project_root)
     monkeypatch.setattr(uninstall, "_is_default_hermes_home", lambda home: False)
     monkeypatch.setattr(uninstall, "_discover_named_profiles", list)
@@ -117,13 +118,4 @@ def test_full_uninstall_sweeps_macos_caches_and_dashboard_launchd(monkeypatch, t
 
 def _args(hermes_home, project_root, *, full, yes):
     from types import SimpleNamespace
-    import hermes_constants
-    monkey = {"HERMES_HOME": str(hermes_home)}
-    real_get = hermes_constants.get_hermes_home
-    hermes_constants.get_hermes_home = (lambda: Path(monkey["HERMES_HOME"]))
-    try:
-        # run_uninstall reads HERMES_HOME via the module-level import in uninstall.py
-        uninstall.get_hermes_home = lambda: Path(monkey["HERMES_HOME"])
-        return SimpleNamespace(dry_run=False, yes=yes, full=full, data=False, gui=False)
-    finally:
-        hermes_constants.get_hermes_home = real_get
+    return SimpleNamespace(dry_run=False, yes=yes, full=full, data=False, gui=False)

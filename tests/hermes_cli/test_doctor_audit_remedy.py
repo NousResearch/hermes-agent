@@ -119,7 +119,7 @@ def test_doctor_npm_audit_never_touches_sealed_bundle_or_creates_mirror(monkeypa
 
     monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
     monkeypatch.setattr("hermes_cli._startup_fast.project_root_str", lambda: str(project))
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: hermes_home)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(doctor_tools, "_pm_tool_path", lambda name: None)
 
     touches: list[Path] = []
@@ -157,7 +157,7 @@ def test_doctor_npm_audit_audits_existing_hermes_home_mirror_on_sealed_bundle(mo
 
     monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
     monkeypatch.setattr("hermes_cli._startup_fast.project_root_str", lambda: str(project))
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: hermes_home)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(doctor_tools, "_pm_tool_path", lambda name: "/usr/bin/npm" if name == "npm" else None)
 
     touches: list[Path] = []
@@ -198,7 +198,7 @@ def test_doctor_npm_audit_audits_the_checkout_bridge_over_a_leftover_mirror(monk
     (hermes_home / "scripts" / "whatsapp-bridge" / "node_modules").mkdir(parents=True)
 
     monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: hermes_home)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(doctor_tools, "_pm_tool_path", lambda name: "/usr/bin/npm" if name == "npm" else None)
 
     audited_cwds: list[str] = []
@@ -230,7 +230,7 @@ def test_doctor_npm_audit_audits_the_mirror_of_a_read_only_install(monkeypatch, 
     install_bridge.chmod(0o555)
 
     monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: hermes_home)
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setattr(doctor_tools, "_pm_tool_path", lambda name: "/usr/bin/npm" if name == "npm" else None)
 
     audited_cwds: list[str] = []

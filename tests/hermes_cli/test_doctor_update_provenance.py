@@ -64,7 +64,7 @@ def test_mixed_provenance_diagnostic_is_read_only(tmp_path, monkeypatch, capsys)
     for name, *_, severity, remedy in cases:
         assert any(kind == severity and name in text and remedy in text + detail
                    for kind, text, detail in rows)
-    monkeypatch.setattr('hermes_constants.get_hermes_home', lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     ds._check_update_provenance(False)
     output = capsys.readouterr().out
     assert all(name in output for name, *_ in cases)

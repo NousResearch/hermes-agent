@@ -25,25 +25,21 @@ class TestDisplayHermesHomePosix(unittest.TestCase):
 
         fake_userhome = Path.home()
         nested = fake_userhome / "AppData" / "Local" / "hermes"
-        with patch.object(hc, "get_hermes_home", return_value=nested):
-            out = hc.display_hermes_home()
+        out = hc.display_hermes_home(nested)
         self.assertEqual(out, "~/AppData/Local/hermes")
         self.assertNotIn("\\", out)
 
     def test_default_home_unchanged(self):
         import hermes_constants as hc
 
-        with patch.object(hc, "get_hermes_home",
-                          return_value=Path.home() / ".hermes"):
-            out = hc.display_hermes_home()
+        out = hc.display_hermes_home(Path.home() / ".hermes")
         self.assertEqual(out, "~/.hermes")
 
     def test_outside_home_falls_back_to_absolute(self):
         import hermes_constants as hc
 
         outside = Path("/opt/hermes-custom") if os.name != "nt" else Path("C:/opt/hermes-custom")
-        with patch.object(hc, "get_hermes_home", return_value=outside):
-            out = hc.display_hermes_home()
+        out = hc.display_hermes_home(outside)
         self.assertEqual(out, str(outside))
 
     def test_no_serving_schema_carries_tilde_backslash_chimera(self):

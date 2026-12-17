@@ -135,7 +135,7 @@ def _notice_for(db_path: pathlib.Path, monkeypatch) -> str:
     from hermes_cli import update_cmd_maint
     import hermes_constants
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: db_path.parent)
+    monkeypatch.setenv("HERMES_HOME", str(db_path.parent))
     real_stat = pathlib.Path.stat
 
     def _big(path, *args, **kwargs):

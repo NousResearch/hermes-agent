@@ -81,7 +81,7 @@ def image_home(tmp_path, monkeypatch):
     root = os.path.join(os.path.realpath(tmp_path), "data")
     os.makedirs(os.path.join(root, "home"))
     monkeypatch.setattr("hermes_constants.is_container", lambda: True)
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: Path(root))
+    monkeypatch.setenv("HERMES_HOME", str(Path(root)))
     monkeypatch.setattr("hermes_constants.get_real_home", lambda env=None: root)
     monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda env=None: os.path.join(root, "home"))
     terminal_tool_config._launch_dirs.cache_clear()
@@ -148,8 +148,7 @@ def test_files_pane_maps_a_named_profiles_dirs_in_its_own_scope(image_home, monk
 
     profile = os.path.join(image_home, "profiles", "work")
     os.makedirs(os.path.join(profile, "home"))
-    monkeypatch.setattr("hermes_constants.get_hermes_home",
-                        lambda: Path(hermes_constants.get_hermes_home_override() or image_home))
+    monkeypatch.setenv("HERMES_HOME", str(image_home))
 
     @contextmanager
     def scope(_name):
@@ -179,7 +178,7 @@ def test_ssh_cwd_rewrites_the_hermes_home_without_a_subprocess_home(image_home, 
 def test_ssh_cwd_rewrites_the_root_under_a_named_profile(image_home, monkeypatch):
     profile = os.path.join(image_home, "profiles", "work")
     os.makedirs(os.path.join(profile, "home"))
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: Path(profile))
+    monkeypatch.setenv("HERMES_HOME", str(Path(profile)))
     monkeypatch.setattr("hermes_constants.get_subprocess_home", lambda env=None: os.path.join(profile, "home"))
     for launch in (image_home, f"{image_home}/home", profile, f"{profile}/home"):
         assert coerce_ssh_remote_cwd(launch, "ssh") == "~"

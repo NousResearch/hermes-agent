@@ -104,8 +104,7 @@ def test_the_user_is_told_once_what_was_updated_and_what_needs_review(tmp_path, 
     from hermes_cli.left_core_migration import claim_kept_notices
     from hermes_cli.plugins_cmd import PluginOperationError
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
-
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     def apply(name):
         if name == "needs-deps":
             raise PluginOperationError("The update declares new Python dependencies (x); run "
@@ -155,7 +154,7 @@ def test_a_gateway_whose_checkout_moved_waits_for_its_restart(tmp_path, monkeypa
     import hermes_constants
     from hermes_cli import plugins_updates
 
-    monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     checks = []
     monkeypatch.setattr(plugins_updates, "run_checks", lambda d, **_k: checks.append(d) or [])
     monkeypatch.setattr(skew, "_boot_fingerprint", "git:main:" + "1" * 40)

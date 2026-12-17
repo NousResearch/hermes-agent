@@ -767,8 +767,7 @@ class TestFilterDashboardRespawnCandidates:
         import hermes_constants
         from hermes_cli.dashboard_procs import _filter_dashboard_respawn_candidates
 
-        monkeypatch.setattr(
-            hermes_constants, "get_hermes_home", lambda: Path("/home/u/.hermes")
+        monkeypatch.setenv("HERMES_HOME", "/home/u/.hermes"
         )
         argv = ["hermes", "serve", "--port", "9118"]
         foreign = _filter_dashboard_respawn_candidates([

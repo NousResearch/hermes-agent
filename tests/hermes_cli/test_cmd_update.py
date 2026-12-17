@@ -118,8 +118,7 @@ class TestGitTrampolineSelfHeal:
         profile_home = root / "profiles" / "foo"
 
         monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: root)
-        monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: profile_home)
-
+        monkeypatch.setenv("HERMES_HOME", str(profile_home))
         monkeypatch.setattr("pm.paths.store_root", lambda: root / "tools")
 
         candidates = _portable_git_candidates()
@@ -139,7 +138,7 @@ class TestGitTrampolineSelfHeal:
         for entry in ("git-2.53.0+3-win32-x64", "git-2.56.1+1-win32-arm64", "python-3.14-win32-x64"):
             (store / entry).mkdir(parents=True)
         monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
-        monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("pm.paths.store_root", lambda: store)
 
         candidates = _portable_git_candidates()
@@ -158,7 +157,7 @@ class TestGitTrampolineSelfHeal:
         # Listed oldest first, so a sort that ties every entry keeps the wrong order.
         listed = [store / f"git-{v}-win32-x64" for v in ("2.56.9+1", "2.56.10+1", "2.56.10+2")]
         monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda: tmp_path)
-        monkeypatch.setattr(hermes_constants, "get_hermes_home", lambda: tmp_path)
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setattr("pm.paths.store_root", lambda: SimpleNamespace(glob=lambda pattern: list(listed)))
 
         trees = [c.parents[3].name for c in _portable_git_candidates() if c.parents[3].parent == store]

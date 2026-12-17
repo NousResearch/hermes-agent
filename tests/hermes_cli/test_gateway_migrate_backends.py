@@ -650,7 +650,7 @@ def test_real_entry_point_report_writes_only_what_plain_migrate_dry_run_writes(t
 def test_the_pointer_names_the_profile_the_report_ran_for(tmp_path, monkeypatch):
     profile = tmp_path / ".hermes" / "profiles" / "work"
     profile.mkdir(parents=True)
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: profile)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
     item = gmb.BackendItem(supervisor="manual", running=True, pid=4701, argv=_argv("dashboard"), this_home=True)
 
     assert gmb.format_report([item])[-1].endswith(": hermes -p work gateway migrate --backends")
@@ -719,7 +719,7 @@ def test_the_report_points_at_no_dry_run_for_a_profile_a_plugin_runs_elsewhere(t
     profile = root / "profiles" / "work"
     profile.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(profile))
-    monkeypatch.setattr("hermes_constants.get_hermes_home", lambda: profile)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
     if marked:
         pre.mark_profile_run_elsewhere("work", "sandbox-plugin", root=root)
     item = gmb.BackendItem(supervisor="manual", running=True, pid=4701, argv=_argv("serve"), this_home=True)

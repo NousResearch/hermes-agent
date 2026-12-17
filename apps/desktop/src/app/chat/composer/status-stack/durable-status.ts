@@ -95,22 +95,25 @@ function hasActiveGoal(id: string) {
 function statusRouteOwner(routedId: string, search: string, boundId: null | string) {
   const pin = secondaryWindowOwnerRoute()
   const route = sessionRouteOwner(search)
-  const request = $sessionResumeRequest.get()
+  if (!pin || route?.connectionId !== pin.connectionId) {
+    return pin ?? route ?? relayedWindowOwnerRoute()
+  }
+
+  const pending = $sessionResumeRequest.get()
   const visit = $resumeVisit.get()
+  const aliases = lineageAliases(routedId, $sessions.get())
+  const request = pending && aliases.includes(pending.sessionId) ? pending : visit.request
 
   if (
-    pin &&
-    route?.connectionId === pin.connectionId &&
     request &&
     request.sequence > visit.expiredSequence &&
-    ((visit.bound?.sequence === request.sequence && visit.bound.runtimeId === boundId) ||
-      lineageAliases(routedId, $sessions.get()).includes(request.sessionId)) &&
+    ((request === visit.request && visit.runtimeId === boundId) || aliases.includes(request.sessionId)) &&
     sessionOwnerMatchesRoute(request.ownerRoute, route)
   ) {
     return route
   }
 
-  return pin ?? route ?? relayedWindowOwnerRoute()
+  return pin
 }
 
 /** Keep the binding scan off the streaming path. An owner's profile can

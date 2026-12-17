@@ -26,7 +26,7 @@ import { $preservedDraftReconcile, clearPendingDraftPick } from '@/store/draft-u
 import { currentNewChatIntent, invalidateNewChatIntent, pinNewChatRoute } from '@/store/profile'
 import { type SessionResumeRequest, setResumeExhaustedSessionId } from '@/store/session'
 import type { SessionProfileRoute } from '@/store/session-request-router'
-import { expireResumeVisit, rememberResumeRuntime } from '@/store/session-resume-visit'
+import { beginResumeVisit, expireResumeVisit, rememberResumeRuntime } from '@/store/session-resume-visit'
 import { markSelectionRestore } from '@/store/session-states'
 import { relayedWindowOwnerRoute, secondaryWindowOwnerRoute } from '@/store/windows'
 
@@ -522,8 +522,6 @@ export function useRouteResume({
         activeSessionIdRef.current
       )
 
-      rememberResumeRuntime(routedSessionId, activeSessionIdRef.current, alreadyActive)
-
       // Self-heal a desynced view: the route points at a session that isn't the
       // loaded one. A create/stream race can leave selected/active null while
       // the route stays on /:sid (symptom: brand-new chat shows "Thinking" then
@@ -572,6 +570,7 @@ export function useRouteResume({
       if ((gatewayBecameOpen || explicitlyRequested || !alreadyActive) && shouldResume && !creatingSessionRef.current) {
         if (explicitlyRequested && sessionResumeRequest) {
           handledResumeRequestRef.current = sessionResumeRequest.sequence
+          beginResumeVisit(sessionResumeRequest)
         } else {
           expireResumeVisit(handledResumeRequestRef.current)
         }
@@ -589,6 +588,8 @@ export function useRouteResume({
 
         dispatchRouteResume(resumeSession, routedSessionId, sessionResumeRequest, currentRouteOwner, explicitlyRequested)
       }
+
+      rememberResumeRuntime(routedSessionId, cachedRuntime, alreadyActive)
 
       return
     }

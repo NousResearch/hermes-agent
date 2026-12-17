@@ -895,17 +895,13 @@ class CLILoopsMixin:
             if not mgr.is_active():
                 _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
             return
-        _active_deleg = 0
-        try:
-            from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
-            # Only THIS session's processes: subagents' pollers must not park the parent's goal.
-            _bg_procs = _gather_bg(owner_task_id=getattr(self, "session_id", None) or None)
-            _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
-        except Exception:
-            _bg_procs = None
+        # Live subagents hold the goal (the manager counts them by session id; the agent's id is passed
+        # too in case it rotated). Background processes are never a goal input.
+        from hermes_cli.goals import count_active_delegations
         # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
-            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg,
+            last_response, user_initiated=True,
+            active_delegations=count_active_delegations(getattr(self.agent, "session_id", None)),
             count_reply_misses=False)
         _print_decision_message(decision)
         if decision.get("should_continue"):

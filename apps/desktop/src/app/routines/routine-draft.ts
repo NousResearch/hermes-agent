@@ -8,7 +8,7 @@ import {
 } from '../cron/cron-job-model'
 import { type CatchUpChoice, catchUpChoice, catchUpValue } from '../cron/run-control'
 
-import { remembersLastRun, runLimit, withRememberLastRun } from './routine-model'
+import { deliveryTargets, remembersLastRun, runLimit, withRememberLastRun } from './routine-model'
 import { composeSchedule, pickForSchedule, type SchedulePick } from './routine-schedule'
 
 // The routine sheet's form state and its translation to the existing create/update payloads. Edits
@@ -131,21 +131,69 @@ export function createPayload(draft: RoutineDraft): CronJobCreatePayload {
   }
 }
 
-/** A copy of `job` as `draft` shows it, for another machine. Only what travels goes: never its
- *  script, folder or other routines' results (routine-host.ts blocks those first). The sheet sends it
- *  through the paused-creation route, which pauses it in the same request. */
+/** The schedule the store receives. An untouched one goes back as stored, so a natural phrase is
+ *  never re-parsed and a one-shot keeps its instant verbatim (recomposing YYYY-MM-DDTHH:MM would
+ *  drop its seconds and offset). */
+function scheduleValue(draft: RoutineDraft, job: CronJob): string {
+  const schedule = draft.pick ? composeSchedule(draft.pick) : ''
+  const before = draftFromJob(job).pick
+  const stored = before ? composeSchedule(before) : ''
+
+  if (schedule !== stored) {
+    return schedule
+  }
+
+  return job.schedule?.kind === 'once' ? (job.schedule.run_at ?? schedule) : (job.schedule?.expr ?? schedule)
+}
+
+const CRON_EXPR = /^\S+(\s+\S+){4}$/
+
+/** A routine whose runs depend on a file or check on its own machine: a copy without them would be a
+ *  different routine (an agent run every tick instead of only on a change), so it is never copied. */
+export function copyBlocked(job: CronJob): boolean {
+  return Boolean(job.script || job.no_agent || job.monitor_script || job.monitor_url)
+}
+
+/** Where failures go besides the channels `draft` already sends to (and so already checked on the
+ *  chosen machine): a failure-only channel that machine may lack. */
+export function failureOnlyTargets(draft: RoutineDraft, job: CronJob): string[] {
+  const sent = new Set(deliveryTargets(draft.deliver))
+
+  return deliveryTargets(job.failure_deliver).filter(target => !sent.has(target))
+}
+
+/** A copy of `job` as `draft` shows it, for another machine. Everything that means the same there
+ *  travels; never its script or monitor (copyBlocked), folder or other routines' results
+ *  (routine-host.ts blocks those first), nor the chat it was set up from. The sheet sends it through
+ *  the paused-creation route, which pauses it in the same request. */
 export function copyPayload(draft: RoutineDraft, job: CronJob): CronJobCreatePayload {
+  if (copyBlocked(job)) {
+    throw new Error('A routine that runs a script or monitor cannot be copied to another machine.')
+  }
+
+  // A custom endpoint belongs to the pinned model: it goes only while the copy keeps that model.
+  const keepsModel = draft.model !== MODEL_DEFAULT && draft.model === draftFromJob(job).model
+  const failureDeliver = (job.failure_deliver ?? '').trim()
+  const schedule = scheduleValue(draft, job)
+  // The catch-up window only exists for a cron cadence; the store refuses it on a one-shot or interval.
+  const stillCron = schedule === job.schedule?.expr ? job.schedule?.kind === 'cron' : CRON_EXPR.test(schedule)
+  const grace = job.grace_minutes ?? null
+
   return {
     ...createPayload(draft),
+    schedule,
     ...(job.enabled_toolsets ? { enabled_toolsets: job.enabled_toolsets } : {}),
-    ...(job.timezone ? { timezone: job.timezone } : {})
+    ...(job.timezone ? { timezone: job.timezone } : {}),
+    ...(failureDeliver ? { failure_deliver: failureDeliver } : {}),
+    ...(job.reasoning_effort ? { reasoning_effort: job.reasoning_effort } : {}),
+    ...(grace !== null && stillCron ? { grace_minutes: grace } : {}),
+    ...(typeof job.wrap_response === 'boolean' ? { wrap_response: job.wrap_response } : {}),
+    ...(keepsModel && job.base_url ? { base_url: job.base_url } : {})
   }
 }
 
 export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates {
   const before = draftFromJob(job)
-  const schedule = draft.pick ? composeSchedule(draft.pick) : ''
-  const stored = before.pick ? composeSchedule(before.pick) : ''
 
   const updates = cronEditorUpdates(
     {
@@ -154,14 +202,7 @@ export function updatePayload(draft: RoutineDraft, job: CronJob): CronJobUpdates
       deliver: draft.deliver || 'local',
       name: draft.name.trim(),
       prompt: draft.prompt,
-      // An untouched schedule is sent back as stored, so a natural phrase is never re-parsed. A
-      // one-shot keeps its instant verbatim: recomposing YYYY-MM-DDTHH:MM would drop seconds/offset.
-      schedule:
-        schedule === stored
-          ? job.schedule?.kind === 'once'
-            ? (job.schedule.run_at ?? schedule)
-            : (job.schedule?.expr ?? schedule)
-          : schedule
+      schedule: scheduleValue(draft, job)
     },
     { scriptOnlyJob: jobIsScriptOnly(job) }
   )

@@ -287,6 +287,29 @@ def test_current_launch_answers_without_a_worker_and_startup_reuses_its_verdict(
 
 
 @pytest.mark.platforms("posix")
+def test_a_current_launch_keeps_the_plugin_selection_for_the_next_one(source_launch, monkeypatch):
+    """The launch's currency check keeps what it parsed of every config.yaml; a member list read
+    outside it (a shipped caller's admission adapter) leaves the home untouched."""
+    from hermes_cli.plugins_admission import candidate_member_dirs
+    from pm import plugins_state
+
+    root, store_python, _ = source_launch
+    home = Path(os.environ["HERMES_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("model: big\n", encoding="utf-8")
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    cache = plugins_state._selection_cache_path()
+    cache.unlink(missing_ok=True)
+
+    assert candidate_member_dirs(()) == []
+    assert not cache.exists()
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    assert venv_sync.prepare_launch(root, []) == store_python
+    homes = json.loads(cache.read_text(encoding="utf-8"))["homes"]
+    assert homes[str(plugins_state.dependency_homes()[0])]["selection"] == {}
+
+
+@pytest.mark.platforms("posix")
 @pytest.mark.parametrize("reread", ["moved", "unreadable"])
 def test_a_generation_unselected_while_the_launch_leased_it_is_not_imported_from(source_launch, monkeypatch, reread):
     """The launch leases the committed generation without ``runtime_lock``; an installer that commits

@@ -5,9 +5,12 @@ Plugin admission owns writes; discovery never edits a profile's selection.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import hashlib
 import json
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 import logging
@@ -132,6 +135,23 @@ def _parse_home_selection(config_path: Path, read_config_doc) -> Optional[dict[s
 
 _SELECTION_CACHE_VERSION = 2
 
+# Set inside :func:`remembering_selections`: only there does a selection pass write the cross-launch cache.
+_REMEMBER_SELECTIONS: contextvars.ContextVar[bool] = contextvars.ContextVar("remember_selections", default=False)
+
+
+@contextmanager
+def remembering_selections() -> Iterator[None]:
+    """Inside this block a selection pass keeps what it parsed in the cross-launch cache.
+
+    The launch's own currency check opts in (``hermes_cli.venv_sync``), as every launch runs it. Every
+    other reader (a dashboard or setup currency probe, admission, publication, eviction, a shipped caller's
+    member list) uses a warm cache but writes nothing into the home: plugin discovery is a read."""
+    token = _REMEMBER_SELECTIONS.set(True)
+    try:
+        yield
+    finally:
+        _REMEMBER_SELECTIONS.reset(token)
+
 
 def _selection_cache_path() -> Path:
     from pm.environments import dependency_home_root
@@ -212,9 +232,9 @@ class _SelectionCache:
         return fields
 
     def store(self, homes: list[Path]) -> None:
-        """Write the cache if this pass parsed anything, keeping only *homes* (the pass's live homes):
-        a deleted or tombstoned profile's entry goes with the next write."""
-        if self._homes is None or not self._changed:
+        """Write the cache if this pass parsed anything inside :func:`remembering_selections`, keeping
+        only *homes* (the pass's live homes): a deleted or tombstoned profile's entry goes with the next write."""
+        if self._homes is None or not self._changed or not _REMEMBER_SELECTIONS.get():
             return
         live = {str(home) for home in homes}
         _store_selection_cache({key: value for key, value in self._homes.items() if key in live})

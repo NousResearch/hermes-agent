@@ -3,11 +3,11 @@ import './compact-controls-sheet.css'
 import { DEFAULT_REASONING_EFFORT } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
-import { type MouseEvent, type MutableRefObject, useCallback, useEffect, useRef, useState } from 'react'
+import { type MouseEvent, type MutableRefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { isElementInHiddenPane } from '@/components/pane-shell/pane-visibility'
+import { isElementInHiddenPane, usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { Button } from '@/components/ui/button'
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet'
 import { useI18n } from '@/i18n'
@@ -145,6 +145,7 @@ export interface CompactControlsSheetState {
 /** Coordinates the compact controls bottom sheet's open state, responsive gate, and where focus
  *  goes on close (the editor's caret when opened mid-typing, else the opener). */
 export function useCompactControlsSheet(redesigned = true, hudMode = false): CompactControlsSheetState {
+  const paneVisible = usePaneVisible()
   const compactWidth = useStore($widthClass) === 'compact'
   const signUpRequired = useStore($signUpRequired)
   const [open, setOpen] = useState(false)
@@ -156,6 +157,15 @@ export function useCompactControlsSheet(redesigned = true, hudMode = false): Com
   if (!enabled && open) {
     setOpen(false)
   }
+
+  // A keep-alive tab switch hides the composer this sheet belongs to. The
+  // dialog must not outlive it over the newly fronted tab, and its close must
+  // not hand focus back into the hidden pane (both restorers guard that).
+  useLayoutEffect(() => {
+    if (!paneVisible) {
+      setOpen(false)
+    }
+  }, [paneVisible])
 
   const openSheet = useCallback((pressRestore?: FocusRestore | null) => {
     restoreFocusRef.current = pressRestore ?? captureFocusRestore()
@@ -175,7 +185,7 @@ export function useCompactControlsSheet(redesigned = true, hudMode = false): Com
   return {
     enabled,
     handleCloseAutoFocus,
-    open: enabled && open,
+    open: enabled && open && paneVisible,
     openSheet,
     setOpen
   }

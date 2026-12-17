@@ -18,6 +18,7 @@ import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 
 import { useComposerAttachmentProviders } from '../contrib'
 import { GHOST_ICON_BTN } from '../control-classes'
+import { usePaneGatedMenu } from '../use-pane-gated-menu'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -50,6 +51,7 @@ export function PortalAttachMenu({
   const { t } = useI18n()
   const c = t.composer
   const providers = useComposerAttachmentProviders()
+  const menu = usePaneGatedMenu()
   const pickFilesOrPhotos = onPickFilesOrPhotos ?? onPickFiles ?? onPickImages
   // Any row that can still do something keeps the menu open: Link never needs the OS picker, and
   // plugin providers and Advanced's Folder do not either, so a missing picker must not lock them.
@@ -58,10 +60,13 @@ export function PortalAttachMenu({
   return (
     <DropdownMenu
       onOpenChange={open => {
+        menu.setOpen(open)
+
         if (open) {
           recordAction(DESKTOP_BUTTON_ACTIONS.composerAttach, 'click')
         }
       }}
+      open={menu.open}
     >
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.addFilesOrLinks} placement="control">
         <DropdownMenuTrigger asChild>

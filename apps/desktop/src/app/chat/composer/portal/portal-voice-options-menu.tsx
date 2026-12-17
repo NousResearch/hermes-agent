@@ -25,6 +25,7 @@ import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { usePaneGatedMenu } from '../use-pane-gated-menu'
 import { titleCasePhrase, useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -45,6 +46,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   const { t } = useI18n()
   const c = t.composer
   const navigate = useNavigate()
+  const menu = usePaneGatedMenu()
   const wake = useStore($wakeWord)
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = useStore($activeConnectionId)
@@ -61,10 +63,13 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   return (
     <DropdownMenu
       onOpenChange={open => {
+        menu.setOpen(open)
+
         if (open) {
           recordAction(DESKTOP_BUTTON_ACTIONS.composerVoiceOptions, 'click')
         }
       }}
+      open={menu.open}
     >
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.voiceOptions} placement="control">
         <DropdownMenuTrigger asChild>

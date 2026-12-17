@@ -115,9 +115,10 @@ export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, u
  *  again the moment the earliest shown window resets or a past reading expires while it stays open
  *  (so neither lingers just because the catalog did not change), and every STALE_NOTE_TICK_MS while
  *  a past reading is shown so its age and next try stay current. */
-function useLiveRouteAllowance(
-  catalog: ModelOptionsResult | null | undefined
-): { allowance: RouteAllowance | undefined; nowMs: number } {
+function useLiveRouteAllowance(catalog: ModelOptionsResult | null | undefined): {
+  allowance: RouteAllowance | undefined
+  nowMs: number
+} {
   const nowMs = useWakingClock(now => {
     const allowance = routeAllowance(catalog, now)
     const change = nextAllowanceResetMs(allowance)
@@ -160,7 +161,9 @@ function PlanAllowanceSection({ allowance, nowMs }: { allowance: RouteAllowance;
 
             return (
               <li className="flex items-center justify-between gap-2" key={window.id}>
-                <span className="truncate text-muted-foreground">{gaugeTitle({ label: window.id, title: window.title }, words)}</span>
+                <span className="truncate text-muted-foreground">
+                  {gaugeTitle({ label: window.id, title: window.title }, words)}
+                </span>
 
                 <span
                   className={cn(

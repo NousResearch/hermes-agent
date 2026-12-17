@@ -156,11 +156,7 @@ function GroupSection({
           {state === 'checked' && <Codicon name="check" size="0.75rem" />}
           {state === 'mixed' && <span className="h-0.5 w-2 rounded-full bg-primary-foreground" />}
         </button>
-        <button
-          className="flex min-w-0 flex-1 items-center gap-2.5 text-start"
-          onClick={onToggleExpand}
-          type="button"
-        >
+        <button className="flex min-w-0 flex-1 items-center gap-2.5 text-start" onClick={onToggleExpand} type="button">
           <span className={cn('min-w-0 flex-1 truncate text-sm leading-5', expanded ? 'font-semibold' : 'font-medium')}>
             {group.label}
           </span>

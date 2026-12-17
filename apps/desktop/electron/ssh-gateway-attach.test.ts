@@ -54,7 +54,11 @@ const ENDPOINT = {
   supervisor: 'none'
 }
 
-const PROBE = JSON.stringify({ protocol: 1, purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'], windows_service_session: false })
+const PROBE = JSON.stringify({
+  protocol: 1,
+  purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'],
+  windows_service_session: false
+})
 
 function attachReply(payload: object, code = 0) {
   return `${JSON.stringify(payload)}\n__HERMES_DESKTOP_EXIT=${code}\n`
@@ -74,14 +78,21 @@ function ticketsServe(instance = 'gw-1', requests: any[] = []) {
       const req = JSON.parse(line)
       requests.push(req)
 
-      const reply = req.profile === 'ghost'
-        ? { id: req.id, ok: false, error: { code: 'unknown_profile', message: 'no such profile on this host' } }
-        : { id: req.id, ok: true, ticket: `tk-${req.purpose}-${req.profile ?? 'own'}`, expires_in: 60 }
+      const reply =
+        req.profile === 'ghost'
+          ? { id: req.id, ok: false, error: { code: 'unknown_profile', message: 'no such profile on this host' } }
+          : { id: req.id, ok: true, ticket: `tk-${req.purpose}-${req.profile ?? 'own'}`, expires_in: 60 }
 
       child.stdout.write(`${JSON.stringify(reply)}\n`)
     }
   })
-  setTimeout(() => child.stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: { ...ENDPOINT, instance_id: instance } })}\n`), 1)
+  setTimeout(
+    () =>
+      child.stdout.write(
+        `${JSON.stringify({ type: 'hello', protocol: 1, endpoint: { ...ENDPOINT, instance_id: instance } })}\n`
+      ),
+    1
+  )
 
   return createChildLineStream(child)
 }
@@ -129,8 +140,16 @@ describe('the switch', () => {
 
 describe('the version rule (probe)', () => {
   test('a current host answers protocol 1 with the purposes Desktop needs', () => {
-    expect(parseTicketsProbe(PROBE)).toEqual({ protocol: 1, purposes: expect.arrayContaining(['native-http', 'interactive']), windowsServiceSession: false })
-    expect(parseTicketsProbe(`noise\n${JSON.stringify({ protocol: 1, purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'], windows_service_session: true })}`)?.windowsServiceSession).toBe(true)
+    expect(parseTicketsProbe(PROBE)).toEqual({
+      protocol: 1,
+      purposes: expect.arrayContaining(['native-http', 'interactive']),
+      windowsServiceSession: false
+    })
+    expect(
+      parseTicketsProbe(
+        `noise\n${JSON.stringify({ protocol: 1, purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'], windows_service_session: true })}`
+      )?.windowsServiceSession
+    ).toBe(true)
   })
 
   test('a host missing any purpose Desktop mints over this path keeps the private serve path', () => {
@@ -168,15 +187,20 @@ describe('the version rule (probe)', () => {
 
   test('a host whose CLI ran and has no tickets verb probes as null (definite)', async () => {
     const ssh = fakeSsh(() => "hermes gateway: 'tickets' is not a `hermes gateway` command.\n__HERMES_DESKTOP_EXIT=2\n")
-    expect(await probeSshGateway(ssh, "\"$HOME\"'/.local/bin/hermes'")).toBeNull()
+    expect(await probeSshGateway(ssh, '"$HOME"\'/.local/bin/hermes\'')).toBeNull()
     expect(ssh.execs).toHaveLength(1)
-    expect(ssh.execs[0]).toContain("\"$HOME\"'/.local/bin/hermes' gateway tickets --probe --json 2>/dev/null")
+    expect(ssh.execs[0]).toContain('"$HOME"\'/.local/bin/hermes\' gateway tickets --probe --json 2>/dev/null')
     expect(ssh.execs[0]).toMatch(/echo "__HERMES_DESKTOP_EXIT=\$\?"$/)
   })
 
   test('a host that ran it and answered without what Desktop needs probes as null (definite)', async () => {
     const answer = JSON.stringify({ protocol: 1, purposes: ['native-http', 'interactive'] })
-    expect(await probeSshGateway(fakeSsh(() => `${answer}\n__HERMES_DESKTOP_EXIT=0\n`), 'hermes')).toBeNull()
+    expect(
+      await probeSshGateway(
+        fakeSsh(() => `${answer}\n__HERMES_DESKTOP_EXIT=0\n`),
+        'hermes'
+      )
+    ).toBeNull()
   })
 
   test('a timed-out probe is indeterminate: it is retried, never read as an old host', async () => {
@@ -185,7 +209,9 @@ describe('the version rule (probe)', () => {
     const slowOnce = fakeSsh(() => {
       calls += 1
 
-      return calls === 1 ? Object.assign(new Error('SSH timed out'), { kind: 'timeout' }) : `${PROBE}\n__HERMES_DESKTOP_EXIT=0\n`
+      return calls === 1
+        ? Object.assign(new Error('SSH timed out'), { kind: 'timeout' })
+        : `${PROBE}\n__HERMES_DESKTOP_EXIT=0\n`
     })
 
     expect((await probeSshGateway(slowOnce, 'hermes'))?.protocol).toBe(1)
@@ -212,7 +238,7 @@ describe('the version rule (probe)', () => {
     expect(PROBE_TIMEOUT_MS).toBeGreaterThanOrEqual(75_000)
   })
 
-  test('the connect deadline, plus the connect before it, ends inside every caller\'s wait', () => {
+  test("the connect deadline, plus the connect before it, ends inside every caller's wait", () => {
     // A host that never answers must surface the attach flow's own error, not a caller's generic
     // timeout: the boot waits (main and renderer share one constant) and a source switch's dial.
     const worstCase = SSH_GATEWAY_CONNECT_DEADLINE_MS + SSH_GATEWAY_CONNECT_HEADROOM_MS
@@ -222,21 +248,27 @@ describe('the version rule (probe)', () => {
     expect(worstCase).toBeLessThanOrEqual(BACKEND_BOOT_WAIT_TIMEOUT_MS)
     expect(worstCase).toBeLessThanOrEqual(SOURCE_SWITCH_DIAL_TIMEOUT_MS)
     // A first probe that runs to its whole budget still leaves room for a second attempt.
-    expect(probeAttemptBoundMs(PROBE_TIMEOUT_MS) + probeAttemptBoundMs(10_000)).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
+    expect(probeAttemptBoundMs(PROBE_TIMEOUT_MS) + probeAttemptBoundMs(10_000)).toBeLessThanOrEqual(
+      SSH_GATEWAY_CONNECT_DEADLINE_MS
+    )
   })
 
   test('each attempt is bounded by the same arithmetic the budget check uses', async () => {
     const ssh = fakeSsh(() => '__HERMES_DESKTOP_EXIT=2\n')
 
     await probeSshGateway(ssh, 'hermes')
-    expect(ssh.exec.mock.calls.map(call => (call as unknown[])[1])).toEqual([{ timeoutMs: probeAttemptBoundMs(PROBE_TIMEOUT_MS) }])
+    expect(ssh.exec.mock.calls.map(call => (call as unknown[])[1])).toEqual([
+      { timeoutMs: probeAttemptBoundMs(PROBE_TIMEOUT_MS) }
+    ])
     expect(probeCommand('hermes')).toContain(`sleep ${(PROBE_TIMEOUT_MS + PROBE_REMOTE_MARGIN_MS) / 1000} `)
   })
 })
 
 describe('attach', () => {
   test('commands: profile pinned as a slug, --start only when asked', () => {
-    expect(attachCommand('hermes', '', true)).toMatch(/^hermes --profile default gateway attach --start --json --timeout \d+ 2>\/dev\/null; echo "__HERMES_DESKTOP_EXIT=\$\?"$/)
+    expect(attachCommand('hermes', '', true)).toMatch(
+      /^hermes --profile default gateway attach --start --json --timeout \d+ 2>\/dev\/null; echo "__HERMES_DESKTOP_EXIT=\$\?"$/
+    )
     expect(attachCommand('hermes', 'Work', false)).toMatch(/^hermes --profile work gateway attach --json /)
     expect(() => attachCommand('hermes', 'bad name;rm', true)).toThrow(/is not a valid profile name/)
     expect(ticketsServeCommand('hermes', 'work')).toBe('hermes --profile work gateway tickets --serve --json')
@@ -246,48 +278,106 @@ describe('attach', () => {
     // connection-config resolves `default` (and an unset profile) to ''; `gateway attach` and
     // `tickets --serve` would otherwise run against the CLI's sticky active profile.
     for (const profile of ['', 'default', 'Default']) {
-      expect(attachCommand('hermes', profile, true), profile).toMatch(/^hermes --profile default gateway attach --start /)
-      expect(ticketsServeCommand('hermes', profile), profile).toBe('hermes --profile default gateway tickets --serve --json')
+      expect(attachCommand('hermes', profile, true), profile).toMatch(
+        /^hermes --profile default gateway attach --start /
+      )
+      expect(ticketsServeCommand('hermes', profile), profile).toBe(
+        'hermes --profile default gateway tickets --serve --json'
+      )
     }
   })
 
   test('a profile that is not a profile name refuses the connect instead of following the saved active_profile', async () => {
     for (const profile of ['../x', 'my profile', '-p']) {
-      expect(() => attachCommand('hermes', profile, true), profile).toThrow(expect.objectContaining({ kind: 'gateway-attach-refused' }))
+      expect(() => attachCommand('hermes', profile, true), profile).toThrow(
+        expect.objectContaining({ kind: 'gateway-attach-refused' })
+      )
       expect(() => ticketsServeCommand('hermes', profile), profile).toThrow(/is not a valid profile name/)
     }
 
     const ssh = fakeSsh(() => PROBE)
     await expect(
-      connectSshGateway({ ssh, hermes: 'hermes', profile: 'my profile', openForward: async () => 1, cancelForward: async () => undefined })
+      connectSshGateway({
+        ssh,
+        hermes: 'hermes',
+        profile: 'my profile',
+        openForward: async () => 1,
+        cancelForward: async () => undefined
+      })
     ).rejects.toMatchObject({ kind: 'gateway-attach-refused' })
     // Nothing ran on the host: not the probe, not attach.
     expect(ssh.execs).toEqual([])
   })
 
-  test('a ready gateway resolves its endpoint, marked as another host\'s', async () => {
-    const ssh = fakeSsh(() => attachReply({ state: 'ready', endpoint: ENDPOINT, ticket: 'x', start_context: { windows_service_session: false } }))
+  test("a ready gateway resolves its endpoint, marked as another host's", async () => {
+    const ssh = fakeSsh(() =>
+      attachReply({
+        state: 'ready',
+        endpoint: ENDPOINT,
+        ticket: 'x',
+        start_context: { windows_service_session: false }
+      })
+    )
     const { endpoint } = await attachSshGateway(ssh, 'hermes')
     expect(endpoint).toEqual({ ...ENDPOINT, transport: 'ssh' })
   })
 
-  test('a restart wait is attachable; a refusal keeps the gateway\'s words', async () => {
+  test("a restart wait is attachable; a refusal keeps the gateway's words", async () => {
     const wait = fakeSsh(() => attachReply({ state: 'draining', reason_code: 'restart_wait', endpoint: ENDPOINT }))
     expect((await attachSshGateway(wait, 'hermes')).endpoint.instance_id).toBe('gw-1')
 
-    const refused = fakeSsh(() => attachReply({ state: 'incompatible', reason_code: 'runtime_protocol', message: 'gateway incompatible: runtime_protocol' }, 4))
-    await expect(attachSshGateway(refused, 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-refused', message: `gateway incompatible: runtime_protocol\n${SSH_GATEWAY_ATTACH_OPT_OUT}` })
+    const refused = fakeSsh(() =>
+      attachReply(
+        { state: 'incompatible', reason_code: 'runtime_protocol', message: 'gateway incompatible: runtime_protocol' },
+        4
+      )
+    )
+    await expect(attachSshGateway(refused, 'hermes')).rejects.toMatchObject({
+      kind: 'gateway-attach-refused',
+      message: `gateway incompatible: runtime_protocol\n${SSH_GATEWAY_ATTACH_OPT_OUT}`
+    })
   })
 
   test('an attach failure ends with the opt-out; a service session or a bad profile name does not', async () => {
     const optedOut = (error: any) => String(error?.message).endsWith(`\n${SSH_GATEWAY_ATTACH_OPT_OUT}`)
-    const failure = (run: () => Promise<unknown>) => run().then(() => null, error => error)
+    const failure = (run: () => Promise<unknown>) =>
+      run().then(
+        () => null,
+        error => error
+      )
 
     for (const error of [
-      await failure(() => probeSshGateway(fakeSsh(() => '__HERMES_DESKTOP_EXIT=137\n'), 'hermes')),
-      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'inaccessible', reason_code: 'authorization', message: 'gateway inaccessible: authorization' }, 4)), 'hermes')),
-      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'starting', reason_code: 'deadline', message: 'gateway starting: deadline' }, 5)), 'hermes')),
-      await failure(() => attachSshGateway(fakeSsh(() => attachReply({ state: 'ready', endpoint: { ...ENDPOINT, api_origin: 'http://10.0.0.1:1' } })), 'hermes'))
+      await failure(() =>
+        probeSshGateway(
+          fakeSsh(() => '__HERMES_DESKTOP_EXIT=137\n'),
+          'hermes'
+        )
+      ),
+      await failure(() =>
+        attachSshGateway(
+          fakeSsh(() =>
+            attachReply(
+              { state: 'inaccessible', reason_code: 'authorization', message: 'gateway inaccessible: authorization' },
+              4
+            )
+          ),
+          'hermes'
+        )
+      ),
+      await failure(() =>
+        attachSshGateway(
+          fakeSsh(() =>
+            attachReply({ state: 'starting', reason_code: 'deadline', message: 'gateway starting: deadline' }, 5)
+          ),
+          'hermes'
+        )
+      ),
+      await failure(() =>
+        attachSshGateway(
+          fakeSsh(() => attachReply({ state: 'ready', endpoint: { ...ENDPOINT, api_origin: 'http://10.0.0.1:1' } })),
+          'hermes'
+        )
+      )
     ]) {
       expect(optedOut(error), error?.message).toBe(true)
     }
@@ -298,20 +388,47 @@ describe('attach', () => {
   })
 
   test('still starting, a dropped command, or no answer are retried as a lost connection', async () => {
-    await expect(attachSshGateway(fakeSsh(() => attachReply({ state: 'starting', reason_code: 'deadline' }, 3)), 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
-    await expect(attachSshGateway(fakeSsh(() => new Error('Connection closed')), 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
-    await expect(attachSshGateway(fakeSsh(() => '__HERMES_DESKTOP_EXIT=1\n'), 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+    await expect(
+      attachSshGateway(
+        fakeSsh(() => attachReply({ state: 'starting', reason_code: 'deadline' }, 3)),
+        'hermes'
+      )
+    ).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+    await expect(
+      attachSshGateway(
+        fakeSsh(() => new Error('Connection closed')),
+        'hermes'
+      )
+    ).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
+    await expect(
+      attachSshGateway(
+        fakeSsh(() => '__HERMES_DESKTOP_EXIT=1\n'),
+        'hermes'
+      )
+    ).rejects.toMatchObject({ kind: 'gateway-attach-retry' })
   })
 
   test('the Windows service-session rule: attach only; nothing running names the remedy', async () => {
     const ssh = fakeSsh(() => attachReply({ state: 'absent', reason_code: 'no_gateway' }, 7))
-    await expect(attachSshGateway(ssh, 'hermes', { start: false })).rejects.toMatchObject({ kind: 'gateway-not-running', message: SERVICE_SESSION_NOT_RUNNING })
+    await expect(attachSshGateway(ssh, 'hermes', { start: false })).rejects.toMatchObject({
+      kind: 'gateway-not-running',
+      message: SERVICE_SESSION_NOT_RUNNING
+    })
     expect(ssh.execs[0]).not.toContain('--start')
   })
 
   test('an endpoint that is not a loopback session authority is refused', async () => {
-    for (const bad of [{ ...ENDPOINT, api_origin: 'http://10.0.0.5:47001' }, { ...ENDPOINT, capabilities: [] }, { ...ENDPOINT, api_origin: 'http://127.0.0.1:47001/x' }]) {
-      await expect(attachSshGateway(fakeSsh(() => attachReply({ state: 'ready', endpoint: bad })), 'hermes')).rejects.toMatchObject({ kind: 'gateway-attach-protocol' })
+    for (const bad of [
+      { ...ENDPOINT, api_origin: 'http://10.0.0.5:47001' },
+      { ...ENDPOINT, capabilities: [] },
+      { ...ENDPOINT, api_origin: 'http://127.0.0.1:47001/x' }
+    ]) {
+      await expect(
+        attachSshGateway(
+          fakeSsh(() => attachReply({ state: 'ready', endpoint: bad })),
+          'hermes'
+        )
+      ).rejects.toMatchObject({ kind: 'gateway-attach-protocol' })
     }
   })
 })
@@ -351,7 +468,9 @@ describe('connectSshGateway', () => {
   })
 
   test('an indeterminate probe fails the connect: no attach, no forward, no fallback', async () => {
-    const ssh = fakeSsh(command => (command.includes('--probe') ? Object.assign(new Error('SSH timed out'), { kind: 'timeout' }) : 'unexpected'))
+    const ssh = fakeSsh(command =>
+      command.includes('--probe') ? Object.assign(new Error('SSH timed out'), { kind: 'timeout' }) : 'unexpected'
+    )
     const { deps: d, forwards } = deps(ssh)
     await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-probe-indeterminate' })
     expect(ssh.execs.every(command => command.includes('--probe'))).toBe(true)
@@ -359,7 +478,9 @@ describe('connectSshGateway', () => {
   })
 
   test('probe, attach --start, forward api_origin, open tickets --serve, mint; detach never stops the gateway', async () => {
-    const ssh = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })))
+    const ssh = fakeSsh(command =>
+      command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })
+    )
     const { deps: d, forwards, cancels } = deps(ssh, { profile: 'work' })
     const gateway = (await connectSshGateway(d))!
 
@@ -372,8 +493,14 @@ describe('connectSshGateway', () => {
 
     expect(await gateway.tickets.mint('interactive', 'other')).toBe('tk-interactive-own')
     expect(await gateway.tickets.mint('native-http', 'other')).toBe('tk-native-http-other')
-    expect(ssh.requests.map(r => [r.purpose, r.profile])).toEqual([['interactive', undefined], ['native-http', 'other']])
-    await expect(gateway.tickets.mint('native-http', 'ghost')).rejects.toMatchObject({ kind: 'gateway-profile-refused', message: 'no such profile on this host' })
+    expect(ssh.requests.map(r => [r.purpose, r.profile])).toEqual([
+      ['interactive', undefined],
+      ['native-http', 'other']
+    ])
+    await expect(gateway.tickets.mint('native-http', 'ghost')).rejects.toMatchObject({
+      kind: 'gateway-profile-refused',
+      message: 'no such profile on this host'
+    })
 
     const execsBefore = ssh.execs.length
     await gateway.detach()
@@ -384,8 +511,14 @@ describe('connectSshGateway', () => {
   })
 
   test('a Windows service-session host is attached without --start', async () => {
-    const probe = JSON.stringify({ protocol: 1, purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'], windows_service_session: true })
-    const ssh = fakeSsh(command => (command.includes('--probe') ? probe : attachReply({ state: 'ready', endpoint: ENDPOINT })))
+    const probe = JSON.stringify({
+      protocol: 1,
+      purposes: ['native-http', 'native-profile-create', 'native-profile-registry', 'interactive'],
+      windows_service_session: true
+    })
+    const ssh = fakeSsh(command =>
+      command.includes('--probe') ? probe : attachReply({ state: 'ready', endpoint: ENDPOINT })
+    )
     const gateway = (await connectSshGateway(deps(ssh).deps))!
     expect(ssh.execs[1]).not.toContain('--start')
     expect(gateway.started).toBe(false)
@@ -393,7 +526,10 @@ describe('connectSshGateway', () => {
   })
 
   test('a ticket command that reaches another gateway than attach did fails and detaches', async () => {
-    const ssh = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })), 'gw-2')
+    const ssh = fakeSsh(
+      command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })),
+      'gw-2'
+    )
     const { deps: d, cancels } = deps(ssh)
     await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-changed' })
     expect(cancels).toEqual([[51000, 47001, '127.0.0.1']])
@@ -416,13 +552,15 @@ describe('connectSshGateway', () => {
 
       clock.t += ms
 
-      return command.includes('--probe') ? `${PROBE}\n__HERMES_DESKTOP_EXIT=0\n` : attachReply({ state: 'ready', endpoint: ENDPOINT })
+      return command.includes('--probe')
+        ? `${PROBE}\n__HERMES_DESKTOP_EXIT=0\n`
+        : attachReply({ state: 'ready', endpoint: ENDPOINT })
     })
 
     return ssh
   }
 
-  test('a host whose probe never answers fails with the probe\'s error by the connect deadline', async () => {
+  test("a host whose probe never answers fails with the probe's error by the connect deadline", async () => {
     const clock = { t: 0 }
     const ssh = timedSsh(clock, () => null)
     const { deps: d, forwards } = deps(ssh, { now: () => clock.t })
@@ -441,7 +579,9 @@ describe('connectSshGateway', () => {
     const { deps: d } = deps(ssh, { now: () => clock.t })
 
     await expect(connectSshGateway(d)).rejects.toMatchObject({ kind: 'gateway-probe-indeterminate' })
-    expect((ssh.exec.mock.calls[1] as unknown[])[1]).toEqual({ timeoutMs: SSH_GATEWAY_CONNECT_DEADLINE_MS - probeAttemptBoundMs(PROBE_TIMEOUT_MS) })
+    expect((ssh.exec.mock.calls[1] as unknown[])[1]).toEqual({
+      timeoutMs: SSH_GATEWAY_CONNECT_DEADLINE_MS - probeAttemptBoundMs(PROBE_TIMEOUT_MS)
+    })
     expect(clock.t).toBeLessThanOrEqual(SSH_GATEWAY_CONNECT_DEADLINE_MS)
   })
 
@@ -482,7 +622,9 @@ describe('connectSshGateway', () => {
 
   test('an IPv6 loopback gateway is forwarded to, and released from, the address it advertised', async () => {
     const v6 = { ...ENDPOINT, api_origin: 'http://[::1]:47001' }
-    const ssh = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: v6 })))
+    const ssh = fakeSsh(command =>
+      command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: v6 })
+    )
     const { deps: d, forwards, cancels } = deps(ssh)
     const gateway = (await connectSshGateway(d))!
 
@@ -507,14 +649,32 @@ describe('the remote branch of the native helpers', () => {
 
   test('REST grants come from the host by profile name, against the tunnel origin', async () => {
     const mint = register()
-    const descriptor = sshGatewayConnectionDescriptor({ baseUrl, endpoint: remote, source: 'registry:x', hostLabel: 'me@box', ownershipId: 'o1' })
+    const descriptor = sshGatewayConnectionDescriptor({
+      baseUrl,
+      endpoint: remote,
+      source: 'registry:x',
+      hostLabel: 'me@box',
+      ownershipId: 'o1'
+    })
 
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/config`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:own' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=work`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:work' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:default' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles`, undefined, 'POST')).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-profile-create:own' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles/work`, undefined, 'DELETE')).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-profile-registry:work' })
-    await expect(nativeGatewayHttpHeaders(descriptor, 'http://127.0.0.1:47001/api/config')).rejects.toThrow('origin mismatch')
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/config`)).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-http:own'
+    })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=work`)).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-http:work'
+    })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-http:default'
+    })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles`, undefined, 'POST')).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-profile-create:own'
+    })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/profiles/work`, undefined, 'DELETE')).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-profile-registry:work'
+    })
+    await expect(nativeGatewayHttpHeaders(descriptor, 'http://127.0.0.1:47001/api/config')).rejects.toThrow(
+      'origin mismatch'
+    )
     expect(mint).toHaveBeenCalledTimes(5)
   })
 
@@ -522,13 +682,25 @@ describe('the remote branch of the native helpers', () => {
     const linked: GatewayEndpoint = { ...remote, profile_id: '/data/work' }
     const mint = vi.fn(async (purpose: string, profile?: null | string) => `${purpose}:${profile ?? 'own'}`)
     unregister.push(registerRemoteGatewayTickets(baseUrl, linked, { mint }))
-    const descriptor = sshGatewayConnectionDescriptor({ baseUrl, endpoint: linked, source: 'registry:x', hostLabel: 'me@box', ownershipId: 'o1' })
+    const descriptor = sshGatewayConnectionDescriptor({
+      baseUrl,
+      endpoint: linked,
+      source: 'registry:x',
+      hostLabel: 'me@box',
+      ownershipId: 'o1'
+    })
 
     // The attached home's path names no profile; the host resolves "default" itself, and its own
     // name ("work") back to its own home.
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:default' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=work`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:work' })
-    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/config`)).toEqual({ 'X-Hermes-Gateway-Ticket': 'native-http:own' })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=default`)).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-http:default'
+    })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/sessions?profile=work`)).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-http:work'
+    })
+    expect(await nativeGatewayHttpHeaders(descriptor, `${baseUrl}/api/config`)).toEqual({
+      'X-Hermes-Gateway-Ticket': 'native-http:own'
+    })
   })
 
   test('a socket dial mints a host-scoped interactive ticket', async () => {
@@ -604,9 +776,21 @@ describe('the remote branch of the native helpers', () => {
   })
 
   test('the descriptor is data only, so it crosses IPC', () => {
-    const descriptor = sshGatewayConnectionDescriptor({ baseUrl, endpoint: remote, source: 'registry:x', hostLabel: 'me@box', ownershipId: 'o1' })
+    const descriptor = sshGatewayConnectionDescriptor({
+      baseUrl,
+      endpoint: remote,
+      source: 'registry:x',
+      hostLabel: 'me@box',
+      ownershipId: 'o1'
+    })
     expect(structuredClone(descriptor)).toEqual(descriptor)
-    expect(descriptor).toMatchObject({ authMode: 'native', mode: 'remote', remoteKind: 'ssh', token: '', wsUrl: 'ws://127.0.0.1:51000/api/ws?native_dial=unminted' })
+    expect(descriptor).toMatchObject({
+      authMode: 'native',
+      mode: 'remote',
+      remoteKind: 'ssh',
+      token: '',
+      wsUrl: 'ws://127.0.0.1:51000/api/ws?native_dial=unminted'
+    })
   })
 
   test('createSshGatewayTickets maps a channel failure to a stale-owner error', async () => {
@@ -620,7 +804,9 @@ describe('the remote branch of the native helpers', () => {
 
 describe('detach-only lifecycle', () => {
   test('disconnect/quit of an attached connection closes its ticket command, forward and transport, and runs no remote command', async () => {
-    const ssh: any = fakeSsh(command => (command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })))
+    const ssh: any = fakeSsh(command =>
+      command.includes('--probe') ? PROBE : attachReply({ state: 'ready', endpoint: ENDPOINT })
+    )
     ssh.cancelForward = vi.fn(async () => undefined)
     ssh.close = vi.fn(async () => undefined)
 
@@ -632,7 +818,15 @@ describe('detach-only lifecycle', () => {
     }))!
 
     const unregisterGatewayTickets = registerRemoteGatewayTickets(gateway.baseUrl, gateway.endpoint, gateway.tickets)
-    const state = { ssh, gateway, unregisterGatewayTickets, localPort: 51000, remotePort: 47001, remoteHost: gateway.remoteHost, ownershipId: 'o1' }
+    const state = {
+      ssh,
+      gateway,
+      unregisterGatewayTickets,
+      localPort: 51000,
+      remotePort: 47001,
+      remoteHost: gateway.remoteHost,
+      ownershipId: 'o1'
+    }
     const execsBefore = ssh.execs.length
 
     // main.ts teardownSshConnection: the gateway branch's cleanupRemote.
@@ -642,19 +836,26 @@ describe('detach-only lifecycle', () => {
     expect(ssh.cancelForward).toHaveBeenCalledWith(51000, 47001, '127.0.0.1')
     expect(ssh.close).toHaveBeenCalledTimes(1)
     // The descriptor's minter is gone: a request on it reads as a gone owner (redial attaches again).
-    await expect(nativeGatewayHttpHeaders({ baseUrl: gateway.baseUrl, gatewayEndpoint: gateway.endpoint }, `${gateway.baseUrl}/api/config`)).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(
+      nativeGatewayHttpHeaders(
+        { baseUrl: gateway.baseUrl, gatewayEndpoint: gateway.endpoint },
+        `${gateway.baseUrl}/api/config`
+      )
+    ).rejects.toThrow('Gateway ticket channel is closed')
   })
 
   test('release is safe on a state without a gateway and when unregister throws', async () => {
     await releaseSshGatewayState({})
     const close = vi.fn(async () => undefined)
 
-    await expect(releaseSshGatewayState({
-      gateway: { tickets: { close } } as any,
-      unregisterGatewayTickets: () => {
-        throw new Error('boom')
-      }
-    })).rejects.toThrow('boom')
+    await expect(
+      releaseSshGatewayState({
+        gateway: { tickets: { close } } as any,
+        unregisterGatewayTickets: () => {
+          throw new Error('boom')
+        }
+      })
+    ).rejects.toThrow('boom')
     expect(close).toHaveBeenCalled()
   })
 })
@@ -695,14 +896,27 @@ describe('discarding a dead transport', () => {
     expect(order).toEqual(['unregister (state cached: true)', 'close', 'keepalive office'])
     expect(states.has('office')).toBe(false)
     // A request still holding the old descriptor reads as a gone owner and opens nothing.
-    await expect(nativeGatewayHttpHeaders({ baseUrl, gatewayEndpoint: endpoint }, `${baseUrl}/api/status`)).rejects.toThrow('Gateway ticket channel is closed')
+    await expect(
+      nativeGatewayHttpHeaders({ baseUrl, gatewayEndpoint: endpoint }, `${baseUrl}/api/status`)
+    ).rejects.toThrow('Gateway ticket channel is closed')
     await expect(tickets.mint('native-http')).rejects.toThrow(/^Gateway ticket channel/)
     expect(opens).toBe(0)
   })
 
   test('a private-serve state goes exactly as before: close, keepalive, drop', async () => {
     const order: string[] = []
-    const states = new Map<string, any>([['box', { ssh: { close: async () => { order.push('close') } } }]])
+    const states = new Map<string, any>([
+      [
+        'box',
+        {
+          ssh: {
+            close: async () => {
+              order.push('close')
+            }
+          }
+        }
+      ]
+    ])
     await discardDeadSshState(states, 'box', scope => order.push(`keepalive ${scope}`))
     expect(order).toEqual(['close', 'keepalive box'])
     expect(states.size).toBe(0)
@@ -711,7 +925,8 @@ describe('discarding a dead transport', () => {
 
 describe('the connection IPC handlers', () => {
   // ipcRenderer.invoke rejects with a fresh Error built from the message alone.
-  const throughInvoke = (error: unknown) => new Error(`Error invoking remote method 'hermes:connection': ${String(error)}`)
+  const throughInvoke = (error: unknown) =>
+    new Error(`Error invoking remote method 'hermes:connection': ${String(error)}`)
 
   test('an attach failure reaches the renderer with its kind and its whole message', async () => {
     const message = `gateway inaccessible: authorization\n${SSH_GATEWAY_ATTACH_OPT_OUT}`

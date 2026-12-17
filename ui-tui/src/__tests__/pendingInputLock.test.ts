@@ -297,8 +297,12 @@ for (const name of ['darwin', 'win32'] as const) {
       const lock = lockText()
       answerStartTime(name, answer())
 
-      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
-      expect(() => savePendingInput({ ...a!, text: 'A3', display: 'A3' })).toThrow(/another TUI client is still writing/)
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+        /another TUI client is still writing/
+      )
+      expect(() => savePendingInput({ ...a!, text: 'A3', display: 'A3' })).toThrow(
+        /another TUI client is still writing/
+      )
       expect(onDisk()).toEqual(['A'])
       expect(lockText()).toBe(lock)
       // Two writes of 200 ms each, polling every 5 ms: one query for this lock.
@@ -314,7 +318,9 @@ for (const name of ['darwin', 'win32'] as const) {
       const lock = lockText()
       answerStartTime(name, startOutput(name, at - 1_000))
 
-      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+        /another TUI client is still writing/
+      )
       expect(onDisk()).toEqual(['A'])
       expect(lockText()).toBe(lock)
       expect(answered).toBe(1)
@@ -322,7 +328,11 @@ for (const name of ['darwin', 'win32'] as const) {
     })
 
     it.each([
-      ['a failed read is tried again after 1 s', () => new Error(`spawnSync ${startCommand[name]} ETIMEDOUT`), [1, 2, 2, 3]],
+      [
+        'a failed read is tried again after 1 s',
+        () => new Error(`spawnSync ${startCommand[name]} ETIMEDOUT`),
+        [1, 2, 2, 3]
+      ],
       ['a read start time is kept for 10 s', () => startOutput(name, Date.now() - 120_000), [1, 1, 1, 2]]
     ])('%s', (_, answer, counts) => {
       const [a] = saved('A')
@@ -337,7 +347,9 @@ for (const name of ['darwin', 'win32'] as const) {
       // Writes at 0 s, 1.1 s, 1.2 s and 11.2 s, each polling for 100 ms.
       for (const step of [0, 1_100, 100, 10_000]) {
         shift += step
-        expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+        expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+          /another TUI client is still writing/
+        )
         seen.push(startQueries(name).length)
       }
 
@@ -376,7 +388,9 @@ for (const name of ['darwin', 'win32'] as const) {
       const slow = slowStartTime()
       const started = performance.now()
 
-      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+        /another TUI client is still writing/
+      )
 
       expect(performance.now() - started).toBeLessThan(journalLockTiming.wait + 50)
       expect(slow.timeouts).toHaveLength(1)
@@ -411,10 +425,16 @@ for (const name of ['darwin', 'win32'] as const) {
       const seen: number[] = []
 
       // A write whose query takes its whole 1 s wait, then writes 0.5 s and 1.1 s after it returned.
-      for (const [step, wait] of [[0, 1_000], [500, 200], [600, 200]] as const) {
+      for (const [step, wait] of [
+        [0, 1_000],
+        [500, 200],
+        [600, 200]
+      ] as const) {
         slow.advance(step)
         journalLockTiming.wait = wait
-        expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+        expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+          /another TUI client is still writing/
+        )
         seen.push(slow.timeouts.length)
       }
 
@@ -429,7 +449,9 @@ for (const name of ['darwin', 'win32'] as const) {
       // Asked, it would answer a process started after the lock, and the lock would be taken over.
       answerStartTime(name, startOutput(name, Date.now()))
 
-      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+        /another TUI client is still writing/
+      )
       expect(startQueries(name)).toHaveLength(0)
     })
 
@@ -438,7 +460,9 @@ for (const name of ['darwin', 'win32'] as const) {
       holdLock({})
       answerStartTime(name, startOutput(name, Date.now() + 60_000))
 
-      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+        /another TUI client is still writing/
+      )
       expect(startQueries(name)).toHaveLength(0)
     })
 
@@ -456,7 +480,9 @@ for (const name of ['darwin', 'win32'] as const) {
       journalLockTiming.wait = 50
       holdLock({})
 
-      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(/another TUI client is still writing/)
+      expect(() => savePendingInput({ ...a!, text: 'A2', display: 'A2' })).toThrow(
+        /another TUI client is still writing/
+      )
       expect(onDisk()).toEqual(['A'])
     })
   })
@@ -596,7 +622,6 @@ it('leaves a lock another client took over in place when it retries a failed rel
   expect(lockText()).toBe(theirs)
 })
 
-
 const deadPid = () => spawnSync(process.execPath, ['-e', '']).pid
 // The journal directory holds these records and nothing else: no lock, guard or temporary file.
 const onlyRecords = (...items: QueueItem[]) =>
@@ -732,7 +757,11 @@ const leftover = (name: string, age: number) => {
 }
 
 const lockTemporary = () => `.lock.${crypto.randomUUID()}.tmp`
-const temporaries = () => real.readdirSync(journal()).filter(name => name.endsWith('.tmp')).sort()
+const temporaries = () =>
+  real
+    .readdirSync(journal())
+    .filter(name => name.endsWith('.tmp'))
+    .sort()
 
 it('sweeps the temporary lock files crashed clients left, once a minute old', () => {
   leftover(lockTemporary(), 120) // a crashed client's: swept
@@ -839,7 +868,7 @@ it('holds and releases the lock when it cannot remove the temporary file it link
   expect(existsSync(lockFile())).toBe(false)
 })
 
-it('reports the write\'s own error, not a failed release after it', () => {
+it("reports the write's own error, not a failed release after it", () => {
   expect(() =>
     withPendingInputLock(destination.profileHome, () => {
       vi.mocked(readFileSync).mockImplementation(() => {

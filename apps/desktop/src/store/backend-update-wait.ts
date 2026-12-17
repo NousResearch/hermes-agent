@@ -161,9 +161,7 @@ export function clearBackendUpdatePreflight(): void {
 }
 
 function parseWaitRemainingSeconds(waitingForIdle: boolean, raw: unknown): number | null {
-  return waitingForIdle && typeof raw === 'number' && Number.isFinite(raw)
-    ? Math.max(0, Math.round(raw))
-    : null
+  return waitingForIdle && typeof raw === 'number' && Number.isFinite(raw) ? Math.max(0, Math.round(raw)) : null
 }
 
 export function ingestBackendWaitStatus(status: ActionStatusResponse): void {
@@ -343,7 +341,9 @@ export function hasObservedBackendCancel(
   cancelled?: boolean,
   lines?: readonly string[]
 ): boolean {
-  return Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId) || hasCancelledActionMarker(lines, actionId)
+  return (
+    Boolean(cancelled) || observed || isBackendCancelPendingExit(actionId) || hasCancelledActionMarker(lines, actionId)
+  )
 }
 
 export function clearBackendCancelPendingExit(): void {

@@ -116,6 +116,16 @@ def test_why_line_is_left_out_of_a_line_prompt_before_it_costs_approve():
             approval._gateway_queues.clear()
 
 
+def test_command_echo_cannot_mask_a_clipped_policy_line():
+    from gateway.platforms.base_exec_approval import card_reason_with_why, with_why
+
+    adapter = _adapter("telegram")
+    adapter._EA_REASON_BUDGET = 300
+    reason = "x" * 295
+    command = with_why(reason, _WHY)
+    assert card_reason_with_why(adapter, command, reason, _WHY, False) == reason
+
+
 @pytest.mark.parametrize("name", ["telegram", "discord", "slack"])
 def test_card_keeps_why_only_while_the_whole_command_still_shows(name):
     from gateway.platforms.base_exec_approval import card_reason_with_why, render_exec_approval

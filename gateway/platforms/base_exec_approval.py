@@ -129,6 +129,13 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
     """``(card text, truncated)`` for ``adapter``'s markup. A preview that cannot hold the whole command
     says so in the card: where the full command was sent just before it (``full_command_shown``), or
     that only Deny is offered because it could not be (#62359)."""
+    text, truncated, _ = _render_card(adapter, command, description, smart_denied, full_command_shown)
+    return text, truncated
+
+
+def _render_card(adapter: Any, command: str, description: str, smart_denied: bool,
+                 full_command_shown: bool) -> tuple[str, bool, str]:
+    """Return the fitted reason separately: the command may itself contain the reason."""
     if adapter._EA_REASON_BUDGET:
         description = adapter._ea_fit(str(description or ""), adapter._EA_REASON_BUDGET)
     key = "truncated_full_above" if full_command_shown else "truncated_deny_only"
@@ -158,7 +165,7 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
             f"{code_open}{adapter._ea_escape(preview)}{code_close}"
             f"{adapter._EA_REASON_LABEL}{adapter._ea_escape(description)}{notice}"
             f"{adapter._ea_deadline_line()}")
-    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated
+    return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated, description
 
 
 def with_why(description: str, why: str) -> str:
@@ -174,8 +181,8 @@ def card_reason_with_why(adapter: Any, command: str, description: str, why: str,
     full = with_why(description, why)
     if not why or getattr(type(adapter), "_EA_HEADER", None) is None:
         return full
-    text, truncated = render_exec_approval(adapter, command, full, smart_denied, True)
-    return full if not truncated and adapter._ea_escape(full) in text else description
+    _, truncated, fitted = _render_card(adapter, command, full, smart_denied, True)
+    return full if not truncated and fitted == full else description
 
 
 async def card_shows_whole_command(adapter: Any, chat_id: str, session_key: str, request_id: Optional[str],

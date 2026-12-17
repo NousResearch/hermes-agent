@@ -365,11 +365,70 @@ class SessionAuthority:
         for other_sid, other in self.sessions.items():
             if other.route == route and other_sid != sid:
                 detach(self, other, other_sid)
+                # ★ A conversation the chat moved past is over: its row is ended by the route
+                #   transition, so a turn it still claims cannot be live work. Clear its
+                #   execution stamp, or every drain report names it as in-flight and a normal
+                #   restart waits on it forever (#171456). The stamp is cleared HERE, where the
+                #   authority observes the conversation leaving the chat's route — the reset
+                #   itself only ends the row in SQLite and never touched the live entry.
+                self._release_ended_session(other_sid, other)
         if (live := self.sessions.get(sid)) is not None and live.route != route:
             left = live.route if live.detached else None
             live.source, live.route = source, route
             if left is not None:
                 forget_detached(self, left)
+
+    def _release_ended_session(self, session_id, live):
+        """A conversation the chat moved past keeps its live entry (its app viewers may still use
+        it), but its row has ended: a turn it still claims is not live work.
+
+        ★ Clearing the execution stamp is what stops the leak: ``executing_sessions`` counts a
+          session whose ``event_stream.execution`` names a generation while its task is
+          unfinished, and that count is what the drain report publishes as in-flight work. A
+          session whose row ended can never finish that turn, so the stamp is stale by
+          construction (#171456).
+
+        ★ The admission row is settled too (its own epoch may match this owner's, so the
+          boot-time epoch fence alone never demotes it — see
+          ``persistence/sqlite/authority/_admission_store.recover_session_inputs``). Without it
+          every admission queued behind the leaked one stays blocked forever.
+        """
+        execution = getattr(getattr(live, 'event_stream', None), 'execution', None) or {}
+        if not execution:
+            return  # nothing claimed: nothing to release
+        admission_id = execution.get('admission_id')
+        generation = execution.get('execution_generation')
+        try:
+            with live.event_stream.lock:
+                live.event_stream.execution = {}
+                live.event_stream.turn_segments = None
+        except Exception:
+            import logging
+            logging.getLogger(__name__).debug(
+                'Clearing the execution stamp of ended session %s failed', session_id, exc_info=True)
+            return
+        if not admission_id or not isinstance(generation, int):
+            return
+        try:
+            store = authority_persistence(self)
+            row = store.admissions.get(admission_id=admission_id)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).debug(
+                'Reading the leaked admission of ended session %s failed', session_id, exc_info=True)
+            return
+        if row is None or row.get('status') not in {'started', 'unknown'}:
+            return
+        try:
+            # ★ 'interrupted': the turn never finished (its session ended under it) and is never
+            #   replayed — the same outcome a lost claim commits.
+            store.admissions.settle(epoch=self.epoch, admission_id=admission_id,
+                                    generation=row.get('generation') or generation,
+                                    outcome='interrupted')
+        except Exception:
+            import logging
+            logging.getLogger(__name__).debug(
+                'Settling the leaked admission of ended session %s failed', session_id, exc_info=True)
 
     def agent(self, ref):
         from gateway.session_detached import running_key

@@ -394,7 +394,20 @@ def recover_session_inputs(holder, *, epoch: int) -> int:
         # A steer handed to a lost claim may or may not have reached its agent: never replayed.
         conn.execute("UPDATE session_admissions SET outcome='interrupted' WHERE status='terminal' AND outcome=? "
                      "AND owner_epoch!=?", (STEERING, epoch))
-        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount
+        # A claim whose session has ENDED can never be live work: the session row's ended_at is
+        # written only when the conversation is over (session_reset, a viewer close, compression),
+        # and a turn cannot outlive its conversation. Demote it whatever epoch it holds.
+        #
+        # ★ Why the epoch test alone is not enough (#171456): the epoch only advances when a
+        #   DIFFERENT owner takes the store, so a claim made and lost inside ONE epoch (the
+        #   common case: the gateway died mid-turn and restarted) keeps owner_epoch == epoch
+        #   and was never demoted. Its row stayed 'started' forever, which (a) named the dead
+        #   session as in-flight work on every drain report, so a normal restart waited on it
+        #   indefinitely, and (b) blocked every admission queued behind it.
+        ended = conn.execute(
+            "UPDATE session_admissions SET status='unknown' WHERE status='started'"
+            " AND target_session_id IN (SELECT id FROM sessions WHERE ended_at IS NOT NULL)").rowcount
+        return conn.execute("UPDATE session_admissions SET status='unknown' WHERE status='started' AND owner_epoch!=?", (epoch,)).rowcount + ended
     return holder._execute_write(write)
 
 

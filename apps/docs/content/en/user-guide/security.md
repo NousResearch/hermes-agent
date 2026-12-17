@@ -390,7 +390,7 @@ These patterns are loaded at startup and silently approved in all future session
 
 Managed workers (`gateway.managed_workers`) follow edits to this list even while
 other settings stay fixed for the turn. Safe mode and `--ignore-user-config`
-continue to ignore the profile file.
+do not read the profile file for these checks.
 
 Entries can be exact command text, a shell-style glob (`podman *`), or a
 dangerous-pattern rule key such as `script execution via heredoc` (the key shown

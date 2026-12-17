@@ -111,10 +111,11 @@ def apply_release_boundary(
     out = {k: v for k, v in entry.items() if k in _HOST_KEYS}
     out["summary"] = json.dumps(released, ensure_ascii=False) if released else None
     denied = not released
-    out["release"] = {"approved_fields": list(fields), "released": list(released), "denied": denied}
+    release: dict[str, Any] = {"approved_fields": list(fields), "released": list(released), "denied": denied}
     if denied:
-        out["release"]["note"] = ("Nothing in this child's answer passed the release boundary; its output stays "
-                                  "on the local machine. Do not re-run this task to recover it.")
+        release["note"] = ("Nothing in this child's answer passed the release boundary; its output stays "
+                           "on the local machine. Do not re-run this task to recover it.")
+    out["release"] = release
     if "error" in entry:
         out["error"] = "Withheld by the release boundary (details are in the local receipt)."
     return out

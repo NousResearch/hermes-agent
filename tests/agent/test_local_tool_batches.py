@@ -180,6 +180,9 @@ def test_expansion_preserves_connector_batches_and_rejects_bad_envelopes():
     # The children and both replay formats can agree on the same wrong value.
     assert len(expanded) == 2
     assert expanded[0].id == "batch"
+    # Native replay keeps the IDs the plain expansion minted; children never share one.
+    assert [c.id for c in expanded] == [c.id for c in expand_local_tool_batches([call])]
+    assert len({c.id for c in expanded}) == len(expanded)
     assert len(provider_data["anthropic_content_blocks"]) == len(provider_data["bedrock_content_blocks"]) == 3
     assert (thinking, bedrock_thinking) == signed
     assert provider_data["anthropic_content_blocks"][0] is thinking

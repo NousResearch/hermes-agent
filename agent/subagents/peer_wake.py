@@ -1,7 +1,7 @@
 """Bounded peer wakes: one child of an owner asks a FINISHED sibling a follow-up, through the owner.
 
 A peer never resumes its sibling directly. The owner approves a ``(requester -> target)`` edge between two of its
-own children (``approve_peer_edge``); a request over that edge (``request_peer_wake``) lands in the owner's inbox
+own children (``approve_peer_edges``); a request over that edge (``request_peer_wake``) lands in the owner's inbox
 for the target, and the inbox is drained (``flush_peer_wake``) into ONE ``delegate_task(action='continue')`` run as
 the owner (``continuation.continue_subagent``), so ownership, closed-chat, pause, depth, capacity, durable-claim and
 route checks are exactly the owner's continue. Bounds:
@@ -103,17 +103,16 @@ def _owner_of(requester: Any) -> Any:
     return ref() if callable(ref) else None
 
 
-def approve_peer_edge(owner: Any, requester_sid: str, target_sid: str) -> Optional[str]:
-    """Let *requester_sid* ask *target_sid* follow-ups. Both must be children of *owner*. None, or the refusal."""
-    requester_sid, target_sid = (requester_sid or "").strip(), (target_sid or "").strip()
-    if not requester_sid or not target_sid or requester_sid == target_sid:
+def approve_peer_edges(owner: Any, requesters: list[str], target_sid: str) -> Optional[str]:
+    """Validate the entire request before granting any sibling permission."""
+    if target_sid in requesters:
         return "A peer edge needs two different subagent ids."
-    for sid in (requester_sid, target_sid):
+    for sid in [target_sid, *requesters]:
         if not _owned(sid, owner):
             return f"Subagent '{sid}' is not a child of this conversation."
     st = _state(owner)
     with _lock:
-        st.edges.add((requester_sid, target_sid))
+        st.edges.update((requester, target_sid) for requester in requesters)
     return None
 
 
@@ -179,9 +178,8 @@ def handle_peer_action(action: str, subagent_id: Optional[str], message: Optiona
     if not target or not requesters:
         return tool_error("action='approve_peer' requires subagent_id (the peer to be asked) and 'message' "
                           "(comma-separated subagent ids allowed to ask it).")
-    for requester in requesters:
-        if err := approve_peer_edge(agent, requester, target):
-            return tool_error(err)
+    if err := approve_peer_edges(agent, requesters, target):
+        return tool_error(err)
     return json.dumps({"action": "approve_peer", "subagent_id": target, "status": "approved",
                        "requesters": requesters})
 

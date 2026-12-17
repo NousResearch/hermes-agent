@@ -113,6 +113,25 @@ def test_zero_limit_refuses_before_the_first_wake(limit):
     assert len(model.turns) == 3
 
 
+def test_invalid_peer_in_a_group_grants_no_partial_permission():
+    from agent.subagents.spawn import delegate_task
+    model, parent = _PeerModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        (model.target,), first = _dispatch(parent, "review the parser")
+        _completion(first)
+        from agent.subagents.registry import _active_subagents
+        (asker,), batch = _dispatch(parent, "peer ask:1")
+        try:
+            wait_until(lambda: asker in _active_subagents, what="asker running")
+            decision = json.loads(delegate_task(action="approve_peer", subagent_id=model.target,
+                                                message=f"{asker}, unknown", parent_agent=parent))
+            assert "error" in decision
+        finally:
+            model.go.set()
+        _completion(batch)
+    assert "not approved" in model.asks[0]["error"]
+
+
 def test_two_peers_asking_an_idle_reviewer_get_one_follow_up_with_both_questions():
     from hermes_constants import get_hermes_home
     _config(get_hermes_home(), coalesce_seconds=1.0)

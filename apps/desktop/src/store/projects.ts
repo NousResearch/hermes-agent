@@ -5,10 +5,8 @@ import { setSessionProjectMembershipRemote } from '@/api/sessions'
 import type { NewSessionPlacement } from '@/app/chat/new-session-drag'
 import {
   excludeProjectSessions,
-  isPathUnder,
   liveSessionProjectId,
   NO_PROJECT_ID,
-  pathDepth,
   projectOwnerBySessionId,
   type SidebarProjectTree
 } from '@/app/chat/sidebar/projects/workspace-groups'
@@ -43,6 +41,7 @@ import {
   normalizeProfileKey,
   requestFreshSession
 } from '@/store/profile'
+import { projectForCwd } from '@/store/project-cwd-match'
 import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
@@ -211,81 +210,6 @@ export function followEnteredProjectCwd(cwd: string): void {
   }
 
   setCurrentCwd(target)
-}
-
-// The paths a tree project owns when matching a cwd, each with the depth of the root
-// it rests on: its declared folders, the repos inside them, and their worktree lanes
-// (a linked worktree lives OUTSIDE the repo root). A lane that is there only because
-// a chat filed into the project runs elsewhere owns nothing: filing never moves a
-// chat's cwd (#164194). A node without `folders` (auto project, Home, or an older
-// backend that doesn't send them) keeps every lane, each its own root.
-interface OwnedPath {
-  path: string
-  rootDepth: number
-}
-
-function projectOwnedPaths(project: SidebarProjectTree): OwnedPath[] {
-  const { folders } = project
-  const own = (path: null | string | undefined): OwnedPath[] =>
-    path?.trim() ? [{ path, rootDepth: pathDepth(path) }] : []
-
-  if (!folders) {
-    return [project.path, ...project.repos.flatMap(repo => [repo.path, ...repo.groups.map(group => group.path)])].flatMap(
-      own
-    )
-  }
-
-  const declared = [project.path, ...folders].filter((path): path is string => Boolean(path?.trim()))
-  const owned = declared.flatMap(own)
-
-  for (const repo of project.repos) {
-    // The deepest declared folder holding the repo: a lane ranks by the folder it
-    // belongs to, so a parent project's lane never outranks a nested project's folder.
-    const rootDepth = Math.max(-1, ...declared.filter(dir => repo.path && isPathUnder(dir, repo.path)).map(pathDepth))
-
-    if (rootDepth >= 0) {
-      for (const path of [repo.path, ...repo.groups.map(group => group.path)]) {
-        if (path?.trim()) {
-          owned.push({ path, rootDepth })
-        }
-      }
-    }
-  }
-
-  return owned
-}
-
-// The project owning `cwd` among `projects`: the deepest owning root wins (the
-// sidebar's longest declared folder), then the deepest matched path. Path
-// comparison is the sidebar's (NFC, Windows-case-aware), so an NFD spelling of
-// a declared folder still matches.
-function projectForCwd(projects: SidebarProjectTree[], cwd: string): null | SidebarProjectTree {
-  const target = (cwd || '').trim()
-  let best: null | SidebarProjectTree = null
-  let bestRoot = -1
-  let bestDepth = -1
-
-  if (!target) {
-    return null
-  }
-
-  for (const project of projects) {
-    for (const { path, rootDepth } of projectOwnedPaths(project)) {
-      if (!isPathUnder(path, target)) {
-        continue
-      }
-
-      const depth = pathDepth(path)
-
-      if (rootDepth > bestRoot || (rootDepth === bestRoot && depth > bestDepth)) {
-        best = project
-        bestRoot = rootDepth
-        bestDepth = depth
-      }
-    }
-  }
-
-  return best
 }
 
 // The project (explicit or auto) that owns `cwd` (projectForCwd). Null when no

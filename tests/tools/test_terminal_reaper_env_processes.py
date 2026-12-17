@@ -9,6 +9,7 @@ closed after ``lifetime_seconds`` and its poller kept polling the closed environ
 
 from __future__ import annotations
 
+import threading
 import time
 
 import pytest
@@ -53,17 +54,39 @@ class _SandboxEnv:
         return {"output": "0 0\n"}
 
 
+class _NoSleepOnThisThread:
+    """``time`` for the registry module whose ``sleep`` returns at once only on the test's thread.
+
+    Patching ``time.sleep`` itself no-ops it for every thread: an idle-reaper thread an earlier
+    test started then spins on the patched dicts and reaps this test's environment mid-test."""
+
+    def __init__(self):
+        self._thread = threading.current_thread()
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+    def sleep(self, seconds):
+        if threading.current_thread() is not self._thread:
+            time.sleep(seconds)  # health: allow HX013 -- pass-through: other threads keep the real sleep
+
+
 @pytest.fixture()
 def registry(monkeypatch):
     reg = ProcessRegistry()
     monkeypatch.setattr(reg, "_write_checkpoint", lambda *_a, **_k: None)
     monkeypatch.setattr(process_registry_module, "process_registry", reg)
-    monkeypatch.setattr(process_registry_module.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(process_registry_module, "time", _NoSleepOnThisThread())
     return reg
 
 
 @pytest.fixture()
 def env_cache(monkeypatch):
+    # These tests run the reaper by hand. A background reaper an earlier test started would
+    # sweep the dicts below too (its first sweep runs before its first sleep) and close the
+    # sandbox mid-test, so stop it first; the product restarts it lazily on the next env.
+    tt._stop_cleanup_thread()
+    assert tt._cleanup_thread is None or not tt._cleanup_thread.is_alive()
     for name in ("_active_environments", "_last_activity", "_creation_locks", "_calls_in_flight"):
         monkeypatch.setattr(tt, name, {})
 

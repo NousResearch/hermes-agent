@@ -30,9 +30,7 @@ def _cmd_list(args) -> None:
     from agent import outbound_webhooks, shell_hooks
 
     cfg = load_config()
-    effective_consent = shell_hooks._resolve_effective_accept(
-        cfg, bool(getattr(args, "accept_hooks", False)),
-    )
+    effective_consent = shell_hooks._resolve_effective_accept(cfg, False)
     specs = shell_hooks.iter_configured_hooks(cfg)
     outbound = outbound_webhooks.iter_configured_targets(cfg)
 
@@ -297,9 +295,9 @@ def _cmd_doctor(args) -> None:
     if not specs:
         print("No shell hooks configured — nothing to check.")
         return
-    effective_consent = shell_hooks._resolve_effective_accept(
-        cfg, bool(getattr(args, "accept_hooks", False)),
-    )
+    # Diagnostics do not start an agent, so their command-line flag cannot
+    # grant consent to a running agent or gateway.
+    effective_consent = shell_hooks._resolve_effective_accept(cfg, False)
     print(f"Checking {len(specs)} configured shell hook(s)...\n")
     problems = 0
     for spec in specs:

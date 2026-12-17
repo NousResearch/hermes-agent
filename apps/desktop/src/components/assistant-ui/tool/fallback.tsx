@@ -385,6 +385,21 @@ function ToolRunningMeta({ disclosureId, part }: { disclosureId: string; part: T
   const startedAt = timestamp ? timestamp * 1000 : undefined
   const seconds = useElapsedSeconds(true, `tool:${disclosureId}`, startedAt)
   const activity = useTurnActivity()
+  // Results wait for the whole batch. The snapshot names a tool, not a call,
+  // so a sibling with the same name makes the heartbeat ambiguous.
+  const ownsActivity = useAuiState(
+    state =>
+      Boolean(activity?.currentTool) &&
+      activity?.currentTool === part.toolName &&
+      !state.message.parts.some(
+        other =>
+          other.type === 'tool-call' &&
+          other.toolCallId !== toolCallId &&
+          other.toolName === part.toolName &&
+          other.result === undefined &&
+          !('completedAt' in other && other.completedAt !== undefined)
+      )
+  )
   const sessionId = useStore(useSessionView().$runtimeId) ?? ''
   const progress = useMemo(() => $toolProgressFor(sessionId, toolCallId), [sessionId, toolCallId])
   const progressText = formatToolProgress(useStore(progress))
@@ -396,7 +411,7 @@ function ToolRunningMeta({ disclosureId, part }: { disclosureId: string; part: T
           {progressText}
         </span>
       )}
-      <ActivityAge updatedAt={Math.max(activity?.updatedAt ?? 0, startedAt ?? 0)} />
+      <ActivityAge updatedAt={ownsActivity ? Math.max(activity?.updatedAt ?? 0, startedAt ?? 0) : startedAt} />
       <ActivityTimerText className={SCAFFOLD_META_CLASS} seconds={seconds} />
     </>
   )

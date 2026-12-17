@@ -3,7 +3,6 @@ import type { SetupBeat } from '@hermes/shared'
 import { $apiRequestScope } from '@/api/client'
 import {
   hasLivePreviewSurface,
-  requestPopoutPreviewAct,
   requestPopoutPreviewRead,
   requestPopoutPreviewVault
 } from '@/app/chat/right-rail/preview-popout-bridge'
@@ -13,6 +12,7 @@ import {
   releasePreviewTyping,
   trackPreviewTyping
 } from '@/app/chat/right-rail/preview-typing-abort'
+import { actInPopout } from '@/app/chat/right-rail/preview-viewport-popout'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
@@ -614,13 +614,18 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
     allowShortcut: p.allow_shortcut === true,
     amount: p.amount as never,
     key: p.key as never,
+    height: p.height as never,
     kind: (str(p.action) || '') as never,
+    label: p.label as never,
     max: p.max as never,
     ref: p.ref as never,
+    reset: p.reset === true,
+    scale: p.scale as never,
     selector: p.selector as never,
     submit: p.submit as never,
     text: p.text as never,
-    to: p.to as PreviewActAction['to']
+    to: p.to as PreviewActAction['to'],
+    width: p.width as never
   }
 
   void (async () => {
@@ -631,7 +636,7 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
       // through to the local engine, which keeps the legacy NOTHING_OPEN
       // error for a genuinely closed pane.
       if (!hasLivePreviewSurface(owner)) {
-        const remote = await requestPopoutPreviewAct(action, owner)
+        const remote = await actInPopout(action, owner)
 
         if (remote) {
           answerValue(request, remote)
@@ -842,7 +847,8 @@ const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
   // tile must never act on the foreground profile's data.
   const profile = normalizeProfileKey(request.profile)
   const owner = `${request.connectionId ?? ''}|${profile}`
-  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const restOwner = (scope = $apiRequestScope.get()) =>
+    `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
   const inWindowScope = owner === restOwner()
 
   const windowShowsSession =

@@ -5201,6 +5201,8 @@ export const deOverrides = {
     openInExternal: 'In externem Programm öffnen',
     popIn: 'Eindocken',
     popOut: 'Abdocken',
+    viewportBadge: (width, height) => `Viewport ${width} × ${height}`,
+    viewportRestore: 'Wiederherstellen',
     linkHint: '⌘/Strg-Klick für das Vorschau-Fenster',
     sourceLineTitle: 'Zum Auswählen klicken · zum Erweitern Umschalt-Klick · zum Composer ziehen',
     source: 'QUELLE',

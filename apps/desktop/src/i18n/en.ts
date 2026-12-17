@@ -4723,6 +4723,8 @@ export const en: Translations = {
     openInExternal: 'Open in external',
     popIn: 'Pop in',
     popOut: 'Pop out',
+    viewportBadge: (width, height) => `Viewport ${width} × ${height}`,
+    viewportRestore: 'Restore',
     linkHint: '⌘/Ctrl-click for preview pane',
     sourceLineTitle: 'Click to select · shift-click to extend · drag to composer',
     source: 'SOURCE',

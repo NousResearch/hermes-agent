@@ -330,6 +330,11 @@ class PreviewActRequestParams(ServerRequestParams):
     amount: int | None = None
     max: int | None = None
     allow_shortcut: bool | None = None
+    width: int | None = None
+    height: int | None = None
+    label: str | None = None
+    reset: bool | None = None
+    scale: float | None = None
     vault: PreviewVaultOperation | None = None
 
 

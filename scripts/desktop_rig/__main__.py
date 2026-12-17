@@ -13,7 +13,7 @@ from scripts.desktop_rig import rig
 def _up(args) -> dict:
     legs = [rig.Named.parse(text) for text in args.leg]
     machines = [rig.Named.parse(text) for text in args.machine]
-    return rig.summary(rig.up(legs, machines, args.machine_python))
+    return rig.summary(rig.up(legs, machines, args.machine_python, args.scale))
 
 
 def _shoot(args) -> dict:
@@ -61,6 +61,8 @@ def parser() -> argparse.ArgumentParser:
     up.add_argument("--machine", action="append", default=[], metavar="LABEL=REF|PATH|HEAD",
                     help="a fake remote machine saved in every leg; HEAD = the last leg's tree")
     up.add_argument("--machine-python", help="interpreter for machine backends (default: this tree's env venv)")
+    up.add_argument("--scale", type=float, default=1.0,
+                    help="device pixel ratio of every leg's screen (2 = a high-DPI monitor)")
     shoot = sub.add_parser("shoot", help="run a scenario file against each leg")
     shoot.add_argument("scenario")
     shoot.add_argument("--only", action="append", default=[], metavar="LEG")

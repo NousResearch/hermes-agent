@@ -3241,10 +3241,17 @@ export interface InputDetectDropResult {
   count?: number | null
   text?: string | null
 }
+/** ``attachments`` names exactly the files this side agent sees (never the staged queue implicitly); a backend predating it refuses the key (``invalid_params`` / ``4000``) rather than dropping the files. */
 export interface SideAgentParams {
   session_id: string
   profile?: string | null
   text: string
+  attachments?: SideAttachment[] | null
+}
+/** One file for a side agent, in ``prompt.submit``'s ``attachments`` shape: an image (png/jpeg/gif/webp) or audio/video staged for native input. Non-media files ride ``text`` as ``@file:`` refs. */
+export interface SideAttachment {
+  path: string
+  mime: string
 }
 /** The side agent runs detached; its answer lands on the parent session as an event carrying this ``task_id``. */
 export interface TaskIdResult {
@@ -3995,6 +4002,7 @@ export interface SessionCorrectionParams {
   profile?: string | null
   text: string
   voice_aside?: VoiceAside | null
+  attachments?: Record<string, string>[] | null
 }
 export interface SessionCorrectionResult {
   status: CorrectionStatus
@@ -4263,6 +4271,7 @@ export interface SlashExecParams {
   command: string
   profile?: string | null
   ask_owner?: string | null
+  attachments?: SideAttachment[] | null
 }
 /** Plain worker/plugin text in ``output`` (+ ``warning``), or — when the command was rerouted to ``command.dispatch`` — that method's directive fields with ``type`` set. */
 export interface SlashExecResult {
@@ -4275,6 +4284,7 @@ export interface SlashExecResult {
   display?: string | null
   name?: string | null
   status?: string | null
+  attachments_used?: boolean | null
 }
 export interface InsightsGetParams {
   days?: number | null
@@ -5762,6 +5772,11 @@ export interface CanonicalCorrectionParams {
   execution_generation: number
   text: string
   voice_aside?: VoiceAside | null
+  attachments?: CanonicalAttachment[] | null
+}
+export interface CanonicalAttachment {
+  path: string
+  mime: string
 }
 /** ``session.steer`` / ``session.redirect``: the correction verdict, or ``{voice_stopped: true}`` when the busy-time text was a bare stop phrase that ended the LOCAL voice chat. */
 export type CanonicalCorrectionResult = CanonicalCorrectionAck | CanonicalVoiceStopped
@@ -5827,10 +5842,6 @@ export interface CanonicalSubmitParams {
   api_text?: string | null
   model_override?: CanonicalModelOverride | null
   clarify_batch?: boolean
-}
-export interface CanonicalAttachment {
-  path: string
-  mime: string
 }
 export interface CanonicalTurnAuthor {
   id?: string | null

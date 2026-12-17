@@ -4,7 +4,7 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { isSlashCommandText } from '@/lib/chat-runtime'
-import { slashWithAttachmentsRefusal } from '@/lib/desktop-slash-commands'
+import { rejectsSlashAttachments } from '@/lib/desktop-slash-commands'
 import { triggerHaptic } from '@/lib/haptics'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import { type ComposerAttachment, freezeComposerTransportPayload, isFreshDraftScope } from '@/store/composer'
@@ -40,6 +40,8 @@ import { cloneAttachments, type QueueEditState } from '../composer-utils'
 import { replaceQueuedPrompt } from '../discard-lost-prompt'
 import { useComposerScope } from '../scope'
 import type { ChatBarProps } from '../types'
+
+import { returnSlashFiles } from './return-slash-files'
 
 /** Freeze terminal chips for queue persistence. Persists the chip/display
  *  form; fenced selection CONTENTS stay in the runtime map. Returns null when
@@ -304,14 +306,12 @@ export function useComposerQueue({
         return false
       }
 
-      // Editing a queued entry into a slash-command + attachment combo would
-      // produce an undrainable entry (submitText rejects it on every attempt).
-      // Refuse the save so the queue can never hold an entry that livelocks.
-      if (isSlashCommandText(text) && next.length) {
+      // Reject controls that cannot consume files before they can block the queue.
+      if (next.length && rejectsSlashAttachments(text)) {
         notify({
           kind: 'warning',
           title: t.desktop.slashCommandIgnoredTitle,
-          message: slashWithAttachmentsRefusal(text, t.desktop)
+          message: t.desktop.slashCommandIgnoredBody
         })
 
         return false
@@ -438,14 +438,12 @@ export function useComposerQueue({
       return false
     }
 
-    // Slash commands cannot ride alongside attachments — the drain path would
-    // reject the entry on every attempt (submitText warns + returns false) and
-    // the queue would livelock. Refuse to enqueue it in the first place.
-    if (isSlashCommandText(text) && attachments.length) {
+    // A control without a prompt cannot drain with files.
+    if (isSlashCommandText(text) && attachments.length && rejectsSlashAttachments(text)) {
       notify({
         kind: 'warning',
         title: t.desktop.slashCommandIgnoredTitle,
-        message: slashWithAttachmentsRefusal(text, t.desktop)
+        message: t.desktop.slashCommandIgnoredBody
       })
 
       return false
@@ -470,8 +468,26 @@ export function useComposerQueue({
     // continuation has completed.
     const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
+      const sentText = frozen.frozenTransport ?? frozen.text
+      // A queued slash command can hand back files (and, for an unsent side send, its words) before
+      // this admission resolves. Held until the draft is cleared below, so the clear cannot remove them.
+      let unconsumed: [ComposerAttachment[], { prefill: boolean; text?: string }] | null = null
+      const returnFiles = returnSlashFiles(
+        scope.attachments,
+        () => activeQueueSessionKey,
+        () => currentQueueKeyRef.current,
+        t.desktop,
+        { get: () => draftRef.current, set: next => loadIntoComposer(next, scope.attachments.$attachments.get()) }
+      )
+
       return Promise.resolve(
-        onSubmit(frozen.frozenTransport ?? frozen.text, {
+        onSubmit(sentText, {
+          ...(isSlashCommandText(sentText)
+            ? {
+                onAttachmentsUnconsumed: (files: ComposerAttachment[], info: { prefill: boolean; text?: string }) =>
+                  void (unconsumed = [files, info])
+              }
+            : {}),
           attachments: cloneAttachments(attachments),
           ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
           fromQueue: true,
@@ -493,6 +509,11 @@ export function useComposerQueue({
           return true
         })
         .catch(() => false)
+        .finally(() => {
+          if (unconsumed) {
+            returnFiles(...unconsumed)
+          }
+        })
     }
 
     const entry = enqueueQueuedPrompt(activeQueueSessionKey, {
@@ -517,7 +538,7 @@ export function useComposerQueue({
     }
 
     return true
-  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, draftRef, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
+  }, [activeQueueSessionKey, attachments, canInterrupt, clearDraft, draftRef, loadIntoComposer, scope.attachments, onCancel, onSubmit, replyPaused, sessionId, t.composer, t.desktop])
 
   // All queue drain paths share one lock + send-then-remove sequence.
   // `pickEntry` lets each caller choose head, by-id, or skip-edited, from the
@@ -572,6 +593,20 @@ export function useComposerQueue({
           const accepted = await Promise.resolve(
             onSubmit(sent.transportText, {
               attachments: sent.attachments,
+              ...(isSlashCommandText(sent.transportText)
+                ? {
+                    onAttachmentsUnconsumed: returnSlashFiles(
+                      scope.attachments,
+                      () => drainQueueSessionKey,
+                      () => currentQueueKeyRef.current,
+                      t.desktop,
+                      {
+                        get: () => draftRef.current,
+                        set: next => loadIntoComposer(next, scope.attachments.$attachments.get())
+                      }
+                    )
+                  }
+                : {}),
               ...(sent.displayText ? { displayText: sent.displayText } : {}),
               ...(sent.displayKind ? { displayKind: sent.displayKind } : {}),
               fromQueue: true,
@@ -606,7 +641,7 @@ export function useComposerQueue({
         drainingQueueRef.current = false
       }
     },
-    [activeQueueSessionKey, backendSwitching, onSubmit, queueEditRef, sessionId, sessionLoading, t.composer]
+    [activeQueueSessionKey, backendSwitching, draftRef, loadIntoComposer, onSubmit, queueEditRef, scope.attachments, sessionId, sessionLoading, t.composer, t.desktop]
   )
 
   const pickDrainHead = useCallback(

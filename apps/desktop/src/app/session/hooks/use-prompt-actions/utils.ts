@@ -14,6 +14,7 @@ import type { ComposerAttachment } from '@/store/composer'
 import { isSessionNotFoundError } from '@/store/session-gone-latch'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
+import type { SlashAttachmentSync } from './slash-message'
 import type { SubmissionDestination } from './submission-destination'
 
 export type GatewayRequest = <T>(
@@ -879,6 +880,12 @@ export function visibleUserIndexAtOrdinal(messages: readonly ChatMessage[], targ
 export interface SubmitTextOptions {
   /** In-memory only. Never persisted, queued or replayed as an ordinary send. */
   confirmed?: ConfirmedSubmitGuard
+  /** A split pane stages and submits through its own session, never the foreground composer. */
+  submitSlashPrompt?: (text: string, options?: SubmitTextOptions) => Promise<boolean>
+  syncSlashAttachments?: SlashAttachmentSync
+  /** Hands the invocation's unconsumed files back to the draft it came from. `text`: an
+   *  ambiguous side send (a /steer whose receipt was lost) also returns its words, never re-sent. */
+  onAttachmentsUnconsumed?: (attachments: ComposerAttachment[], info: { prefill: boolean; text?: string }) => void
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */

@@ -413,6 +413,85 @@ class TestSyncSkills:
         stack.enter_context(patch("tools.skills_sync.MANIFEST_FILE", manifest_file))
         return stack
 
+    def _write_skill(self, directory, name, author, body="body"):
+        """Write a minimal SKILL.md with frontmatter (author omitted when None)."""
+        directory.mkdir(parents=True, exist_ok=True)
+        author_line = f"author: {author}\n" if author else ""
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {name}\n{author_line}---\n{body}\n", encoding="utf-8")
+
+    def test_restored_bundled_revision_records_provenance(self, tmp_path):
+        """A backup restore brings the files but not the manifest entry. The shipped
+        name+author re-establish bundled provenance without touching the local copy."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "restored", "restored", "Hermes Agent", "new revision")
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "restored", "restored", "Hermes Agent", "older revision")
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == ["restored"]
+        assert "restored" in manifest
+        # Provenance only: the user's bytes survive untouched.
+        assert "older revision" in (skills_dir / "category" / "restored" / "SKILL.md").read_text(encoding="utf-8")
+
+    def test_same_named_skill_by_another_author_stays_local(self, tmp_path):
+        """Same name, different author = the user's own skill; never record provenance."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", "shipped")
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "github", "github", "Mashie", "my own github skill")
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+
+    def test_same_named_skill_without_author_stays_local(self, tmp_path):
+        """No author on the local copy is not enough evidence to claim bundled provenance."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", "shipped")
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "category" / "github", "github", None, "hand written")
+
+        with self._patches(bundled, skills_dir, manifest_file):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["baselined"] == []
+        assert "github" not in manifest
+
+    def test_opted_out_profile_backfills_provenance_without_seeding(self, tmp_path):
+        """An opted-out profile never runs the seeding loop. Bundled copies already on disk
+        must still get their provenance recorded, and nothing may be copied or overwritten."""
+        bundled = tmp_path / "bundled_skills"
+        self._write_skill(bundled / "hermes-agent", "hermes-agent", "Hermes Agent", "essential")
+        self._write_skill(bundled / "category" / "github", "github", "Hermes Agent", "shipped")
+        skills_dir = tmp_path / "user_skills"
+        manifest_file = skills_dir / ".bundled_manifest"
+        self._write_skill(skills_dir / "hermes-agent", "hermes-agent", "Hermes Agent", "my local edits")
+        self._write_skill(skills_dir / "category" / "github", "github", "Hermes Agent", "older revision")
+        (tmp_path / ".no-bundled-skills").write_text("opted out\n", encoding="utf-8")
+
+        with self._patches(bundled, skills_dir, manifest_file), \
+                patch("tools.skills_sync._hermes_home", return_value=tmp_path):
+            result = sync_skills(quiet=True)
+            manifest = _read_manifest()
+
+        assert result["skipped_opt_out"] is True
+        assert "github" in result["baselined"]
+        assert "github" in manifest
+        # Nothing was seeded or overwritten.
+        assert "my local edits" in (skills_dir / "hermes-agent" / "SKILL.md").read_text(encoding="utf-8")
+        assert "older revision" in (skills_dir / "category" / "github" / "SKILL.md").read_text(encoding="utf-8")
+
     def test_suppressed_builtin_not_reseeded(self, tmp_path):
         """A curator-pruned built-in in the suppression list must NOT be
         re-copied on sync — that's what makes the prune durable across updates.

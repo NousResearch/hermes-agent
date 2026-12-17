@@ -134,13 +134,27 @@ def _dir_has_any_entry(directory: Path) -> bool:
     return False
 
 
+def _empty_result() -> dict:
+    """Counts plus the per-entry detail a run needs to be auditable from its output alone."""
+    return {
+        "scanned": 0,
+        "deleted_orphan": 0,
+        "deleted_stale": 0,
+        "errors": 0,
+        "skipped": 0,
+        "bytes_freed": 0,
+        "error_details": [],
+        "skipped_details": [],
+    }
+
+
 def prune_checkpoints(
     retention_days: int = 7,
     delete_orphans: bool = True,
     checkpoint_base: Optional[Path] = None,
     max_total_size_mb: int = 0,
     orphan_allowlist: Optional[set] = None,
-) -> dict[str, int]:
+) -> dict:
     """Delete stale/orphan checkpoints and reclaim store space.
 
     A project entry is deleted when either:
@@ -168,18 +182,13 @@ def prune_checkpoints(
     also deleted.
 
     Returns a dict with counts ``{"scanned", "deleted_orphan",
-    "deleted_stale", "errors", "bytes_freed"}``.
+    "deleted_stale", "errors", "skipped", "bytes_freed"}`` plus detail
+    lists ``error_details`` / ``skipped_details`` naming every counted entry.
 
     Never raises — maintenance must never block interactive startup.
     """
     base = checkpoint_base or _resolve_checkpoint_base()
-    result = {
-        "scanned": 0,
-        "deleted_orphan": 0,
-        "deleted_stale": 0,
-        "errors": 0,
-        "bytes_freed": 0,
-    }
+    result = _empty_result()
     if not base.exists():
         return result
 
@@ -190,14 +199,48 @@ def prune_checkpoints(
             return _prune_checkpoints(base, result, retention_days, delete_orphans, max_total_size_mb, orphan_allowlist)
     except (PruneError, OSError) as exc:
         result["errors"] += 1
+        result["error_details"].append(f"store {base}: maintenance stopped — {exc}")
         logger.warning("Checkpoint maintenance stopped: %s", exc)
         return result
 
 
+def _run_size_cap_round(store: Path, base: Path, result: dict, max_total_size_mb: int) -> None:
+    """Reclaim deleted refs, report ref-less project ledgers, and enforce the store size cap."""
+    from agent.checkpoints.pruning import Pruner, PruneError
+
+    pruner = Pruner(_run_git, store, str(base), _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
+    try:
+        if result["deleted_orphan"] + result["deleted_stale"] or pruner.gc_pending():
+            pruner.reclaim()
+        live_refs = set(pruner.live_refs())
+        for meta in _list_projects(store):
+            dir_hash = meta.get("_hash") or ""
+            if dir_hash and _ref_name(dir_hash) not in live_refs:
+                result["skipped"] += 1
+                result["skipped_details"].append(
+                    f"{dir_hash} {meta.get('workdir') or '(unknown)'}: project ledger has no ref "
+                    "(no snapshots to trim; workdir left as-is)")
+        if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
+            result["errors"] += 1
+            result["error_details"].append(
+                f"size cap: store {_dir_size_bytes(store) / (1024 * 1024):.1f} MB is over the "
+                f"{max_total_size_mb} MB cap and every project already keeps only its newest "
+                "snapshot (minimum history retained); raise checkpoints.max_total_size_mb or "
+                "clear history to go lower")
+            logger.warning("Checkpoint store remains over its size cap; minimum history retained")
+    except (PruneError, OSError) as exc:
+        result["errors"] += 1
+        result["error_details"].append(f"size-cap round stopped: {exc}")
+        logger.warning("Checkpoint pruning stopped: %s", exc)
+    for entry in pruner.skipped:
+        result["skipped"] += 1
+        result["skipped_details"].append(f"{entry['ref']}: skipped — {entry['reason']}")
+
+
 def _prune_checkpoints(
-    base: Path, result: dict[str, int], retention_days: int, delete_orphans: bool,
+    base: Path, result: dict, retention_days: int, delete_orphans: bool,
     max_total_size_mb: int, orphan_allowlist: Optional[set],
-) -> dict[str, int]:
+) -> dict:
     size_before = _dir_size_bytes(base)
 
     # --- Legacy pre-v2 per-project shadow repos (kept directly under base) ---
@@ -230,6 +273,7 @@ def _prune_checkpoints(
                 result["deleted_stale"] += 1
             except OSError as exc:
                 result["errors"] += 1
+                result["error_details"].append(f"legacy archive {child.name}: delete failed — {exc}")
                 logger.warning("Failed to delete legacy archive %s: %s", child, exc)
 
     # Pre-v2 per-project shadow repos.  Scanned via the same helper
@@ -279,6 +323,7 @@ def _prune_checkpoints(
                 result["deleted_stale"] += 1
         except OSError as exc:
             result["errors"] += 1
+            result["error_details"].append(f"pre-v2 repo {child}: delete failed — {exc}")
             logger.warning("Failed to prune checkpoint repo %s: %s", child.name, exc)
 
     # --- v2 shared store: per-project ref pruning via metadata ---
@@ -323,6 +368,8 @@ def _prune_checkpoints(
             ref = _ref_name(dir_hash)
             if not _delete_ref(store, ref):
                 result["errors"] += 1
+                result["error_details"].append(
+                    f"{dir_hash} {workdir or '(unknown)'}: could not delete ref {ref} — {reason} prune stopped")
                 return result
             # Drop per-project index and metadata.
             try:
@@ -342,18 +389,7 @@ def _prune_checkpoints(
             else:
                 result["deleted_stale"] += 1
 
-        from agent.checkpoints.pruning import Pruner, PruneError
-
-        pruner = Pruner(_run_git, store, str(base), _GIT_TIMEOUT, _dir_size_bytes, _REFS_PREFIX)
-        try:
-            if result["deleted_orphan"] + result["deleted_stale"] or pruner.gc_pending():
-                pruner.reclaim()
-            if not pruner.enforce_size(max_total_size_mb * 1024 * 1024):
-                result["errors"] += 1
-                logger.warning("Checkpoint store remains over its size cap; minimum history retained")
-        except (PruneError, OSError) as exc:
-            result["errors"] += 1
-            logger.warning("Checkpoint pruning stopped: %s", exc)
+        _run_size_cap_round(store, base, result, max_total_size_mb)
 
     size_after = _dir_size_bytes(base)
     delta = size_before - size_after
@@ -382,10 +418,7 @@ def maybe_auto_prune_checkpoints(
 
     try:
         if not base.exists():
-            out["result"] = {
-                "scanned": 0, "deleted_orphan": 0, "deleted_stale": 0,
-                "errors": 0, "bytes_freed": 0,
-            }
+            out["result"] = _empty_result()
             return out
 
         marker = base / _PRUNE_MARKER_NAME

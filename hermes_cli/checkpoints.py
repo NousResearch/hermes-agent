@@ -112,8 +112,14 @@ def cmd_prune(args: argparse.Namespace) -> int:
     print(f"Scanned:         {result['scanned']}")
     print(f"Deleted orphan:  {result['deleted_orphan']}")
     print(f"Deleted stale:   {result['deleted_stale']}")
+    if result.get("skipped"):
+        print(f"Skipped:         {result['skipped']}")
     print(f"Errors:          {result['errors']}")
     print(f"Bytes reclaimed: {_fmt_bytes(result['bytes_freed'])}")
+    for line in result.get("skipped_details") or ():
+        print(f"  skipped: {line}")
+    for line in result.get("error_details") or ():
+        print(f"  error:   {line}")
     return 0
 
 

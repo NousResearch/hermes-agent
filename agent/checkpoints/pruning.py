@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 from typing import Callable
@@ -44,6 +44,10 @@ class Pruner:
     timeout: int
     dir_size: Callable[[Path], int]
     refs_prefix: str
+    # Refs a cap round walked past because they vanished before it read them, as
+    # ``{"ref": ..., "reason": ...}``. A project ledger that outlives its ref must not
+    # abort the round and pin every other project's history; callers report these.
+    skipped: list[dict[str, str]] = field(default_factory=list)
 
     def _git(self, args: list[str], **kwargs) -> str:
         ok, output, error = self.run_git(args, self.store, self.cwd, **kwargs)
@@ -78,6 +82,27 @@ class Pruner:
         if not commits:
             raise PruneError(f"checkpoint ref has no readable history: {ref}")
         return commits
+
+    def live_refs(self) -> list[str]:
+        """The refs that exist in the store right now, in Git's order."""
+        return [r for r in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines() if r.strip()]
+
+    def _commits_or_skip(self, ref: str) -> list[str]:
+        """``_commits`` for the rounds that walk every project.
+
+        A ref can disappear between the listing and the read: a project ledger whose ref
+        was deleted while its workdir stayed alive. One such ledger must not abort the
+        round — the remaining projects would then never be trimmed and the size cap would
+        silently stop converging. Only a ref that is *gone* is skipped; a ref that still
+        exists but cannot be read is a real Git failure and propagates.
+        """
+        try:
+            return self._commits(ref)
+        except PruneError:
+            if ref in self.live_refs():
+                raise
+            self.skipped.append({"ref": ref, "reason": "ref no longer exists in the store"})
+            return []
 
     def _rewrite(self, ref: str, original: list[str], keep: list[str], *, gc: bool) -> None:
         parent = None
@@ -118,8 +143,8 @@ class Pruner:
         if cap_bytes <= 0 or self.gc_pending() or self.dir_size(self.store) <= cap_bytes:
             return False
         changed = False
-        for ref in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines():
-            commits = self._commits(ref)
+        for ref in self.live_refs():
+            commits = self._commits_or_skip(ref)
             if len(commits) > 1:
                 self._rewrite(ref, commits, commits[1:], gc=False)
                 changed = True
@@ -133,13 +158,13 @@ class Pruner:
         self.reclaim()
         if self.dir_size(self.store) <= cap_bytes:
             return True
-        refs = self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines()
+        refs = self.live_refs()
         # Keep the existing round-robin policy, remeasure after EACH rewrite.
         # Twenty rounds bound maintenance when many large histories remain.
         for _ in range(20):
             changed = False
             for ref in refs:
-                commits = self._commits(ref)
+                commits = self._commits_or_skip(ref)
                 if len(commits) <= 1:
                     continue
                 self._rewrite(ref, commits, commits[1:], gc=True)

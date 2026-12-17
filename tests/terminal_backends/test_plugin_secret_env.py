@@ -127,3 +127,15 @@ def test_retry_incomplete_plugin_scan(isolated_home, monkeypatch):
         local._filter_secret_env({PLUGIN_SECRETS[0]: VALUE, "OTHER_KEY": VALUE}, out, unwrap_force=False)
         assert out == expected
     assert reads == 2
+
+
+def test_plugin_editor_and_discovery_secret_names(isolated_home, monkeypatch):
+    home = isolated_home / "hermes"
+    _install_plugin(home, "plugin.yml")
+    (home / "plugins" / "example-plugin" / "plugin.json").write_text(
+        '{"name":"example-plugin","extensions":{"com.nousresearch.hermes":{"config_schema":'
+        '{"token":{"type":"secret","env":"EDITOR_TOKEN"}}}}}', encoding="utf-8",
+    )
+    monkeypatch.setenv("EDITOR_TOKEN", VALUE)
+    names = ["EDITOR_TOKEN", *PLUGIN_SECRETS, *KEPT]
+    assert observe_child(local._sanitize_subprocess_env(dict(os.environ)), names) == {"EDITOR_TOKEN": None, **EXPECTED}

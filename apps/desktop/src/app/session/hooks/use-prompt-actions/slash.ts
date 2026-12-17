@@ -334,6 +334,12 @@ function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmen
   return { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish, returnUnsent }
 }
 
+// An explicitly addressed tile must never inherit the focused chat's stored ID.
+function slashStoredId(options: SlashCommandOptions | undefined, focusedId: string | null) {
+  return options?.storedSessionId ??
+    (options?.sessionId ? ($sessionStates.get()[options.sessionId]?.storedSessionId ?? null) : focusedId)
+}
+
 export function useSlashCommand(deps: SlashCommandDeps) {
   const {
     activeSessionIdRef,
@@ -372,11 +378,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
       let submitted = true
 
-      const initialStoredId =
-        options?.storedSessionId ??
-        (options?.sessionId
-          ? ($sessionStates.get()[options.sessionId]?.storedSessionId ?? null)
-          : (initialRoutedId ?? initialSelectedId))
+      const initialStoredId = slashStoredId(options, initialRoutedId ?? initialSelectedId)
 
       let destination =
         options?.destination ?? captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway)

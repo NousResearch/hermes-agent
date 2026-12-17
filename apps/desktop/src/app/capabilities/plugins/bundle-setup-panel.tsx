@@ -10,7 +10,14 @@ import { Pill } from '../../settings/primitives'
 import { connectorSetupRoute } from '../connectors/data/deep-link'
 import { useHostedConnectors } from '../connectors/data/queries'
 
-import { type BundleNeed, bundleNeeds, type BundleNeedState, type HostedAppsView, openNeeds } from './bundle-setup'
+import {
+  type BundleNeed,
+  bundleNeeds,
+  type BundleNeedState,
+  declaresNeeds,
+  type HostedAppsView,
+  openNeeds
+} from './bundle-setup'
 
 type Row = Pick<AgentPluginRow, 'connectors' | 'servers'>
 
@@ -26,7 +33,11 @@ const NO_APPS: HostedAppsView = { phase: 'ready', rows: [] }
 
 /** The setup checklist for one installed plugin. Apps a skill declares read the agent's own account
  *  state (the Connections page's join), so an app connected once is never asked for again. */
-export function BundleSetupPanel({ row, scope }: { row: Row; scope: ProfileScope }) {
+export function BundleSetupPanel({ row, scope }: { row: null | Row | undefined; scope: ProfileScope }) {
+  if (!row || !declaresNeeds(row)) {
+    return null
+  }
+
   const declaresApps = (row.connectors ?? []).some(ref => ref.basis === 'declared')
 
   return declaresApps ? (

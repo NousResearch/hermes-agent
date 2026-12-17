@@ -1668,11 +1668,7 @@ def _resolve_active_provider(config, model_cfg, effective_provider, custom_provi
 
 def _pick_provider(config, active, provider_labels, custom_provider_map):
     """Provider picker (+ group member sub-picker) -> concrete slug, or None on cancel."""
-    # Group rows drill into a member sub-picker that resolves back to a
-    # concrete slug, so the flow dispatch is unchanged.
-    ordered, default_idx = _build_provider_picker_rows(
-        config, active, provider_labels, custom_provider_map
-    )
+    ordered, default_idx = _build_provider_picker_rows(config, active, provider_labels, custom_provider_map)
     provider_idx = _prompt_provider_choice(
         [label for _, label, _ in ordered],
         default=default_idx,
@@ -1733,6 +1729,9 @@ def select_provider_and_model(args=None):
     if selected_provider is None:
         print("No change.")
         return
+    if selected_provider == "accounts":
+        from hermes_cli.model_accounts import menu
+        return menu(active)
     if selected_provider == "aux-config":
         _aux_config_menu()
         return

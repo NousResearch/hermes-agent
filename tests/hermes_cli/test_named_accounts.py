@@ -196,3 +196,21 @@ def test_delegation_schema_no_private_labels(rows, monkeypatch):
     monkeypatch.setattr(config, "_load_config", lambda: {"allowed_accounts": {"openrouter": ["row1"]}})
     fields = _build_dynamic_schema_overrides()["parameters"]["properties"]["tasks"]["items"]["properties"]
     assert "account" in fields and "Private label" not in repr(fields) and "fixture-key" not in repr(fields)
+
+def test_model_accounts_cli_and_slash(rows, capsys):
+    import argparse
+    from hermes_cli.subcommands.model import build_model_parser
+    from hermes_cli.cli_model_switch_mixin import CLIModelSwitchMixin
+    parser = argparse.ArgumentParser()
+    build_model_parser(parser.add_subparsers(), cmd_model=lambda _: pytest.fail("ordinary model picker"))
+    args = parser.parse_args(["model", "accounts", "openrouter", "rename", "row1", "Work Plan"])
+    args.func(args)
+    cli = CLIModelSwitchMixin()
+    cli.provider = "openrouter"
+    cli._handle_model_switch('/model accounts openrouter use "Work Plan"')
+    assert accounts.default_id("openrouter") == "row1"
+    cli._handle_model_switch('/model accounts')
+    output = capsys.readouterr().out
+    assert "Work Plan" in output and "row1" in output and "fixture-key" not in output
+    cli._handle_model_switch('/model accounts openrouter use auto')
+    assert accounts.default_id("openrouter") is None

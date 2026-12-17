@@ -1049,6 +1049,9 @@ class CLIModelSwitchMixin:
         from hermes_cli.model_switch import parse_model_switch_args, resolve_persist_behavior
 
         parts = cmd_original.split(None, 1)  # split off '/model'
+        if len(parts) > 1 and parts[1].split()[:1] == ["accounts"]:
+            from hermes_cli.model_accounts import slash
+            return slash(self, parts[1])
         if (runtime_args := runtime_flag_args(parts[1] if len(parts) > 1 else "")) is not None:
             return self._handle_codex_runtime(f"/model {runtime_args}".strip())
         request = parse_model_switch_args(parts[1].strip() if len(parts) > 1 else "")

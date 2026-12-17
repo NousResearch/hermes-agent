@@ -375,7 +375,8 @@ async def model_accounts(provider: str, profile: Optional[str] = None):
             from hermes_cli.auth import PROVIDER_REGISTRY
             config = PROVIDER_REGISTRY.get(provider)
             return {"accounts": list_accounts(provider), "pinned": bool(default_id(provider)),
-                    "keys": provider.startswith("custom:") or getattr(config, "auth_type", None) == "api_key"}
+                    "keys": provider in {"openrouter", "openai"} or provider.startswith("custom:")
+                    or getattr(config, "auth_type", None) == "api_key"}
         except AccountError as exc:
             raise HTTPException(400, "Cannot list accounts for this provider") from exc
 

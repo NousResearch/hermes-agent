@@ -110,6 +110,33 @@ function useCurrentRowHighlight(
   return [moved ?? (row ? `${row.slug}:${current.model}` : ''), setMoved]
 }
 
+function PickerAccounts({
+  open,
+  providers,
+  highlight,
+  current,
+  owner,
+  close
+}: {
+  open: boolean
+  providers: readonly ModelOptionProvider[]
+  highlight: string
+  current: string
+  owner: ReturnType<typeof modelSetupOwner>
+  close: () => void
+}) {
+  const provider = providers.find(p => highlight.startsWith(`${p.slug}:`))?.slug || current
+  const scope = owner.connectionId === undefined ? owner.profile : owner
+  if (!open || !provider) return null
+  const add = () => {
+    startManualProviderOAuth(provider, scope, 'new')
+    close()
+  }
+  return (
+    <ProviderAccounts provider={provider} profile={scope} addLogin={provider === 'openai-codex' ? add : undefined} />
+  )
+}
+
 export function ModelPickerDialog({
   open,
   onOpenChange,
@@ -213,10 +240,6 @@ export function ModelPickerDialog({
     provider: optionsProvider || currentProvider
   })
 
-  const accountProvider =
-    providers.find(p => highlight.startsWith(`${p.slug}:`))?.slug || optionsProvider || currentProvider
-  const accountOwner = modelSetupOwner(ownerConnectionId, profile, setupProfile)
-  const accountScope = ownerConnectionId === undefined ? accountOwner.profile : accountOwner
   const error = modelOptions.error
     ? modelOptions.error instanceof Error
       ? modelOptions.error.message
@@ -269,20 +292,14 @@ export function ModelPickerDialog({
             {optionsProvider || currentProvider ? ` · ${optionsProvider || currentProvider}` : ''}
           </DialogDescription>
         </DialogHeader>
-        {open && accountProvider && (
-          <ProviderAccounts
-            provider={accountProvider}
-            profile={accountScope}
-            addLogin={
-              accountProvider === 'openai-codex'
-                ? () => {
-                    startManualProviderOAuth(accountProvider, accountScope, 'new')
-                    onOpenChange(false)
-                  }
-                : undefined
-            }
-          />
-        )}
+        <PickerAccounts
+          open={open}
+          providers={providers}
+          highlight={highlight}
+          current={currentProvider}
+          owner={modelSetupOwner(ownerConnectionId, profile, setupProfile)}
+          close={() => onOpenChange(false)}
+        />
 
         <Command className="rounded-none bg-card" onValueChange={setHighlight} shouldFilter={false} value={highlight}>
           <CommandInput

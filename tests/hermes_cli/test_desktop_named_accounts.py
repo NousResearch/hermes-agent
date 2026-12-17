@@ -13,6 +13,7 @@ def test_desktop_account_roundtrip(_isolate_hermes_home):
                                                         "label": label}).status_code == 200
     result = client.get(path)
     assert result.status_code == 200 and "fixture-" not in result.text
+    assert result.json()["keys"]
     row = next(x for x in result.json()["accounts"] if x["label"] == "Work")
     for update in ({"account": row["id"], "label": "Team"}, {"account": row["id"]}):
         assert client.post(path, json=update).status_code == 200

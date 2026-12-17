@@ -3462,6 +3462,20 @@ checkpoints:
 
 ## Named provider accounts
 
+In `hermes model`, choose **Manage provider accounts and API keys**, then enter a provider ID (Enter keeps the current one). Use the arrow keys to select a named account or Auto, add a key, sign in, or rename a row. In the classic CLI, `/model accounts` lists the current provider. For example:
+
+```text
+/model accounts openrouter list
+/model accounts openrouter add-key Work
+/model accounts openrouter use Work
+/model accounts openrouter rename Work "Work Plan"
+/model accounts openrouter use auto
+```
+
+Use `hermes model accounts openai-codex add-login Personal` for a subscription login. The same commands work with `hermes model accounts` instead of `/model accounts`. Only enter secrets at the separate masked prompt. If the interface does not own the terminal, link credentials with `hermes model` instead. These are profile defaults for new sessions, not a live change to a running request.
+
+In Desktop, highlight a model in the picker. The account selector above search shows the provider, account name and ID. Pick a name to make it the default or rename it. **Add key** stores a separate credential for key providers; **Add login** starts a separate Codex device login. Choose a different browser identity to avoid revoking an existing grant. Reopen the picker after signing in.
+
 A profile can keep several credentials for one provider. For example, add separate OpenRouter keys for personal and work requests. Enter keys at the masked prompt, not in chat or shell history:
 
 ```bash

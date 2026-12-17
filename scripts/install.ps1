@@ -6,6 +6,11 @@
 #   -NonInteractive       skip stages that need input
 #   -SkipSetup            deprecated alias for -NonInteractive
 #   -IncludeDesktop       add the desktop build stage
+#   -InstallGatewayService  run Hermes in the background at login, so routines
+#                         and phone connections work without opening Hermes
+#                         (best effort, also with -NonInteractive)
+#   -NoGatewayService     do not install the background service; the choice
+#                         is saved
 #   -ProtocolVersion      print the stage protocol version
 #   -SkipBrowser          do not install the browser (Chromium); remembered by
 #                         later installs and `hermes update`, undone by
@@ -36,6 +41,11 @@ param(
     [switch]$SkipSetup,
     [switch]$Json,
     [switch]$IncludeDesktop,
+    # Hermes-Setup's "Run Hermes in the background at login" box: -InstallGatewayService
+    # installs the login service best-effort even with -NonInteractive; -NoGatewayService
+    # records the opt-out. Neither: the gateway stage asks (interactive runs only).
+    [switch]$InstallGatewayService,
+    [switch]$NoGatewayService,
     # Same opt-out as install.sh --skip-browser: PM records it, so later
     # installs and `hermes update` keep the browser off until
     # `hermes pm install chromium` opts back in.
@@ -95,17 +105,17 @@ $script:UvPinFiles = @{
     }
 }
 
-$script:GitPinVersion = "2.53.0+3"
+$script:GitPinVersion = "2.56.1+1"
 $script:GitPinFiles = @{
     "win32-x64" = @{
-        Url    = "https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.3/PortableGit-2.53.0.3-64-bit.7z.exe"
-        MirrorUrl = "https://hermes-assets.nousresearch.com/upstream/sha256/b365da794b1d2225eb24d5f5e09ef7792cfd5fa26c3a3586210280c80dff3a2a"
-        Sha256 = "b365da794b1d2225eb24d5f5e09ef7792cfd5fa26c3a3586210280c80dff3a2a"
+        Url    = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/PortableGit-2.56.1-64-bit.7z.exe"
+        MirrorUrl = "https://hermes-assets.nousresearch.com/upstream/sha256/9dd04a608ceb5f6ab32a73709e0ecb159d211da71b697c45ff81f6dd0c6b49c7"
+        Sha256 = "9dd04a608ceb5f6ab32a73709e0ecb159d211da71b697c45ff81f6dd0c6b49c7"
     }
     "win32-arm64" = @{
-        Url    = "https://github.com/git-for-windows/git/releases/download/v2.53.0.windows.3/PortableGit-2.53.0.3-arm64.7z.exe"
-        MirrorUrl = "https://hermes-assets.nousresearch.com/upstream/sha256/0db54010054c01f35501cf69e1e32d3710138ecb934d188bd77093afed24300e"
-        Sha256 = "0db54010054c01f35501cf69e1e32d3710138ecb934d188bd77093afed24300e"
+        Url    = "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.1/PortableGit-2.56.1-arm64.7z.exe"
+        MirrorUrl = "https://hermes-assets.nousresearch.com/upstream/sha256/0dca0d9f760924a7e6752235d7dd6eb1a9b508ee714b6ed15d89252e5a58c5c9"
+        Sha256 = "0dca0d9f760924a7e6752235d7dd6eb1a9b508ee714b6ed15d89252e5a58c5c9"
     }
 }
 # --- END GENERATED: bootstrap pins ---
@@ -562,7 +572,12 @@ function Test-PinnedGitHttpsReady([string]$GitExe) {
     if (-not (Test-Path -LiteralPath $GitExe)) { return $false }
     $global:LASTEXITCODE = 0
     try {
-        $exec = Invoke-Native { & $GitExe --exec-path 2>$null }
+        # git writes --exec-path as UTF-8, and Windows PowerShell 5.1 decodes a captured native
+        # stdout with the console code page: an install under a profile name with an accent or a
+        # non-Latin character came back as mojibake, Test-Path failed, and every repair
+        # re-extracted the pinned tree and then refused it (git_extract_failed). Same seam as
+        # `uv python find` below.
+        $exec = Invoke-Native -Utf8Output { & $GitExe --exec-path 2>$null }
     } catch {
         return $false
     }
@@ -1018,6 +1033,40 @@ function Confirm-StableUnreachable([string]$What) {
     Fail "$What$(Get-NativeDetail). Rerun the installer to retry, or pass -Channel main to install main's tip" git_fetch_failed
 }
 
+# Variables that point git at a repository other than the -C directory it is given.
+$script:GitLocationEnv = @('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE',
+    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE')
+
+function Invoke-WithoutGitLocationEnv([scriptblock]$Body) {
+    # An inherited GIT_DIR/GIT_WORK_TREE (a dotfiles alias, a git hook) retargets every
+    # `git -C $InstallDir` at the user's other repo, and a rerun's stash/reset would act on it
+    # (#146032). Restored afterwards: under iex this is the user's own session.
+    $saved = @{}
+    foreach ($name in $script:GitLocationEnv) {
+        $saved[$name] = [Environment]::GetEnvironmentVariable($name, 'Process')
+        # Not SetEnvironmentVariable($name, $null): PowerShell passes $null as '', which .NET 9+
+        # (pwsh 7.5+) stores as an empty variable, and git reads GIT_DIR= as a path.
+        Remove-Item -LiteralPath "Env:$name" -ErrorAction SilentlyContinue
+    }
+    try { & $Body } finally {
+        foreach ($name in $saved.Keys) { if ($null -ne $saved[$name]) { Set-Item -LiteralPath "Env:$name" -Value $saved[$name] } }
+    }
+}
+
+function Get-RealDirectoryPath([string]$Path) {
+    # $Path as a full path without a trailing separator (Split-Path -Parent of 'x\' is 'x'), with
+    # a junction/symlink at its last component followed. A linked ancestor needs no resolving:
+    # git resolves the ceiling entry itself.
+    $real = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path).TrimEnd('\', '/')
+    for ($hop = 0; $hop -lt 8; $hop++) {
+        $item = Get-Item -LiteralPath $real -Force -ErrorAction SilentlyContinue
+        $target = if ($item -and $item.LinkType) { @($item.Target)[0] }
+        if (-not $target) { break }
+        $real = [IO.Path]::GetFullPath([IO.Path]::Combine((Split-Path -Parent $real), $target)).TrimEnd('\', '/')
+    }
+    return $real
+}
+
 function Stage-Repository {
     $pinned = $false
     # Not $channel: variables are case-insensitive, and the helpers below read the -Channel
@@ -1041,9 +1090,19 @@ function Stage-Repository {
     # rejects outright (empty HEAD, a gitdir: file pointing nowhere), where
     # `hermes update` cannot fetch. Move it aside -- never delete it, it may
     # hold something the user wants -- and clone fresh below.
+    # A .git git cannot read makes it search the parent directories, and a
+    # git-managed home would pass the probe and get the stash/reset below
+    # (#146032): the ceiling keeps the probe to $InstallDir's own .git.
     if (Test-Path (Join-Path $InstallDir ".git")) {
-        Invoke-Native { git -C $InstallDir rev-parse --verify HEAD 2>$null } | Out-Null
-        if ($LASTEXITCODE) {
+        $ceiling = $env:GIT_CEILING_DIRECTORIES
+        # git compares the ceiling with the real path of the directory it probes, so a junction
+        # or symlinked $InstallDir needs its target's parent, not the link's.
+        $env:GIT_CEILING_DIRECTORIES = Split-Path -Parent (Get-RealDirectoryPath $InstallDir)
+        try {
+            Invoke-Native { git -C $InstallDir rev-parse --verify HEAD 2>$null } | Out-Null
+            $unusable = $LASTEXITCODE
+        } finally { $env:GIT_CEILING_DIRECTORIES = $ceiling }
+        if ($unusable) {
             $broken = "$InstallDir.broken-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
             Write-Warn "$InstallDir is not a usable git checkout (interrupted clone or damaged .git); moving it aside to $broken"
             Move-Item -LiteralPath $InstallDir -Destination $broken
@@ -1483,12 +1542,43 @@ function Invoke-InstalledHermes([string[]]$CommandArgs) {
     }
 }
 
+function Save-GatewayDecline {
+    try { Invoke-InstalledHermes @('gateway', 'install', '--decline') }
+    catch { $script:FailureClass = ""; Write-Warn "could not save the gateway service choice: $_" }
+}
+
+function Test-GatewayServiceEnabled {
+    # `gateway service-status --json` is read-only; any failure reads as "not enabled".
+    try {
+        $runtimeHelper = Join-Path $InstallDir 'scripts/desktop-update/runtime.ps1'
+        . ([ScriptBlock]::Create([IO.File]::ReadAllText($runtimeHelper)))
+        $runtimeCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallDir)
+        $runtimeArgs = @($runtimeCommand | Select-Object -Skip 1) + @('gateway', 'service-status', '--json')
+        $out = & $runtimeCommand[0] @runtimeArgs 2>$null | Out-String
+        return [bool](($out | ConvertFrom-Json).enabled)
+    } catch { return $false }
+}
+
 function Stage-Setup {
     if ($NonInteractive) { return }
+    # Save -NoGatewayService before setup runs, so setup never asks about the service.
+    if ($NoGatewayService) { Save-GatewayDecline }
     Invoke-InstalledHermes @('setup')
 }
 
 function Stage-Gateway {
+    if ($NoGatewayService) { Save-GatewayDecline; return }
+    if ($InstallGatewayService) {
+        # Best effort: a host that cannot run a login service must not fail the install. The
+        # frame's reason tells Hermes-Setup that login start did not turn on.
+        try { Invoke-InstalledHermes @('gateway', 'install', '--if-missing', '--start-on-login', '--no-start-now') }
+        catch { $script:FailureClass = ""; Write-Warn "gateway service install failed: $_" }
+        if (-not (Test-GatewayServiceEnabled)) {
+            $script:StageReason = "gateway service not enabled"
+            Write-Warn "gateway service not installed; run 'hermes gateway install' later"
+        }
+        return
+    }
     if ($NonInteractive) { return }
     # Setup installs the service when it handles the gateway; ask only if it did not.
     Invoke-InstalledHermes @('gateway', 'install', '--if-missing')
@@ -1631,7 +1721,7 @@ function New-DesktopShortcuts {
 function Invoke-StageByName([string]$name) {
     switch ($name) {
         "prerequisites" { Stage-Prerequisites }
-        "repository" { Stage-Repository }
+        "repository" { Invoke-WithoutGitLocationEnv { Stage-Repository } }
         "venv" { Stage-Venv }
         "python-deps" { Stage-PythonDeps }
         "products" { Stage-Products }
@@ -1639,7 +1729,7 @@ function Invoke-StageByName([string]$name) {
         "setup" { Stage-Setup }
         "gateway" { Stage-Gateway }
         "desktop" { Stage-Desktop }
-        "complete" { Stage-Complete }
+        "complete" { Invoke-WithoutGitLocationEnv { Stage-Complete } }
         default { Write-Error "unknown stage: $name"; exit 2 }
     }
 }
@@ -1693,13 +1783,15 @@ if ($Stage) {
     }
     $stageDef = $Stages | Where-Object { $_.name -eq $Stage } | Select-Object -First 1
     $needsInput = $stageDef -and $stageDef.needs_user_input
+    # An explicit gateway-service choice needs no input, so it runs under -NonInteractive too.
+    if ($Stage -eq "gateway" -and ($InstallGatewayService -or $NoGatewayService)) { $needsInput = $false }
     if ($NonInteractive -and $needsInput) {
         if ($Json) { Emit-Frame $true $Stage $true "needs user input" }
         exit 0
     }
     try {
         Invoke-StageByName $Stage
-        if ($Json) { Emit-Frame $true $Stage $false }
+        if ($Json) { Emit-Frame $true $Stage $false $script:StageReason }
         exit 0
     } catch {
         Write-Err "$_"

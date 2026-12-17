@@ -156,7 +156,7 @@ class _Registry:
 
 
 _REGISTRY = _Registry()
-from tools.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
+from agent.daemon_pool import DaemonThreadPoolExecutor as _DaemonExecutor  # daemon: a wedged child never blocks exit
 _EXECUTOR = _DaemonExecutor(max_workers=8, thread_name_prefix="hermes-lifecycle")
 _SECRET = secrets.token_bytes(32)
 _ACTIVE_PARENT_AGENT: contextvars.ContextVar[Any] = contextvars.ContextVar("hermes_subagent_lifecycle_parent", default=None)
@@ -289,10 +289,8 @@ class SubagentLifecycleService:
             if request.correlation_id and correlation_key in _REGISTRY.correlations:
                 raise SubagentLifecycleError("Duplicate correlation_id for this parent session.")
         # Lazy: delegate construction stays internal, plugins never import private delegation helpers.
-        from tools.delegate_tool import (
-            _build_child_preserving_parent_tools, _credential_overrides, _load_config, _resolve_delegation_credentials,
-            DEFAULT_MAX_ITERATIONS,
-        )
+        from agent.subagents.spawn import _build_child_preserving_parent_tools, _credential_overrides
+        from agent.subagents.config import _get_max_iterations, _load_config, _resolve_delegation_credentials
         # Routing precedence: request.provider > delegation config > parent.
         routing_cfg = {"provider": request.provider, "model": request.model or ""} if request.provider is not None else _load_config()
         try:
@@ -302,7 +300,7 @@ class SubagentLifecycleService:
         child = _build_child_preserving_parent_tools(
             task_index=0, goal=request.goal, context=request.context,
             toolsets=list(request.allowed_toolsets) if request.allowed_toolsets else None,
-            model=request.model or creds["model"], max_iterations=DEFAULT_MAX_ITERATIONS,
+            model=request.model or creds["model"], max_iterations=_get_max_iterations(),
             task_count=1, parent_agent=parent, role=request.role, **_credential_overrides(creds, routing_cfg),
         )
         subagent_id = str(getattr(child, "_subagent_id", "") or "")
@@ -383,14 +381,15 @@ class SubagentLifecycleService:
         with _REGISTRY.lock:
             if record.result is not None:
                 return False
-        from tools.delegate_tool_registry import steer_subagent
+        from agent.subagents.registry import steer_subagent
         return steer_subagent(record.handle.subagent_id, text.strip())
 
     def _record(self, handle: SubagentHandle | Mapping[str, Any]) -> Optional[_Record]:
         """Registry record for a well-formed, capability-verified handle owned by the active parent."""
-        handle = _coerce_handle(handle)
-        if not _handle_is_well_formed(handle):
+        coerced = _coerce_handle(handle)
+        if coerced is None or not _handle_is_well_formed(coerced):
             return None
+        handle = coerced
         expected = self._capability(handle.subagent_id, handle.parent_session_id, handle.created_at)
         if not hmac.compare_digest(handle.capability, expected):
             return None
@@ -418,7 +417,7 @@ class SubagentLifecycleService:
                 record.state = SubagentState.RUNNING
             record.started_at = record.updated_at = time.time()
         try:
-            from tools.delegate_tool import _run_child_lifecycle
+            from agent.subagents.spawn import _run_child_lifecycle
             raw = _run_child_lifecycle(0, goal, record.agent, parent)
             is_dict = isinstance(raw, dict)
             raw = raw if is_dict else {}
@@ -442,7 +441,9 @@ class SubagentLifecycleService:
         result = dataclasses.replace(result, result_hash=hashlib.sha256(json.dumps(payload, sort_keys=True, default=str).encode()).hexdigest())
         with _REGISTRY.lock:
             record.agent, record.result, record.state = None, result, result.terminal_state
-            record.completed_at = record.updated_at = result.completed_at
+            record.completed_at = result.completed_at
+            if result.completed_at is not None:
+                record.updated_at = result.completed_at
 
     @staticmethod
     def _capability(subagent_id: str, parent_session_id: Optional[str], created_at: float) -> str:
@@ -463,7 +464,7 @@ class SubagentLifecycleService:
         if not request.allowed_toolsets:
             return
         # Plugin and registry-alias toolsets count as known, as they do for delegate_task.
-        from toolsets import validate_toolset
+        from tools.toolsets import validate_toolset
         unknown = {name for name in request.allowed_toolsets if not validate_toolset(name)}
         if unknown:
             raise SubagentLifecycleError(f"Unknown toolsets: {', '.join(sorted(unknown))}.")

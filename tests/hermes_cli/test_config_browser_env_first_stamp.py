@@ -49,7 +49,7 @@ def _first_save():
 
 def _runtime():
     """What the browser launcher resolves for the active home right now."""
-    from tools import browser_session_cloud as session
+    from browser import session_cloud as session
     session.reset_caches()
     return {"engine": session.get_browser_engine(), "headed": session.is_headed_mode(),
             "user_data_dir": session.user_data_dir()}
@@ -70,10 +70,10 @@ def test_boot_keeps_the_legacy_browser_settings(tmp_path, monkeypatch, case):
     assert _stamp(home) == _LATEST
 
 
-@pytest.mark.parametrize("case", ["missing", "unstamped"])
-def test_a_save_before_any_migration_keeps_the_legacy_browser_settings(tmp_path, monkeypatch, case):
-    """The first save stamps the current version, so no config step will ever see this home."""
-    home = _home(tmp_path, monkeypatch, _CONFIGS[case])
+@pytest.mark.parametrize("config_text", [None, "{}\n", "browser: {engine: auto}\n"], ids=["missing", "unstamped", "old-auto"])
+def test_a_save_before_any_migration_keeps_the_legacy_browser_settings(tmp_path, monkeypatch, config_text):
+    """An unrelated first save must adopt legacy settings even over an old materialised default."""
+    home = _home(tmp_path, monkeypatch, config_text)
     _first_save()
     assert _stamp(home) == _LATEST
     _boot()

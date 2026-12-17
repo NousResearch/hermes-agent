@@ -10,6 +10,7 @@ import threading
 
 from tests.gateway.fixtures.local_recovery_probe import Model, daemon, rpc, websocket
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 
 def test_restore_refuses_live_authority_without_changing_data(tmp_path):
@@ -32,7 +33,7 @@ def test_restore_refuses_live_authority_without_changing_data(tmp_path):
         'auxiliary': {'title_generation': {'enabled': False}},
         'platform_toolsets': {'cli': []},
     }))
-    env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+    env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
     env.update(HOME=str(user), USERPROFILE=str(user), HERMES_HOME=str(home), PYTHONPATH=str(root),
                OPENAI_API_KEY='loopback-only', OPENAI_BASE_URL=url)
 
@@ -92,23 +93,25 @@ def test_restore_refuses_live_authority_without_changing_data(tmp_path):
 def test_corrupt_epoch_refuses_profile_sweep_with_separate_recovery(tmp_path, monkeypatch, capsys):
     from hermes_cli import backup, update_cmd
     from hermes_cli.session_recovery import recover_session_database
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
     homes = [tmp_path / 'default', tmp_path / 'sibling']
     originals = {}
     snapshots = {}
     for home in homes:
         home.mkdir()
-        with SessionDB(db_path=home / 'state.db') as db:
-            db.create_session('retained', 'cli')
-            db.append_message('retained', 'user', 'snapshot transcript')
+        with open_persistence(profile_scope(home=home)) as store:
+            seed_session(store, 'retained', 'cli')
+            seed_messages(store, 'retained', {'role': 'user', 'content': 'snapshot transcript'})
         snapshot = backup.create_quick_snapshot(hermes_home=home)
         snapshots[home] = home / 'state-snapshots' / snapshot / 'state.db'
         (home / 'state.db').write_bytes(b'unreadable canonical runtime epoch')
         originals[home] = (home / 'state.db').read_bytes(), snapshots[home].read_bytes()
     monkeypatch.setattr(update_cmd, 'get_hermes_home', lambda: homes[0])
     monkeypatch.setattr(backup, '_sibling_profile_homes', lambda home: [('work', homes[1])])
-    update_cmd._verify_and_restore_state_dbs_post_update()
+    monkeypatch.setattr('hermes_cli.update_cmd_config._LAST_SIBLING_SNAPSHOTS', {'work': snapshots[homes[1]].parent.name})
+    update_cmd._verify_and_restore_state_dbs_post_update(snapshots[homes[0]].parent.name)
     output = capsys.readouterr().out
     for home in homes:
         assert ((home / 'state.db').read_bytes(), snapshots[home].read_bytes()) == originals[home]
@@ -150,20 +153,20 @@ def test_update_restore_excludes_startup_until_publication(tmp_path, monkeypatch
 
     # Pause only the actual database publication, with maintenance already held.
     arrived, release = threading.Event(), threading.Event()
-    from hermes_cli import backup_restore
-    publish = backup_restore._restore_db_pages
+    from persistence.sqlite.admin import _backup
+    publish = _backup._restore_db_pages
     def barrier(*args):
         arrived.set()
         assert release.wait(30)
         return publish(*args)
-    monkeypatch.setattr(backup_restore, '_restore_db_pages', barrier)
+    monkeypatch.setattr(_backup, '_restore_db_pages', barrier)
     results = []
     thread = threading.Thread(target=lambda: results.append(_restore_state_db_from_snapshot(destination, source)))
     thread.start()
     try:
         assert arrived.wait(20)
         root = Path(__file__).resolve().parents[2]
-        env = {k: os.environ[k] for k in ('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED') if k in os.environ}
+        env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
         env.update(HOME=str(tmp_path / 'user'), HERMES_HOME=str(home), PYTHONPATH=str(root))
         contender = subprocess.run([sys.executable, '-c',
             "import logging, runpy; logging.basicConfig(level=logging.INFO); runpy.run_module('gateway.run', run_name='__main__')"],

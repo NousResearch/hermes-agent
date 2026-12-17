@@ -293,12 +293,18 @@ update_committed_after_exit() { # -> 0 iff this run's receipt shows the commit p
   local root="$HERMES_HOME" f outcome
   # hermes_constants.get_default_hermes_root: a <root>/profiles/<name> home files under <root>
   [ "$(basename "$(dirname "$root")")" != profiles ] || root="$(dirname "$(dirname "$root")")"
-  f="$root/logs/update_receipts/latest.json"
-  [ -f "$f" ] && [ -n "$UPDATE_CORRELATION" ] || return 1
-  [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || return 1
-  [ -n "$(receipt_json_field "$f" finished_at)" ] || return 1
-  outcome="$(receipt_json_field "$f" outcome)"
-  case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
+  [ -n "$UPDATE_CORRELATION" ] || return 1
+  # The first pointer holding this run closed: latest.json when latest-update.json is missing or
+  # unreadable, or still shows the run open because a pre-PMF-01 parent closed it in latest.json.
+  for f in "$root/logs/update_receipts/latest-update.json" "$root/logs/update_receipts/latest.json"; do
+    [ -f "$f" ] || continue
+    [ "$(receipt_json_field "$f" correlation_id)" = "$UPDATE_CORRELATION" ] || continue
+    [ -n "$(receipt_json_field "$f" finished_at)" ] || continue
+    outcome="$(receipt_json_field "$f" outcome)"
+    [ -n "$outcome" ] || continue # cut off before its outcome: as unreadable as a missing file
+    case "$outcome" in success|partial|interrupted) RECEIPT_OUTCOME="$outcome"; return 0 ;; esac
+    return 1
+  done
   return 1
 }
 handoff_committed() { # -> 0 iff the update itself is committed (whatever happens to us now)

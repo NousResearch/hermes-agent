@@ -29,7 +29,7 @@ def _toolset_errors(caplog):
 
 @pytest.fixture(autouse=True)
 def _fresh_warning_latch():
-    import hermes_cli.tools_config as tc
+    import tools.toolsets as tc
 
     tc._warned_invalid_platform_toolsets.clear()
     yield
@@ -65,7 +65,7 @@ def test_seeded_config_rows_need_no_plugin():
     plugin loaded: a plugin platform falls back to ``hermes-<platform>`` on its own."""
     from hermes_cli.config import read_raw_config, seed_config_file
     from hermes_constants import get_hermes_home
-    from toolsets import validate_toolset
+    from tools.toolsets import validate_toolset
 
     assert seed_config_file(get_hermes_home() / "config.yaml") is True
     rows = read_raw_config().get("platform_toolsets") or {}
@@ -89,7 +89,7 @@ def test_config_check_accepts_seeded_rows_of_uninstalled_plugin_platforms():
 def test_misspelt_platform_key_naming_its_own_bundle_still_warns(caplog):
     """Only a KNOWN platform's own bundle is exempt: ``telegarm: [hermes-telegarm]`` is a typo of the key,
     and both the session-time check and `hermes config check` still report it."""
-    from hermes_cli.tools_config import _get_platform_tools
+    from tools.toolsets import _get_platform_tools
     from hermes_cli.toolset_validation import saved_toolset_resolver, validate_platform_toolsets
 
     rows = {"cli": ["hermes-cli"], "telegarm": ["hermes-telegarm"]}

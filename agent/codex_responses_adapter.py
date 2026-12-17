@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Ty
 from agent.message_sanitization import coerce_tool_name, deterministic_call_id
 from agent.prompt_builder import DEFAULT_AGENT_IDENTITY
 from hermes_cli.route_identity import normalize_route_base_url
+from session_rules.turns import _SUMMARY_END_MARKER, is_compaction_summary_message
 
 logger = logging.getLogger(__name__)
 
@@ -131,7 +132,7 @@ def strip_unverified_reasoning_items(
     Consumes its own precondition (a second call removes nothing), so recovery cannot loop.
     Rebinds the filtered list, never mutates a shared one; returns the number of items removed."""
     def unverified_but_sent(item: Any) -> bool:
-        if not isinstance(item, dict) or item.get("type") == "compaction":
+        if not isinstance(item, dict) or item.get("type") == "compaction" or item.get("type") in _TIMING_ITEM_TYPES:
             return False
         kind, model = _canonical_issuer_kind(item.get("_issuer_kind")), item.get("_issuer_model")
         if kind == issuer_kind and model == issuer_model:
@@ -186,7 +187,23 @@ _FULLWIDTH_PIPE = "\uff5c"
 
 _TEXT_PART_TYPES = {"text", "input_text", "output_text"}
 _IMAGE_PART_TYPES = {"image_url", "input_image"}
+_AUDIO_PART_TYPES = {"audio", "input_audio"}
 _VIDEO_PART_TYPES = {"video", "video_url", "input_video"}
+_AUDIO_MEDIA_TYPES = {
+    "wav": "audio/wav", "x-wav": "audio/wav", "wave": "audio/wav", "vnd.wave": "audio/wav",
+    "mp3": "audio/mpeg", "mpeg": "audio/mpeg", "m4a": "audio/mp4", "x-m4a": "audio/mp4", "mp4": "audio/mp4",
+    "webm": "audio/webm", "ogg": "audio/ogg",
+}
+_MAX_INLINE_AUDIO_URL_CHARS = 50 * 1024 * 1024
+_BASE64_RE = re.compile(r"[A-Za-z0-9+/]*={0,2}")
+_AUDIO_ROLE_OMISSIONS = {
+    "assistant": "only user messages can carry audio",
+    "tool": "this endpoint takes audio only in user messages",
+}
+
+
+class CodexUnsupportedVideoError(ValueError):
+    """Raised when a raw video content part reaches the Codex Responses adapter."""
 _OUTPUT_TEXT_TYPES = {"output_text", "text"}
 _ASSISTANT_IMAGE_PLACEHOLDER = "[Assistant image omitted during replay]"
 # Inline data-URL subtypes the Responses backends accept as ``input_image``. Anything else
@@ -203,16 +220,51 @@ _MAX_RESPONSES_ITEM_ID_LENGTH = 64
 # reported via the ``*_call`` output items below; preflight passes them through.
 _RESPONSES_BUILTIN_TOOL_TYPES = {
     "web_search", "web_search_preview", "file_search", "code_interpreter", "image_generation", "computer_use_preview",
-    "local_shell",
+    "local_shell", "clock",
 }
 
 # Server-side ``*_call`` output items. xAI leaves these ``in_progress`` even when the
 # response is ``completed``, so they must NOT flip the incomplete verdict (else every
 # server-search turn burns 3 fruitless continuation retries).
+_CLIENT_VIDEO_CALL_TYPES = frozenset({"video_metadata_call", "video_read_call"})
 _SERVER_SIDE_TOOL_CALL_TYPES = {
     "web_search_call", "file_search_call", "code_interpreter_call",
-    "image_generation_call", "computer_call", "local_shell_call", "mcp_call",
+    "image_generation_call", "computer_call", "local_shell_call", "mcp_call", "clock_call",
 }
+
+
+# GPT-6.3 Astra Persistent reasoning timing items (public Responses API). Stateless replay must resend them in
+# order within the unfinished turn, or the continuation loses its original absolute deadline
+# (https://developers.openai.com/api/docs/guides/persistent-reasoning#manage-a-deadline-across-requests).
+# Field whitelist per type; timing ids are REQUIRED even with store=False (unlike encrypted reasoning ids).
+_TIMING_ITEM_FIELDS: dict[str, tuple[str, ...]] = {
+    "reasoning_deadline": ("id", "deadline", "reason"),
+    "current_time_reminder": ("id", "current_time",),
+    "clock_call": ("id", "call_id", "status"),
+    "clock_call_output": ("id", "call_id", "output", "status"),
+}
+_TIMING_ITEM_TYPES = frozenset(_TIMING_ITEM_FIELDS)
+# ``incomplete_details.reason`` when the Persistent cutoff passed before the model's next step. Repeating
+# ``deadline: "24h"`` does not renew it, so the turn must end instead of continuing.
+REASONING_DEADLINE_EXCEEDED = "reasoning_deadline_exceeded"
+
+
+def is_persistent_reasoning_request(api_kwargs: Any) -> bool:
+    """Does this Responses request carry ``reasoning.experimental.persistent``?"""
+    reasoning = api_kwargs.get("reasoning") if isinstance(api_kwargs, dict) else None
+    experimental = reasoning.get("experimental") if isinstance(reasoning, dict) else None
+    return isinstance(experimental, dict) and isinstance(experimental.get("persistent"), dict)
+
+
+def downgrade_persistent_reasoning_for_toolless_request(api_kwargs: dict[str, Any], effort: str = "max") -> bool:
+    """Persistent requires the hosted ``clock`` tool. A request that strips tools (iteration-limit summary)
+    gets a fixed ``effort`` for THIS request only; timing items then drop in preflight. Returns True if changed."""
+    if not is_persistent_reasoning_request(api_kwargs):
+        return False
+    reasoning = {k: v for k, v in api_kwargs["reasoning"].items() if k != "experimental"}
+    reasoning["effort"] = effort
+    api_kwargs["reasoning"] = reasoning
+    return True
 
 
 def _nonblank(value: Any) -> TypeGuard[str]:
@@ -299,7 +351,7 @@ def _neutralize_harmony_structure(value: Any) -> Any:
 # --- Multimodal content helpers ---------------------------------------------
 
 def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
-    """Yield ``("text", str)`` / ``("image", part)`` for recognized chat parts."""
+    """Yield ``("text", str)`` / ``("image", part)`` / ``("audio", part)`` for recognized chat parts."""
     for part in content:
         if isinstance(part, str) and part:
             yield "text", part
@@ -309,6 +361,10 @@ def _iter_content_parts(content: list) -> Iterator[tuple[str, Any]]:
                 yield "text", part["text"]
             elif ptype in _IMAGE_PART_TYPES:
                 yield "image", part
+            elif ptype in _AUDIO_PART_TYPES:
+                yield "audio", part
+            elif ptype == "input_video_reference":
+                yield "video_ref", part
 
 
 def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_url: bool) -> Optional[dict[str, Any]]:
@@ -342,14 +398,68 @@ def _input_image_part(part: dict[str, Any], role: str = "user", *, keep_empty_ur
     return image_part
 
 
+def _inline_audio_wire_part(mime: Optional[str], data: str) -> tuple[Optional[dict[str, Any]], str]:
+    if mime is None:
+        return None, "unsupported audio format (send wav, mp3, m4a, webm, or ogg)"
+    if len(data) + len(mime) + len("data:;base64,") > _MAX_INLINE_AUDIO_URL_CHARS:
+        return None, "inline audio is over the 50 MiB limit"
+    if not data or len(data) % 4 or _BASE64_RE.fullmatch(data) is None:
+        return None, "inline audio is not valid base64"
+    return {"type": "input_audio", "audio_url": f"data:{mime};base64,{data}"}, ""
+
+
+def _input_audio_part(part: dict[str, Any], role: str = "user") -> dict[str, Any]:
+    """Convert Chat Completions (``input_audio: {data, format}``) or Responses (``audio_url`` /
+    ``file_id``) audio parts to Responses ``input_audio``. Non-user or invalid clips degrade to
+    an explicit ``[audio omitted: ...]`` text part instead of silently dropping or 400ing."""
+    if role != "user":
+        reason = _AUDIO_ROLE_OMISSIONS.get(role, "only user messages can carry audio")
+        return {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+    sources = [
+        k for k in ("file_id", "input_audio", "audio_url")
+        if (bool(v.strip()) if isinstance(v := part.get(k), str) else bool(v))
+    ]
+    if len(sources) != 1:
+        reason = "the clip names more than one source" if sources else "the clip has no data"
+        return {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+    src_key = sources[0]
+    val = part[src_key]
+    if src_key == "file_id":
+        if not isinstance(val, str) or not val.strip():
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        return {"type": "input_audio", "file_id": val.strip()}
+    if src_key == "input_audio":
+        if not isinstance(val, dict) or not _nonblank(val.get("data")):
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        mime = _AUDIO_MEDIA_TYPES.get(str(val.get("format") or "").strip().lower())
+        wire, reason = _inline_audio_wire_part(mime, str(val["data"]).strip())
+    else:
+        if not isinstance(val, str):
+            return {"type": _text_type_for(role), "text": "[audio omitted: the clip has no data]"}
+        url = val.strip()
+        header, _, data = url.partition(",")
+        if not header.lower().startswith("data:"):
+            return {"type": _text_type_for(role), "text": "[audio omitted: remote audio URLs are not supported; send the clip inline]"}
+        media_type, *params = header[len("data:"):].lower().split(";")
+        if "base64" not in (p.strip() for p in params):
+            return {"type": _text_type_for(role), "text": "[audio omitted: inline audio must be base64-encoded]"}
+        subtype = media_type.strip().removeprefix("audio/") if media_type.strip().startswith("audio/") else ""
+        wire, reason = _inline_audio_wire_part(_AUDIO_MEDIA_TYPES.get(subtype), data)
+    return wire if wire is not None else {"type": _text_type_for(role), "text": f"[audio omitted: {reason}]"}
+
+
+def _video_reference_part(part: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "input_video_reference", "execution": "client", "video_id": str(part.get("video_id") or "")}
+
+
 def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> list[dict[str, Any]]:
     """Chat-style multimodal content → Responses API input parts ([] if not a list). Text is
     ``input_text`` (user) / ``output_text`` (assistant) — the API rejects the wrong type per role;
-    ``input_image`` is only legal on user messages (see :func:`_input_image_part`). Unsupported
-    video parts fail closed instead of silently turning a video request into a text-only request."""
+    ``input_image`` and ``input_audio`` are only legal on user messages. Unsupported video parts
+    fail closed instead of silently turning a video request into a text-only request."""
     for part in _as_list(content):
         if isinstance(part, dict) and (ptype := _part_type(part)) in _VIDEO_PART_TYPES:
-            raise ValueError(
+            raise CodexUnsupportedVideoError(
                 f"Codex Responses does not support {ptype} input; use a video-capable provider."
             )
     text_type = _text_type_for(role)
@@ -357,6 +467,11 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
     for kind, payload in _iter_content_parts(_as_list(content)):
         if kind == "text":
             converted.append({"type": text_type, "text": payload})
+        elif kind == "audio":
+            converted.append(_input_audio_part(payload, role))
+        elif kind == "video_ref":
+            if role == "user":  # only the client video_read route emits these (agent.transports.video_read)
+                converted.append(_video_reference_part(payload))
         elif (part := _input_image_part(payload, role, keep_empty_url=False)) is not None:
             converted.append(part)
     return converted
@@ -364,7 +479,8 @@ def _chat_content_to_responses_parts(content: Any, *, role: str = "user") -> lis
 
 def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
     """Flatten message content to plain text: text parts joined with ``sep`` (``" "`` for logs; ``"\\n"`` for memory
-    providers feeding regexes), images → ``[N image(s)]`` marker, ``""`` for None, ``str(content)`` for other scalars."""
+    providers feeding regexes), images → ``[N image(s)]`` marker, audio → ``[N audio clip(s)]`` marker,
+    ``""`` for None, ``str(content)`` for other scalars."""
     if not isinstance(content, list):
         try:
             return _str_or_empty(content)
@@ -372,9 +488,14 @@ def _summarize_user_message_for_log(content: Any, *, sep: str = " ") -> str:
             return ""
     parts = list(_iter_content_parts(content))
     text_bits = [payload for kind, payload in parts if kind == "text"]
-    image_count = len(parts) - len(text_bits)
-    note = f"[{image_count} image{'s' if image_count != 1 else ''}]" if image_count else ""
-    return " ".join(bit for bit in (note, sep.join(text_bits).strip()) if bit)
+    image_count = sum(1 for kind, _ in parts if kind == "image")
+    audio_count = sum(1 for kind, _ in parts if kind == "audio")
+    markers = []
+    if image_count:
+        markers.append(f"[{image_count} image{'s' if image_count != 1 else ''}]")
+    if audio_count:
+        markers.append(f"[{audio_count} audio clip{'s' if audio_count != 1 else ''}]")
+    return " ".join(bit for bit in (*markers, sep.join(text_bits).strip()) if bit)
 
 
 # --- ID helpers ---------------------------------------------------------------
@@ -432,7 +553,7 @@ def _derive_responses_function_call_id(call_id: str, response_item_id: Optional[
     if sanitized:
         return f"fc_{sanitized[:48]}"
     seed = source or str(response_item_id or "") or uuid.uuid4().hex
-    return f"fc_{hashlib.sha1(seed.encode('utf-8')).hexdigest()[:24]}"
+    return f"fc_{hashlib.sha1(seed.encode('utf-8'), usedforsecurity=False).hexdigest()[:24]}"
 
 
 # --- Schema conversion --------------------------------------------------------
@@ -501,17 +622,29 @@ def _assistant_message_item(
     )
 
 
+class _ReplayItem(NamedTuple):
+    position: int | float
+    wire: dict[str, Any]
+
+    @classmethod
+    def from_stored(cls, raw: dict[str, Any], wire: dict[str, Any]) -> _ReplayItem:
+        index = raw.get("_codex_output_index")
+        # Stable sort leaves unindexed (legacy) rows in their original bucket order.
+        legacy_position = float("inf") if wire["type"] == "function_call" else -1
+        return cls(index if type(index) is int and index >= 0 else legacy_position, wire)
+
+
 def _replay_reasoning_items(
     msg: dict[str, Any], *, seen_item_ids: set, current_issuer_kind: Optional[str],
     current_issuer_model: Optional[str] = None, native_compaction_eligible: bool,
-) -> list[dict[str, Any]]:
+) -> list[_ReplayItem]:
     """Replay persisted encrypted reasoning/compaction items for one assistant turn. Skips duplicate
     ids, ``compaction`` checkpoints unless THIS request carries ``context_management`` (else a persisted
     checkpoint erases pre-checkpoint history on a model that cannot decrypt it), and items stamped by
     another issuer or model (HTTP 400). Items without a model stamp (legacy or unstamped) replay on a
     matching issuer. ``id`` (store=False lookups 404) and the Hermes provenance fields are stripped."""
     global _CROSS_ISSUER_WARN_EMITTED
-    replayed: list[dict[str, Any]] = []
+    replayed: list[_ReplayItem] = []
     for ri in _as_list(msg.get("codex_reasoning_items")):
         if not (isinstance(ri, dict) and ri.get("encrypted_content")):
             continue
@@ -535,7 +668,8 @@ def _replay_reasoning_items(
                 )
                 _CROSS_ISSUER_WARN_EMITTED = True
             continue
-        replayed.append({k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model")})
+        wire = {k: v for k, v in ri.items() if k not in ("id", "_issuer_kind", "_issuer_model", "_codex_output_index")}
+        replayed.append(_ReplayItem.from_stored(ri, wire))
         if item_id:
             seen_item_ids.add(item_id)
     return replayed
@@ -543,7 +677,7 @@ def _replay_reasoning_items(
 
 def _replay_message_items(
     msg: dict[str, Any], *, drop_replay_item_ids: bool, current_issuer_kind: Optional[str] = None,
-) -> list[dict[str, Any]]:
+) -> list[_ReplayItem]:
     """Replay exact assistant message items (id/phase) for prefix-cache hits.
 
     A ``msg_*`` id minted in the same response as a ``reasoning`` item is bound to that item's ``rs_*`` id,
@@ -553,7 +687,15 @@ def _replay_message_items(
     trimmed by the transport (``codex_reasoning_trimmed``) — and the message goes out as content/status/phase
     only. Reasoning-free turns keep their id.
     """
-    replayed: list[dict[str, Any]] = []
+    # A compaction merge carries its summary into the items; items without it were persisted before
+    # merges did (stale), so serialize the rewritten content instead.
+    if msg.get("codex_message_items") and is_compaction_summary_message(msg) and not any(
+        _SUMMARY_END_MARKER in _str_or_empty(part.get("text"))
+        for item in _as_list(msg["codex_message_items"]) if isinstance(item, dict)
+        for part in _as_list(item.get("content")) if isinstance(part, dict)
+    ):
+        return []
+    replayed: list[_ReplayItem] = []
     linked_to_reasoning = bool(msg.get("codex_reasoning_trimmed")) or any(
         isinstance(ri, dict) and ri.get("encrypted_content") for ri in _as_list(msg.get("codex_reasoning_items"))
     )
@@ -568,9 +710,31 @@ def _replay_message_items(
         if content:
             if linked_to_reasoning and raw_item.get("id"):
                 raw_item = {k: v for k, v in raw_item.items() if k != "id"}
-            replayed.append(_assistant_message_item(
+            wire = _assistant_message_item(
                 raw_item, content, drop_replay_item_ids=drop_replay_item_ids, current_issuer_kind=current_issuer_kind,
-            ))
+            )
+            replayed.append(_ReplayItem.from_stored(raw_item, wire))
+    return replayed
+
+
+def _replay_timing_items(
+    msg: dict[str, Any], *, current_issuer_kind: Optional[str], current_issuer_model: Optional[str],
+) -> list[_ReplayItem]:
+    """Persistent timing items (``reasoning_deadline``/``current_time_reminder``/``clock_call[_output]``) of one
+    assistant row of the CURRENT turn, in output order. Replays only on the issuer and model that minted them;
+    preflight drops them again unless the request itself is Persistent."""
+    replayed: list[_ReplayItem] = []
+    for ri in _as_list(msg.get("codex_reasoning_items")):
+        if not (isinstance(ri, dict) and ri.get("type") in _TIMING_ITEM_TYPES):
+            continue
+        item_issuer = _canonical_issuer_kind(ri.get("_issuer_kind"))
+        item_model = ri.get("_issuer_model")
+        if item_issuer is None or item_issuer != current_issuer_kind or not item_model:
+            continue
+        if _wire_model_identity(item_model) != _wire_model_identity(current_issuer_model):
+            continue
+        wire = {"type": ri["type"], **{k: ri[k] for k in _TIMING_ITEM_FIELDS[ri["type"]] if ri.get(k) is not None}}
+        replayed.append(_ReplayItem.from_stored(ri, wire))
     return replayed
 
 
@@ -605,9 +769,13 @@ class _WireCallIds:
 
 def _replay_tool_call_items(
     msg: dict[str, Any], *, start_index: int, wire_ids: Optional[_WireCallIds] = None,
-) -> list[dict[str, Any]]:
-    """Convert an assistant message's ``tool_calls`` into ``function_call`` items."""
-    replayed: list[dict[str, Any]] = []
+    video_calls: Optional[dict[str, str]] = None,
+) -> list[_ReplayItem]:
+    """Convert an assistant message's ``tool_calls`` into ``function_call`` items; with ``video_calls``
+    (client ``video_read`` route) a stored video call goes back as its original item, recorded there
+    by call id so its tool result becomes the matching ``*_call_output``."""
+    from agent.transports.video_read import VIDEO_READ_TOOL, call_item
+    replayed: list[_ReplayItem] = []
     for tc in _as_list(msg.get("tool_calls")):
         if not isinstance(tc, dict):
             continue
@@ -617,16 +785,28 @@ def _replay_tool_call_items(
             continue
         index = start_index + len(replayed)
         call_id = _resolve_call_id(tc.get("call_id"), tc.get("id"), fn_name, str(arguments), index, canonicalize_fc=True)
-        replayed.append({
+        if video_calls is not None and fn_name == VIDEO_READ_TOOL:
+            wire_call_id = wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id)
+            if (video_item := call_item(arguments, wire_call_id)) is not None:
+                video_calls[call_id] = video_item["type"]
+                replayed.append(_ReplayItem.from_stored(tc, video_item))
+                continue
+        replayed.append(_ReplayItem.from_stored(tc, {
             "type": "function_call",
             "call_id": wire_ids.for_call(call_id) if wire_ids else _clamp_responses_call_id(call_id),
             "name": coerce_tool_name(fn_name, fallback="fn"), "arguments": _coerce_arguments(arguments),
-        })
+        }))
     return replayed
 
 
-def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] = None) -> list[dict[str, Any]]:
-    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable)."""
+def _tool_output_items(
+    msg: dict[str, Any], *, tool_audio: bool = False, wire_ids: Optional[_WireCallIds] = None,
+    video_calls: Optional[dict[str, str]] = None,
+) -> list[dict[str, Any]]:
+    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
+    the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
+    CLI sends it); the public Responses API documents audio in user messages only, so elsewhere the clip
+    becomes an explicit omission rather than a part that could 400 every later turn."""
     raw_tool_call_id = msg.get("tool_call_id")
     call_id, tool_response_item_id = _split_responses_tool_id(raw_tool_call_id)
     if not _nonblank(call_id):
@@ -637,10 +817,17 @@ def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] 
             call_id = raw_tool_call_id.strip()
     if not _nonblank(call_id):
         return []
-    # ``output`` may be a string or an ``input_text``/``input_image`` array.
     tool_content = msg.get("content")
+    if video_calls and call_id in video_calls:
+        from agent.transports.video_read import output_item
+        wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
+        return [output_item(video_calls[call_id], wire_call_id, tool_content)]
+    # ``output`` may be a string or an ``input_text``/``input_image``/``input_audio`` array.
     is_parts = isinstance(tool_content, list)
-    output_value: Any = (_chat_content_to_responses_parts(tool_content) or "") if is_parts else str(tool_content or "")
+    parts_role = "user" if tool_audio else "tool"
+    output_value: Any = (
+        (_chat_content_to_responses_parts(tool_content, role=parts_role) or "") if is_parts else str(tool_content or "")
+    )
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
 
@@ -649,8 +836,13 @@ def _chat_messages_to_responses_input(
     messages: list[dict[str, Any]], *, is_xai_responses: bool = False, drop_replay_item_ids: bool = False,
     replay_encrypted_reasoning: bool = True, current_issuer_kind: Optional[str] = None,
     current_issuer_model: Optional[str] = None, native_compaction_eligible: bool = False,
+    client_video_read: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert internal chat-style messages to Responses input items.
+
+    ``client_video_read``: the request declares the client ``video_read`` tool (OpenAI API + a video-reading
+    model, decided by the transport): labelled video groups in user messages become ``input_video_reference``
+    parts and stored video calls replay as their original items (``agent.transports.video_read``).
 
     ``is_xai_responses``: signature compatibility only (xAI DOES replay encrypted reasoning).
     ``replay_encrypted_reasoning``: per-session kill switch, threaded False by
@@ -695,6 +887,11 @@ def _chat_messages_to_responses_input(
     item_sources: list[Optional[dict[str, Any]]] = []
     seen_item_ids: set = set()
     wire_ids = _WireCallIds()
+    if client_video_read:
+        from agent.transports.video_read import references_allowed, replace_video_groups
+        # A tool-free request (``video_read.frames_only``) declares no video_read: keep the frames groups.
+        client_video_read = references_allowed()
+    video_calls: Optional[dict[str, str]] = {} if client_video_read else None
     # The ChatGPT Codex backend rejects a role message whose ``content`` is a plain string with
     # ``{"detail": "Unsupported content type"}`` (400) — even a single user turn with no replay state
     # (#51512). It accepts only typed parts, so string text goes out as ``input_text``/``output_text``
@@ -703,16 +900,26 @@ def _chat_messages_to_responses_input(
     def emit(new_items: list[dict[str, Any]], msg: dict[str, Any]) -> None:
         items.extend(new_items)
         item_sources.extend([msg] * len(new_items))
-    for msg in messages:
+    # Timing items replay only for the unfinished turn: a new user turn renews the deadline (``turn_start``);
+    # an internal continuation row (stop-gate nudge, incomplete retry) stays inside the same turn.
+    current_turn_start = max(
+        (i for i, m in enumerate(messages)
+         if isinstance(m, dict) and m.get("role") == "user" and not m.get("_turn_continuation")), default=-1,
+    )
+    for msg_index, msg in enumerate(messages):
         if not isinstance(msg, dict):
             continue
         role = msg.get("role")
         if role == "tool":
-            emit(_tool_output_items(msg, wire_ids=wire_ids), msg)
+            emit(_tool_output_items(
+                msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids, video_calls=video_calls,
+            ), msg)
             continue
         if role not in {"user", "assistant"}:
             continue
         content = msg.get("content", "")
+        if client_video_read and role == "user":
+            content = replace_video_groups(content)[0]
         content_parts = _chat_content_to_responses_parts(content, role=role)  # [] unless a list
         text_type = _text_type_for(role)
         content_text = (
@@ -728,23 +935,29 @@ def _chat_messages_to_responses_input(
             msg, seen_item_ids=seen_item_ids, current_issuer_kind=current_issuer_kind,
             current_issuer_model=current_issuer_model, native_compaction_eligible=native_compaction_eligible,
         )
-        emit(reasoning_items, msg)
         message_items = _replay_message_items(
             msg, drop_replay_item_ids=drop_replay_item_ids, current_issuer_kind=current_issuer_kind,
         )
-        emit(message_items, msg)
         fallback = None
         if not message_items:
             fallback = content_parts or (content_text if content_text.strip() else "" if reasoning_items else None)
-        tool_items = _replay_tool_call_items(msg, start_index=len(items) + (fallback is not None), wire_ids=wire_ids)
+        timing_items = _replay_timing_items(
+            msg, current_issuer_kind=current_issuer_kind, current_issuer_model=current_issuer_model,
+        ) if msg_index > current_turn_start else []
+        start_index = len(items) + len(reasoning_items) + len(message_items) + (fallback is not None)
+        tool_items = _replay_tool_call_items(msg, start_index=start_index, wire_ids=wire_ids, video_calls=video_calls)
+        replay = [i.wire for i in sorted(
+            [*reasoning_items, *timing_items, *message_items, *tool_items], key=lambda i: i.position,
+        )]
         # A function_call already follows its reasoning. Inventing an empty assistant
         # message between them changes the replayed turn (Muse can emit corrupt finals).
         # Keep a follower only for reasoning with no other following item, and make it
         # non-empty: strict Responses-compatible providers reject "" with 400.
         if fallback is not None and not (fallback == "" and tool_items):
             follower = " " if fallback == "" else fallback
-            emit([_role_message_item("assistant", wire_content(follower), msg.get("phase"))], msg)
-        emit(tool_items, msg)
+            before_calls = next((i for i, item in enumerate(replay) if item["type"] == "function_call"), len(replay))
+            replay.insert(before_calls, _role_message_item("assistant", wire_content(follower), msg.get("phase")))
+        emit(replay, msg)
     # The server renders nothing placed before a compaction item, so pre-checkpoint history is
     # dead weight and plaintext asks / merged summaries silently vanish. Keep the newest checkpoint
     # first, retain pre-checkpoint USER and SUMMARY messages within a token budget, leave the tail.
@@ -790,7 +1003,7 @@ def classify_responses_route(agent: Any) -> ResponsesRouteFlags:
         return hostname == domain or hostname.endswith("." + domain)
     return ResponsesRouteFlags(
         is_codex_backend=provider == "openai-codex" or (_host_is("chatgpt.com") and "/backend-api/codex" in lower),
-        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname == "api.x.ai",
+        is_xai_responses=provider in {"xai", "xai-oauth"} or hostname in {"api.x.ai", "cli-chat-proxy.grok.com"},
         endpoint=responses_endpoint_quirks(base_url),
     )
 
@@ -861,6 +1074,7 @@ class _PreflightCtx(NamedTuple):
     sanitize_harmony_tokens: bool
     drop_replay_item_ids: bool
     seen_ids: set
+    persistent: bool = False
 
 
 def _preflight_function_call(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
@@ -881,18 +1095,27 @@ def _preflight_function_call_output(item: dict[str, Any], idx: int, ctx: _Prefli
         raise ValueError(f"Codex Responses input[{idx}] function_call_output is missing call_id.")
     output = item.get("output", "")
     if isinstance(output, list):
-        # Multimodal tool result: keep recognised input_text/input_image parts, drop the rest (4xx otherwise).
+        # Multimodal tool result: keep recognised input_text/input_image/input_audio parts, drop the rest (4xx otherwise).
         cleaned: list[dict[str, Any]] = []
         for part in output:
-            ptype = part.get("type") if isinstance(part, dict) else None
+            ptype = _part_type(part) if isinstance(part, dict) else None
             if ptype == "input_text" and _nonempty_str(part.get("text")):
                 cleaned.append({"type": "input_text", "text": ctx.sanitize_text(part["text"])})
             elif ptype == "input_image" and _nonempty_str(part.get("image_url")):
                 cleaned.append(_input_image_part(part, keep_empty_url=False))
+            elif ptype in _AUDIO_PART_TYPES:
+                cleaned.append(_input_audio_part(part))
         output_value: Any = cleaned or ""
     else:
         output_value = ctx.sanitize_text(_str_or_empty(output))
     return {"type": "function_call_output", "call_id": call_id.strip(), "output": output_value}
+
+
+def _preflight_video_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
+    """Client ``video_read`` call / output items (built by ``agent.transports.video_read``): forwarded as built."""
+    if not _nonblank(item.get("call_id")):
+        raise ValueError(f"Codex Responses input[{idx}] {item.get('type')} is missing call_id.")
+    return dict(item)
 
 
 def _preflight_encrypted(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> Optional[dict[str, Any]]:
@@ -942,9 +1165,9 @@ def _preflight_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> di
 
 
 def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
-    """``user``/``assistant`` role message, typed or untyped; string content or Responses parts."""
+    """``user``/``assistant``/``developer`` role message, typed or untyped; string content or Responses parts."""
     role = item.get("role")
-    if role not in {"user", "assistant"}:
+    if role not in {"user", "assistant", "developer"}:
         raise ValueError(
             f"Codex Responses input[{idx}] has unsupported item shape (type={item.get('type')!r}, role={role!r})."
         )
@@ -967,6 +1190,10 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
             validated.append({"type": text_type, "text": ctx.sanitize_text(text)})
         elif ptype in _IMAGE_PART_TYPES:
             validated.append(_input_image_part(part, role, keep_empty_url=True))
+        elif ptype in _AUDIO_PART_TYPES:
+            validated.append(_input_audio_part(part, role))
+        elif ptype == "input_video_reference" and role == "user":
+            validated.append(_video_reference_part(part))
         else:
             raise ValueError(
                 f"Codex Responses input[{idx}].content[{part_idx}] has unsupported type {part.get('type')!r}."
@@ -974,19 +1201,36 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
     return _role_message_item(role, validated, item.get("phase"))
 
 
+def _preflight_timing_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> Optional[dict[str, Any]]:
+    """Persistent timing item: whitelisted fields only; dropped unless the request is Persistent (a summary
+    or an effort toggle sends no ``clock``/deadline, and orphaned timing items would 400)."""
+    if not ctx.persistent:
+        return None
+    item_type = item["type"]
+    if item_type in {"clock_call", "clock_call_output"} and not _nonblank(item.get("call_id")):
+        raise ValueError(f"Codex Responses input[{idx}] {item_type} is missing call_id.")
+    return {"type": item_type, **{k: item[k] for k in _TIMING_ITEM_FIELDS[item_type] if item.get(k) is not None}}
+
+
 _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
+    **dict.fromkeys(_TIMING_ITEM_TYPES, _preflight_timing_item),
     "function_call": _preflight_function_call, "function_call_output": _preflight_function_call_output,
     "reasoning": _preflight_encrypted, "compaction": _preflight_encrypted, "message": _preflight_message,
+    **dict.fromkeys(
+        ("video_metadata_call", "video_read_call", "video_metadata_call_output", "video_read_call_output"),
+        _preflight_video_item,
+    ),
 }
 
 
 def _preflight_codex_input_items(
     raw_items: Any, *, drop_replay_item_ids: bool = False, sanitize_harmony_tokens: bool = False,
+    persistent: bool = False,
 ) -> list[dict[str, Any]]:
     if not isinstance(raw_items, list):
         raise ValueError("Codex Responses input must be a list of input items.")
     sanitize_text = _neutralize_harmony_tokens if sanitize_harmony_tokens else (lambda text: text)
-    ctx = _PreflightCtx(sanitize_text, sanitize_harmony_tokens, drop_replay_item_ids, set())
+    ctx = _PreflightCtx(sanitize_text, sanitize_harmony_tokens, drop_replay_item_ids, set(), persistent)
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
@@ -1003,7 +1247,7 @@ def _preflight_tool(tool: Any, idx: int) -> dict[str, Any]:
     if not isinstance(tool, dict):
         raise ValueError(f"Codex Responses tools[{idx}] must be an object.")
     tool_type = tool.get("type")
-    if tool_type in _RESPONSES_BUILTIN_TOOL_TYPES:  # provider-executed built-ins carry no name/parameters
+    if tool_type in _RESPONSES_BUILTIN_TOOL_TYPES or tool_type == "video_read":  # built-ins: no name/parameters
         return dict(tool)
     if tool_type != "function":
         raise ValueError(f"Codex Responses tools[{idx}] has unsupported type {tool.get('type')!r}.")
@@ -1050,26 +1294,108 @@ def _optional_dict(api_kwargs: dict[str, Any], key: str) -> Optional[dict[str, A
     return value
 
 
+_DEVELOPER_INSTRUCTIONS_MODEL_RE = re.compile(
+    r"(?:^|[/:.])gpt-(?:6\.(?:[2-9]|[1-9]\d+)|[7-9]|[1-9]\d+)(?:[-.]|$)"
+)
+
+
+def _uses_developer_instructions(model: Any, *, is_xai_responses: bool = False) -> bool:
+    if is_xai_responses:
+        return False
+    return bool(_DEVELOPER_INSTRUCTIONS_MODEL_RE.search(str(model or "").strip().lower()))
+
+
+def _prepend_developer_instructions(input_items: list[dict[str, Any]], instructions: str) -> list[dict[str, Any]]:
+    # Native compaction drops items placed before a replayed compaction checkpoint.
+    insert_at = 0
+    while (
+        insert_at < len(input_items)
+        and isinstance(input_items[insert_at], dict)
+        and input_items[insert_at].get("type") == "compaction"
+    ):
+        insert_at += 1
+    dev_item = {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": instructions}]}
+    return [*input_items[:insert_at], dev_item, *input_items[insert_at:]]
+
+
+def apply_developer_instructions_if_needed(
+    kwargs: dict[str, Any], model: Any, *, is_xai_responses: bool = False,
+    system_prompt: Optional[str] = None, keep_instructions: bool = False,
+) -> None:
+    # GPT-6.2+ appends top-level instructions after input and bills them uncached on every step.
+    if not _uses_developer_instructions(model, is_xai_responses=is_xai_responses):
+        return
+    instructions = kwargs.get("instructions") if keep_instructions else kwargs.pop("instructions", None)
+    prompt_text = system_prompt if system_prompt is not None else instructions
+    if not isinstance(prompt_text, str) or not prompt_text.strip():
+        return
+    input_items = kwargs.get("input")
+    if not isinstance(input_items, list):
+        return
+    has_developer = any(
+        isinstance(item, dict) and item.get("type") in (None, "message") and item.get("role") == "developer"
+        for item in input_items
+    )
+    if not has_developer:
+        kwargs["input"] = _prepend_developer_instructions(input_items, prompt_text)
+
+
+def extract_developer_prompt(items: Any) -> Optional[str]:
+    """Text of the leading ``developer`` input item (past any leading compaction checkpoints), or None."""
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict):
+            return None
+        if item.get("type") == "compaction":
+            continue
+        if item.get("role") != "developer":
+            return None
+        content = item.get("content")
+        if isinstance(content, str):
+            return content
+        if isinstance(content, list):
+            return "".join(p["text"] for p in content if isinstance(p, dict) and isinstance(p.get("text"), str))
+        return None
+    return None
+
+
 def _preflight_codex_api_kwargs(
     api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,
     sanitize_harmony_tokens: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(api_kwargs, dict):
         raise ValueError("Codex Responses request must be a dict.")
-    if missing := sorted(key for key in ("model", "instructions", "input") if key not in api_kwargs):
+    raw_input = api_kwargs.get("input")
+    has_developer_message = isinstance(raw_input, list) and any(
+        isinstance(item, dict) and item.get("type") in (None, "message") and item.get("role") == "developer"
+        for item in raw_input
+    )
+    required_keys = ("model", "input") if has_developer_message else ("model", "instructions", "input")
+    if missing := sorted(key for key in required_keys if key not in api_kwargs):
         raise ValueError(f"Codex Responses request missing required field(s): {', '.join(missing)}.")
     model = api_kwargs.get("model")
     if not _nonblank(model):
         raise ValueError("Codex Responses request 'model' must be a non-empty string.")
-    instructions = _str_or_empty(api_kwargs.get("instructions")).strip() or DEFAULT_AGENT_IDENTITY
-    if sanitize_harmony_tokens:
-        instructions = _neutralize_harmony_tokens(instructions)
-    input_items = _preflight_codex_input_items(
-        api_kwargs.get("input"), drop_replay_item_ids=drop_replay_item_ids, sanitize_harmony_tokens=sanitize_harmony_tokens,
+    from agent.reasoning_effort import is_gpt63_astra_model
+    # Timing items survive only on a Persistent request that also declares the hosted clock (Astra-only).
+    persistent = (
+        is_persistent_reasoning_request(api_kwargs) and is_gpt63_astra_model(model)
+        and any(isinstance(t, dict) and t.get("type") == "clock" for t in _as_list(api_kwargs.get("tools")))
     )
-    normalized: dict[str, Any] = {
-        "model": model.strip(), "instructions": instructions, "input": input_items, "store": False,
-    }
+    input_items = _preflight_codex_input_items(
+        raw_input, drop_replay_item_ids=drop_replay_item_ids, sanitize_harmony_tokens=sanitize_harmony_tokens,
+        persistent=persistent,
+    )
+    normalized: dict[str, Any] = {"model": model.strip()}
+    raw_instructions = _str_or_empty(api_kwargs.get("instructions")).strip()
+    if raw_instructions or not has_developer_message:
+        instructions = raw_instructions or DEFAULT_AGENT_IDENTITY
+        if sanitize_harmony_tokens:
+            instructions = _neutralize_harmony_tokens(instructions)
+        normalized["instructions"] = instructions
+    normalized["input"] = input_items
+    normalized["store"] = False
     tools = api_kwargs.get("tools")
     if tools is not None:
         if not isinstance(tools, list):
@@ -1123,17 +1449,17 @@ def _text_chunks(parts: Any, types: Optional[set] = None) -> list[str]:
     return [text for text in (getattr(part, "text", None) for part in selected) if _nonempty_str(text)]
 
 
-def _extract_responses_message_text(item: Any) -> str:
+def _responses_message_parts(item: Any) -> list[dict[str, str]]:
     """Assistant text from a Responses message output item. A ``refusal`` part carries the
     model's explanation in ``refusal`` instead of ``text``; it is message text too, otherwise a
     refusal-only turn reads as an empty response (sibling of chat_completions ``message.refusal``)."""
-    chunks = []
+    parts = []
     for part in _as_list(_field(item, "content")):
         ptype = _field(part, "type")
         text = _field(part, "refusal") if ptype == "refusal" else (_field(part, "text") if ptype in _OUTPUT_TEXT_TYPES else None)
-        if _nonempty_str(text):
-            chunks.append(text)
-    return "".join(chunks).strip()
+        if isinstance(text, str):
+            parts.append({"type": "output_text", "text": text})
+    return parts
 
 
 def _extract_responses_reasoning_text(item: Any) -> str:
@@ -1205,20 +1531,26 @@ class _OutputScan:
 
     def __init__(self, response_status: Optional[str]) -> None:
         self.content_parts, self.reasoning_parts, self.tool_calls = [], [], []
-        self.reasoning_items_raw, self.message_items_raw = [], []
+        self.reasoning_items_raw, self.message_items_raw, self.timing_items_raw = [], [], []
         self.has_incomplete_items = response_status in _INCOMPLETE_STATUSES
         self.saw_streaming_or_item_incomplete = response_status in {"queued", "in_progress"}
         self.saw_commentary_phase = self.saw_final_answer_phase = self.saw_reasoning_item = False
 
     def scan(self, output: list[Any], issuer_kind: Optional[str], issuer_model: Optional[str] = None) -> None:
-        for item in output:
+        for output_index, item in enumerate(output):
             item_type = getattr(item, "type", None)
             item_status = _lower_or_none(getattr(item, "status", None))
-            if item_status in _INCOMPLETE_STATUSES and item_type not in _SERVER_SIDE_TOOL_CALL_TYPES:
+            if item_type in _CLIENT_VIDEO_CALL_TYPES:
+                self._video_call(item, output_index)
+                continue
+            if (item_status in _INCOMPLETE_STATUSES and item_type not in _SERVER_SIDE_TOOL_CALL_TYPES
+                    and item_type not in _TIMING_ITEM_TYPES):
                 self.has_incomplete_items = True
                 self.saw_streaming_or_item_incomplete = True
             if item_type == "message":
-                self._message(item, item_status)
+                self._message(item, item_status, output_index)
+            elif item_type in _TIMING_ITEM_TYPES:
+                self._timing(item, item_type, output_index, issuer_kind, issuer_model)
             elif item_type in {"reasoning", "compaction"}:
                 if item_type == "reasoning":
                     self.saw_reasoning_item = True
@@ -1229,30 +1561,62 @@ class _OutputScan:
                 # replay, cross-issuer guard and kill switch for free).
                 raw_item = _capture_encrypted_item(item, item_type, issuer_kind, issuer_model)
                 if raw_item is not None:
+                    raw_item["_codex_output_index"] = output_index
                     self.reasoning_items_raw.append(raw_item)
                     if item_type == "compaction":
                         logger.info(
                             "Native Responses compaction item captured (%d chars encrypted).", len(raw_item["encrypted_content"]),
                         )
             elif item_type == "custom_tool_call" or (item_type == "function_call" and item_status not in _INCOMPLETE_STATUSES):
-                self.tool_calls.append(_response_tool_call(item, item_type, len(self.tool_calls)))
+                call = _response_tool_call(item, item_type, len(self.tool_calls))
+                call._codex_output_index = output_index
+                self.tool_calls.append(call)
 
-    def _message(self, item: Any, item_status: Optional[str]) -> None:
+    def _timing(
+        self, item: Any, item_type: str, output_index: int, issuer_kind: Optional[str], issuer_model: Optional[str],
+    ) -> None:
+        """Persistent timing item → ``codex_reasoning_items`` sidecar (persisted, replayed in order for the
+        unfinished turn by ``_replay_timing_items``). Unstamped items cannot be scoped, so they are not kept."""
+        if not (issuer_kind and issuer_model):
+            return
+        raw: dict[str, Any] = {"type": item_type}
+        for key in _TIMING_ITEM_FIELDS[item_type]:
+            value = _field(item, key)
+            if isinstance(value, str) and value:
+                raw[key] = value
+        raw.update(_issuer_kind=issuer_kind, _issuer_model=issuer_model, _codex_output_index=output_index)
+        self.timing_items_raw.append(raw)
+
+    def _video_call(self, item: Any, output_index: int) -> None:
+        """Client ``video_read`` request → a Hermes call to the reserved ``video_read`` tool (served locally)."""
+        from agent.transports.video_read import VIDEO_READ_TOOL, tool_call_from_item
+        call_id, arguments = tool_call_from_item(item)
+        if not call_id:
+            return
+        self.tool_calls.append(SimpleNamespace(
+            id=call_id, call_id=call_id, response_item_id=_derive_responses_function_call_id(call_id), type="function",
+            function=SimpleNamespace(name=VIDEO_READ_TOOL, arguments=arguments), _codex_output_index=output_index,
+        ))
+
+    def _message(self, item: Any, item_status: Optional[str], output_index: int) -> None:
         normalized_phase = _lower_or_none(getattr(item, "phase", None))
         is_commentary_phase = normalized_phase in {"commentary", "analysis"}
         self.saw_commentary_phase = self.saw_commentary_phase or is_commentary_phase
         self.saw_final_answer_phase = self.saw_final_answer_phase or normalized_phase in {"final_answer", "final"}
-        message_text = _extract_responses_message_text(item)
-        if not message_text:
+        parts = _responses_message_parts(item)
+        if not any(part["text"] for part in parts):
             return
         # commentary/analysis text is mid-turn narration, never the final answer: route it
         # to the reasoning channel; the exact item is still preserved for replay/cache.
-        (self.reasoning_parts if is_commentary_phase else self.content_parts).append(message_text)
+        if message_text := "".join(part["text"] for part in parts).strip():
+            (self.reasoning_parts if is_commentary_phase else self.content_parts).append(message_text)
         item_id = getattr(item, "id", None)
-        self.message_items_raw.append(_message_item(
-            [{"type": "output_text", "text": message_text}], status=_normalize_responses_message_status(item_status),
+        raw = _message_item(
+            parts, status=_normalize_responses_message_status(item_status),
             item_id=item_id if isinstance(item_id, str) else None, phase=normalized_phase,
-        ))
+        )
+        raw["_codex_output_index"] = output_index
+        self.message_items_raw.append(raw)
 
 
 def _untrusted_completed_issuers() -> frozenset:
@@ -1275,17 +1639,17 @@ def _normalize_codex_response(
     response_status = _lower_or_none(getattr(response, "status", None))
     incomplete_reason = str(_field(getattr(response, "incomplete_details", None), "reason", "") or "").strip().lower()
     response_incomplete_content_filter = response_status == "incomplete" and incomplete_reason == "content_filter"
+    deadline_exceeded = response_status == "incomplete" and incomplete_reason == REASONING_DEADLINE_EXCEEDED
     output = getattr(response, "output", None)
     if not isinstance(output, list) or not output:
         # Codex can deliver the whole answer via stream events with an empty output.
         out_text = getattr(response, "output_text", None)
-        out_text = out_text.strip() if isinstance(out_text, str) else ""
-        if out_text:
+        if isinstance(out_text, str) and out_text.strip():
             msg = "Codex response has empty output but output_text is present (%d chars); synthesizing output item."
             logger.debug(msg, len(out_text))
             content: list[Any] = [SimpleNamespace(type="output_text", text=out_text)]
-        elif response_incomplete_content_filter:
-            # Provider safety block, not a partial answer: finish content_filter, not incomplete.
+        elif response_incomplete_content_filter or deadline_exceeded:
+            # Provider safety block / expired Persistent deadline, not a partial answer to continue.
             content = []
         else:
             raise RuntimeError("Responses API returned no output items")
@@ -1332,7 +1696,7 @@ def _normalize_codex_response(
         content=final_text, tool_calls=tool_calls,
         reasoning="\n\n".join(reasoning_parts).strip() if reasoning_parts else None,
         reasoning_content=None, reasoning_details=None,
-        codex_reasoning_items=scan.reasoning_items_raw or None,
+        codex_reasoning_items=[*scan.reasoning_items_raw, *scan.timing_items_raw] or None,
         # Leaked text must not be replayed as a completed assistant message on the continuation.
         codex_message_items=None if leaked_tool_call_text else (scan.message_items_raw or None),
     )
@@ -1343,7 +1707,14 @@ def _normalize_codex_response(
     trusted_final = (
         response_status == "completed" and issuer_kind not in _untrusted_completed_issuers()
     )
-    if tool_calls:
+    if deadline_exceeded:
+        # Terminal: a continuation (even with "24h" again) cannot renew the cutoff, and a tool result sent
+        # after it 400s. Any calls in this response are not executed; partial text/reasoning is kept.
+        if tool_calls:
+            logger.warning("Persistent deadline exceeded; not executing %d tool call(s) from the final response.", len(tool_calls))
+            assistant_message.tool_calls = []
+        finish_reason = REASONING_DEADLINE_EXCEEDED
+    elif tool_calls:
         finish_reason = "tool_calls"
     elif response_incomplete_content_filter:
         finish_reason = "content_filter"

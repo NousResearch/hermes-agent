@@ -1,10 +1,14 @@
 import { useStore } from '@nanostores/react'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
-import type { ComponentProps } from 'react'
+import type { ComponentProps, ReactNode } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const request = vi.hoisted(() => vi.fn())
+const { request, toggleOverviewPane, portalMode } = vi.hoisted(() => ({
+  portalMode: { value: false },
+  request: vi.fn(),
+  toggleOverviewPane: vi.fn()
+}))
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
   const gateway = createGroupGateway()
@@ -13,21 +17,38 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { ConfirmDialog } = await import('@/components/ui/confirm-dialog')
 
   return { ...await pluginSdkMock(gateway.host), atom, useValue: useStore, ConfirmDialog,
+    Dialog: ({ children, open }: { children: ReactNode; open: boolean }) => (open ? <div role="dialog">{children}</div> : null),
+    DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+    DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
+    usePortalShell: () => portalMode.value,
     useI18n: () => ({ t: en }),
     usePluginI18n: () => (key: string) => CANONICAL_GROUP_LOCALES.en[key.replace('canonical.', '') as keyof typeof CANONICAL_GROUP_LOCALES.en] ?? key,
     Button: (p: ComponentProps<'button'>) => <button {...p} />,
     Input: (p: ComponentProps<'input'>) => <input {...p} />,
     RowButton: (p: ComponentProps<'button'>) => <button type="button" {...p} />,
-    host: { ...gateway.host, requestProfile: request } }
+    host: { ...gateway.host, requestProfile: request, toggleOverviewPane } }
 })
 
+import { $groupOverviews } from './canonical-group-overview'
 import { CanonicalGroupWorkspace } from './canonical-group-workspace'
 
 const originalDesktop = window.hermesDesktop
-beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined }) })
-afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); window.hermesDesktop = originalDesktop })
+beforeEach(() => {
+  portalMode.value = false
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined })
+})
+afterEach(() => {
+  cleanup()
+  request.mockReset()
+  toggleOverviewPane.mockReset()
+  $groupOverviews.set({})
+  localStorage.clear()
+  window.hermesDesktop = originalDesktop
+})
 
-it('shows the room purpose and its Room settings control in the Group details panel', async () => {
+it('opens Group chat settings directly from the room title in Classic (!portal)', async () => {
   const binding = { connectionId: 'local', profile: 'team', roomId: 'with-purpose' }
   const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
 
@@ -36,9 +57,58 @@ it('shows the room purpose and its Room settings control in the Group details pa
     : method === 'groups.log' ? { events: [] } : {})
   render(<CanonicalGroupWorkspace binding={binding} />)
 
-  fireEvent.click(await screen.findByRole('button', { name: 'Group details' }))
-  const details = await screen.findByRole('complementary', { name: 'Group details' })
+  await waitFor(() => expect(Object.values($groupOverviews.get())[0]?.context?.purpose).toBe('Ship the release'))
 
-  expect(within(details).getByText('Ship the release')).toBeTruthy()
-  expect((within(details).getByRole('button', { name: 'Room settings' }) as HTMLButtonElement).disabled).toBe(false)
+  fireEvent.click(await screen.findByRole('button', { name: 'Group details' }))
+  expect(toggleOverviewPane).not.toHaveBeenCalled()
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect((screen.getByDisplayValue('Ship the release') as HTMLInputElement).value).toBe('Ship the release')
+})
+
+it('toggles Overview with its paneId in Portal and does not mount a bespoke details aside', async () => {
+  portalMode.value = true
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'portal-room' }
+  const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
+  const paneId = 'plugin-workspace:hermes-bots:group:portal-room'
+
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Release room', members }, context: { purpose: 'Ship the release', notes: '' }, driver_status: {} }
+    : method === 'groups.log' ? { events: [] } : {})
+  render(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
+
+  const entry = await waitFor(() => {
+    const published = Object.values($groupOverviews.get())[0]
+    expect(published?.context?.purpose).toBe('Ship the release')
+
+    return published!
+  })
+
+  fireEvent.click(await screen.findByRole('button', { name: /Group details/ }))
+  expect(toggleOverviewPane).toHaveBeenCalledExactlyOnceWith(paneId)
+  expect(screen.queryByRole('complementary', { name: 'Group details' })).toBeNull()
+
+  act(() => entry.onOpenSettings?.())
+  expect(await screen.findByRole('dialog')).toBeTruthy()
+  expect((screen.getByDisplayValue('Ship the release') as HTMLInputElement).value).toBe('Ship the release')
+})
+
+it('omits onOpenSettings when a runtime reports context: null', async () => {
+  const binding = { connectionId: 'local', profile: 'team', roomId: 'no-context' }
+  const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
+
+  request.mockImplementation(async (_route, method) => method === 'groups.state'
+    ? { room: { name: 'Legacy room', members }, context: null, driver_status: {} }
+    : method === 'groups.log' ? { events: [] } : {})
+  render(<CanonicalGroupWorkspace binding={binding} />)
+
+  const entry = await waitFor(() => {
+    const published = Object.values($groupOverviews.get())[0]
+    expect(published?.room.name).toBe('Legacy room')
+
+    return published!
+  })
+
+  expect(entry.onOpenSettings).toBeUndefined()
+  fireEvent.click(await screen.findByRole('button', { name: 'Group details' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
 })

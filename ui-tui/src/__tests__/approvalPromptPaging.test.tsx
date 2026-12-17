@@ -51,6 +51,7 @@ describe('ApprovalPrompt long commands', () => {
       <ApprovalPrompt
         cols={80}
         onChoice={onChoice}
+        onTell={vi.fn()}
         req={{ command, description: 'recursive delete', requestId: 'r1' }}
         t={DEFAULT_THEME}
       />,

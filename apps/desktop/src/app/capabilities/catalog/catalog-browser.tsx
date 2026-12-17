@@ -1263,6 +1263,10 @@ function useSkillCategoryGrouping(
   return { grouping, resolveCategoryValues, chooseCategoryValue }
 }
 
+function isSelectedPluginMissing(kind: CatalogKind, selectedId: string | null, resolvedEntry: CatalogEntry | undefined) {
+  return kind === 'plugins' && selectedId !== null && selectedId !== resolvedEntry?.id
+}
+
 /** True when clearing detailOpen actually hides the detail surface (dialogs or <sm single-column Classic list). */
 function hidesDetailOnClose(inDialog: boolean): boolean {
   return inDialog || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(width < 40rem)').matches))
@@ -1535,6 +1539,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const selected = (selectedId ? visibleById.get(selectedId) : undefined) ?? filtered[0]
   const related = detailRelated(filtered, selected, !cardView || detailOpen)
+  if (inDialog && detailOpen && isSelectedPluginMissing(kind, selectedId, selected)) {
+    setDetailOpen(false)
+  }
 
   useDetailExitOnChange(selected?.id, onDetailExit)
 

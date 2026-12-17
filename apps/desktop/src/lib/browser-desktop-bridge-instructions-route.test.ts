@@ -2,7 +2,12 @@
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $profileRouteFacts, ensureInstructionsRoute } from '@/store/profile-remote-override'
+import {
+  $profileRemoteOverrides,
+  $profileRouteFacts,
+  ensureInstructionsRoute,
+  refreshProfileRemoteOverrides
+} from '@/store/profile-remote-override'
 import { projectInstructionsOwner } from '@/store/project-instructions'
 import { $connection } from '@/store/session'
 import { providePortalPresentation } from '@/store/shell-presentation'
@@ -28,6 +33,7 @@ beforeEach(() => {
 
 afterEach(() => {
   delete win.__HERMES_DASHBOARD_PROFILE__
+  $profileRemoteOverrides.set({})
   clearWebappSession()
   Reflect.deleteProperty(win, 'hermesDesktop')
   document.documentElement.removeAttribute('data-hermes-desktop-host')
@@ -45,6 +51,16 @@ describe('project instructions routes on the served Webapp', () => {
       // The dialog throws its read error without a request while this is null.
       expect(projectInstructionsOwner('local', profile)).toEqual({ connectionId: 'local', profile, route: 'local' })
     }
+  })
+
+  it('does not badge the serving host as an override when refreshing the profile rail', async () => {
+    await refreshProfileRemoteOverrides(['default', 'research'])
+    expect($profileRemoteOverrides.get()).toEqual({})
+    expect(projectInstructionsOwner('local', 'research')).toEqual({
+      connectionId: 'local',
+      profile: 'research',
+      route: 'local'
+    })
   })
 
   it('keeps the serving gateway apart from relayed machines and the untagged route', async () => {

@@ -2,6 +2,7 @@ import { atom } from 'nanostores'
 
 import type { DesktopInstructionsRoute, DesktopInstructionsRouteTarget } from '@/global'
 import { translateNow } from '@/i18n'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { notify } from '@/store/notifications'
 
 // ── Per-profile remote overrides (connection.json `profiles.<name>`) ────────
@@ -167,7 +168,9 @@ async function readProfiles(
           reads.unread[key] = true
         }
 
-        if ((config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
+        // The browser bridge reports its serving origin as remote for every profile.
+        // That describes the tab's transport, not a per-profile connection override.
+        if (!isBrowserHostedDesktop() && (config.mode === 'remote' || config.mode === 'cloud') && config.remoteUrl) {
           reads.overrides[key] = {
             host: remoteHostLabel(config.remoteUrl) || config.remoteUrl,
             ...(config.launcher ? { launcher: config.launcher } : {}),

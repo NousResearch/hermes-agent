@@ -205,6 +205,37 @@ def test_a_code_submitted_but_unconsumed_when_the_turn_ends_is_dropped(monkeypat
     assert out["code"] is None
 
 
+def test_a_submitted_code_is_recorded_as_blocker_evidence_without_the_code():
+    """Regression for #171756: a one-time-code reply settles the wait without a user message, so the
+    goal blocker judge gets the recorded action (site only, never the code itself)."""
+    from concurrent.futures import Future
+    from approval import context as approval_context
+    from gateway.platforms.base import SendResult
+    from gateway.session_vault_code_card import code_card_scope
+    from hermes_cli.goals.evidence import user_action_evidence
+    sid = "vault-code-card-evidence-sid"
+    done = Future()
+    done.set_result(SendResult(success=True))
+
+    class _Adapter:
+        def send_vault_code_prompt(self, _chat, _site, _hint, *, user_id, submit, timeout_s, metadata=None):
+            assert user_id == AUTHOR and submit(CODE)
+
+    ctx = SimpleNamespace(_status_adapter=_Adapter(), source=SimpleNamespace(user_id=AUTHOR), _status_chat_id="C1",
+                          _status_thread_metadata={}, session_key="agent:main:slack:dm:C1")
+    turn = SimpleNamespace(_ctx=ctx, _schedule=lambda *_a: done)
+    tokens = approval_context.set_current_observability_context(session_id=sid)
+    try:
+        with code_card_scope(turn, SimpleNamespace(_interrupt_requested=False)):
+            code = unlock.get_code_prompt_callback()("login.example.com", "")
+    finally:
+        approval_context.reset_current_observability_context(tokens)
+    assert code == CODE
+    evidence = user_action_evidence(sid)
+    assert "one-time code" in evidence and "login.example.com" in evidence
+    assert CODE not in evidence
+
+
 @pytest.mark.parametrize("logger_name, marker", [
     ("discord.gateway", "hermes_vault_code_value"),
     ("slack_bolt.AsyncApp", "hermes_vault_code_submit"),

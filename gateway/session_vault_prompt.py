@@ -16,6 +16,8 @@ import contextlib
 import json
 import logging
 
+from approval.human_input_hooks import human_input_request
+
 logger = logging.getLogger(__name__)
 
 # Main's sidecar deadlines (``tui_gateway/agent_callbacks.py``).
@@ -73,7 +75,10 @@ def vault_prompt_scope(turn, agent):
         return data if isinstance(data, dict) and data.get("password") else None
 
     def code_prompt(site, hint):
-        return ask("vault.code", {"site": site, "hint": hint}, CODE_TIMEOUT_S)
+        with human_input_request("vault_code", prompt=str(site or "")) as human:
+            value = ask("vault.code", {"site": site, "hint": hint}, CODE_TIMEOUT_S)
+            human.outcome = "provided" if value else "timeout"
+            return value
 
     previous = (unlock.get_unlock_prompt_callback(), unlock.get_save_login_prompt_callback(),
                 unlock.get_code_prompt_callback(), unlock.get_current_session_id())

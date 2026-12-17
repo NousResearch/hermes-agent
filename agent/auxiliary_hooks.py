@@ -14,7 +14,9 @@ from __future__ import annotations
 
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, Optional
+from contextlib import contextmanager
+from contextvars import ContextVar
+from typing import Any, Awaitable, Callable, Dict, Iterator, Optional
 
 from agent.codex_responses_adapter import extract_developer_prompt
 from agent.where_ran import note_model_call
@@ -23,6 +25,24 @@ logger = logging.getLogger(__name__)
 
 PRE_AUXILIARY_CALL = "pre_auxiliary_call"
 POST_AUXILIARY_CALL = "post_auxiliary_call"
+
+# The session whose receipt an auxiliary attempt belongs to when it runs outside a model turn
+# (manual ``/compress``, gateway hygiene, a prepare-ahead summary): bound by the work's owner.
+_RECEIPT_SESSION: ContextVar[str] = ContextVar("aux_receipt_session", default="")
+# Attempts the main loop already notes as its own planner call (the MoA acting request):
+# noting them here too would list one physical request twice.
+_PLANNER_OWNED_TASKS = frozenset({"moa_aggregator"})
+
+
+@contextmanager
+def receipt_session(session_id: Any) -> Iterator[None]:
+    """Attribute the auxiliary attempts made inside this block to *session_id*'s receipt (an empty
+    id keeps the enclosing binding)."""
+    token = _RECEIPT_SESSION.set(str(session_id or "") or _RECEIPT_SESSION.get())
+    try:
+        yield
+    finally:
+        _RECEIPT_SESSION.reset(token)
 
 
 def _parent_turn_identity() -> dict[str, str]:
@@ -244,8 +264,12 @@ def _fire(name: str, **payload: Any) -> None:
 
 
 def _note_aux_attempt(aux_task: str, model: str, client: Any, *, ok: bool) -> None:
-    """Note one auxiliary attempt on the receipt of the turn it runs under (turn-less work has none)."""
-    note_model_call(_parent_turn_identity()["session_id"], kind="auxiliary", task=aux_task, model=model,
+    """Note one auxiliary attempt on the receipt of the session it works for: the one bound by
+    :func:`receipt_session`, else the turn it runs under (unowned work has none)."""
+    if aux_task in _PLANNER_OWNED_TASKS:
+        return
+    session_id = _RECEIPT_SESSION.get() or _parent_turn_identity()["session_id"]
+    note_model_call(session_id, kind="auxiliary", task=aux_task, model=model,
                     base_url=str(getattr(client, "base_url", "") or ""), ok=ok)
 
 

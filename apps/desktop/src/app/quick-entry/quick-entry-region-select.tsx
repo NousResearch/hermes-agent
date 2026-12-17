@@ -151,8 +151,9 @@ export function QuickEntryRegionSelect({
             onPointerUp={() => setAnchor(null)}
             style={{
               cursor: 'crosshair',
-              maxHeight: '100%',
-              maxWidth: '100%',
+              lineHeight: 0,
+              // Keeps the dimming outside the selection on the capture only.
+              overflow: 'hidden',
               position: 'relative',
               touchAction: 'none'
             }}
@@ -162,7 +163,8 @@ export function QuickEntryRegionSelect({
               draggable={false}
               ref={imageRef}
               src={preview}
-              style={{ display: 'block', maxHeight: '100%', maxWidth: '100%', userSelect: 'none' }}
+              // The card keeps its label row and buttons; the capture takes the rest.
+              style={{ display: 'block', maxHeight: 'calc(100vh - 110px)', maxWidth: '100%', userSelect: 'none' }}
             />
             {region ? (
               <div

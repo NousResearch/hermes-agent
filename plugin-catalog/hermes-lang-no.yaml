@@ -9,6 +9,8 @@ requires_hermes: ">=0.23.6"
 docs_url: https://github.com/gaupe75/hermes-lang-no#readme
 version: "0.4.0"
 platforms: []
+provides_locales: [nn, nb]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

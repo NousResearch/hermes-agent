@@ -12,6 +12,8 @@ docs_url: https://github.com/megavirusx/hermes-lang-pl#readme
 requires_hermes: ">=1.0.3"
 version: "1.0.3"
 platforms: []
+provides_locales: [pl]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

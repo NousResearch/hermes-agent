@@ -14,6 +14,8 @@ screenshots:
   - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/a5d3da8572ea8ecd399d875c55b4750f05362f86/docs/screenshots/composer-placeholder.jpg
   - https://raw.githubusercontent.com/KimDaeHwan99/hermes-lang-ko-plus/a5d3da8572ea8ecd399d875c55b4750f05362f86/docs/screenshots/desktop-half-switch.jpg
 platforms: []
+provides_locales: [ko]
+locale_surfaces: [core, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -27,6 +27,8 @@ requires_hermes: ">=0.21.6"
 docs_url: https://github.com/ostravajih/hermes-lang-cs#readme
 version: "1.0.4"
 platforms: []
+provides_locales: [cs]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

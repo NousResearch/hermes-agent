@@ -10,6 +10,8 @@ requires_hermes: ">=0.21.6"
 docs_url: https://github.com/StudioCodeAI/hermes-lang-pt-br#readme
 version: "1.2.13"
 platforms: []
+provides_locales: [pt-br]
+locale_surfaces: [core, tui, desktop]
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -498,6 +498,45 @@ def _approval_scope(session_key: str, pattern_key: str) -> str | None:
     return None
 
 
+def _project_binding(project, keys) -> dict:
+    """The ``project_binding`` an approval carries when it relied on project scope: the identity
+    the decision was made for (``None`` fields when it could not be named) and the finding keys a
+    saved project grant covered. The terminal tool rechecks it right before the command runs."""
+    return {"root": getattr(project, "root", None), "device": getattr(project, "device", None),
+            "inode": getattr(project, "inode", None), "profile": getattr(project, "profile", None),
+            "keys": list(keys)}
+
+
+def project_binding_holds(binding: dict, session_key: str) -> bool:
+    """Recheck a ``project_binding`` at execution, inside ``command_workspace(<cwd it runs in>)``:
+    the project (root, device/inode, profile) read NOW must be the one the approval was for, and every
+    key a saved grant covered must still be approved. Anything unreadable fails closed."""
+    try:
+        current = active_project()
+        if current is None or binding.get("root") is None:
+            return False
+        if _project_binding(current, ()) != dict(binding, keys=[]):
+            return False
+        return all(_approval_scope(session_key, key) is not None for key in binding.get("keys", ()))
+    except Exception:
+        logger.warning("approval: project binding recheck failed; refusing", exc_info=True)
+        return False
+
+
+def _bind_reused_project(result: dict, reused: list[str]) -> dict:
+    """Attach (or merge) the binding for keys a saved project grant covered into an approved
+    *result*. A human ``project`` answer for another identity than the one read now fails closed."""
+    if not result.get("approved") or not reused:
+        return result
+    current = _project_binding(active_project(), reused)
+    prior = result.get("project_binding")
+    if prior is not None and dict(prior, keys=[]) != dict(current, keys=[]):
+        current["root"] = None  # disagreeing identities: no execution can satisfy it
+    if prior is not None:
+        current["keys"] = sorted(set(prior["keys"]) | set(reused))
+    return dict(result, project_binding=current)
+
+
 def is_approved(session_key: str, pattern_key: str) -> bool:
     """Session-scoped or permanent approval (see :func:`_approval_scope`)."""
     return _approval_scope(session_key, pattern_key) is not None
@@ -1169,9 +1208,11 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             choice = "once"
         if not one_shot:
             _persist_choice(session_key, choice, pattern_keys, project=project_offer)
-        if spec.user_approved:
-            return _user_approved(session_key, description)
-        return _approved()
+        result = _user_approved(session_key, description) if spec.user_approved else _approved()
+        if choice == "project":
+            # Bound to the project the card offered: the run itself must still start there.
+            result = dict(result, project_binding=_project_binding(project_offer, ()))
+        return result
 
     if spec.transport:
         attempt = _present_with_selected_transport(
@@ -1561,14 +1602,16 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
     findings = _command_findings(command)
     scopes = {key: _approval_scope(session_key, key) for key, _ in findings}
     pending = _pending_findings(findings, lambda key: scopes[key] is not None)
+    # Keys only a saved project grant covers: the approval holds only where that project is.
+    reused = sorted({key for key, _ in findings if scopes[key] == "project"})
     if pending is None:
-        return _approved_with_provenance(findings, scopes)
+        return _bind_reused_project(_approved_with_provenance(findings, scopes), reused)
     keys, description = pending
     from tools.user_device.binding import current_machine_id  # health: allow PLC0415 -- breaks circular import with tools.terminal_tool
     if machine_id := current_machine_id():
         description = f"[machine: {machine_id}] {description}"
     # One combined prompt; a session/always answer persists every key in it.
-    return _human_decision(
+    return _bind_reused_project(_human_decision(
         _COMMAND_GATE, command=command, description=description,
         pattern_key=keys[0], pattern_keys=keys,
         session_key=session_key, approval_callback=approval_callback,
@@ -1577,7 +1620,7 @@ def _command_guards(command: str, env_type: str, approval_callback, has_host_acc
         # hardline scan finished still reaches a human.
         is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask,
         smart=approval_mode == "smart" and not unread and _SCAN_INCOMPLETE_DESCRIPTION not in keys,
-    )
+    ), reused)
 
 
 _EXECUTE_CODE_DESCRIPTION = (

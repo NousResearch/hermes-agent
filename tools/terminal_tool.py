@@ -19,6 +19,7 @@ import/patch target): ``terminal_tool_config`` (TERMINAL_* reads, ``_quiet``),
 ``terminal_tool_result`` (foreground result post-processing).
 """
 
+import functools
 import json
 import logging
 import os
@@ -146,6 +147,7 @@ from utils import is_truthy_value
 from approval.gate import (
     check_all_command_guards as _check_all_guards_impl,
     check_preconfirmed_command_guards as _check_preconfirmed_guards,
+    project_binding_holds,
 )
 
 
@@ -1291,6 +1293,59 @@ class _ApprovalVerdict:
     """
     note: Optional[str] = None
     approved_run: bool = False
+    # Set when the approval relied on project scope (a ``project`` answer or a saved project grant):
+    # the run is refused unless it starts in that same project on the same profile (see below).
+    project_binding: Optional[dict] = None
+
+
+_PROJECT_BINDING_REFUSED = (
+    "BLOCKED: this command was approved for one project only, and it can no longer be confirmed to run "
+    "in that project{why}. The command did not run. Do NOT retry it from another directory; ask the user "
+    "to approve it again where it should run."
+)
+
+
+def _guard_workspace(plan: Any, env: Any, *, workdir: Optional[str], cwd_key: str) -> str:
+    """The host directory project-scoped approvals key on, resolved the way the run resolves its cwd,
+    or "" (project scope neither offered nor reused). Only the local backend has a host path to name;
+    a relative cwd (``workdir="sub"``) resolves against the shell's cwd, not this process's, so it
+    names none, and a cwd that cannot be resolved names none either (fails toward a normal prompt)."""
+    if plan.env_type != "local":
+        return ""
+    try:
+        resolved = _resolve_command_cwd(
+            workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=plan.env_type,
+            mounted_host=getattr(env, "host_cwd", None) or getattr(plan, "host_cwd", None), env=env,
+        )
+    except Exception:
+        logger.debug("terminal: no project workspace for this command", exc_info=True)
+        return ""
+    return resolved if isinstance(resolved, str) and os.path.isabs(resolved) else ""
+
+
+def _project_binding_refusal(verdict: "_ApprovalVerdict", run_cwd: str, *, env_type: str,
+                             guard_cwd: str) -> Optional[str]:
+    """Blocked-result JSON when a project-scoped approval does not hold for the directory the command
+    is about to start in, else None. Rechecked at execution (after any approval wait): the cwd must be
+    the absolute local directory the guard checked, and that directory's project and profile must
+    still be the approved ones. Fails closed on anything it cannot confirm."""
+    binding = verdict.project_binding
+    if binding is None:
+        return None
+    why = ""
+    if env_type != "local" or not guard_cwd or not os.path.isabs(guard_cwd):
+        why = " (no local working directory to check)"
+    elif run_cwd != guard_cwd:
+        why = " (its working directory changed while it waited)"
+    else:
+        with command_workspace(run_cwd):
+            if not project_binding_holds(binding, get_current_session_key()):
+                why = " (the project, profile or project approval changed)"
+    if not why:
+        return None
+    logger.warning("terminal: project-scoped approval refused at execution%s (guarded %r, run %r)",
+                   why, guard_cwd, run_cwd)
+    return _error_json(_PROJECT_BINDING_REFUSED.format(why=why), status="blocked", executed=False)
 
 
 def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *, force: bool) -> _ApprovalVerdict:
@@ -1324,17 +1379,19 @@ def _run_approval_guards(command: str, env_type: str, config: dict[str, Any], *,
         raise _Rejected(_error_json(approval.get("message", fallback_msg), status="blocked",
                                     **({"user_summary": approval["user_summary"]} if approval.get("user_summary") else {})))
     desc = approval.get("description", "flagged as dangerous")
+    binding = approval.get("project_binding")
     if approval.get("user_approved"):
         return _ApprovalVerdict(
             note=f"Command required approval ({desc}) and was approved by the user.",
-            approved_run=True,
+            approved_run=True, project_binding=binding,
         )
     if approval.get("smart_approved"):
-        return _ApprovalVerdict(note=f"Command was flagged ({desc}) and auto-approved by smart approval.")
+        return _ApprovalVerdict(note=f"Command was flagged ({desc}) and auto-approved by smart approval.",
+                                project_binding=binding)
     if approval.get("pre_approved"):
         from approval.provenance import preapproval_note
-        return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]))
-    return _ApprovalVerdict()
+        return _ApprovalVerdict(note=preapproval_note(approval["pre_approved"]), project_binding=binding)
+    return _ApprovalVerdict(project_binding=binding)
 
 
 @dataclass
@@ -1536,9 +1593,12 @@ def _run_foreground(
     task_id: Optional[str], session_id: Optional[str], session_key: str, cwd_key: str,
     workdir: Optional[str], approval_note: Optional[str], clear_interrupt: bool,
     metered: bool = True,
+    project_check=None,
 ) -> str:
     """Execute in the foreground with retry on transient errors, then finalize. ``metered``
-    is False for Hermes' own control-plane commands (``_host_local``)."""
+    is False for Hermes' own control-plane commands (``_host_local``). ``project_check(cwd)``
+    (project-scoped approvals only) returns a refusal JSON when the attempt may not start in *cwd*;
+    such a run never falls back to a parent directory either."""
     from hermes_cli.observability.shared_metrics_harness import record_terminal_outcome
     max_retries = 3
     env_type, eff, effective_timeout = plan.env_type, plan.effective_task_id, plan.effective_timeout
@@ -1559,6 +1619,8 @@ def _run_foreground(
                 mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                 env=env,
             )
+            if project_check is not None and (refused := project_check(command_cwd)) is not None:
+                return refused
             # bounded_capture: model-facing output keeps a head/tail window
             # while streaming so a verbose command can't OOM the gateway;
             # internal env.execute() consumers stay unbounded.
@@ -1566,7 +1628,7 @@ def _run_foreground(
             # ``workdir`` the model named is refused, or a typo would run ``rm -f ./*`` a level up.
             result = env.execute(
                 command, timeout=effective_timeout, cwd=command_cwd, bounded_capture=True,
-                allow_cwd_fallback=not workdir,
+                allow_cwd_fallback=not workdir and project_check is None,
                 **_yield_kwargs(command, env_type=env_type, cwd=command_cwd, effective_task_id=eff,
                                 task_id=task_id, session_key=session_key),
             )
@@ -1777,14 +1839,13 @@ def terminal_tool(
                 ))
             # Pre-exec security checks (floors + dangerous command detection);
             # force: the caller already vetted the command; the floor still runs.
-            # Project-scoped approvals key on the host directory this command starts in, resolved the
-            # same way the foreground run resolves it; only the local backend has a host path to name.
-            guard_workspace = _resolve_command_cwd(
-                workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=env_type,
-                mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd, env=env,
-            ) if env_type == "local" else ""
+            guard_workspace = _guard_workspace(plan, env, workdir=workdir, cwd_key=cwd_key)
             with command_workspace(guard_workspace):
                 verdict = _run_approval_guards(command, env_type, plan.config, force=force)
+            # A project-scoped approval holds only where it was given: recheck the cwd, project and
+            # profile right before the run starts (the approval wait can be long).
+            project_check = None if verdict.project_binding is None else functools.partial(
+                _project_binding_refusal, verdict, env_type=env_type, guard_cwd=guard_workspace)
 
             pty_disabled = pty and _command_requires_pipe_stdin(command)
             if plan.promoted_from_foreground_timeout is not None:
@@ -1792,9 +1853,20 @@ def terminal_tool(
                 # caller could not have meant for a foreground call, and the two are exclusive anyway.
                 background, notify_on_complete, watch_patterns = True, True, None
             if background:
+                spawn_workdir = workdir
+                if project_check is not None:
+                    run_cwd = _resolve_command_cwd(
+                        workdir=workdir, default_cwd=plan.cwd, session_key=cwd_key, env_type=env_type,
+                        mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd, env=env,
+                    )
+                    if (refused := project_check(run_cwd)) is not None:
+                        return refused
+                    # Pin the checked directory: the spawn neither re-reads the session cwd nor
+                    # falls back to a parent (a named workdir is never swapped).
+                    spawn_workdir = run_cwd
                 result = spawn_background_process(
                     command=command, env=env, env_type=env_type, effective_task_id=effective_task_id,
-                    task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=workdir, cwd=cwd,
+                    task_id=task_id, session_key=session_key, cwd_key=cwd_key, workdir=spawn_workdir, cwd=cwd,
                     mounted_host=getattr(env, "host_cwd", None) or plan.host_cwd,
                     effective_pty=pty and not pty_disabled, notify_on_complete=notify_on_complete,
                     watch_patterns=watch_patterns, approval_note=verdict.note,
@@ -1811,7 +1883,7 @@ def terminal_tool(
                 command, env, plan,
                 task_id=task_id, session_id=session_id, session_key=session_key, cwd_key=cwd_key,
                 workdir=workdir, approval_note=verdict.note, clear_interrupt=verdict.approved_run,
-                metered=not _host_local,
+                metered=not _host_local, project_check=project_check,
             ))
     except _Rejected as r:
         return r.result_json

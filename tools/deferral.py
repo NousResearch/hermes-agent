@@ -207,6 +207,73 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+def _repair_malformed_json_value(raw: str) -> Any:
+    """One bounded repair pass for a malformed JSON string the model emitted —
+    the ``calls`` envelope or a per-entry ``arguments`` string. Escape control
+    chars, strip trailing commas, close unclosed structures in stack order,
+    trim a trailing excess closer, and keep the first complete document when
+    extra data follows it. Mirrors the message-history path
+    (:func:`agent.message_sanitization._repair_tool_call_arguments`) so the
+    deferral bridge repairs near-complete payloads it used to reject (#119640).
+    Returns the parsed value, or ``None`` when unrepairable.
+    """
+    from agent.message_sanitization import (
+        _escape_invalid_chars_in_json_strings,
+        _rebalance_json_closers,
+    )
+
+    text = raw.strip() if isinstance(raw, str) else ""
+    if not text or text == "None":
+        return None
+
+    def _try(value: str) -> Any:
+        try:
+            return json.loads(value, strict=False)
+        except (json.JSONDecodeError, ValueError):
+            return None
+
+    try:
+        return json.loads(text, strict=False)
+    except json.JSONDecodeError as error:
+        if error.msg.startswith("Extra data"):
+            # A lost opening bracket or trailing garbage: keep the first
+            # complete document and drop whatever follows it.
+            kept = _try(text[: error.pos])
+            if kept is not None:
+                return kept
+
+    fixed = re.sub(r",\s*([}\]])", r"\1", text)
+    fixed = _rebalance_json_closers(fixed) or fixed
+    parsed = _try(fixed)
+    for _ in range(50):
+        if parsed is not None or not (
+            (fixed.endswith("}") and fixed.count("}") > fixed.count("{"))
+            or (fixed.endswith("]") and fixed.count("]") > fixed.count("["))
+        ):
+            break
+        fixed = fixed[:-1]
+        parsed = _try(fixed)
+    if parsed is not None:
+        return parsed
+
+    escaped = _escape_invalid_chars_in_json_strings(fixed)
+    if escaped != fixed:
+        return _try(escaped)
+    return None
+
+
+def _json_error_context(raw: str, error: json.JSONDecodeError, bound: int = 72) -> str:
+    """Bounded window around the failing offset (#155976): the caller sees the
+    fault instead of retrying blind. ``""`` when there is nothing to show."""
+    text = raw if isinstance(raw, str) else ""
+    if not text:
+        return ""
+    start = max(0, error.pos - bound // 2)
+    end = min(len(text), error.pos + bound // 2)
+    snippet = text[start:end].replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t")
+    return f" Payload is {len(text)} chars; near offset {error.pos}: {snippet!r}"
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -229,7 +296,17 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         try:
             raw_calls = json.loads(raw_calls, strict=False)
         except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
+            # Repair before refusing, the way the message-history path already
+            # does (#119640): a near-complete envelope dispatches instead of
+            # burning a retry that fails identically.
+            repaired = _repair_malformed_json_value(raw_calls)
+            if repaired is None:
+                return [], (
+                    f"tool_call 'calls' is not valid JSON: {e}"
+                    f"{_json_error_context(raw_calls, e)}"
+                )
+            logger.warning("Repaired a malformed tool_call 'calls' envelope")
+            raw_calls = repaired
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -255,7 +332,14 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             try:
                 raw_args = json.loads(raw_args, strict=False)
             except json.JSONDecodeError as e:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+                repaired = _repair_malformed_json_value(raw_args)
+                if repaired is None:
+                    return [], (
+                        f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+                        f"{_json_error_context(raw_args, e)}"
+                    )
+                logger.warning("Repaired malformed arguments of calls[%d] (%s)", position, name)
+                raw_args = repaired
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})

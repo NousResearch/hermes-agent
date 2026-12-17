@@ -153,6 +153,60 @@ def test_normalize_accepts_literal_newlines_inside_string_values(parse_site):
     assert entries == [{"name": "add_doc", "arguments": arguments}]
 
 
+def test_normalize_repairs_truncated_string_envelope():
+    """#119640: a string envelope cut at EOF (dropped closers) repairs instead of
+    refusing; the entry dispatches."""
+    raw = '[{"name": "add_doc", "arguments": {"title": "Notes"'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+
+def test_normalize_refuses_misplaced_separator_with_context():
+    """#119640's dropped-`}`-mid-envelope class is beyond closer-repairing: the
+    following `{` opens inside the wounded object, and guessing the intended
+    boundary could pair a name with another entry's arguments. The bridge
+    refuses it; #155976's window shows the fault instead of a bare offset."""
+    raw = '[{"arguments": {"title": "Notes"}, {"name": "add_doc"'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+
+
+def test_normalize_repairs_extra_data_lost_opening_bracket():
+    """A lost opening `[` surfaces as Extra data; the first complete document
+    still parses and normalizes to a batch of one."""
+    raw = '{"name": "add_doc", "arguments": {"title": "Notes"}}]'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+
+def test_normalize_repairs_trailing_comma_envelope():
+    raw = '[{"name": "add_doc", "arguments": {"title": "Notes"}},]'
+    entries, err = normalize_tool_call_entries({"calls": raw})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+
+def test_normalize_repairs_truncated_entry_arguments():
+    raw = json.dumps({"title": "Notes"})[:-1]
+    entries, err = normalize_tool_call_entries({"calls": [{"name": "add_doc", "arguments": raw}]})
+    assert err is None
+    assert entries == [{"name": "add_doc", "arguments": {"title": "Notes"}}]
+
+
+def test_normalize_unrepairable_envelope_error_carries_context():
+    """#155976: the refusal names the payload length and a window around the
+    failing offset, so the next attempt can fix the fault instead of retrying
+    blind."""
+    entries, err = normalize_tool_call_entries({"calls": "nope"})
+    assert entries == []
+    assert "not valid JSON" in (err or "")
+    assert "near offset" in (err or "")
+
+
 @pytest.mark.parametrize(
     "bad,expected_fragment",
     [

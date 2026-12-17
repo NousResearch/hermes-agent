@@ -153,10 +153,11 @@ def _parse_single_entry(event: str, index: int, raw: Any) -> Optional[ShellHookS
         return EntryRefused.REFUSED
     default_timeout, max_timeout = ((DEFAULT_REWAKE_TIMEOUT_SECONDS, MAX_REWAKE_TIMEOUT_SECONDS) if rewake[0]
                                     else (DEFAULT_TIMEOUT_SECONDS, MAX_TIMEOUT_SECONDS))
+    raw_timeout = raw.get("timeout", default_timeout)
     try:
-        timeout = int(raw.get("timeout", default_timeout))
+        timeout = int(raw_timeout)
     except (TypeError, ValueError):
-        warn(".timeout must be an int (got %r); using default %ds", raw.get("timeout"), default_timeout)
+        warn(".timeout must be an int (got %r); using default %ds", raw_timeout, default_timeout)
         timeout = default_timeout
     if timeout < 1:
         warn(".timeout must be >=1; using default %ds", default_timeout)

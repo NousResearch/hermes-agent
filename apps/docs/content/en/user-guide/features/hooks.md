@@ -2226,7 +2226,7 @@ With `fail_closed: true`, each of these now **blocks** the tool call with `hook 
 
 `fail_closed` only applies to blocking-capable events (`pre_tool_call` today); setting it on any other event logs a warning at config-parse time and is ignored. `hermes hooks test` reflects these semantics — the `parsed` line shows exactly the block shape the dispatcher would receive.
 
-### Async rewake: wake an idle session {#async-rewake}
+### Async rewake: wake an idle session [#async-rewake]
 
 A hook with `async_rewake: true` runs in the background instead: the event that fired it goes on at once, the hook may wait for minutes or hours, and when it **exits 2** Hermes starts a new turn in the session that fired it, even when that session is idle. This is Hermes' counterpart of Claude Code's `asyncRewake`.
 

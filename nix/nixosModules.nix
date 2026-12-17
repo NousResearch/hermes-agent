@@ -514,8 +514,6 @@
                     };
                   }}
 
-                  ${asUser}chown -h ${cfg.user}:${cfg.group} ${hermesHome}/plugins/nix-managed-* 2>/dev/null || true
-
                   # Container mode metadata — tells the host CLI to exec into the
                   # container instead of running locally. Removed when container mode
                   # is disabled so the host CLI falls back to native execution.

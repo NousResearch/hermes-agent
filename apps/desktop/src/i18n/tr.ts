@@ -131,163 +131,383 @@ export const trOverrides: TranslationOverrides = {
   },
   gatewayDevices: 'Kayıtlı bağlantılar',
   gatewayManagedUpdatesEmpty: 'Güncellemelerini buradan yönetmek için Kayıtlı bağlantılar\'a bir SSH bağlantısı ekleyin.',
-
-  messaging: {
-    title: 'Mesajlaşma',
-    detail: 'Telegram, Slack, Discord ve daha fazlasını ayarlayın',
-    artifacts: {
-      title: 'Artıkatlar',
-      detail: 'Oluşturulan çıktıları tarayın'
+  appTour: {
+    sessions: {
+      title: 'Sohbetleriniz',
+      text: 'Her sohbet burada. Arayın, pinleyin veya yeniden açın.'
     },
-    sectionEntries: {
-      sessions: {
-        title: 'Session panel',
-        detail: 'Session"ları yönetin, pinleyin ve düzenleyin'
-      },
-      system: {
-        title: 'Sistem panel',
-        detail: 'Gateway durumu, loglar ve tanılama'
-      },
-      usage: {
-        title: 'Kullanım panel',
-        detail: 'Token, maliyet ve yetenek aktivitesi'
-      }
+    composer: {
+      title: 'Burada sorun',
+      text: 'Ne yapmak istediğinizi söyleyin. Dosya getirmek için @ yazın.'
     },
-    providerNavigate: 'Gezin',
-    providerSessions: 'Session',
-    refresh: 'Yenile',
-    refreshing: 'Yenileniyor...',
-    noResults: 'Eşleşen sonuç bulunamadı.',
-    pinSession: "Session'ı pinle",
-    unpinSession: 'Pin iptali',
-    exportSession: "Session'ı dışa aktar",
-    deleteSession: "Session'ı sil",
-    noSessions: 'Henüz session yok',
-    gatewayRunning: "Mesajlaşma gateway'ı çalışıyor",
-    gatewayStopped: "Mesajlaşma gateway'ı durdu",
-    hermesActiveSessions: (version: string, count: number) => `Hermes ${version} · Aktif session ${count}`,
-    restartGateway: "Gateway'ı yeniden başlat",
-    openBrowser: 'Tarayıcıyı aç',
-    toggleBrowser: 'Tarayıcıyı aç/Kapat',
-    gatewayRestartFailed: 'Gateway yeniden başlatma hatası',
-    sharedGatewayRestartTitle: 'Paylaşılan gateway yeniden başlat',
-    sharedGatewayRestartDescription: 'Tüm oturumlar kapatılıp yeniden başlatılacak',
-    sharedGatewayRestartConfirm: 'Tüm oturumları kapatıp yeniden başlatmak istediğinizden emin misiniz?',
-    sections: {
-      setUp: 'Ayarlayın',
-      notSetUp: 'Ayarlanmadı',
-      manage: 'Yönet'
+    newSession: {
+      title: 'Yeni başla',
+      text: 'Yeni bir session kendi bağlamını alır. İş başına bir tane kullanın.'
     },
-    filter: 'Filtrele',
-    filterShow: 'Göster',
-    clearSearch: 'Aramayı temizle',
-    waitingChip: (count: number) => `${count} bekliyor`,
-    turnOn: (name: string) => `${name} aç`,
-    noChanges: 'Kaydedilecek değişiklik yok',
-    emptyTitle: 'Mesajlaşma platformu bulunamadı',
-    emptyQuery: (query: string) => `“${query}” eşleşmeyen platform yok`,
-    emptyBody: 'Başka bir ara ara veya filtrele deneyin.',
-    catalog: {
-      sectionTitle: 'Yüklenebilir',
-      badges: {
-        official: 'Resmi',
-        verified: 'Onaylı'
-      },
-      notInstalled: 'Yüklenmedi',
-      intro: (name: string) => `${name} bir Hermes eklentisi. Yükleyerek devre dışı bırakın, ardından burada kimlik bilgilerini girin.`,
-      disclosure: 'Açıklama:',
-      install: 'Yükle',
-      installing: 'Yükleniyor...'
+    model: {
+      title: 'Model seçici',
+      text: 'Size cevap veren modeli seçer.'
     },
-    searchAria: "Session'ları ara",
-    searchPlaceholder: 'Session ara…',
-    noMatch: (query: string) => `“${query}” eşleşen session yok`,
-    results: 'Sonuçlar',
-    pinned: 'Pinli',
-    resizePinned: 'Pin boyutunu değiştir (sıfırlamak için çift tıkla)',
-    hidePinnedDetails: "Pinli profili ve gateway'ı gizle",
-    showPinnedDetails: "Pinli profili ve gateway'ı göster",
-    sessions: 'Session',
-    terminal: 'Terminal',
-    files: 'Dosyalar',
-    review: 'Gözden geçir',
-    logs: 'Loglar',
-    cronJobs: 'Cron görevleri',
-    groupAriaGrouped: 'Tek liste olarak sessionlar göster',
+    modelLocal: 'Bu bilgisayarda bir model yerel olarak çalıştırılabilir: Ayarlar > Sağlayıcılar > Yerel Modeller.',
+    capabilities: {
+      title: 'Yetenekler',
+      text: 'Hermes kullanabileceği beceriler, araçlar ve eklentiler. Burada ekleyin.'
+    },
     messaging: {
-      text: 'Telegram, Discord, Slack ve daha fazlası — aynı agent, aynı memory'
+      title: 'Mesajlaşma',
+      text: 'Telegram, Slack, Discord ve daha fazlası üzerinden Hermes\'e ulaşın.'
     },
-    artifacts: {
-      text: "Her session""dan görüntüler, dosyalar ve linkler, tek bir yerde indekslend",
-      text: 'Her session'dan görüntüler, dosyalar ve linkler, tek bir yerde indekslendi'
-    },
-    cron: {
-      title: 'Kendiliğinden çalışan iş',
-      text: 'Her saat, gece yarısı ya da cron ifadesi olarak bir prompt çalıştırın'
-    },
-    'command-palette': {
-      title: 'Tek kutu herşey için',
-      text: 'Sessionlar, ayarlar, yetenekler ve komutlar — hepsi paletten cevap verir'
-    },
-    profiles: {
-      title: 'Profiller ayrı',
-      text: "Her birinin kendi Hermes'sı — kendi anahtarları, kendi memory, kendi sessionlar",
+    rightPane: {
+      title: 'İş alanı',
+      text: 'Dosyaları, terminali, gözden geçirmeyi ve tarayıcıyı sağda açar.'
     }
   },
-
-  messages: {
-    choose: 'Seç',
-    chooseHelp: 'Bir platform seçin',
-    previewLoading: 'Yükleniyor',
-    previewError: 'Hata',
-    previewHelp: 'Önizleme',
-    previewLimit: 'Sınır',
-    you: 'Siz',
-    snapshot: 'Anlık görüntü',
-    copyNotice: 'Kopyalama uyarısı',
-    importing: 'İkiliyor',
-    open: 'Aç',
-    continue: 'Devam',
-    importError: 'İkileme hatası',
-    common: 'Ortak',
-    apply: 'Uygula',
-    back: 'Geri',
-    save: 'Kaydet',
-    saving: 'Kaydediliyor',
-    cancel: 'İptal',
-    change: 'Değiştir',
-    clear: 'Temizle',
-    close: 'Kapat',
-    collapse: 'Kollapse',
-    confirm: 'Onayla'
-  },
-
-  chat: {
-    appearance: 'Görünüm',
-    workspace: 'Çalışma alanı',
-    safety: 'Güvenlik',
-    memory: 'Memory',
-    voice: 'Ses',
-    advanced: 'Gelişmiş',
-    searchPlaceholder: 'Ara',
+  catalog: {
+    add: 'Ekle',
+    added: 'Eklendi',
+    discover: 'Keşfet',
+    featured: 'Öne çıkan',
+    explorePlugins: 'Eklentileri keşfet',
+    exploreSkills: 'Becerileri keşfet',
+    mostStarred: 'En çok yıldıza',
+    newest: 'En yeni',
+    recentlyUpdated: 'Yakın zamanda güncellendi',
+    mostUsed: 'En çok kullanılan',
+    relevance: 'İlgililik',
+    updateAvailable: 'Güncelleme',
+    updatesAvailable: (count: number) => `Güncellemeler · ${count}`,
+    alphabetical: 'Ad',
+    sortBy: 'Sırala',
+    seeAll: 'Tümünü gör',
+    related: 'Bunlara benzer',
+    tags: 'Etiketler',
+    screenshots: 'Ekran görüntüleri',
+    listView: 'Liste görünümü',
+    cardView: 'Kart görünümü',
+    installTitle: (name: string) => `“${name}” yükle?`,
+    installDescription: 'Bu beceri yeni sessionlarda kullanılabilir. Yalnızca güvenildiğiniz kaynaklardan yükleyin.',
+    installTo: 'Şuraya yükle',
+    thisComputer: 'Bu bilgisayar',
+    installing: 'Yükleniyor...',
+    installComplete: (name: string) => `“${name}” yüklendi`,
+    destinationChanged: 'Hedef değişti. Bu diyaloğu kapatıp yükleme bağlantısını tekrar açın.',
+    install: 'Yükle',
+    installed: 'Yüklendi',
+    searchSkills: 'Beceriler ara',
+    searchCategories: 'Kategoriler ara',
+    noCategoryMatches: (query: string) => `“${query}” ile eşleşen kategori yok.`,
+    clearSearch: 'Aramayı temizle',
+    showAllCategories: (count: number) => `Tümünü göster (${count})`,
+    searchPlugins: 'Eklentiler ara',
+    allSources: 'Tüm kaynaklar',
+    allCategories: 'Tüm kategoriler',
     about: 'Hakkında',
-    config: 'Ayarlar',
-    gateway: 'Gateway',
-    keys: 'Anahtarlar',
-    mcp: 'MCP',
-    sessions: 'Session',
-    modeOptions: 'Mod seçenekleri',
-    light: 'Açık',
-    dark: 'Koyu',
-    system: 'Sistem',
-    appearance: 'Görünüm',
-    redesign: 'Yeniden düzen',
-    toolViewTitle: 'Araç Görünümü',
-    toolViewDesc: 'Araç önizlemesi',
-    product: 'Ürün',
-    introSplashTitle: 'Giriş sürüşü başlığı',
-    embedsTitle: 'Emlentiler başlığı',
-    chatTextScaleTitle: 'Chat metin ölçeği'
+    author: 'Yazar',
+    source: 'Kaynak',
+    category: 'Kategori',
+    version: 'Sürüm',
+    platforms: 'Platformlar',
+    requires: 'Gerekli',
+    tools: 'Araçlar',
+    hooks: 'Hook\'lar',
+    middleware: 'Ara katman',
+    commands: 'Komutlar',
+    license: 'Lisans',
+    addedDate: 'Eklendi',
+    updatedDate: 'Güncellendi',
+    repository: 'Depo',
+    documentation: 'Dokümantasyon',
+    noResults: 'Eşleşme yok',
+    tryAnother: 'Başka bir arama yapın veya filtrelerinizi temizleyin.',
+    clearFilters: 'Filtreleri temizle',
+    filters: 'Filtreler',
+    filtersActive: (count: number) => `Filtreler (${count} aktif)`,
+    sortedBy: (label: string) => `Sırala: ${label}`,
+    updatesFilter: (count: number) => `Güncellemeler ${count}`,
+    updateAllCount: (count: number) => `Tümünü güncelle (${count})`,
+    loadFailed: 'Kataloğu yükleyemedi',
+    retry: 'Tekrar dene',
+    more: 'Daha fazla göster',
+    pinned: 'İncelenmiş commit',
+    snapshotHint: 'Hermes kataloğundan. Keşfetmek kaynak depolara hiçbir zaman ulaşmaz.',
+    installHint: 'Yüklemeden önce kaynağı inceleyin. Değişiklikler yeni sessionlar için geçerli.',
+    results: (count: number) => `${count.toLocaleString()} sonuç`,
+    back: 'Sonuçlara geri',
+    tier: 'Seviye',
+    previousSlide: 'Önceki öne çıkan',
+    nextSlide: 'Sıradaki öne çıkan',
+    slideOf: (index: number, count: number) => `${index} / ${count}`,
+    tierLabels: {
+      official: 'Resmi',
+      verified: 'Onaylı',
+      community: 'Topluluk'
+    },
+    tiers: {
+      official: {
+        title: 'Resmi Eklentiler',
+        blurb: 'Nous Research tarafından geliştirilen ve sürdürülen.'
+      },
+      verified: {
+        title: 'Doğrulanmış Eklentiler',
+        blurb: 'Entegrasyonu yapan firmadan, Nous tarafından doğrulanan.'
+      }
+    },
+    moreToExplore: 'Daha fazla keşfet',
+    moreToExploreBlurb: 'Kataloğun daha küçük köşeleri, tek yerde.',
+    skillsFor: (category: string) => `${category.toLowerCase()} için beceriler.`,
+    discoverKind: (kind: string) => `${kind} keşfet`,
+    developer: {
+      heading: 'Geliştirici Modu',
+      title: 'Hermes için yaz',
+      pitch: 'Bir araç, bağlantı, eklenti veya Mod mı?',
+      pitchFollowUp: 'Yapmak istediniz ama nasıl yapacağınızı bilmiyor musunuz?',
+      submit: 'Mod gönder',
+      docs: 'Geliştirici Dokümantasyonu'
+    },
+    toolsets: {
+      mostUsed: 'En çok kullanılan',
+      mostUsedBlurb: 'Bu profilde Hermes en çok neye başvurur.',
+      essentials: 'Temel',
+      essentialsBlurb: 'Çoğu Hermes işi bunun üzerinde çalışır.',
+      toolCount: (count: number) => `${count} ${count === 1 ? 'araç' : 'araç'}`,
+      callCount: (count: string, calls: number) => `${count} ${calls === 1 ? 'çağrı' : 'çağrı'}`,
+      themes: {
+        work: {
+          label: 'Taray, çalış ve otomatikleştir',
+          blurb: 'Tarayıcı ve masaüstü kontrolü, dosya düzenleme, kod çalıştırma ve iş planlama.'
+        },
+        create: {
+          label: 'Gör, duyar ve oluştur',
+          blurb: 'Görüntü ve videoya bakar, sesi transcribe eder ve medya üretir.'
+        },
+        recall: {
+          label: 'Bellek ve bilgi',
+          blurb: 'Hermes ne hatırlar ve hangi becerilere ve geçmişlere aranabilir.'
+        },
+        connect: {
+          label: 'Bağla ve ulaş',
+          blurb: 'Hesaplar, diğer ajanlar, akıllı ev ve web dışı arama.'
+        },
+        more: {
+          label: 'Daha fazla araç',
+          blurb: 'Bu profilde açılabilecek herşey.'
+        }
+      }
+    }
+  },
+  connectors: {
+    title: 'Uygulamalarınızı bağlayın',
+    connect: 'Bağlan',
+    skip: 'Şimdi değil',
+    cancel: 'Beklemeyi bırak',
+    retry: 'Tekrar dene',
+    grant: 'Yeniden bağlan',
+    connected: 'Bağlı',
+    checking: 'Uygulamalarınız kontrol ediliyor…',
+    notConnected: 'Bağlı değil',
+    skipped: 'Atlandı',
+    disabled: 'Kullanılamaz',
+    failed: 'Bağlanamadı',
+    needsAuth: 'Erişim süresi doldu',
+    opening: 'Oturum açılıyor…',
+    waiting: 'Tarayıcınızı bekliyor…',
+    timeout: 'Yetkilendirme için hâlâ bekleniyor.',
+    refresh: 'Durumu yenile',
+    connectError: 'Yetkilendirme başlatılamadı. Tekrar deneyin.',
+    connectErrorFor: (app: string) => `${app} için yetkilendirme başlatılamadı.`,
+    unavailable: 'Bu oturum için konnektörler kullanılamaz.',
+    ownerMissing: 'Bağlantılarını yönetmek için bu konuşmayı yeniden açın.',
+    search: 'Uygulama ara',
+    empty: 'Eşleşen uygulama yok',
+    disclaimer: 'Bağlamak isteğe bağlıdır. Yalnızca Hermes kullanmasını istediğiniz uygulamalar için yetkilendirin.',
+    execution: 'Konnektör araçları',
+    setup: (server: string) => `${server} kurulumu`,
+    openInBrowser: 'Tarayıcıda aç',
+    setupCancel: 'İptal',
+    authorizedToolsUnavailable: 'Yetkilendi. Araçlar kullanılamaz.',
+    required: 'Zorunlu',
+    namedAccount: (app: string, alias: string) => `Hermes bu ${app} hesabını ${alias} olarak adlandırdı.`,
+    renameAccount: 'Yeniden adlandır',
+    directory: {
+      suggested: 'Önerilen',
+      allApps: 'Tüm uygulamalar',
+      receiptConnected: (apps: string) => `Bağlandı: ${apps}`,
+      receiptNone: 'Yeni uygulamalar bağlanmadı',
+      receiptTimedOut: '10 dakika sonra kapandı',
+      finishInBrowser: 'Tarayıcıda tamamla',
+      signInFailed: 'Bağlanamadı. Yeniden denemek için tıklayın'
+    }
+  },
+  externalOpenFailed: {
+    title: 'Bu bağlantıyı açamadım',
+    message: 'Bu adresi açmak için hiçbir tarayıcı kayıtlı değil. Bağlantıyı kopyalayıp manuel olarak açın.',
+    copyUrl: 'Bağlantıyı kopyala',
+    close: 'Kapat',
+    missing: {
+      title: 'Dosya bulunamadı',
+      message: 'Bu dosya mevcut değil — silinmiş ya da taşınmış olabilir veya başka bir bilgisayarda duruyor.'
+    }
+  },
+  firstRun: {
+    guide: {
+      title: 'Ajanınızı kurun',
+      resume: 'Kurulumu devam ettir',
+      upgradeRequired: 'Bu bilgisayardaki Hermes, session olmadan kurulum için güncellemeye ihtiyaç duyuyor. O bilgisayarda hermes update çalıştırın, Hermes\'i yeniden başlatın ve tekrar deneyin. Sohbetlerinizde değişiklik yok.',
+      intro: 'Birkaç isteğe bağlı tercih, ardından normal sohbetiniz. Kurulum bir konuşma oluşturmaz.',
+      appearance: 'Görünüm',
+      model: 'Model seçin',
+      ready: 'Modeliniz hazır.',
+      providerNeeded: 'Bir sağlayıcı bağlayın veya mesaj göndermeden önce ücretsiz modeli kullanın.',
+      freeModel: 'Ücretsiz modeli kullan',
+      freeUnavailable: 'Ücretsiz model burada kullanılamaz. Bir sağlayıcı bağlayın veya sonra seçin.',
+      providers: 'Bir sağlayıcı bağlayın',
+      finish: 'Kurulumu bitir',
+      skip: 'Kurulumu atla',
+      back: 'Geri',
+      check: 'Hazır olup olmadığını kontrol et',
+      checking: 'Kontrol ediliyor…',
+      privacy: 'Kullanım metriklerinin paylaşılması isteğe bağlıdır.'
+    },
+    beats: {
+      name: 'Ad',
+      theme: 'Vurgu rengi',
+      layout: 'Düzen',
+      connectors: 'Uygulamalar',
+      plugins: 'Eklentiler',
+      tour: 'Seyahat',
+      build: 'İlk görev'
+    },
+    namePlaceholder: 'Adınız',
+    useName: (name: string) => `“${name}” kullan`,
+    install: 'Yükle',
+    installed: 'Yüklendi',
+    loading: 'Yükleniyor…',
+    noPlugins: 'Şu anda gösterilecek eklenti yok.',
+    noneChosen: 'Hiçbiri',
+    noAnswer: 'Cevap yok',
+    answerRefused: 'Cevap kabul edilmedi',
+    tours: {
+      quick: 'Hızlı tur',
+      full: 'Herşeyi göstersin',
+      skip: 'Atla, bir şeye başlayalım'
+    },
+    skippedAll: 'Kurulum atlandı',
+    skipTip: 'Rehberli kurulumu bitirip yeni bir sohbet açın.',
+    skipFailed: 'Kurulum atlanamadı',
+    slashOffTitle: 'Kurulum sırasında slash komutları kapalı',
+    slashOffBody: 'Kurulum bitince normal şekilde çalışır.',
+    localModel: {
+      title: 'Bu bilgisayar modeli yerel olarak çalıştırabilir',
+      text: (model: string, size: string) => `${model} (${size}) donanımınızın içinde. Ücretsiz çalışır ve sohbetleriniz bu bilgisayarda kalır.`,
+      setUp: 'Kurulumu yap',
+      notNow: 'Şimdi değil'
+    },
+    intro: {
+      greeting: 'Merhaba, ben Hermes.',
+      plan: 'Size bazı ayarlar yapalım. Sonra bir şey harika yapalım.'
+    },
+    rerun: {
+      title: 'Kurulumu yeniden çalıştır',
+      description: 'Şu anki modelinizle ilk kurulum adımlarını gezen yeni bir kurulum sohbeti açın.',
+      action: 'Yeniden çalıştır',
+      failed: 'Kurulum başlatılamadı'
+    }
+  },
+  gatewayAutostart: {
+    sectionTitle: 'Başlangıç',
+    title: 'Hermes\'i oturum açarken arkada çalış',
+    tooltip: 'Rutines ve telefon bağlantıları uygulamayı açmadan çalışır. Kapalıysa, bunları kullanmak için oturum açtığınızda Hermes\'i açın.',
+    changeLater: 'Bunu istediğiniz zaman Ayarlar > Gateway\'dan değiştirebilirsiniz.',
+    infoLabel: 'Hermes\'i arkada çalıştırma hakkında',
+    status: {
+      updating: 'Güncelleniyor…',
+      activeLaunchd: 'Etkin · macOS LaunchAgent',
+      activeSystemd: 'Etkin · systemd kullanıcı hizmeti',
+      activeWindows: 'Etkin · Windows oturum başlangıç',
+      activeGeneric: 'Etkin · oturum hizmeti kurulu'
+    },
+    applyFailed: 'Arkada çalışmayı açamadım. İstediğiniz zaman Ayarlar\'dan değiştirebilirsiniz.',
+    loadFailed: 'Arkada ayarı okunamadı',
+    saveFailed: 'Arkada ayarı değiştirilemedi',
+    unavailable: {
+      managed: 'Sistem yapılandırması bunu yönetiyor, Hermes buradan değiştiremiyor.',
+      aliasUnavailable: 'Windows Ayarlar > Uygulamalar > Gelişmiş uygulama ayarları > Uygulama yürütme özel durumları > Hermes uygulama yürütme kısayolunu açın ve tekrar deneyin.',
+      container: 'Hermes bir container içinde çalıştığında kullanılamaz.',
+      unsupported: 'Bu bilgisayar Hermes\'i oturum açarken arkada çalıştıramaz.'
+    }
+  },
+  githubPrLink: {
+    stateMerged: 'Birleştirildi',
+    stateOpen: 'Açık',
+    stateDraft: 'Taslak',
+    stateClosed: 'Kapatıldı',
+    branch: 'Şube',
+    privateRepo: 'Özel depo'
+  },
+  linearIssueLink: {
+    stateTriage: 'Triage',
+    stateBacklog: 'Backlog',
+    stateUnstarted: 'Todo',
+    stateStarted: 'İşin Progress',
+    stateCompleted: 'Tamamlandı',
+    stateCanceled: 'İptal edildi',
+    priorityUrgent: 'Acil',
+    priorityHigh: 'Yüksek',
+    priorityMedium: 'Orta',
+    priorityLow: 'Düşük',
+    priority: 'Öncelik',
+    assignee: 'Atanan',
+    labels: 'Etiketler'
+  },
+  sharedMetrics: {
+    consentTitle: 'Kullanım istatistikleri paylaşılacak?',
+    dialogTitle: 'Kullanım istatistikleri',
+    consentBody:
+      'Hermes, nasıl kullandığınızı sayabilir: session uzunluğu, hangi modeller ve araçlar çalıştığı, ne zaman bir şey başarısız oldu. Mesajlarınızı, dosyalarınızı, yollarınızı veya hata metnini asla kaydetmez.',
+    whatIsCollected: 'Neden sayılır',
+    collectedActivity: 'Sessionlar: uzunluk, sonuç, hata tipi, günlük aktif süre',
+    collectedModels: 'Modeller, token toplamları, Welcome veya Portal rotaları, yeniden denemeler ve yedekler. Ayrıca: kurulumları, kesilen görevleri ve metrik teslimat durumunu tetikleyenler',
+    collectedNames: 'Özellikler: kullanılan yerleşik araçlar, komutlar ve uygulama alanları, değiştirilen veya kapatılan ayarlar',
+    collectedMilestones: 'Kurulum: hangi adımlar bitti, sağlayıcı bağlantıları, kaç beceri, eklenti ve görev',
+    collectedReliability: 'Uygulama sağlığı: çökmeler, başlangıç ve yanıt hızı, güncellemeler, mesajlaşma bağlantıları, her türden kaç gateway bağladığınız, nasıl oturum açtığınız ve başladığınız, bağlantı çalışıyor mu',
+    collectedUsage: 'Ajan kalitesi: kaçırılan düzenlemeler, bozuk araç çağrıları, takılan döngüler, görevi başına maliyet',
+    collectedMachine: 'Makine: işletim sistemi, RAM aralığı, GPU tipi, Hermes sürümü, yerel model kullanımı',
+    sending:
+      'Paylaşırsanız, Hermes bu profil için rastgele bir ID ile günde bir kez nousa istatistik gönderir. Hermes kurulduğuna dair tek seferlik bir not dışında, onay almadan önceki istatistikler asla gönderilmez. Bunu Ayarlar\'dan istediğiniz zaman değiştirebilirsiniz.',
+    readDocs: 'Ayrıntıları oku',
+    share: 'Nous ile paylaş',
+    off: 'Teşekkürler',
+    saveFailed: 'Seçiminizi kaydedemedi',
+    sendLabel: 'Kullanım istatistiklerini Nous ile paylaş',
+    sendDesc:
+      'Sadece sayılar, bu profil için rastgele bir ID ile günde bir kez gönderilir. Mesajlarınızı, dosyalarınızı, yollarınızı veya hata metnini asla göndermez.',
+    unavailable: 'Bu ayarı değiştirmek için Hermes arayüzünü güncelleyin.',
+    stripBody: 'Sadece sayılar. Asla mesajlarınız veya dosyalarınız.',
+    stripReaskBody: 'Bir kez daha soruluyor: daha eski bir sürüm “Teşekkürler”\'i bu göründüğünüzden önce kaydedebilirdi.',
+    stripChoices: { share: 'Nous ile paylaş', off: 'Teşekkürler' },
+    stripDetails: 'Ayrıntılar'
+  },
+  sandbox: {
+    starting: 'Sandbox başlatılıyor…',
+    stopping: 'Sandbox durduruluyor…',
+    restarting: 'Sandbox yeniden başlatılıyor…'
+  },
+  inbox: {
+    title: 'Giriş Kutusu',
+    unreadCount: (count: number) => `${count} okunmamış`,
+    loading: 'Giriş kutusu yükleniyor…',
+    loadFailed: 'Giriş kutusu yüklenemedi',
+    emptyTitle: 'Henüz sonuç yok',
+    emptyDesc:
+      'Bu Giriş Kutusu bu profile ait planlanan görevlerin gönderme olduğu sonuçları gösterir. Bir görevin teslimat ayarlarını ve son çalıştırmalarını Planlanan Görevler bölümünde kontrol edin.',
+    running: 'Çalışıyor',
+    unread: 'Okunmamış',
+    noPreview: 'Cevapsız bitti.',
+    refresh: 'Yenile',
+    refreshing: 'Yenileniyor…',
+    markReadFailed: 'Sonucu okundu olarak işaretleyemedi',
+    newResultsTitle: (count: number) => `${count} yeni planlanan görev sonucu`,
+    newResultsBody: 'Bunu okumak için Giriş Kutusu\'nu açın.'
   }
 }
 

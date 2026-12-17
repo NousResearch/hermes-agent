@@ -51,8 +51,8 @@ const en: RoutineDeviceCopy = {
   neverSeen: 'Never seen connected by this routine',
   requireThis: 'Needs this computer',
   requireHint: 'Runs are skipped while this computer isn’t connected. They never move to another machine.',
-  warnTitle: 'This computer may not be connected when it runs',
-  warnBody: 'While it isn’t, runs are skipped and reported, never run elsewhere:',
+  warnTitle: 'This computer may go offline',
+  warnBody: 'While it’s offline, runs are skipped and reported, never run elsewhere:',
   gaps: {
     noBridge: 'Only the Hermes Desktop app can keep a computer connected. This window can’t.',
     otherComputer: 'It needs another computer. Check that computer’s Hermes Desktop app instead.',
@@ -84,7 +84,7 @@ const fr: RoutineDeviceCopy = {
   requireThis: 'Nécessite cet ordinateur',
   requireHint:
     'Les exécutions sont ignorées tant que cet ordinateur n’est pas connecté. Elles ne passent jamais sur une autre machine.',
-  warnTitle: 'Cet ordinateur risque de ne pas être connecté au moment de l’exécution',
+  warnTitle: 'Cet ordinateur peut se déconnecter',
   warnBody: 'Dans ce cas, les exécutions sont ignorées et signalées, jamais lancées ailleurs :',
   gaps: {
     noBridge: 'Seule l’application Hermes Desktop peut garder un ordinateur connecté. Cette fenêtre ne le peut pas.',
@@ -118,7 +118,7 @@ const de: RoutineDeviceCopy = {
   requireThis: 'Benötigt diesen Computer',
   requireHint:
     'Ausführungen werden übersprungen, solange dieser Computer nicht verbunden ist. Sie wechseln nie auf einen anderen Rechner.',
-  warnTitle: 'Dieser Computer ist beim Ausführen eventuell nicht verbunden',
+  warnTitle: 'Dieser Computer kann offline gehen',
   warnBody: 'Dann werden Ausführungen übersprungen und gemeldet, nie anderswo ausgeführt:',
   gaps: {
     noBridge: 'Nur die Hermes-Desktop-App kann einen Computer verbunden halten. Dieses Fenster kann es nicht.',
@@ -151,8 +151,8 @@ const es: RoutineDeviceCopy = {
   neverSeen: 'Esta rutina nunca lo ha visto conectado',
   requireThis: 'Necesita este ordenador',
   requireHint: 'Las ejecuciones se omiten mientras este ordenador no está conectado. Nunca pasan a otra máquina.',
-  warnTitle: 'Puede que este ordenador no esté conectado cuando se ejecute',
-  warnBody: 'Mientras no lo esté, las ejecuciones se omiten y se notifican, nunca se ejecutan en otro sitio:',
+  warnTitle: 'Este ordenador puede desconectarse',
+  warnBody: 'Mientras esté desconectado, las ejecuciones se omiten y se notifican, nunca se ejecutan en otro sitio:',
   gaps: {
     noBridge: 'Solo la app Hermes Desktop puede mantener un ordenador conectado. Esta ventana no puede.',
     otherComputer: 'Necesita otro ordenador. Revisa la app Hermes Desktop de ese ordenador.',
@@ -183,7 +183,7 @@ const ja: RoutineDeviceCopy = {
   neverSeen: 'このルーティンでは一度も接続を確認していません',
   requireThis: 'このコンピューターが必要',
   requireHint: 'このコンピューターが未接続の間は実行をスキップします。別のマシンで実行されることはありません。',
-  warnTitle: '実行時にこのコンピューターが接続されていない可能性があります',
+  warnTitle: 'オフラインになることがあります',
   warnBody: 'その間の実行はスキップして報告され、ほかの場所では実行されません：',
   gaps: {
     noBridge: 'コンピューターを接続したままにできるのは Hermes Desktop アプリだけです。このウィンドウではできません。',
@@ -215,7 +215,7 @@ const zh: RoutineDeviceCopy = {
   neverSeen: '此例行任务从未检测到它已连接',
   requireThis: '需要这台电脑',
   requireHint: '这台电脑未连接时会跳过运行，绝不会改到其他机器上运行。',
-  warnTitle: '运行时这台电脑可能未连接',
+  warnTitle: '这台电脑可能离线',
   warnBody: '未连接期间，运行会被跳过并报告，绝不会在别处运行：',
   gaps: {
     noBridge: '只有 Hermes Desktop 应用能让电脑保持连接，此窗口不能。',
@@ -247,7 +247,7 @@ const zhHant: RoutineDeviceCopy = {
   neverSeen: '此例行工作從未偵測到它已連線',
   requireThis: '需要這台電腦',
   requireHint: '這台電腦未連線時會略過執行，絕不會改到其他機器上執行。',
-  warnTitle: '執行時這台電腦可能未連線',
+  warnTitle: '這台電腦可能離線',
   warnBody: '未連線期間，執行會被略過並回報，絕不會在別處執行：',
   gaps: {
     noBridge: '只有 Hermes Desktop 應用程式能讓電腦保持連線，此視窗不能。',
@@ -279,7 +279,7 @@ const ru: RoutineDeviceCopy = {
   neverSeen: 'Эта задача ни разу не видела его подключённым',
   requireThis: 'Нужен этот компьютер',
   requireHint: 'Пока этот компьютер не подключён, запуски пропускаются. На другую машину они не переносятся.',
-  warnTitle: 'Во время запуска этот компьютер может быть не подключён',
+  warnTitle: 'Компьютер может отключиться',
   warnBody: 'Тогда запуски пропускаются с уведомлением и никогда не выполняются в другом месте:',
   gaps: {
     noBridge: 'Держать компьютер подключённым может только приложение Hermes Desktop. Это окно не может.',
@@ -311,7 +311,7 @@ const ar: RoutineDeviceCopy = {
   neverSeen: 'لم ترَه هذه المهمة متصلًا قط',
   requireThis: 'تحتاج إلى هذا الكمبيوتر',
   requireHint: 'تُتخطى مرات التشغيل ما دام هذا الكمبيوتر غير متصل، ولا تنتقل أبدًا إلى جهاز آخر.',
-  warnTitle: 'قد لا يكون هذا الكمبيوتر متصلًا وقت التشغيل',
+  warnTitle: 'قد ينقطع اتصال هذا الكمبيوتر',
   warnBody: 'حينها تُتخطى مرات التشغيل ويُبلَّغ عنها، ولا تعمل في مكان آخر أبدًا:',
   gaps: {
     noBridge: 'وحده تطبيق Hermes Desktop يستطيع إبقاء الكمبيوتر متصلًا، وهذه النافذة لا تستطيع.',

@@ -108,7 +108,12 @@ def device_block_reason(job: dict, home) -> Optional[str]:
     last_seen = _record(str(job.get("id")), probe)
     if probe["connected"]:
         return None
-    name = probe.get("hostname") or probe.get("device_id") or "the user's computer"
+    # Only the chat's computer is "the user's computer"; an explicit id names a computer, not a role.
+    hostname = probe.get("hostname") or ""
+    if probe["required"] == USER_DEVICE:
+        name = f"{hostname} (the user's computer)" if hostname else "the user's computer"
+    else:
+        name = hostname or probe["required"]
     if probe["source"] == "no_gateway":
         why = "no Hermes gateway in this process connects to it"
     elif probe["source"] == "never_seen":
@@ -117,7 +122,7 @@ def device_block_reason(job: dict, home) -> Optional[str]:
     else:
         why = "the Hermes Desktop app on it is not connected (closed, asleep or the setting is Off)"
     seen = f"last seen connected {last_seen}" if last_seen else "never seen connected by this routine"
-    return (f"needs {name} (the user's computer), but {why}; {seen}. It did not run here or on any other "
+    return (f"needs {name}, but {why}; {seen}. It did not run here or on any other "
             "machine and tries again at its next scheduled time.")
 
 

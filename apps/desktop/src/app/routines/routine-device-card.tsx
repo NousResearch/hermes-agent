@@ -65,7 +65,9 @@ export function useRoutineDeviceContext(job: CronJob, source: RoutineSource) {
   const agent = useAgentUserDevice({ connectionId, profile: job.profile || 'default' })
   const thisDeviceId = state?.descriptor.device_id ?? null
   const remote = connectionId ? true : Boolean(primary && reachesOtherMachine(primary))
-  const machineLabel = connectionId ? registry?.connections.find(entry => entry.id === connectionId)?.label : undefined
+  // The routine's own source, else the machine this window is switched onto: name it, never "the agent's machine".
+  const hostId = connectionId || primary?.connectionId || ''
+  const machineLabel = hostId ? registry?.connections.find(entry => entry.id === hostId)?.label : undefined
 
   useEffect(() => {
     if (bridge) {

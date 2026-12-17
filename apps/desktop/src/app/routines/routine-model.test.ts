@@ -58,6 +58,24 @@ describe('needs attention', () => {
   })
 })
 
+describe('a fire the pre-run check refused', () => {
+  const blocked = '[blocked_config] needs laptop-rig00001, but it has not connected to this Hermes since it started'
+
+  it('is Blocked, not Failed, on the routine and in its history, and still needs attention', () => {
+    const subject = job({ failure_streak: 1, last_error: blocked, last_status: 'blocked_config' })
+    const row = (title: string) => ({ ended_at: 10, id: 'r', source: 'cron_output', title }) as CronRunRow
+
+    expect(routineIssue(subject, NOW)).toBe('blocked')
+    expect(routineStatus(subject, false, NOW)).toBe('blocked')
+    expect(routineGroup(subject, NOW)).toBe('attention')
+    expect(runChip(row(`FAILED · ${blocked}`), subject)).toBe('blocked')
+    expect(runChip(row('BLOCKED CONFIG · needs laptop-rig00001'), subject)).toBe('blocked')
+    // A run that really failed keeps its verdict.
+    expect(runChip(row('FAILED · Script exited with code 1'), subject)).toBe('failed')
+    expect(routineIssue(job({ last_status: 'error' }), NOW)).toBe('failed')
+  })
+})
+
 describe('grouping by status', () => {
   const jobs = [
     job({ name: 'Weekly review' }),

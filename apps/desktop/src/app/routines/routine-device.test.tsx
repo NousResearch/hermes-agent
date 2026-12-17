@@ -9,6 +9,7 @@ import type { CronJob } from '@/hermes'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $keepAwakeMode } from '@/store/keep-awake'
+import { $connection } from '@/store/session'
 import { $userDevice } from '@/store/user-device'
 
 import { probeFreshness, unattendedGaps } from './routine-device'
@@ -148,6 +149,18 @@ describe('Routines ▸ Where it runs', () => {
     expect(request.method).toBe('PUT')
     expect(request.path).toMatch(/^\/api\/cron\/jobs\/job-tidy/)
     expect(request.body).toEqual({ updates: { requires_device: DEVICE } })
+  })
+
+  it('names the machine this window is switched onto, not "the agent’s machine"', () => {
+    $connection.set({ connectionId: 'box', mode: 'remote' } as never)
+
+    try {
+      render(<RoutineDeviceCard job={job} source={{ ...source, connectionId: null }} />)
+      expect(screen.getByText('Homelab')).toBeTruthy()
+      expect(screen.queryByText(copy.hostAgentMachine)).toBeNull()
+    } finally {
+      $connection.set(null)
+    }
   })
 
   it('shows the required computer and how fresh its last check is', () => {

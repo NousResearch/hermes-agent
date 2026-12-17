@@ -9,13 +9,13 @@ import { jobRunInFlight } from '../cron/run-control'
 // rules are tested as data (routine-model.test.ts).
 
 /** Why a routine needs attention (proposal point 3: "Problems first"). */
-export type RoutineIssue = 'delivery' | 'failed' | 'overdue'
+export type RoutineIssue = 'blocked' | 'delivery' | 'failed' | 'overdue'
 
 export type RoutineGroup = 'attention' | 'finished' | 'paused' | 'scheduled'
 
 export const ROUTINE_GROUPS: readonly RoutineGroup[] = ['attention', 'scheduled', 'paused', 'finished']
 
-export type RoutineStatus = 'delivery' | 'failed' | 'finished' | 'on' | 'overdue' | 'paused' | 'running'
+export type RoutineStatus = 'blocked' | 'delivery' | 'failed' | 'finished' | 'on' | 'overdue' | 'paused' | 'running'
 
 const RESTING = new Set(['completed', 'disabled', 'paused'])
 
@@ -24,14 +24,26 @@ function resting(job: CronJob): boolean {
   return RESTING.has(jobState(job))
 }
 
+/** The backend's ``blocked_config`` outcome (cron/scheduler.py ``_blocked_config_result``): the pre-run
+ *  check refused the fire, e.g. the computer it needs is not connected, so nothing ran and nothing was
+ *  charged. It needs attention, but it is not a run that failed. */
+export const BLOCKED_STATUS = 'blocked_config'
+
+/** A run error carrying the ``[blocked_config]`` (or ``[blocked_config:silent]``) marker at its head. */
+export const isBlockedRunError = (text: null | string | undefined) => /^\s*\[blocked_config[\]:]/.test(text ?? '')
+
 /**
- * The problem a routine has, if any: its newest run failed, ran but did not reach its destination, or
+ * The problem a routine has, if any: its newest run was blocked before it started, failed, ran but did not reach its destination, or
  * a scheduled slot sat in the past beyond the scheduler's grace (no scheduler is ticking). A run in
  * flight supersedes the previous result, as it does for the chat sidebar's attention.
  */
 export function routineIssue(job: CronJob, nowMs = Date.now()): null | RoutineIssue {
   if (jobRunInFlight(job)) {
     return null
+  }
+
+  if (job.last_status === BLOCKED_STATUS) {
+    return 'blocked'
   }
 
   if (jobLastRunFailed(job)) {
@@ -135,6 +147,7 @@ export function routineStatus(job: CronJob, live: boolean, nowMs = Date.now()): 
 
 /** Chip tone by status: problems in the danger family, a live run in the brand selection. */
 export const STATUS_TONE: Record<RoutineStatus, 'bad' | 'good' | 'muted' | 'running' | 'warn'> = {
+  blocked: 'warn',
   delivery: 'warn',
   failed: 'bad',
   finished: 'muted',
@@ -284,7 +297,7 @@ export function latestRoutineResult(jobs: readonly CronJob[]): null | RoutineRes
 
 // ── Runs ──────────────────────────────────────────────────────────────────────────────────────────
 
-export type RunChip = 'delivery' | 'failed' | 'missed' | 'running' | 'stopped' | 'succeeded'
+export type RunChip = 'blocked' | 'delivery' | 'failed' | 'missed' | 'running' | 'stopped' | 'succeeded'
 
 const EXECUTION_CHIP: Record<string, RunChip> = {
   cancelled: 'stopped',
@@ -343,6 +356,7 @@ function executionChip(execution: { delivery_outcome?: null | string; status: st
 
 /** Chip tone per outcome: problems in the danger family, a live run in the brand selection. */
 export const RUN_TONE: Record<RunChip, 'bad' | 'good' | 'muted' | 'running' | 'warn'> = {
+  blocked: 'warn',
   delivery: 'warn',
   failed: 'bad',
   missed: 'warn',
@@ -356,6 +370,7 @@ export const RUN_TONE: Record<RunChip, 'bad' | 'good' | 'muted' | 'running' | 'w
 const OUTPUT_TITLE = /^([A-Za-z][A-Za-z ]*) · ([\s\S]*)$/
 
 const OUTPUT_CHIP: Record<string, RunChip> = {
+  'BLOCKED CONFIG': 'blocked',
   CANCELLED: 'stopped',
   COMPLETED: 'succeeded',
   'DELIVERY FAILED': 'delivery',
@@ -376,7 +391,12 @@ export function outputRunStatus(run: Pick<SessionInfo, 'title'>): { chip: RunChi
 
   const chip = OUTPUT_CHIP[match[1].trim().toUpperCase()]
 
-  return chip ? { chip, reason: match[2] } : null
+  if (!chip) {
+    return null
+  }
+
+  // The ledger records a refused fire as failed with the blocked marker as its reason.
+  return { chip: chip === 'failed' && isBlockedRunError(match[2]) ? 'blocked' : chip, reason: match[2] }
 }
 
 /** Seconds a closed run took, or null when the row cannot say. */

@@ -24,8 +24,9 @@ export function useAgentLabel(): (profile: string) => string {
 }
 
 /** Each routine status in the label's four tones: a failure is an error, anything healthy (on, or a
- *  live run) is ok, paused and attention are warn, finished is neutral. */
+ *  live run) is ok, paused, blocked and attention are warn, finished is neutral. */
 const STATUS_LABEL_TONE: Record<RoutineStatus, StatusLabelTone> = {
+  blocked: 'warn',
   delivery: 'warn',
   failed: 'error',
   finished: 'neutral',
@@ -73,7 +74,8 @@ function bannerTitle(issue: RoutineIssue, job: CronJob, copy: RoutinesCopy, loca
   }
 
   const day = job.last_run_at ? runDay(job.last_run_at, locale) : null
-  const words = issue === 'failed' ? copy.banner.failed : copy.banner.notDelivered
+  const words =
+    issue === 'failed' ? copy.banner.failed : issue === 'blocked' ? copy.banner.blocked : copy.banner.notDelivered
 
   return day ? words[day.kind](day.date) : words.last
 }

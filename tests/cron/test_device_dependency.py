@@ -55,7 +55,7 @@ def test_disconnected_device_blocks_before_firing_while_server_job_stays_eligibl
     with patch("run_agent.AIAgent") as agent:
         ok, doc, _final, error = run_job(cron_jobs.get_job(needs_laptop["id"]))
     assert not ok and agent.call_count == 0  # never built, never retried on this host or another
-    assert error.startswith("[blocked_config]") and "teks-laptop" in error and "not connected" in error
+    assert error.startswith("[blocked_config]") and "teks-laptop (the user's computer)" in error and "not connected" in error
     assert "cron.preflight" not in doc  # running anyway is the forbidden fallback, so no opt-out is offered
     probe = cron_jobs.get_job(needs_laptop["id"])["device_probe"]
     assert probe["connected"] is False and probe["checked_at"] and probe["last_seen_at"] is None
@@ -74,6 +74,8 @@ def test_declared_device_id_and_no_gateway_in_process(gateway_with_device, monke
     assert device_gate(cron_jobs.get_job(by_id["id"]), by_id["id"], "id") is None
     blocked = device_gate(cron_jobs.get_job(unknown["id"]), unknown["id"], "unknown")
     assert blocked is not None and "has not connected to this Hermes" in blocked[3]
+    # An explicit id names that computer, never "the user's computer" (the chat's computer's role).
+    assert "needs desk-99999, but" in blocked[3] and "user's computer" not in blocked[3]
     # A process with no gateway owning the profile (a CLI tick) cannot reach the device: refuse, never run here.
     monkeypatch.delitem(session_cron._owners, get_hermes_home().resolve())
     blocked = device_gate(cron_jobs.get_job(by_id["id"]), by_id["id"], "id")

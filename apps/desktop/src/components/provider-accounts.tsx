@@ -10,7 +10,7 @@ export function ProviderAccounts(props: Props) {
   return <AccountForm key={`${profileScopeKey(props.profile)}:${props.provider}`} {...props} />
 }
 
-function AccountForm({ provider, profile, addLogin }: Props) {
+function useAccounts({ provider, profile }: Props) {
   const [data, setData] = useState<Accounts>()
   const [mode, setMode] = useState<'add' | 'rename' | null>(null)
   const [error, setError] = useState(false)
@@ -54,7 +54,17 @@ function AccountForm({ provider, profile, addLogin }: Props) {
       setError(true)
     }
   }
-  if (!data || (!data.accounts.length && !data.pinned && !data.keys && !addLogin)) return null
+  return { data, mode, setMode, busy, error, save }
+}
+
+function visible(data: Accounts | undefined, add?: () => void): data is Accounts {
+  return !!data && !!(data.accounts.length || data.pinned || data.keys || add)
+}
+
+function AccountForm(props: Props) {
+  const { provider, addLogin } = props
+  const { data, mode, setMode, busy, error, save } = useAccounts(props)
+  if (!visible(data, addLogin)) return null
   const selected = data.accounts.find(row => row.selected)
   const missing = data.pinned && !selected
   const field = 'min-w-0 rounded-md border border-border bg-background px-2 py-1 text-xs text-foreground'

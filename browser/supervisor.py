@@ -98,6 +98,7 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         if dialog_policy not in _VALID_POLICIES:
             raise ValueError(f"Invalid dialog_policy {dialog_policy!r}; must be one of {sorted(_VALID_POLICIES)}")
         self.task_id = task_id
+        self._screen_home = hermes_home_key()
         self.cdp_url = cdp_url
         self.dialog_policy = dialog_policy
         self.dialog_timeout_s = float(dialog_timeout_s)
@@ -135,11 +136,13 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         # ``_driven_target_id`` to an unrelated page it inspected, but ``focus_page`` keeps returning to
         # the tab browser_exec drives whenever it is one of the candidate pages.
         self._exec_target_id: Optional[str] = None
+        self._created_pages: set[str] = set()
         # True once browser_exec (or a targeted ``browser_cdp``) recorded the tab this task drives; an
         # on-demand attach for a dialog/frame probe alone must not count as a page of this task's own.
         self._has_driven_page = False
         # Dialog auto-dismiss watchdog handles (per dialog id) + id generator.
         self._dialog_watchdogs: dict[str, asyncio.TimerHandle] = {}
+        self._dialog_responses: set[asyncio.Task] = set()
         self._dialog_seq = 0
 
     # ── Public sync API ──────────────────────────────────────────────────────
@@ -362,6 +365,17 @@ class CDPSupervisor(DialogSupervisionMixin, FrameTrackingMixin):
         demand only for a dialog/frame probe never did, so it must not count as the task's own page."""
         with self._state_lock:
             return self._has_driven_page
+
+    def record_created_pages(self, targets: list[str]) -> None:
+        """Creation is positive attribution even on a shared CDP endpoint. Inspection is not."""
+        with self._state_lock:
+            self._created_pages.update(targets)
+            self._has_driven_page = True
+        _touch_activity(self.task_id)
+
+    def screen_targets(self) -> tuple[set[str], Optional[str]]:
+        with self._state_lock:
+            return self._created_pages.copy(), self._exec_target_id
 
     def set_driven_target(self, target_id: Optional[str], *, by_exec: bool = True) -> None:
         """Record the CDP target the task's browser_exec session drives (None: unknown), mark the task as
@@ -675,7 +689,7 @@ class _SupervisorRegistry:
         # Tasks whose socket was closed on idle while KEEPING the tab they drove:
         # task_id → (home, cdp_url, driven_target_id, exec_target_id). Bounded: a stale selection is not
         # worth an unbounded map (a later ``get_or_start`` on the same endpoint restores it, others drop it).
-        self._idle_tabs: dict[str, tuple[str, str, Optional[str], Optional[str]]] = {}
+        self._idle_tabs: dict[str, tuple[str, str, Optional[str], Optional[str], frozenset[str]]] = {}
 
     def get(self, task_id: str, *, touch: bool = False) -> Optional[CDPSupervisor]:
         """The running supervisor for ``task_id``, read-only by default: the janitor's sweeps
@@ -731,12 +745,12 @@ class _SupervisorRegistry:
             logger.debug("idle-tab probe failed for task=%s: %s", task_id, type(exc).__name__)
             return self._drop_idle_tab(task_id, saved)
         pages = {t.get("targetId") for t in infos if t.get("type") == "page"}
-        wanted = {tid for tid in saved[2:4] if tid}
+        wanted = {tid for tid in saved[2:4] if tid} | saved[4]
         if not pages or (wanted and not wanted & pages):
             return self._drop_idle_tab(task_id, saved)
         return True
 
-    def _drop_idle_tab(self, task_id: str, saved: tuple[str, str, Optional[str], Optional[str]]) -> bool:
+    def _drop_idle_tab(self, task_id: str, saved: tuple[str, str, Optional[str], Optional[str], frozenset[str]]) -> bool:
         """Forget a selection that can never become valid again, unless it was replaced meanwhile."""
         with self._lock:
             if self._idle_tabs.get(task_id) == saved:
@@ -756,7 +770,8 @@ class _SupervisorRegistry:
             if not home:
                 return False
             self._idle_tabs[task_id] = (home, supervisor.cdp_url,
-                                        supervisor._driven_target_id, supervisor._exec_target_id)
+                                        supervisor._driven_target_id, supervisor._exec_target_id,
+                                        frozenset(supervisor._created_pages))
             while len(self._idle_tabs) > 128:  # FIFO: drop the oldest selection
                 self._idle_tabs.pop(next(iter(self._idle_tabs)), None)
             del self._by_task[task_id]
@@ -799,6 +814,7 @@ class _SupervisorRegistry:
             saved = self._idle_tabs.pop(task_id, None)  # its idle selection, if this is the same browser
             if saved is not None and saved[:2] == (home, cdp_url):
                 supervisor._driven_target_id, supervisor._exec_target_id = saved[2], saved[3]
+                supervisor._created_pages.update(saved[4])
                 supervisor._has_driven_page = True
             self._by_task[task_id] = supervisor
             self._home_by_task[task_id] = home

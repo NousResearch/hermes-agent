@@ -39,6 +39,7 @@ from tools.browser_harness_dirs import (
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
 from browser import session_lifecycle
+from browser import session as browser_session
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
@@ -590,7 +591,7 @@ def _attach_vault_supervisor(env: dict, task_id: Optional[str]) -> None:
         logger.debug("browser_exec: CDP supervisor attach failed (non-fatal): %s", exc)
 
 
-def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
+def _record_driven_tab(env: dict, task_id: Optional[str], created: Optional[list[str]] = None) -> None:
     """Tell the task's vault supervisor which tab this exec's daemon drives, so a later
     ``browser_vault`` fill lands in that tab rather than the first one on the origin."""
     if not (env.get("BU_CDP_WS") or env.get("BU_CDP_URL")):
@@ -598,6 +599,8 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
     from browser.supervisor import SUPERVISOR_REGISTRY
     supervisor = SUPERVISOR_REGISTRY.get(task_id or "default")
     if supervisor is not None:
+        if created:
+            supervisor.record_created_pages(created)
         supervisor.set_driven_target(harness_current_target(env))
 
 
@@ -1136,11 +1139,7 @@ def _dispatch_pinned(task_id: Optional[str], session_cache_key: str, bot_desktop
     with contextlib.ExitStack() as pin:
         for pin_key in pin_keys:
             pin.enter_context(session_lifecycle.pin_session_activity(pin_key))
-        if bot_desktop_browser:
-            # health: allow PLC0415 -- only the Bot Desktop fenced route needs the session module here
-            from browser.session import run_fenced
-            return run_fenced({"features": {"local": True}}, dispatch)
-        return dispatch()
+        return browser_session.run_fenced({"features": {"local": bot_desktop_browser}}, dispatch)
 
 
 def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT_S,
@@ -1262,7 +1261,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                         session_cache_key, created,
                         cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
                     )
-                _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
+                _record_driven_tab(env, task_id, created)  # only a call that ran: the supervisor is this call's browser's
         finally:
             release_driven_daemon(daemon)
             harness_lease.release(lease)

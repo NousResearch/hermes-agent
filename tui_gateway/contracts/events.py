@@ -90,6 +90,10 @@ class GatewayReadyPayload(Payload):
     #: This connection accepts ``client.hello`` ``replay_budget_bytes`` and ``session.events.since``
     #: ``max_bytes``. Absent on an owner that would refuse those keys.
     replay_paging: bool | None = None
+    #: This gateway exposes the cross-platform CDP browser screen RPCs (``browser.tabs``,
+    #: ``browser.observe``, ``browser.control.*``, ``browser.input``, ``browser.action``) and
+    #: ``/api/browser/ws``.
+    browser_screen: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,

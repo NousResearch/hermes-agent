@@ -17,6 +17,7 @@ from agent.redaction.cdp_path import redact_cdp_url
 from browser import session_cdp as browser_session_cdp
 from browser.session_cdp import _cdp_call, _run_async
 from browser.supervisor import SUPERVISOR_REGISTRY
+from browser.session import run_fenced, session_for_task
 from tools.registry import registry, tool_error
 
 logger = logging.getLogger(__name__)
@@ -366,6 +367,16 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
+    info = session_for_task(task_id)
+    res = run_fenced(
+        info,
+        lambda: {"raw": _browser_cdp_impl(method, params, target_id, frame_id, timeout, task_id)},
+    )
+    return res["raw"] if "raw" in res else json.dumps(res, ensure_ascii=False)
+
+
+def _browser_cdp_impl(method: str, params: Optional[dict[str, Any]], target_id: Optional[str],
+                      frame_id: Optional[str], timeout: float, task_id: Optional[str]) -> str:
     effective_task_id = task_id or "default"
 
     if frame_id:
@@ -421,6 +432,11 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
         return tool_error(f"Unexpected error: {type(exc).__name__}: {redact_cdp_url(exc)}", method=method)
 
     payload: dict[str, Any] = {"success": True, "method": method, "result": _redact_cdp_method_result(method, result)}
+    if method == "Target.createTarget" and isinstance(created := result.get("targetId"), str):
+        browser_session_cdp.ensure_cdp_supervisor(effective_task_id)
+        supervisor = SUPERVISOR_REGISTRY.get(effective_task_id, touch=True)
+        if supervisor is not None and supervisor.cdp_url == endpoint:
+            supervisor.record_created_pages([created])
     if target_id:
         payload["target_id"] = target_id
         _record_driven_target(effective_task_id, target_id, endpoint)  # only a page of THIS browser

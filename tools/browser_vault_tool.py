@@ -43,6 +43,8 @@ from typing import TYPE_CHECKING, Any, Dict, Generator, Optional
 from agent.browser_page_backend import BrowserBackend, PageValue, is_page_value
 from agent.vault_store import normalize_origin
 from browser import session_cdp
+from browser import screen_lease as _bs_lease
+from tools.browser_vault_preview import active_page
 from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 if TYPE_CHECKING:
@@ -127,7 +129,6 @@ def _page_backend(task_id: str) -> Optional[BrowserBackend]:
     page pinned for a ``target='preview'`` operation, else the plugin browser holding this task's live page
     (e.g. Camofox), else None."""
     from agent.browser_page_registry import backend_for_task
-    from tools.browser_vault_preview import active_page
     return active_page() or backend_for_task(task_id)
 
 
@@ -227,6 +228,12 @@ def _eval_channel(task_id: str) -> tuple[BrowserBackend | None, str | None, dict
     return page, pin.session, None
 
 
+def _inspect_page(task_id: str, expression: str) -> dict[str, Any]:
+
+    with _bs_lease.agent_command(enabled=active_page() is None):
+        return _eval_js(task_id, expression)
+
+
 def _eval_js(task_id: str, expression: str) -> dict[str, Any]:
     """Evaluate NON-SECRET JS on the current page (inspection, origin reads): on the plugin browser
     holding the task's page, else over the task's CDP supervisor. Without either the call reports it."""
@@ -308,10 +315,12 @@ def _eval_js_secret(task_id: str, expression: str) -> dict[str, Any]:
         return taken
 
     if page is not None:
-        return _page_eval(page, task_id, expression, secret=True)
+        with _bs_lease.agent_command(enabled=active_page() is None):
+            return _page_eval(page, task_id, expression, secret=True)
     assert supervisor is not None
     try:
-        sup = supervisor.evaluate_runtime(expression, session_id=session, await_promise=False)
+        with _bs_lease.agent_command():
+            sup = supervisor.evaluate_runtime(expression, session_id=session, await_promise=False)
     except Exception as exc:  # health: allow BLE001 -- its text can quote the expression, i.e. the secret
         logger.debug("vault fill: secret-bearing evaluate raised %s", type(exc).__name__)
         return {"success": False, "error_type": "eval_failed",
@@ -328,15 +337,21 @@ def _eval_js_secret(task_id: str, expression: str) -> dict[str, Any]:
 
 
 def _human_lease_refusal(task_id: str) -> Optional[dict[str, Any]]:
-    """The refusal for a write while a human holds the Bot Desktop screen, else None.
+    """The refusal for a write while a human holds control of this profile's browser (via the
+    cross-platform browser screen lease OR the Linux Bot Desktop screen), else None.
 
     Re-admit at every WRITE: the handler-level fence (_fenced_page_op) admitted before a possibly
     human-length prompt (enter_code waits for the user's code) or a run of focus checks; a takeover
     since must refuse before the credential lands in a page the human is now typing into. The outer
     epoch check only discards the result, and a fill is a side effect, not a result.
     """
-    from tools.browser_vault_preview import active_page
-    if active_page() is not None or not _bot_desktop_browser_session(task_id):
+    if active_page() is not None:
+        return None
+    try:
+        _bs_lease.assert_agent_may_act()
+    except _bs_lease.HumanHasControl as exc:
+        return {"success": False, "error_type": "human_has_control", "error": str(exc)}
+    if not _bot_desktop_browser_session(task_id):
         return None
     from bots.desktop import lease as _bd_lease
     try:
@@ -356,7 +371,7 @@ def _parse_json_result(raw: Any) -> Any:
 
 
 def _current_page_origin(task_id: str) -> Optional[str]:
-    res = _eval_js(task_id, "window.location.href")
+    res = _inspect_page(task_id, "window.location.href")
     if not res.get("success"):
         return None
     href = str(res.get("result") or "").strip().strip('"').strip("'")
@@ -410,7 +425,8 @@ def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str)
         supervisor = None
     if supervisor is None:
         return None
-    focused = supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind))
+    with _bs_lease.agent_command():
+        focused = supervisor.focus_page(origins, accept=_TAB_PROBES.get(kind))
     if not focused.get("ok"):
         return None
     if isinstance(origins, str):
@@ -693,7 +709,7 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
                                               classify_otp_controls)
 
     site = origin.split("://", 1)[-1]
-    inspect = _eval_js(effective_task_id, build_inspection_js(nonce))
+    inspect = _inspect_page(effective_task_id, build_inspection_js(nonce))
     raw_controls = _parse_json_result(inspect.get("result")) if inspect.get("success") else None
     if isinstance(raw_controls, str):
         raw_controls = _parse_json_result(raw_controls)
@@ -940,7 +956,8 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
             return _abort("human_has_control", taken["error"])
         # Typed only into the document the focus check ran on (``document``): a redirect that
         # committed since is refused by the supervisor.
-        typed = supervisor.insert_text(text, session_id=pinned, document=document)
+        with _bs_lease.agent_command():
+            typed = supervisor.insert_text(text, session_id=pinned, document=document)
         if typed.get("ok"):
             return None
         error_type, message = _INSERT_REFUSALS.get(typed.get("code"), ("fill_unverified", ""))
@@ -1180,7 +1197,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     from agent.vault_store import ADDRESS_FIELDS, PAYMENT_FIELDS, scrub_secret_from_text
 
     # ── Inspect + classify page controls ────────────────────────────────────
-    inspect = _eval_js(effective_task_id, build_inspection_js(nonce))
+    inspect = _inspect_page(effective_task_id, build_inspection_js(nonce))
     if not inspect.get("success"):
         return json.dumps(
             {"success": False, "error": f"Could not inspect page inputs: {inspect.get('error', 'eval failed')}"}
@@ -1241,7 +1258,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # asserted immediately before every single keystroke (build_focus_js) and the value is read
     # back after it. A page backend (plugin browser) has no CDP channel: that path stays on JS.
     supervisor = _typing_channel(effective_task_id)
-    trusted = supervisor is not None and _eval_js(effective_task_id, _FRAME_PROBE).get("result") is not True
+    trusted = supervisor is not None and _inspect_page(effective_task_id, _FRAME_PROBE).get("result") is not True
     # Only a login's identifier is typed: Input.insertText lands wherever focus is when the browser
     # processes it, and a frame inside a closed shadow root (which no page script can see) can take
     # focus after the check. The password, card and address values go by the guarded JS write,
@@ -1352,7 +1369,7 @@ def _fenced_page_op(task_id: Optional[str], fn) -> str:
     a per-operation name that nothing else would ever remove."""
     from browser.session import run_fenced, session_for_task
 
-    res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()})
+    res = run_fenced(session_for_task(task_id), lambda: {"raw": fn()}, prompts=True)
     return res["raw"] if "raw" in res else json.dumps(res)
 
 

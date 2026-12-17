@@ -2201,8 +2201,8 @@ def cleanup_task_resources(agent, task_id: str) -> None:
     terminal envs (``_cleanup_inactive_envs`` reaps them after ``terminal.lifetime_seconds``)
     and ``cleanup_browser`` when the browser must outlive the turn (the inactivity reaper reaps it)."""
     def _defer_browser() -> bool:
-        from browser.session_cloud import is_headed_mode
-        return defer_browser_cleanup(task_id, headed=is_headed_mode())
+        from browser.session import should_skip_per_turn_browser_cleanup
+        return defer_browser_cleanup(task_id, headed=should_skip_per_turn_browser_cleanup())
 
     for label, skip, skip_what, cleanup in (
         ("VM", is_persistent_env, "cleanup_vm for persistent env", lambda: cleanup_vm(task_id, **({"keep_write_baselines": True} if task_id == getattr(agent, "session_id", None) else {}))),

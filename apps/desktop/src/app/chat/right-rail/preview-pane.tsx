@@ -80,6 +80,7 @@ import {
 } from './preview-console'
 import { type ConsoleEntry, type PreviewConsoleState } from './preview-console-state'
 import { previewConsoleState } from './preview-console-store'
+import { PreviewDownloadReview } from './preview-download-review'
 import { runPreviewGuestScript, usePreviewDriveChannels, withPreviewDeadline } from './preview-drive-channels'
 import { LocalFilePreview, PreviewEmptyState, PreviewModeSwitcher } from './preview-file'
 import { usePreviewFileWatch, usePreviewReloads, useRemoteHtmlPreviewData } from './preview-file-watch'
@@ -1633,6 +1634,7 @@ function PreviewAnnotateAndConsoleOverlays({
 }) {
   return (
     <>
+      {usesWebview ? <PreviewDownloadReview contentRef={previewContentRef} /> : null}
       {isWebPreview && annotate.draft ? (
         <PreviewAnnotateCard
           {...placeAnnotateCard({

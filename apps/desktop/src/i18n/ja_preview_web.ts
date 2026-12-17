@@ -56,5 +56,20 @@ export const jaPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} を入力しました。フォームを確認してからサインインしてください。`,
   vaultFillFailed: 'ログインを入力できませんでした',
   vaultLoadFailed: '保存済みのログインを読み込めませんでした',
-  vaultPageNotReady: 'ページを読み込み中です。完了してから再試行してください。'
+  vaultPageNotReady: 'ページを読み込み中です。完了してから再試行してください。',
+  downloadTitle: 'このページがファイルをダウンロードしようとしています',
+  downloadFrom: host => `提供元: ${host}`,
+  downloadRedirected: host => `リダイレクト元: ${host}`,
+  downloadUnknownSize: 'サイズ不明',
+  downloadHeld: '選択するまで何も保存されません。',
+  downloadActiveWarning: 'このファイルはコンピューター上でプログラムを実行できます。Hermes はダウンロードを開きません。',
+  downloadSave: 'ダウンロードに保存',
+  downloadKeepAnyway: 'それでも保存',
+  downloadDiscard: '破棄',
+  downloadSaving: '保存中…',
+  downloadSaved: name => `ダウンロードに ${name} として保存しました`,
+  downloadShow: 'フォルダーに表示',
+  downloadDiscarded: 'ダウンロードを破棄しました',
+  downloadFailed: 'このダウンロードを保存できませんでした',
+  downloadDismiss: '閉じる'
 }

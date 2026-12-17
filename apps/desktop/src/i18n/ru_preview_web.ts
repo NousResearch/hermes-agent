@@ -59,5 +59,20 @@ export const ruPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label}: данные подставлены. Проверьте форму и войдите.`,
   vaultFillFailed: 'Не удалось подставить вход',
   vaultLoadFailed: 'Не удалось загрузить сохранённые входы',
-  vaultPageNotReady: 'Страница ещё загружается. Повторите, когда загрузка завершится.'
+  vaultPageNotReady: 'Страница ещё загружается. Повторите, когда загрузка завершится.',
+  downloadTitle: 'Эта страница хочет скачать файл',
+  downloadFrom: host => `Источник: ${host}`,
+  downloadRedirected: host => `Перенаправлено с ${host}`,
+  downloadUnknownSize: 'Размер неизвестен',
+  downloadHeld: 'Ничего не сохраняется, пока вы не решите.',
+  downloadActiveWarning: 'Этот файл может запускать программы на вашем компьютере. Hermes никогда не открывает загрузки.',
+  downloadSave: 'Сохранить в «Загрузки»',
+  downloadKeepAnyway: 'Всё равно сохранить',
+  downloadDiscard: 'Отклонить',
+  downloadSaving: 'Сохранение…',
+  downloadSaved: name => `Сохранено в «Загрузки» как ${name}`,
+  downloadShow: 'Показать в папке',
+  downloadDiscarded: 'Загрузка отклонена',
+  downloadFailed: 'Не удалось сохранить загрузку',
+  downloadDismiss: 'Закрыть'
 }

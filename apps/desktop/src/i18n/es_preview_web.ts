@@ -68,5 +68,20 @@ export const esPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `Se rellenó ${label}. Revisa el formulario y luego inicia sesión.`,
   vaultFillFailed: 'No se pudo rellenar el inicio de sesión',
   vaultLoadFailed: 'No se pudieron cargar los inicios de sesión guardados',
-  vaultPageNotReady: 'La página aún se está cargando. Vuelve a intentarlo cuando termine.'
+  vaultPageNotReady: 'La página aún se está cargando. Vuelve a intentarlo cuando termine.',
+  downloadTitle: 'Esta página quiere descargar un archivo',
+  downloadFrom: host => `Desde ${host}`,
+  downloadRedirected: host => `Redirigido desde ${host}`,
+  downloadUnknownSize: 'Tamaño desconocido',
+  downloadHeld: 'No se guarda nada hasta que elijas.',
+  downloadActiveWarning: 'Este archivo puede ejecutar programas en tu equipo. Hermes nunca abre las descargas.',
+  downloadSave: 'Guardar en Descargas',
+  downloadKeepAnyway: 'Conservar de todos modos',
+  downloadDiscard: 'Descartar',
+  downloadSaving: 'Guardando…',
+  downloadSaved: name => `Guardado en Descargas como ${name}`,
+  downloadShow: 'Mostrar en la carpeta',
+  downloadDiscarded: 'Descarga descartada',
+  downloadFailed: 'No se pudo guardar esta descarga',
+  downloadDismiss: 'Cerrar'
 }

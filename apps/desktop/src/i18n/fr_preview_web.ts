@@ -67,5 +67,20 @@ export const frPreviewWeb: TranslationOverride<Translations['preview']['web']> =
   vaultFilled: label => `${label} rempli. Vérifiez le formulaire, puis connectez-vous.`,
   vaultFillFailed: 'Impossible de remplir l’identifiant',
   vaultLoadFailed: 'Impossible de charger les identifiants enregistrés',
-  vaultPageNotReady: 'La page est encore en cours de chargement. Réessayez une fois terminée.'
+  vaultPageNotReady: 'La page est encore en cours de chargement. Réessayez une fois terminée.',
+  downloadTitle: 'Cette page veut télécharger un fichier',
+  downloadFrom: host => `Depuis ${host}`,
+  downloadRedirected: host => `Redirigé depuis ${host}`,
+  downloadUnknownSize: 'Taille inconnue',
+  downloadHeld: 'Rien n’est enregistré tant que vous n’avez pas choisi.',
+  downloadActiveWarning: 'Ce fichier peut exécuter des programmes sur votre ordinateur. Hermes n’ouvre jamais les téléchargements.',
+  downloadSave: 'Enregistrer dans Téléchargements',
+  downloadKeepAnyway: 'Conserver quand même',
+  downloadDiscard: 'Supprimer',
+  downloadSaving: 'Enregistrement…',
+  downloadSaved: name => `Enregistré dans Téléchargements sous ${name}`,
+  downloadShow: 'Afficher dans le dossier',
+  downloadDiscarded: 'Téléchargement supprimé',
+  downloadFailed: 'Impossible d’enregistrer ce téléchargement',
+  downloadDismiss: 'Fermer'
 }

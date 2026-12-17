@@ -11,6 +11,7 @@ import type { MachineProfile } from '../electron/machine-profile'
 import type { HermesNotification } from '../electron/notification-types'
 import type { KeepAwakeMode } from '../electron/power-save'
 import type { PresenceSnapshot } from '../electron/presence'
+import type { PreviewDownloadBridge } from '../electron/preview-download-types'
 import type { QuickEntryWindowCaptureResult, QuickEntryWindowList } from '../electron/quick-entry-window-picker'
 import type { UpdateHoldWire } from '../electron/update-hold-types'
 import type { UpdateRunReport } from '../electron/updater/update-metrics'
@@ -717,6 +718,7 @@ declare global {
         ) => Promise<{ root: string; label: string }[]>
       }
       userDevice?: UserDeviceBridge
+      previewDownloads?: PreviewDownloadBridge
       terminal: {
         attach: (id: string) => Promise<boolean>
         /** Best-effort current working directory of the live PTY child (POSIX

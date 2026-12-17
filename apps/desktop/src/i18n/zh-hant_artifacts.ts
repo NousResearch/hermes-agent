@@ -168,7 +168,22 @@ export const zhHantArtifacts = {
       vaultFilled: label => `已填入 ${label}。請檢查表單，然後登入。`,
       vaultFillFailed: '無法填入登入資訊',
       vaultLoadFailed: '無法載入已儲存的登入資訊',
-      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。'
+      vaultPageNotReady: '頁面仍在載入。載入完成後請再試一次。',
+      downloadTitle: '此頁面想要下載一個檔案',
+      downloadFrom: host => `來自 ${host}`,
+      downloadRedirected: host => `重新導向自 ${host}`,
+      downloadUnknownSize: '大小不明',
+      downloadHeld: '在你做出選擇之前不會儲存任何內容。',
+      downloadActiveWarning: '此檔案可以在你的電腦上執行程式。Hermes 從不開啟下載的檔案。',
+      downloadSave: '儲存到「下載」',
+      downloadKeepAnyway: '仍要保留',
+      downloadDiscard: '捨棄',
+      downloadSaving: '正在儲存…',
+      downloadSaved: name => `已儲存到「下載」，檔名為 ${name}`,
+      downloadShow: '在資料夾中顯示',
+      downloadDiscarded: '已捨棄下載',
+      downloadFailed: '無法儲存此下載',
+      downloadDismiss: '關閉'
     },
     reportExport: zhHantReportExport
   }

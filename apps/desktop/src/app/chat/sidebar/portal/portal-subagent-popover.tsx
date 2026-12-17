@@ -65,6 +65,7 @@ export interface SubagentPopoverTarget {
   anchorEl: HTMLElement
   popoverId: string
   sessionId: string
+  tapTrigger?: HTMLButtonElement
 }
 
 export const $subagentPopoverTarget = atom<SubagentPopoverTarget | null>(null)
@@ -99,9 +100,15 @@ export function isSubagentPopoverEligible(dotState: string, activeSubagents: num
 }
 
 export function scheduleSubagentPopoverOpen(target: SubagentPopoverTarget, immediate = false) {
+  const shown = $subagentPopoverTarget.get()
+  // Incidental hover or focus on the trigger must not replace a tap-opened target.
+  if (shown?.tapTrigger && !target.tapTrigger && (!immediate || shown.anchorEl === target.anchorEl)) {
+    return
+  }
+
   clearTimers()
 
-  if (immediate || $subagentPopoverTarget.get()?.sessionId === target.sessionId) {
+  if (immediate || shown?.sessionId === target.sessionId) {
     $subagentPopoverTarget.set(target)
 
     return
@@ -141,13 +148,18 @@ export function cancelSubagentPopoverHide() {
   }
 }
 
-/** Record the row the pointer is over (or the row whose popover it is over); null when it leaves. */
-export function noteSubagentPopoverPointer(anchorEl: HTMLElement | null) {
+/** Record the hovered row, directly or through its popover; touch contact is not hover. */
+export function noteSubagentPopoverPointer(pointerType: string, anchorEl: HTMLElement | null): boolean {
+  if (pointerType === 'touch') {
+    return false
+  }
+
   pointerAnchor = anchorEl
+  return true
 }
 
-function heldOpen({ anchorEl }: SubagentPopoverTarget): boolean {
-  return pointerAnchor === anchorEl || anchorEl.contains(document.activeElement)
+function heldOpen({ anchorEl, tapTrigger }: SubagentPopoverTarget): boolean {
+  return Boolean(tapTrigger) || pointerAnchor === anchorEl || anchorEl.contains(document.activeElement)
 }
 
 /** Handle unmodified PageUp/PageDown for the open, focused, overflowing popover list.
@@ -235,7 +247,7 @@ export function releaseSubagentPopoverAnchor(anchorEl: HTMLElement) {
 }
 
 function measurePopoverPosition(
-  anchorEl: HTMLElement,
+  { anchorEl, tapTrigger }: SubagentPopoverTarget,
   popoverHeight: number,
   popoverWidth: number,
   popoverEl?: HTMLElement | null
@@ -247,12 +259,23 @@ function measurePopoverPosition(
   const isRtl = typeof document !== 'undefined' && document.documentElement.dir === 'rtl'
   const rawLeft = isRtl ? sideRect.left - popoverWidth - POPOVER_GAP_PX : sideRect.right + POPOVER_GAP_PX
   const maxLeft = Math.max(VIEWPORT_MARGIN_PX, viewport.width - popoverWidth - VIEWPORT_MARGIN_PX)
-  const left = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxLeft, rawLeft))
+  const left = Math.round(Math.max(VIEWPORT_MARGIN_PX, Math.min(maxLeft, rawLeft)))
+  // If clamping puts the popover over its touch trigger, leave the trigger reachable for a second tap.
+  if (tapTrigger && left < rowRect.right && left + popoverWidth > rowRect.left) {
+    const belowTop = rowRect.bottom + POPOVER_GAP_PX
+    const below = viewport.height - VIEWPORT_MARGIN_PX - belowTop
+    const aboveBottom = rowRect.top - POPOVER_GAP_PX
+    const above = aboveBottom - VIEWPORT_MARGIN_PX
+    return below >= above
+      ? { left, maxHeight: below, top: belowTop }
+      : { bottom: viewport.height - aboveBottom, left, maxHeight: above }
+  }
+
   const desiredTop = rowRect.top + rowRect.height / 2 - HEADER_CENTER_OFFSET_PX
   const maxTop = Math.max(VIEWPORT_MARGIN_PX, viewport.height - popoverHeight - VIEWPORT_MARGIN_PX)
   const top = Math.max(VIEWPORT_MARGIN_PX, Math.min(maxTop, desiredTop))
 
-  return { left: Math.round(left), top: Math.round(top) }
+  return { left, top: Math.round(top) }
 }
 
 /** Hover/focus subagent details popover (HADESK-284 § 4 & § 6, WCAG 1.4.13). */
@@ -262,7 +285,7 @@ export function PortalSubagentPopoverHost() {
   const { t } = useI18n()
   const popoverRef = useRef<HTMLDivElement | null>(null)
   const listRef = useRef<HTMLUListElement | null>(null)
-  const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
+  const [coords, setCoords] = useState<ReturnType<typeof measurePopoverPosition> | null>(null)
   const anchorTitle = useAnchorTruncatedTitle(target?.anchorEl ?? null)
 
   const setListEl = useCallback((node: HTMLUListElement | null) => {
@@ -326,10 +349,24 @@ export function PortalSubagentPopoverHost() {
       closeSubagentPopover()
     }
 
+    const onClickOutside = (event: MouseEvent) => {
+      const trigger = $subagentPopoverTarget.get()?.tapTrigger
+      if (
+        trigger &&
+        event.target instanceof Node &&
+        !trigger.contains(event.target) &&
+        !popoverRef.current?.contains(event.target)
+      ) {
+        closeSubagentPopover()
+      }
+    }
+
     window.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('click', onClickOutside, true)
 
     return () => {
       window.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('click', onClickOutside, true)
       releaseLayer()
     }
   }, [eligible])
@@ -354,7 +391,7 @@ export function PortalSubagentPopoverHost() {
       const el = popoverRef.current
       const width = el?.offsetWidth || 280
       const height = el?.offsetHeight || 120
-      setCoords(measurePopoverPosition(target.anchorEl, height, width, el))
+      setCoords(measurePopoverPosition(target, height, width, el))
     }
 
     const onScroll = (event: Event) => {
@@ -400,17 +437,19 @@ export function PortalSubagentPopoverHost() {
       data-positioned={coords ? 'true' : undefined}
       data-slot="subagent-popover"
       id={target.popoverId}
-      onMouseEnter={() => {
-        noteSubagentPopoverPointer(target.anchorEl)
-        cancelSubagentPopoverHide()
+      onPointerEnter={event => {
+        if (noteSubagentPopoverPointer(event.pointerType, target.anchorEl)) {
+          cancelSubagentPopoverHide()
+        }
       }}
-      onMouseLeave={() => {
-        noteSubagentPopoverPointer(null)
-        scheduleSubagentPopoverHide()
+      onPointerLeave={event => {
+        if (noteSubagentPopoverPointer(event.pointerType, null)) {
+          scheduleSubagentPopoverHide()
+        }
       }}
       ref={popoverRef}
       role="tooltip"
-      style={coords ? { left: `${coords.left}px`, top: `${coords.top}px` } : undefined}
+      style={coords ?? undefined}
     >
       {anchorTitle && <div className="portal-subagent-popover-title">{anchorTitle}</div>}
       <div className="portal-subagent-popover-status" data-state={dotState}>

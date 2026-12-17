@@ -128,14 +128,14 @@ export function FreeTierTrialEndedSurface({
               {t.composer.stop}
             </button>
           )}
-          <button className="free-tier-notice-primary" onClick={openPrimary} type="button">
-            {primary}
-          </button>
           {secondary && (
             <button className="free-tier-notice-secondary" onClick={openSecondary} type="button">
               {secondary}
             </button>
           )}
+          <button className="free-tier-notice-primary" onClick={openPrimary} type="button">
+            {primary}
+          </button>
         </div>
       </section>
     )

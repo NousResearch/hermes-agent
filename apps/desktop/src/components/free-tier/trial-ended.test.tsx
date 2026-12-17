@@ -83,6 +83,10 @@ describe('the trial-ended notice on an empty chat (4.2, Figma 666:1625)', () => 
     expect(card.getAttribute('data-tone')).toBe('danger')
     expect(screen.getByText('7-day free trial ended · Cloud Agent paused').className).toBe('free-tier-notice-pill')
     expect(screen.getByText(/safely kept for 14 days/)).toBeTruthy()
+    expect(within(card).getAllByRole('button').map(button => button.textContent)).toEqual([
+      'Continue on local free model (Desktop)',
+      'Choose a plan'
+    ])
 
     fireEvent.click(screen.getByRole('button', { name: 'Choose a plan' }))
     expect(spy).toHaveBeenCalledWith(PRICING)

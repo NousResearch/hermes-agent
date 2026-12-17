@@ -50,12 +50,40 @@ def test_build_records_the_extra_list_as_the_store_selection(install, monkeypatc
     assert fact == {"stamp": "stamp:all,messaging,otlp", "extras": ["all", "messaging", "otlp"]}
 
 
-def test_record_selection_refuses_builds_without_an_extra_list(install):
+def test_all_extras_build_records_what_it_installed_as_a_bundle_does(install, monkeypatch):
+    """The Docker image builds every extra, like a native bundle, and records the same inventory."""
+    import pm
+    import pm.features
+    from pm import build_env
+    from pm.lock import Facts
+
+    root, store = install
+    built = {}
+    monkeypatch.setattr(pm, "build_environment", lambda **kwargs: built.update(kwargs) or root / "venv/bin/python")
+    inventoried = {}
+
+    def installed_extras(repo_dir, venv_dir, *, python_exe):
+        inventoried.update(repo=repo_dir, venv=venv_dir, python=python_exe)
+        return ["azure-identity", "fal", "messaging", "otlp"]  # no "all": each extra it names is listed
+
+    monkeypatch.setattr(pm.features, "installed_extras", installed_extras)
+    python = root / "python3"
+    assert build_env.main(["--source", str(root), "--out", str(root / "venv"), "--python", str(python),
+                           "--record-selection", "--all-extras"]) == 0
+    assert built["all_extras"] is True
+    assert inventoried == {"repo": root.resolve(), "venv": root / "venv", "python": python}
+    fact = Facts(store / "facts.json").get("venv")
+    assert fact == {"stamp": "stamp:azure-identity,fal,messaging,otlp",
+                    "extras": ["azure-identity", "fal", "messaging", "otlp"]}
+
+
+@pytest.mark.parametrize("selection", [[], ["--group", "dev"]])
+def test_record_selection_refuses_builds_with_no_extras_to_record(install, selection):
     from pm import build_env
 
     root, _ = install
     with pytest.raises(SystemExit):
-        build_env.main(["--source", str(root), "--out", str(root / "venv"), "--record-selection", "--all-extras"])
+        build_env.main(["--source", str(root), "--out", str(root / "venv"), "--record-selection", *selection])
 
 
 @pytest.mark.parametrize("store_extras, expected", [

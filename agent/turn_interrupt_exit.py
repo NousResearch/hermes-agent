@@ -1,8 +1,8 @@
 """Shared interrupt-exit and interruptible-backoff helpers for the turn loop.
 
-Leaf module imported downwards by ``agent.turn_recovery``, ``agent.turn_overflow``,
-and ``agent.turn_api_error`` so interrupt handling lives in one place without an
-import cycle between recovery and overflow modules.
+Leaf module that every caller imports directly (recovery, overflow, API-error, empty-response
+and retry paths), so interrupt handling lives in one place without an import cycle between
+recovery and overflow modules.
 """
 
 from __future__ import annotations

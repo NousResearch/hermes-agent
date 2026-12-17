@@ -50860,6 +50860,18 @@
             "default": null,
             "title": "Delegation Id"
           },
+          "task_index": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Task Index"
+          },
           "model": {
             "anyOf": [
               {

@@ -78,7 +78,23 @@ def test_held_flock_with_an_out_of_range_holder_pid_defers(tmp_path, pid_text) -
 
         assert acquired is False
         assert handle is contender
-        assert lock_path.exists(), "an unprovable holder's lock must not be broken"
+        assert os.stat(lock_path).st_ino == os.fstat(holder.fileno()).st_ino, \
+            "an unprovable holder's lock must not be broken (a break unlinks and recreates the file)"
+
+
+@pytest.mark.platforms("posix")
+def test_a_huge_holder_timestamp_still_defers_the_fts_rebuild(tmp_path) -> None:
+    """The deferral warning describes the holder; an acquired_at past float range must not raise there."""
+    import fcntl
+
+    db_path = tmp_path / "state.db"
+    with open(f"{db_path}.fts_rebuild.lock", "w+b") as holder:
+        fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        holder.write(f'{{"pid": 1, "pidns": {json.dumps(_OURS)}, "acquired_at": 1{"0" * 400}}}'.encode())
+        holder.flush()
+
+        with state_common.fts_rebuild_admission(db_path, timeout_seconds=0) as admitted:
+            assert admitted is False
 
 
 def test_flock_holder_record_qualifies_pid_namespaces(monkeypatch, tmp_path) -> None:

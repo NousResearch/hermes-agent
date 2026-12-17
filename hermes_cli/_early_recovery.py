@@ -183,7 +183,7 @@ def _pid_is_running(pid: int) -> bool:
         return False
     except PermissionError:
         return True
-    except (OSError, OverflowError):  # gone, or outside the native PID range (a hand-edited marker)
+    except (OSError, OverflowError):  # unprobeable, or outside the native PID range (a hand-edited marker)
         return False
     state = _process_state(pid)
     if state is not None and state.upper().startswith("Z"):

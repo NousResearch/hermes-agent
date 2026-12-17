@@ -1,5 +1,5 @@
 import { getOlderSessionMessages, type ProfileScope } from '@/hermes'
-import { type ChatMessage, toChatMessages } from '@/lib/chat-messages'
+import { type ChatMessage, heldSubmissionIds, toChatMessages } from '@/lib/chat-messages'
 import {
   type InFlightRecoveryResult,
   type JournalFallbackAnchors,
@@ -17,7 +17,7 @@ function olderPageMatchesJournalAnchors(older: ChatMessage[], anchors: JournalFa
   if (anchors.submissionIds.size > 0) {
     return older.some(
       message =>
-        message.role === 'user' && Boolean(message.submissionId && anchors.submissionIds.has(message.submissionId))
+        message.role === 'user' && heldSubmissionIds(message).some(id => anchors.submissionIds.has(id))
     )
   }
 

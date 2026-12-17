@@ -139,6 +139,7 @@ class MessageEvent:
     # of ``internal``: these events still go through user authorization. Appended after
     # ``reply_expected`` for positional compat (see the field-order rule above).
     inherit_channel_pin: bool = False
+    _goal_round: Optional[str] = field(default=None, kw_only=True, repr=False, compare=False)
     # Identity of one edit of a message (Telegram: its ``update_id``). An edit re-sends its message's own
     # ``message_id`` with new text, so native admission keys it apart from the original send.
     # Appended for positional compat (see the field-order rule above).
@@ -196,6 +197,8 @@ class MessageEvent:
     _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
+    # Adapter tick owner for completion if setup ends before session resolution.
+    _loop_session_id: Optional[str] = field(default=None, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
     _stop_revoked_confirm_keys: set[str] = field(default_factory=set, init=False, repr=False, compare=False)

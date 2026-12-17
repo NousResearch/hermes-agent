@@ -64,17 +64,19 @@ def hermes_launched_turn():
     return _hermes_launched_turn.get()
 
 
-def hold_for_finite_turn(session) -> None:
+def hold_for_finite_turn(session) -> bool:
     """Keep *session*'s gateway completion watcher from delivering while this finite turn runs: the
     turn's stop gate takes the completion itself. Released when the turn's scope ends, so a
-    completion the turn did not take still reaches the session afterwards."""
+    completion the turn did not take still reaches the session afterwards. True when this turn
+    holds it (no finite scope, or one that already ended, holds nothing)."""
     holds = _finite_holds.get()
     if holds is None:
-        return
+        return False
     with _holds_lock:
         if not holds.closed and session.id not in holds.ids:
             holds.ids.add(session.id)
             _held_process_ids[session.id] += 1
+        return not holds.closed and session.id in holds.ids
 
 
 def held_for_finite_turn(session_id: str) -> bool:
@@ -154,7 +156,7 @@ async def execute_finite_admission(authority, ref, row):
                                row['payload'].get('hermes_launched') is True), \
                 surface_turn_scope(row['payload'].get('surface_v1')), \
                 display_turn_scope(row['admission_id'], row['payload'].get('display_v1')), \
-                submission_turn_scope(row['admission_id'], row.get('request_id')), \
+                submission_turn_scope(row['admission_id'], row.get('request_id'), row.get('submission_ids')), \
                 cli_turn_scope(turn_message_id(row), committed), producer_scope(producer):
             response = await execute_admission(authority, ref, row)
         # The execution's own result, read as it returns: settlement later moves it out of pending_results.

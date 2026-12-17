@@ -59,7 +59,7 @@ async def test_stop_revokes_pending_slash_confirmation(path: str):
     slash_confirm.register(other_key, "c2", "new", other_handler)
 
     if path == "busy":
-        async def _assert_revoked_before_await(_quick_key: str) -> None:
+        async def _assert_revoked_before_await(_quick_key: str, *, arrival=None) -> None:
             assert slash_confirm.get_pending(_quick_key) is None
 
         runner._hm_stop_owner_turn = _assert_revoked_before_await
@@ -154,7 +154,7 @@ async def test_busy_stop_preserves_confirmation_registered_during_stop_await():
 
     slash_confirm.register(session_key, "c-orig", "new", original_handler)
 
-    async def _register_replacement_at_fence(_quick_key: str) -> None:
+    async def _register_replacement_at_fence(_quick_key: str, *, arrival=None) -> None:
         assert slash_confirm.get_pending(_quick_key) is None
         slash_confirm.register(_quick_key, "c-new", "reload", replacement_handler)
 

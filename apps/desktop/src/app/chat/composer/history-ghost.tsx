@@ -1,12 +1,19 @@
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
+import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
 import { chatMessageText } from '@/lib/chat-messages'
 import { deriveUserHistory } from '@/store/composer-input-history'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 
 import { completionOwner } from './hooks/completion-route'
-import { loadPromptHistory, promptHistoryEntries, rememberPrompt, suggestFromHistory } from './prompt-history'
+import {
+  loadPromptHistory,
+  onPromptHistoryForget,
+  promptHistoryEntries,
+  rememberPrompt,
+  suggestFromHistory
+} from './prompt-history'
 import { composerPlainText, insertComposerContentsAtCaret } from './rich-editor'
 import { useComposerScope } from './scope'
 
@@ -100,8 +107,9 @@ export function useHistorySuggestion({
       loadPromptHistory(gateway, owner, profile)
     }
 
+    // The owner keeps a credential shape out of the shared history; this chat's own copy follows the same rule.
     return [
-      ...deriveUserHistory(scope.$messages.get(), chatMessageText),
+      ...deriveUserHistory(scope.$messages.get(), chatMessageText).filter(text => !hasCredentialShape(text)),
       ...promptHistoryEntries(owner, profile, gateway)
     ]
   }, [gateway, profile, scope, sessionId])
@@ -180,6 +188,8 @@ export function HistoryGhost({
         schedule()
       }
     })
+    // A just-sent prompt the owner did not keep must not stay painted.
+    const offForget = onPromptHistoryForget(schedule)
 
     // On the editor itself, so it runs before the composer's own (root-delegated)
     // key handling, which then never sees an accepted key. The suggestion is
@@ -208,6 +218,7 @@ export function HistoryGhost({
 
     return () => {
       offSocket()
+      offForget()
       observer.disconnect()
       editor.removeEventListener('keydown', accept)
       document.removeEventListener('selectionchange', schedule)

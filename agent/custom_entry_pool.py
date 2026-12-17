@@ -104,7 +104,7 @@ def _warn_withheld_builtin_key(pool_key: str, entry: dict[str, Any], rows: list[
     logger.warning(
         "providers.%s points at %s (%s) and declares no key: the built-in's credentials%s are only sent to "
         "the host they were recorded for, so this endpoint gets no key. To send one here, %s.",
-        name, base_url_hostname(target) or target, where,
+        name, base_url_hostname(target) or "an unknown host", where,
         f" ({', '.join(env_vars)})" if env_vars else "", remedy)
 
 

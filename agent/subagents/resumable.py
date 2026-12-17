@@ -21,7 +21,7 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from utils.git import run_git
 
@@ -312,6 +312,7 @@ def record_start(run: Any) -> None:
                       "delegation_id": getattr(child, "_delegation_id", None), "owners": sorted(owners),
                       # The async unit whose ledger row reports this run (``<call>-k`` with independent completions).
                       "unit_id": getattr(child, "_delegation_unit_id", None),
+                      "task_index": getattr(run, "task_index", None),
                       "start_cwd": start_cwd, "cwd": durable["cwd"], "worktree": prev.get("worktree")
                       or run.worktree_info, "outcome": "running", "resume_mode": None,
                       # Kept across continues: a tree the child made in an earlier run is still its own.
@@ -425,6 +426,8 @@ def stamp_entry(run: Any, entry: dict[str, Any]) -> None:
             from agent.subagents.auto_resume import gave_up, gave_up_line
             candidate = {**durable["auto"], "resume_mode": mode, "next_attempt_at": next_at}
             if auto := promise(candidate):
+                # A crash can leave only the pre-join partial; the eventual report needs its task index.
+                entry["subagent_id"] = run.subagent_id
                 entry["auto_resume"] = auto
                 durable["promised"] = True  # only a stop that promised a resume may be resumed automatically
             elif reason := gave_up(candidate):  # this stop's own completion is the one terminal failure
@@ -564,22 +567,22 @@ def subagent_recoveries(recovered: dict[str, tuple[dict[str, Any], Any]], promis
     return out
 
 
-def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, Any], Any]]) -> list[str]:
+def continuable_of(ledger, unit_id: str, recovered: dict[str, tuple[dict[str, Any], Any]]) -> dict[str, dict[str, Any]]:
     """Every child of the async unit *unit_id* its parent can continue once the boot recovery lands: the ones it
     finishes (*recovered*), and the ones that recorded their own resumable stop before the owner exited (a gateway
     restart stops each child cleanly, while the unit's ledger row is left running); oldest first."""
     now, rows = time.time(), {}
     for sid in ledger.list_continuable_subagents(unit_id=unit_id):
         if sid not in recovered and (got := ledger.get_subagent(subagent_id=sid)) is not None:
-            rows[sid] = (got.created_at, got.expires_at)
+            rows[sid] = (got.created_at, got.expires_at, _as_record(got))
     for sid, (record, (document, columns)) in recovered.items():
         unit = document.get("unit_id") if document.get("unit_id") is not None else document.get("delegation_id")
         if columns["state"] == "resumable" and unit == unit_id:
             stored = ledger.get_subagent(subagent_id=sid)
-            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"])
+            rows[sid] = (stored.created_at if stored is not None else now, columns["expires_at"], record)
     # The recovery's limits pass retires a record whose TTL already passed.
-    live = [(created, sid) for sid, (created, expires) in rows.items() if expires is None or expires > now]
-    return [sid for _created, sid in sorted(live)]
+    live = [(created, sid) for sid, (created, expires, _) in rows.items() if expires is None or expires > now]
+    return {sid: rows[sid][2] for _created, sid in sorted(live)}
 
 
 def _reclaim_dead_owner(path: Any, sid: str, record: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -662,17 +665,14 @@ def release_unstarted(child: Any) -> bool:
     stopped = (getattr(child, "_delegate_run_origin", None) == "auto"
                and getattr(child, "_delegate_stop_requested", False) is True)
     pending = (path, sid, "stopped" if stopped else state, False if stopped else None)
-    committed = _hand_back_pending(pending)
-    if not committed:  # the store is busy: the queue owns the claim now, and the scheduler's tick retries it
-        with _PENDING_HAND_BACKS_LOCK:
-            _PENDING_HAND_BACKS.append(pending)
+    committed = hand_back_or_queue(lambda: _hand_back_pending(pending))
     child._delegate_claim = None
     return committed
 
 
 # Hand-backs whose write failed (``release_unstarted``): a row left ``claimed`` by this live process is invisible to
 # the scheduler and to boot recovery, so a promised child would never report while the process lives.
-_PENDING_HAND_BACKS: list[tuple[Optional[Path], str, str, Optional[bool]]] = []
+_PENDING_HAND_BACKS: list[Callable[[], bool]] = []
 _PENDING_HAND_BACKS_LOCK = threading.Lock()
 
 
@@ -683,12 +683,21 @@ def _hand_back_pending(pending: tuple[Optional[Path], str, str, Optional[bool]])
                                         True)[1]) is True
 
 
+def hand_back_or_queue(commit: Callable[[], bool]) -> bool:
+    """Keep a failed claim release with its original store and retry on the next tick."""
+    if commit():
+        return True
+    with _PENDING_HAND_BACKS_LOCK:
+        _PENDING_HAND_BACKS.append(commit)
+    return False
+
+
 def retry_hand_backs() -> None:
     """Scheduler tick: retry each queued hand-back once, keeping only the ones that still failed."""
     with _PENDING_HAND_BACKS_LOCK:
         queued = list(_PENDING_HAND_BACKS)
         _PENDING_HAND_BACKS.clear()
-    failed = [p for p in queued if not _hand_back_pending(p)]
+    failed = [commit for commit in queued if not commit()]
     if failed:
         with _PENDING_HAND_BACKS_LOCK:
             _PENDING_HAND_BACKS.extend(failed)

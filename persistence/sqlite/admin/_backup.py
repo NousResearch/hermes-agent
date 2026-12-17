@@ -267,6 +267,15 @@ def _query_ro_sqlite(path: Path, fn):
         _close_quietly(conn)
 
 
+def _read_only_file(path: Path, timeout_s: float) -> closing[sqlite3.Connection]:
+    """One tracked ``mode=ro`` connection to *path* that waits at most ``timeout_s`` for a lock, closed on exit."""
+    try:
+        uri = read_only_db_uri(path)
+    except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; later versions fail the open instead
+        raise sqlite3.OperationalError(f"unable to open database file: {exc}") from exc
+    return closing(connect_tracked(uri, uri=True, timeout=timeout_s, tracking_path=path, connect_fn=sqlite3.connect))
+
+
 def _probe_verdict(exc: BaseException) -> Optional[bool]:
     """Only SQLite reporting bad bytes (NOTADB/CORRUPT) accuses the file; failing to open or read it
     (CANTOPEN, IOERR, BUSY, a Windows sharing violation) proves nothing, so the verdict is ``None``."""
@@ -752,6 +761,21 @@ class BackupAdmin(AdminFile):
         unreadable file raises the store error."""
         with translated(), closing(sqlite3.connect(read_only_db_uri(path), uri=True)) as conn:  # health: allow HX015 -- quick-snapshot copy, never the live store
             return conn.execute("SELECT 1 FROM sqlite_master WHERE name='session_admissions'").fetchone() is not None
+
+    @staticmethod
+    def schema_version_of(path: Path, *, timeout_s: float) -> Optional[int]:
+        """The first ``schema_version`` row of the file at ``path`` on one ``mode=ro`` connection waiting at most
+        ``timeout_s`` for a lock; None for no row or a value that is not an integer, the store error otherwise."""
+        with translated(), _read_only_file(path, timeout_s) as conn:
+            row = conn.execute("SELECT version FROM schema_version LIMIT 1").fetchone()
+        return row[0] if row and isinstance(row[0], int) else None
+
+    @staticmethod
+    def table_names_of(path: Path, *, timeout_s: float) -> frozenset[str]:
+        """The ``type='table'`` names in the ``sqlite_master`` of the file at ``path`` on one ``mode=ro`` connection
+        waiting at most ``timeout_s`` for a lock; an unreadable file raises the store error."""
+        with translated(), _read_only_file(path, timeout_s) as conn:
+            return frozenset(row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'"))
 
     @staticmethod
     def recover_transcripts(

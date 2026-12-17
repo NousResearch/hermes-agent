@@ -7,9 +7,9 @@ import {
   $profileRouteFacts,
   $remoteOverrideDialogProfile,
   notifyRemoteOverrideAuthFailure,
+  refreshMovedProfileRoutes,
   refreshProfileRemoteOverrides,
-  remoteHostLabel,
-  watchProfileRouteMoves
+  remoteHostLabel
 } from './profile-remote-override'
 import {
   forgetInstructionDrafts,
@@ -163,23 +163,8 @@ describe('refreshProfileRemoteOverrides', () => {
   })
 
   it('every window re-reads the overrides when a route moves, not only the one that applied it', async () => {
-    const pushes: Record<string, () => void> = {}
-    const listen = (name: string) => (callback: () => void) => {
-      pushes[name] = callback
-
-      return () => delete pushes[name]
-    }
-    Object.defineProperty(window, 'hermesDesktop', {
-      configurable: true,
-      value: {
-        getConnectionConfig,
-        onConnectionApplied: listen('applied'),
-        onConnectionRouteChanged: listen('routeChanged')
-      }
-    })
     getConnectionConfig.mockResolvedValue({ instructionsRoute: LOCAL_ROUTE, mode: 'local', remoteUrl: '' })
     await refreshProfileRemoteOverrides(['other'])
-    const stop = watchProfileRouteMoves(['other'])
 
     // Settings in another window saved a URL override for `other`; only route-changed reaches here.
     getConnectionConfig.mockResolvedValue({
@@ -187,12 +172,11 @@ describe('refreshProfileRemoteOverrides', () => {
       mode: 'remote',
       remoteUrl: 'https://a.example'
     })
-    pushes.routeChanged?.()
+    refreshMovedProfileRoutes()
+    // No editor may inherit the old local key while Electron is answering.
+    expect(projectInstructionsOwner(null, 'other').connectionId).toBeNull()
     await vi.waitFor(() => expect(Object.keys($profileRemoteOverrides.get())).toEqual(['other']))
     expect(projectInstructionsOwner(null, 'other').connectionId).toBe('@override:other')
-
-    stop()
-    expect(pushes).toEqual({})
   })
 
   it('drops a stale override entry when the profile went back to local', async () => {

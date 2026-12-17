@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestLocalMode } from '@/api/client'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
-import { $profileRemoteOverrides, $profileRouteFacts } from '@/store/profile-remote-override'
+import { $profileRemoteOverrides, $profileRouteFacts, refreshMovedProfileRoutes } from '@/store/profile-remote-override'
 import {
   dropInstructionDraft,
   forgetInstructionDrafts,
@@ -201,6 +201,38 @@ describe('ProjectInstructionsDialog unsaved drafts', () => {
     } finally {
       vi.unstubAllGlobals()
       $profileRouteFacts.set(prior)
+    }
+  })
+
+  it('does not restore local text on a remote override with the same disk revision and no rail', async () => {
+    const prior = $profileRouteFacts.get()
+    const overrides = $profileRemoteOverrides.get()
+    const local = { local: 'local', missing: 'local', unprofiledLocal: 'local' } as const
+    const remote = { ...local, local: 'override', missing: 'override' } as const
+    let target: typeof local | typeof remote = local
+
+    vi.stubGlobal('hermesDesktop', { getConnectionConfig: async () => ({ instructionsRoute: target }) })
+    disk['move:p_move'] = result(folder('/move', 'same rules', 'r1'))
+    try {
+      renderDialog()
+      const reopen = () => open('p_move', '/move', projectInstructionsOwner(null, 'move'))
+
+      await reopen()
+      type('/move', 'local only')
+      act(() => closeProjectInstructions())
+      target = remote
+      await act(async () => refreshMovedProfileRoutes())
+      await reopen()
+      expect(textareaFor('/move').value).toBe('same rules')
+      act(() => closeProjectInstructions())
+      target = local
+      await act(async () => refreshMovedProfileRoutes())
+      await reopen()
+      expect(textareaFor('/move').value).toBe('local only')
+    } finally {
+      vi.unstubAllGlobals()
+      $profileRouteFacts.set(prior)
+      $profileRemoteOverrides.set(overrides)
     }
   })
 

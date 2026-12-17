@@ -95,8 +95,7 @@ import { $profileDotStateByScope, type ProfileDotSummary, profileDotSummaryFor }
 import {
   $profileRemoteOverrides,
   openRemoteOverrideDialog,
-  refreshProfileRemoteOverrides,
-  watchProfileRouteMoves
+  refreshProfileRemoteOverrides
 } from '@/store/profile-remote-override'
 import { runExportProfileFlow, runImportProfileFlow } from '@/store/profile-share'
 import { $profileSwitchFailure, $profileSwitchPending } from '@/store/profile-switch-state'
@@ -481,9 +480,6 @@ export function ProfileRail() {
     const names = profileNamesKey ? profileNamesKey.split('\u0000') : []
 
     void refreshProfileRemoteOverrides(names)
-
-    // A plugin (or Settings, in any window) can move a profile's backend without changing the list.
-    return watchProfileRouteMoves(names)
   }, [profileNamesKey])
 
   // Open the create dialog when the `profile.create` hotkey fires (the dialog
@@ -1700,9 +1696,7 @@ function ProfileSquare({
               </ContextMenuTrigger>
             </PopoverAnchor>
             <TooltipContent>
-              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText]
-                .filter(Boolean)
-                .join(' · ')}
+              {[runsWhere ? `${label} · ${runsWhere}` : label, statusText, failedText].filter(Boolean).join(' · ')}
             </TooltipContent>
           </Tooltip>
         </TooltipProvider>

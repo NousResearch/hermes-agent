@@ -41,6 +41,7 @@ export const $profileRouteFacts = atom<ProfileRouteFacts>({ routes: {} })
 
 // Refreshes overlap (a route-change push, then the apply's own): only the newest one publishes.
 let refreshGeneration = 0
+let requestedProfiles: string[] = []
 
 // The classic sidebar need not mount the profile rail. Read just this route without replacing
 // other profiles' badges or letting an older IPC answer overwrite a newer refresh.
@@ -107,6 +108,7 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
     return
   }
 
+  requestedProfiles = names
   const generation = ++refreshGeneration
   const next: Record<string, ProfileRemoteOverride> = {}
   const routes: Record<string, DesktopInstructionsRoute> = {}
@@ -158,16 +160,14 @@ export async function refreshProfileRemoteOverrides(names: string[]): Promise<vo
   })
 }
 
-/** Keeps this window's copy current: every push that can move a profile's route re-reads it. A
- *  per-profile Settings apply reaches other windows only as route-changed (sent after the write);
- *  a plugin's switch sends route-changed before its write and applied after, and the newest
- *  refresh wins. Returns the unsubscribe. */
-export function watchProfileRouteMoves(names: string[]): () => void {
-  const refresh = () => void refreshProfileRemoteOverrides(names)
-  const desktop = window.hermesDesktop
-  const offs = [desktop?.onConnectionApplied?.(refresh), desktop?.onConnectionRouteChanged?.(refresh)]
+/** Called by the window's gateway listeners, even without a profile rail. Invalidate synchronously:
+ *  a menu opened before the IPC reply must wait, not restore a draft for the previous machine. */
+export function refreshMovedProfileRoutes(): void {
+  const facts = $profileRouteFacts.get()
+  const names = new Set([...requestedProfiles, ...Object.keys(facts.routes), ...Object.keys(facts.unknown ?? {})])
 
-  return () => offs.forEach(off => off?.())
+  $profileRouteFacts.set({ routes: {} })
+  void refreshProfileRemoteOverrides([...names])
 }
 
 // The token-rotation failure shape: the remote host answered but refused the

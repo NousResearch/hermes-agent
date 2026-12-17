@@ -21,7 +21,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { appIdentity } from './msix-shared.mjs'
+import { appIdentity, releaseVersion } from './msix-shared.mjs'
 import { ensureWindowsBundleTools } from '../apps/desktop/scripts/windows-bundle-tools.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -31,7 +31,8 @@ const { values } = parseArgs({ options: {
   'output-file': { type: 'string' },
 } })
 const tag = values.tag || process.env.HERMES_PAYLOAD_TAG
-if (!/^v\d+\.\d+\.\d+$/.test(tag || '') || process.env.HERMES_BUILD_COMMIT) {
+// A canary assembles its Store bundle exactly as stable does; only stable ever submits one.
+if (!releaseVersion(tag) || process.env.HERMES_BUILD_COMMIT) {
   throw new Error('Store packaging requires a stable release tag')
 }
 process.env.HERMES_PAYLOAD_TAG = tag
@@ -61,13 +62,21 @@ if (!fs.existsSync(x64) || !fs.existsSync(arm64)) {
   process.exit(1)
 }
 
+function stageFile(src, dst) {
+  try {
+    fs.linkSync(src, dst)
+  } catch {
+    fs.copyFileSync(src, dst)
+  }
+}
+
 // makeappx bundle /d includes EVERY .msix in the dir — stage only the two
 // Store packages into a clean dir (mirror stage-msixbundle.mjs).
 const staging = path.join(releaseDir, '__store-bundle-staging')
 fs.rmSync(staging, { recursive: true, force: true })
 fs.mkdirSync(staging, { recursive: true })
-fs.copyFileSync(x64, path.join(staging, path.basename(x64)))
-fs.copyFileSync(arm64, path.join(staging, path.basename(arm64)))
+stageFile(x64, path.join(staging, path.basename(x64)))
+stageFile(arm64, path.join(staging, path.basename(arm64)))
 
 const bundle = path.join(releaseDir, `Store-${name}-${version}-win.msixbundle`)
 const { makeappx } = await ensureWindowsBundleTools()

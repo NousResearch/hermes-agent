@@ -98,20 +98,23 @@ def test_cold_cli_builds_own_runtime_discovers_plugins_and_repairs_app(tmp_path,
     source = Path(__file__).resolve().parents[2]
     repo = tmp_path / "source"
     repo.mkdir()
-    for name in ("pm", "hermes_cli"):
+    for name in ("pm", "hermes_cli", "hermes_agent", "utils", "agent", "hermes_platform", "tools"):
         shutil.copytree(source / name, repo / name,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-    for name in ("utils.py", "hermes_constants.py", "hermes_yaml.py",
-                 "hermes_bootstrap.py"):
+    for name in ("hermes_constants.py", "hermes_yaml.py",
+                 "hermes_bootstrap.py", "hermes_dir_acl.py", "hermes_time.py", "hermes_scope.py"):
         shutil.copy2(source / name, repo / name)
     # No production application lock or metadata enters this source snapshot.
     recipe = tomllib.loads((repo / "pm" / "pyproject.toml").read_text())
     yaml_requirement = next(dep for dep in recipe["project"]["dependencies"]
                             if dep.startswith("ruamel.yaml"))
+    # Update maintenance loads the app's dotenv reader, not the bare PM runtime.
+    app = tomllib.loads((source / "pyproject.toml").read_text(encoding="utf-8"))
+    dotenv = next(dep for dep in app["project"]["dependencies"] if dep.startswith("python-dotenv"))
     (repo / "pyproject.toml").write_text(
         '[project]\nname="cold-pm-app"\nversion="0.0.0"\n'
         'requires-python=">=3.14,<3.15"\n'
-        f'dependencies=[{json.dumps(yaml_requirement)}]\n'
+        f'dependencies=[{json.dumps(yaml_requirement)}, {json.dumps(dotenv)}]\n'
         '[project.optional-dependencies]\nall=[]\n'
         '[tool.uv]\npackage=false\n', encoding="utf-8",
     )
@@ -205,7 +208,10 @@ assert importlib.util.find_spec('idna') is None
                 "print(json.dumps({'python': sys.executable, 'version': list(sys.version_info[:2]), "
                 "'idna': idna.__file__}))\n", encoding="utf-8",
             )
-            launched = _run([str(bootstrap_python), "-B", str(entry)], cwd=repo, env=env)
+            # This isolated child must finish the staged source update. The suite's
+            # default no-fetch fence otherwise skips prepare_launch before re-exec.
+            launch_env = {**env, "HERMES_DISABLE_LAZY_INSTALLS": "0"}
+            launched = _run([str(bootstrap_python), "-B", str(entry)], cwd=repo, env=launch_env)
             launch_report = json.loads(launched.stdout)
             assert Path(launch_report["python"]).is_relative_to(store)
             assert launch_report["version"] == list(sys.version_info[:2])

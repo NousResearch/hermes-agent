@@ -152,3 +152,79 @@ def test_host_keeps_waiting_while_the_deadline_moves():
     threading.Timer(3.0, lambda: future.set_result(("summary", ""))).start()
     settled, result = _await_worker_within_budget(future, fence, idle=10.0, ceiling=2.0, wait_started=wait_started)
     assert settled and result == ("summary", "")
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "192.168.1.2"])
+def test_only_loopback_compression_pauses_budgets_during_suspend(clock, monkeypatch, host):
+    from agent import sleep_clock
+
+    awake = [10.0]
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake[0])
+    fence = CompressionCommitFence(total_ceiling_seconds=600)
+
+    def chunks():
+        clock[0] += 3600
+        if host == "127.0.0.1":
+            assert not fence.deadline_exceeded
+            assert fence.seconds_since_progress() == 0
+        yield _token("first")
+        clock[0] += 3610
+        awake[0] += 10
+        yield _progress(100)
+        yield _token("last")
+
+    client = SimpleNamespace(base_url=f"http://{host}:8080/v1", chat=SimpleNamespace(
+        completions=SimpleNamespace(create=lambda **kw: chunks())))
+    with compression_deadline_scope(fence):
+        def request():
+            return auxiliary_client._create_with_progress_once(
+                client, {"model": "test", "timeout": 300}, task="compression", force_stream=True)
+
+        if host != "127.0.0.1":
+            with pytest.raises(TimeoutError):
+                request()
+            assert fence.deadline_exceeded
+            return
+        assert request().choices[0].message.content == "firstlast"
+    # Prompt reading and suspend must not both credit the same interval.
+    assert fence.deadline_monotonic == pytest.approx(clock[0] + 600)
+    clock[0] += 601
+    assert fence.deadline_exceeded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["retry", "fallback"])
+async def test_async_compression_recovery_keeps_loopback_sleep_credit(clock, monkeypatch, route):
+    from agent import sleep_clock
+
+    awake = [10.0]
+    monkeypatch.setattr(sleep_clock, "awake_seconds", lambda: awake[0])
+    fence = CompressionCommitFence(total_ceiling_seconds=600)
+
+    async def chunks():
+        clock[0] += 3610
+        awake[0] += 10
+        yield _token("summary")
+
+    async def create(**kwargs):
+        assert kwargs["stream"]
+        return chunks()
+
+    client = SimpleNamespace(base_url="http://localhost:8080/v1", chat=SimpleNamespace(
+        completions=SimpleNamespace(create=create)))
+    messages = [{"role": "user", "content": "summarize"}]
+    with (
+        compression_deadline_scope(fence), auxiliary_client.aux_progress_hook(fence.touch_progress),
+        auxiliary_client._relay_aux_call_scope((), {"task": "compression"}),
+        patch.object(auxiliary_client, "_mark_provider_unhealthy"),
+    ):
+        if route == "retry":
+            response = await auxiliary_client._relay_async_completion(
+                client, {"model": "test", "messages": messages, "timeout": 300}, provider="custom")
+        else:
+            response = await auxiliary_client._call_fallback_candidate_async(
+                client, "test", "custom", task="compression", messages=messages, temperature=None,
+                max_tokens=None, tools=None, effective_timeout=300, effective_extra_body={},
+                reasoning_config=None, classify_as="custom")
+    assert response is not None
+    assert response.choices[0].message.content == "summary"
+    assert fence.deadline_monotonic == pytest.approx(clock[0] + 590)

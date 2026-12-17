@@ -1,6 +1,7 @@
 import type { TranslationOverride } from '@hermes/shared/i18n'
 
 import { deAuxTasks } from './de_aux_tasks'
+import { deDelegationRouting } from './de_delegation_routing'
 import type { ModelSettingsTranslations } from './types_model_settings'
 
 export const deModelSettings: TranslationOverride<ModelSettingsTranslations> = {
@@ -63,6 +64,8 @@ export const deModelSettings: TranslationOverride<ModelSettingsTranslations> = {
   moaAggregator: 'Aggregator',
   moaAggregatorBilled: 'handelndes Modell · wird für den Lauf berechnet',
   moaReferenceHint: 'berät standardmäßig einmal pro Turn',
+  moaNotConnected: 'Nicht verbunden',
+  moaOpenProviders: 'Anbieter öffnen',
   tasks: deAuxTasks,
   subagents: {
     inherit: 'Vom Hauptagenten übernehmen',
@@ -80,6 +83,7 @@ export const deModelSettings: TranslationOverride<ModelSettingsTranslations> = {
     directClear:
       'Diese Route entfernt den direkten Endpunkt und seinen gespeicherten Schlüssel. Andere Anfrage-Einstellungen bleiben erhalten.',
     catalogFailed: 'Modellkatalog nicht verfügbar. Anbieter und Modell manuell eingeben oder erneut versuchen.',
-    draftHint: 'Änderungen bleiben lokal, bis sie übernommen werden.'
+    draftHint: 'Änderungen bleiben lokal, bis sie übernommen werden.',
+    routing: deDelegationRouting
   }
 }

@@ -595,7 +595,7 @@ dev = [
 # environment, not the core runtime. Keep the Anthropic SDK at the same
 # reviewed version as the optional runtime extra above.
 test = [
-  "distlib==0.4.4; sys_platform == 'win32'",
+  "distlib==0.4.5; sys_platform == 'win32'",
   "anthropic==0.125.0",
 ]
 

@@ -44,6 +44,8 @@ const MAX_CHAT_QUEUE_LEN: usize = 64;
 const TELEGRAM_RICH_CHUNK_CHARS: usize = 3_800;
 const MAX_OFFSET_FILE_BYTES: u64 = 64;
 const MAX_TEMP_CREATE_ATTEMPTS: usize = 64;
+const MAX_OFFSET_LOCK_RETRIES: usize = 3;
+const OFFSET_LOCK_SYMLINK_RETRY_DELAY: Duration = Duration::from_millis(25);
 static NEXT_OFFSET_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 /// Consecutive polling or offset-persistence failures before Telegram is degraded.
@@ -660,6 +662,261 @@ impl Drop for TempFileGuard {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OffsetLockCheck {
+    Matches,
+    Displaced,
+    Symlink,
+}
+
+enum OpenOffsetLockOutcome {
+    Opened(File),
+    RetryDisplaced,
+    RetrySymlink,
+}
+
+struct OpenedOffsetParent {
+    #[cfg(unix)]
+    dir: File,
+    #[cfg(not(target_os = "linux"))]
+    path: PathBuf,
+    access_path: PathBuf,
+}
+
+fn symlink_offset_lock_error() -> HermesError {
+    HermesError::Security("refusing symlink for Telegram offset lock file".to_owned())
+}
+
+fn is_offset_symlink_open_error(lock_path: &Path, error: &std::io::Error) -> bool {
+    is_symlink_loop_io_error(error)
+        || std::fs::symlink_metadata(lock_path).is_ok_and(|meta| meta.file_type().is_symlink())
+}
+
+#[cfg(unix)]
+fn open_offset_parent_fd(parent: &Path) -> HermesResult<(File, PathBuf)> {
+    let (policy, rel_parent) = anchor_policy_for(parent)?;
+    let rel_dir = if rel_parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        rel_parent.as_path()
+    };
+    let (fd, resolved) = policy.open_dir(rel_dir).map_err(map_offset_open_error)?;
+    Ok((File::from(fd), resolved))
+}
+
+fn open_offset_parent(parent: &Path) -> HermesResult<OpenedOffsetParent> {
+    #[cfg(unix)]
+    let (dir, resolved) = open_offset_parent_fd(parent)?;
+    #[cfg(not(unix))]
+    let resolved = {
+        let (policy, rel_parent) = anchor_policy_for(parent)?;
+        let rel_dir = if rel_parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            rel_parent.as_path()
+        };
+        policy.check_read(rel_dir).map_err(map_offset_open_error)?
+    };
+    #[cfg(target_os = "linux")]
+    let access_path = {
+        let _ = resolved;
+        linux_proc_dir_path(&dir)?
+    };
+    #[cfg(not(target_os = "linux"))]
+    let access_path = resolved.clone();
+
+    Ok(OpenedOffsetParent {
+        #[cfg(unix)]
+        dir,
+        #[cfg(not(target_os = "linux"))]
+        path: resolved,
+        access_path,
+    })
+}
+
+fn open_offset_lock_once(
+    lock_path: &Path,
+    allow_symlink_retry: bool,
+    allow_not_found_retry: bool,
+) -> HermesResult<OpenOffsetLockOutcome> {
+    match std::fs::symlink_metadata(lock_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            if allow_symlink_retry {
+                return Ok(OpenOffsetLockOutcome::RetrySymlink);
+            }
+            return Err(symlink_offset_lock_error());
+        }
+        Ok(meta) if !meta.is_file() => {
+            return Err(HermesError::Security(
+                "Telegram offset lock path must be a regular file".to_owned(),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if is_symlink_loop_io_error(&error) => {
+            if allow_symlink_retry {
+                return Ok(OpenOffsetLockOutcome::RetrySymlink);
+            }
+            return Err(symlink_offset_lock_error());
+        }
+        Err(error) => return Err(map_offset_io_error(error)),
+    }
+
+    let mut options = OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(unix_nofollow_nonblock_flags());
+    }
+    match options.open(lock_path) {
+        Ok(file) => Ok(OpenOffsetLockOutcome::Opened(file)),
+        Err(error) if is_offset_symlink_open_error(lock_path, &error) => {
+            if allow_symlink_retry {
+                Ok(OpenOffsetLockOutcome::RetrySymlink)
+            } else {
+                Err(symlink_offset_lock_error())
+            }
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound && allow_not_found_retry => {
+            Ok(OpenOffsetLockOutcome::RetryDisplaced)
+        }
+        Err(error) => Err(map_offset_io_error(error)),
+    }
+}
+
+fn check_offset_lock_path(
+    lock_path: &Path,
+    opened_meta: &std::fs::Metadata,
+) -> HermesResult<OffsetLockCheck> {
+    let link_meta = match std::fs::symlink_metadata(lock_path) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(OffsetLockCheck::Displaced);
+        }
+        Err(error) if is_symlink_loop_io_error(&error) => {
+            return Ok(OffsetLockCheck::Symlink);
+        }
+        Err(error) => return Err(map_offset_io_error(error)),
+    };
+    if link_meta.file_type().is_symlink() {
+        return Ok(OffsetLockCheck::Symlink);
+    }
+    if !link_meta.is_file() {
+        return Err(HermesError::Security(
+            "Telegram offset lock path must be a regular file".to_owned(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if link_meta.dev() != opened_meta.dev() || link_meta.ino() != opened_meta.ino() {
+            return Ok(OffsetLockCheck::Displaced);
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = opened_meta;
+    Ok(OffsetLockCheck::Matches)
+}
+
+#[cfg(unix)]
+fn check_offset_parent_dir(parent: &Path, pinned_dir: &File) -> HermesResult<OffsetLockCheck> {
+    use std::os::unix::fs::MetadataExt;
+
+    let link_meta = match std::fs::symlink_metadata(parent) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(OffsetLockCheck::Displaced);
+        }
+        Err(error) if is_symlink_loop_io_error(&error) => {
+            return Ok(OffsetLockCheck::Symlink);
+        }
+        Err(error) => return Err(map_offset_io_error(error)),
+    };
+    if link_meta.file_type().is_symlink() {
+        return Ok(OffsetLockCheck::Symlink);
+    }
+    if !link_meta.is_dir() {
+        return Err(HermesError::Security(
+            "Telegram offset parent path must be a directory".to_owned(),
+        ));
+    }
+
+    let (fresh_dir, _) = match open_offset_parent_fd(parent) {
+        Ok(opened) => opened,
+        Err(HermesError::Io(error)) if error.kind() == ErrorKind::NotFound => {
+            return Ok(OffsetLockCheck::Displaced);
+        }
+        Err(HermesError::Security(message)) if message.contains("symlink") => {
+            return Ok(OffsetLockCheck::Symlink);
+        }
+        Err(error) => return Err(error),
+    };
+    let pinned_meta = pinned_dir.metadata()?;
+    let fresh_meta = fresh_dir.metadata()?;
+    if !pinned_meta.is_dir() || !fresh_meta.is_dir() {
+        return Err(HermesError::Security(
+            "Telegram offset parent path must be a directory".to_owned(),
+        ));
+    }
+    let pinned_id = (pinned_meta.dev(), pinned_meta.ino());
+    if (link_meta.dev(), link_meta.ino()) != pinned_id
+        || (fresh_meta.dev(), fresh_meta.ino()) != pinned_id
+    {
+        return Ok(OffsetLockCheck::Displaced);
+    }
+    Ok(OffsetLockCheck::Matches)
+}
+
+#[cfg(not(unix))]
+fn check_offset_parent_dir(parent: &Path) -> HermesResult<OffsetLockCheck> {
+    let link_meta = match std::fs::symlink_metadata(parent) {
+        Ok(meta) => meta,
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            return Ok(OffsetLockCheck::Displaced);
+        }
+        Err(error) => return Err(map_offset_io_error(error)),
+    };
+    if link_meta.file_type().is_symlink() {
+        return Ok(OffsetLockCheck::Symlink);
+    }
+    if !link_meta.is_dir() {
+        return Err(HermesError::Security(
+            "Telegram offset parent path must be a directory".to_owned(),
+        ));
+    }
+    Ok(OffsetLockCheck::Matches)
+}
+
+fn verify_offset_lock_after_lock(
+    parent: &Path,
+    opened_parent: &OpenedOffsetParent,
+    lock_path: &Path,
+    lock_file: &File,
+) -> HermesResult<OffsetLockCheck> {
+    let locked_meta = lock_file.metadata()?;
+    if !locked_meta.is_file() {
+        return Err(HermesError::Security(
+            "Telegram offset lock path must be a regular file".to_owned(),
+        ));
+    }
+    match check_offset_lock_path(lock_path, &locked_meta)? {
+        OffsetLockCheck::Matches => {}
+        other => return Ok(other),
+    }
+    #[cfg(unix)]
+    {
+        check_offset_parent_dir(parent, &opened_parent.dir)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = opened_parent;
+        check_offset_parent_dir(parent)
+    }
+}
+
 /// Exclusive single-writer lock guarding a Telegram offset file and pinning its
 /// parent directory descriptor on Unix.
 struct OffsetWriteLock {
@@ -673,69 +930,119 @@ struct OffsetWriteLock {
 
 impl OffsetWriteLock {
     fn acquire(path: &Path) -> HermesResult<Self> {
-        let (parent, file_name) = split_offset_path(path)?;
-        hermes_core::ensure_private_dir(&parent).map_err(map_ensure_dir_error)?;
-        #[cfg(unix)]
-        let (parent_dir, parent_path) = {
-            let (policy, rel_parent) = anchor_policy_for(&parent)?;
-            let rel_dir = if rel_parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                rel_parent.as_path()
-            };
-            let (fd, resolved) = policy.open_dir(rel_dir).map_err(map_offset_open_error)?;
-            (File::from(fd), resolved)
-        };
-        #[cfg(not(unix))]
-        let parent_path = {
-            let (policy, rel_parent) = anchor_policy_for(&parent)?;
-            let rel_dir = if rel_parent.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                rel_parent.as_path()
-            };
-            policy.check_read(rel_dir).map_err(map_offset_open_error)?
-        };
-        #[cfg(target_os = "linux")]
-        let dir_access = {
-            let _ = parent_path;
-            linux_proc_dir_path(&parent_dir)?
-        };
-        #[cfg(not(target_os = "linux"))]
-        let dir_access = parent_path.clone();
+        Self::acquire_with_verifier(path, verify_offset_lock_after_lock)
+    }
 
+    fn acquire_with_verifier<F>(path: &Path, mut verify_post_lock: F) -> HermesResult<Self>
+    where
+        F: FnMut(&Path, &OpenedOffsetParent, &Path, &File) -> HermesResult<OffsetLockCheck>,
+    {
+        let (parent, file_name) = split_offset_path(path)?;
         let lock_name = format!(".{}.lock", file_name.to_string_lossy());
-        let mut options = OpenOptions::new();
-        options.read(true).write(true).create(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options
-                .mode(0o600)
-                .custom_flags(unix_nofollow_nonblock_flags());
+        let mut displaced_after_open = false;
+        let mut saw_symlink = false;
+
+        for attempt in 0..=MAX_OFFSET_LOCK_RETRIES {
+            let has_retries_left = attempt < MAX_OFFSET_LOCK_RETRIES;
+            hermes_core::ensure_private_dir(&parent).map_err(map_ensure_dir_error)?;
+            let opened_parent = match open_offset_parent(&parent) {
+                Ok(opened) => opened,
+                Err(HermesError::Io(error))
+                    if error.kind() == ErrorKind::NotFound && has_retries_left =>
+                {
+                    displaced_after_open = true;
+                    saw_symlink = false;
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let lock_path = opened_parent.access_path.join(&lock_name);
+            let lock_file = match open_offset_lock_once(
+                &lock_path,
+                displaced_after_open && has_retries_left,
+                has_retries_left,
+            )? {
+                OpenOffsetLockOutcome::Opened(file) => file,
+                OpenOffsetLockOutcome::RetryDisplaced => {
+                    displaced_after_open = true;
+                    saw_symlink = false;
+                    continue;
+                }
+                OpenOffsetLockOutcome::RetrySymlink => {
+                    saw_symlink = true;
+                    std::thread::sleep(OFFSET_LOCK_SYMLINK_RETRY_DELAY);
+                    continue;
+                }
+            };
+
+            let opened_meta = lock_file.metadata()?;
+            if !opened_meta.is_file() {
+                return Err(HermesError::Security(
+                    "Telegram offset lock path must be a regular file".to_owned(),
+                ));
+            }
+            match check_offset_lock_path(&lock_path, &opened_meta)? {
+                OffsetLockCheck::Matches => {}
+                OffsetLockCheck::Displaced => {
+                    drop(lock_file);
+                    displaced_after_open = true;
+                    saw_symlink = false;
+                    continue;
+                }
+                OffsetLockCheck::Symlink => {
+                    drop(lock_file);
+                    displaced_after_open = true;
+                    saw_symlink = true;
+                    if has_retries_left {
+                        std::thread::sleep(OFFSET_LOCK_SYMLINK_RETRY_DELAY);
+                    }
+                    continue;
+                }
+            }
+
+            match lock_file.try_lock() {
+                Ok(()) => {}
+                Err(TryLockError::WouldBlock) => {
+                    return Err(HermesError::Conflict(
+                        "Telegram offset file is locked by another writer".to_owned(),
+                    ));
+                }
+                Err(TryLockError::Error(error)) => return Err(error.into()),
+            }
+
+            match verify_post_lock(&parent, &opened_parent, &lock_path, &lock_file)? {
+                OffsetLockCheck::Matches => {
+                    return Ok(Self {
+                        file_name,
+                        #[cfg(unix)]
+                        parent_dir: opened_parent.dir,
+                        #[cfg(not(target_os = "linux"))]
+                        parent_path: opened_parent.path,
+                        _lock_file: lock_file,
+                    });
+                }
+                OffsetLockCheck::Displaced => {
+                    drop(lock_file);
+                    displaced_after_open = true;
+                    saw_symlink = false;
+                }
+                OffsetLockCheck::Symlink => {
+                    drop(lock_file);
+                    displaced_after_open = true;
+                    saw_symlink = true;
+                    if has_retries_left {
+                        std::thread::sleep(OFFSET_LOCK_SYMLINK_RETRY_DELAY);
+                    }
+                }
+            }
         }
-        let lock_file = options
-            .open(dir_access.join(&lock_name))
-            .map_err(map_offset_io_error)?;
-        if !lock_file.metadata()?.is_file() {
-            return Err(HermesError::Security(
-                "Telegram offset lock path must be a regular file".to_owned(),
-            ));
+
+        if saw_symlink {
+            return Err(symlink_offset_lock_error());
         }
-        match lock_file.try_lock() {
-            Ok(()) => Ok(Self {
-                file_name,
-                #[cfg(unix)]
-                parent_dir,
-                #[cfg(not(target_os = "linux"))]
-                parent_path,
-                _lock_file: lock_file,
-            }),
-            Err(TryLockError::WouldBlock) => Err(HermesError::Conflict(
-                "Telegram offset file is locked by another writer".to_owned(),
-            )),
-            Err(TryLockError::Error(error)) => Err(error.into()),
-        }
+        Err(HermesError::Security(
+            "Telegram offset lock file was displaced while acquiring lock".to_owned(),
+        ))
     }
 
     fn dir_access_path(&self) -> HermesResult<PathBuf> {
@@ -5830,5 +6137,172 @@ mod tests {
         dual.message = update(11, 42, 42, "/new").message;
         assert!(!fixture.poller.should_admit_update(&dual));
         assert!(!fixture.poller.is_reset_update(&dual));
+    }
+
+    #[test]
+    fn offset_write_lock_acquires_and_reports_conflict_on_contention() {
+        let dir = tempdir().unwrap();
+        let offset_path = dir.path().join("telegram_offset");
+
+        let held = OffsetWriteLock::acquire(&offset_path).unwrap();
+        let lock_path = dir.path().join(".telegram_offset.lock");
+        assert!(lock_path.is_file());
+
+        let err = OffsetWriteLock::acquire(&offset_path).err().unwrap();
+        assert!(
+            matches!(&err, HermesError::Conflict(msg) if msg == "Telegram offset file is locked by another writer"),
+            "unexpected error: {err:?}"
+        );
+        drop(held);
+
+        assert!(OffsetWriteLock::acquire(&offset_path).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offset_write_lock_rejects_preexisting_symlink_without_retrying() {
+        let dir = tempdir().unwrap();
+        let offset_path = dir.path().join("telegram_offset");
+        let lock_path = dir.path().join(".telegram_offset.lock");
+
+        let target = dir.path().join("real-target");
+        std::fs::write(&target, b"keep").unwrap();
+        std::os::unix::fs::symlink(&target, &lock_path).unwrap();
+
+        let err = OffsetWriteLock::acquire(&offset_path).err().unwrap();
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        let target_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&target)
+            .unwrap();
+        assert!(target_file.try_lock().is_ok());
+
+        // Dangling symlink also fails closed without creating the target.
+        std::fs::remove_file(&lock_path).unwrap();
+        let missing = dir.path().join("never-created");
+        std::os::unix::fs::symlink(&missing, &lock_path).unwrap();
+        let err = OffsetWriteLock::acquire(&offset_path).err().unwrap();
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+        assert!(!missing.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn offset_write_lock_helpers_detect_displacement_and_symlink_swap() {
+        let dir = tempdir().unwrap();
+        let parent = dir.path().join("state");
+        std::fs::create_dir(&parent).unwrap();
+        let lock_path = parent.join(".telegram_offset.lock");
+        let opened = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        let opened_meta = opened.metadata().unwrap();
+
+        assert_eq!(
+            check_offset_lock_path(&lock_path, &opened_meta).unwrap(),
+            OffsetLockCheck::Matches
+        );
+
+        // Unlinked lock file is reported as Displaced.
+        std::fs::remove_file(&lock_path).unwrap();
+        assert_eq!(
+            check_offset_lock_path(&lock_path, &opened_meta).unwrap(),
+            OffsetLockCheck::Displaced
+        );
+
+        // Replaced with a different regular file (distinct dev/ino while `opened` is held).
+        std::fs::write(&lock_path, b"replacement").unwrap();
+        assert_eq!(
+            check_offset_lock_path(&lock_path, &opened_meta).unwrap(),
+            OffsetLockCheck::Displaced
+        );
+
+        // Replaced with a symlink is reported as Symlink.
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, b"").unwrap();
+        std::fs::remove_file(&lock_path).unwrap();
+        std::os::unix::fs::symlink(&outside, &lock_path).unwrap();
+        assert_eq!(
+            check_offset_lock_path(&lock_path, &opened_meta).unwrap(),
+            OffsetLockCheck::Symlink
+        );
+
+        // Parent directory verification detects displacement and symlink swap.
+        let (pinned_parent, _) = open_offset_parent_fd(&parent).unwrap();
+        assert_eq!(
+            check_offset_parent_dir(&parent, &pinned_parent).unwrap(),
+            OffsetLockCheck::Matches
+        );
+
+        let moved = dir.path().join("state-old");
+        std::fs::rename(&parent, &moved).unwrap();
+        assert_eq!(
+            check_offset_parent_dir(&parent, &pinned_parent).unwrap(),
+            OffsetLockCheck::Displaced
+        );
+
+        std::fs::create_dir(&parent).unwrap();
+        assert_eq!(
+            check_offset_parent_dir(&parent, &pinned_parent).unwrap(),
+            OffsetLockCheck::Displaced
+        );
+
+        std::fs::remove_dir(&parent).unwrap();
+        std::os::unix::fs::symlink(&moved, &parent).unwrap();
+        assert_eq!(
+            check_offset_parent_dir(&parent, &pinned_parent).unwrap(),
+            OffsetLockCheck::Symlink
+        );
+    }
+
+    #[test]
+    fn offset_write_lock_retries_bounded_and_fails_closed_on_exhaustion() {
+        let dir = tempdir().unwrap();
+        let offset_path = dir.path().join("telegram_offset");
+
+        // Transient displacement recovers on a subsequent attempt.
+        let mut recover_attempts = 0usize;
+        let recovered =
+            OffsetWriteLock::acquire_with_verifier(&offset_path, |parent, opened, lock, file| {
+                recover_attempts += 1;
+                if recover_attempts == 1 {
+                    Ok(OffsetLockCheck::Displaced)
+                } else {
+                    verify_offset_lock_after_lock(parent, opened, lock, file)
+                }
+            });
+        assert!(recovered.is_ok());
+        assert_eq!(recover_attempts, 2);
+        drop(recovered);
+
+        // Persistent displacement exhausts MAX_OFFSET_LOCK_RETRIES + 1 attempts and fails closed.
+        let mut displaced_attempts = 0usize;
+        let err = OffsetWriteLock::acquire_with_verifier(&offset_path, |_, _, _, _| {
+            displaced_attempts += 1;
+            Ok(OffsetLockCheck::Displaced)
+        })
+        .err()
+        .unwrap();
+        assert_eq!(displaced_attempts, MAX_OFFSET_LOCK_RETRIES + 1);
+        assert!(matches!(err, HermesError::Security(_)), "{err:?}");
+
+        // Persistent post-lock symlink swap exhausts retries and fails closed with Security.
+        let mut symlink_attempts = 0usize;
+        let err = OffsetWriteLock::acquire_with_verifier(&offset_path, |_, _, _, _| {
+            symlink_attempts += 1;
+            Ok(OffsetLockCheck::Symlink)
+        })
+        .err()
+        .unwrap();
+        assert_eq!(symlink_attempts, MAX_OFFSET_LOCK_RETRIES + 1);
+        assert!(
+            matches!(&err, HermesError::Security(msg) if msg.contains("symlink")),
+            "{err:?}"
+        );
     }
 }

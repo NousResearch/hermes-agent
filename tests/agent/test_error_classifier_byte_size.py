@@ -179,6 +179,19 @@ def test_explicit_token_cap_400_is_context_overflow(message):
     assert classify_api_error(_APIError(message, status_code=400)).reason == FailoverReason.context_overflow
 
 
+@pytest.mark.parametrize("status", [400, None])
+@pytest.mark.parametrize("message", [
+    "Response payload too large",
+    "Response: body size exceeds 50331648 bytes",
+    "Response content-length exceeds 50331648 bytes",
+    "Response  decoded body exceeds 50331648 bytes",
+])
+def test_response_size_does_not_trigger_request_compression(message, status):
+    assert not classify_api_error(_APIError(message, status_code=status)).should_compress
+    mixed = message + "; request body too large"
+    assert classify_api_error(_APIError(mixed, status_code=status)).reason == FailoverReason.payload_too_large
+
+
 def test_max_tokens_maximum_size_400_stays_context_overflow():
     result = classify_api_error(_APIError("request exceeds the maximum size allowed for max_tokens", status_code=400))
     assert result.reason == FailoverReason.context_overflow

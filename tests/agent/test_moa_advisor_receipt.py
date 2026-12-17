@@ -86,4 +86,3 @@ def test_aggregator_receipt_uses_only_the_route_resolved_for_this_dispatch():
     agent.client = client
     begin_dispatch(agent)
     assert take_dispatch_route(agent) == ("preset", "")  # no new resolution, never reuse the last host
-

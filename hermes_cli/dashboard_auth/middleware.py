@@ -98,6 +98,7 @@ _OTHER_PAGE_FETCH_SITES = frozenset({"same-site", "cross-site"})
 #: that the browser says another page made is refused like a write.
 _OTHER_PAGE_REFUSED_READS = frozenset({
     "/api/git/review/list", "/api/git/review/diff", "/api/git/review/rev-parse", "/api/git/review/resolve-target",
+    "/api/git/review/range-access",
 })
 
 

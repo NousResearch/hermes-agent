@@ -33,6 +33,6 @@ export const enReviewCompare: ReviewCompareCopy = {
     'This range is no longer available: git has cleaned up its snapshot. Nothing else is shown in its place.',
   clear: 'Clear comparison',
   askReview: 'Ask the agent to review',
-  askReviewPrompt: (repo, base, head, what) =>
-    `Review ${what} in ${repo}: the changes from ${base} to ${head} (git diff ${base} ${head}). Read-only: do not modify any files. Criteria: `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `Review ${what} in ${repo}. Read the changes with exactly this command: \`${command}\`.${snapshot ? ' One or both ends are Hermes turn snapshots kept outside the repository; the GIT_ALTERNATE_OBJECT_DIRECTORIES setting only lets git read them for this one command. Do not copy them into the repository or write to that directory.' : ''} Read-only: do not modify any files. Criteria: `
 }

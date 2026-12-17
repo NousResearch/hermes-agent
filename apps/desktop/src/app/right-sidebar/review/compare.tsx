@@ -1,3 +1,4 @@
+import { reviewReadCommand } from '@hermes/shared/review-read-command'
 import { useStore } from '@nanostores/react'
 import { type FormEvent, useState } from 'react'
 
@@ -23,7 +24,7 @@ import {
   $reviewScopeTarget,
   adoptMovedReviewTarget,
   clearReviewPin,
-  pinnedReviewEnds,
+  pinnedReviewAccess,
   pinReviewRange,
   pinReviewTarget,
   reviewOwner,
@@ -216,12 +217,15 @@ export function ReviewPinBanner() {
   const adopt = drift && !drift.gone && (drift.sha !== pin.base || drift.head !== pin.head) ? drift : null
   const committed = pin.kind === 'turn' && pin.startHead !== pin.endHead
 
+  // Only this click asks the pin's machine how its agent reads the range; the request is inserted
+  // into the composer for the user to finish and send, never sent on its own.
   const askReview = async () => {
-    const ends = await pinnedReviewEnds()
+    const access = await pinnedReviewAccess()
 
-    if (ends) {
-      const repo = ends.cwd.split(/[\\/]/).filter(Boolean).pop() || ends.cwd
-      requestComposerInsert(c.askReviewPrompt(repo, ends.base, ends.head, pinTitle(c, pin)), { target: scopeTarget })
+    if (access) {
+      const repo = access.cwd.split(/[\\/]/).filter(Boolean).pop() || access.cwd
+      const prompt = c.askReviewPrompt(repo, pinTitle(c, pin), reviewReadCommand(access), Boolean(access.objects))
+      requestComposerInsert(prompt, { target: scopeTarget })
     }
   }
 

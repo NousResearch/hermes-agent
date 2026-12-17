@@ -10,6 +10,7 @@ import {
   $reviewScopeCwd,
   clearReviewPin,
   openReviewForPath,
+  pinnedReviewAccess,
   pinnedReviewEnds,
   pinReviewRange
 } from './review'
@@ -43,6 +44,11 @@ function bridge(machine: string, trees = [1, 2, 2, 3, 3, 4]): Stub {
   const review: Stub = {
     diff: vi.fn(async () => `${machine} diff`),
     list: vi.fn(async () => ({ base: null, files: [] })),
+    rangeAccess: vi.fn(async (_cwd: string, spec: string) => {
+      const [base, head] = spec.split('..')
+
+      return { base, head, objects: `/tmp-${machine}/hermes-review-objects-1000/store/objects` }
+    }),
     revParse: vi.fn(async () => `${machine}-head`),
     resolveTarget: vi.fn(async () => ({ error: 'unknown' })),
     shipInfo: vi.fn(async () => ({ ghReady: false, pr: null })),
@@ -133,6 +139,18 @@ describe('turn review on two machines with the same checkout path', () => {
 
     // The composer's review request names the same machine's immutable ends.
     await expect(pinnedReviewEnds()).resolves.toEqual({ base: pin.base, cwd: '/repo', head: pin.head, owner: east })
+    // Pinning and reading never ask where the snapshots live...
+    expect(eastGit.rangeAccess).not.toHaveBeenCalled()
+    // ...the explicit click asks only that machine where its agent reads the snapshots.
+    await expect(pinnedReviewAccess()).resolves.toEqual({
+      base: pin.base,
+      cwd: '/repo',
+      head: pin.head,
+      objects: '/tmp-east/hermes-review-objects-1000/store/objects'
+    })
+    expect(eastGit.rangeAccess).toHaveBeenCalledWith('/repo', `${pin.base}..${pin.head}`)
+    expect(westGit.rangeAccess).not.toHaveBeenCalled()
+    expect(windowGit.rangeAccess).not.toHaveBeenCalled()
 
     // The main chat moves to the west chat at the same path: the east pin does not follow it, and
     // an east pin offered to the west pane is refused rather than read from west's git.

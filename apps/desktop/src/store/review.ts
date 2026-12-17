@@ -1,3 +1,4 @@
+import type { ReviewReadAccess } from '@hermes/shared/review-read-command'
 import { atom, computed } from 'nanostores'
 
 import { togglePaneReveal } from '@/components/pane-shell'
@@ -758,6 +759,32 @@ export async function pinnedReviewEnds(): Promise<null | {
   const pin = $reviewPin.get()
 
   return pin ? { base: pin.base, cwd: pin.cwd, head: pin.head, owner: pin.owner } : null
+}
+
+/** How an agent on the pin's own machine reads the pinned range, asked of that machine's backend
+ *  only on an explicit "Ask the agent to review". Null when the range is gone or that backend is
+ *  unreachable (the caller then inserts nothing rather than a command that cannot run). */
+export async function pinnedReviewAccess(): Promise<null | ReviewReadAccess> {
+  const ends = await pinnedReviewEnds()
+  const review = ends ? reviewGitFor(ends.owner)?.review : null
+
+  if (!ends || !review?.rangeAccess) {
+    return null
+  }
+
+  const access = await review.rangeAccess(ends.cwd, `${ends.base}..${ends.head}`).catch(() => null)
+
+  // The pin may have been cleared or replaced while the backend answered.
+  if (
+    !access ||
+    'unavailable' in access ||
+    $reviewPin.get()?.base !== ends.base ||
+    $reviewPin.get()?.head !== ends.head
+  ) {
+    return null
+  }
+
+  return { base: access.base, cwd: ends.cwd, head: access.head, objects: access.objects }
 }
 
 // ── Mutations ────────────────────────────────────────────────────────────────

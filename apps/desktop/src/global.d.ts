@@ -709,6 +709,11 @@ declare global {
             ref: string,
             mode: HermesReviewTargetMode
           ) => Promise<HermesReviewTargetResolution>
+          // Only on an explicit "Ask the agent to review": how an agent on the
+          // owning machine reads a pinned range (`<id>..<id>`). `objects` is the
+          // private snapshot store's objects directory, named only when an end
+          // is a snapshot the repository itself does not hold; null otherwise.
+          rangeAccess: (repoPath: string, spec: string) => Promise<HermesReviewRangeAccess>
           commit: (repoPath: string, message: string, push: boolean) => Promise<{ ok: boolean }>
           // Diff (staged-or-all) + recent commit subjects for drafting a
           // commit message. Reads only; empty strings off-repo.
@@ -2040,6 +2045,10 @@ export type HermesReviewTargetResolution =
   | { error: 'invalid' | 'unknown' | 'unrelated' }
   // `head`: the commit HEAD named for this resolution; `sha` (the merge base) is computed against it.
   | { head: string; mode: HermesReviewTargetMode; ref: string; sha: string; target: string }
+
+export type HermesReviewRangeAccess =
+  | { base: string; head: string; objects: null | string }
+  | { unavailable: 'missing' }
 
 // One changed file in the review pane (status letter, +/- lines, staged flag).
 export interface HermesReviewFile {

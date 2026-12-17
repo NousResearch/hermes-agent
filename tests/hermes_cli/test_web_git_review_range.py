@@ -8,6 +8,8 @@ an unknown one is refused, never replaced by a guessed trunk.
 """
 from __future__ import annotations
 
+import shlex
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -17,7 +19,7 @@ from hermes_cli import web_git
 
 
 def _git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
+    return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8").stdout.strip()
 
 
 @pytest.fixture
@@ -139,3 +141,34 @@ def test_a_snapshot_keeps_its_objects_out_of_the_repository_store_and_never_stag
     monkeypatch.setattr(web_git, "_git", lambda cwd, args, **kw: (1, "", "x") if args[0] == "check-attr"
                         else real(cwd, args, **kw))
     assert web_git.review_snapshot(str(repo)) is None
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="the request is a POSIX shell command")
+def test_the_review_request_reads_a_turn_from_a_plain_shell_and_names_commits_as_they_are(repo):
+    """What "Ask the agent to review" hands the agent must run as-is on this machine: a turn's
+    snapshot trees are not in the repository, so the private store is named as a read-only
+    alternate (and only then); real commits need nothing extra."""
+    start = web_git.review_snapshot(str(repo))
+    (repo / "turn.py").write_text("written by the turn\n", encoding="utf-8")
+    end = web_git.review_snapshot(str(repo))
+    access = web_git.review_range_access(str(repo), f"{start['tree']}..{end['tree']}")
+
+    assert access["objects"], "snapshot ends name the private store"
+    plain = subprocess.run(["git", "diff", start["tree"], end["tree"]], cwd=repo, capture_output=True, check=False)
+    assert plain.returncode != 0, "the bare ids are not readable by plain git in the repository"
+
+    objects = Path(access["objects"])
+    stored_before = sorted(p.name for p in objects.rglob("*"))
+    command = (f"GIT_ALTERNATE_OBJECT_DIRECTORIES={shlex.quote(access['objects'])} git -C {shlex.quote(str(repo))} "
+               f"--no-optional-locks diff --no-ext-diff --no-textconv {access['base']} {access['head']}")
+    out = subprocess.run(["sh", "-c", command], capture_output=True, text=True, encoding="utf-8", check=True).stdout
+    assert "+written by the turn" in out
+    assert sorted(p.name for p in objects.rglob("*")) == stored_before, "the store is only read"
+
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "turn")
+    commits = web_git.review_range_access(str(repo), f"{_git(repo, 'rev-parse', 'HEAD~1')}..{_git(repo, 'rev-parse', 'HEAD')}")
+    assert commits["objects"] is None
+    assert web_git.review_range_access(str(repo), f"{'0' * 40}..{end['tree']}") == {"unavailable": "missing"}
+    with pytest.raises(RuntimeError):
+        web_git.review_range_access(str(repo), "--output=x..HEAD")

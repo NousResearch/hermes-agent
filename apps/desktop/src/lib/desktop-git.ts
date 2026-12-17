@@ -6,6 +6,7 @@ import type {
   HermesRepoPullRequests,
   HermesRepoStatus,
   HermesReviewList,
+  HermesReviewRangeAccess,
   HermesReviewShipInfo,
   HermesReviewSnapshot,
   HermesReviewTargetResolution
@@ -223,6 +224,9 @@ function remoteGitVia(api: GitApi): GitBridge {
 
       resolveTarget: (repoPath, ref, mode) =>
         gitGet<HermesReviewTargetResolution>('review/resolve-target', { mode, path: repoPath, ref }),
+
+      rangeAccess: (repoPath, spec) =>
+        gitGet<HermesReviewRangeAccess>('review/range-access', { path: repoPath, range: spec }),
 
       commit: (repoPath, message, push) => gitPost('review/commit', { message, path: repoPath, push }),
 

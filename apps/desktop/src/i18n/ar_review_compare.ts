@@ -32,6 +32,6 @@ export const arReviewCompare: ReviewCompareCopy = {
   unavailable: 'هذا النطاق لم يعد متاحًا: نظّف git لقطته. لا يُعرض أي شيء آخر مكانه.',
   clear: 'مسح المقارنة',
   askReview: 'اطلب من الوكيل المراجعة',
-  askReviewPrompt: (repo, base, head, what) =>
-    `راجع ${what} في ${repo}: التغييرات من ${base} إلى ${head} (git diff ${base} ${head}). للقراءة فقط: لا تعدّل أي ملف. المعايير: `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `راجع ${what} في ${repo}. اقرأ التغييرات بهذا الأمر حرفيًا: \`${command}\`.${snapshot ? ' أحد الطرفين أو كلاهما لقطة دور من Hermes محفوظة خارج المستودع؛ إعداد GIT_ALTERNATE_OBJECT_DIRECTORIES يتيح لـ git قراءتها لهذا الأمر وحده. لا تنسخها إلى المستودع ولا تكتب في ذلك المجلد.' : ''} للقراءة فقط: لا تعدّل أي ملف. المعايير: `
 }

@@ -33,6 +33,6 @@ export const esReviewCompare: ReviewCompareCopy = {
   unavailable: 'Este rango ya no está disponible: git eliminó su instantánea. No se muestra nada en su lugar.',
   clear: 'Quitar comparación',
   askReview: 'Pedir revisión al agente',
-  askReviewPrompt: (repo, base, head, what) =>
-    `Revisa ${what} en ${repo}: los cambios de ${base} a ${head} (git diff ${base} ${head}). Solo lectura: no modifiques ningún archivo. Criterios: `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `Revisa ${what} en ${repo}. Lee los cambios exactamente con este comando: \`${command}\`.${snapshot ? ' Uno o ambos extremos son instantáneas de turno de Hermes guardadas fuera del repositorio; el ajuste GIT_ALTERNATE_OBJECT_DIRECTORIES solo permite que git las lea en este comando. No las copies al repositorio ni escribas en esa carpeta.' : ''} Solo lectura: no modifiques ningún archivo. Criterios: `
 }

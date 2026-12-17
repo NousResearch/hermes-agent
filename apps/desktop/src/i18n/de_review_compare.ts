@@ -36,6 +36,6 @@ export const deReviewCompare: ReviewCompareCopy = {
     'Dieser Bereich ist nicht mehr verfügbar: Git hat den Snapshot aufgeräumt. Stattdessen wird nichts anderes angezeigt.',
   clear: 'Vergleich aufheben',
   askReview: 'Agent um Review bitten',
-  askReviewPrompt: (repo, base, head, what) =>
-    `Prüfe ${what} in ${repo}: die Änderungen von ${base} bis ${head} (git diff ${base} ${head}). Nur lesen: keine Dateien ändern. Kriterien: `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `Prüfe ${what} in ${repo}. Lies die Änderungen genau mit diesem Befehl: \`${command}\`.${snapshot ? ' Mindestens ein Ende ist ein Hermes-Turn-Snapshot außerhalb des Repositorys; die Einstellung GIT_ALTERNATE_OBJECT_DIRECTORIES lässt git ihn nur für diesen einen Befehl lesen. Kopiere nichts davon ins Repository und schreibe nicht in dieses Verzeichnis.' : ''} Nur lesen: keine Dateien ändern. Kriterien: `
 }

@@ -32,6 +32,6 @@ export const jaReviewCompare: ReviewCompareCopy = {
   unavailable: 'この範囲は利用できなくなりました。git がスナップショットを整理しました。代わりのものは表示しません。',
   clear: '比較を解除',
   askReview: 'エージェントにレビューを依頼',
-  askReviewPrompt: (repo, base, head, what) =>
-    `${repo} の${what}をレビューしてください: ${base} から ${head} までの変更 (git diff ${base} ${head})。読み取り専用: ファイルは変更しないでください。基準: `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `${repo} の${what}をレビューしてください。変更は次のコマンドそのままで読んでください: \`${command}\`。${snapshot ? '片方または両方の端はリポジトリ外に保存された Hermes のターンスナップショットです。GIT_ALTERNATE_OBJECT_DIRECTORIES の指定は、このコマンドに限り git がそれを読めるようにするだけです。リポジトリにコピーしたり、そのディレクトリに書き込んだりしないでください。' : ''}読み取り専用: ファイルは変更しないでください。基準: `
 }

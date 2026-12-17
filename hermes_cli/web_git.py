@@ -322,6 +322,21 @@ def _objects_present(cwd: str, *ids: str) -> bool:
     return all(_git_review_store(cwd, ["cat-file", "-e", f"{oid}^{{tree}}"])[0] == 0 for oid in ids)
 
 
+def review_range_access(cwd: str, spec: str | None) -> dict:
+    """Where an agent on this machine reads a pinned range; asked for only on an explicit "Ask
+    the agent to review". Ends the repository already holds (real commits) need nothing extra:
+    ``objects`` is None. A snapshot tree lives only in the private store, so its objects directory
+    is named for a read-only alternate, never the contents. Absent everywhere → unavailable."""
+    base, head = _range_ends(spec)
+    if all(_git(cwd, ["cat-file", "-e", f"{oid}^{{tree}}"])[0] == 0 for oid in (base, head)):
+        return {"base": base, "head": head, "objects": None}
+    objects = _repo_objects(cwd)
+    store = _review_store(objects, create=False) if objects else None
+    if store is None or not _objects_present(cwd, base, head):
+        return {"unavailable": "missing"}
+    return {"base": base, "head": head, "objects": str(store / "objects")}
+
+
 def _range_list(cwd: str, spec: str | None) -> dict:
     base, head = _range_ends(spec)
     if not _objects_present(cwd, base, head):

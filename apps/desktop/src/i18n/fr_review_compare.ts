@@ -35,6 +35,6 @@ export const frReviewCompare: ReviewCompareCopy = {
     'Cette plage n’est plus disponible : git a supprimé son instantané. Rien d’autre n’est affiché à sa place.',
   clear: 'Effacer la comparaison',
   askReview: 'Demander une revue à l’agent',
-  askReviewPrompt: (repo, base, head, what) =>
-    `Relis ${what} dans ${repo} : les modifications de ${base} à ${head} (git diff ${base} ${head}). Lecture seule : ne modifie aucun fichier. Critères : `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `Relis ${what} dans ${repo}. Lis les modifications avec exactement cette commande : \`${command}\`.${snapshot ? ' L’une des extrémités au moins est un instantané de tour Hermes conservé hors du dépôt ; le réglage GIT_ALTERNATE_OBJECT_DIRECTORIES permet seulement à git de le lire pour cette commande. Ne le copie pas dans le dépôt et n’écris pas dans ce dossier.' : ''} Lecture seule : ne modifie aucun fichier. Critères : `
 }

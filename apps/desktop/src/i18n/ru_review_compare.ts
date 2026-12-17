@@ -32,6 +32,6 @@ export const ruReviewCompare: ReviewCompareCopy = {
   unavailable: 'Этот диапазон больше недоступен: git удалил его снимок. Ничего другого вместо него не показывается.',
   clear: 'Сбросить сравнение',
   askReview: 'Попросить агента о ревью',
-  askReviewPrompt: (repo, base, head, what) =>
-    `Проверь ${what} в ${repo}: изменения с ${base} по ${head} (git diff ${base} ${head}). Только чтение: не изменяй файлы. Критерии: `
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `Проверь ${what} в ${repo}. Прочитай изменения именно этой командой: \`${command}\`.${snapshot ? ' Один или оба конца — снимки хода Hermes, хранящиеся вне репозитория; переменная GIT_ALTERNATE_OBJECT_DIRECTORIES лишь позволяет git прочитать их в этой одной команде. Не копируй их в репозиторий и не пиши в этот каталог.' : ''} Только чтение: не изменяй файлы. Критерии: `
 }

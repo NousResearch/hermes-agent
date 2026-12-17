@@ -6,7 +6,9 @@ import path from 'node:path'
 
 import { afterEach, test } from 'vitest'
 
-import { reviewDiff, reviewList, reviewResolveTarget, reviewSnapshot } from './git-review-ops'
+import { reviewReadCommand } from '../../shared/src/review-read-command'
+
+import { reviewDiff, reviewList, reviewRangeAccess, reviewResolveTarget, reviewSnapshot } from './git-review-ops'
 
 // Review a pinned range against a real repository: one past turn (bounded by two working-tree
 // snapshots) or the work since a chosen base. Same contract as the remote twin
@@ -179,3 +181,45 @@ test('a snapshot keeps its objects out of the repository store and never stages 
   assert.equal(await reviewDiff(root, 'vault.txt', 'range', spec, false, 'git'), '')
   assert.equal(await reviewDiff(root, '.env', 'range', spec, false, 'git'), '')
 })
+
+// The request is a POSIX shell command; Windows runners have no `sh` on every image.
+test.skipIf(process.platform === 'win32')(
+  "the review request's command reads a turn's snapshots in a plain shell and writes nothing",
+  async () => {
+    const { git, root, write } = makeRepo()
+    const sh = (command: string) =>
+      execFileSync('sh', ['-c', command], { cwd: os.tmpdir(), encoding: 'utf8', stdio: 'pipe' })
+
+    const start = await reviewSnapshot(root, 'git')
+    write('turn.py', 'written by the turn\n')
+    write('app.py', "edited 'quoted' in the turn\n")
+    const end = await reviewSnapshot(root, 'git')
+
+    assert.ok(start && end)
+    const before = storedObjects(git)
+    const access = await reviewRangeAccess(root, `${start.tree}..${end.tree}`, 'git')
+
+    assert.ok(!('unavailable' in access) && access.objects, 'snapshot ends name the private store')
+    // The bug: the bare ids the request used to carry do not exist for plain git in the repository.
+    assert.throws(() => git('diff', start.tree, end.tree), /bad object|unknown revision|Invalid/i)
+
+    const storeBefore = fs.readdirSync(access.objects, { recursive: true }).sort()
+    const out = sh(reviewReadCommand({ ...access, cwd: root }))
+
+    assert.match(out, /\+written by the turn/)
+    assert.match(out, /\+edited 'quoted' in the turn/)
+    assert.deepEqual(storedObjects(git), before, 'the repository object store is untouched')
+    assert.deepEqual(fs.readdirSync(access.objects, { recursive: true }).sort(), storeBefore, 'the store is only read')
+
+    // Real commits are named as they are: no private directory in the request.
+    write('later.py', 'x\n')
+    git('add', '-A')
+    git('commit', '-qm', 'later')
+    const commits = await reviewRangeAccess(root, `${git('rev-parse', 'HEAD~1')}..${git('rev-parse', 'HEAD')}`, 'git')
+
+    assert.ok(!('unavailable' in commits))
+    assert.equal(commits.objects, null)
+    assert.match(sh(reviewReadCommand({ ...commits, cwd: root })), /\+x/)
+    assert.deepEqual(await reviewRangeAccess(root, `${'0'.repeat(40)}..${end.tree}`, 'git'), { unavailable: 'missing' })
+  }
+)

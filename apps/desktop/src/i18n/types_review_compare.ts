@@ -40,5 +40,7 @@ export interface ReviewCompareCopy {
   clear: string
   askReview: string
   /** The read-only review request prefilled into the composer; the user adds criteria and sends. */
-  askReviewPrompt: (repo: string, base: string, head: string, what: string) => string
+  /** `command`: the exact read-only git command (reviewReadCommand); `snapshot`: it reads Hermes
+   *  turn snapshots through the private store, so the prompt says what that setting is for. */
+  askReviewPrompt: (repo: string, what: string, command: string, snapshot: boolean) => string
 }

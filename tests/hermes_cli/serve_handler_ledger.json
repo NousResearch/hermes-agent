@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 383
+   "undecided": 384
   },
   "rpc": {
    "authority": 125,
@@ -113,6 +113,7 @@
   {"current_path": "hermes_cli.web_routers.git:git_commit_context_route", "decision": "undecided", "handler": "GET /api/git/review/commit-context", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_review_diff_route", "decision": "undecided", "handler": "GET /api/git/review/diff", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_review_list_route", "decision": "undecided", "handler": "GET /api/git/review/list", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.git:git_range_access_route", "decision": "undecided", "handler": "GET /api/git/review/range-access", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_resolve_target_route", "decision": "undecided", "handler": "GET /api/git/review/resolve-target", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_rev_parse_route", "decision": "undecided", "handler": "GET /api/git/review/rev-parse", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.git:git_ship_info_route", "decision": "undecided", "handler": "GET /api/git/review/ship-info", "kind": "http", "ref": ""},

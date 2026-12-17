@@ -237,6 +237,11 @@ async def git_resolve_target_route(path: str, ref: str, mode: str = "mergeBase")
     return await _git_op(_web_git.review_resolve_target, _git_path(path), ref, mode)
 
 
+@router.get("/api/git/review/range-access")
+async def git_range_access_route(path: str, range: str):
+    return await _git_op(_web_git.review_range_access, _git_path(path), range)
+
+
 @router.post("/api/git/review/snapshot")
 async def git_snapshot_route(body: GitPathBody):
     return {"snapshot": await _git_op(_web_git.review_snapshot, _git_path(body.path))}

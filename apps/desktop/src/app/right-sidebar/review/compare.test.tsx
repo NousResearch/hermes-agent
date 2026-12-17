@@ -25,7 +25,18 @@ const id = (n: number) => String(n % 10).repeat(40)
 
 beforeEach(() => {
   ;(window as unknown as { hermesDesktop?: unknown }).hermesDesktop = {
-    git: { review: { list: vi.fn(async () => ({ base: null, files: [] })), diff: vi.fn(async () => '') } }
+    git: {
+      review: {
+        diff: vi.fn(async () => ''),
+        list: vi.fn(async () => ({ base: null, files: [] })),
+        // A chosen base is two real commits: nothing outside the repository is named.
+        rangeAccess: vi.fn(async (_cwd: string, spec: string) => {
+          const [base, head] = spec.split('..')
+
+          return { base, head, objects: null }
+        })
+      }
+    }
   }
   $reviewScopeCwd.set(null)
   $currentCwd.set('/repo')
@@ -101,7 +112,10 @@ describe('a pinned base', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Ask the agent to review' }))
     await vi.waitFor(() => expect(requestComposerInsert).toHaveBeenCalled())
     const prompt = vi.mocked(requestComposerInsert).mock.calls.at(-1)?.[0] ?? ''
-    expect(prompt).toContain(`git diff ${id(1)} ${id(8)}`)
+    expect(prompt).toContain(
+      `\`git -C '/repo' --no-optional-locks diff --no-ext-diff --no-textconv ${id(1)} ${id(8)}\``
+    )
+    expect(prompt).not.toContain('GIT_ALTERNATE_OBJECT_DIRECTORIES')
   })
 
   it('offers to take in new commits when only HEAD moved', () => {

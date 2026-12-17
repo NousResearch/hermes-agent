@@ -700,6 +700,39 @@ async function rangeList(git, cwd, [base, head]: [string, string]) {
   return { files, base }
 }
 
+// Where an agent on this machine can read a pinned range, asked for only when the user clicks
+// "Ask the agent to review". Ends the repository already holds (real commits) need nothing extra:
+// `objects` stays null. A snapshot tree lives only in the private store, so its objects directory
+// is named for a read-only alternate; never the contents. Absent everywhere → unavailable.
+async function reviewRangeAccess(
+  repoPath,
+  spec,
+  gitBin
+): Promise<{ base: string; head: string; objects: null | string } | { unavailable: 'missing' }> {
+  const [base, head] = rangeEnds(spec)
+  const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review access' })
+  const read = await readGitFor(cwd, requireGit(gitBin))
+
+  if (!read) {
+    return { unavailable: 'missing' }
+  }
+
+  if (await objectsPresent(read.git, [base, head])) {
+    return { base, head, objects: null }
+  }
+
+  const run: GitRun = (args, at) =>
+    execGit(gitBin || 'git', readGitArgs(args), { cwd: at, env: read.env, timeoutMs: 30_000 })
+  const objects = await storeReadEnv(run, cwd).catch(() => ({}) as NodeJS.ProcessEnv)
+  const store = objects.GIT_ALTERNATE_OBJECT_DIRECTORIES
+
+  if (!store || !(await objectsPresent((await rangeReadGit(cwd, gitBin, read)).git, [base, head]))) {
+    return { unavailable: 'missing' }
+  }
+
+  return { base, head, objects: store }
+}
+
 // Name the working tree as it is now (tracked + untracked, .gitignore honoured)
 // without touching the user's index, refs, files or object store: a private
 // index copy stages the changed paths into this repository's private store
@@ -1233,6 +1266,7 @@ export {
   reviewList,
   reviewPrList,
   reviewPush,
+  reviewRangeAccess,
   reviewResolveTarget,
   reviewRevert,
   reviewRevParse,

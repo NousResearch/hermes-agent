@@ -32,6 +32,6 @@ export const zhHantReviewCompare: ReviewCompareCopy = {
   unavailable: '此範圍已無法使用：git 已清理其快照。不會顯示其他內容來代替。',
   clear: '清除比較',
   askReview: '請代理程式審查',
-  askReviewPrompt: (repo, base, head, what) =>
-    `請審查 ${repo} 中的${what}：從 ${base} 到 ${head} 的變更（git diff ${base} ${head}）。唯讀：不要修改任何檔案。標準：`
+  askReviewPrompt: (repo, what, command, snapshot) =>
+    `請審查 ${repo} 中的${what}。請完全使用此命令讀取變更：\`${command}\`。${snapshot ? '其中一端或兩端是儲存在儲存庫外的 Hermes 回合快照；GIT_ALTERNATE_OBJECT_DIRECTORIES 設定只讓 git 在這一個命令中讀取它們。不要將它們複製到儲存庫，也不要寫入該目錄。' : ''}唯讀：不要修改任何檔案。標準：`
 }

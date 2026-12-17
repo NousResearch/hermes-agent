@@ -288,26 +288,42 @@ def test_current_launch_answers_without_a_worker_and_startup_reuses_its_verdict(
 
 
 @pytest.mark.platforms("posix")
-def test_a_generation_unselected_while_the_launch_leased_it_is_not_imported_from(source_launch, monkeypatch):
+@pytest.mark.parametrize("reread", ["moved", "unreadable"])
+def test_a_generation_unselected_while_the_launch_leased_it_is_not_imported_from(source_launch, monkeypatch, reread):
     """The launch leases the committed generation without ``runtime_lock``; an installer that commits
-    another one in between leaves the leased one to the collector, so the worker answers instead."""
+    another one in between leaves the leased one to the collector, so the worker answers instead.
+    A selection it cannot read again is treated the same, and the lease is released either way."""
+    from hermes_cli import runtime_state
+
     root, store_python, _ = source_launch
     assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
     environments = importlib.import_module("pm.environments")
     committed = environments.committed_venv(root)
     assert committed is not None
-    reads = []
+    reads, released = [], []
 
     def moving(project_root):
         reads.append(project_root)
-        return committed if len(reads) == 1 else committed.with_name("installed-meanwhile")
+        if len(reads) == 1:
+            return committed
+        if reread == "unreadable":
+            raise OSError("selection unreadable")
+        return committed.with_name("installed-meanwhile")
+
+    lease = runtime_state.lease_generation
+
+    def tracked_lease(environment):
+        release = lease(environment)
+        return lambda: released.append(environment) or release()
 
     asked = []
+    monkeypatch.setattr(runtime_state, "lease_generation", tracked_lease)
     monkeypatch.setattr(environments, "committed_venv", moving)
     monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current",
                         lambda **k: pytest.fail("imported the checker from an unselected generation"))
     monkeypatch.setattr(pm, "venv_is_current", lambda **k: asked.append(k) or True)
     assert venv_sync._launch_venv_is_current(root) is True
+    assert released == [committed]
     assert asked == [{"project_root": root}]
 
 

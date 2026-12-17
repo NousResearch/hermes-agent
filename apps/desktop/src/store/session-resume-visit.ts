@@ -1,27 +1,32 @@
 import { atom } from 'nanostores'
 
-import { $sessionResumeRequest } from '@/store/session'
+import type { SessionResumeRequest } from '@/store/session'
 
 // A pop-out's explicit profile choice lasts for one visit. Keep its runtime
 // through compression, even before the sidebar knows the successor id.
 interface ResumeVisit {
-  bound?: { runtimeId: string; sequence: number }
   expiredSequence: number
+  request?: SessionResumeRequest
+  runtimeId?: string
 }
 export const $resumeVisit = atom<ResumeVisit>({ expiredSequence: 0 })
 
-export function rememberResumeRuntime(storedId: string, runtimeId: null | string, alreadyActive: boolean) {
-  const request = $sessionResumeRequest.get()
+// The picker also queues requests that only focus another tile. Only the
+// request consumed by the main route can replace its current visit.
+export function beginResumeVisit(request: SessionResumeRequest) {
+  $resumeVisit.set({ expiredSequence: $resumeVisit.get().expiredSequence, request })
+}
+
+export function rememberResumeRuntime(storedId: string, runtimeId: string | undefined, alreadyActive: boolean) {
   const visit = $resumeVisit.get()
   if (
     alreadyActive &&
     runtimeId &&
-    request?.ownerRoute &&
-    request.sessionId === storedId &&
-    request.sequence > visit.expiredSequence &&
-    (visit.bound?.sequence !== request.sequence || visit.bound.runtimeId !== runtimeId)
+    visit.request?.ownerRoute &&
+    visit.request.sessionId === storedId &&
+    visit.runtimeId !== runtimeId
   ) {
-    $resumeVisit.set({ ...visit, bound: { runtimeId, sequence: request.sequence } })
+    $resumeVisit.set({ ...visit, runtimeId })
   }
 }
 

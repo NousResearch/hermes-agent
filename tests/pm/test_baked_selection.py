@@ -50,31 +50,55 @@ def test_build_records_the_extra_list_as_the_store_selection(install, monkeypatc
     assert fact == {"stamp": "stamp:all,messaging,otlp", "extras": ["all", "messaging", "otlp"]}
 
 
-def test_all_extras_build_records_what_it_installed_as_a_bundle_does(install, monkeypatch):
-    """The Docker image builds every extra, like a native bundle, and records the same inventory."""
+def _all_extras_image(root: Path) -> None:
+    """Build the image the way the Dockerfile does: every extra but the opt-in ones, recorded."""
     import pm
-    import pm.features
     from pm import build_env
+
+    (root / "pyproject.toml").write_text(PYPROJECT + 'kittentts=[]\n[tool.hermes]\nopt-in-extras=["kittentts"]\n',
+                                         encoding="utf-8")
+    pm.build_environment = lambda **kwargs: root / "venv/bin/python"
+    assert build_env.main(["--source", str(root), "--out", str(root / "venv"), "--record-selection",
+                           "--all-extras"]) == 0
+
+
+def test_all_extras_build_records_every_extra_but_the_opt_in_ones(install, monkeypatch):
+    """Recorded as given, meta extras included: an inventory would drop ``all``."""
+    import pm
     from pm.lock import Facts
 
     root, store = install
-    built = {}
-    monkeypatch.setattr(pm, "build_environment", lambda **kwargs: built.update(kwargs) or root / "venv/bin/python")
-    inventoried = {}
-
-    def installed_extras(repo_dir, venv_dir, *, python_exe):
-        inventoried.update(repo=repo_dir, venv=venv_dir, python=python_exe)
-        return ["azure-identity", "fal", "messaging", "otlp"]  # no "all": each extra it names is listed
-
-    monkeypatch.setattr(pm.features, "installed_extras", installed_extras)
-    python = root / "python3"
-    assert build_env.main(["--source", str(root), "--out", str(root / "venv"), "--python", str(python),
-                           "--record-selection", "--all-extras"]) == 0
-    assert built["all_extras"] is True
-    assert inventoried == {"repo": root.resolve(), "venv": root / "venv", "python": python}
+    monkeypatch.setattr(pm, "build_environment", pm.build_environment)  # restored after the test
+    monkeypatch.setattr("pm.features.installed_extras", lambda *a, **k: pytest.fail("no inventory expected"))
+    _all_extras_image(root)
     fact = Facts(store / "facts.json").get("venv")
-    assert fact == {"stamp": "stamp:azure-identity,fal,messaging,otlp",
-                    "extras": ["azure-identity", "fal", "messaging", "otlp"]}
+    assert fact == {"stamp": "stamp:all,azure-identity,fal,messaging,otlp",
+                    "extras": ["all", "azure-identity", "fal", "messaging", "otlp"]}
+
+
+@pytest.mark.parametrize("volume", [
+    ["all", "messaging", "otlp"],  # an agent whose volume an earlier image's --extra list recorded
+    ["all", "fal", "messaging", "otlp"],  # ...that also installed an extra on use
+    [],  # a volume recorded before images recorded anything
+])
+def test_an_upgrade_to_the_all_extras_image_boots_it_without_a_rebuild(install, monkeypatch, volume):
+    """Existing agents keep booting straight from the new image: no rebuild on their volume."""
+    import pm
+    import pm.client
+    import pm.install
+    from pm.environments import runtime_facts_path
+    from pm.lock import Facts
+    from pm.recovery import refresh_dependencies
+
+    root, _ = install
+    monkeypatch.setattr(pm, "build_environment", pm.build_environment)  # restored after the test
+    _all_extras_image(root)
+    Facts(runtime_facts_path(root)).record_state("venv", "previous-image", volume)
+    monkeypatch.setattr(pm.client, "sync_venv", lambda *a, **k: pytest.fail("no rebuild expected"))
+    monkeypatch.setattr(pm.install, "venv_is_current", lambda **kwargs: False)
+
+    assert refresh_dependencies(root) == "image"
+    assert Facts(runtime_facts_path(root)).get("venv") is None
 
 
 @pytest.mark.parametrize("selection", [[], ["--group", "dev"]])

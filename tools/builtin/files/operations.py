@@ -266,15 +266,22 @@ class Shell:
             getattr(self.env, "host_cwd_mount", None) or "/workspace",
         )
 
-    def native_read_enabled(self) -> bool:
-        """Whether ``read_file`` and ``search_files`` may bypass the shell: only POSIX + a backend whose
-        files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
-        Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
+    def native_read_enabled(self, *, display_path: str | None = None) -> bool:
+        """On Windows only a display read with a resolved drive path may bypass Git Bash.
+        Raw reads, write probes and searches still use their existing POSIX-only gate.
         ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
         flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
-        if flag in ("0", "false", "no", "off"):
+        if flag in ("0", "false", "no", "off") or not self.host_fs:
             return False
-        return sys.platform != "win32" and self.host_fs
+        if sys.platform != "win32":
+            return True
+        # The registry already resolves relative paths and MSYS drive spellings
+        # against the session cwd. Never reinterpret a backend path on the host.
+        if not display_path or not re.match(r"^[A-Za-z]:[\\/]", display_path):
+            return False
+        if sys.version_info >= (3, 13):
+            return not os.path.isreserved(display_path)
+        return ":" not in display_path[2:] and not Path(display_path).is_reserved()
 
     def native_path(self, path: str) -> str:
         """``path`` resolved the way the shell resolves it: against the live backend cwd."""
@@ -1031,13 +1038,13 @@ class ShellFileOperations(FileOperations):
         One shell round-trip answers every question the read needs (existence, size,
         binary sample, page, line count, trailing newline; see ``_read_probe_cmd``).
         An unparseable reply falls back to ``_read_file_sequential`` (one probe per
-        question), so an exotic shell can never do worse than before. On a local
-        POSIX environment the read never touches the shell (``_read_file_native``).
+        question), so an exotic shell can never do worse than before. Eligible
+        local files use ``_read_file_native`` instead.
         """
         path = self._expand_path(path)  # before shell escaping: ~ doesn't expand in quotes
         offset, limit = normalize_read_pagination(offset, limit)
 
-        if self._native_read_enabled():
+        if self.shell.native_read_enabled(display_path=path):
             return self._read_file_native(path, offset, limit)
 
         # Images / known-binary extensions never inline content; the sequential
@@ -1159,7 +1166,9 @@ class ShellFileOperations(FileOperations):
         kept = bytearray()      # first ``clamp`` bytes of that line
         have_partial = False    # that line has bytes but no newline yet
         last_byte = b""
-        digest = hashlib.sha256()
+        # Windows path and handle timestamps can disagree. Leave versioning to
+        # the same tracker as shell reads instead of seeding dedup from stat alone.
+        digest = None if sys.platform == "win32" else hashlib.sha256()
         try:
             with open(full, "rb") as fh:
                 sample = fh.read(1000)
@@ -1171,7 +1180,8 @@ class ShellFileOperations(FileOperations):
                     chunk = fh.read(1 << 20)
                     if not chunk:
                         break
-                    digest.update(chunk)
+                    if digest is not None:
+                        digest.update(chunk)
                     last_byte = chunk[-1:]
                     pos, n = 0, len(chunk)
                     while pos < n:
@@ -1203,11 +1213,22 @@ class ShellFileOperations(FileOperations):
             page.append(bytes(kept) + b"\n")
 
         read_output = _strip_terminal_fence_leaks(b"".join(page).decode("utf-8", errors="replace"))
+        if sys.platform == "win32":
+            # Match Git Bash transport without changing the raw digest or file size.
+            read_output = read_output.replace("\r\n", "\n")
         result = self._assemble_read_result(
             read_output, offset=offset, end_line=end_line, total_lines=total_lines,
             file_size=file_size,
             file_ends_with_newline=(last_byte == b"\n") if file_size else None)
-        result._snapshot = (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns, digest.digest())
+        if digest is not None:
+            result._snapshot = (
+                st.st_dev,
+                st.st_ino,
+                st.st_size,
+                st.st_mtime_ns,
+                st.st_ctime_ns,
+                digest.digest(),
+            )
         return result
 
     @staticmethod

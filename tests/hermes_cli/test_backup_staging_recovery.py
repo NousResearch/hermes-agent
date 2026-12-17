@@ -595,6 +595,33 @@ def test_unmarked_stage_in_the_home_is_named_and_kept_out_of_the_archive(
 
 
 @pytest.mark.platforms("windows", "posix")
+@pytest.mark.parametrize("automatic", [False, True])
+def test_malformed_stage_marker_does_not_exclude_user_data(tmp_path, monkeypatch, automatic):
+    home = _home(tmp_path / "home")
+    stage = home / "memories" / (".hermes-backup-stage-" + "b" * 32)
+    stage.mkdir(parents=True)
+    marker = b" not an ownership marker\n"
+    (stage / "owner.lock").write_bytes(marker)
+    source = stage / "snapshot.db"
+    with contextlib.closing(sqlite3.connect(source)) as conn:
+        conn.execute("CREATE TABLE notes (contents TEXT)")
+        conn.execute("INSERT INTO notes VALUES ('keep this row')")
+        conn.commit()
+
+    output = tmp_path / "backup.zip"
+    monkeypatch.setattr(backup, "_collect_external_entries", lambda: ([], []))
+    _run(automatic, output, home)
+
+    recovered = tmp_path / "recovered.db"
+    with zipfile.ZipFile(output) as archive:
+        recovered.write_bytes(archive.read(source.relative_to(home).as_posix()))
+    with contextlib.closing(sqlite3.connect(recovered)) as conn:
+        assert conn.execute("SELECT contents FROM notes").fetchall() == [("keep this row",)]
+    assert source.is_file()
+    assert (stage / "owner.lock").read_bytes() == marker
+
+
+@pytest.mark.platforms("windows", "posix")
 def test_a_running_backups_own_unlocked_stage_is_not_reported(tmp_path, monkeypatch, caplog):
     from hermes_cli import backup_staging
 

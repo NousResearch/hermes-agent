@@ -26,6 +26,7 @@ import copy
 import hashlib
 import json
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -37,7 +38,30 @@ REMOVAL_NOTICE = "The previously provided persistent-mode instructions no longer
 BUDGET_REMOVAL_NOTICE = "The previous reasoning budget and deadline no longer apply."
 STATE_ATTR = "_codex_persistent_turn_state"
 SAVED_ATTR = "_codex_persistent_turn_saved"
+# The saved state from before the updates of a request the endpoint has not answered yet.
+UNSENT_ATTR = "_codex_persistent_turn_unsent"
 META_PREFIX = "codex.persistent_turn.v1."
+# ``failure_reason`` of a turn that ended because the endpoint refused Persistent.
+PERSISTENT_REJECTED = "persistent_rejected"
+PERSISTENT_REJECTED_NOTICE = ("The endpoint rejected Persistent reasoning, so it was turned off for this chat. "
+                              "Send the message again to run it at the chat's normal reasoning effort.")
+# Added when the profile's own configured effort is Persistent: turning it off for one chat is not enough.
+PERSISTENT_PROFILE_NOTICE = ("This profile's own setting is Persistent (agent.reasoning_effort in its config.yaml), "
+                             "so every new chat is refused once in the same way until that setting is changed.")
+# A refusal of the reasoning setting beyond the wordings ``agent.error_classifier`` knows: the wire effort
+# named as a level or an effort ('level "disabled" not supported, valid levels: low, ...'), the levels the
+# endpoint does accept, ``reasoning.effort``, reasoning that "cannot be disabled". Never the bare word
+# ("image input is disabled") nor a history item typed ``reasoning``. "Valid levels" and the field's name
+# count only next to reasoning wording of their own (a level, the effort, the field being unsupported): a
+# tool of the request can have a ``reasoning_effort`` parameter, and a schema error quotes that name.
+_EFFORT_REFUSAL = re.compile(
+    r'\blevel\W{0,4}disabled\b|\beffort\b[^.\n]{0,40}\bdisabled\b|\bdisabled\b[^.\n]{0,40}\beffort\b'
+    r'|valid reasoning levels|\b(?:reasoning|effort)\b[^\n]{0,60}\bvalid levels\b'
+    r'|\bvalid levels\b[^\n]{0,60}\b(?:reasoning|effort)\b'
+    r'|reasoning[ ._]effort[^\n]{0,60}\b(?:levels?|disabled)\b|\b(?:levels?|disabled)\b[^\n]{0,60}reasoning[ ._]effort'
+    r'|\breasoning[ .]effort\b[^\n]{0,60}(?:not supported|unsupported|not allowed|invalid)'
+    r'|(?:not supported|unsupported|not allowed|invalid)[^\n]{0,60}\breasoning[ .]effort\b'
+    r'|\breasoning\b[^.\n]{0,60}cannot be disabled')
 
 # Used only on an unavailable catalog. Do not advertise tools the client may not have.
 BUNDLED_PERSISTENT_INSTRUCTIONS = """## Proactivity
@@ -306,6 +330,7 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
         setattr(agent, STATE_ATTR, state)
     now = time.time() if now is None else float(now)
     base = list(items)
+    unsent = None if not active or UNSENT_ATTR in getattr(agent, "__dict__", {}) else _state_to_json(state)
     _validate_ledger(state, base)
 
     turn_id = _turn_identity(base, agent)
@@ -329,6 +354,8 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
             anchor = len(base)
         span = min(anchor + 1, len(base))
         state.ledger.append(_Ledger(anchor, _hash(base[:span]), [_developer(text) for text in updates], span))
+        if unsent is not None:  # until the endpoint answers, a refusal can take these updates back
+            setattr(agent, UNSENT_ATTR, unsent)
 
     _save_state(agent, state)
     if not state.ledger:
@@ -345,6 +372,121 @@ def apply_codex_persistent_turn(api_kwargs: dict[str, Any], agent: Any, *, model
 
 def reset_codex_persistent_turn(agent: Any) -> None:
     """Forget the ledger (new session / ``/new``); the next Persistent request sends full context."""
-    for attr in (STATE_ATTR, SAVED_ATTR):
+    for attr in (STATE_ATTR, SAVED_ATTR, UNSENT_ATTR):
         if hasattr(agent, attr):
             delattr(agent, attr)
+
+
+def request_accepted(agent: Any) -> None:
+    """The endpoint answered the request: the updates it first carried are part of the conversation. An
+    answer from a fallback provider says nothing about them: they stay unanswered."""
+    if any(getattr(agent, flag, False) is True for flag in ("_provider_fallback_active", "_pre_agent_fallback")):
+        return
+    getattr(agent, "__dict__", {}).pop(UNSENT_ATTR, None)
+
+
+def _persistent_request(api_kwargs: Any) -> bool:
+    """A request sent as Persistent: wire effort ``disabled`` (Codex OAuth) or ``experimental.persistent``."""
+    if not isinstance(api_kwargs, dict):
+        return False
+    from agent.codex_responses_adapter import is_persistent_reasoning_request
+    return _persistent_requested(api_kwargs) or is_persistent_reasoning_request(api_kwargs)
+
+
+def _refuses_reasoning_setting(error: Any) -> bool:
+    """The endpoint explicitly refused the reasoning setting, in every form the refusal arrives in:
+    HTTP 400/403/422, or no status (a stream ``error`` frame, a ``response.failed`` body)."""
+    if getattr(error, "status_code", None) not in (None, 400, 403, 422):
+        return False
+    from agent.error_classifier import (
+        _REASONING_MANDATORY_PATTERN, _REASONING_PARAM_REJECTION, is_workspace_reasoning_rejection,
+    )
+    body = getattr(error, "body", None)
+    text = " ".join(str(part) for part in (
+        error, getattr(error, "message", ""), json.dumps(body, default=str) if body is not None else "")).lower()
+    return (is_workspace_reasoning_rejection(text) or _REASONING_MANDATORY_PATTERN in text
+            or bool(_REASONING_PARAM_REJECTION.search(text) or _EFFORT_REFUSAL.search(text)))
+
+
+def _take_back_unsent(agent: Any) -> None:
+    """Drop the updates the endpoint never accepted, in memory and in the durable ledger: a chat with no
+    accepted Persistent request carries no Persistent text afterwards, any other one replays what was
+    accepted and gets the removal notices on its next ordinary request."""
+    unsent = getattr(agent, "__dict__", {}).pop(UNSENT_ATTR, None)
+    state = _state_from_json(unsent, getattr(agent, "session_id", None)) if isinstance(unsent, str) else None
+    if state is not None:
+        setattr(agent, STATE_ATTR, state)
+        _save_state(agent, state)
+
+
+def leave_refused_persistent(agent: Any, error: Any, api_kwargs: Any) -> Optional[tuple[str, str]]:
+    """``(notice, the endpoint's own words)`` that end the turn when the endpoint refused the reasoning
+    setting of a Persistent request, else None. The caller sends nothing more for this turn (no retry, no
+    reasoning recovery, no other effort, no fallback provider). This agent's level becomes the chat's
+    ordinary effort; the owner of the chat reads ``failure_reason == PERSISTENT_REJECTED`` and stores the same."""
+    if not _persistent_request(api_kwargs) or not _refuses_reasoning_setting(error):
+        return None
+    _take_back_unsent(agent)
+    ordinary = None
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_cli.reasoning_persistent import ordinary_reasoning_config
+        ordinary = ordinary_reasoning_config(load_config_readonly(), getattr(agent, "model", ""))
+    except Exception:  # an unreadable config must not keep the refused level
+        logging.getLogger(__name__).debug("Could not resolve the ordinary reasoning effort", exc_info=True)
+    agent.reasoning_config = ordinary
+    summarize = getattr(agent, "_summarize_api_error", None)
+    detail = str(summarize(error) if callable(summarize) else error)[:300]
+    # The route snapshot a fallback turn returns to keeps a level of its own: not the refused one.
+    snapshot = getattr(agent, "_primary_runtime", None)
+    if isinstance(snapshot, dict) and snapshot.get("reasoning_config") is not None:
+        snapshot["reasoning_config"] = dict(agent.reasoning_config) if agent.reasoning_config else None
+    notice = PERSISTENT_REJECTED_NOTICE
+    if _profile_says_persistent(getattr(agent, "model", "")):
+        notice = f"{notice} {PERSISTENT_PROFILE_NOTICE}"
+    return notice, detail
+
+
+def _profile_says_persistent(model: Any) -> bool:
+    """The profile's own configured effort for ``model`` is Persistent (unknown reads as no)."""
+    try:
+        from hermes_cli.config import load_config_readonly
+        from hermes_constants import resolve_reasoning_config
+        resolved = resolve_reasoning_config(load_config_readonly(), str(model or ""))
+    except Exception:  # an unreadable config adds no sentence
+        return False
+    return (isinstance(resolved, dict) and resolved.get("enabled") is not False
+            and str(resolved.get("effort") or "").strip().lower() == "persistent")
+
+
+def refused_persistent_response(agent: Any, response: Any, api_kwargs: Any) -> Optional[tuple[str, str]]:
+    """:func:`leave_refused_persistent` for a refusal that came back as a ``response.failed`` body."""
+    if not _persistent_request(api_kwargs):
+        return None
+    error = getattr(response, "error", None)
+    if getattr(response, "status", None) != "failed" or error is None:
+        return None
+    message = error.get("message") if isinstance(error, dict) else getattr(error, "message", None)
+    refusal = RuntimeError(str(message or error))
+    refusal.body = error if isinstance(error, (str, dict)) else {"message": str(message or ""), "error": str(error)}
+    return leave_refused_persistent(agent, refusal, api_kwargs)
+
+
+def refused_persistent_result(refused: tuple[str, str], messages: Any, api_calls: Any) -> dict[str, Any]:
+    """The result of a turn that ended on a refused Persistent request (``refused`` from
+    :func:`leave_refused_persistent`): failed, not retryable as sent. The reply is the notice alone, so a
+    chat platform shows no provider text; the endpoint's own words stay in ``error`` and the log."""
+    notice, detail = refused
+    return {"final_response": notice, "messages": messages, "api_calls": api_calls, "completed": False,
+            "failed": True, "error": f"{notice} ({detail})", "failure_reason": PERSISTENT_REJECTED,
+            "failure_retryable": False}
+
+
+def refused_request_status(error: Any) -> Any:
+    """The HTTP status a refused Persistent request came back with, as the request-error hook reports it."""
+    return getattr(error, "status_code", None)
+
+
+def refused_response_status(response: Any) -> Any:
+    """The error code of a failed response body that refused a Persistent request, for the same hook."""
+    return getattr(getattr(response, "error", None), "code", None)

@@ -83,6 +83,23 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 cfg["approvals"]["mode"] = "off"
                 save_config(cfg)
                 print(json.dumps({"ok": True}))
+            elif os.environ["GRANT_ACTION"] == "revoke":
+                from pathlib import Path
+                from approval import gate as approval
+                key, perm = os.environ["GRANT_KEY"], approval._is_permanently_approved
+                approval._persist_choice("route-1", "always", [key])
+                approval._persist_choice("route-1", "session", ["sess *"])
+                before = perm("old *") and perm(key)
+                # The operator withdraws both standing grants by hand while the turn runs.
+                (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
+                    "model:\\n  default: m\\ncommand_allowlist:\\n- other\\n", encoding="utf-8")
+                after = {"old": perm("old *"), "key": perm(key),
+                         "answering_chat": approval.is_approved("route-1", key),
+                         "other_chat": approval.is_approved("route-2", key),
+                         "session": approval.is_approved("route-1", "sess *")}
+                approval._persist_choice("route-2", "always", ["next *"])
+                after_save = {"old": perm("old *"), "key": perm(key), "next": perm("next *")}
+                print(json.dumps({"before": before, "after": after, "after_save": after_save}))
             else:
                 from approval import gate as approval
                 approval._persist_choice("route-1", "always", [os.environ["GRANT_KEY"]])
@@ -120,6 +137,22 @@ def test_first_always_in_frozen_worker_persists(tmp_path, monkeypatch):
     assert "command_allowlist" not in snapshot, snapshot
     assert receipt["in_memory"] is True
     _assert_saved(on_disk, [KEY])
+
+
+def test_hand_removal_mid_turn_revokes_in_frozen_worker(tmp_path, monkeypatch):
+    """``command_allowlist`` is approval state the owner seeds live at bootstrap; a frozen
+    worker must also follow a hand removal made after it bound its snapshot, and a later
+    Always save must not restore the revoked entry from that snapshot. The chat that answered
+    Always loses that approval but keeps a separate explicit session grant."""
+    receipt, on_disk, snapshot = _always_in_worker(
+        tmp_path, monkeypatch, "model:\n  default: m\ncommand_allowlist:\n- old *\n- other\n", action="revoke",
+    )
+    assert snapshot["command_allowlist"] == ["old *", "other"]
+    assert receipt["before"] is True
+    assert receipt["after"] == {"old": False, "key": False, "answering_chat": False,
+                                "other_chat": False, "session": True}
+    assert receipt["after_save"] == {"old": False, "key": False, "next": True}
+    _assert_saved(on_disk, ["other", "next *"])
 
 
 @pytest.mark.parametrize(

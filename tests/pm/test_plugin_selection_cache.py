@@ -245,3 +245,36 @@ def test_a_selection_read_outside_the_currency_check_writes_nothing_into_the_hom
     assert list(plugins_state.enabled_selection()) == [root / "plugins"]
     assert len(parses) == 2  # the third pass read the kept selection, not the YAML
     assert cache.read_bytes() == before
+    _assert_read_only(root, cache, ["alpha", "gamma"])
+
+
+def _assert_read_only(root, cache, names):
+    """An ordinary read of an edited config.yaml sees the edit and leaves the cache file as it was."""
+    before = cache.read_bytes()
+    _write(root, f"plugins:\n  enabled: [{', '.join(names)}]\n")
+    assert plugins_state.enabled_plugins_ordered()[root / "plugins"] == names
+    assert cache.read_bytes() == before
+
+
+def test_a_currency_check_that_raises_leaves_later_reads_read_only(root):
+    _write(root, "plugins:\n  enabled: [alpha]\n")
+    cache = root / "cache" / "plugin-selection.json"
+    with pytest.raises(RuntimeError), plugins_state.remembering_selections():
+        plugins_state.enabled_selection()
+        raise RuntimeError("the check failed")
+    assert cache.exists()
+    _assert_read_only(root, cache, ["beta"])
+
+
+def test_a_nested_permission_ends_with_the_outer_block(root):
+    """An inner block's exit keeps the outer block's permission; the outer exit makes reads read-only again."""
+    _write(root, "plugins:\n  enabled: [alpha]\n")
+    cache = root / "cache" / "plugin-selection.json"
+    with plugins_state.remembering_selections():
+        with plugins_state.remembering_selections():
+            plugins_state.enabled_selection()
+        before = cache.read_bytes()
+        _write(root, "plugins:\n  enabled: [beta]\n")
+        plugins_state.enabled_selection()
+        assert cache.read_bytes() != before
+    _assert_read_only(root, cache, ["gamma"])

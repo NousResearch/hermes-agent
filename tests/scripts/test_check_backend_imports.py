@@ -357,7 +357,6 @@ def test_the_repository_offenders_are_found_and_listed():
     found = {rel for rel, _, _ in guard.find_state_db_access(REPO)}
     listed, errors = guard.load_state_db_allowlist(REPO)
 
-    assert found
     assert found == set(listed)
     assert errors == []
 

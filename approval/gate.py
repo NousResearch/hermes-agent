@@ -309,9 +309,21 @@ def observe_gateway_settle(session_key: str, request_id: str, observer) -> bool:
 
 
 def ack_gateway_approval(session_key: str, request_id: str) -> bool:
-    """A client's receipt of one approval request: True while that request is still pending."""
+    """A client's receipt that one approval request is on screen: True while it is still pending.
+    Marks the request presented (an answer is tracked apart), so no unseen-prompt alert goes out."""
     with _lock:
-        return _entry_for_request(session_key, request_id) is not None
+        entry = _entry_for_request(session_key, request_id)
+        if entry is None:
+            return False
+        entry.presented = True
+        return True
+
+
+def unpresented_gateway_approval(session_key: str, request_id: str) -> bool:
+    """True while *request_id* is still pending and no client has reported it on screen."""
+    with _lock:
+        entry = _entry_for_request(session_key, request_id)
+        return entry is not None and not entry.presented
 
 
 def has_blocking_approval(session_key: str) -> bool:

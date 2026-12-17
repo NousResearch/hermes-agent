@@ -66,6 +66,7 @@ from tools.mcp.models import (
     mcp_field,
     mcp_server_enabled,
 )
+from tools.mcp import app_host as _app_host
 from tools.mcp.schema import mcp_prefixed_tool_name
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
@@ -1025,11 +1026,9 @@ class MCPServerTask:
         from hermes_cli.version_info import get_version_info  # health: allow PLC0415 -- avoid startup import of CLI version helper
         from mcp.types import Implementation  # health: allow PLC0415 -- keep mcp SDK lazy on startup
 
-        from tools.mcp.app_host import client_extensions  # health: allow PLC0415 -- keep mcp SDK lazy on startup
-
         kwargs: dict = {
             "client_info": Implementation(name="hermes-agent", version=get_version_info().base_version),
-            "extensions": client_extensions(),
+            "extensions": _app_host.client_extensions(),
             "message_handler": self._make_message_handler(),
             "logging_callback": self._make_logging_callback(),
         }

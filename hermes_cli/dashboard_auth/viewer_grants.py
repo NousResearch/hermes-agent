@@ -308,30 +308,39 @@ def issue(request, session, *, kind: str) -> Optional[str]:
     return grant.id
 
 
-def rotate(request, old_refresh_token: str, session) -> None:
+def rotate(request, old_refresh_token: str, session) -> bool:
     """A refresh rotated *old_refresh_token* into *session*: the grant keeps its id and gains the
-    new tokens (the old ones stay linked, so a revoke refuses them as well)."""
+    new tokens (the old ones stay linked, so a revoke refuses them as well). False when the grant
+    was revoked while the refresh was in flight: the new tokens are linked to it all the same, so
+    they are refused, the provider is asked to end the new refresh token, and the caller must not
+    hand them out."""
     if not old_refresh_token:
-        return
+        return True
     with _lock:
         store = _store_locked(request)
         grant = store.grants.get(store.by_digest.get(_digest(old_refresh_token), ""))
-        if grant is None or grant.revoked_at:
-            return
+        if grant is None:
+            return True
         _link_locked(store, grant, session)
-        grant.refresh_token = session.refresh_token or grant.refresh_token
-        grant.last_contact = int(time.time())
+        revoked = bool(grant.revoked_at)
+        if not revoked:
+            grant.refresh_token = session.refresh_token or grant.refresh_token
+            grant.last_contact = int(time.time())
         _save_locked(store)
+    if revoked and session.refresh_token:
+        _revoke_at_provider(grant.provider, session.refresh_token)
+    return not revoked
 
 
-def grant_of(conn, token: str) -> Optional[str]:
-    """The live grant id *token* belongs to on *conn*'s listener, or None."""
+def grant_of(conn, token: Optional[str]) -> Optional[str]:
+    """The grant id *token* belongs to on *conn*'s listener, or None. A revoked grant's id is
+    answered too: a revoke landing after the caller's credential check still binds what it admits
+    (a ticket ``grant_refused`` then refuses, a socket ``track_socket`` closes at once)."""
     if not token:
         return None
     with _lock:
-        store = _store_locked(conn)
-        grant = store.grants.get(store.by_digest.get(_digest(token), ""))
-        return grant.id if grant is not None and not grant.revoked_at else None
+        grant = _grant_locked(_store_locked(conn), token)
+        return grant.id if grant is not None else None
 
 
 def refused(conn, *tokens: Optional[str]) -> bool:

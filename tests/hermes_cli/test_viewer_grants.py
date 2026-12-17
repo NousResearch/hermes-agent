@@ -176,3 +176,75 @@ def test_a_password_login_revoked_after_a_restart_stays_out_respelled(gated, gra
                 revoked_browser.cookies.set(name, value, domain="hermes.lan")
     assert revoked_browser.get("/api/auth/me").status_code == 401
     assert other_browser.get("/api/auth/me").status_code == 200
+
+def test_revoking_a_browser_closes_every_socket_its_tickets_opened(gated, grants):
+    """A browser login dials the host terminal, ``/api/ws`` and the audio streams with tickets from
+    ``/api/webapp/socket-ticket``: revoking that browser closes those sockets and refuses a ticket it
+    minted before the revoke, while another browser's terminal and gateway socket stay open."""
+    from starlette.testclient import TestClient
+    from starlette.websockets import WebSocketDisconnect
+
+    from tests.hermes_cli.test_web_host_terminal_persistence import metadata
+    from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP, _sign_in_with_password
+
+    app, url = gated.server.app, "ws://hermes.lan:9120"
+    kiosk, desk = gated.browser(), gated.browser()
+    for client, device in ((kiosk, "Kiosk"), (desk, "Desk")):
+        client.headers["X-Hermes-Device-Name"] = device
+        _sign_in_with_password(client)
+    tickets = {(name, socket): client.post(f"/api/webapp/socket-ticket?socket={socket}").json()["ticket"]
+               for name, client in (("kiosk", kiosk), ("desk", desk))
+               for socket in ("host-terminal", "gateway", "speak-stream")}
+    with TestClient(gated.host, base_url=WEBAPP) as shells, \
+            shells.websocket_connect(f"{url}/api/host-terminal?ticket={tickets['kiosk', 'host-terminal']}") as k_shell, \
+            shells.websocket_connect(f"{url}/api/host-terminal?ticket={tickets['desk', 'host-terminal']}") as d_shell, \
+            kiosk.websocket_connect(f"{url}/api/ws?ticket={tickets['kiosk', 'gateway']}") as k_ws, \
+            desk.websocket_connect(f"{url}/api/ws?ticket={tickets['desk', 'gateway']}") as d_ws:
+        metadata(k_shell)
+        metadata(d_shell)
+        kiosk_id = next(r["id"] for r in grants.inventory(app) if r["device"] == "Kiosk")
+        assert grants.revoke(app, kiosk_id)["closed_sockets"] == 2
+        assert (_close_code(k_shell, 2.0), _close_code(k_ws, 2.0)) == (4401, 4401)
+        assert (_close_code(d_shell, 0.5), _close_code(d_ws, 0.5)) == (None, None)
+
+    def dial(ticket):
+        try:
+            with gated.browser().websocket_connect(f"{url}/api/audio/speak-stream?ticket={ticket}") as ws:
+                return _close_code(ws, 0.5)
+        except WebSocketDisconnect as closed:
+            return closed.code
+    assert dial(tickets["kiosk", "speak-stream"]) == 4401
+    assert dial(tickets["desk", "speak-stream"]) is None
+
+
+def test_a_refresh_in_flight_when_its_device_is_revoked_hands_out_nothing(gated, grants, monkeypatch):
+    """The revoke lands while the provider is rotating the phone's tokens: the refresh answers 401 and
+    the pair it produced is refused, so the phone cannot outlive its revoke; the laptop renews."""
+    from hermes_cli.dashboard_auth import registry
+
+    app = gated.server.app
+    phone_at, phone_rt = _sign_in_as(gated, monkeypatch, "Pixel phone", 0)
+    _laptop_at, laptop_rt = _sign_in_as(gated, monkeypatch, "Work laptop", 7)
+    phone = next(r["id"] for r in grants.inventory(app) if r["device"] == "Pixel phone")
+    stub = registry._providers["stub"]
+    stub = getattr(stub, "provider", stub)
+    issued = []
+    real_refresh = stub.refresh_session
+
+    def refresh_then_revoke(**kwargs):
+        session = real_refresh(**kwargs)
+        if kwargs.get("refresh_token") == phone_rt:
+            issued.append(session)
+            grants.revoke(app, phone)  # the owner clicks Revoke while the IdP answers
+        return session
+    monkeypatch.setattr(stub, "refresh_session", refresh_then_revoke)
+    import tests.hermes_cli.conftest_dashboard_auth as stub_idp
+    real = time.time
+    # The stub IdP's tokens are a function of its clock: keep the phone's new pair distinct, as a real one is.
+    monkeypatch.setattr(stub_idp, "time", SimpleNamespace(time=lambda: real() + 20))
+
+    assert gated.browser().post("/auth/native/refresh", json={"refresh_token": phone_rt}).status_code == 401
+    assert issued and issued[0].access_token != phone_at
+    assert gated.browser().get("/api/auth/me", headers=bearer(issued[0].access_token)).status_code == 401
+    assert _socket_close_code(gated.browser(), "/api/ws", quote(issued[0].access_token)) == 4401
+    assert gated.browser().post("/auth/native/refresh", json={"refresh_token": laptop_rt}).status_code == 200

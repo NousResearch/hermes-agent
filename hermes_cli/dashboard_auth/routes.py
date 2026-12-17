@@ -774,8 +774,13 @@ async def auth_native_refresh(request: Request, body: _NativeRefreshBody):
         raise _http(503, f"Auth provider {str(e)!r} unreachable")
     if refreshed is not None:
         session = refreshed[0]
+        if not viewer_grants.rotate(request, body.refresh_token, session):
+            # The device was revoked while its refresh was in flight: the new pair is refused too.
+            _audit(request, AuditEvent.REFRESH_FAILURE, reason="device_revoked")
+            return JSONResponse(
+                {"error": "session_expired",
+                 "detail": "Refresh token expired or invalid; start a new sign-in."}, status_code=401)
         webapp_sign_in.gave_native_app(request, session)
-        viewer_grants.rotate(request, body.refresh_token, session)
         _audit(request, AuditEvent.REFRESH_SUCCESS, provider=session.provider,
                user_id=session.user_id)
         return _bearer_payload(session)

@@ -437,11 +437,11 @@ wheels = [
 
 [[package]]
 name = "base58"
-version = "2.1.1"
+version = "2.2.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/7f/45/8ae61209bb9015f516102fa559a2914178da1d5868428bd86a1b4421141d/base58-2.1.1.tar.gz", hash = "sha256:c5d0cb3f5b6e81e8e35da5754388ddcc6d0d14b6c6a132cb93d69ed580a7278c", size = 6528, upload-time = "2021-10-30T22:12:17.858Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2e/8f/aa482d3d94f23f3401610c5e6dd1087e86839e6e463fd3d4c7b2702e707e/base58-2.2.0.tar.gz", hash = "sha256:5b92602c87008ae5f070611eaab68a76749085dcebb26c9847c5bc88d955f157", size = 7583, upload-time = "2026-12-12T15:40:32.952Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/4a/45/ec96b29162a402fc4c1c5512d114d7b3787b9d1c2ec241d9568b4816ee23/base58-2.1.1-py3-none-any.whl", hash = "sha256:11a36f4d3ce51dfc1043f3218591ac4eb1ceb172919cebe05b52a5bcc8d245c2", size = 5621, upload-time = "2021-10-30T22:12:16.658Z" },
+    { url = "https://files.pythonhosted.org/packages/9a/cf/8440e6db6d4eabee446fdffdfc71da927ef0c3180a93203ce91afa10e83b/base58-2.2.0-py3-none-any.whl", hash = "sha256:456b6e0fdf45f16946db82b81e6b063b3d8c3c2b3e1aa50847717a4808fef4ab", size = 5919, upload-time = "2026-12-12T15:40:32.044Z" },
 ]
 
 [[package]]

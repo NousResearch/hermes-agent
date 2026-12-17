@@ -33,6 +33,15 @@ _QUEUED_TICK_GRACE_SECONDS = 30.0
 logger = logging.getLogger("gateway.run")
 
 
+def goal_round_key(state: Any) -> str:
+    """The goal round a continuation serves (the goal's identity and its round), as a digest so no
+    goal text lands in an admission id."""
+    import hashlib
+    import json
+    ident = [getattr(state, "created_at", None), getattr(state, "goal", None), getattr(state, "round", None)]
+    return hashlib.sha256(json.dumps(ident, default=str).encode()).hexdigest()[:16]
+
+
 class GatewayGoalsMixin:
     """Goal/heartbeat continuation, post-turn hooks and loop-wakeup watcher methods for GatewayRunner."""
 
@@ -364,12 +373,9 @@ class GatewayGoalsMixin:
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
-        _bg_procs, _active_deleg = None, 0
+        _active_deleg = 0
         with suppress(Exception):
-            from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
-            # Only THIS session's processes (gateway turns register under turn_ctx.session_id):
-            # subagents' pollers must not park the parent's goal.
-            _bg_procs = _gather_bg(owner_task_id=getattr(session_entry, "session_id", None) or None)
+            from hermes_cli.goals import count_active_delegations
             _active_deleg = count_active_delegations(getattr(session_entry, "session_id", None))
 
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
@@ -378,8 +384,7 @@ class GatewayGoalsMixin:
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with mgr.unless_replaced():
                 return mgr.evaluate_after_turn(
-                    final_response or "", user_initiated=True, background_processes=_bg_procs,
-                    active_delegations=_active_deleg,
+                    final_response or "", user_initiated=True, active_delegations=_active_deleg,
                 )
         decision = await self._run_in_executor_with_context(
             judge,
@@ -394,23 +399,97 @@ class GatewayGoalsMixin:
         prompt = decision.get("continuation_prompt") or ""
         if not decision.get("should_continue") or not prompt or source is None:
             return
+        await self._queue_goal_continuation(source, prompt, mgr.state)
+
+    async def _queue_goal_continuation(self, source: Any, prompt: str, state: Any) -> None:
+        """Leave at most ONE continuation waiting per session and goal round: a trigger finding one
+        already queued is coalesced into it. A started continuation is no longer waiting, so it never
+        blocks the successor its own post-turn judgment asks for."""
+        round_key = goal_round_key(state)
+        _quick_key = self._session_key_for_source(source)
         if getattr(source, "platform", None) == Platform.LOCAL:
             # A local session's adapter FIFO has no reader: its turns are authority admissions.
             # Commit the continuation there, as main's TUI chained it after the turn.
-            from gateway.session_automation import admit_route_wake
+            from gateway.session_automation import admit_route_wake, goal_wake_round
+
+            def waiting(row) -> bool:  # runs inside the ordered admission write
+                is_goal, row_round = goal_wake_round(row.request_id)
+                # A pre-round (legacy) wake stands for any round: it is the one waiting.
+                return is_goal and row.principal_id == "automation:" + _quick_key and row_round in (None, round_key)
             try:
-                await admit_route_wake(self, self._delivery_adapter_for(source), source, prompt, "goal-continuation")
+                await admit_route_wake(self, self._delivery_adapter_for(source), source, prompt, "goal-continuation",
+                                       request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting)
             except Exception:  # health: allow BLE001 -- best-effort like the FIFO enqueue below; traceback logged
                 logger.debug("goal continuation: local admission failed", exc_info=True)
             return
         # Enqueue via the adapter's FIFO so a user message already in flight preempts naturally.
         try:
             adapter = self._delivery_adapter_for(source)
-            _quick_key = self._session_key_for_source(source)
-            if adapter and _quick_key:
-                self._enqueue_fifo(_quick_key, self._synthetic_prompt_event(source, prompt), adapter)
+            if not adapter or not _quick_key:
+                return
+            pending = getattr(adapter, "_pending_messages", {}).get(_quick_key)
+            # Check and enqueue in one loop step: nothing can admit a second one in between.
+            if any(self._is_goal_continuation_event(e) for e in (pending, *(self._overflow_queue(_quick_key) or ()))):
+                return
+            self._enqueue_fifo(_quick_key, self._synthetic_prompt_event(source, prompt), adapter)
         except Exception as exc:
             logger.debug("goal continuation: enqueue failed: %s", exc)
+
+    async def _goal_continuation_is_current(self, event: Any, session_entry: Any) -> bool:
+        """At execution: False drops a queued /goal continuation whose goal is no longer active, is
+        parked on a wait barrier, moved to another round, or whose session still has a live delegation
+        (its completion wakes the parent, whose judgment queues the next one). Its still-queued
+        siblings on the same route (duplicates an older build stacked) are cancelled first, so a
+        backlog collapses to the one now running; user input and other producers are untouched."""
+        from gateway.session_automation import goal_wake_round
+        is_goal, row_round = goal_wake_round(getattr(event, "message_id", None))
+        # The adapter-FIFO form is the synthetic prompt event (pin-inheriting), never typed text.
+        if not is_goal and not (getattr(event, "inherit_channel_pin", None) is True
+                                and self._is_goal_continuation_event(event)):
+            return True
+        if is_goal:
+            await self._cancel_waiting_goal_wakes(session_entry.session_key)
+        sid = session_entry.session_id
+
+        def current() -> str:
+            from hermes_cli.goals import GoalManager, count_active_delegations
+            mgr = GoalManager(session_id=sid)
+            if not mgr.is_active():
+                return "goal no longer active"
+            if row_round is not None and goal_round_key(mgr.state) != row_round:
+                return "goal replaced or a new round began"
+            with mgr.unless_replaced():  # is_waiting may clear an expired barrier
+                if mgr.is_waiting():
+                    return "goal parked on a wait barrier"
+            if count_active_delegations(sid):
+                return "a delegation of this session is still running"
+            return ""
+        try:
+            reason = await self._run_in_executor_with_context(current)
+        except Exception:  # health: allow BLE001 -- unreadable goal state never runs an automatic turn
+            logger.debug("goal continuation: execution recheck failed", exc_info=True)
+            reason = "goal state unreadable"
+        if reason:
+            logger.info("Dropping a queued goal continuation for session %s: %s", sid, reason)
+        return not reason
+
+    async def _cancel_waiting_goal_wakes(self, session_key: str) -> None:
+        from gateway.session_authorities import active_authority
+        from gateway.session_automation import _route_owner, authority_persistence, queued_goal_wakes
+        from gateway.session_contract import SessionActor, SessionRef
+        from gateway.session_detached import route_entry
+        from persistence.core.errors import AuthorityRefusal
+        authority = active_authority(self)
+        entry = route_entry(authority, session_key) if authority is not None else None
+        if entry is None or (store := authority_persistence(authority)) is None:
+            return
+        ref = SessionRef(authority.profile_id, _route_owner(authority, entry))
+        actor = SessionActor("messaging-control", authority.profile_id,
+                             frozenset({"session:submit", "session:control"}), "goal-coalesce")
+        rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
+        for row in queued_goal_wakes(rows, session_key):
+            with suppress(AuthorityRefusal):  # claimed meanwhile: it runs and rechecks itself
+                await authority.cancel_queued(actor, ref, row.admission_id)
 
     async def _run_post_turn_hooks(
         self, *, agent_result: Any, source: Any, is_internal: bool, event: Any = None,

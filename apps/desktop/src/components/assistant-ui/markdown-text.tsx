@@ -65,6 +65,7 @@ import { ArtifactCard } from './artifact-card'
 import { SessionRefLink } from './directive-text'
 import { detectEmbed, extractAlert, MarkdownAlert, RichCodeBlock, richFenceSourceFallback, UrlEmbed } from './embeds'
 import { GithubPrLink } from './github-pr-link'
+import { maskExplainerFencesInText } from './huge-text-explainer-mask'
 import { LinearIssueLink } from './linear-issue-link'
 import { ResizableMarkdownTable, ResizableMarkdownTh } from './markdown-table'
 import { ToolMediaSlot } from './tool-media-slot'
@@ -547,8 +548,11 @@ const MARKDOWN_CONTAINER_CLASS_NAME = cn(
 
 const MAX_MARKDOWN_CHARS = 200_000
 
+// Plain text for oversized messages and render errors. It bypasses the fence
+// renderers, so ```explainer bodies (only credential-masked once parsed) are
+// masked here before any of the text is shown.
 function HugeTextFallback({ containerClassName, text }: { containerClassName?: string; text: string }) {
-  const chunks = useMemo(() => chunkByLines(text, 200), [text])
+  const chunks = useMemo(() => chunkByLines(maskExplainerFencesInText(text), 200), [text])
 
   return (
     <div

@@ -32,6 +32,7 @@ export const ruModelMenu = {
   allowanceRemaining: (percent: string) => `${percent}% осталось`,
   modelShares: 'Доля использования по моделям',
   usageUnavailable: 'Данные об использовании временно недоступны',
+  usageLastKnown: (percent: number, ago: string) => `Осталось ${percent}%, данные ${ago}`,
   usageLeft: (percent: number, time: null | string) =>
     time ? `Осталось ${percent}% · сброс в ${time}` : `Осталось ${percent}%`,
   poolAccounts: (count: number) => `Аккаунтов: ${count}`,

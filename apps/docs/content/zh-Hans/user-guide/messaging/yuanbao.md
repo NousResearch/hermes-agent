@@ -20,7 +20,7 @@ Yuanbao is now a Hermes Labs plugin: built by Nous Research, not supported, and 
 hermes plugins install yuanbao
 ```
 
-插件按智能体安装；其他智能体请使用 `hermes -p <profile> plugins install yuanbao`。安装后重启 gateway 以加载该平台。
+询问是否启用插件时请回答是（或加上 `--enable`）。插件按智能体安装；其他智能体请使用 `hermes -p <profile> plugins install yuanbao`。安装后重启 gateway 以加载该平台。
 
 所有名称保持不变：`YUANBAO_*` 环境变量（`YUANBAO_APP_ID` 或旧名 `YUANBAO_APP_KEY`、`YUANBAO_APP_SECRET`、`YUANBAO_HOME_CHANNEL` 等）、`config.yaml` 中的 `platforms.yuanbao`（以及旧的 `gateway.yuanbao`）配置块、`yuanbao` 工具集和各工具名称。
 

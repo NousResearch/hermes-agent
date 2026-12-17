@@ -1,6 +1,6 @@
 import { translateNow } from '@/i18n'
 import { surfaceModelSwitchConfirm } from '@/lib/guarded-model-switch'
-import { modelOptionsQueryKey } from '@/lib/model-options'
+import { modelOptionsQueryKey, releaseCatalogPick } from '@/lib/model-options'
 import { releaseQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
@@ -50,19 +50,37 @@ function queuedPickScope(ownSource: boolean, event: GatewayEventContext['event']
   return event.connectionId ? composerScopeForOwner(event.connectionId, event.profile ?? '') : null
 }
 
+function handleEffortRefusal(ctx: GatewayEventContext): boolean {
+  const update = ctx.payload as Record<string, unknown> | undefined
+
+  if ((ctx.event.type as string) !== 'session.updated' || update?.operation !== 'reasoning' || update.status !== 'refused') {
+    return false
+  }
+
+  if (ctx.sessionId && ctx.fromActiveSource()) {
+    notifyError(new Error(String(update.detail ?? update.reason ?? 'refused')), translateNow('settings.model.reasoning'))
+  }
+
+  return true
+}
+
 export function handleDeferredPickEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, fromActiveSource } = ctx
   const update = payload as Record<string, unknown> | undefined
 
   // Receipt broadcasts are not in the generated event map; the dispatch fence passes them through.
   if ((event.type as string) !== 'session.updated' || update?.operation !== 'model' || !sessionId) {
-    return false
+    return handleEffortRefusal(ctx)
   }
 
   // Another profile's session can share this id (imports): its outcome is not this composer's.
   const ownSource = fromActiveSource()
   const profile = event.profile ?? deps.activeGatewayProfile
-  const invalidate = () => void deps.queryClient.invalidateQueries({ queryKey: modelOptionsQueryKey(profile, sessionId) })
+  const invalidate = () => {
+    const filters = { queryKey: modelOptionsQueryKey(profile, sessionId, event.connectionId), exact: true }
+    releaseCatalogPick(deps.queryClient.getQueryCache?.().find(filters), update.target_model)
+    void deps.queryClient.invalidateQueries(filters)
+  }
 
   const scope = queuedPickScope(ownSource, event)
 

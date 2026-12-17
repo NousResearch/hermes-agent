@@ -1,7 +1,7 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import type { ReactNode } from 'react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { runInTerminal, terminalReaches } from '@/app/right-sidebar/terminal/run-in-terminal'
 import {
@@ -763,10 +763,18 @@ function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void 
 function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0], onboardingActive: boolean) {
   const [providers, setProviders] = useState<OAuthProvider[]>([])
   const [settled, setSettled] = useState(false)
+  // Monotonic read sequence: only the newest answer may land. Saving a key and then clearing it
+  // fires two reads, and the older one resolving last would otherwise put `logged_in: true` back
+  // on a card whose credential is already gone.
+  const refreshSeqRef = useRef(0)
 
   const refresh = useCallback(async () => {
+    const seq = ++refreshSeqRef.current
     const result = await listOAuthProviders(requestScope)
-    setProviders(result.providers)
+
+    if (seq === refreshSeqRef.current) {
+      setProviders(result.providers)
+    }
   }, [requestScope])
 
   useEffect(() => {
@@ -778,11 +786,8 @@ function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0
       }
 
       try {
-        const result = await listOAuthProviders(requestScope)
-
-        if (!cancelled) {
-          setProviders(result.providers)
-        }
+        // The initial read shares the refresh loader, so it is ordered against any later read too.
+        await refresh()
       } catch {
         // Ignore — the OAuth panel just won't render.
       } finally {
@@ -793,7 +798,7 @@ function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0
     })()
 
     return () => void (cancelled = true)
-  }, [onboardingActive, requestScope])
+  }, [onboardingActive, refresh])
 
   return { providers, refresh, settled }
 }
@@ -833,17 +838,20 @@ export function ProvidersSettings({
   const scopeProfile = useStore($settingsRequestProfile)
   const requestScope = useSettingsRequestScope(scopeProfile)
   const settingsMachine = useSettingsMachine()
-  const { rowProps, vars } = useEnvCredentials(scopeProfile)
-  const [openProvider, setOpenProvider] = useState<null | string>(null)
-  const [disconnecting, setDisconnecting] = useState<null | string>(null)
-  // Free-text filter for the API-keys view (provider name / env-var key / desc).
-  const [keyQuery, setKeyQuery] = useState('')
   // The onboarding overlay owns the OAuth flow. Watch its `manual` flag so we
   // re-read connection state when the user finishes (or dismisses) a sign-in
   // they launched from this page — otherwise the cards keep their stale status.
   const onboardingActive = useStore($desktopOnboarding).manual
   const oauth = useOAuthProviders(requestScope, onboardingActive)
   const oauthProviders = oauth.providers
+  // Saving an env key can flip an account card's `logged_in` (env-backed
+  // providers report through the same list), so let the credential writes
+  // re-read it instead of leaving Accounts stale until the page remounts.
+  const { rowProps, vars } = useEnvCredentials(scopeProfile, { onCredentialsChanged: oauth.refresh })
+  const [openProvider, setOpenProvider] = useState<null | string>(null)
+  const [disconnecting, setDisconnecting] = useState<null | string>(null)
+  // Free-text filter for the API-keys view (provider name / env-var key / desc).
+  const [keyQuery, setKeyQuery] = useState('')
 
   const keyGroupByEnv = useMemo(() => {
     const byEnv = new Map<string, string>()

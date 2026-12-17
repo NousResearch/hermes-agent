@@ -15,7 +15,7 @@ from dataclasses import asdict
 from functools import partial
 
 from gateway.session_persistence import authority_persistence
-from persistence.authority.admissions import QueuedReplacement, steer_replayed
+from persistence.authority.admissions import QueuedReplacement, steer_replayed, SteerTransfers
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import AuthorityRefusal
 
@@ -58,10 +58,19 @@ def queued_controls(authority, row):
     lists none, so its clients show none)."""
     payload = row.get('payload') or {}
     text = payload.get('text')
-    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY or not isinstance(text, str) or not text.strip()
+    # Desktop commits ``cli_turn_v1: {clarify_batch: true}`` on every prompt: it names how that viewer
+    # answers a clarify set, not what the turn runs, so the plain text still steers losslessly (the running
+    # turn keeps its own clarify mode). Any other per-turn field (author, API-only text, a one-turn model)
+    # makes it a whole turn. Edit is not offered: Desktop's replace does not resend the flag.
+    batch_only = payload.get('cli_turn_v1') == {'clarify_batch': True}
+    if (row.get('status') != 'queued' or set(payload) - _TEXT_ONLY - ({'cli_turn_v1'} if batch_only else set())
+            or not isinstance(text, str) or not text.strip()
             or (payload.get('display_v1') or {}).get('kind') == 'hidden'
             or not _interactive(authority, row['target_session_id'])):
         return []
+    if batch_only:
+        # A slash command runs as a command when it drains; a steer would hand it to the model as text.
+        return [] if text.lstrip().startswith('/') else ['steer']
     return ['steer', 'replace']
 
 
@@ -93,7 +102,7 @@ async def _queued(connection, ref, admission_id):
     return receipt, admission_row(authority_persistence(connection.authority).admissions.get(admission_id=admission_id))
 
 
-def steer_transfers(authority, session_id, generation):
+def steer_transfers(authority, session_id, generation) -> SteerTransfers | None:
     """``{admission_id: delivered}`` handed to this claim; the caller holds the stream lock. Read by
     the claim's settlement after its execution returned, when no transfer can still be delivered.
     The agent settles each one by its ticket (the admission id), never by its text: one no drain of
@@ -103,10 +112,20 @@ def steer_transfers(authority, session_id, generation):
         return None
     adopted_generation, agent = authority.adopted.get(session_id, (None, None))
     withdraw = getattr(agent, 'withdraw_steer', None) if adopted_generation == generation else None
+    evidence = getattr(agent, 'steer_evidence', None) if callable(withdraw) else None
+    transfers = {}
     for admission_id, delivered in entry[1].items():
+        # Read before the withdrawal settles the ticket: a delivered transfer carries what it reached
+        # (truthy, so the outcome is unchanged); the store keeps it for ``prompt.receipt``.
+        reached = evidence(admission_id) if delivered and callable(evidence) else None
         if delivered and callable(withdraw) and withdraw(admission_id):
             entry[1][admission_id] = False
-    return dict(entry[1])
+        elif reached:
+            # The withdrawal dropped the agent's copy: a retried or fenced settlement after a rolled-back
+            # write reads this one, never a bare True (``unknown``). ``publish_transfers`` drops the entry.
+            entry[1][admission_id] = reached
+        transfers[admission_id] = entry[1][admission_id] or False
+    return transfers
 
 
 def _register(authority, session_id, generation, admission_id):
@@ -147,6 +166,28 @@ def _deliver(authority, session_id, generation, agent, admission_id, text):
     return entry[1][admission_id]
 
 
+# The ``detail`` an exact steer retry is refused with once the turn that took it ended ``interrupted``:
+# the reason stays ``admission_started`` (it never runs again) and the detail says what its delivery
+# reached, the same evidence ``prompt.receipt`` answers as ``steer_evidence`` (EDGE-031).
+_INTERRUPTED_STEER_DETAIL = {
+    'consumed': 'a model response came back after it before the turn ended; it will not run again',
+    'needs_confirmation': 'the turn ended before any model response to it; it will not run again, check what changed',
+    'unknown': 'the turn ended and its delivery could not be confirmed; it will not run again, check what changed',
+}
+
+
+async def _started_refusal(authority, receipt) -> AuthorityRefusal:
+    """``admission_started`` for a steer of an admission no longer queued; a delivered-then-interrupted
+    transfer also names its delivery evidence (field ``admission_id``), every other row stays bare."""
+    if (receipt.status, receipt.outcome) == ('terminal', 'interrupted'):
+        evidence = await asyncio.to_thread(authority_persistence(authority).admissions.steer_evidence,
+                                           admission_id=receipt.admission_id)
+        if evidence in _INTERRUPTED_STEER_DETAIL:
+            return AuthorityRefusal('admission_started', field='admission_id',
+                                    detail=f'steer_evidence={evidence}: {_INTERRUPTED_STEER_DETAIL[evidence]}')
+    return AuthorityRefusal('admission_started')
+
+
 async def steer_queued(connection, ref, params):
     authority, admission_id = connection.authority, params['admission_id']
     authority.authorize(connection.actor, ref, 'session:control')
@@ -160,7 +201,7 @@ async def steer_queued(connection, ref, params):
                     _deliver(authority, ref.session_id, row['generation'], agent, admission_id, row['payload']['text'])
         return asdict(receipt)  # an exact retry replays the committed transfer
     if receipt.status != 'queued':
-        raise AuthorityRefusal('admission_started')
+        raise await _started_refusal(authority, receipt)
     if 'steer' not in queued_controls(authority, row):
         raise AuthorityRefusal('unsupported_control')
     handle = authority._handle(ref)

@@ -162,6 +162,76 @@ def _steer_fates(agent) -> dict:
     return vars(agent).setdefault("_steer_ticket_fates", {})
 
 
+_SENT, _ANSWERED = "sent", "answered"
+
+
+def _steer_evidence(agent) -> dict:
+    """``{ticket: "sent" | "answered"}`` for each ticketed steer a drain handed to the turn: ``sent`` at the
+    drain, ``answered`` once a model response came back (``note_model_response``). Drains and responses
+    both run on the turn loop thread, so a response noted after a drain is from a request carrying it.
+    Kept with ``_steer_fates`` and settled with it."""
+    return vars(agent).setdefault("_steer_ticket_evidence", {})
+
+
+def note_model_response(agent) -> None:
+    """The response boundary: a model response returned, so every steer sent so far was read."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        evidence = _steer_evidence(agent)
+        for ticket, state in evidence.items():
+            if state == _SENT:
+                evidence[ticket] = _ANSWERED
+
+
+def _undispatched_steer_rows(agent) -> list:
+    """``[(row, parts)]``: transcript rows built from a drain that carried a ticketed steer, appended to
+    ``messages`` but not yet carried by a dispatched model request (``note_model_dispatch`` clears it)."""
+    return vars(agent).setdefault("_steer_undispatched_rows", [])
+
+
+def stage_steer_row(agent, steer_text: str, row: dict) -> None:
+    """Record the row a drain of *steer_text* became, when that drain held a ticketed steer: until a
+    request carrying it is dispatched, ``take_back_undispatched_steers`` can still return it unread."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        drained, parts = vars(agent).get("_steer_last_drain", (None, None))
+        if drained == steer_text and parts and any(part.ticket is not None for part in parts):
+            _undispatched_steer_rows(agent).append((row, list(parts)))
+
+
+def note_model_dispatch(agent) -> None:
+    """The dispatch boundary: a model request carrying every staged steer row is going out, so none of
+    them may be handed back (re-running one would duplicate a correction the model may have read)."""
+    with _ic_lock(agent, "_pending_steer_lock"):
+        _undispatched_steer_rows(agent).clear()
+
+
+def take_back_undispatched_steers(agent, messages: list) -> int:
+    """The turn ends before dispatching the request that would carry a staged steer row (an interrupt
+    landed after the post-tool drain): take the row out of ``messages`` and put its steers back in the
+    buffer, tickets unread, so the owner's settlement returns each transfer to its queue place and it runs
+    once. A row already persisted stays (its text is in the transcript; re-running it would duplicate it).
+    Returns the number of rows taken back."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+
+    taken = 0
+    with _ic_lock(agent, "_pending_steer_lock"):
+        staged = _undispatched_steer_rows(agent)
+        restored: list = []
+        for row, parts in staged:
+            index = next((i for i, m in enumerate(messages) if m is row), None)
+            if index is None or row.get(_DB_PERSISTED_MARKER):
+                continue
+            del messages[index]
+            for part in parts:
+                _steer_fates(agent).pop(part.ticket, None)
+                _steer_evidence(agent).pop(part.ticket, None)
+            restored.extend(parts)
+            taken += 1
+        staged.clear()
+        if restored:  # drained first, so they go back ahead of anything steered since
+            _set_steer_parts(agent, restored + _steer_parts(agent))
+    return taken
+
+
 def requeue_drained_steer(agent, steer_text: str) -> None:
     """Put drained steer text back (nothing took it). When it is the last drain's text, its parts go back
     with their tickets, so a transfer in it reads unconsumed again."""
@@ -171,6 +241,7 @@ def requeue_drained_steer(agent, steer_text: str) -> None:
             parts = [SteerPart(None, steer_text)]
         for part in parts:
             _steer_fates(agent).pop(part.ticket, None)
+            _steer_evidence(agent).pop(part.ticket, None)
         _set_steer_parts(agent, _steer_parts(agent) + parts)
 
 
@@ -496,6 +567,7 @@ class InterruptControlMixin:
             for part in parts:
                 if part.ticket is not None:
                     _steer_fates(self)[part.ticket] = True
+                    _steer_evidence(self)[part.ticket] = _SENT  # answered at the next model response
             self._steer_last_drain = (text, parts)  # requeue_drained_steer restores its tickets
         return text
 
@@ -510,6 +582,14 @@ class InterruptControlMixin:
         self._steer_leftover_voices = [part.voice for part in leftover]  # voice_turn_route.note_leftover_aside
         return "\n".join(part.text for part in leftover) or None
 
+    def steer_evidence(self, ticket) -> Optional[str]:
+        """What a drained ticketed steer reached: ``consumed`` (a model response came back after it was
+        sent), ``needs_confirmation`` (sent, no response yet); None while buffered or unknown. Read by the
+        settlement before ``withdraw_steer`` drops it."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            state = _steer_evidence(self).get(ticket)
+        return {_ANSWERED: "consumed", _SENT: "needs_confirmation"}.get(state)
+
     def withdraw_steer(self, ticket) -> bool:
         """Settle one ``steer(text, ticket=...)`` by identity (the gateway's transfer of a queued prompt):
         True when no drain handed it to the turn, either still buffered (taken out now; every other steer
@@ -520,6 +600,7 @@ class InterruptControlMixin:
             parts = _steer_parts(self)
             kept = [part for part in parts if part.ticket != ticket]
             consumed = _steer_fates(self).pop(ticket, True)
+            _steer_evidence(self).pop(ticket, None)
             if len(kept) == len(parts):
                 return consumed is False
             _set_steer_parts(self, kept)

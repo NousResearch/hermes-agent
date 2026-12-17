@@ -5,13 +5,14 @@
     "properties": {
       "action": {
         "default": "spawn",
-        "description": "Live control of running children: 'list' = ids/goals/status/transcripts; 'steer' = queue course-correction text into one child without stopping it; 'stop' = end one child early (partial result still returns); 'continue' = give a FINISHED child a follow-up: it resumes its own conversation and returns like a spawn. Control actions return immediately; tasks are ignored unless spawning.",
+        "description": "Live control of running children: 'list' = ids/goals/status/transcripts; 'steer' = queue course-correction text into one child without stopping it; 'stop' = end one child early (partial result still returns); 'continue' = give a FINISHED child a follow-up: it resumes its own conversation and returns like a spawn; 'deadline' = wake me after 'seconds' unless that background delegation's result arrives first (one wake either way). Control actions return immediately; tasks are ignored unless spawning.",
         "enum": [
           "spawn",
           "list",
           "steer",
           "stop",
-          "continue"
+          "continue",
+          "deadline"
         ],
         "type": "string"
       },
@@ -19,8 +20,12 @@
         "description": "Required for action='steer': the course correction, delivered to the child as a user message after its current tool calls. Be directive and specific. For 'continue': the child's next instruction.",
         "type": "string"
       },
+      "seconds": {
+        "description": "Required for action='deadline'.",
+        "type": "integer"
+      },
       "subagent_id": {
-        "description": "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list').",
+        "description": "Required for action='steer'/'stop'/'continue' (ids from the spawn response or action='list'); for 'deadline', the spawn response's delegation_id.",
         "type": "string"
       },
       "tasks": {

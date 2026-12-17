@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import time
 from typing import TYPE_CHECKING, Any, Optional
@@ -25,6 +26,115 @@ _CTX_MAX_COMMENTS       = 30      # most recent N comments shown in full
 _CTX_MAX_FIELD_BYTES    = 4 * 1024   # per summary/error/metadata/result
 _CTX_MAX_BODY_BYTES     = 8 * 1024   # per task.body (opening post)
 _CTX_MAX_COMMENT_BYTES  = 2 * 1024   # per comment
+_CTX_MAX_PREFACE_ANSWER = 500        # chars of an older answer shown in the start-here block
+_PREFACE_SIMILARITY     = 0.6        # upstream cosine; below this a hit is a different subject
+_PREFACE_MIN_RARE       = 2          # distinctive query tokens a hit must also share
+_PREFACE_TIMEOUT        = 0.9        # seconds; the lookup must never slow a card start
+
+_STOPWORDS = frozenset(
+    "the a an and or of to in for on with is are was were be been being this that these those "
+    "from by at as it its into over under more than then when where which while what who whom "
+    "how why all any both each few other some such only own same too very can will just should now".split()
+)
+
+
+def _rare_tokens(text: str) -> set:
+    return {
+        tok for tok in re.findall(r"[a-z0-9][a-z0-9_.$-]{3,}", (text or "").lower())
+        if tok not in _STOPWORDS
+    }
+
+
+def _preface_hits(task: Task) -> list:
+    """Older finished answers for this card's question, from Company Brain.
+
+    Fail-open by contract: any error (no token, timeout, bad shape) yields
+    [] and the card starts exactly as before. A hit must share at least
+    _PREFACE_MIN_RARE distinctive tokens with the card's title+body and
+    must not be this card's own answer.
+    """
+    import urllib.error
+    import urllib.request
+
+    token_file = os.environ.get(
+        "COMPANY_BRAIN_TOKEN_FILE",
+        os.path.expanduser("~/.config/trillboards/company-brain-memory-loop.token"),
+    )
+    try:
+        with open(token_file, encoding="utf-8") as fh:
+            token = fh.read().strip()
+    except OSError:
+        return []
+    if not token:
+        return []
+    query = f"{task.title or ''} {(task.body or '')[:600]}".strip()
+    if len(query) < 20:
+        return []
+    base = os.environ.get("COMPANY_CONTEXT_BASE_URL", "https://api.trillboards.com").rstrip("/")
+    payload = json.dumps({"query": query, "source_kinds": ["company_document"], "k": 10}).encode()
+    req = urllib.request.Request(
+        base + "/v1/internal-service/company-context/search",
+        data=payload,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=_PREFACE_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+    except Exception:
+        return []
+    hits = data.get("hits") if isinstance(data, dict) else None
+    if not isinstance(hits, list):
+        return []
+    query_tokens = _rare_tokens(query)
+    kept = []
+    for hit in hits:
+        if not isinstance(hit, dict):
+            continue
+        text = str(hit.get("snippet") or hit.get("text") or "")
+        citation = str(hit.get("citation_url") or "")
+        if not text or task.id in citation:
+            continue
+        if hit.get("source_state") not in (None, "current"):
+            continue
+        try:
+            similarity = float(hit.get("similarity") or 0.0)
+        except (TypeError, ValueError):
+            similarity = 0.0
+        if similarity < _PREFACE_SIMILARITY:
+            continue
+        if len(query_tokens & _rare_tokens(text)) < _PREFACE_MIN_RARE:
+            continue
+        kept.append(hit)
+        if len(kept) == 3:
+            break
+    return kept
+
+
+def _ctx_start_here(lines: list[str], task: Task) -> None:
+    """Top of the worker's first prompt: older answers to the same question.
+
+    Nothing is rendered when nothing clears the bar, so a card with no
+    close predecessor starts exactly as it did before this block existed.
+    """
+    hits = _preface_hits(task)
+    if not hits:
+        return
+    lines.append("## Start here — this question was already answered")
+    lines.append(
+        "Finished work on this same question, from Company Brain. Use it if it fits; "
+        "do not re-run research it already proves. An answer drops out when its basis changes."
+    )
+    lines.append("")
+    for hit in hits:
+        text = str(hit.get("snippet") or hit.get("text") or "").strip()
+        question = text.splitlines()[0] if text else str(hit.get("title") or "(question)")
+        card = str(hit.get("citation_url") or "").rsplit("/", 1)[-1] or "?"
+        when = str(hit.get("date") or hit.get("occurred_at") or "")[:10]
+        lines.append(f"- Q: {_ctx_cap(question, 300)}")
+        lines.append(f"  A: {_ctx_cap(text, _CTX_MAX_PREFACE_ANSWER)}")
+        lines.append(f"  (card {card} · {when})")
+    lines.append("")
 
 
 def _relative_age(ts: Optional[int], now: Optional[int] = None) -> str:

@@ -27,7 +27,7 @@ def retire_or_offer_at_idle(authority, ref, live) -> None:
     """The drain's idle exit: retire the session when it is due, else offer its last turn's
     next-prompt suggestion off-loop."""
     from gateway.session_retirement import retire_at_idle
-    if not retire_at_idle(authority, ref, live) and live.closed_stamp is None:
+    if not retire_at_idle(authority, ref, live):
         offer_after_idle(authority, ref, live)
 
 

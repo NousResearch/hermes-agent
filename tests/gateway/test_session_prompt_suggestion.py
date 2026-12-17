@@ -189,6 +189,25 @@ def test_publish_refuses_a_session_that_moved_on_or_retired():
     assert events.sequence == 0, "nothing was published"
 
 
+def test_the_idle_exit_offers_after_an_outlived_close_but_not_after_a_retirement(monkeypatch):
+    """A close that a later turn outlived (its stamp no longer matches the execution) does not retire
+    the session, so it still gets suggestions."""
+    from gateway import session_retirement
+    from gateway.config import Platform
+
+    offered = []
+    monkeypatch.setattr(session_prompt_suggestion, "offer_after_idle", lambda authority, ref, live: offered.append(live))
+    live = SimpleNamespace(source=SimpleNamespace(platform=Platform.LOCAL), closed_stamp=({},),
+                           event_stream=SimpleNamespace(execution={}))
+    ref = SimpleNamespace(session_id="s")
+    session_prompt_suggestion.retire_or_offer_at_idle(SimpleNamespace(), ref, live)
+    assert offered == [live]
+
+    monkeypatch.setattr(session_retirement, "retire_at_idle", lambda authority, ref, live: True)
+    session_prompt_suggestion.retire_or_offer_at_idle(SimpleNamespace(), ref, live)
+    assert offered == [live], "a retired session is offered nothing"
+
+
 @pytest.mark.asyncio
 async def test_a_prediction_finishing_between_a_newer_turns_execution_and_settlement_is_dropped(tmp_path, monkeypatch):
     """The window the ``executing`` check alone misses: turn 2's execution has returned (the stamp

@@ -313,6 +313,59 @@ def test_background_fail_fast_keeps_keys_trigger_and_stop_cause_through_to_the_p
     assert "Not started: task 1 in this group failed" in text
 
 
+def test_interleaved_groups_list_each_message_in_order_without_promising_a_start_order(monkeypatch):
+    """Interleaved groups at concurrency two, each running pair's later task finishing first: every group's result
+    message lists its own tasks in list order, and the handle and schema promise result order, not start order."""
+    from agent.completion_notices.rendering import _format_async_delegation
+    from tests.tools.test_async_delegation import _drain_one
+    from tools.delegate_task_tool import _QUEUED_TASKS_DESCRIPTION
+
+    cond = threading.Condition()
+    started, released, finished = [], set(), []
+    release = [threading.Event() for _ in range(6)]
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        with cond:
+            started.append(task_index)
+            cond.notify_all()
+        assert release[task_index].wait(30)
+        with cond:
+            finished.append(task_index)
+        return _entry(task_index)
+
+    def controller():
+        for _ in range(6):
+            with cond:
+                assert cond.wait_for(lambda: len(set(started) - released) >= min(2, 6 - len(released)), timeout=30)
+                pick = max(set(started) - released)
+                released.add(pick)
+            release[pick].set()
+
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 6, "independent_completions": True},
+             run)
+    tasks = _tasks(6)
+    for i, t in enumerate(tasks):
+        t["group"] = "even" if i % 2 == 0 else "odd"
+    ctl = threading.Thread(target=controller, daemon=True)
+    ctl.start()
+    handle = json.loads(dt.delegate_task(tasks=tasks, background=True, parent_agent=_parent()))
+    assert handle["status"] == "dispatched", handle
+    events = {e["group"]: e for e in (_drain_one(timeout=30), _drain_one(timeout=30))}
+    ctl.join(5)
+
+    # Which task a freed slot goes to depends on thread arrival (see waves.py), so no start order is asserted, and
+    # neither the handle nor the schema may promise one.
+    assert sorted(started) == list(range(6)) and finished != sorted(finished), (started, finished)
+    for text in (handle["queue_note"], _QUEUED_TASKS_DESCRIPTION):
+        assert "start in" not in text and "not guaranteed" in text
+    for group, want in (("even", [0, 2, 4]), ("odd", [1, 3, 5])):
+        assert [r["task_index"] for r in events[group]["results"]] == want
+        assert [r["key"] for r in events[group]["results"]] == [f"item-{i}" for i in want]
+        rendered = _format_async_delegation(events[group])
+        positions = [rendered.index(f"key=item-{i}") for i in want]
+        assert positions == sorted(positions), rendered
+
+
 def test_queued_child_is_stoppable_by_id_from_the_dispatch_handle(monkeypatch):
     """Concurrency 1, detached: the handle's ids for the two queued children are live in list and stop; the stopped
     one never starts, says so in the unit's result, and leaves the registry."""

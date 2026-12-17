@@ -128,8 +128,8 @@ def _p(type_: str, description: str, **extra) -> dict:
 
 # Advertised only when delegation.max_tasks_per_call raises the list length past max_concurrent_children.
 _QUEUED_TASKS_DESCRIPTION = (
-    "One entry per subagent. At most {limit} run at once; the rest wait and start in list order as slots free. "
-    "Results come back in list order. Required when spawning."
+    "One entry per subagent. At most {limit} run at once; the rest wait for a free slot (start order is not "
+    "guaranteed). Each result message lists its tasks in list order. Required when spawning."
 )
 _TASK_KEY_PARAM = _p(
     "string", "Optional unique id for this item (e.g. a file path); its result carries it. Duplicate keys are refused.",

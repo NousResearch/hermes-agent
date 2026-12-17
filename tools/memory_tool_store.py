@@ -13,6 +13,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_constants import get_hermes_home
 from utils import atomic_write_text
 from approval.threat_patterns import first_threat_message as _first_threat_message
 
@@ -288,7 +289,6 @@ class MemoryStore:
         the queue lock BEFORE the USER.md/MEMORY.md file locks, never after, so ordinary staging
         (queue, then the pin's file read) and a preference import (queue, user, memory) serialize
         without deadlock. Reentrant per thread like :meth:`_file_lock`."""
-        from hermes_constants import get_hermes_home
         return MemoryStore._file_lock(get_hermes_home() / "pending" / "memory")
 
     @staticmethod

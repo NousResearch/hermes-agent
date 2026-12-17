@@ -197,10 +197,10 @@ def _background_delete_gate(store, action, operations, target="memory", content=
     detail = ("; ".join(_batch_op_line(op) for op in operations) if operations is not None
               else _batch_op_line({"action": action, "content": content, "old_text": old_text}))
     try:
-        from approval import write_approval as wa
         with MemoryStore.pending_queue_lock():
             if (unmatched := _pin_matched_entries(store, payload)) is not None:
                 return unmatched
+            from approval import write_approval as wa
             FAILURE_CLASS.set("staged")
             record = wa.stage_write(
                 wa.MEMORY, payload,

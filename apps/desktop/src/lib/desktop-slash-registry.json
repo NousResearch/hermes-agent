@@ -40,7 +40,7 @@
   "/insights": "advanced",
   "/journey": null,
   "/kanban": "advanced",
-  "/language": null,
+  "/language": "settings",
   "/learn": null,
   "/learning": null,
   "/login": "settings",

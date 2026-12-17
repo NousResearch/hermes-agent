@@ -65,7 +65,7 @@ handler does; `client-local (cli_only)` commands are terminal/UI features of a c
 | `/insights` | read | HermesCLI._show_insights | slash.exec | unavailable: advanced | slash.exec |  |
 | `/journey` (/learning, /memory-graph) | refused | HermesCLI._handle_journey_command | local | action: journey | slash.exec: refused | client-local (cli_only) |
 | `/kanban` | read (list/show/stats/assignees/context/runs/log/diagnostics) | HermesCLI._handle_kanban_command | slash.exec | unavailable: advanced | slash.exec |  |
-| `/language` | refused | HermesCLI._handle_language_command | config.set | slash.exec: refused | slash.exec: refused | client-local (cli_only) |
+| `/language` | refused | HermesCLI._handle_language_command | config.set | unavailable: settings | slash.exec: refused | client-local (cli_only) |
 | `/learn` | control | HermesCLI._handle_learn_command | slash.exec | slash.exec | slash.exec |  |
 | `/login` | control | HermesCLI._handle_login_command | slash.exec | unavailable: settings | slash.exec |  |
 | `/loop` | control | HermesCLI._handle_loop_command | slash.exec | slash.exec | slash.exec |  |

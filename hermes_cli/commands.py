@@ -223,7 +223,7 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("skin", "Show or change the display skin/theme", "Configuration",
                cli_only=True, args_hint="[name]", argument_mode="options"),
     CommandDef("language", "Show or change the display language (installs its pack)", "Configuration",
-               cli_only=True, args_hint="[id|auto]", argument_mode="options"),
+               cli_only=True, args_hint="[id|auto]", argument_mode="options", desktop="settings"),
     CommandDef("voice", "Toggle voice mode", "Configuration",
                args_hint="[on|off|tts|status]", subcommands=("on", "off", "tts", "status"),
                desktop="composer-voice"),

@@ -435,10 +435,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         if local_viewer_route:
             def seal_streamed_reply() -> None:
                 nonlocal segment_has_deltas
-                if segment_has_deltas and ctx._run_still_current():
-                    # Seal only what viewers already saw. The follow-up owns message.complete.
-                    self._publish_execution("message.interim", {"text": "", "already_streamed": True})
+                if (segment_has_deltas or ctx.queued_held_reply) and ctx._run_still_current():
+                    # The follow-up owns message.complete. Seal streamed text or show the released reply once.
+                    self._publish_execution("message.interim", {
+                        "text": "" if segment_has_deltas else ctx.queued_held_reply, "already_streamed": segment_has_deltas})
                     segment_has_deltas = False
+                    ctx.queued_held_reply = ""
 
             ctx.seal_streamed_reply = seal_streamed_reply
 
@@ -1239,6 +1241,9 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # marker that follows a written reply on that reply, before transform/persistence.
                 agent._silence_marker_needs_reply = not silence_allowed(
                     ctx.persist_user_display_kind, ctx.reply_expected)
+                if (not agent._silence_marker_needs_reply and not ctx.mute_notification_reply
+                        and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
+                    kwargs["hold_silence_reply"] = True
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
@@ -1674,11 +1679,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         common = {
             "messages": result.get("messages", []), "api_calls": result.get("api_calls", 0),
             "failed": result.get("failed", False), "failure_reason": result.get("failure_reason"),
+            "turn_exit_reason": result.get("turn_exit_reason"),
             # Usage-window limit (agent/plan_limits.py): the gateway offers the plan's model as a button.
             "usage_limit": result.get("usage_limit"),
             "partial": result.get("partial", False), "completed": result.get("completed"),
             "interrupted": result.get("interrupted", False), "interrupt_message": result.get("interrupt_message"),
             "error": result.get("error"),
+            **{key: result[key] for key in ("silence_turn_id",) if key in result},
             **{key: result[key] for key in _FAILURE_DESCRIPTOR_KEYS if key in result},
             "compression_exhausted": result.get("compression_exhausted", False),
             "compression_deferred": result.get("compression_deferred", False),

@@ -628,7 +628,12 @@ tokens are single-use: a plugin that refreshes on its own races Hermes's locked
 refresh, and the loser's rotation chain gets revoked, signing the user out.
 Ask Hermes to make the request instead. Hermes resolves the credential through
 its own refresh path, attaches `Authorization` itself and returns only the
-response. Your code never sees the token.
+response. Hermes never hands your code its auth objects, and replaces the
+exact token it attached with `[REDACTED]` wherever the response headers, body
+or a request error's message echo it. For a failed Nous refresh or guest
+mint, Hermes reports the error type or a known code and its own instructions,
+not the server's message. Encoded or derived forms of the token (base64 of it,
+for example) are not detected.
 
 Declare the sign-in in `plugin.yaml`:
 
@@ -672,10 +677,18 @@ The rules:
   from your own function. Handing the bare helper to `run_in_executor` leaves no
   plugin frame on the stack, so the call is refused.
 - **Provider origins only.** For `openai-codex` the token is sent only to
-  `https://chatgpt.com` and `https://api.openai.com`. Any other URL raises
-  `PermissionError` before a request is made. An agent whose Codex credential
-  routes to a custom gateway is refused too, because that key belongs to the
-  gateway.
+  `https://chatgpt.com` and `https://api.openai.com`; for `nous`, only to the
+  Portal the sign-in belongs to (see below). Any other URL raises
+  `PermissionError` before a request is made, as does a plaintext `http://` URL
+  to anything but localhost and a URL carrying `user:password@` userinfo, so
+  an HTTPS staging override works but a plaintext one does not. A plaintext
+  localhost request ignores `HTTP_PROXY`/`ALL_PROXY`, so the token is never sent
+  to a proxy in clear text; HTTPS requests still use your proxy settings. The
+  same holds for the Nous token refresh or free-tier token mint Hermes may run
+  first: plaintext requests to `localhost` or any loopback IP address go
+  straight to the Portal. Other Nous requests keep your proxy settings.
+  An agent whose Codex credential routes to a custom gateway is refused too,
+  because that key belongs to the gateway.
 - **No redirects.** A 3xx response comes back as-is and is never followed, so
   the header cannot reach a third host.
 - **Agent-scoped.** The credential is the active agent's Codex sign-in, the
@@ -684,6 +697,17 @@ The rules:
   names the sign-in command.
 - Your own `headers` are sent too, except any that would replace the
   `Authorization` (or account) headers Hermes attaches.
+
+**Nous Portal.** `requires_auth: [nous]` lets a plugin call Nous Portal APIs
+with the active agent's Nous sign-in (the one `hermes portal` creates). The
+token goes only to the origin of the Portal that issued it:
+`https://portal.nousresearch.com`, or the Portal named by the operator override
+(`HERMES_PORTAL_BASE_URL`) or by the stored sign-in. Any other URL, including
+production while the agent is signed in to another Portal, raises
+`PermissionError`. With no sign-in you get `ProviderNotSignedIn`, which names
+`hermes portal`. You get the same error if changing or removing the override
+would route the stored sign-in to a different Portal. Restore the original
+override or sign in to the new Portal.
 
 `requires_auth` appears in `hermes plugins show <name>` and at install time, and
 a catalog re-pin that adds it asks the user before updating. Like capabilities,
@@ -825,7 +849,7 @@ this Hermes understands still loads with a warning.
 | `homepage` | str | Project URL. |
 | `tags` | list of str | Free-form discovery tags (e.g. `[gateway, telegram]`). |
 | `provides_locales` | list | Language pack declaration: ids (`- pl`) or `{id, endonym, rtl}` mappings whose `locales/<id>[.tui\|.desktop].yaml` the loader registers automatically — see [Ship a language pack](#ship-a-language-pack). |
-| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (today: `openai-codex`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
+| `requires_auth` | list of str | Providers whose sign-in the plugin uses through Hermes (`openai-codex`, `nous`). Required by `credentialed_provider_request`; shown at install and in `hermes plugins show`. See [Use the user's Codex sign-in](#use-the-users-codex-sign-in-core-made-requests). |
 | `oauth` | list of mappings | OAuth clients the plugin uses through Hermes: `id`, `authorize_url`, `token_url`, `scopes`, `client_id_env`, optional `client_secret_env`, `hosts`, optional `authorize_params`, `scope_separator`, `redirect_port`, `redirect_path`, `redirect_host`. Signed in with `hermes auth add <plugin>:<id>`, used through `credentialed_provider_request`. See [Use your own OAuth client](#use-your-own-oauth-client-google-and-other-apis). |
 
 ```yaml
@@ -1921,6 +1945,7 @@ Each hook is documented in full on the **[Event Hooks reference](../../user-guid
 | [`on_session_delete`](../../user-guide/features/hooks.md#on_session_delete) | A session delete or deliberate archive commits (every surface, sweeps, prune) | `session_id: str, reason: str, profile: str \| None`, optional `deleted_ids: list[str]`, `sessions_dir: str` | ignored |
 | [`post_compaction`](../../user-guide/features/hooks.md#post_compaction) | A compaction committed (any path: auto, `/compress`, gateway, Codex, micro, prune) | `session_id: str, old_session_id: str, kind: str, reason: str, before_tokens: int \| None, after_tokens: int \| None, messages_removed: int \| None` | ignored |
 | [`post_curator_run`](../../user-guide/features/hooks.md#post_curator_run) | A curator pass wrote its report directory | `run_dir: str, run_json_path: str, report_md_path: str, dry_run: bool` | ignored |
+| [`pre_background_review`](../../user-guide/features/hooks.md#pre_background_review) | An automatic memory/skill review fork is built, before its first request (never `/refine`) | `model: str, provider: str, routed: bool, parent_model: str, parent_provider: str, review_memory: bool, session_id: str, platform: str` | `{"action": "skip_skills"}` drops skill work |
 | [`gateway_platform_event`](../../user-guide/features/hooks.md#gateway_platform_event) | An authorized platform-native event is normalized at the gateway boundary (Telegram reactions and message edits; Discord message edits and deletes, thread create and rename; see the [per-event contracts](../../user-guide/features/hooks.md#gateway_platform_event)) | `platform: str, event_type: str, payload: dict` | ignored |
 | `kanban_task_claimed` | A kanban task is claimed (dispatcher process, before the worker spawns) | `task_id: str, board: str \| None, assignee: str \| None, run_id: int \| None, profile_name: str` | ignored |
 | `kanban_task_completed` | A kanban task completes (worker process) | `task_id, board, assignee, run_id, profile_name, summary: str \| None` | ignored |
@@ -1986,6 +2011,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `pre_command` | `hermes_cli/plugins.py` `fire_pre_command_hook`, called from `cli.py` `HermesCLI.process_command`, `gateway/run_inbound_hooks.py` `GatewayInboundHooksMixin._hm_command_hooks` and `gateway/session_commands.py` |
 | `post_compaction` | `agent/compaction_events.py` `fire_post_compaction` |
 | `post_curator_run` | `agent/curator.py` `_notify_post_curator_run` |
+| `pre_background_review` | `agent/background_review.py` `_plugin_skips_skill_review`, called from `_run_review_fork` |
 
 ### `pre_llm_call` context injection
 

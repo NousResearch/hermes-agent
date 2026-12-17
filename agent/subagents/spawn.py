@@ -500,6 +500,14 @@ def _route_overrides(route: Any) -> dict[str, Any]:
     }
 
 
+def _discard_built_children(children: list[tuple], parent_agent) -> None:
+    """A child built before a failed sibling is never handed to a runner: detach it and release
+    whatever it reserved (timers, transcripts, model clients) instead of leaking it."""
+    for _, _, built in children:
+        _detach_child(parent_agent, built)
+        _close_child(built, "Failed to close child after a failed sibling")
+
+
 def _build_children(
     task_list: list[dict[str, Any]], task_schemas: list[Optional[dict[str, Any]]], routes: list[Any], *,
     top_role: str, max_iterations: int, parent_agent,
@@ -519,9 +527,9 @@ def _build_children(
         # The explicit mandatory manifest rides the task's output contract and is stripped before it is shown.
         _task_schema, _required_skills, _ = split_manifest(task_schemas[i] if i < len(task_schemas) else None)
         _child_context = t.get("context")
-        if _task_schema is not None:
-            _child_context = append_output_contract(_child_context, _task_schema)
         try:
+            if _task_schema is not None:
+                _child_context = append_output_contract(_child_context, _task_schema)
             child = _build_child_preserving_parent_tools(
                 task_index=i, goal=t["goal"], context=_child_context, max_iterations=max_iterations,
                 task_count=len(task_list), parent_agent=parent_agent, role=_normalize_role(t.get("role") or top_role),
@@ -529,41 +537,46 @@ def _build_children(
                 # A spawn always inherits the parent's toolsets; a continued child keeps its own.
                 **{"toolsets": None, "model": route.creds["model"], **(rebuild[i] if rebuild else {})},
             )
+            # Registered before any post-build setup: a failure below (a route report, a progress
+            # tee, a resumed child's route write) must release child ``i`` too, not only 0..i-1.
+            children.append((i, t, child))
+            pin_child_service_tier(child, route.creds)
+            if isinstance(getattr(child, "_delegate_resume", None), dict):
+                child._delegate_resume["route"] = route
+                if _required_skills:
+                    child._delegate_resume["required_skills"] = _required_skills
+            if _task_schema is not None:
+                with _quiet("Could not attach output schema to child %d", i):
+                    child._delegate_output_schema = _task_schema
+            if _required_skills and getattr(child, "context_compressor", None) is not None:
+                child.context_compressor.required_context = RequiredContext(_required_skills, child=child)
+            # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
+            _t_images = task_images[i] if task_images and i < len(task_images) else None
+            if _t_images:
+                with _quiet("Could not attach images to child %d", i):
+                    child._delegate_images = _t_images
+            # Tee progress events into the live transcript (wrapper keeps the
+            # _flush contract and swallows writer failures).
+            _writer = live_writers[i] if i < len(live_writers) else None
+            if _writer is not None:
+                child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
+                child._live_transcript_path = str(_writer.path)
+            if route.report() is not None:
+                child._delegate_route = route.report()
+            if live_deleg_id:
+                child._delegation_id = live_deleg_id
+                _ident_ref = getattr(child, "_progress_identity_ref", None)
+                if isinstance(_ident_ref, dict):
+                    _ident_ref["delegation_id"] = live_deleg_id
         except ValueError as exc:
             # An owner refusal can land mid-batch: the siblings built so far hold reservations.
-            for _, _, built in children:
-                _detach_child(parent_agent, built)
-                _close_child(built, "Failed to close child after a refused sibling")
+            _discard_built_children(children, parent_agent)
             return [], str(exc)
-        pin_child_service_tier(child, route.creds)
-        if isinstance(getattr(child, "_delegate_resume", None), dict):
-            child._delegate_resume["route"] = route
-            if _required_skills:
-                child._delegate_resume["required_skills"] = _required_skills
-        if _task_schema is not None:
-            with _quiet("Could not attach output schema to child %d", i):
-                child._delegate_output_schema = _task_schema
-        if _required_skills and getattr(child, "context_compressor", None) is not None:
-            child.context_compressor.required_context = RequiredContext(_required_skills, child=child)
-        # Validated per-task images; absent on image-less tasks, which keep the text-only goal turn.
-        _t_images = task_images[i] if task_images and i < len(task_images) else None
-        if _t_images:
-            with _quiet("Could not attach images to child %d", i):
-                child._delegate_images = _t_images
-        # Tee progress events into the live transcript (wrapper keeps the
-        # _flush contract and swallows writer failures).
-        _writer = live_writers[i] if i < len(live_writers) else None
-        if _writer is not None:
-            child.tool_progress_callback = wrap_progress_callback(getattr(child, "tool_progress_callback", None), _writer)
-            child._live_transcript_path = str(_writer.path)
-        if route.report() is not None:
-            child._delegate_route = route.report()
-        if live_deleg_id:
-            child._delegation_id = live_deleg_id
-            _ident_ref = getattr(child, "_progress_identity_ref", None)
-            if isinstance(_ident_ref, dict):
-                _ident_ref["delegation_id"] = live_deleg_id
-        children.append((i, t, child))
+        except Exception:
+            # Any other mid-batch failure (a full disk reserving a transcript, a failed child build)
+            # leaves the same reservations behind; nothing runs, so release every sibling first.
+            _discard_built_children(children, parent_agent)
+            raise
     return children, None
 
 

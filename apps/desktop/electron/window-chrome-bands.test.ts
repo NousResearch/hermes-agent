@@ -2,7 +2,12 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { CLASSIC_TITLEBAR_HEIGHT, PORTAL_TITLEBAR_HEIGHT, SHELL_CHOICE_KEY, windowButtonPosition } from './window-chrome'
+import {
+  CLASSIC_TITLEBAR_HEIGHT,
+  PORTAL_TITLEBAR_HEIGHT,
+  SHELL_CHOICE_KEY,
+  windowButtonPosition
+} from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 
 function fakeWindow() {

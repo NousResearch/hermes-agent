@@ -58,10 +58,11 @@ def _user_deny_detail(pattern: str, even: str) -> str:
     return f"matches a user-defined approvals.deny rule in config.yaml (blocked {even})"
 
 
-def evaluate_command(command: str, env_type: str = "local") -> dict:
+def evaluate_command(command: str, env_type: str = "local", mode: str | None = None) -> dict:
     """Return the dry-run verdict for *command* on *env_type*.
 
-    Pure composition of the runtime evaluators — no execution, prompt or persistence. The dict
+    ``mode`` answers for that ``approvals.mode`` instead of the configured one (``approvals compare``
+    asks the same question once per candidate mode without writing config). Pure composition of the runtime evaluators — no execution, prompt or persistence. The dict
     carries ``verdict``, ``exit_code``, ``rule``, ``detail`` and ``normalized_variants`` (the
     de-obfuscated forms the detectors actually evaluated).
     """
@@ -124,18 +125,17 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     # 5. Yolo / approvals.mode=off bypass. A command the hardline scan could not finish is
     #    human-only, so the bypass refuses it instead (as the runtime does).
     unread = approval_detection.hardline_scan_incomplete(command)
+    effective_mode = mode or approval_context._get_approval_mode()
     bypass = (approval._YOLO_MODE_FROZEN
               or approval.is_current_session_yolo_enabled()
-              or approval_context._get_approval_mode() == "off")
+              or effective_mode == "off")
     if unread and bypass:
         return result(
             "scan-incomplete-deny", rule=approval_detection._SCAN_INCOMPLETE_DESCRIPTION,
             detail="the hardline scan could not read the whole command, so only a human may approve "
                    "it; --yolo / approvals.mode: off (like cron/-q/unattended contexts) refuse it",
         )
-    if (approval._YOLO_MODE_FROZEN
-            or approval.is_current_session_yolo_enabled()
-            or approval_context._get_approval_mode() == "off"):
+    if bypass:
         return result(
             "allow",
             detail="approval bypass active (--yolo or approvals.mode: off); "

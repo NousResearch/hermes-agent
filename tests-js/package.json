@@ -25,7 +25,7 @@
     "plist": "3.1.1",
     "semver": "7.8.6",
     "typescript": "6.0.3",
-    "vite": "8.3.7",
+    "vite": "8.4.1",
     "vitest": "4.1.12"
   },
   "dependencies": {

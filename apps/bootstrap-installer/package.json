@@ -49,6 +49,6 @@
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.3.1",
     "typescript": "6.0.3",
-    "vite": "8.3.7"
+    "vite": "8.4.1"
   }
 }

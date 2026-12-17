@@ -27,7 +27,7 @@ def test_device_parameter_is_per_agent_and_never_touches_the_cached_definitions(
     with_device, cached = _agent(DEVICE)
     for name in ("terminal", "read_file", "write_file", "patch", "search_files"):
         prop = _props(with_device.tools, name)["device"]
-        assert prop["enum"] == ["agent", "user"] and "(Windows, via" in prop["description"]
+        assert prop["enum"] == ["agent", "user"] and "(Windows)" in prop["description"]
         assert "device" not in _props(cached, name)
     without, _ = _agent(None)
     assert all("device" not in (t["function"]["parameters"].get("properties") or {}) for t in without.tools)
@@ -39,7 +39,8 @@ def test_device_guidance_does_not_infer_the_chat_client_from_the_computer():
     agent, _ = _agent(DEVICE)
     prompt = agent_user_device_block(agent)
     description = _props(agent.tools, "terminal")["device"]["description"]
-    assert DEVICE["hostname"] in prompt and DEVICE["os_version"] in description
+    assert "DESK" in prompt and "23H2" not in description
+    assert "linked their computer" in prompt and "User's computer" in description
     assert "Hermes Desktop" not in prompt and "Hermes Desktop" not in description
 
 

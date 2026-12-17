@@ -75,3 +75,56 @@ def test_why_line_is_escaped_and_gives_way_inside_the_card_cap(name, cap, comman
     assert _WHY * 4 not in text  # the reason budget cut the tail, not the flagged reason
     if name == "telegram":
         assert "<b>build*" not in text and "&lt;b&gt;build*" in text
+
+
+def test_why_line_is_left_out_of_a_line_prompt_before_it_costs_approve():
+    """Real LINE adapter: a command that fits beside every choice stays approvable with a typed yes;
+    the optional why line is dropped instead of turning the prompt Deny-only."""
+    from approval import gate as approval
+    from approval.gateway_wait import _ApprovalEntry
+    from gateway.platforms.base_exec_approval import with_why
+    from gateway.run_turn_runner_approval_text import _text_prompt
+    from tests.gateway.test_exec_approval_cutting_text_prompt import SESSION, _line
+    from tests.gateway.test_plaintext_approval_routing import _make_event, _make_runner
+
+    adapter, wire = _line()
+    adapter.pause_typing_for_chat = lambda _c: None
+    command, reason = "chmod 777 public-build " + "x" * 3660, "world-writable permissions"
+    assert not _text_prompt(adapter, "chat", command, reason, "/")[1]  # fits with every choice alone
+    assert _text_prompt(adapter, "chat", command, with_why(reason, _WHY), "/")[1]  # not beside the why line
+    entry = _ApprovalEntry({"request_id": "r1", "command": command})
+    with approval._lock:
+        approval._gateway_queues[SESSION] = [entry]
+    loop = asyncio.new_event_loop()
+    turn = object.__new__(TurnRunner)
+    turn._ctx = SimpleNamespace(_status_adapter=adapter, _status_chat_id="chat", session_key=SESSION,
+                                _status_thread_metadata=None, _run_still_current=lambda: True)
+    turn._schedule = lambda coro, _m: SimpleNamespace(result=lambda timeout=None: loop.run_until_complete(coro))
+    turn._close_native_stream_boundary = lambda *_a, **_k: True
+    try:
+        turn._render_approval_sync({"command": command, "description": reason, "request_id": "r1", "why": _WHY})
+        delivered = wire[-1]
+        assert command in delivered and "/approve" in delivered and "Asked because" not in delivered
+        assert not getattr(entry, "text_deny_only", False)
+        runner, _chat = _make_runner()
+        runner._session_key_for_source = lambda source: SESSION
+        asyncio.run(runner._handle_active_session_busy_message(_make_event("yes"), SESSION))
+        assert entry.event.is_set() and entry.result == "once"
+    finally:
+        loop.close()
+        with approval._lock:
+            approval._gateway_queues.clear()
+
+
+@pytest.mark.parametrize("name", ["telegram", "discord", "slack"])
+def test_card_keeps_why_only_while_the_whole_command_still_shows(name):
+    from gateway.platforms.base_exec_approval import card_reason_with_why, render_exec_approval
+
+    adapter, reason = _adapter(name), "world-writable permissions"
+    assert card_reason_with_why(adapter, "chmod 777 build", reason, _WHY, False).endswith(_WHY)
+    command = "chmod 777 " + "b" * 400
+    while not render_exec_approval(adapter, command + "b", reason, False, True)[1]:
+        command += "b"  # longest command the card shows whole without the why line
+    assert render_exec_approval(adapter, command, reason + "\n" + _WHY, False, True)[1]
+    shown = card_reason_with_why(adapter, command, reason, _WHY, False)
+    assert shown == reason and not render_exec_approval(adapter, command, shown, False, True)[1]

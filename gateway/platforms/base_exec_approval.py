@@ -161,6 +161,23 @@ def render_exec_approval(adapter: Any, command: str, description: str, smart_den
     return (text + adapter._EA_SMART_DENY_LINE if smart_denied else text), truncated
 
 
+def with_why(description: str, why: str) -> str:
+    """The flagged reason with the optional ``why`` line (which policy asked) as its tail."""
+    return f"{description}\n{why}" if why else description
+
+
+def card_reason_with_why(adapter: Any, command: str, description: str, why: str, smart_denied: bool) -> str:
+    """The card's reason, carrying ``why`` only when the card still shows the whole command and the
+    whole line. The explanation is budgeted last: it never costs command preview (a cut preview can
+    leave the card Deny-only) or the flagged reason. Adapters that render their own card (no shared
+    ``_EA_HEADER`` on the class) get the line as the reason's tail."""
+    full = with_why(description, why)
+    if not why or getattr(type(adapter), "_EA_HEADER", None) is None:
+        return full
+    text, truncated = render_exec_approval(adapter, command, full, smart_denied, True)
+    return full if not truncated and adapter._ea_escape(full) in text else description
+
+
 async def card_shows_whole_command(adapter: Any, chat_id: str, session_key: str, request_id: Optional[str],
                                    command: str, metadata: Optional[dict], truncated: bool) -> bool:
     """Lift a request's Deny-only mark once the user can read the whole command: on the card itself, or

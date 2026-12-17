@@ -71,7 +71,38 @@ def _reject_unsafe(action: str, args: dict[str, Any]) -> Optional[str]:
     if args.get("bring_to_front") and args.get("delivery_mode") != "foreground":
         return json.dumps({"error": "bring_to_front requires delivery_mode='foreground'",
                            "code": "bring_to_front_requires_foreground"})
+    if action == "run_steps":
+        steps = _batch_steps(args)
+        if isinstance(steps, str):
+            return steps
+        return next((err for step in steps if (err := _reject_unsafe(step["action"], step)) is not None), None)
     return None
+
+# run_steps: an ordered batch of the existing input actions on the ONE captured target. Each step is a normal
+# single-action call (same args, hard blocks, approval scope, target guards); only these per-step keys are accepted,
+# so delivery mode and targeting come from the batch alone and nothing new reaches the driver.
+_MAX_BATCH_STEPS = 16
+_STEP_KEYS = frozenset({"action", "element", "coordinate", "button", "modifiers", "from_element", "to_element",
+                        "from_coordinate", "to_coordinate", "direction", "amount", "text", "keys", "value"})
+_BATCH_SHARED_KEYS = ("delivery_mode", "app", "pid", "window_id")
+
+def _batch_steps(args: dict[str, Any]) -> list[dict[str, Any]] | str:
+    """Validated steps merged with the batch's delivery/target keys, or a JSON refusal."""
+    def refuse(msg: str) -> str:
+        return json.dumps({"ok": False, "action": "run_steps", "code": "run_steps_invalid", "error": msg})
+    steps = args.get("steps")
+    if args.get("bring_to_front"):
+        return refuse("bring_to_front is not supported in run_steps; call focus_app first.")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= _MAX_BATCH_STEPS:
+        return refuse(f"run_steps needs `steps`: a list of 1-{_MAX_BATCH_STEPS} input actions.")
+    merged = []
+    for i, step in enumerate(steps, 1):
+        if not isinstance(step, dict) or (_ACTIONS.get(step.get("action")) or _ActionSpec(None)).input is not True:
+            return refuse(f"step {i}: `action` must be one of {sorted(_INPUT_ACTIONS)}.")
+        if extra := sorted(set(step) - _STEP_KEYS):
+            return refuse(f"step {i}: unsupported keys {extra}; delivery_mode and targeting are set once on run_steps.")
+        merged.append({**step, **{k: args[k] for k in _BATCH_SHARED_KEYS if args.get(k) is not None}})
+    return merged
 
 def _input_target_mismatch(backend, requested_app: str) -> Optional[str]:
     """Current sticky-target app when it provably differs from *requested_app*: both known and neither a substring
@@ -425,10 +456,12 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     if (err := _reject_unsafe(action, args)) is not None:
         return err
-    scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
-        ["bring_to_front"] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
-    for scope in scopes:
-        if (err := _request_approval(scope, args)) is not None:
+    scopes = ([(action, args)] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
+        [("bring_to_front", args)] if args.get("bring_to_front") or (action == "focus_app" and args.get("raise_window")) else [])
+    if action == "run_steps" and isinstance(steps := _batch_steps(args), list):
+        scopes = [(step["action"], step) for step in steps]  # each step's own scope, all before the first runs
+    for scope, scope_args in scopes:
+        if (err := _request_approval(scope, scope_args)) is not None:
             return err
     # Acquire separately so startup errors retain the install hint; the stack
     # releases the admitted call lock on every dispatch return or exception.
@@ -538,6 +571,31 @@ def _do_capture(backend, action, args, fence=lambda: None, session_id=None, **_)
 def _do_listing(backend, action, args, key, **_):
     return json.dumps({key: (items := getattr(backend, action)()), "count": len(items)})
 
+def _do_run_steps(backend, args, fence, session_id):
+    """Run the batch's steps in order through the single-action dispatch; stop at the first step that does not
+    land. Only the last step may take the batch's ``capture_after``, so N actions cost one result and one frame."""
+    steps, done = _batch_steps(args), []
+    if isinstance(steps, str):
+        return steps
+    for i, step in enumerate(steps):
+        last = i == len(steps) - 1
+        res = _dispatch(backend, step["action"], {**step, "capture_after": last and bool(args.get("capture_after"))},
+                        fence=fence, session_id=session_id)
+        text = res.get("text_summary", "") if isinstance(res, dict) else res
+        payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}
+        stopped = payload.get("ok") is not True or "error" in payload
+        if last and not stopped:
+            batch = {"action": "run_steps", "completed": len(steps), "of": len(steps), "earlier_steps": done}
+            if isinstance(res, dict):
+                res["content"][0]["text"] = res["text_summary"] = json.dumps(batch) + "\n\n" + res["text_summary"]
+                return res
+            return json.dumps({**json.loads(res), **batch, "last_step": step["action"]})
+        done.append({k: payload[k] for k in ("ok", "action", "effect", "code", "error", "message") if k in payload})
+        if stopped:
+            return json.dumps({"ok": False, "action": "run_steps", "completed": i, "of": len(steps),
+                               "failed_step": i + 1, "steps": done, "verdict": payload.get("verdict")})
+    return json.dumps({"ok": True, "action": "run_steps", "completed": len(steps), "steps": done})
+
 def _summarize_click(action: str, args: dict[str, Any], fg: str) -> str:
     where = (f" element #{args['element']}" if args.get("element") is not None
              else f" at {tuple(args['coordinate'])}" if args.get("coordinate") else "")
@@ -569,6 +627,8 @@ _ACTIONS: dict[str, _ActionSpec] = {
         json.dumps({"error": "focus_app requires `app`"}) if not args.get("app")
         else backend.focus_app(args["app"], raise_window=bool(args.get("raise_window")))), destructive=True,
         summarize=lambda a, args, fg: f"focus {args.get('app', '')!r}" + (" (raise)" if args.get("raise_window") else "")),
+    "run_steps": _ActionSpec(lambda backend, action, args, fence=lambda: None, session_id=None: _do_run_steps(
+        backend, args, fence, session_id)),
     "capture": _ActionSpec(_do_capture),
     "wait": _ActionSpec(lambda backend, action, args, **_: _text_response(backend.wait(float(args.get("seconds", 1.0))))),
     "list_apps": _ActionSpec(partial(_do_listing, key="apps")),

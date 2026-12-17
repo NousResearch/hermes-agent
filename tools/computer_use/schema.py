@@ -32,6 +32,7 @@ _PROPERTIES: dict[str, Any] = {
             "list_apps",
             "list_windows",
             "focus_app",
+            "run_steps",
         ],
         "description": (
             "Which action to perform. `capture` is free (no side effects). All other actions "
@@ -63,15 +64,13 @@ _PROPERTIES: dict[str, Any] = {
     "pid": {
         "type": "integer",
         "description": (
-            "Optional exact process target for action='capture'. Pair with window_id when "
-            "discovery cannot resolve an X11 app."
+            "Exact process target for capture; pair with window_id."
         ),
     },
     "window_id": {
         "type": "integer",
         "description": (
-            "Optional exact native window target for action='capture'. Pair with pid when an "
-            "external cua-driver list_windows lookup has already identified the window."
+            "Exact native window target for capture; pair with pid."
         ),
     },
     "element": {
@@ -174,11 +173,19 @@ _PROPERTIES: dict[str, Any] = {
     "bring_to_front": {
         "type": "boolean",
         "description": (
-            "Optional and only valid with delivery_mode='foreground'. Explicitly invokes "
-            "cua-driver's standalone bring_to_front tool before the input; it is never passed as "
-            "an input property. This persistent focus change has a separate approval scope."
+            "Only with delivery_mode='foreground': raise the window before the input "
+            "(persistent focus change, separate approval)."
         ),
         "default": False,
+    },
+    "steps": {
+        "type": "array",
+        "items": {"type": "object"},
+        "maxItems": 16,
+        "description": (
+            "run_steps: ordered input actions on the captured target, each {action, ...its usual args}, "
+            "e.g. [{action:'type',text:'hi'},{action:'key',keys:'return'}]. Stops at the first failure."
+        ),
     },
     "capture_after": {
         "type": "boolean",

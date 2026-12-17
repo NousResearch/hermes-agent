@@ -33,6 +33,8 @@
 
 pub mod delivery;
 pub mod msgraph;
+/// Self-hosted ntfy notification adapter.
+pub mod ntfy;
 pub mod whatsapp;
 
 use std::fmt;
@@ -54,6 +56,7 @@ pub use delivery::{
     write_long_reply_attachment,
 };
 pub use msgraph::{MsGraphAdapter, MsGraphConfig};
+pub use ntfy::{NtfyAdapter, NtfyConfig};
 pub use whatsapp::{WhatsAppAdapter, WhatsAppConfig};
 
 /// Crate semantic version string.

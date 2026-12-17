@@ -167,6 +167,10 @@ class HttpFaultConfig:
     serve_html_landing: bool = False
     handle_events_rpc: bool = False
     events_subscribe_error_code: int | None = None
+    # A stand-in connector's catalog (events/list, one page) and the argument values its account cannot read
+    # (events/poll answers Forbidden for them, the way a Slack bot outside a channel is refused).
+    events_catalog: list[dict[str, Any]] | None = None
+    events_forbidden_arguments: list[dict[str, Any]] = field(default_factory=list)
     hold_stale_401_count: int = 0
     stale_401_rejected: int = 0
     _stale_401_all_arrived: threading.Event | None = None
@@ -256,11 +260,24 @@ class _FaultASGIWrapper:
                 return False
             return False
 
-        if self._state.handle_events_rpc and rpc_method in ("events/list", "events/subscribe", "events/unsubscribe"):
+        if self._state.handle_events_rpc and rpc_method in ("events/list", "events/subscribe", "events/unsubscribe",
+                                                            "events/poll"):
             payload = json.loads(raw_body.decode("utf-8"))
             req_id = payload.get("id", 1)
             params = payload.get("params") or {}
             self._state.events_seen.append((rpc_method, params))
+            if rpc_method == "events/poll":
+                if params.get("arguments") in self._state.events_forbidden_arguments:
+                    error = {"code": -32024, "message": "not_in_channel"}
+                    await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "error": error})
+                else:
+                    result = {"events": [], "cursor": "poll-cur-1", "nextPollMs": 30000}
+                    await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "result": result})
+                return True
+            if rpc_method == "events/list" and self._state.events_catalog is not None:
+                await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id,
+                                                  "result": {"events": self._state.events_catalog}})
+                return True
             if rpc_method == "events/list":
                 if params.get("cursor") == "page-2":
                     res = {"events": [{"name": "pr.merged", "description": "PR merged"}]}

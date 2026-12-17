@@ -7,7 +7,12 @@ subscription is a dynamic webhook route (``webhook_subscriptions.json``) with an
 (server, event name, arguments); its grant and replay cursor live in ``mcp_event_subscriptions.json``.
 The gateway's webhook adapter receives the deliveries (``gateway/platforms/webhook_mcp_events.py``) and
 the server task keeps every route's subscription alive with :func:`run_refresh_loop`. Delivery modes
-``poll`` and ``push`` are not implemented.
+``poll`` and ``push`` are not implemented; ``events/poll`` is only sent as a side-effect-free access check
+(null cursor) before a subscription is armed.
+
+``list_event_types`` also names connected-event recipes (incoming mail, a channel message) found in the
+server's own catalog, each with its readiness, and ``subscribe_event`` runs the same checks before the user
+is asked to approve, so a trigger that cannot work is never armed.
 """
 
 import asyncio
@@ -38,6 +43,15 @@ _FORBIDDEN, _NOT_FOUND, _UNSUPPORTED, _INVALID_PARAMS = -32024, -32023, -32026, 
 _TERMINAL_REFRESH_CODES = frozenset({_FORBIDDEN, _NOT_FOUND, _UNSUPPORTED, _INVALID_PARAMS})
 _MAX_LIST_PAGES = 20
 _MAX_INSTRUCTIONS_CHARS = 2000
+_NO_CALLBACK = ("MCP events need the gateway's webhook listener reachable over HTTPS: set "
+                "platforms.webhook.extra.public_url in config.yaml and run the gateway.")
+# (recipe id, label, event-name pattern, argument names one of which the event's inputSchema must offer).
+# Matched against what the server actually lists, never assumed: a server without such an event gets none.
+_RECIPES = (
+    ("channel_message", "New message in a channel", re.compile(r"message|post", re.IGNORECASE),
+     ("channel", "channel_id")),
+    ("incoming_mail", "New email in a mailbox", re.compile(r"e-?mail|inbox|mail[._-]", re.IGNORECASE), ()),
+)
 _refresh_wakers: dict[str, set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]] = {}
 
 
@@ -301,7 +315,61 @@ def start_refresh_task(server) -> Optional[asyncio.Task]:
     return asyncio.create_task(run_refresh_loop(server)) if events_enabled(server._config) else None
 
 
-async def _list_event_types(session, args: dict, server_name: str) -> dict:
+def _delivery_modes(event: dict) -> list:
+    """The modes an event type advertises; a descriptor without the field predates it and was webhook-only."""
+    modes = event.get("delivery")
+    return [m for m in modes if isinstance(m, str)] if isinstance(modes, list) and modes else ["webhook"]
+
+
+def _schema(event: dict) -> tuple[dict, list]:
+    schema = event.get("inputSchema")
+    schema = schema if isinstance(schema, dict) else {}
+    props = schema.get("properties")
+    required = schema.get("required")
+    return (props if isinstance(props, dict) else {},
+            [r for r in required if isinstance(r, str)] if isinstance(required, list) else [])
+
+
+def _unsupported_reason(event: dict) -> Optional[str]:
+    modes = _delivery_modes(event)
+    if "webhook" in modes:
+        return None
+    return (f"'{event.get('name')}' is only delivered by {' / '.join(modes)}; Hermes receives MCP events "
+            "by webhook, so this event cannot be armed as a trigger yet.")
+
+
+def _match_recipe(event: dict) -> Optional[tuple[str, str]]:
+    name = event.get("name")
+    name = name if isinstance(name, str) else ""
+    props, _ = _schema(event)
+    for recipe, label, pattern, arg_names in _RECIPES:
+        if pattern.search(name) and (not arg_names or any(a in props for a in arg_names)):
+            return recipe, label
+    return None
+
+
+def _recipes(events: list, url_base: Optional[str]) -> tuple[list, list]:
+    """Recipes found in the server's catalog with their readiness, and the events Hermes cannot arm."""
+    recipes, unavailable = [], []
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        reason = _unsupported_reason(event)
+        if reason:
+            unavailable.append({"event": event.get("name"), "reason": reason})
+            continue
+        matched = _match_recipe(event)
+        if matched is None:
+            continue
+        entry = {"recipe": matched[0], "label": matched[1], "event": event.get("name"),
+                 "needs": _schema(event)[1], "ready": url_base is not None}
+        if url_base is None:
+            entry["blocked"] = _NO_CALLBACK
+        recipes.append(entry)
+    return recipes, unavailable
+
+
+async def _list_events(session) -> tuple[list, Optional[str]]:
     events, cursor, pages = [], None, 0
     while True:
         result = await _send(session, "events/list", {"cursor": cursor} if cursor else {})
@@ -309,25 +377,65 @@ async def _list_event_types(session, args: dict, server_name: str) -> dict:
         events.extend(result.get("events") or [])
         cursor = result.get("nextCursor")
         if not cursor or pages >= _MAX_LIST_PAGES:
-            break
+            return events, cursor
+
+
+async def _list_event_types(session, args: dict, server_name: str) -> dict:
+    events, cursor = await _list_events(session)
     routes = await asyncio.to_thread(_load_routes, server_name)
     states = await asyncio.to_thread(_load_state)
     subscribed = [{"name": r["mcp_event"]["name"], "arguments": r["mcp_event"]["arguments"],
                    "deliver": r.get("deliver", "log"), "refreshBefore": states.get(n, {}).get("refresh_before"),
                    **({"enabled": False} if r.get("enabled", True) is False else {})}
                   for n, r in routes.items()]
-    listed = {"events": events, "subscriptions": subscribed}
+    recipes, unavailable = _recipes(events, _callback_base())
+    listed = {"events": events, "subscriptions": subscribed, "recipes": recipes, "unavailable": unavailable}
     if cursor:
         listed["truncated"] = (f"The server has more than {_MAX_LIST_PAGES} pages of event types; "
                                f"these are the first {len(events)}.")
     return listed
 
 
+async def _check_arm_readiness(session, args: dict, server_name: str) -> dict:
+    """Checks a subscription must pass before the user is asked to approve it: the server offers the event
+    by webhook, the callback is HTTPS, required arguments are present, and (where the event can be polled)
+    the connected account can actually see events for these arguments: a null-cursor ``events/poll``
+    returns no events and moves nothing, but answers Forbidden for a channel or mailbox it cannot read."""
+    events, _ = await _list_events(session)
+    event = next((e for e in events if isinstance(e, dict) and e.get("name") == args["name"]), None)
+    if event is None:
+        offered = ", ".join(str(e.get("name")) for e in events if isinstance(e, dict)) or "none"
+        return {"error": f"MCP server '{server_name}' does not offer an event named '{args['name']}' "
+                         f"(it offers: {offered})."}
+    if reason := _unsupported_reason(event):
+        return {"error": reason}
+    if _callback_base() is None:
+        return {"error": _NO_CALLBACK}
+    arguments = args.get("arguments") or {}
+    missing = [key for key in _schema(event)[1] if key not in arguments]
+    if missing:
+        return {"error": f"'{args['name']}' needs these arguments: {', '.join(missing)} (required)."}
+    if "poll" in _delivery_modes(event):
+        try:
+            await _send(session, "events/poll", {"name": args["name"], "arguments": arguments, "cursor": None,
+                                                 "maxEvents": 1})
+        except Exception as exc:
+            error = _mcp_error(exc)
+            if error is None:
+                raise
+            if error["code"] == _FORBIDDEN:
+                return {"error": f"The account connected to '{server_name}' cannot see '{args['name']}' events "
+                                 f"for these arguments ({error['message']}). Invite it to the channel or "
+                                 "reconnect the account that owns the mailbox, then try again."}
+            if error["code"] == _INVALID_PARAMS:
+                return {"error": f"The server rejected these arguments: {error['message']}"}
+    return {"ready": True}
+
+
 async def _subscribe_event(session, args: dict, server_name: str) -> dict:
     url_base = _callback_base()
     if url_base is None:
-        return {"error": "MCP events need the gateway's webhook listener reachable over HTTPS: set "
-                         "platforms.webhook.extra.public_url in config.yaml and run the gateway."}
+        return {"error": _NO_CALLBACK}
     arguments = args.get("arguments") or {}
     route_name = _route_name(server_name, args["name"], arguments)
     existing = (await asyncio.to_thread(_load_routes, server_name)).get(route_name)
@@ -424,7 +532,8 @@ def _consent_error(server_name: str, args: dict) -> Optional[str]:
     return tool_error("The user did not approve this event subscription. Do not retry without explicit user direction.")
 
 
-def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, needs_consent: bool = False):
+def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, needs_consent: bool = False,
+                         precheck=None):
     """Like ``tools.mcp.handlers._make_utility_handler``, with ``name`` required and an optional consent gate."""
     def _factory(server_name: str, tool_timeout: float):
         def _handler(args: dict, **kwargs) -> str:
@@ -437,21 +546,32 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
                 return tool_error("Missing required parameter 'name'")
             if args.get("arguments") is not None and not isinstance(args["arguments"], dict):
                 return tool_error("'arguments' must be an object")
+
+            def _run(step):
+                async def _call():
+                    async with server._rpc_lock:
+                        _check_call_admission(server)
+                        result = await step(server.session, args, server_name)
+                    return json.dumps(result, ensure_ascii=False)
+                return _handlers._dispatch(
+                    server_name, server, op, _call, tool_timeout,
+                    (_handlers._handle_auth_error_and_retry, _handlers._handle_session_expired_and_retry),
+                    lambda exc: logger.error("MCP %s/%s failed: %s", server_name, label, exc))
+
             if needs_consent:
                 if invalid := _subscribe_args_error(args):
                     return tool_error(invalid)
+                if precheck is not None:
+                    checked = _run(precheck)
+                    try:
+                        ready = json.loads(checked).get("ready") is True
+                    except (ValueError, TypeError, AttributeError):
+                        ready = False
+                    if not ready:  # fail closed: an unreadable check never reaches the consent prompt
+                        return checked
                 if error := _consent_error(server_name, args):
                     return error
-
-            async def _call():
-                async with server._rpc_lock:
-                    _check_call_admission(server)
-                    result = await rpc(server.session, args, server_name)
-                return json.dumps(result, ensure_ascii=False)
-            return _handlers._dispatch(
-                server_name, server, op, _call, tool_timeout,
-                (_handlers._handle_auth_error_and_retry, _handlers._handle_session_expired_and_retry),
-                lambda exc: logger.error("MCP %s/%s failed: %s", server_name, label, exc))
+            return _run(rpc)
         return _handler
     return _factory
 
@@ -459,5 +579,5 @@ def _make_events_handler(op: str, label: str, rpc, *, needs_name: bool = True, n
 _make_list_event_types_handler = _make_events_handler(
     "events/list", "list_event_types", _list_event_types, needs_name=False)
 _make_subscribe_event_handler = _make_events_handler(
-    "events/subscribe", "subscribe_event", _subscribe_event, needs_consent=True)
+    "events/subscribe", "subscribe_event", _subscribe_event, needs_consent=True, precheck=_check_arm_readiness)
 _make_unsubscribe_event_handler = _make_events_handler("events/unsubscribe", "unsubscribe_event", _unsubscribe_event)

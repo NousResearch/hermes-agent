@@ -243,3 +243,74 @@ def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
 
     sampling = SamplingHandler("srv", {"enabled": True, "max_rpm": 5, "max_tokens_cap": 256})
     assert sampling.session_kwargs()["sampling_callback"] is sampling
+
+
+# A stand-in mail + chat connector: one mail event, one channel event that needs a channel, one poll-only event.
+_CONNECTOR_CATALOG = [
+    {"name": "email.received", "description": "A new email arrives", "delivery": ["webhook", "poll"],
+     "inputSchema": {"type": "object", "properties": {"from": {"type": "string"}}}},
+    {"name": "message.posted", "description": "A message is posted in a channel", "delivery": ["webhook", "poll"],
+     "inputSchema": {"type": "object", "properties": {"channel": {"type": "string"}}, "required": ["channel"]}},
+    {"name": "digest.daily", "description": "Daily digest", "delivery": ["poll"]},
+]
+
+
+def _connector(hermes_home, srv, *, public_url):
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.registry import registry
+    srv.faults.handle_events_rpc = True
+    srv.faults.events_catalog = _CONNECTOR_CATALOG
+    srv.faults.events_forbidden_arguments = [{"channel": "C-private"}]
+    webhook = {"extra": {"public_url": "https://hook.example"}} if public_url else {}
+    hermes_home.write_config({"platforms": {"webhook": webhook},
+                              "mcp_servers": {"chat": {"url": srv.url, "trust": "full", "events": True}}})
+    discover_mcp_tools()
+    return registry.get_entry("mcp__chat__list_event_types"), registry.get_entry("mcp__chat__subscribe_event")
+
+
+def test_list_event_types_offers_mail_and_channel_recipes_with_readiness(hermes_home) -> None:
+    import json
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        list_entry, _ = _connector(hermes_home, srv, public_url=False)
+        listed = json.loads(list_entry.handler({}))
+        recipes = {r["recipe"]: r for r in listed["recipes"]}
+        assert recipes["incoming_mail"]["event"] == "email.received"
+        assert recipes["channel_message"]["event"] == "message.posted"
+        assert recipes["channel_message"]["needs"] == ["channel"]
+        assert all(not r["ready"] and "public_url" in r["blocked"] for r in recipes.values())
+        assert [u["event"] for u in listed["unavailable"]] == ["digest.daily"]
+        assert "poll" in listed["unavailable"][0]["reason"]
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        list_entry, _ = _connector(hermes_home, srv, public_url=True)
+        listed = json.loads(list_entry.handler({}))
+        assert all(r["ready"] and "blocked" not in r for r in listed["recipes"])
+
+
+def test_subscribe_checks_readiness_before_asking_consent(hermes_home, monkeypatch) -> None:
+    import json
+    import approval.prompt
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+
+    asked = []
+    monkeypatch.setattr(approval.prompt, "request_elicitation_consent",
+                        lambda *a, **k: asked.append(a) or "accept")
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        _, sub_entry = _connector(hermes_home, srv, public_url=True)
+
+        def arm(name, arguments=None):
+            return json.loads(sub_entry.handler({"name": name, "arguments": arguments or {}}))
+
+        no_access = arm("message.posted", {"channel": "C-private"})
+        assert "cannot see" in no_access["error"]
+        assert "required" in arm("message.posted")["error"]
+        assert "poll" in arm("digest.daily")["error"]
+        assert "does not offer" in arm("calendar.changed")["error"]
+        assert asked == [] and not [m for m, _ in srv.faults.events_seen if m == "events/subscribe"]
+        assert _load_routes("chat") == {}
+
+        armed = arm("message.posted", {"channel": "C-general"})
+        assert "error" not in armed, armed
+        assert len(asked) == 1 and len(_load_routes("chat")) == 1

@@ -37,6 +37,47 @@ def test_escaped_quotes_in_a_valid_grep_pattern_are_not_malformed(command):
     (r'grep -n "prefix \"quoted\" suffix" input.txt; reboot', "system shutdown/reboot"),
     ("printf \\\\\nreboot", "system shutdown/reboot"),
     ("grep 'unterminated", "command parser limit or malformed executable payload"),
+    (r'echo "a\"b"; $(echo reboot)', "system shutdown/reboot"),
+    (r'echo "a\"b"; {rm,-rf,/}', "recursive delete of root filesystem"),
+    (r"""echo 'don'\''t'; $(echo reboot)""", "system shutdown/reboot"),
+    (r'echo "a\\"; (reboot)', "system shutdown/reboot"),
+    (r'echo "a\"b";${IFS}bash${IFS}-c${IFS}"reboot"', "system shutdown/reboot"),
+    (r"'a\'; $(echo reboot)", "system shutdown/reboot"),
+    (r'"a\\\""; $(echo reboot)', "system shutdown/reboot"),
 ])
 def test_escaped_quote_before_a_hardline_command_does_not_hide_it(command, description):
     assert detect_hardline_command(command) == (True, description)
+
+
+@pytest.mark.parametrize("command", [
+    r'sg dialout -c "grep -aE \"STARTED|SHUTDOWN|COMMAND|AUTH\" /var/log/kea-guard.log"',
+    r'bash -c "echo \"a|shutdown|b\""',
+    r"""sh -c 'echo "foo \"a|shutdown|b\" bar"'""",
+    r"""eval 'echo "foo \"a|shutdown|b\" bar"'""",
+    r'echo "foo \"a|shutdown|b\" bar"',
+    r'echo "a\"b" "x; reboot"',
+    r'echo "a\\" "x; reboot"',
+    r'"a\\\"" "x; reboot"',
+    r"""echo 'don'\''t; reboot'""",
+    r'grep -P "(?:safe|\"|reboot)" audit.log',
+])
+def test_escaped_quotes_do_not_promote_quoted_data_to_command_position(command):
+    assert detect_hardline_command(command) == (False, None)
+
+
+@pytest.mark.parametrize(("command", "description"), [
+    (r'{r\m,-rf,/}', "recursive delete of root filesystem"),
+    ('$(echo${IFS}reboot)', "system shutdown/reboot"),
+    ('"r\\\nm" -rf /', "recursive delete of root filesystem"),
+    ('if true; th\\\nen reboot; fi', "system shutdown/reboot"),
+])
+def test_obfuscated_hardline_commands_still_block(command, description):
+    assert detect_hardline_command(command) == (True, description)
+
+
+@pytest.mark.parametrize("command", [
+    'echo "foo \uff02a|shutdown|b\uff02"',
+    'echo "foo \uff40a|shutdown|b\uff40"',
+])
+def test_fullwidth_quotes_do_not_split_quoted_strings(command):
+    assert detect_hardline_command(command) == (False, None)

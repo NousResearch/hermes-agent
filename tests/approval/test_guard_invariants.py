@@ -62,7 +62,7 @@ COMMANDS = {
     "user_deny": "npm publish --tag next",  # no detector flags it; only the operator's rule forbids it
     "sudo_stdin": "echo pw | sudo -S apt-get update",
     "remote_write": "git push origin main",
-    "unread": "\n".join([_GREP] * 4),  # runs the (test-sized) hardline scan out of budget
+    "unread": "\n".join([_GREP] * 8),  # runs the (test-sized) hardline scan out of budget
 }
 DENY_RULES = ["npm publish*"]
 

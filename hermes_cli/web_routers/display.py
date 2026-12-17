@@ -119,29 +119,112 @@ def _signed_out(ws: WebSocket, info: dict) -> bool:
 async def _open_rfb(profile_home: Path):
     """``(reader, writer, relay)`` for THIS profile's Xvnc. Gateway-hosted screen: its unix socket. Screen inside
     the terminal backend: a ``docker exec`` / ``ssh`` relay whose stdio IS the RFB stream (``relay`` is that
-    Popen; None for a socket). Raises OSError when nothing is running."""
+    Popen; None for a socket). Raises OSError when nothing is running.
+
+    The profile's TERMINAL SCOPE must be bound while this runs. The terminal
+    settings are read from ``TERMINAL_*`` env vars, and the config->env bridge
+    is deliberately a no-op under a ``HERMES_HOME`` override (the gateway
+    serving a secondary profile), so without a scope the gateway sees
+    ``TERMINAL_ENV=local``: placement resolved to the gateway host, the
+    sandbox was never found, and ``open_rfb_stream()`` raised — the websocket
+    died with 1006 and the pane showed a BLACK SCREEN for a screen that was
+    running perfectly. Binding the profile's scope resolves the real backend.
+    """
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from terminal_backends.terminal_scope import install_and_reset_profile_terminal_scope
     from bots.desktop import runtime as _bd_runtime
     token = set_hermes_home_override(profile_home)
     try:
-        if _bd_runtime.sandbox_screen_running():
-            relay = _bd_runtime.open_rfb_stream()
-        else:
-            sock = profile_home / "bot-desktop" / "rfb.sock"
-            if not sock.exists():
-                raise OSError("rfb.sock missing")
-            reader, writer = await asyncio.open_unix_connection(str(sock))
-            return reader, writer, None
+        with install_and_reset_profile_terminal_scope(profile_home):
+            if _bd_runtime.sandbox_screen_running():
+                relay = _bd_runtime.open_rfb_stream()
+            else:
+                sock = profile_home / "bot-desktop" / "rfb.sock"
+                if not sock.exists():
+                    raise OSError("rfb.sock missing")
+                reader, writer = await asyncio.open_unix_connection(str(sock))
+                return reader, writer, None
     finally:
         reset_hermes_home_override(token)
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
-    await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), relay.stdout)
-    # StreamReaderProtocol (not the bare FlowControlMixin) so ``writer.wait_closed()`` in the bridge's teardown has
-    # a close waiter to await; on the bare mixin it raises NotImplementedError.
-    w_transport, w_protocol = await loop.connect_write_pipe(lambda: asyncio.StreamReaderProtocol(asyncio.StreamReader()), relay.stdin)
-    writer = asyncio.StreamWriter(w_transport, w_protocol, None, loop)
+    reader, writer = _pipe_to_streams(relay)
     return reader, writer, relay
+
+
+def _pipe_to_streams(relay):
+    """``(reader, writer)`` over a subprocess's stdin/stdout as asyncio streams.
+
+    ``loop.connect_read_pipe`` is the natural way to do this, but it is POSIX
+    only: on Windows the Proactor loop cannot register a pipe handle with
+    IOCP (``OSError: [WinError 87] The parameter is incorrect``), so the
+    transport dies and the viewer gets an empty — BLACK — screen even though
+    Xvnc is running and serving pixels.
+
+    A reader thread plus an ``asyncio.Queue`` is portable: the thread blocks on
+    the pipe and hands bytes over, so the event loop only ever awaits a queue.
+    The writer side uses ``run_in_executor`` for the same reason — writing to a
+    pipe handle from the loop is not portable either.
+    """
+    import queue
+    import threading
+
+    loop = asyncio.get_running_loop()
+    q: "queue.Queue[bytes | None]" = queue.Queue()
+    _eof = None  # the queue carries bytes; None is the end-of-stream sentinel
+
+    def _pump() -> None:
+        try:
+            while True:
+                # read1(), NOT read(n): BufferedReader.read(n) blocks until it has n
+                # bytes or EOF, and an RFB stream trickles in small frames, so read()
+                # would stall the first handshake until the timeout.
+                data = relay.stdout.read1(65536)
+                if not data:
+                    break
+                q.put(data)
+        except Exception:
+            pass
+        finally:
+            q.put(_eof)
+
+    threading.Thread(target=_pump, name="rfb-reader", daemon=True).start()
+
+    class _Reader:
+        """``read(n)`` over the reader thread's queue."""
+
+        def __init__(self) -> None:
+            self._eof = False
+
+        async def read(self, n: int = -1) -> bytes:
+            if self._eof:
+                return b""
+            item = await loop.run_in_executor(None, q.get)
+            if item is None:
+                self._eof = True
+                return b""
+            return item
+
+    class _Writer:
+        """``write``/``drain``/``close``/``wait_closed`` over the pipe's stdin."""
+
+        def __init__(self) -> None:
+            self._closed = False
+
+        async def write(self, data: bytes) -> None:
+            if self._closed:
+                return
+            await loop.run_in_executor(None, relay.stdin.write, data)
+
+        async def drain(self) -> None:
+            return None
+
+        def close(self) -> None:
+            self._closed = True
+
+        async def wait_closed(self) -> None:
+            return None
+
+    return _Reader(), _Writer()
 
 
 async def _bridge(ws: WebSocket, info: dict) -> None:
@@ -159,6 +242,14 @@ async def _bridge(ws: WebSocket, info: dict) -> None:
     except OSError as exc:
         _log.warning("display ws: cannot reach RFB endpoint for %s: %s", profile_home, exc)
         await ws.close(code=_CLOSE_DESKTOP_GONE, reason="Bot Desktop is not running")
+        return
+    except RuntimeError as exc:
+        # A sandbox-hosted screen whose container the gateway cannot re-attach to
+        # raises RuntimeError, not OSError. Uncaught it killed the websocket with
+        # an abnormal 1006 close and the pane showed a BLACK SCREEN with no
+        # explanation; a close with a reason lets the renderer say what is wrong.
+        _log.warning("display ws: cannot open the RFB stream for %s: %s", profile_home, exc)
+        await ws.close(code=_CLOSE_DESKTOP_GONE, reason="Bot Desktop screen is not running")
         return
 
     loop = asyncio.get_running_loop()

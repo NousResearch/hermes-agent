@@ -321,13 +321,35 @@ _ALLOC_LOCK = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") 
 
 @contextlib.contextmanager
 def _flocked(path: Path):
-    import fcntl  # windows-footgun: ok — Linux-only runtime (is_supported_host gates start)
-    with open(path, "a+", encoding="utf-8") as fh:  # windows-footgun: ok — Linux-only runtime
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            yield fh
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    """Exclusive lock on ``path``, portable across every gateway OS.
+
+    The screen can live INSIDE the terminal backend's sandbox (docker / ssh), which
+    any gateway OS may host — a Windows gateway with a docker terminal runs the
+    screen on Linux while the gateway itself stays on Windows. So this lock cannot
+    assume POSIX ``fcntl``: ``is_supported_host()`` gates the on-host screen, not
+    this path. Windows takes the equivalent ``msvcrt`` byte-range lock.
+    """
+    with open(path, "a+", encoding="utf-8") as fh:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write("\0")  # a byte-range lock needs a byte to lock
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield fh
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl  # windows-footgun: ok — POSIX branch only
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield fh
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _pick_display() -> int:
@@ -613,9 +635,21 @@ def is_running() -> bool:
 
 
 def open_rfb_stream() -> subprocess.Popen:
-    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only)."""
+    """Popen whose stdin/stdout carry RFB bytes for a sandbox-hosted screen (``in_sandbox()`` only).
+
+    The screen's sandbox is usually created by a DIFFERENT process than the one
+    that bridges it to the viewer: ``hermes computer-use screen start`` runs in
+    its own CLI process, while the Desktop app's ``/api/display/ws`` bridge runs
+    inside the long-lived gateway. The gateway's terminal registry therefore does
+    not hold that sandbox, and ``_sandbox_env(create=False)`` returned None —
+    which raised here and, because the bridge only catches OSError, killed the
+    websocket with 1006: a BLACK SCREEN for a screen that was running fine.
+
+    ``_owned_sandbox_env()`` re-attaches to the container the marker names when
+    it is still alive, so the bridge finds the sandbox it must stream from.
+    """
     from bots.desktop import sandbox_host
-    env = _sandbox_env(create=False)
+    env = _owned_sandbox_env()
     if env is None:
         raise RuntimeError("the sandbox hosting this screen is not running")
     return sandbox_host.open_rfb_stream(env, _profile_name())

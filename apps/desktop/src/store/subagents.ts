@@ -2,6 +2,8 @@ import { atom } from 'nanostores'
 
 import { capitalize } from '@/lib/text'
 
+import { clearSubagentPhases, phaseFields, recordSubagentPhase } from './subagent-phases'
+
 export type SubagentStatus = 'completed' | 'failed' | 'interrupted' | 'queued' | 'running'
 export type SubagentStreamKind = 'progress' | 'summary' | 'thinking' | 'tool'
 
@@ -21,6 +23,10 @@ export interface SubagentProgress {
   /** Batch (delegation) id — exact grouping key for one fan-out's workers,
    *  so concurrent/nested batches never merge into one group. */
   delegationId?: string
+  /** Optional fan-out phase label and how many of the call's tasks share it
+   *  (across delivery groups); counted in `./subagent-phases`. */
+  phase?: string
+  phaseCount?: number
   model?: string
   status: SubagentStatus
   taskCount: number
@@ -222,6 +228,7 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     goal: str(payload.goal) || prev?.goal || 'Subagent',
     sessionId: str(payload.child_session_id) || prev?.sessionId,
     delegationId: str(payload.delegation_id) || prev?.delegationId,
+    ...phaseFields(payload, prev),
     model: str(payload.model) || prev?.model,
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
@@ -281,6 +288,8 @@ export function reconcileSubagentSnapshot(
       projected.stream = [{ at: projected.updatedAt, kind: 'tool', text: formatTool(str(payload.last_tool)) }]
     }
 
+    recordSubagentPhase(sid, projected)
+
     if (index < 0) {
       next.push(projected)
     } else {
@@ -327,6 +336,7 @@ export function clearSessionSubagents(sid: string) {
 
   const { [sid]: _drop, ...rest } = map
   $subagentsBySession.set(rest)
+  clearSubagentPhases(sid)
 }
 
 /**
@@ -392,6 +402,7 @@ export function upsertSubagent(sid: string, payload: SubagentPayload, createIfMi
   }
 
   const next = toProgress(payload, prev, eventType)
+  recordSubagentPhase(sid, next)
   const nextList = idx >= 0 ? list.map(item => (item.id === id ? next : item)) : [...list, next]
 
   setSessionSubagents(sid, list, nextList)

@@ -3816,6 +3816,8 @@ export const zhOverrides = {
     goalPaused: '目标已暂停',
     goalWaiting: '目标等待中',
     subagents: count => `${count} 个子代理`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · 已完成 ${settled}/${expected} · 运行中 ${running} · 等待中 ${waiting}`,
     todos: (done, total) => `任务 ${done}/${total}`,
     previousTodos: (done, total) => `以往任务 ${done}/${total}`,
     running: '运行中',

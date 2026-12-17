@@ -730,6 +730,9 @@ class SubagentEventPayload(Payload):
     summary: str | None = None
     duration_seconds: float | None = None
     tool_preview: str | None = None
+    #: The task's optional ``phase`` label and how many of the call's tasks share it (across delivery groups).
+    phase: str | None = None
+    phase_count: int | None = None
 
 
 for _name, _doc in (

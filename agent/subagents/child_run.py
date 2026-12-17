@@ -513,6 +513,7 @@ def _register_child(
     # polls never rescan prompts or run Path.resolve() while holding the registry lock.
     goal_preview = _preview_goal(goal)
     owner_profile_home = _derive_owner_profile_home(child, parent_agent, owner_session_record)
+    phase_identity = getattr(child, "_delegate_phase", None)
     _register_subagent({
         "subagent_id": _subagent_id,
         "parent_id": _str_or_none(getattr(child, "_parent_subagent_id", None)),
@@ -520,6 +521,8 @@ def _register_child(
         "goal": goal,
         "goal_preview": goal_preview,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
+        # The call's phase label and size, so a reconnecting roster can re-count it (``spawn._phase_identities``).
+        **(phase_identity if isinstance(phase_identity, dict) else {}),
         "model": _str_or_none(getattr(child, "model", None)),
         "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the

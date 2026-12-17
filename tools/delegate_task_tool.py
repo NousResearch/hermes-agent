@@ -100,7 +100,7 @@ def _build_dynamic_schema_overrides() -> dict:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:
         tasks["items"] = {**tasks["items"], "properties": {
-            k: v for k, v in tasks["items"]["properties"].items() if k != "group"
+            k: v for k, v in tasks["items"]["properties"].items() if k not in _DELIVERY_ONLY_TASK_PARAMS
         }}
 
     # The active delegation provider's per-task parameters and guidance (delegation.backend; none for the
@@ -173,6 +173,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "them finish; a task with its own group returns alone when it finishes. Does not order "
                             "execution; if B needs A's output, dispatch B after A returns.",
                         ),
+                        "phase": _p("string", "Optional progress label shared across groups; changes no delivery."),
                     },
                     "required": ["goal"],
                 },
@@ -207,6 +208,9 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
 
 
 _LIVE_CONTROL_PARAMS = frozenset({"action", "subagent_id", "message"})
+# Per-task fields that only mean something when a call's results return as several messages
+# (delegation.independent_completions): unadvertised otherwise, still accepted by the handler.
+_DELIVERY_ONLY_TASK_PARAMS = frozenset({"group", "phase"})
 
 
 def oneshot_delegate_function(function: dict) -> dict:
@@ -221,7 +225,7 @@ def oneshot_delegate_function(function: dict) -> dict:
     properties = {k: v for k, v in params["properties"].items() if k not in _LIVE_CONTROL_PARAMS}
     items = properties["tasks"]["items"]
     properties["tasks"] = {**properties["tasks"], "items": {
-        **items, "properties": {k: v for k, v in items["properties"].items() if k != "group"},
+        **items, "properties": {k: v for k, v in items["properties"].items() if k not in _DELIVERY_ONLY_TASK_PARAMS},
         "required": [k for k in items["required"] if k != "group"],
     }}
     return {**function, "description": description, "parameters": {**params, "properties": properties}}

@@ -4382,6 +4382,8 @@ export const frOverrides = {
     goalPaused: 'Objectif en pause',
     goalWaiting: 'Objectif en attente',
     subagents: count => `${count} sous-agent${count === 1 ? '' : 's'}`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · ${settled}/${expected} terminés · ${running} en cours · ${waiting} en attente`,
     todos: (done, total) => `Tâches ${done}/${total}`,
     previousTodos: (done, total) => `Tâches précédentes ${done}/${total}`,
     running: 'En cours',

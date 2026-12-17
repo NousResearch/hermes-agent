@@ -255,6 +255,8 @@ export const arChat = {
     goalPaused: 'الهدف متوقف مؤقتًا',
     goalWaiting: 'الهدف قيد الانتظار',
     subagents: count => `${count} ${count === 1 ? 'وكيل فرعي' : 'وكيل فرعي'}`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · اكتمل ${settled}/${expected} · قيد التشغيل ${running} · في الانتظار ${waiting}`,
     todos: (done, total) => `المهام ${done}/${total}`,
     previousTodos: (done, total) => `المهام السابقة ${done}/${total}`,
     running: 'قيد التشغيل',

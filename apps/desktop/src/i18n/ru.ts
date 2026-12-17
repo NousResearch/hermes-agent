@@ -3172,6 +3172,8 @@ export const ruOverrides = {
     goalPaused: 'Цель на паузе',
     goalWaiting: 'Цель ожидает',
     subagents: count => `${count} ${RU_PLURAL(count, 'субагент', 'субагента', 'субагентов')}`,
+    phaseProgress: (label, settled, expected, running, waiting) =>
+      `${label} · готово ${settled}/${expected} · выполняется ${running} · ожидает ${waiting}`,
     todos: (done, total) => `Задачи ${done}/${total}`,
     previousTodos: (done, total) => `Прошлые задачи ${done}/${total}`,
     running: 'Выполняется',

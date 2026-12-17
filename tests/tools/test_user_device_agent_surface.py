@@ -32,6 +32,16 @@ def test_device_parameter_is_per_agent_and_never_touches_the_cached_definitions(
     assert all("device" not in (t["function"]["parameters"].get("properties") or {}) for t in without.tools)
 
 
+def test_device_guidance_does_not_infer_the_chat_client_from_the_computer():
+    from agent.user_device_prompt import agent_user_device_block
+
+    agent, _ = _agent(DEVICE)
+    prompt = agent_user_device_block(agent)
+    description = _props(agent.tools, "terminal")["device"]["description"]
+    assert DEVICE["hostname"] in prompt and DEVICE["os_version"] in description
+    assert "Hermes Desktop" not in prompt and "Hermes Desktop" not in description
+
+
 def test_stored_prompt_is_reused_only_for_the_same_device():
     """The resume decision: a stored prompt written for this device is kept (an Ask/Always change too);
     turning the setting on or off, or another computer, rebuilds it."""

@@ -15,6 +15,8 @@ import json
 import logging
 import math
 import os
+import re
+import sys
 import time
 from contextlib import closing
 from functools import lru_cache
@@ -63,9 +65,54 @@ def _proc_fields(path: str, wanted: dict[str, str]) -> dict[str, int]:
     return found
 
 
+def _darwin_rss_kib() -> Optional[int]:
+    """Own RSS in KiB via ``resource.getrusage`` — ``ru_maxrss`` is bytes on macOS (KiB on
+    Linux, where :func:`sample_memory` reads ``/proc`` instead and never calls this). Lazy
+    import: ``resource`` does not exist on Windows and this is only reached on darwin."""
+    try:
+        import resource
+
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    except (ImportError, OSError, ValueError):
+        return None
+    return rss // 1024 if isinstance(rss, int) and not isinstance(rss, bool) and rss > 0 else None
+
+
+def _darwin_memory_totals_kib() -> dict[str, int]:
+    """``{mem_total_kib, mem_available_kib}`` on macOS via the same ``sysctl``/``vm_stat`` probe
+    ``hermes_cli.local_runtime.hardware`` already uses for the local-model budget (one source of
+    truth for "how much RAM is free" instead of a second parser); ``{}`` if either call fails."""
+    try:
+        import subprocess
+
+        from hermes_cli.local_runtime.hardware import _ram_bytes
+
+        total, available = _ram_bytes()
+    except (ImportError, OSError, ValueError, subprocess.SubprocessError):
+        return {}
+    if not isinstance(total, int) or total <= 0:
+        return {}
+    return {"mem_total_kib": total // 1024, "mem_available_kib": max(0, available) // 1024}
+
+
 def sample_memory() -> dict[str, Any]:
-    """Cheap /proc snapshot (KiB): own RSS + MemTotal/MemAvailable + swap used.  Linux-only
-    (``{}`` elsewhere), never raises; the 30s heartbeat embeds it so OOM cycles are classifiable."""
+    """Cheap snapshot (KiB): own RSS + MemTotal/MemAvailable + swap used.
+
+    Linux reads ``/proc`` (no subprocess). macOS (the fleet's actual host OS) has no ``/proc``,
+    so ``_proc_fields`` always failed there and this returned ``{}`` — meaning the 30s heartbeat
+    never carried a memory sample on this fleet at all, independent of any caller bug (the gap
+    behind 5 ``gateway.previous_unclean_exit`` ledger entries with ``last_heartbeat_mem=None``,
+    t_a6746309). macOS now samples RSS via ``resource.getrusage`` and system totals via
+    ``sysctl``/``vm_stat`` (two cheap subprocess calls once per 30s heartbeat — negligible next to
+    the heartbeat's own I/O). Other platforms (Windows) still get ``{}``: no OOM classification
+    there yet. Never raises; the heartbeat embeds this so OOM cycles are classifiable."""
+    if sys.platform == "darwin":
+        sample: dict[str, Any] = {}
+        rss = _darwin_rss_kib()
+        if rss is not None:
+            sample["rss_kib"] = rss
+        sample.update(_darwin_memory_totals_kib())
+        return sample
     sample = _proc_fields("/proc/self/status", {"VmRSS": "rss_kib"})
     mem = _proc_fields("/proc/meminfo", {"MemTotal": "mem_total_kib", "MemAvailable": "mem_available_kib",
                                          "SwapTotal": "SwapTotal", "SwapFree": "SwapFree"})
@@ -202,6 +249,93 @@ def _oom_kill_scope(prior: Any) -> Optional[str]:
     return None
 
 
+# macOS spindump/Microstackshots crash reports (``.diag``), system-wide (root-owned) and
+# per-user. A stuck heartbeat thread can keep a dying gateway writing for a while after its last
+# heartbeat (Dec 17 case: ~29 more minutes, t_7633be88) before the kernel actually reclaims it, so
+# the window extends generously PAST ``last_heartbeat_at`` rather than stopping there.
+_DISK_WRITE_STORM_WINDOW_S = 3600.0
+# The report's own write activity usually trails the LAST successful heartbeat write slightly
+# (sampling/flush lag), so a report ending a little before last_heartbeat_at is still the same
+# death, not a different, older incident.
+_DISK_WRITE_STORM_PRE_MARGIN_S = 300.0
+
+
+def _diag_reports_dirs() -> tuple[Path, Path]:
+    """System-wide and per-user macOS crash-report directories, resolved at call time
+    (``Path.home()`` must not be frozen into a module constant — HX005 — or every profile reads
+    the launch profile's home)."""
+    return Path("/Library/Logs/DiagnosticReports"), Path.home() / "Library" / "Logs" / "DiagnosticReports"
+
+
+def _parse_diag_disk_write_storm(text: str, pid: int) -> Optional[dict[str, Any]]:
+    """``{"writes_mb": float, "duration_s": float, "end_time": datetime}`` from a macOS
+    ``Event: disk writes`` ``.diag`` report body for *pid*, else ``None`` — wrong event kind,
+    wrong PID, or a field the current report format doesn't have. The format is undocumented
+    (reverse-engineered from live reports under t_7633be88); never raises, so a future format
+    drift degrades to "no correlation found", not a crash."""
+    try:
+        if not re.search(r"^Event:\s*disk writes\s*$", text, re.MULTILINE):
+            return None
+        pid_m = re.search(r"^PID:\s*(\d+)\s*$", text, re.MULTILINE)
+        if pid_m is None or int(pid_m.group(1)) != pid:
+            return None
+        end_m = re.search(r"^End time:\s*(.+?)\s*$", text, re.MULTILINE)
+        writes_m = re.search(r"^Writes caused:\s*([\d.]+)\s*MB", text, re.MULTILINE)
+        duration_m = re.search(r"^Writes duration:\s*([\d.]+)s", text, re.MULTILINE)
+        if end_m is None or writes_m is None or duration_m is None:
+            return None
+        end_time = datetime.strptime(end_m.group(1), "%Y-%m-%d %H:%M:%S.%f %z")
+    except (ValueError, TypeError):
+        return None
+    return {"writes_mb": float(writes_m.group(1)), "duration_s": float(duration_m.group(1)), "end_time": end_time}
+
+
+def _disk_write_storm(prior_pid: Any, last_heartbeat_at: Any) -> Optional[dict[str, Any]]:
+    """``{"writes_mb", "duration_s", "report_end_at"}`` from a macOS disk-write-storm report
+    (``Event: disk writes``) for ``prior_pid`` whose end time falls within
+    ``_DISK_WRITE_STORM_WINDOW_S`` after the last proven heartbeat — the Dec-17 root cause
+    (t_7633be88): a stuck/blocked heartbeat thread kept writing (sqlite WAL ``pwrite``, then raw
+    ``_io_FileIO.write``/``fsync``) for ~29 more minutes after its final heartbeat, well past when
+    the sentinel is declared unclean. ``None`` off Darwin, without a parseable ``prior_pid`` /
+    ``last_heartbeat_at``, or when no report's end time falls in the window. Scans a handful of
+    small text files (these directories hold a few dozen reports at most) — never raises."""
+    if sys.platform != "darwin":
+        return None
+    try:
+        pid = int(prior_pid)
+    except (TypeError, ValueError):
+        return None
+    from gateway.memory_status import _parse_iso
+
+    heartbeat_lost_at = _parse_iso(last_heartbeat_at)
+    if heartbeat_lost_at is None:
+        return None
+    window_end = heartbeat_lost_at.timestamp() + _DISK_WRITE_STORM_WINDOW_S
+    best: Optional[dict[str, Any]] = None
+    for directory in _diag_reports_dirs():
+        try:
+            candidates = list(directory.glob("python3*.diag"))
+        except OSError:
+            continue
+        for path in candidates:
+            try:
+                text = path.read_text(encoding="utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            found = _parse_diag_disk_write_storm(text, pid)
+            if found is None:
+                continue
+            end_ts = found["end_time"].timestamp()
+            if not (heartbeat_lost_at.timestamp() - _DISK_WRITE_STORM_PRE_MARGIN_S <= end_ts <= window_end):
+                continue
+            if best is None or found["writes_mb"] > best["writes_mb"]:
+                best = found
+    if best is None:
+        return None
+    return {"writes_mb": best["writes_mb"], "duration_s": best["duration_s"],
+            "report_end_at": best["end_time"].isoformat()}
+
+
 def _read_json(path: Path) -> Optional[dict[str, Any]]:
     try:
         data = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -322,6 +456,11 @@ def _unclean_exit_evidence(sentinel: Optional[dict[str, Any]], home: Optional[Pa
             evidence["oom_kill_seen"], evidence["oom_kill_scope"] = True, scope
     except Exception:
         logger.debug("OOM-kill enrichment failed", exc_info=True)
+    try:  # optional enrichment: a failure here must never cost the unclean-exit verdict
+        if storm := _disk_write_storm(evidence.get("prior_pid"), evidence.get("last_heartbeat_at")):
+            evidence["disk_write_storm"] = storm
+    except Exception:
+        logger.debug("Disk-write-storm enrichment failed", exc_info=True)
     return evidence
 
 
@@ -397,10 +536,10 @@ def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defe
         "Previous gateway life (pid=%s, started_at=%s) exited UNCLEANLY (no exit path ran — SIGKILL / OOM / "
         "VM death, or a process kill issued by the agent or one of its descendants, e.g. a pkill/taskkill of "
         "the host interpreter image; see #113667). last_heartbeat_at=%s last_mem=%s suspected_oom=%s "
-        "oom_kill_seen=%s oom_kill_scope=%s",
+        "oom_kill_seen=%s oom_kill_scope=%s disk_write_storm=%s",
         evidence.get("prior_pid"), evidence.get("prior_started_at"), evidence.get("last_heartbeat_at"),
         evidence.get("last_heartbeat_mem"), evidence.get("suspected_oom", False),
-        evidence.get("oom_kill_seen", False), evidence.get("oom_kill_scope"),
+        evidence.get("oom_kill_seen", False), evidence.get("oom_kill_scope"), evidence.get("disk_write_storm"),
     )
 
 

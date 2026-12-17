@@ -75,6 +75,17 @@ def test_sample_memory_has_expected_keys_on_linux() -> None:
     assert "mem_available_kib" in sample
 
 
+@pytest.mark.platforms("macos")  # no /proc; sampled via resource.getrusage + sysctl/vm_stat
+def test_sample_memory_has_expected_keys_on_macos() -> None:
+    """Regression for t_a6746309: /proc is Linux-only, so on the fleet's actual host OS this
+    returned {} and the 30s heartbeat never carried a memory sample — the "last_mem is always
+    None" gap behind 5 previous_unclean_exit ledger entries."""
+    sample = sample_memory()
+    assert sample.get("rss_kib", 0) > 0
+    assert sample.get("mem_total_kib", 0) > 0
+    assert "mem_available_kib" in sample
+
+
 # ---------------------------------------------------------------------------
 # First boot / clean lifecycle
 # ---------------------------------------------------------------------------

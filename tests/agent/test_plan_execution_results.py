@@ -35,6 +35,16 @@ def _setup(tmp_path, monkeypatch, spawn, ledger=None, subagents=None):
     return ctx
 
 
+@pytest.mark.parametrize("evidence", [True, 1, ["pytest"], {"ok": True}, None])
+def test_unvalidated_executor_output_never_coerces_non_text_evidence(tmp_path, monkeypatch, evidence):
+    summary = json.dumps({"requirements": [{"id": "R1", "status": "done", "evidence": evidence}]})
+    ctx = _setup(tmp_path, monkeypatch, lambda **_: {"results": [_entry(summary=summary)]})
+    run_execute_command(ctx, "accept")
+    record = load_record("s1")
+    assert record is not None and not record.claims
+    assert "did not match the claim format" in run_execute_command(ctx, "status")
+
+
 def test_inline_result_with_transcript_id_is_absorbed_at_accept(tmp_path, monkeypatch):
     # The sync fallback (no async delivery / pool at capacity) returns the joined result AND the transcript id.
     inline = {"results": [_entry()], "total_duration_seconds": 4.2, "delegation_id": "live-abc",

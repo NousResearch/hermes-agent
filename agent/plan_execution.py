@@ -417,7 +417,7 @@ def _validated_claims(requirements: list[dict[str, str]],
         status = str(claim.get("status") or "")
         status = status if status in _CLAIM_STATUSES and claim_id not in claims else "invalid"
         claims[claim_id] = {"id": claim_id, "digest": requirement["digest"], "text": requirement["text"],
-                            "status": status, "evidence": str(claim.get("evidence") or "").strip()}
+                            "status": status, "evidence": claim.get("evidence", "").strip()}
     return list(claims.values()), ignored
 
 
@@ -431,8 +431,19 @@ def _claims_from_summary(summary: Any) -> Optional[list[Mapping[str, Any]]]:
         data = json.loads(fenced.group(1) if fenced else text)
     except ValueError:
         return None
-    items = data.get("requirements") if isinstance(data, Mapping) else None
-    return [c for c in items if isinstance(c, Mapping)] if isinstance(items, list) else None
+    # Resumed children may lack a schema verdict. Check CLAIM_SCHEMA's shape even
+    # without jsonschema installed; unknown status strings are flagged per row.
+    if not isinstance(data, dict) or not isinstance(data.get("summary", ""), str):
+        return None
+    items = data.get("requirements")
+    if not isinstance(items, list):
+        return None
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("id"), str):
+            return None
+        if not isinstance(item.get("status"), str) or not isinstance(item.get("evidence", ""), str):
+            return None
+    return items
 
 
 def _claim_label(claim: Mapping[str, str]) -> str:

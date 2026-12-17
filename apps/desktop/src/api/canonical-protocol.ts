@@ -668,6 +668,12 @@ export class CanonicalDesktopProtocol {
     }
   }
 
+  /** A settle closes its prompt whatever generation the session reached since: behind the event
+   *  fence, a turn's late settle left its prompt cached, and its card unanswerable, for good. */
+  private closeSettledPrompt(type: string, profile: string, payload: Record<string, unknown>): void {
+    if (typeof payload.prompt_id === 'string' && type.endsWith('.settled')) { this.prompts.delete(canonicalSessionKey(payload.prompt_id, profile)) }
+  }
+
   event(event: { type: string; session_id?: string; profile?: string; execution_generation?: unknown; payload?: unknown }) {
     const payload = event.payload as Record<string, unknown> | undefined
 
@@ -678,9 +684,7 @@ export class CanonicalDesktopProtocol {
 
     if (Array.isArray(payload.pending)) { payload.pending_submissions = payload.pending.map(row => ({ ...row, user: row.text })) }
 
-    // A settle closes its prompt whatever generation the session reached since: behind the fence
-    // below, a turn's late settle left its prompt cached, and its card unanswerable, for good.
-    if (typeof payload.prompt_id === 'string' && event.type.endsWith('.settled')) { this.prompts.delete(canonicalSessionKey(payload.prompt_id, profile)) }
+    this.closeSettledPrompt(event.type, profile, payload)
 
     const generation = event.execution_generation ?? payload.execution_generation
 

@@ -1,0 +1,18 @@
+name: travel-fare-finder
+title: Travel Fare Finder
+repo: https://github.com/FuelMyAgent/travel-fare-finder
+sha: e6f9dc0265046a365c8383e3eb0f3d839882aefc
+version: "1.0.1"
+description: "Compare travel fares and plan trips from chat: train fares and timetables from Deutsche Bahn, SNCF, Trenitalia, Italo, National Rail and SJ; buses on FlixBus, Greyhound and Megabus with Amtrak times; flights on Google Flights and Momondo deals; the cheapest day over a range of dates; Hostelz hostels and Tripadvisor hotel ratings; restaurants on OpenTable, Tabelog and Tripadvisor; Eventbrite and Google events, AllTrails hikes; Open Charge Map EV chargers along a road trip; and GDACS disaster alerts for the destination, combined into one dated trip plan. Eight workflow skills (fare compare, flexible dates, stay finder, restaurant finder, activity finder, EV charging check, trip planner, cost estimate) drive twenty Actors on Apify's hosted MCP server (Streamable HTTP at https://mcp.apify.com). Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only, no local code. Disclosure — every tool call goes to Apify's hosted MCP server at mcp.apify.com and starts a pay-per-result run of an Actor published by the plugin's author (Apify user muhammadafzal), who is paid for each run; runs are billed to the user's own Apify account (about USD 0.001 to 0.0175 per result plus up to USD 0.10 per run; searches that find nothing normally charge only the start fee). Routes, dates, passenger counts, places and interests are sent to Apify; the Actors read public pages and APIs of the operators and sites and never sign in, and the results are kept in the user's Apify datasets. Find and compare only: the plugin never books, pays or sends names, contact, passport or payment details, every price shows when it was fetched, and reviewer and organizer names are kept out of answers. The skills name the Actors as the author's paid Actors, show the cost and wait for a yes before the first paid run. Apify sign-in is OAuth, which Hermes runs only for a server in the user's own config, so the README has the user add the same-name server with `hermes mcp add travel-data --auth oauth`; that entry replaces the package's own, so the user adds `trust: untrusted` to it to keep Hermes asking before each paid run. The tool set is served by the remote server at runtime and is not covered by the pinned sha. No telemetry. Independent tool, not affiliated with the rail, bus and flight operators, the sites it reads, GDACS or Apify. GDACS alerts are not travel advice."
+maintainer: FuelMyAgent
+tier: community
+category: tools
+docs_url: https://github.com/FuelMyAgent/travel-fare-finder#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

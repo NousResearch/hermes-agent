@@ -1396,6 +1396,24 @@ class TestSenderAuthentication(unittest.TestCase):
         )
         self.assertTrue(ok, reason)
 
+    def test_dkim_pass_aligned_header_i_authenticates(self):
+        # Gmail / Google Workspace stamps header.i=@domain without header.d;
+        # intra-domain mail without SPF must still authenticate on aligned DKIM.
+        ok, reason = self._verify(
+            "Admin <admin@example.com>",
+            [
+                "mx.ourserver.com; dkim=pass header.i=@example.com header.s=google header.b=AbC; "
+                "arc=pass (i=1); spf=none (google.com: admin@example.com does not designate permitted sender hosts)"
+            ],
+        )
+        self.assertTrue(ok, reason)
+        # Misaligned header.i must still be rejected.
+        ok_bad, _ = self._verify(
+            "Admin <admin@example.com>",
+            ["mx.ourserver.com; dkim=pass header.i=@evil.test header.s=google header.b=AbC"],
+        )
+        self.assertFalse(ok_bad)
+
     def test_spf_pass_misaligned_rejected(self):
         # SPF passes for the envelope domain, but it doesn't match From: domain.
         ok, reason = self._verify(

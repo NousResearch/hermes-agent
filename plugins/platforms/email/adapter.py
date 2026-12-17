@@ -94,7 +94,7 @@ _MISSING_AUTHSERV_HINT = (" Set EMAIL_AUTHSERV_ID (or platforms.email.authserv_i
 # One token of a clause: a property we read (``header.from=x``; the value may be or contain a quoted-string), or
 # any other whitespace-delimited token consumed whole, so text inside quotes or other values is never read as a prop.
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
-_AUTH_PROP_RE = re.compile(rf'(header\.from|header\.d|smtp\.mailfrom|smtp\.from|envelope-from)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
+_AUTH_PROP_RE = re.compile(rf'(header\.from|header\.d|header\.i|smtp\.mailfrom|smtp\.from|envelope-from)\s*=\s*((?:{_QUOTED}|[^\s";])+)'
                            rf'|(?:{_QUOTED}|[^\s"])+', re.IGNORECASE)
 
 
@@ -418,8 +418,8 @@ def _verify_sender_authentication(msg: email_lib.message.Message, from_addr: str
     if len(results["spf"]) == 1 and (spf := results["spf"][0])[0] == "pass" and aligned(
             spf[1], ("smtp.mailfrom", "smtp.from", "envelope-from")):
         return True, "spf=pass aligned"
-    # several dkim clauses are normal (one per signature): any single pass whose own header.d aligns is enough
-    if any(r == "pass" and aligned(props, ("header.d",) if any(p == "header.d" for p, _ in props) else ("header.from",))
+    # several dkim clauses are normal (one per signature): any single pass whose own header.d/header.i aligns is enough
+    if any(r == "pass" and aligned(props, ("header.d", "header.i") if any(p in ("header.d", "header.i") for p, _ in props) else ("header.from",))
            for r, props in results["dkim"]):
         return True, "dkim=pass aligned"
     return False, f"authentication failed ({trusted[:120]})"

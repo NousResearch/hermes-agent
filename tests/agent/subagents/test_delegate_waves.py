@@ -153,6 +153,20 @@ def test_spend_ceiling_stops_launching_queued_items_with_a_receipt_each(monkeypa
         assert "max_cost_usd_per_call" in by_index[i]["error"]
 
 
+def test_spend_ceiling_counts_cents_exactly(monkeypatch):
+    """Ten $0.10 children reach a $1 ceiling: binary float drift (0.1 * 10 < 1.0) must not launch an eleventh."""
+    launched = []
+
+    def run(task_index, **kw):
+        launched.append(task_index)
+        return _entry(task_index, cost=0.1)
+
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 12, "max_cost_usd_per_call": 1}, run)
+    result = json.loads(dt.delegate_task(tasks=_tasks(12), parent_agent=_parent()))
+    assert launched == list(range(10))
+    assert [r["task_index"] for r in result["results"] if r.get("not_started")] == [10, 11]
+
+
 
 def test_never_started_children_send_their_card_a_terminal_event(monkeypatch):
     """A child the spend ceiling refuses was announced to the card (spawn_requested) but never runs, so its own relay

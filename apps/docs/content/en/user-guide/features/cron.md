@@ -430,6 +430,13 @@ creates a new draft, so check the list first. A retry cannot restore a deleted
 or expired routine. The profile keeps an empty marker named by a hash of the
 draft key, not the routine's name, instructions, or schedule.
 
+To change a routine in words instead of the form, open it in **Routines** and choose
+**Ask agent to edit**. Desktop opens a new chat with that routine's own agent, on
+the machine it lives on, and fills the composer with an unsent request naming the
+routine and its job id, so another agent's routine with the same name is never the
+one changed. Finish the sentence and send it when ready. The request also asks the
+agent to say so, rather than create a new routine, if the job no longer exists.
+
 Pausing prevents automatic fires, not operator overrides: existing
 explicit **Run now** / force-run behavior remains available and can resume and run
 the job. It is not a security boundary against an operator who can run jobs.

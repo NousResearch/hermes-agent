@@ -11,6 +11,7 @@ import type { AutomationBlueprint, CronJob, ProfileInfo } from '@/hermes'
 import { en } from '@/i18n/en'
 import { queryClient } from '@/lib/query-client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $composerDraft, setComposerDraft } from '@/store/composer'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $cronJobs, setCronFocusJobId, setCronJobs } from '@/store/cron'
 import { bindDesktopMetrics, captureDesktopMetricsGate, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
@@ -28,6 +29,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 
 import { SimplifiedGlobalNav } from '../chat/sidebar/simplified-global-nav'
+import { startSimplifiedAgentSession } from '../chat/sidebar/simplified-new-session-model'
 
 import { $heldRoutine } from './routine-held-delete'
 import { RUNS_BATCH } from './routine-runs'
@@ -54,6 +56,10 @@ const api = vi.hoisted(() => ({
 vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<typeof HermesApi>()), ...api }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/lib/model-options', () => ({ requestModelOptions: vi.fn(async () => ({ providers: [] })) }))
+vi.mock('../chat/sidebar/simplified-new-session-model', async importOriginal => ({
+  ...(await importOriginal<object>()),
+  startSimplifiedAgentSession: vi.fn()
+}))
 
 const copy = routinesCopy('en')
 
@@ -874,6 +880,26 @@ describe('editing a routine', () => {
       profile: 'ops'
     })
     expect(vi.mocked(notify)).toHaveBeenCalledWith(expect.objectContaining({ title: en.cron.updated }))
+  })
+})
+
+describe('asking the agent to edit a routine', () => {
+  it('opens a chat with that routine’s own agent, its draft naming that job and unsent', async () => {
+    // Two agents each have a routine with the same name: the one open on the stage is the one asked about.
+    const twin = { ...failing, id: 'job-twin', profile: 'default' } as CronJob
+    setCronJobs([twin, failing])
+    api.getCronJobs.mockResolvedValue([twin, failing])
+    setComposerDraft('')
+    selectRoutine({ id: failing.id, profile: 'ops' })
+    renderPage()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Ask agent to edit' }))
+
+    expect(vi.mocked(startSimplifiedAgentSession)).toHaveBeenCalledWith({ connectionId: null, profile: 'ops' })
+    await waitFor(() => expect($composerDraft.get()).toBe(copy.editInChatPrompt('Flight price monitor', failing.id)))
+    expect($composerDraft.get()).not.toContain(twin.id)
+    expect(api.updateCronJob).not.toHaveBeenCalled()
+    setComposerDraft('')
   })
 })
 

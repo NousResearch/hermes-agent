@@ -669,6 +669,7 @@ def _record_inline_unit(batch: _Batch, unit: _Batch, results: list, call_task_in
     """A unit that ran inline still belongs to the call's durable outcomes; without its row the call reads as
     truncated and its finished siblings drop out after a reload."""
     from agent.subagents.background import persist_inline_unit
+    assert unit.unit_id is not None  # assigned before dispatch, including the inline fallback
     persist_inline_unit(
         delegation_id=unit.unit_id, goals=[t["goal"] for t in batch.task_list],
         task_indexes=[i for (i, _, _) in unit.children], call_task_indexes=call_task_indexes, results=results,

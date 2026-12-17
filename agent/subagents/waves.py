@@ -64,6 +64,7 @@ class WaveGate:
         self._spent_micros = 0
         self._triggers: dict[Hashable, dict[str, Any]] = {}
         self._stop_requested_by: dict[int, int] = {}
+        self._stalled: set[Hashable] = set()  # units the stale monitor force-finalized (``abandon``)
 
     @classmethod
     def for_call(cls, task_list: list[dict[str, Any]], children: list[tuple], max_children: int,
@@ -89,6 +90,8 @@ class WaveGate:
             return active if active or self._decided.issuperset(unit) else None
 
     def _skip_reason(self, unit: Hashable) -> Optional[str]:
+        if unit in self._stalled:
+            return "Not started: its group stopped responding and was cancelled."
         trigger = self._triggers.get(unit)
         if trigger is not None:
             return (f"Not started: task {trigger['trigger_task_index'] + 1} in this group failed and the call set "
@@ -144,6 +147,18 @@ class WaveGate:
             self._triggers.setdefault(unit, self._trigger(first["task_index"], first["status"]))
             self._cond.notify_all()
 
+    def abandon(self, unit: Hashable) -> None:
+        """The stale monitor force-finalized ``unit`` while its workers may still run. Its queued children never
+        start, and its running workers keep their slots as abandoned ones whose hold has already expired (they sat
+        out the stall threshold and grace window): a later worker exit frees a slot, but while they occupy every slot
+        the call's waiting children are cancelled instead of waiting on a unit that no longer reports progress."""
+        with self._cond:
+            self._stalled.add(unit)
+            now = time.monotonic()
+            for i, child in self._running.pop(unit, {}).items():
+                self._held[i] = (worker_exit_event(child) or threading.Event(), now, child, 0)
+            self._cond.notify_all()
+
     def _reap_held(self) -> None:
         """Only a worker's exit frees its slot. Account for late spend before admitting another child."""
         for i, (exited, _, child, paid) in list(self._held.items()):
@@ -161,9 +176,12 @@ class WaveGate:
             running.pop(i, None)
             paid = _micro_usd(entry.get("_child_cost_usd"))
             self._spent_micros += paid
+            # A stalled unit's worker that finally returned: its abandoned hold (and expired deadline) is replaced.
+            abandoned = self._held.pop(i, None)
             exited = worker_exit_event(child)
             if exited is not None and not exited.is_set():
-                self._held[i] = (exited, time.monotonic() + _ABANDONED_SLOT_HOLD_S, child, paid)
+                deadline = abandoned[1] if abandoned else time.monotonic() + _ABANDONED_SLOT_HOLD_S
+                self._held[i] = (exited, deadline, child, paid)
             if i in self._stop_requested_by:
                 entry["cancel_requested_by"] = self._stop_requested_by[i]
             elif (self.fail_fast and unit not in self._triggers

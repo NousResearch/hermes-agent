@@ -251,6 +251,43 @@ def test_stale_monitor_only_charges_time_to_the_group_holding_the_slot(monkeypat
     assert [row[0] for row in bg._sweep_stale_locked(later * 3)[0]] == ["1"]
 
 
+def test_forced_stall_cancels_queued_units_without_reusing_the_wedged_slot(monkeypatch):
+    """Concurrency 1, one unit per task: task 0 wedges and ignores its stop. The real stale monitor (accelerated)
+    force-finalizes its unit; the wedged worker still owns the call's only slot, so the queued tasks are cancelled
+    as never started instead of waiting forever (or starting beside the live worker)."""
+    from agent.subagents import background as bg
+    from tests.tools.test_async_delegation import _drain_one
+
+    release, launched = threading.Event(), []
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        launched.append(task_index)
+        if task_index == 0:
+            release.wait(30)  # wedged: deaf to the stall monitor's stop
+        return _entry(task_index)
+
+    monkeypatch.setattr(bg, "_STALE_CHECK_INTERVAL", 0.05)
+    monkeypatch.setattr(bg, "_STALE_IDLE_SECONDS", 0.3)
+    monkeypatch.setattr(bg, "_STALL_GRACE_SECONDS", 0.2)
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3, "independent_completions": True},
+             run)
+    try:
+        handle = json.loads(dt.delegate_task(tasks=_tasks(3), background=True, parent_agent=_parent()))
+        assert handle["status"] == "dispatched" and len(handle["units"]) == 3, handle
+        events = [_drain_one(timeout=10) for _ in range(3)]
+        assert all(events), f"a queued unit never settled: {events}"
+        task_of = {u["delegation_id"]: u["task_indexes"][0] for u in handle["units"]}
+        by_task = {task_of[e["delegation_id"]]: e for e in events}
+        assert by_task[0]["status"] == "stalled"
+        for i in (1, 2):
+            entry = by_task[i]["results"][0]
+            assert entry["status"] == "cancelled" and entry["not_started"] is True, entry
+        assert launched == [0], "a queued task started while the wedged worker still held the only slot"
+    finally:
+        release.set()
+        bg._monitor_stop.set()
+
+
 def test_fail_fast_leaves_other_delivery_groups_running(monkeypatch):
     from tests.tools.test_async_delegation import _drain_one
 

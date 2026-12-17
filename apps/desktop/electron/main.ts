@@ -532,9 +532,10 @@ import { installQuickEntryWindowPicker } from './quick-entry-window-picker-ipc'
 import { createQuitFinalization } from './quit-finalization'
 import {
   type ActiveWork,
-  backendOwnedByApp,
   mergeActiveWork,
   normalizeActiveWork,
+  type QuitBackendPicture,
+  quitBackendPictureFor,
   quitPromptFor,
   shouldGuardWindowClose
 } from './quit-guard'
@@ -17049,13 +17050,11 @@ function configureSpellChecker() {
   }
 }
 
-// Does quitting take the agent down with the app? Reads the primary profile's
-// route through the same resolver resolveRemoteBackend uses, plus every backend
-// the quit teardown below will stop (SSH-managed servers; the local gateway is
-// attached, never owned).
-// A route we can't resolve counts as owned: the lost-work warning is the safe
-// side to be wrong on.
-function quitBackendPicture(): { owned: boolean; place: 'local' | 'remote' } {
+// Does quitting take the agent down with the app, and where does it run? Reads the primary
+// profile's route (resolveRemoteBackend's resolver) plus every backend the quit teardown stops
+// (SSH-managed servers; the local gateway is attached, never owned). An unresolvable route
+// counts as owned: the lost-work warning is the safe side to be wrong on.
+function quitBackendPicture(): QuitBackendPicture {
   let primaryRouteKind: 'cloud' | 'remote' | 'ssh' | null
 
   try {
@@ -17085,10 +17084,7 @@ function quitBackendPicture(): { owned: boolean; place: 'local' | 'remote' } {
   // Unknown (no SSH state yet) stays owned: the lost-work warning is the safe side.
   const primarySshAttached = sshStates.length > 0 && ownedSshCount === 0
 
-  return {
-    owned: backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached }),
-    place: primaryRouteKind === null ? 'local' : 'remote'
-  }
+  return quitBackendPictureFor({ ownedBackendCount, primaryRouteKind, primarySshAttached })
 }
 
 // Ask before a quit kills a turn in flight. True when the quit was intercepted
@@ -17110,12 +17106,8 @@ function heldQuitForActiveWork(event: Electron.Event): boolean {
   // before the guard runs), so merge in the last summary any renderer sent.
   const work = mergeActiveWork([...activeWorkByWebContents.values(), lastActiveWorkSeen])
 
-  const backend = quitBackendPicture()
-
-  const prompt = quitPromptFor(work, isQuittingForHandoff, backend.owned, {
-    backendPlace: backend.place,
-    terminalTabs: terminalIpc.openTerminalCount()
-  })
+  const { owned, place: backendPlace } = quitBackendPicture()
+  const prompt = quitPromptFor(work, isQuittingForHandoff, owned, { backendPlace, terminalTabs: terminalIpc.openTerminalCount() })
 
   // A tray quit with live work still needs the ordinary visible confirmation.
   if (prompt && minimizeToTray.status().available) {

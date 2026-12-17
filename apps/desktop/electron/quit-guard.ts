@@ -88,6 +88,16 @@ export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primary
   return (primaryRouteKind === 'ssh' && !primarySshAttached) || ownedBackendCount > 0
 }
 
+export interface QuitBackendPicture {
+  owned: boolean
+  /** Where the primary profile's agent runs: this computer's gateway, or another machine. */
+  place: 'local' | 'remote'
+}
+
+export function quitBackendPictureFor(input: BackendOwnershipInput): QuitBackendPicture {
+  return { owned: backendOwnedByApp(input), place: input.primaryRouteKind === null ? 'local' : 'remote' }
+}
+
 /** What the confirmation can say about the work that outlives the app. */
 export interface QuitSurvival {
   /** Where a backend the app does not own runs: this computer's gateway, or another machine. */

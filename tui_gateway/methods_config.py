@@ -576,7 +576,9 @@ def _(rid, params: dict) -> dict:
     Read-only: the dry-run guards only, no execution, no model call, no config write."""
     from hermes_cli.approvals_compare import DEFAULT_LIMIT, compare_recent
     try:
-        return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT))
+        terminal = _load_cfg().get("terminal") or {}
+        backend = str(terminal.get("backend") or "local").strip().lower()
+        return _ok(rid, compare_recent(limit=params.get("limit") or DEFAULT_LIMIT, env_type=backend))
     except Exception:  # health: allow BLE001 -- RPC privacy boundary; raw error text and tracebacks may include command history
         # Reader errors can include paths or fragments of the original approval record.
         return _err(rid, 5099, "Could not preview recent approval decisions.")

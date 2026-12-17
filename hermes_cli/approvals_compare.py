@@ -4,7 +4,7 @@ Answers "what would my recent work have looked like under manual / smart / off?"
 anything, asking a model, or changing config. Each recent decision (a terminal command that was
 approved, denied, auto-approved or blocked, read from the profile's session store) is re-judged with
 :func:`hermes_cli.approvals_test.evaluate_command`, the dry-run composition of the runtime guards, once
-per candidate mode.
+per decision.
 
 Outcomes per mode are ``run`` / ``ask`` / ``block`` / ``unknown``. ``unknown`` is the smart-mode case the
 runtime hands to its model classifier: this preview never calls it, so it does not guess. Every row lands
@@ -159,14 +159,13 @@ def _safe_rule(verdict: dict) -> Optional[str]:
     return verdict.get("rule")
 
 
-def mode_outcome(verdict: dict, mode: str, command: str) -> str:
-    """One mode's outcome for a dry-run verdict. Under smart, a command that would prompt goes to the
-    model classifier first, which this preview never runs, so it is ``unknown``; a command the hardline
-    scan could not read to the end is still asked (smart does not decide it)."""
+def mode_outcome(verdict: dict, mode: str) -> str:
+    """Only the prompt stage differs by mode. Unconditional floors apply to all three."""
     outcome = _VERDICT_OUTCOME[verdict["verdict"]]
-    if mode == "smart" and outcome == "ask":
-        from approval.detection.patterns import hardline_scan_incomplete
-        if not hardline_scan_incomplete(command):
+    if outcome == "ask":
+        if mode == "off":
+            return "block" if verdict.get("incomplete") else "run"
+        if mode == "smart" and not verdict.get("human_only"):
             return "unknown"
     return outcome
 
@@ -178,11 +177,10 @@ def compare_modes(decisions: list[tuple[str, str]], env_type: str = "local") -> 
     totals = {mode: Counter({o: 0 for o in OUTCOMES}) for mode in MODES}
     rows = []
     for command, recorded in decisions:
-        outcomes, rule = {}, None
+        verdict = evaluate_command(command, env_type=env_type, mode="manual", trace=False)
+        outcomes, rule = {}, _safe_rule(verdict)
         for mode in MODES:
-            verdict = evaluate_command(command, env_type=env_type, mode=mode)
-            rule = rule or _safe_rule(verdict)
-            outcomes[mode] = mode_outcome(verdict, mode, command)
+            outcomes[mode] = mode_outcome(verdict, mode)
             totals[mode][outcomes[mode]] += 1
         rows.append({"rule": rule, "recorded": recorded, "outcomes": outcomes})
     return {

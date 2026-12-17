@@ -21,6 +21,25 @@ HARD = json.dumps({"output": "", "exit_code": -1, "status": "blocked", "error": 
 PLAIN = json.dumps({"output": "ok", "exit_code": 0})
 
 
+def test_comparison_keeps_unsaved_grants_and_respects_human_only_and_runtime_floors(monkeypatch):
+    import sys
+    from approval import gate
+    from hermes_cli.approvals_compare import compare_modes
+
+    command = "docker restart web"
+    key = gate._command_findings(command)[0][0]
+    monkeypatch.setattr(gate, "_permanent_approved", {key})
+    monkeypatch.setattr(gate, "_permanent_baseline_by_home", {})
+    monkeypatch.setattr(gate, "_read_permanent_allowlist", lambda: set())
+    commands = [command, "osascript preview.scpt", f'rm -f "{sys.executable}"']
+    rows = compare_modes([(text, "denied") for text in commands])["decisions"]
+    assert gate._is_permanently_approved(key)
+    assert set(rows[0]["outcomes"].values()) == {"run"}
+    assert rows[1]["outcomes"] == {"manual": "ask", "smart": "ask", "off": "run"}
+    assert set(rows[2]["outcomes"].values()) == {"block"}
+    assert sys.executable not in json.dumps(rows)
+
+
 def _seed(store, n, command, result):
     call_id = f"call_{n}"
     ts = time.time() + n

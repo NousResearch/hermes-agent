@@ -58,25 +58,19 @@ def _user_deny_detail(pattern: str, even: str) -> str:
     return f"matches a user-defined approvals.deny rule in config.yaml (blocked {even})"
 
 
-def evaluate_command(command: str, env_type: str = "local", mode: str | None = None) -> dict:
+def evaluate_command(command: str, env_type: str = "local", mode: str | None = None, *, trace: bool = True) -> dict:
     """Return the dry-run verdict for *command* on *env_type*.
 
     ``mode`` answers for that ``approvals.mode`` instead of the configured one (``approvals compare``
-    asks the same question once per candidate mode without writing config). Pure composition of the runtime evaluators — no execution, prompt or persistence. The dict
+    derives all three outcomes from one manual pass without a normalized trace). Pure composition of the runtime evaluators — no execution, prompt or persistence. The dict
     carries ``verdict``, ``exit_code``, ``rule``, ``detail`` and ``normalized_variants`` (the
     de-obfuscated forms the detectors actually evaluated).
     """
     from approval import gate as approval
     from approval import context as approval_context, floors as approval_floors
     from approval.detection import patterns as approval_detection
-    # Sync config-persisted "always" patterns so the allowlist check below sees what the runtime
-    # would see (load is read-only).
-    try:
-        approval.load_permanent_allowlist()
-    except Exception:
-        pass
-
-    variants = list(approval_detection._command_detection_variants(command))
+    # The gate already syncs allowlist deltas. A bulk reload would erase unsaved grants.
+    variants = list(approval_detection._command_detection_variants(command)) if trace else []
 
     def result(verdict: str, rule=None, detail: str = "") -> dict:
         return {
@@ -109,6 +103,10 @@ def evaluate_command(command: str, env_type: str = "local", mode: str | None = N
             detail="matches the hardline blocklist (never bypassable, "
                    "blocked even under --yolo / approvals.mode=off)",
         )
+
+    from agent.runtime_self_protection import command_deletes_runtime
+    if command_deletes_runtime(command):
+        return result("hardline-deny", rule="runtime self-protection", detail="would delete the running interpreter or its environment")
 
     # 3. Sudo stdin guard — unconditional, like the hardline floor.
     is_sudo_guess, sudo_desc = approval_detection._check_sudo_stdin_guard(command)
@@ -147,23 +145,22 @@ def evaluate_command(command: str, env_type: str = "local", mode: str | None = N
         return result("allow", detail="matches command_allowlist in config.yaml (permanently approved)")
 
     # 7. Dangerous-pattern detection → would prompt.
-    is_dangerous, pattern_key, description = approval_detection.detect_dangerous_command(command)
-    if is_dangerous and unread:
-        return result(
+    pending = approval._pending_findings(approval._command_findings(command), approval._is_permanently_approved)
+    if not pending:
+        return result("allow", detail="no outstanding approval required")
+    keys, description = pending
+    if unread or approval_detection._SCAN_INCOMPLETE_DESCRIPTION in keys:
+        return dict(result(
             "ask-approval", rule=description,
             detail="the hardline scan could not read the whole command: the runtime asks a human "
                    "once (no session/always scope; smart approval does not decide it) and refuses it "
                    "where no human can answer (cron, -q, unattended platforms)",
-        )
-    if is_dangerous:
-        return result(
-            "ask-approval", rule=description,
-            detail="matches a dangerous-command pattern; the runtime would "
-                   f"raise an interactive approval prompt (pattern key: "
-                   f"{pattern_key!r})",
-        )
-
-    return result("allow", detail="no guard matched; would run without a prompt")
+        ), human_only=True, incomplete=True)
+    verdict = result("ask-approval", rule=description,
+                     detail=f"matches a dangerous-command pattern; the runtime would raise an interactive approval prompt (pattern key: {keys[0]!r})")
+    if not approval.SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(keys):
+        verdict["human_only"] = True
+    return verdict
 
 
 def _render_text(verdict: dict) -> None:

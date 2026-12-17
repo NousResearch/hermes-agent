@@ -54,6 +54,14 @@ def test_compare_reads_the_named_profile_and_changes_nothing(tmp_path, monkeypat
     assert (worker / "config.yaml").read_bytes() == before
     assert "restart web" not in json.dumps(result)
 
+    (worker / "config.yaml").write_text(yaml.safe_dump({
+        "terminal": {"backend": "modal"}, "approvals": {"deny": ["echo hi"]},
+    }), encoding="utf-8")
+    scoped = server._methods["approvals.compare"]("rid2", {"profile": "code"})["result"]
+    assert scoped["env_type"] == "modal"
+    assert scoped["modes"]["manual"] == {"run": 2, "block": 1, "ask": 0, "unknown": 0}
+    assert "echo hi" not in json.dumps(scoped)
+
     def unreadable(**kwargs):
         raise ValueError("private history fragment")
 

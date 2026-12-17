@@ -42,5 +42,8 @@ export const itModelMenu = {
   allowanceRemaining: (percent: string) => `${percent}% rimanente`,
   modelShares: 'Quota di utilizzo per modello',
   usageUnavailable: 'Utilizzo momentaneamente non disponibile',
-  usageLastKnown: (percent: number, ago: string) => `${percent}% rimanente al ${ago}`
+  usageLastKnown: (percent: number, ago: string) => `${percent}% rimanente al ${ago}`,
+  sessionExpired: 'Sessione scaduta',
+  sessionExpiredDetail: 'La sessione è scaduta. Riconnettiti per riprendere.',
+  signInExpired: (provider: string) => (provider ? `Accesso a ${provider} scaduto` : 'Accesso scaduto')
 }

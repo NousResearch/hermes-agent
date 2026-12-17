@@ -462,13 +462,20 @@ export const en: Translations = {
       codeSkewRestartRequired:
         'Hermes was updated but is still running the old version. Restart it to finish the update.',
       rpcOutOfSync: 'The app and the backend are on different versions. Update both.',
+      gatewayNoReply: 'Hermes is taking too long to answer. It may be busy; try again in a moment.',
+      gatewayDisconnected: 'Lost the connection to Hermes. It reconnects on its own; try again in a moment.',
+      gatewayConnectionChanged: 'Hermes reconnected while this was in progress. Try again.',
+      gatewayNotConnected: "Hermes isn't connected yet. Try again in a moment.",
+      gatewayUnreachable: "Can't reach Hermes. Make sure it's running, then try again.",
+      gatewayRestarting: 'Hermes is restarting. Try again in a moment.',
       restartHermesFailed: "Couldn't restart Hermes"
     },
     actions: {
       restartHermes: 'Restart Hermes',
       openKeys: 'Open Keys',
       openGateways: 'Open Gateways',
-      openMaintenance: 'Open Maintenance'
+      openMaintenance: 'Open Maintenance',
+      undoArchive: 'Undo'
     },
     voice: {
       configureSpeechToText: 'Configure speech-to-text to use voice mode.',
@@ -646,6 +653,7 @@ export const en: Translations = {
       'session.focusSearch': 'Search sessions',
       'session.togglePin': 'Pin / unpin current session',
       'session.archive': 'Archive current session',
+      'session.undoArchive': 'Undo archive',
       'conversation.scrollPageUp': 'Scroll conversation up one page',
       'conversation.scrollPageDown': 'Scroll conversation down one page',
       'workspace.newWorktree': 'New worktree',

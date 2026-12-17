@@ -12,8 +12,9 @@ import time
 import urllib.parse
 from fastapi import APIRouter
 from hermes_cli.web_routers._common import (
-    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
-    is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
+    REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, config_write_allowed_or_409,
+    env_write_allowed_or_409, http_failure, is_redacted_credential_preview,
+    redacted_credential_preview, scoped_to_thread,
 )
 from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, ConfigLockedError, refusing_locked_omissions
 from hermes_cli.web_deps import late
@@ -25,7 +26,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -194,11 +195,9 @@ async def update_config(
     def _run():
         approvals_mode_changed = False
         with _profile_scope(body.profile or profile):
-            # save_config skips a package-managed config.yaml with only a stderr note; answering ok
-            # would report a save (or a Delete) that never happened. 409, not 403: the Desktop
-            # transport reads 403 as an auth rejection.
-            if is_managed():
-                raise HTTPException(status_code=409, detail=" ".join(format_managed_message("save configuration").split()))
+            # save_config skips a managed config-file with only a stderr note; answering ok
+            # would report a save (or a Delete) that never happened.
+            config_write_allowed_or_409("save configuration")
             # The dashboard form is schema-driven; root keys absent from the
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than
@@ -733,6 +732,7 @@ def _store_endpoint_key(entry: dict[str, Any], env_var: str, key: str, base_url:
     """Save the key to ``.env`` and point the row at it; refuse (400) a variable another endpoint
     reads, so a save never sends this endpoint's key to that host."""
     from hermes_cli.config_secret_refs import store_secret
+    env_write_allowed_or_409(env_var, "set")
     try:
         store_secret(env_var, key, base_url, own_provider)
     except ValueError as exc:
@@ -760,6 +760,7 @@ def _apply_endpoint_key(entry: dict[str, Any], body: CustomEndpointUpdate, endpo
         raw = read_raw_config()
         own = raw["providers"].get(stored_key) if isinstance(raw.get("providers"), dict) else None
         if not any(block is not own for block in env_reference_owners(raw, env_var)):
+            env_write_allowed_or_409(env_var, "remove")
             remove_env_value(env_var)
         entry.pop("key_env", None)
         entry.pop("api_key", None)
@@ -974,6 +975,7 @@ def upsert_custom_endpoint(body: CustomEndpointUpdate, profile: Optional[str] = 
         # holds CONFIG_MUTATION_LOCK so a concurrent config autosave cannot
         # drop this write (or vice versa).
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:
+            config_write_allowed_or_409("save custom endpoint")
             cfg = load_config()
             providers = cfg.get("providers")
             created = _resolve_custom_endpoint_entry(
@@ -1009,6 +1011,7 @@ def activate_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         detail="Failed to activate custom endpoint",
     ):
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
+            config_write_allowed_or_409("activate custom endpoint")
             cfg = load_config()
             stored_key, entry = _resolve_custom_endpoint_entry(cfg.get("providers"), endpoint_id)
             if entry is None:
@@ -1062,6 +1065,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
         detail="Failed to delete custom endpoint",
     ):
         with _config_profile_scope(profile), CONFIG_MUTATION_LOCK:  # RMW span
+            config_write_allowed_or_409("delete custom endpoint")
             cfg = load_config()
             providers = cfg.get("providers")
             stored_key, entry = _resolve_custom_endpoint_entry(providers, endpoint_id)
@@ -1079,6 +1083,7 @@ def delete_custom_endpoint(endpoint_id: str, profile: Optional[str] = None):
             env_var = (dashboard_endpoint_key_env(entry, provider_key) if entry is not None
                        else custom_endpoint_key_env(provider_key))
             if not env_still_referenced(cfg, env_var):  # another block may still read the key
+                env_write_allowed_or_409(env_var, "remove")
                 remove_env_value(env_var)
             save_config(cfg)
             response = _custom_endpoint_response(cfg)

@@ -581,7 +581,20 @@ export const itApp = {
       startAnywayRefused: 'Ciò che tratteneva l’installazione è cambiato prima che Hermes potesse avviarsi. Controlla e riprova.'
     },
     loadingDesktopHeadline: 'Caricamento dell’app desktop…',
-    loadingSubtitle: 'Si apre qui appena il tuo agente è pronto. Può volerci qualche istante.'
+    loadingSubtitle: 'Si apre qui appena il tuo agente è pronto. Può volerci qualche istante.',
+    crashNotice: {
+          rendererTitle: 'Hermes ha ricaricato la finestra',
+          rendererMessage: (reason: string) =>
+            `La finestra si è chiusa in modo imprevisto (Chromium ha segnalato: ${reason}) e Hermes l’ha ricaricata. Le chat salvate prima restano.`,
+          killedHint: '«killed» significa che qualcosa al di fuori della finestra l’ha terminata: spesso è il sistema che recupera memoria, ma può essere anche un altro programma.',
+          uncleanTitle: 'L’ultima volta Hermes non si è chiuso normalmente',
+          uncleanMessage:
+            'L’ultima volta Hermes si è fermato senza una chiusura normale, per esempio per un crash, una chiusura forzata, il sistema che l’ha terminato per poca memoria o lo spegnimento del computer. Le chat salvate prima restano; una risposta ancora in corso potrebbe essere incompleta.',
+          nextSteps:
+            'Se succede di nuovo, apri i log o esegui hermes debug share --local in un terminale. Rivedi il report e togli i dati privati prima di condividerlo con l’assistenza. Questo avviso non invia nulla.',
+          openLogs: 'Apri i log',
+          getHelp: 'Chiedi aiuto'
+        }
   },
   notifications: {
     region: 'Notifiche',
@@ -641,13 +654,20 @@ export const itApp = {
         status === null
           ? 'Il server ha restituito un errore. Riprova.'
           : `Il server ha restituito un errore (${status}). Riprova.`,
-      noSttProvider: 'Nessun servizio di trascrizione vocale è pronto per questo agente. Scegline uno in Impostazioni → Voce.'
+      noSttProvider: 'Nessun servizio di trascrizione vocale è pronto per questo agente. Scegline uno in Impostazioni → Voce.',
+      gatewayNoReply: 'Hermes ci sta mettendo troppo a rispondere. Potrebbe essere occupato: riprova tra un momento.',
+      gatewayDisconnected: 'Connessione con Hermes persa. Si riconnette da solo: riprova tra un momento.',
+      gatewayConnectionChanged: 'Hermes si è riconnesso mentre l’operazione era in corso. Riprova.',
+      gatewayNotConnected: 'Hermes non è ancora connesso. Riprova tra un momento.',
+      gatewayUnreachable: 'Impossibile raggiungere Hermes. Verifica che sia in esecuzione e riprova.',
+      gatewayRestarting: 'Hermes si sta riavviando. Riprova tra un momento.'
     },
     actions: {
       restartHermes: 'Riavvia Hermes',
       openKeys: 'Apri Chiavi',
       openGateways: 'Apri Gateways',
-      openMaintenance: 'Apri Manutenzione'
+      openMaintenance: 'Apri Manutenzione',
+      undoArchive: 'Annulla'
     },
     voice: {
       ...itVoiceNotices,
@@ -798,6 +818,7 @@ export const itApp = {
       'session.focusSearch': 'Cerca sessioni',
       'session.togglePin': 'Fissa / sfissa la sessione corrente',
       'session.archive': 'Archivia la sessione corrente',
+      'session.undoArchive': 'Annulla archiviazione',
       'workspace.newWorktree': 'Nuovo worktree',
       'workspace.openFolder': 'Apri cartella come progetto',
       'composer.focus': 'Attiva il compositore',
@@ -877,7 +898,7 @@ export const itApp = {
       'composer.slash': 'Palette dei comandi slash',
       'composer.help': 'Aiuto rapido',
       'composer.history': 'Scorri popover / cronologia',
-      'composer.cancel': 'Chiudi popover · annulla esecuzione'
+      'composer.cancel': 'Chiudi popover · annulla esecuzione',
     }
   },
   findInPage: {

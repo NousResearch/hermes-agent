@@ -1,7 +1,9 @@
 """Summarizer request roles: instructions in ``system``, compacted turns in their real roles."""
 
+import pytest
+
 from agent.context_compressor import ContextCompressor
-from tests.fakes.fake_llm_provider import Text
+from tests.fakes.fake_llm_provider import Text, ToolCall
 
 
 class TestSummaryRequestRoles:
@@ -62,3 +64,34 @@ class TestSummaryRequestRoles:
         assert "You are updating a context compaction summary" in system["content"]
         assert user["content"].startswith("PREVIOUS SUMMARY:\nPREV_CHECKPOINT body")
         assert "NEW TURNS TO INCORPORATE:\n" in user["content"] and "PREV_CHECKPOINT" not in system["content"]
+
+    def test_lean_final_user_message_ends_with_summarization_reminder(self, fake_llm):
+        """Final user message in lean typed mode reinforces the summarization task (#160985)."""
+        compressor = self._compressor(fake_llm, tail_mode="lean")
+        turns = [{"role": "user", "content": "check the logs"}]
+        fake_llm.push_aux(Text("## Historical Task Snapshot\nDone."))
+        assert compressor._generate_summary(turns) is not None
+        final_user = fake_llm.aux_requests()[0]["messages"][-1]
+        assert final_user["role"] == "user"
+        assert "TASK REMINDER: You are the summarization agent." in final_user["content"]
+        assert "do NOT call tools" in final_user["content"]
+
+    def test_summarizer_rejects_tool_call_continuation_response(self, fake_llm):
+        """If the summarizer emits tool_calls instead of a summary, fail the attempt (#160985)."""
+        compressor = self._compressor(fake_llm, tail_mode="lean")
+        fake_llm.push_aux(ToolCall("memory", {}, text="Let me check that:"))
+        turns = [{"role": "user", "content": "fix bug"}]
+        assert compressor._generate_summary(turns) is None
+        assert compressor._last_summary_error is not None
+        assert "tool calls" in compressor._last_summary_error
+
+    @pytest.mark.parametrize("text", ["", "Let me check that:"], ids=["tool-call-only", "narration"])
+    def test_tool_call_reply_aborts_compaction_and_keeps_every_turn(self, fake_llm, text):
+        """A rejected tool-call reply must not fall through to the destructive static fallback (#160985)."""
+        compressor = self._compressor(
+            fake_llm, protect_first_n=1, protect_last_n=1,
+        )
+        fake_llm.set_aux_responder(lambda _req: ToolCall("memory", {}, text=text))
+        messages = [{"role": "user" if i % 2 == 0 else "assistant", "content": f"turn {i} " * 2000} for i in range(30)]
+        assert compressor.compress(messages, force=True) == messages
+        assert "tool calls" in compressor._last_summary_error

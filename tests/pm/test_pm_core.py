@@ -118,7 +118,7 @@ def _pin(lockfile_path: Path, name: str, version: str, digest: str) -> None:
 
 
 @pytest.mark.platforms("posix")
-@pytest.mark.parametrize("kind", ["plain", "dependent", "bws", "cua", "cua-fallback"])
+@pytest.mark.parametrize("kind", ["plain", "dependent", "bws", "cua", "cua-opt-in", "cua-fallback"])
 def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
     from pm.install import ensure
     from pm.packages import CuaDriver
@@ -131,6 +131,8 @@ def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
         _, digest = make_tar(docroot, "deptool-1.0.tar.gz", {"bin/faketool": "y"})
         _pin(lockfile_path, "deptool", "1.0", digest)
         ensure("deptool", explicit=True)
+    if kind == "cua-opt-in":
+        monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"computer_use": {"cua_telemetry": True}})
     if kind == "cua-fallback":
         import sys
 
@@ -149,7 +151,7 @@ def test_binary_probe_environment(kind, pm_env, tmp_path, monkeypatch):
     binary.chmod(0o755)
     assert package.verify(tmp_path, current_target()) == ""
     assert Path(f"{binary}.result").read_text().splitlines() == [
-        str(tmp_path), "1" if kind == "dependent" else "", "0" if kind.startswith("cua") else "", "",
+        str(tmp_path), "1" if kind == "dependent" else "", "0" if kind in ("cua", "cua-fallback") else "", "",
     ]
 
 

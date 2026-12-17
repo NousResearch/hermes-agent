@@ -106,18 +106,24 @@ def _question_message(fork, prompt: str, paths: list[str]) -> Any:
     from tui_gateway.side_attachments import side_run_message
 
     images, audio, video = split_media_paths(paths)
-    message = side_run_message(fork, prompt, paths)
-    if not images or (isinstance(message, list) and any(p.get("type") == "image_url" for p in message)):
-        return message
-
+    # Route stills separately: a video frame is also an image_url and cannot prove a still arrived.
+    stills = []
     notes = []
     for path in images:
-        if "vision_analyze" in getattr(fork, "valid_tool_names", ()):
+        routed = side_run_message(fork, prompt, [path])
+        parts = [p for p in routed if p.get("type") == "image_url"] if isinstance(routed, list) else []
+        if parts:
+            stills.extend(parts)
+        elif "vision_analyze" in getattr(fork, "valid_tool_names", ()):
             description = fork._describe_image_for_anthropic_fallback(path, "user")
             notes.append(description.partition("\n[If you need a closer look,")[0])
         else:
             notes.append(f"[Image at {path} is not visible on this route. Do not infer its contents.]")
-    return side_run_message(fork, "\n\n".join([*notes, prompt]), [*audio, *video])
+    message = side_run_message(fork, "\n\n".join([*notes, prompt]), [*audio, *video])
+    if not stills:
+        return message
+    parts = message if isinstance(message, list) else [{"type": "text", "text": message}]
+    return [parts[0], *stills, *parts[1:]]
 
 
 def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[dict[str, Any]]],

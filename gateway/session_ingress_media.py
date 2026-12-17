@@ -562,9 +562,12 @@ def _sweep_unadmitted_media(store, cutoff, *, settled):
     from hermes_constants import get_hermes_home
     if store.scope.profile_dir != get_hermes_home().resolve():
         return 0
-    root = _media_root()
+    root = native_inputs_store()
     orphans = []
     try:
+        # Compare before enumeration: resolving first would silently adopt another profile's tree.
+        if root.resolve() != root:
+            return 0
         for path in (root.glob('*/*') if root.is_dir() else ()):
             if (str(path) in settled or not _SHA256_NAME.fullmatch(path.parent.name)
                     or _API_IMAGE_NAME.fullmatch(path.name)):

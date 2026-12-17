@@ -20,6 +20,10 @@ _GITHUB_ORIGIN = re.compile(
     r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?$", re.IGNORECASE,
 )
 _SHA = re.compile(r"[0-9a-f]{40}")
+# The commit below comes from GitHub's API, so origin's tag advertisement is a redundant
+# consistency check. Give it a short budget: a stalled origin is "unknown", not "no
+# published release", and the updater fetches the commit by SHA rather than the tag.
+_ORIGIN_TAG_TIMEOUT_SECONDS = 10
 
 
 def source_repository(git_cmd=None, cwd=None) -> str:
@@ -375,15 +379,20 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
 
         ref = f"refs/tags/{tag}"
         argv = [*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"]
-        result = remote_git_run(argv, cwd=cwd, timeout=60)
+        result = remote_git_run(argv, cwd=cwd, timeout=_ORIGIN_TAG_TIMEOUT_SECONDS)
         if result is None:
-            raise subprocess.TimeoutExpired(argv, 60)
-        if result.returncode:
-            raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
-        refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
-                    if len(parts := line.split()) == 2)
-        if refs.get(ref + "^{}", refs.get(ref)) != sha:
-            raise ValueError(f"Origin tag {tag} does not match the published release commit")
+            # origin did not answer in time. The release itself was published by GitHub and
+            # the commit above is its API-verified SHA; do not turn a stalled remote into
+            # "no release". The updater fetches the commit by SHA, so the tag is not needed
+            # to land the right target.
+            logger.debug("Could not verify %s on origin in time; using the published commit", tag)
+        else:
+            if result.returncode:
+                raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
+            refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
+                        if len(parts := line.split()) == 2)
+            if refs.get(ref + "^{}", refs.get(ref)) != sha:
+                raise ValueError(f"Origin tag {tag} does not match the published release commit")
     if pinned_sha is not None and sha != pinned_sha:
         raise ValueError(f"Release {tag} no longer matches its published commit")
     return tag, sha

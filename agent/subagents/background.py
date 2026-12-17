@@ -173,7 +173,7 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
     task_payload = {
         key: record.get(key)
         for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_keys",
-                    "task_transcripts", *_ROUTING_KEYS)
+                    "call_task_indexes", "inline", "task_transcripts", *_ROUTING_KEYS)
         if key in record}
     try:  # where the children's terminals started; lets recovery add a git-state hint
         task_payload["owner_cwd"] = os.getcwd()
@@ -725,30 +725,52 @@ def delegation_outcomes_for_session(
     ``outcomes`` is every finished task of the session's recent calls as ``{delegation_id, task_index, status}``,
     so a fan-out card can settle after a process reload emptied the live roster. Oldest finished unit first,
     the order a client's history appends live completions in, so a client bounding it by recency drops the
-    oldest calls. A call is never cut: no per-task cap, and when the row read is full, only calls whose units
-    in the read cover every one of their tasks are returned (an earlier unit may sit past the read)."""
+    oldest calls. A call is never cut (``_uncut_calls``): no per-task cap, and a call whose unit was pruned or
+    finished outside the read is left out whole; one whose other units still run keeps its finished tasks."""
     rows = _finished_rows(origin_ui_session_id, parent_session_id, _OUTCOME_ROW_LIMIT, now)
     failed = _failed_tasks(rows[:failed_limit], failed_limit)
-    if len(rows) >= _OUTCOME_ROW_LIMIT:
-        rows = _whole_calls(rows)
+    rows = _uncut_calls(rows)
     outcomes = [{"delegation_id": row.delegation_id, "task_index": index, "status": status}
                 for row in reversed(rows) for index, status, _entry, _result in _finished_tasks(row)]
     return failed, outcomes
 
 
-def _whole_calls(rows) -> tuple:
-    """The rows of each call whose units in ``rows`` together cover every task of the call. A unit's task
-    payload names the call-wide ``goals`` and the ``task_indexes`` it runs (absent: all of them)."""
+def _uncut_calls(rows) -> tuple:
+    """The rows of each call that is whole or still ongoing. A call expects the tasks it handed to units
+    (``call_task_indexes``; absent: every goal): a refused task never ran and is not expected, and a unit that
+    fell back inline records a row of its own (``persist_inline_unit``). A call missing an expected task is
+    ongoing when its running units hold every missing task, else truncated (a unit was pruned by the ledger's
+    terminal cap or finished outside the read window) and left out whole."""
     covered: dict[str, set[int]] = {}
-    sizes: dict[str, int] = {}
+    expected: dict[str, set[int]] = {}
     for row in rows:
-        call, goals = _call_key(row.delegation_id), row.task.get("goals")
-        size = len(goals) if isinstance(goals, list) and goals else 1
-        sizes[call] = max(sizes.get(call, 0), size)
-        indexes = row.task.get("task_indexes")
-        covered.setdefault(call, set()).update(indexes if isinstance(indexes, list) else range(size))
-    whole = {call for call, size in sizes.items() if covered[call] >= set(range(size))}
-    return tuple(row for row in rows if _call_key(row.delegation_id) in whole)
+        call = _call_key(row.delegation_id)
+        covered.setdefault(call, set()).update(_task_indexes(row.task, "task_indexes"))
+        expected.setdefault(call, set()).update(_task_indexes(row.task, "call_task_indexes"))
+    missing = {call: want - covered[call] for call, want in expected.items() if want - covered[call]}
+    running = _running_task_indexes(set(missing)) if missing else {}
+    cut = {call for call, gap in missing.items() if not gap <= running.get(call, set())}
+    return tuple(row for row in rows if _call_key(row.delegation_id) not in cut)
+
+
+def _task_indexes(task: dict[str, Any], key: str) -> set[int]:
+    """The task indexes a payload names under *key*; absent: every task of the call (its ``goals``)."""
+    indexes = task.get(key)
+    if isinstance(indexes, list):
+        return set(indexes)
+    goals = task.get("goals")
+    return set(range(len(goals) if isinstance(goals, list) and goals else 1))
+
+
+def _running_task_indexes(calls: set[str]) -> dict[str, set[int]]:
+    """Task indexes held by the still-running units of *calls*."""
+    with _DB_LOCK, _ledger() as store:
+        inflight = store.coordination.list_inflight_delegations()
+    held: dict[str, set[int]] = {}
+    for row in inflight:
+        if (call := _call_key(row.delegation_id)) in calls:
+            held.setdefault(call, set()).update(_task_indexes(row.task, "task_indexes"))
+    return held
 
 
 def _call_key(delegation_id: str) -> str:
@@ -787,6 +809,8 @@ def _failed_tasks(rows, limit: int) -> list[dict[str, Any]]:
     failed: list[dict[str, Any]] = []
     for row in rows:
         task = row.task
+        if task.get("inline"):  # ran inside the tool call: its failures were returned there
+            continue
         goals = task.get("goals") if isinstance(task.get("goals"), list) and task["goals"] else [task.get("goal") or ""]
         for index, status, entry, result in _finished_tasks(row):
             if status not in _FAILED_TASK_STATES:
@@ -994,7 +1018,7 @@ def _dispatch_admitted(
     parent_session_id: Optional[str], runner: Callable[[], dict[str, Any]], origin_ui_session_id: str,
     origin_session_id: str, interrupt_fn: Optional[Callable[[], None]], max_async_children: int,
     progress_fn: Optional[Callable[[], tuple]], capacity_error: str, slot_key: Optional[str] = None,
-    task_indexes: Optional[list[int]] = None,
+    task_indexes: Optional[list[int]] = None, call_task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
@@ -1029,6 +1053,8 @@ def _dispatch_admitted(
         **({"task_transcripts": dict(task_transcripts)} if task_transcripts else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
+        # Which of the call's tasks its units run (None = all of them): refused tasks never get a unit.
+        **({"call_task_indexes": list(call_task_indexes)} if call_task_indexes is not None else {}),
         # The caller's manifest keys by task index: stand-ins for unfinished tasks (stall, crash, recovery) keep them.
         **({"task_keys": dict(task_keys)} if task_keys else {}),
         # The one stale-monitor thread serves every profile and starts with an empty Context;
@@ -1165,7 +1191,7 @@ def dispatch_async_delegation_batch(
     origin_ui_session_id: str = "", origin_session_id: str = "", interrupt_fn: Optional[Callable[[], None]] = None,
     max_async_children: int = _DEFAULT_MAX_ASYNC_CHILDREN, delegation_id: Optional[str] = None,
     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
-    task_indexes: Optional[list[int]] = None,
+    task_indexes: Optional[list[int]] = None, call_task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
@@ -1187,8 +1213,8 @@ def dispatch_async_delegation_batch(
         parent_session_id=parent_session_id, runner=runner,
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
-        task_indexes=task_indexes, task_transcripts=task_transcripts, unit_limit=unit_limit, task_keys=task_keys,
-        never_started=never_started, abandon_fn=abandon_fn, capacity_error=(
+        task_indexes=task_indexes, call_task_indexes=call_task_indexes, task_transcripts=task_transcripts,
+        unit_limit=unit_limit, task_keys=task_keys, never_started=never_started, abandon_fn=abandon_fn, capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
             "config.yaml to allow more concurrent background units."))
@@ -1196,6 +1222,30 @@ def dispatch_async_delegation_batch(
         logger.info("Dispatched async delegation batch %s (%d task(s), session_key=%s)",
                     delegation_id, n, session_key or "<cli>")
     return handle
+
+
+def persist_inline_unit(
+    *, delegation_id: str, goals: list[str], task_indexes: list[int], call_task_indexes: Optional[list[int]],
+    results: list[dict[str, Any]], session_key: str, origin_ui_session_id: str, origin_session_id: str,
+    parent_session_id: Optional[str], dispatched_at: float,
+) -> None:
+    """Record a unit of an admitted call that ran inline (its async dispatch failed) as a delivered row, so the
+    call's durable outcomes stay whole. Its results already returned in the tool result: never offered.
+    Best-effort: a failed write leaves the call truncated in the outcome read, never a wrong outcome."""
+    record = {
+        "delegation_id": delegation_id, "goal": goals[task_indexes[0]] if task_indexes else "", "goals": list(goals),
+        "is_batch": True, "task_indexes": list(task_indexes), "inline": True, "session_key": session_key,
+        "origin_ui_session_id": origin_ui_session_id, "origin_session_id": origin_session_id,
+        "parent_session_id": parent_session_id, "dispatched_at": dispatched_at,
+        **({"call_task_indexes": list(call_task_indexes)} if call_task_indexes is not None else {})}
+    result = {"results": list(results)}
+    try:
+        _persist_dispatch(record)
+        _persist_completion({"type": "async_delegation", "delegation_id": delegation_id, "is_batch": True,
+                             "status": _batch_status(result), "completed_at": time.time(), "results": result["results"]},
+                            result, delivery="delivered")
+    except Exception:  # health: allow BLE001 -- the inline results were already returned to the model
+        logger.warning("Async delegation %s: could not record its inline unit", delegation_id, exc_info=True)
 
 
 # ── Finalization + completion events ────────────────────────────────────────

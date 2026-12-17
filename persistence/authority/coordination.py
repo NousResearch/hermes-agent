@@ -101,7 +101,7 @@ DELEGATION_COMPLETION_STATUSES = ("completed", "error", "interrupted", "stalled"
 COMPLETION_DELIVERIES = ("pending", "delivered")
 #: The task payload keys a worker dispatch carries.
 DELEGATION_TASK_KEYS = frozenset({"goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes",
-                                  "task_keys"})
+                                  "task_keys", "call_task_indexes", "inline"})
 #: Event route key -> ledger column.
 DELEGATION_ROUTE_KEYS: Mapping[str, str] = {
     "session_key": "origin_session", "parent_session_id": "parent_session_id",

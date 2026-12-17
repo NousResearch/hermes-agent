@@ -241,6 +241,52 @@ def test_outcomes_never_return_part_of_a_call(monkeypatch):
                         {"delegation_id": "deleg_mid", "task_index": 0, "status": "completed"}]
 
 
+def _unit(did: str, indexes, *, n_tasks=2, ui="ui-1", completed=None, finish=True, call_indexes=None) -> None:
+    ad._persist_dispatch({"delegation_id": did, "session_key": "", "origin_ui_session_id": ui,
+                          "dispatched_at": time.time() - 60, "is_batch": True, "goals": [f"g{i}" for i in range(n_tasks)],
+                          "task_indexes": list(indexes),
+                          **({"call_task_indexes": call_indexes} if call_indexes is not None else {})})
+    if finish:
+        ad._persist_completion({"delegation_id": did, "status": "completed", "completed_at": completed or time.time()},
+                               {"results": [{"task_index": i, "status": "completed"} for i in indexes]})
+
+
+@pytest.mark.parametrize("lost_by", ["terminal_cap", "read_window"])
+def test_a_call_whose_finished_unit_left_the_ledger_is_not_reported_as_its_survivor(lost_by):
+    """Unit 1 of a two-task call finished, then leaves the read: the ledger's 50-row terminal cap prunes it
+    after 49 unrelated completions, or it finished before the 24 h window. Unit 2 alone must not read as the call."""
+    if lost_by == "terminal_cap":
+        _unit("deleg_split-1", [0])
+        for n in range(49):
+            _delegation(f"d-other-{n}", status="completed", goal="x", ui="ui-2", result={"status": "completed"})
+        _unit("deleg_split-2", [1])
+        _delegation("d-next", status="completed", goal="y", ui="ui-2", result={"status": "completed"})  # its dispatch prunes
+        assert ad.get_durable_delegation("deleg_split-1") is None
+    else:
+        _unit("deleg_split-1", [0], completed=time.time() - 25 * 3600)
+        _unit("deleg_split-2", [1])
+
+    assert ad.delegation_outcomes_for_session("ui-1")[1] == []
+
+
+def test_an_ongoing_call_and_one_with_refused_or_inline_tasks_keep_their_finished_tasks():
+    """Still running: task 0's outcome is useful now. Refused task 2 never had a unit, and task 1 ran inline
+    (its async dispatch failed): neither may hide the finished sibling. The inline row is never offered."""
+    _unit("deleg_live-1", [0])
+    _unit("deleg_live-2", [1], finish=False)
+    _unit("deleg_cut-1", [0], n_tasks=3, call_indexes=[0, 1])
+    ad.persist_inline_unit(
+        delegation_id="deleg_cut-2", goals=["g0", "g1", "g2"], task_indexes=[1], call_task_indexes=[0, 1],
+        results=[{"task_index": 1, "status": "error", "error": "boom"}], session_key="", origin_ui_session_id="ui-1",
+        origin_session_id="", parent_session_id=None, dispatched_at=time.time())
+
+    failed, outcomes = ad.delegation_outcomes_for_session("ui-1")
+    assert sorted((o["delegation_id"], o["task_index"], o["status"]) for o in outcomes) == [
+        ("deleg_cut-1", 0, "completed"), ("deleg_cut-2", 1, "error"), ("deleg_live-1", 0, "completed")]
+    assert failed == []  # the inline failure was returned in the tool result
+    assert ad.get_durable_delegation("deleg_cut-2")["delivery_state"] == "delivered"
+
+
 def test_outcomes_list_oldest_call_first_so_a_recency_bound_keeps_the_newest():
     """40 calls x 20 tasks: the client keeps its newest calls by list position, so the oldest call comes first."""
     t = time.time() - 1000

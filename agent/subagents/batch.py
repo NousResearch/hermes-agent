@@ -543,7 +543,8 @@ def _task_group(task: dict[str, Any]) -> Optional[str]:
     g = task.get("group")
     return str(g) if g not in (None, "") else None
 
-def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict) -> dict:
+def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict,
+                   call_task_indexes: Optional[list[int]] = None) -> dict:
     """Hand ONE unit to the async registry; the runner joins on that unit's children only."""
     from agent.subagents.background import dispatch_async_delegation_batch
     child_agents = [c for (_, _, c) in unit.children]
@@ -576,6 +577,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         # never have more units than children that may run at once.
         unit_limit=unit.waves.limit if unit.waves is not None else None,
         task_indexes=[i for (i, _, _) in unit.children] if len(unit.children) < len(unit.task_list) else None,
+        call_task_indexes=call_task_indexes,
         # Persist locators before starting workers; live_paths omits failed writers and can be compressed.
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
@@ -619,6 +621,9 @@ def _dispatch_background(batch: _Batch) -> str:
                 r for r in batch.refused if unit is batch
                 or (unit.group is not None and _task_group(batch.task_list[r["task_index"]]) == unit.group)])
     units = [replace(unit, refused=[]) for unit in carved]
+    # The tasks the call's units run, apart from the refused ones: the durable outcome read waits for these.
+    expected = sorted(i for unit in units for (i, _, _) in unit.children)
+    call_task_indexes = expected if len(expected) < len(batch.task_list) else None
     dispatched: list[tuple[_Batch, str]] = []
     inline_results: list[dict] = []
     slot_key: Optional[str] = None
@@ -633,7 +638,7 @@ def _dispatch_background(batch: _Batch) -> str:
         # unsubmitted units must still receive parent stops while a fallback runs.
         for _, _, child in unit.children:
             _detach_child(parent_agent, child)
-        dispatch = _dispatch_unit(unit, unit_id, slot_key, routing)
+        dispatch = _dispatch_unit(unit, unit_id, slot_key, routing, call_task_indexes)
         if dispatch.get("status") == "dispatched":
             slot_key = slot_key or dispatch["delegation_id"]
             dispatched.append((unit, dispatch["delegation_id"]))
@@ -650,11 +655,27 @@ def _dispatch_background(batch: _Batch) -> str:
         # Later units of an admitted call share its slot and cannot be capacity-rejected; a scheduler failure runs
         # the unit inline so no task is silently dropped.
         logger.warning("delegate_task: unit %d/%d not accepted (%s); running it inline.", k + 1, len(units), dispatch.get("error"))
-        inline_results.extend(_execute_and_aggregate(unit)["results"])
+        started = time.time()
+        unit_results = _execute_and_aggregate(unit)["results"]
+        inline_results.extend(unit_results)
+        _record_inline_unit(batch, unit, unit_results, call_task_indexes, routing, started)
     payload = _dispatched_payload(batch, dispatched)
     if inline_results:
         payload["inline_results"] = inline_results
     return json.dumps(payload, ensure_ascii=False)
+
+def _record_inline_unit(batch: _Batch, unit: _Batch, results: list, call_task_indexes: Optional[list[int]],
+                        routing: dict, started: float) -> None:
+    """A unit that ran inline still belongs to the call's durable outcomes; without its row the call reads as
+    truncated and its finished siblings drop out after a reload."""
+    from agent.subagents.background import persist_inline_unit
+    persist_inline_unit(
+        delegation_id=unit.unit_id, goals=[t["goal"] for t in batch.task_list],
+        task_indexes=[i for (i, _, _) in unit.children], call_task_indexes=call_task_indexes, results=results,
+        session_key=routing["session_key"], origin_ui_session_id=routing["origin_ui_session_id"],
+        origin_session_id=routing["origin_session_id"], parent_session_id=routing["parent_session_id"],
+        dispatched_at=started)
+
 
 def _refuse_detached_only(batch: _Batch, why: str) -> str:
     """A detached-only batch that cannot detach: nothing ran, its children are released."""

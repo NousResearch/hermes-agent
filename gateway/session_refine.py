@@ -73,7 +73,7 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
             review_body()
         except BaseException as exc:
             if media and not checked.done():
-                checked.set_exception(exc if isinstance(exc, Exception) else RuntimeError(str(exc)))
+                checked.set_result(str(exc) or type(exc).__name__)
                 return ''  # the refusal is the /refine reply, not a review.summary error
             raise
         finally:  # whatever raised first, the session's guard is released
@@ -106,7 +106,7 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
                     agent, _clone_background_review_messages(history), review_memory=True,
                     review_skills='skill_manage' in getattr(agent, 'valid_tool_names', set()),
                     focus=(focus if focus_text is None else focus_text) or None, review_run=run, explicit=True,
-                    **({'media': list(media)} if media else {}))
+                    media=list(media) if media else None)
                 review()
             finally:
                 with contextlib.suppress(Exception):
@@ -118,10 +118,9 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
         finish_background_review_run(live.review, run)
         return t('gateway.refine.start_failed', error=exc)
     if media:  # the files stay attached unless the review can actually see them
-        try:
-            await asyncio.wrap_future(checked)
-        except Exception as exc:
-            return t('gateway.refine.start_failed', error=exc)
+        failure = await asyncio.wrap_future(checked)
+        if failure is not None:
+            return t('gateway.refine.start_failed', error=failure)
     if on_start is not None:
         on_start()
     return t('gateway.refine.started', focus_suffix=tail)

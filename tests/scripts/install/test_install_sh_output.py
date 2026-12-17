@@ -61,15 +61,16 @@ def test_terminal_run_keeps_output_in_the_log_and_shows_it_only_on_failure(tmp_p
     assert str(tmp_path / "failed" / "home" / "logs" / "install.log") in screen
 
 
-def test_linked_log_streams_without_changing_target(tmp_path):
+@pytest.mark.parametrize("code", [0, 3])
+def test_linked_log_streams_without_changing_target(tmp_path, code):
     target = tmp_path / "other"
     target.write_bytes(b"earlier")
     target.chmod(0o644)
     log = tmp_path / "home/logs/install.log"
     log.parent.mkdir(parents=True)
     log.symlink_to(target)
-    screen, text = _on_terminal(tmp_path, 0)
-    assert "noisy-first" in screen and "rc=0" in screen
+    screen, text = _on_terminal(tmp_path, code)
+    assert "noisy-first" in screen and f"rc={code}" in screen
     assert text == "earlier" and target.stat().st_mode & 0o777 == 0o644
 
 

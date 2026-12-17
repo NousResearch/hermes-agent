@@ -19,7 +19,7 @@ from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
-from agent.where_ran import note_model_call, receipt_session_id
+from agent.where_ran import note_model_call, receipt_session_id, take_dispatch_route
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -169,8 +169,9 @@ def record_response_usage(
             agent.session_api_calls, agent.model, agent.provider or "unknown", api_duration,
             api_timing_field(agent),
         )
-        note_model_call(receipt_session_id(agent), kind="planner", model=str(agent.model or ""),
-                        base_url=str(agent.base_url or ""), ok=True)
+        _sent_model, _sent_base_url = take_dispatch_route(agent)
+        note_model_call(receipt_session_id(agent), kind="planner", model=_sent_model,
+                        base_url=_sent_base_url, ok=True)
         return ResponseUsageOutcome(compression_attempts=compression_attempts, rearmed=rearmed)
 
     canonical_usage = with_served_service_tier(
@@ -296,11 +297,14 @@ def record_response_usage(
     # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
     # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
     _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
+    # The receipt names the endpoint the request went to (the MoA aggregator slot's), never a route switched to since.
+    _sent_model, _sent_base_url = take_dispatch_route(agent)
     _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
     if _agg_slot and _agg_slot.get("model"):
         _agg_cost_model = _agg_slot["model"]
         _agg_cost_provider = _agg_slot.get("provider") or agent.provider
         _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
+        _sent_model, _sent_base_url = _agg_cost_model, _agg_cost_base_url
     from agent.prompt_cache_clock import record_cache_response, response_upstream
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.
@@ -329,8 +333,8 @@ def record_response_usage(
             agent.session_estimated_cost_usd += _cost_delta
     agent.session_cost_status = cost_result.status
     agent.session_cost_source = cost_result.source
-    note_model_call(receipt_session_id(agent), kind="planner", model=str(_agg_cost_model or ""),
-                    base_url=str(_agg_cost_base_url or ""), ok=True, cost_usd=acting_cost,
+    note_model_call(receipt_session_id(agent), kind="planner", model=str(_sent_model or ""),
+                    base_url=str(_sent_base_url or ""), ok=True, cost_usd=acting_cost,
                     cost_status=cost_result.status)
 
     # Persist per-call token deltas for any session_id so non-CLI runs can't lose

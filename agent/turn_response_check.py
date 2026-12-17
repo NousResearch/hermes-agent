@@ -21,6 +21,7 @@ from agent.turn_failure_copy import invalid_response_failure_reason, provider_la
 from agent.turn_retry_state import RouteAttemptTally
 from agent.turn_truncation import handle_content_policy_refusal, recover_from_truncation
 from agent.turn_usage import record_response_usage
+from agent.where_ran import note_failed_attempt
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -185,6 +186,8 @@ def check_api_response(
         return _verdict("break")
 
     if finish_reason == "length":
+        # No truncation exit reaches record_response_usage; a content-filtered stub was already noted.
+        note_failed_attempt(agent)
         _tv = recover_from_truncation(
             agent, response, finish_reason, _retry, messages=messages,
             conversation_history=conversation_history, api_kwargs=api_kwargs,
@@ -282,6 +285,8 @@ def retry_invalid_response(
     )
     # Retry status is buffered and only surfaced if every retry+fallback exhausts.
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
+    # The unusable reply never reaches record_response_usage: list it on its route before any fallback moves on.
+    note_failed_attempt(agent)
 
     # Codex reports quota exhaustion as HTTP 200 ``status=failed`` — the SDK never raises, so the
     # exception path's credential-pool rotation never sees it. Same-provider recovery for the

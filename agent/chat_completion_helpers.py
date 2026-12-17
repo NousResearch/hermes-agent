@@ -32,7 +32,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.where_ran import note_failed_attempt, note_unseen_failure
+from agent.where_ran import cancel_dispatch, note_extra_attempt, note_failed_attempt, note_unseen_failure
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
@@ -596,17 +596,15 @@ def _touch_stale_kill_activity(agent, elapsed: float) -> None:
         logger.debug("stale activity touch failed", exc_info=True)
 
 
-def _check_stale_giveup(agent) -> None:
-    """Raise immediately when the consecutive-stale streak is past the
-    give-up threshold — no network attempt, no stale-timeout wait."""
-    _giveup = stale_giveup()
-    _streak = _stale_streak(agent)
+def _check_stale_giveup(agent, *, sent: bool = False) -> None:
+    """Raise at once past the stale give-up threshold: no network attempt, so (unless ``sent``) none on the receipt."""
+    _giveup, _streak = stale_giveup(), _stale_streak(agent)
     if _giveup > 0 and _streak >= _giveup:
+        if not sent:
+            cancel_dispatch(agent)
         raise RuntimeError(
-            "Provider has been unresponsive (no response received) for "
-            f"{_streak} consecutive stale attempts — aborting this call to "
-            "avoid an indefinite stall. Switch models or start a new session, then retry."
-        )
+            f"Provider has been unresponsive (no response received) for {_streak} consecutive stale attempts — "
+            "aborting this call to avoid an indefinite stall. Switch models or start a new session, then retry.")
 
 
 def _stream_env_stale_base() -> tuple[float, bool]:
@@ -2580,7 +2578,7 @@ class _BedrockStream:
         self.last_event = time.time()
         # Raises RuntimeError past HERMES_STREAM_STALE_GIVEUP; otherwise end
         # THIS call with a TimeoutError and let the streak carry forward.
-        _check_stale_giveup(agent)
+        _check_stale_giveup(agent, sent=True)
         self.result["error"] = TimeoutError(
             f"Bedrock stream produced no events for {int(stale_elapsed)}s (threshold {int(self.stale_timeout)}s) "
             f"— aborting stalled stream so the retry/fallback path can recover.")
@@ -3581,8 +3579,7 @@ class _StreamingCall(StreamingWaitMonitor):
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
-            # Two failed requests (stream + probe) but only one error reaches the turn loop: note the other here.
-            note_failed_attempt(self.agent)
+            note_extra_attempt(self.agent)  # stream + probe both failed; one error reaches the turn loop
             probe_status = _extract_status_code(probe_err)
             if probe_status is not None and probe_status < 500:
                 # The provider's REAL validation error beats the opaque 5xx.
@@ -3642,8 +3639,7 @@ class _StreamingCall(StreamingWaitMonitor):
                     self._close_managed_stream()
                     _retry_here = self._handle_stream_error(e, _stream_attempt, _max_stream_retries)
                     if _retry_here and self._route_switched_under_request():
-                        self.result["error"] = e  # propagates: the turn loop notes this attempt
-                        return
+                        _retry_here, self.result["error"] = False, e  # propagates: the turn loop notes this attempt
                     if not note_unseen_failure(self.agent, self.result, _retry_here):
                         return
         except InterruptedError as e:
@@ -3829,8 +3825,7 @@ class _StreamingCall(StreamingWaitMonitor):
             api_mode=getattr(self.agent, "api_mode", None))
         if _cls is not None and _cls.reason == FailoverReason.content_policy_blocked:
             _stub._content_filter_terminated = True
-            # A refused request the loop never sees as an error: noted on THIS route, before any fallback.
-            note_failed_attempt(self.agent)
+            note_failed_attempt(self.agent)  # never an error to the loop: noted before any fallback moves on
         return _stub
 
     def run(self):

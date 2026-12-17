@@ -20,6 +20,7 @@ from agent.message_metadata import append_message
 from agent.repetition_guard import REPETITION_LOOP_INTERRUPTED, is_runaway_repetition
 from agent.stream_diag import bind_turn_trace
 from agent.turn_failure_copy import site_copy, stamp_failure
+from agent.where_ran import begin_dispatch
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -93,6 +94,7 @@ def perform_api_call(
         thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
     _use_streaming = _should_stream(agent)
+    begin_dispatch(agent)
 
     def _perform_api_call(next_api_kwargs):
         if agent.api_mode == "codex_responses":

@@ -2,7 +2,8 @@
 
 Each surface that does work for a session notes it here as it happens: the main loop's model calls
 (``turn_usage.record_response_usage`` on success; a failed attempt in ``turn_api_error.handle_api_error``,
-or in the streaming layer / refusal handler when the retry loop never sees it), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
+the invalid-response and truncation handlers, or in the streaming layer / refusal handler when the retry loop
+never sees it, each on the route the request was sent on), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
 backend a host tool ran on, or the kind of service a tool reaches) and the subagents a turn spawned
 (``subagents/results``). ``receipt`` rolls the session (plus its children) up into steps with a place
 (this computer / your network / cloud / unknown) and a charge, and ``receipt_lines`` renders them for
@@ -39,7 +40,10 @@ __all__ = [
     "Step",
     "Verdict",
     "agent_receipt_lines",
+    "begin_dispatch",
+    "cancel_dispatch",
     "link_child",
+    "note_extra_attempt",
     "note_failed_attempt",
     "note_model_call",
     "note_tool_call",
@@ -48,6 +52,7 @@ __all__ = [
     "receipt",
     "receipt_lines",
     "session_receipt",
+    "take_dispatch_route",
 ]
 
 
@@ -182,16 +187,59 @@ def receipt_session_id(agent: Any) -> str:
     return str(getattr(agent, "session_id", "") or "")
 
 
-def _note_agent_failure(agent: Any) -> None:
-    note_model_call(receipt_session_id(agent), kind="planner", model=str(getattr(agent, "model", "") or ""),
-                    base_url=str(getattr(agent, "base_url", "") or ""), ok=False)
+# --- Main-loop dispatches ------------------------------------------------------------------------------
+# ``perform_api_call`` records the route each request leaves on (``begin_dispatch``). The one turn-level note
+# for that request (success, error, refusal, invalid or truncated response) takes it, so a ``/model`` or
+# fallback switch after dispatch can neither move the note to the new route nor add a second one, and a
+# failure raised before anything was sent (a build error, the stale-call breaker) finds no dispatch to note.
+_DISPATCH_ATTR = "_where_ran_dispatch"
+
+
+def _live_route(agent: Any) -> tuple[str, str]:
+    return str(getattr(agent, "model", "") or ""), str(getattr(agent, "base_url", "") or "")
+
+
+def begin_dispatch(agent: Any) -> None:
+    """A main-loop request is about to leave on *agent*'s current route."""
+    setattr(agent, _DISPATCH_ATTR, _live_route(agent))
+
+
+def cancel_dispatch(agent: Any) -> None:
+    """The pending request never left (refused before any network call): nothing to note for it."""
+    setattr(agent, _DISPATCH_ATTR, None)
+
+
+def _dispatch_route(agent: Any, *, take: bool) -> Optional[tuple[str, str]]:
+    route = getattr(agent, _DISPATCH_ATTR, None)
+    if not isinstance(route, tuple):
+        return None
+    if take:
+        cancel_dispatch(agent)
+    return route
+
+
+def take_dispatch_route(agent: Any) -> tuple[str, str]:
+    """``(model, base_url)`` the answered request was sent on (consumed), else *agent*'s current route."""
+    return _dispatch_route(agent, take=True) or _live_route(agent)
+
+
+def _note_route_failure(agent: Any, route: tuple[str, str]) -> None:
+    note_model_call(receipt_session_id(agent), kind="planner", model=route[0], base_url=route[1],
+                    ok=False)
 
 
 def note_failed_attempt(agent: Any) -> None:
-    """One failed main-loop request *agent* sent: listed, never priced. Each request is noted once, by the layer
-    that last sees it fail: the turn's retry loop, the streaming layer (a failed non-streaming probe, a
-    content-filtered partial stream) or the refusal handler (an HTTP-200 refusal, before any fallback)."""
-    _note_agent_failure(agent)
+    """The pending main-loop request failed (an error, a refusal, an invalid or truncated response): listed on
+    the route it was sent on, never priced, at most once. No pending dispatch means nothing was sent."""
+    route = _dispatch_route(agent, take=True)
+    if route is not None:
+        _note_route_failure(agent, route)
+
+
+def note_extra_attempt(agent: Any) -> None:
+    """A failed request inside the pending dispatch (a stream retry, a failed non-streaming probe) whose error
+    never reaches the turn loop: noted on the dispatch's route, leaving the dispatch for its own note."""
+    _note_route_failure(agent, _dispatch_route(agent, take=False) or _live_route(agent))
 
 
 def note_unseen_failure(agent: Any, result: dict, retry: bool) -> bool:
@@ -199,7 +247,7 @@ def note_unseen_failure(agent: Any, result: dict, retry: bool) -> bool:
     loop will never see it, because it is retried here or answered by the non-streaming re-issue (no error left
     in *result*). One that propagates is noted by :func:`note_failed_attempt`. Returns *retry*."""
     if retry or result.get("error") is None:
-        _note_agent_failure(agent)
+        note_extra_attempt(agent)
     return retry
 
 

@@ -125,8 +125,9 @@ def test_a_split_unit_that_stalls_after_one_task_finished_lists_only_the_stalled
     assert process_registry.completion_queue.get(timeout=10)["status"] == "stalled"
 
 
-def test_unfinished_tasks_keep_their_manifest_keys_through_a_stall_and_an_owner_death(monkeypatch):
-    """Task 1 finished (recorded with its key); task 2 never reported. Both the stall monitor's forced completion and
+@pytest.mark.parametrize("record_first", [False, True])
+def test_unfinished_tasks_keep_their_manifest_keys_through_a_stall_and_an_owner_death(monkeypatch, record_first):
+    """Task 1 may have finished; task 2 never reported. Both the stall monitor's forced completion and
     the restart recovery of a dead owner's row name task 2 by its key, not just its index."""
     import queue
     from terminal_backends.process_registry import process_registry
@@ -138,7 +139,8 @@ def test_unfinished_tasks_keep_their_manifest_keys_through_a_stall_and_an_owner_
     gate = threading.Event()
 
     def runner():
-        ad.record_unit_child("deleg_call-2", {"task_index": 1, "key": "item-b", "status": "completed", "summary": "ok"})
+        if record_first:
+            ad.record_unit_child("deleg_call-2", {"task_index": 1, "key": "item-b", "status": "completed", "summary": "ok"})
         gate.wait(timeout=10)
         return {"results": []}
 
@@ -153,20 +155,21 @@ def test_unfinished_tasks_keep_their_manifest_keys_through_a_stall_and_an_owner_
         if ad._executor is not None:
             ad._executor.shutdown(wait=True)
     assert [(r["task_index"], r.get("key"), r["status"]) for r in stalled["results"]] == [
-        (1, "item-b", "completed"), (2, "item-c", "stalled")]
+        (1, "item-b", "completed" if record_first else "stalled"), (2, "item-c", "stalled")]
 
-    # The owner of a second unit dies after task 1 recorded: recovery replays the row it left.
+    # The owner of a second unit dies before all tasks finish: recovery replays the row it left.
     ad._persist_dispatch({"delegation_id": "d-dead", "session_key": "", "origin_ui_session_id": "ui-1",
                           "parent_session_id": "agent-1", "dispatched_at": time.time(), "is_batch": True,
                           "goals": goals, "task_indexes": [1, 2], "task_keys": keys})
-    ad.record_unit_child("d-dead", {"task_index": 1, "key": "item-b", "status": "completed", "summary": "ok"})
+    if record_first:
+        ad.record_unit_child("d-dead", {"task_index": 1, "key": "item-b", "status": "completed", "summary": "ok"})
     monkeypatch.setattr(ad, "_owner_liveness", lambda: (lambda pid, started: False))
     assert ad.recover_abandoned_delegations() == 1
     q = queue.Queue()
     ad.restore_undelivered_completions(q)
     recovered = next(e for e in iter(q.get_nowait, None) if e["delegation_id"] == "d-dead")
     assert [(r["task_index"], r.get("key"), r["status"]) for r in recovered["results"]] == [
-        (1, "item-b", "completed"), (2, "item-c", "unknown")]
+        (1, "item-b", "completed" if record_first else "unknown"), (2, "item-c", "unknown")]
 
 
 @pytest.mark.parametrize("task_indexes, unfinished", [([1, 2], [2]), (None, [0, 2])], ids=["split-unit", "whole-batch"])

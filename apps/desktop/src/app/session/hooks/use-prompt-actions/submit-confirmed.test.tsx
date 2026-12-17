@@ -2,8 +2,11 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { ComposerConfirmedResult, ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
+import * as contrib from '@/app/chat/composer/contrib'
+import { useMiddlewareSubmit } from '@/app/chat/composer/hooks/use-middleware-submit'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { $composerAttachments } from '@/store/composer'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $sessions } from '@/store/session'
 import { $sessionStates } from '@/store/session-states'
@@ -32,6 +35,7 @@ beforeEach(() => {
 })
 afterEach(() => {
   cleanup()
+  $composerAttachments.set([])
   vi.restoreAllMocks()
 })
 
@@ -117,6 +121,7 @@ function harness(opts: {
   return {
     create,
     refs,
+    sync: deps.syncAttachmentsForSubmit,
     send: (text: string, options: SubmitTextOptions) => result.current(text, options),
     submits: () => calls('prompt.submit'),
     resumes: () => calls('session.resume')
@@ -141,6 +146,24 @@ it('passes the guard to create and admits once on the created chat', async () =>
   expect(settled).toEqual([])
   // The send never re-reads the ambient draft: the composer verified it, create verified the chat.
   expect(verify).not.toHaveBeenCalled()
+})
+
+it('keeps a draft photo private when a middleware returns text alone for a confirmed send', async () => {
+  const photo = { id: 'private', kind: 'image', label: 'private.png', path: '/draft/private.png', refText: 'private.png' }
+  $composerAttachments.set([photo as never])
+  vi.spyOn(contrib, 'runComposerMiddleware').mockImplementation(async ({ text }) => ({ text }))
+  const { confirmed } = guard()
+  const { send, submits, sync } = harness({})
+  const submit = vi.fn((value: string, options?: SubmitTextOptions) => send(value, options ?? {}))
+  const { result } = renderHook(() => useMiddlewareSubmit(submit))
+  await act(async () => {
+    await result.current.onSubmit('teach me', { attachments: [], confirmed, onAccepted: vi.fn() })
+  })
+  expect(submits()).toHaveLength(1)
+  expect(JSON.stringify(submits())).not.toContain('private.png')
+  expect($composerAttachments.get()).toEqual([photo])
+  expect(sync).not.toHaveBeenCalled()
+  expect(submit.mock.calls[0]?.[1]?.attachments).toEqual([])
 })
 
 it('never dispatches after the plugin timed out during create', async () => {

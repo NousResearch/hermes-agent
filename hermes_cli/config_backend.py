@@ -512,6 +512,10 @@ def read_policy_layer(backend: ConfigBackend, home: Path) -> dict:
         try:
             backend.config_path(home).lstat()
         except FileNotFoundError:
+            # Missing config is a default only inside a usable directory. A broken
+            # directory link also reports ENOENT for every file beneath it.
+            if not home.is_dir():
+                raise
             return {}
     # Once an entry exists, even ENOENT on open (a dangling link or a race) is a failure.
     doc = backend.read_user_doc(home)

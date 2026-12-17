@@ -307,6 +307,37 @@ def test_dangling_policy_link_holds_updates_until_restored(tmp_path, monkeypatch
     assert claim_kept_notices() == []
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("replacement", ["dangling-link", "file"])
+def test_broken_managed_directory_holds_updates_until_restored(tmp_path, monkeypatch, maintenance_tick, replacement):
+    from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice
+
+    managed = tmp_path / "managed"
+    target = tmp_path / "policy"
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    maintenance_tick(tmp_path)  # No managed directory: the default queues all four notices.
+    target.mkdir()
+    config = target / "config.yaml"
+    config.write_text('plugins: {auto_update_notifications: "off"}\n', encoding="utf-8")
+    managed.symlink_to(target, target_is_directory=True)
+    assert claim_kept_notices() == []
+
+    moved = target.rename(tmp_path / "moved")
+    if replacement == "file":
+        managed.unlink()
+        managed.write_text("not a directory", encoding="utf-8")
+    assert keep_startup_notice("unrelated")
+    assert claim_kept_notices() == ["unrelated"]
+
+    managed.unlink()
+    moved.rename(managed)
+    assert claim_kept_notices() == []
+    (managed / "config.yaml").write_text("plugins: {auto_update_notifications: all}\n", encoding="utf-8")
+    assert len(claim_kept_notices()) == 4
+    assert claim_kept_notices() == []
+
+
 def test_managed_policy_edit_during_claim_does_not_release_updates(tmp_path, monkeypatch, maintenance_tick):
     from hermes_cli import managed_scope
     from hermes_cli.left_core_migration import claim_kept_notices, keep_startup_notice

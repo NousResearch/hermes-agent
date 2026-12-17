@@ -3,7 +3,7 @@
 DISTINCT from ``hermes_cli.config.is_managed()`` / ``HERMES_MANAGED`` (a coarse package-manager
 write-lock that blocks all mutation); this layer injects specific immutable values. The two are
 independent and may coexist. v1 enforcement is filesystem permissions only (see
-``docs/design/managed-scope.md`` §7); ``get_managed_dir()`` is the single seam for adding
+``docs/design/managed-scope.md`` §7); ``_managed_dir_candidate()`` is the single seam for adding
 macOS / Windows native locations later.
 """
 from __future__ import annotations
@@ -59,22 +59,22 @@ def get_managed_dir() -> Optional[Path]:
     (``default_managed_dir``: none on Windows). A missing directory resolves to None — the common
     case, so it must be cheap + side-effect-free.
     """
+    path = _managed_dir_candidate()
+    return path if path is not None and path.is_dir() else None
+
+
+def _managed_dir_candidate() -> Optional[Path]:
     override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
     if override:
-        p = Path(override)
-    elif _under_pytest() or _DEFAULT_MANAGED_DIR is None:
-        return None
-    else:
-        p = _DEFAULT_MANAGED_DIR
-    return p if p.is_dir() else None
+        return Path(override)
+    return None if _under_pytest() else _DEFAULT_MANAGED_DIR
 
 
 def _raise_if_managed_dir_unreadable() -> None:
     """For strict loads that found no scope: ``Path.is_dir`` also says False when the stat fails,
     which must not read as "no managed scope"."""
-    override = os.environ.get("HERMES_MANAGED_DIR", "").strip()
-    path = Path(override) if override else _DEFAULT_MANAGED_DIR
-    if path is None or (not override and _under_pytest()):
+    path = _managed_dir_candidate()
+    if path is None:
         return
     try:
         path.stat()
@@ -152,9 +152,12 @@ def load_managed_config(*, strict: bool = False, fresh: bool = False) -> dict:
     if not get_config_backend().honors_managed_config():
         return {}
     if fresh:
-        directory = get_managed_dir()
+        directory = _managed_dir_candidate()
         if directory is None:
-            _raise_if_managed_dir_unreadable()
+            return {}
+        try:
+            directory.lstat()  # A dangling managed link is still a configured entry.
+        except FileNotFoundError:
             return {}
         return read_policy_layer(FileBackend(), directory)
     return _load_managed_file("config.yaml", _CONFIG_CACHE, _parse_managed_config, strict=strict)

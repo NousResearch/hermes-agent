@@ -137,3 +137,44 @@ async def test_the_tui_attaches_with_an_identity_that_can_use_the_history(connec
     # A local grant for another OS user is not the owner.
     other = attach('uid:' + str(os.getuid() + 1))
     assert (await other('prompt.history.list', {}))['error']['data']['reason'] == 'permission_denied'
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('posix')
+@pytest.mark.parametrize('method, params', [
+    ('prompt.history.list', {}),
+    ('prompt.history.add', {'text': 'a plain prompt'}),
+    ('prompt.history.add', {'text': _WITH_CREDENTIAL[0]}),
+    ('prompt.history.add', {'text': '  '}),
+], ids=['list', 'kept add', 'refused add', 'empty add'])
+async def test_the_owner_narrows_an_older_wide_file_on_every_call(connect, method, params):
+    """The file is plaintext and an older TUI or CLI may have left it world-readable with keys inside. Every
+    entry of the owner narrows it on first contact, whatever the call then does."""
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+    FileHistory(str(path)).store_string('typed by an older tui')
+    path.chmod(0o644)
+
+    await call(method, params)
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+@pytest.mark.platforms('posix')
+async def test_narrowing_neither_creates_a_file_nor_serves_a_peer(connect):
+    connect, path = connect
+    call = connect({'user_id': 'web', 'provider': 'session-token'})
+
+    # A read and a refused add of an owner who has no history file yet create none.
+    await call('prompt.history.list', {})
+    await call('prompt.history.add', {'text': _WITH_CREDENTIAL[0]})
+    assert not path.exists()
+
+    # A principal that is not the owner is refused before anything touches the file, so it cannot narrow it either.
+    FileHistory(str(path)).store_string('private prompt')
+    path.chmod(0o644)
+    peer = connect({'user_id': 'peer-bot', 'provider': 'a2a'})
+    for method, params in (('prompt.history.list', {}), ('prompt.history.add', {'text': 'x'})):
+        assert (await peer(method, params))['error']['data']['reason'] == 'permission_denied'
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644

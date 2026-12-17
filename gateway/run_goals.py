@@ -436,19 +436,16 @@ class GatewayGoalsMixin:
             logger.debug("goal continuation: enqueue failed: %s", exc)
 
     async def _goal_continuation_is_current(self, event: Any, session_entry: Any) -> bool:
-        """At execution: False drops a queued /goal continuation whose goal is no longer active, is
+        """At execution: False drops a queued /goal continuation wake whose goal is no longer active, is
         parked on a wait barrier, moved to another round, or whose session still has a live delegation
         (its completion wakes the parent, whose judgment queues the next one). Its still-queued
         siblings on the same route (duplicates an older build stacked) are cancelled first, so a
         backlog collapses to the one now running; user input and other producers are untouched."""
         from gateway.session_automation import goal_wake_round
         is_goal, row_round = goal_wake_round(getattr(event, "message_id", None))
-        # The adapter-FIFO form is the synthetic prompt event (pin-inheriting), never typed text.
-        if not is_goal and not (getattr(event, "inherit_channel_pin", None) is True
-                                and self._is_goal_continuation_event(event)):
+        if not is_goal:  # the adapter-FIFO form is rechecked by ``_goal_still_active_for_session``
             return True
-        if is_goal:
-            await self._cancel_waiting_goal_wakes(session_entry.session_key)
+        await self._cancel_waiting_goal_wakes(session_entry.session_key)
         sid = session_entry.session_id
 
         def current() -> str:

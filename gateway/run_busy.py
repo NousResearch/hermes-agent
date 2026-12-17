@@ -534,12 +534,13 @@ class GatewayBusySessionMixin:
         return removed
 
     def _goal_still_active_for_session(self, session_id: str) -> bool:
-        """Best-effort fresh DB check before running a queued continuation."""
+        """Best-effort fresh DB check before running a queued continuation: not while a delegation
+        of the session is live (its completion wakes the parent, whose judgment queues the next)."""
         if not session_id:
             return False
         try:
-            from hermes_cli.goals import GoalManager
-            return GoalManager(session_id=session_id).is_active()
+            from hermes_cli.goals import GoalManager, count_active_delegations
+            return GoalManager(session_id=session_id).is_active() and not count_active_delegations(session_id)
         except Exception as exc:
             logger.debug("goal continuation: active-state recheck failed: %s", exc)
             return False

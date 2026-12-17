@@ -1,29 +1,40 @@
-import { type DragEvent as ReactDragEvent, useRef, useState } from 'react'
+import { type DragEvent as ReactDragEvent, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
+import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { $activeGatewayRoute } from '@/store/gateway'
+import { notify } from '@/store/notifications'
 import { $terminalBackend } from '@/store/session'
 import { isSessionRemote } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 
 import {
+  clipboardFileDrops,
+  type DroppedFile,
   extractDroppedFiles,
   HERMES_PATHS_MIME,
   type OsDropStagingContext,
   partitionDroppedFiles
 } from '../../hooks/use-composer-actions'
+import { onComposerFilePaste } from '../focus'
 import { dragHasAttachments, droppedFileInlineRefs, type InlineRefInput } from '../inline-refs'
+import { useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
 
 interface UseComposerDropArgs {
   cwd: ChatBarProps['cwd']
+  inputDisabled: boolean
   insertInlineRefs: (refs: InlineRefInput[]) => boolean
   onAttachDroppedItems: ChatBarProps['onAttachDroppedItems']
+  queueEntryId: string | undefined
   recordUndoPoint: () => void
   requestMainFocus: () => void
   sessionId?: string | null
+  sessionKey: string | null
 }
 
 /**
- * Drag-and-drop attachment engine. Splits drops by origin: in-app drags
+ * File paste and drop attachment engine. Splits drops by origin: in-app drags
  * (project tree / gutter) stay inline `@file:`/`@line:` refs the gateway
  * resolves directly; OS/Finder drops (absolute local paths a remote gateway
  * can't read, image bytes vision needs) route through the upload pipeline.
@@ -31,14 +42,34 @@ interface UseComposerDropArgs {
  */
 export function useComposerDrop({
   cwd,
+  inputDisabled,
   insertInlineRefs,
   onAttachDroppedItems,
+  queueEntryId,
   recordUndoPoint,
   requestMainFocus,
-  sessionId
+  sessionId,
+  sessionKey
 }: UseComposerDropArgs) {
   const [dragActive, setDragActive] = useState(false)
   const dragDepthRef = useRef(0)
+  const surfaceId = useComposerSurfaceId()
+  const { t } = useI18n()
+  const portal = usePortalShell()
+  const generation = useRef(0)
+
+  // File reads can span a chat, profile or queued draft change, including A → B → A.
+  useLayoutEffect(() => {
+    const invalidate = () => {
+      generation.current += 1
+    }
+    const off = $activeGatewayRoute.listen(invalidate)
+
+    return () => {
+      off()
+      invalidate()
+    }
+  }, [sessionKey, queueEntryId])
 
   const resetDragState = () => {
     dragDepthRef.current = 0
@@ -90,6 +121,33 @@ export function useComposerDrop({
     }
   }
 
+  const ingestFiles = (candidates: DroppedFile[]) => {
+    // In-app drags (project tree / gutter) are workspace-relative paths the
+    // gateway resolves directly, so they stay inline @file:/@line: refs. OS
+    // drops are absolute local paths a remote gateway can't read (and images
+    // need byte upload for vision), so route them through the upload pipeline
+    // — unless the backend resolves this machine's paths as-is (#52427).
+    const attach = onAttachDroppedItems
+    const { inAppRefs, osDrops } = partitionDroppedFiles(candidates, osDropStaging())
+    const refs = droppedFileInlineRefs(attach ? inAppRefs : candidates, cwd)
+
+    if (refs.length && insertInlineRefs(refs)) {
+      triggerHaptic('selection')
+    }
+
+    if (attach && osDrops.length) {
+      const started = generation.current
+      const isCurrent = () => started === generation.current
+
+      void Promise.resolve(attach(osDrops, isCurrent)).then(attached => {
+        if (attached && isCurrent()) {
+          triggerHaptic('selection')
+          requestMainFocus()
+        }
+      })
+    }
+  }
+
   const handleDrop = (event: ReactDragEvent<HTMLFormElement>) => {
     if (!onAttachDroppedItems) {
       return
@@ -97,34 +155,36 @@ export function useComposerDrop({
 
     event.preventDefault()
     resetDragState()
-
-    const candidates = extractDroppedFiles(event.dataTransfer)
-
-    if (candidates.length === 0) {
-      return
-    }
-
-    // In-app drags (project tree / gutter) are workspace-relative paths the
-    // gateway resolves directly, so they stay inline @file:/@line: refs. OS
-    // drops are absolute local paths a remote gateway can't read (and images
-    // need byte upload for vision), so route them through the upload pipeline
-    // — unless the backend resolves this machine's paths as-is (#52427).
-    const { inAppRefs, osDrops } = partitionDroppedFiles(candidates, osDropStaging())
-    const refs = droppedFileInlineRefs(inAppRefs, cwd)
-
-    if (refs.length && insertInlineRefs(refs)) {
-      triggerHaptic('selection')
-    }
-
-    if (osDrops.length) {
-      void Promise.resolve(onAttachDroppedItems(osDrops)).then(attached => {
-        if (attached) {
-          triggerHaptic('selection')
-          requestMainFocus()
-        }
-      })
-    }
+    ingestFiles(extractDroppedFiles(event.dataTransfer))
   }
+
+  const pasteFiles = (files: DroppedFile[] | null) => {
+    if (!files || !onAttachDroppedItems || inputDisabled) {
+      return false
+    }
+
+    if (!files.length) {
+      notify({
+        kind: 'warning',
+        title: t.desktop.clipboardPasteFailed,
+        message: `${t.composer.attach}: + → ${portal ? t.composer.filesAndPhotos : t.composer.files}`
+      })
+
+      return true
+    }
+
+    requestMainFocus()
+    ingestFiles(files)
+
+    return true
+  }
+
+  const pasteFromWindow = useEffectEvent(pasteFiles)
+  useLayoutEffect(() => {
+    if (surfaceId) {
+      return onComposerFilePaste(surfaceId, pasteFromWindow)
+    }
+  }, [surfaceId])
 
   const handleInputDragOver = (event: ReactDragEvent<HTMLDivElement>) => {
     if (!dragHasAttachments(event.dataTransfer, HERMES_PATHS_MIME)) {
@@ -156,27 +216,7 @@ export function useComposerDrop({
     event.stopPropagation()
     resetDragState()
 
-    // Dropping straight onto the text box used to inline-ref *every* file —
-    // including OS/Finder drops, whose absolute local path a remote gateway
-    // can't read and whose image bytes never reached vision. Split by origin:
-    // in-app drags stay inline refs; OS drops go through the upload pipeline.
-    // (When no upload handler is wired, fall back to inline refs for all.)
-    const attach = onAttachDroppedItems
-    const { inAppRefs, osDrops } = partitionDroppedFiles(candidates, osDropStaging())
-    const refs = droppedFileInlineRefs(attach ? inAppRefs : candidates, cwd)
-
-    if (refs.length && insertInlineRefs(refs)) {
-      triggerHaptic('selection')
-    }
-
-    if (attach && osDrops.length) {
-      void Promise.resolve(attach(osDrops)).then(attached => {
-        if (attached) {
-          triggerHaptic('selection')
-          requestMainFocus()
-        }
-      })
-    }
+    ingestFiles(candidates)
   }
 
   return {
@@ -185,6 +225,7 @@ export function useComposerDrop({
     handleDragLeave,
     handleDragOver,
     handleDrop,
+    handleFilePaste: (clipboard: DataTransfer) => pasteFiles(clipboardFileDrops(clipboard)),
     handleInputDragOver,
     handleInputDrop
   }

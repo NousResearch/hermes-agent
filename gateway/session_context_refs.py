@@ -45,7 +45,11 @@ def commit_app_pins(proposal, session_id, profile=None):
 async def proxy_pin_refusal(proposal, session_id):
     """A text-only proxy cannot enforce a local pin, including one from an earlier turn."""
     from tools.connectors import account_pin
-    if proposal is not None or await asyncio.to_thread(account_pin.pins_for, session_id):
+    try:
+        pinned = proposal is not None or await asyncio.to_thread(account_pin.pins_for, session_id)
+    except account_pin.PinStoreError:
+        return account_pin.UNREADABLE_MESSAGE
+    if pinned:
         return ("This proxy cannot enforce @app: account choices. Nothing was sent. "
                 "Open the chat on the machine running the agent to use the selected account.")
     return None

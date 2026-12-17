@@ -315,6 +315,11 @@ def test_damaged_record_refuses_instead_of_running_unpinned(directory, monkeypat
         assert entries[0]["error"]["code"] == "ACCOUNT_SCOPE_UNREADABLE" and sent == []
         proposal, refusal = account_pin.propose(SID, ["googledrive/home"])
         assert proposal is None and "cannot be read" in refusal
+        import asyncio
+        from gateway.session_context_refs import proxy_pin_refusal
+        proxy = asyncio.run(proxy_pin_refusal(None, SID))
+        assert proxy == refusal == entries[0]["error"]["message"]
+        assert "new chat" in proxy and str(tmp_path) not in proxy
         if damage != "loop":  # a forward loop holds no choice an unbound call could miss
             entries, sent = _run(monkeypatch, alias="home", sid="")
             assert entries[0]["error"]["code"] == "ACCOUNT_SCOPE_MISSING" and sent == []

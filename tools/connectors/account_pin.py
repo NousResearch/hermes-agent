@@ -77,6 +77,12 @@ _RUNNING: dict[tuple[str, str], int] = {}
 _UNSAFE: set[Path] = set()
 
 
+UNREADABLE_MESSAGE = (
+    "The saved account choices for this chat cannot be read. Nothing was sent. "
+    "Start a new chat and select the account again."
+)
+
+
 class PinStoreError(Exception):
     """A session's account-choice record exists but cannot be read or trusted."""
 
@@ -234,7 +240,7 @@ def propose(session_id: str, targets: list[str],
             _read(session_id)
         except PinStoreError as exc:  # commit could not apply the choice without losing the others
             logger.warning("refusing @app: choices: %s", exc)
-            return None, f"this conversation's saved account choices cannot be read ({exc}); nothing was sent"
+            return None, UNREADABLE_MESSAGE
     for target in targets:
         pin: Optional[AppPin] = None
         if not (slug := unpin_slug(target) or ""):
@@ -399,9 +405,7 @@ def check_call(plan: Any, session_id: Optional[str] = None,
         pin = pins_for(sid).get(slug)
     except PinStoreError as exc:
         logger.warning("refusing %s call: %s", plan.connector, exc)
-        return plan, _refusal(plan, "ACCOUNT_SCOPE_UNREADABLE",
-                              f"The account choices saved for this conversation cannot be read ({exc}), so "
-                              f"which {plan.connector} account the user chose is unknown; nothing was sent.")
+        return plan, _refusal(plan, "ACCOUNT_SCOPE_UNREADABLE", UNREADABLE_MESSAGE)
     if pin is None and not sid and _profile_pins_app(slug):
         # No conversation is bound, so whether the user pinned this app cannot be known: refuse
         # rather than run under whatever account the service picks.

@@ -40,9 +40,10 @@ def _busy(authority, session_id, target):
     return authority_persistence(authority).admissions.ledger_busy(session_id, target)
 
 
-# The viewer's /new: the classic CLI's ``new_session``; Ink's ``tui_close`` (/new or a resume switch,
-# both of which main's TUI followed with on_session_reset for the session it opened next).
-_RESET_REASONS = frozenset({'new_session', 'tui_close'})
+# The viewer's /new: the classic CLI's ``new_session``. Ink stamps ``tui_close`` on /new, a resume
+# switch and the switcher's close alike, so only a close carrying its validated replacement
+# (``reset_to``, sent by Ink's /new alone) is a reset; a bare ``tui_close`` only ends the row.
+_RESET_REASONS = frozenset({'new_session'})
 # Ends nobody asked for (#143547 LC-35/LC-37): the last viewer vanished without closing (a killed
 # terminal, a dropped socket), or the previous gateway stopped under it. Both stay resumable.
 ORPHAN_REASONS = frozenset({'ws_orphan_reap', 'startup_orphan_reap'})
@@ -53,22 +54,24 @@ STARTUP_IDLE_S = 6 * 3600.0
 class _PendingClose:
     """One viewer close; identity, not the reason, tells a settler its close is still the pending one.
     ``record`` is its ``state_meta`` value: a unique operation id plus the reason."""
-    __slots__ = ('reason', 'record')
+    __slots__ = ('reason', 'record', 'reset_to')
 
-    def __init__(self, reason, record=None):
-        self.reason = reason
-        self.record = record or json.dumps({'op': uuid.uuid4().hex, 'reason': reason}, sort_keys=True)
+    def __init__(self, reason, record=None, reset_to=None):
+        self.reason, self.reset_to = reason, reset_to
+        fields = {'op': uuid.uuid4().hex, 'reason': reason, **({'reset_to': reset_to} if reset_to else {})}
+        self.record = record or json.dumps(fields, sort_keys=True)
 
     @classmethod
     def from_record(cls, record):
         try:
-            reason = json.loads(record)['reason']
-        except (ValueError, TypeError, KeyError):
-            reason = record  # a bare-reason record from before operation ids
-        return cls(reason, record)
+            fields = json.loads(record)
+            reason, reset_to = fields['reason'], fields.get('reset_to')
+        except (ValueError, TypeError, KeyError, AttributeError):
+            reason, reset_to = record, None  # a bare-reason record from before operation ids
+        return cls(reason, record, reset_to)
 
 
-async def close_viewer_session(authority, session_id, reason):
+async def close_viewer_session(authority, session_id, reason, *, reset_to=None):
     """``session.detach {end_reason}`` left *session_id* without viewers: close it now, or once idle."""
     live = authority.sessions[session_id]
     if live.subscribers:
@@ -81,7 +84,7 @@ async def close_viewer_session(authority, session_id, reason):
     refuse_for_session((authority.profile_id, session_id), session_key=route, parent_session_ids=parents)
     for parent in parents:
         interrupt_for_session(session_key=route, parent_session_id=parent, reason=f'viewer_close:{reason}')
-    authority.pending_closes[session_id] = close = _PendingClose(reason)
+    authority.pending_closes[session_id] = close = _PendingClose(reason, reset_to=reset_to)
     await _store_and_settle(authority, session_id, live, close)
 
 
@@ -370,7 +373,7 @@ async def settle_viewer_close(authority, session_id):
     platform = (row.source if row is not None else None) or (live.source.platform.value if live.source else '')
     from gateway.session_vault_prompt import release_unlocks
     release_unlocks(session_id)
-    await _run_close_lifecycle(authority, live, target, platform, close.reason)
+    await _run_close_lifecycle(authority, live, target, platform, close.reason, close.reset_to)
     if not live.subscribers:  # ended: no viewer is left to replay to; a resume refetches history
         live.event_stream.release()
     from gateway.session_retirement import retire_closed
@@ -426,7 +429,7 @@ async def _requeue_if_busy(authority, session_id, live, target, close):
     await settle_viewer_close(authority, session_id)
 
 
-async def _run_close_lifecycle(authority, live, target, platform, reason):
+async def _run_close_lifecycle(authority, live, target, platform, reason, reset_to=None):
     """What main's client ran at exit and ``/new``, in the process that owns the session: the
     memory providers' end-of-session commit (the cached agent is evicted at a boundary, as a
     gateway ``/new`` does) and the finalize hooks under the owning profile's scope."""
@@ -454,8 +457,10 @@ async def _run_close_lifecycle(authority, live, target, platform, reason):
         # No viewer is left to show them (session.detach carries no messages yet).
         logger.info('Session-end plugin message(s) for %s dropped: no viewer', target)
     reset = getattr(runner, '_reset_session_off_loop', None)
-    if reason in _RESET_REASONS and reset is not None:
-        # The gateway's own /new arguments. The viewer opens its next session only after this
-        # detach, so the new id is not known here.
-        await reset(session_key=live.route, session_id=None, reason='new_session', platform=platform,
-                    old_session_id=target, new_session_id=None)
+    if reset is None or not (reason in _RESET_REASONS or reset_to):
+        return
+    # The gateway's own /new arguments. The classic CLI opens its next session only after this
+    # detach (new id unknown); Ink's /new opened its replacement first and named it.
+    new_id = _physical_target(authority, reset_to) if reset_to in authority.sessions else reset_to
+    await reset(session_key=live.route, session_id=new_id, reason='new_session', platform=platform,
+                old_session_id=target, new_session_id=new_id)

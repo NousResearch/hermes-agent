@@ -524,12 +524,16 @@ def load_permanent(patterns: set):
 
 
 def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
-    """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing."""
+    """Persist a human ``session``/``always`` choice for each pattern key. ``once`` persists nothing.
+
+    ``always`` writes only the profile's permanent allowlist, never a session grant as well: a
+    shadow session grant would keep the pattern approved in this chat after the operator removes
+    the ``command_allowlist`` entry. The in-memory permanent set still covers a save that failed.
+    A separate, earlier ``session`` answer is its own grant and is left alone."""
     for key in keys:
-        if choice not in ("session", "always"):
-            continue
-        approve_session(session_key, key)
-        if choice == "always":
+        if choice == "session":
+            approve_session(session_key, key)
+        elif choice == "always":
             approve_permanent(key)
             # Pass only this process's grants, taken against the baseline of the same snapshot. A
             # check that syncs a hand removal before the save runs advances the baseline, so a

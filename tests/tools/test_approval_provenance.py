@@ -77,22 +77,36 @@ def test_approvals_off_keeps_the_bare_result_for_covered_commands(guard, monkeyp
         "approved": True, "message": None}
 
 
-def test_session_grant_left_by_a_withdrawn_always_answer_is_not_called_a_session_answer(monkeypatch):
+@pytest.mark.parametrize("earlier_answers", [(), ("session",)])
+def test_withdrawn_always_answer_stops_covering_the_chat_that_gave_it(earlier_answers, monkeypatch):
+    """Removing the saved entry reaches the chat that answered 'always' on its next matching
+    command; only a separate 'session' answer given in that chat keeps covering it."""
     from hermes_cli.config import get_config_path
     from tools import terminal_tool
 
+    writable = "world/other-writable permissions"
     monkeypatch.setattr(approval_module, "_permanent_baseline_by_home", {})
     config = get_config_path()
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text("command_allowlist: []\n", encoding="utf-8")
-    approval_module._persist_choice("prov-sess", "always", ["world/other-writable permissions"])
+    for answer in (*earlier_answers, "always"):
+        approval_module._persist_choice("prov-sess", answer, [writable])
+    assert "world/other-writable" in config.read_text(encoding="utf-8")
     config.write_text("command_allowlist: []\n", encoding="utf-8")  # operator withdraws the 'always' entry
 
-    monkeypatch.setattr(terminal_tool, "_get_approval_callback", lambda: _no_prompt)
-    verdict = terminal_tool._run_approval_guards("chmod 777 build-out", "local", {}, force=False)
-    assert verdict.note == (
-        "Command was flagged (world/other-writable permissions) and auto-approved by "
-        "an approval the user gave earlier in this session.")
+    asked = []
+    monkeypatch.setattr(terminal_tool, "_get_approval_callback",
+                        lambda: lambda *a, **k: asked.append(a) or "deny")
+    if earlier_answers:
+        verdict = terminal_tool._run_approval_guards("chmod 777 build-out", "local", {}, force=False)
+        assert verdict.note == (
+            "Command was flagged (world/other-writable permissions) and auto-approved by "
+            "an approval the user gave earlier in this session.")
+        assert asked == []
+    else:
+        with pytest.raises(terminal_tool._Rejected):
+            terminal_tool._run_approval_guards("chmod 777 build-out", "local", {}, force=False)
+        assert len(asked) == 1
 
 
 @pytest.mark.parametrize("guard", [check_all_command_guards, check_dangerous_command])

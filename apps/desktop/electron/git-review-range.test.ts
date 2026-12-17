@@ -369,3 +369,34 @@ test('rows listed from a nested folder open their own diff, glob characters lite
   )
   await assert.rejects(reviewDiff(nested, path.join(root, 'app.py'), 'range', spec, false, 'git'), /Invalid review path/)
 })
+
+// Permission bits do not bind root; Windows has no POSIX modes.
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'a private store git cannot open is a retryable failure, never a pruned turn',
+  async () => {
+    const { root, write } = makeRepo()
+    const start = await reviewSnapshot(root, 'git')
+    write('draft.py', 'kept draft\n')
+    const end = await reviewSnapshot(root, 'git')
+
+    assert.ok(start && end)
+
+    const spec = `${start.tree}..${end.tree}`
+    const access = await reviewRangeAccess(root, spec, 'git')
+
+    assert.ok('objects' in access && access.objects)
+    fs.chmodSync(path.dirname(access.objects), 0)
+
+    try {
+      await assert.rejects(reviewList(root, 'range', spec, 'git'), /read failed/)
+      await assert.rejects(reviewDiff(root, 'draft.py', 'range', spec, false, 'git'), /read failed/)
+      await assert.rejects(reviewRangeAccess(root, spec, 'git'), /read failed/)
+      // Taking a snapshot into that store skips the snapshot; it never throws.
+      assert.equal(await reviewSnapshot(root, 'git'), null)
+    } finally {
+      fs.chmodSync(path.dirname(access.objects), 0o700)
+    }
+
+    assert.deepEqual(paths(await reviewList(root, 'range', spec, 'git')), ['draft.py'])
+  }
+)

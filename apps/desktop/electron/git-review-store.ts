@@ -63,27 +63,31 @@ function storeRoot(): string {
   return path.join(os.tmpdir(), uid === null ? STORE_ROOT_NAME : `${STORE_ROOT_NAME}-${uid}`)
 }
 
-/** A real directory (never a symlink) this user owns and nobody else can open; created 0700. */
+/** A real directory (never a symlink) this user owns and nobody else can open; created 0700.
+ *  False when it is absent or not private. Any other error (EACCES on a path that does exist)
+ *  throws: "no store" would let a pinned read have git confirm a snapshot it merely could not see. */
 async function privateDir(dir: string, create: boolean): Promise<boolean> {
-  try {
-    if (create) {
-      await fs.mkdir(dir, { mode: 0o700 }).catch(error => {
-        if (error?.code !== 'EEXIST') {
-          throw error
-        }
-      })
+  if (create) {
+    await fs.mkdir(dir, { mode: 0o700 }).catch(error => {
+      if (error?.code !== 'EEXIST') {
+        throw error
+      }
+    })
+  }
+
+  const info = await fs.lstat(dir).catch(error => {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') {
+      return null
     }
 
-    const info = await fs.lstat(dir)
+    throw error
+  })
 
-    if (!info.isDirectory()) {
-      return false
-    }
-
-    return typeof process.getuid !== 'function' || (info.uid === process.getuid() && (info.mode & 0o077) === 0)
-  } catch {
+  if (!info?.isDirectory()) {
     return false
   }
+
+  return typeof process.getuid !== 'function' || (info.uid === process.getuid() && (info.mode & 0o077) === 0)
 }
 
 /** The repository's own object directory (a linked worktree's common one), or null. */

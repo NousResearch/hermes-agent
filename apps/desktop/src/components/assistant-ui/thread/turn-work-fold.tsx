@@ -257,7 +257,9 @@ function cutoffFor(fold: FoldState | null, messageId: string): number {
 export function workFolded(fold: FoldParts, messageId: string, index: number): boolean {
   const answerAt = fold.lateAfter[messageId]
 
-  return index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  return (
+    index <= (fold.cutoffs[messageId] ?? -1) || (answerAt !== undefined && Number.isFinite(index) && index > answerAt)
+  )
 }
 
 /** Whether the part (or part group) starting at `index` is folded away right now. */

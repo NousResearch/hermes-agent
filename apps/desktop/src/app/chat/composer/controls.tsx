@@ -235,9 +235,7 @@ function ComposerPrimaryAction({
 }: ComposerPrimaryActionProps) {
   const { t } = useI18n()
   const showStop = busy && !hasComposerPayload
-  const touchSend = useTouchSendTap(() =>
-    recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')
-  )
+  const touchSend = useTouchSendTap(() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click'))
 
   if (!redesigned && !busy && !hasComposerPayload) {
     return <StartVoiceButton disabled={disabled} label={t.composer.startVoice} onStart={onStartConversation} />

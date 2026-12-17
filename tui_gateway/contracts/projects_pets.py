@@ -437,6 +437,7 @@ class PetGalleryEntry(Result):
     spritesheetUrl: str = ""
     curated: bool | None = None
     generated: bool = False
+    imported: bool = False
 
 
 class PetGalleryResult(Result):
@@ -447,6 +448,21 @@ class PetGalleryResult(Result):
 
 method("pet.gallery", params=PetGalleryParams, result=PetGalleryResult,
        doc="Petdex gallery + local install state (installed-only offline); localOnly skips the remote manifest.")
+
+
+class PetImportParams(ProfileParams):
+    filename: str
+    dataBase64: str
+
+
+class PetImportResult(Result):
+    ok: bool
+    slug: str
+    displayName: str
+
+
+method("pet.import", params=PetImportParams, result=PetImportResult,
+       doc="Import and select a user-supplied VRM or WebP pet in the selected profile.")
 
 
 class PetSlugParams(ProfileParams):

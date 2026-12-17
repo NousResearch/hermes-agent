@@ -3023,6 +3023,17 @@ export interface PetGalleryEntry {
   spritesheetUrl?: string
   curated?: boolean | null
   generated?: boolean
+  imported?: boolean
+}
+export interface PetImportParams {
+  profile?: string | null
+  filename: string
+  dataBase64: string
+}
+export interface PetImportResult {
+  ok: boolean
+  slug: string
+  displayName: string
 }
 export interface PetSlugParams {
   profile?: string | null
@@ -7159,6 +7170,8 @@ export interface RpcMethods {
   'pet.generate.status': { params: ProfileParams; result: PetGenerateStatusResult }
   /** Turn a base draft into a full spritesheet pet; progress streams via pet.hatch.progress. */
   'pet.hatch': { params: PetHatchParams; result: PetHatchResult }
+  /** Import and select a user-supplied VRM or WebP pet in the selected profile. */
+  'pet.import': { params: PetImportParams; result: PetImportResult }
   /** Active pet for sprite renderers: spritesheet (base64) + frame geometry + state-row taxonomy. */
   'pet.info': { params: PetInfoParams; result: PetInfoResult }
   /** Cheap active-pet metadata used to avoid full payload refreshes. */
@@ -7571,6 +7584,7 @@ export const RPC_METHODS = [
   'pet.generate',
   'pet.generate.status',
   'pet.hatch',
+  'pet.import',
   'pet.info',
   'pet.info.meta',
   'pet.model',

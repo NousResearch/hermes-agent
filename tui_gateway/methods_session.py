@@ -1506,16 +1506,37 @@ def _(rid, params: dict) -> dict:
                 "spritesheetUrl": entry.spritesheet_url,
                 # No popularity metric; petdex's hand-picked set (by asset path) is closest.
                 "curated": "/curated/" in entry.spritesheet_url,
-                "generated": entry.slug in installed and installed[entry.slug].generated})
+                "generated": entry.slug in installed and installed[entry.slug].generated,
+                "imported": entry.slug in installed and installed[entry.slug].imported})
     except Exception as exc:
         logger.debug("pet.gallery manifest fetch failed: %s", exc)
     seen = {item["slug"] for item in gallery}
     gallery.extend(
         {"slug": slug, "displayName": pet.display_name, "installed": True, "spritesheetUrl": "",
-         "generated": pet.generated}
+         "generated": pet.generated, "imported": pet.imported}
         for slug, pet in installed.items() if slug not in seen)
     return _ok(rid, {"enabled": is_truthy_value(pet_cfg.get("enabled"), default=False),
                      "active": str(pet_cfg.get("slug", "") or ""), "pets": gallery})
+
+
+@_pet_method("pet.import")
+def _(rid, params: dict) -> dict:
+    """Copy a selected local file into this profile and activate it."""
+    import base64
+    import binascii
+    from agent.pet.import_file import MAX_PET_FILE_BYTES, import_pet_file
+    from hermes_cli.pets import _set_active
+
+    encoded = params.get("dataBase64", "")
+    if not isinstance(encoded, str) or not encoded or len(encoded) > 4 * ((MAX_PET_FILE_BYTES + 2) // 3):
+        return _err(rid, 4004, "Pet file is empty or exceeds 100 MiB")
+    try:
+        data = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return _err(rid, 4004, "Invalid pet file encoding")
+    pet = import_pet_file(str(params.get("filename") or ""), data)
+    _set_active(pet.slug)
+    return _ok(rid, {"ok": True, "slug": pet.slug, "displayName": pet.display_name})
 
 
 @_pet_method("pet.select", slug=True)

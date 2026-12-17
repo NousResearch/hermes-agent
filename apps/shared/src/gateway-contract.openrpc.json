@@ -2437,6 +2437,24 @@
       }
     },
     {
+      "name": "pet.import",
+      "summary": "Import and select a user-supplied VRM or WebP pet in the selected profile.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/PetImportParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/PetImportResult"
+        }
+      }
+    },
+    {
       "name": "pet.info",
       "summary": "Active pet for sprite renderers: spritesheet (base64) + frame geometry + state-row taxonomy.",
       "params": [
@@ -29428,6 +29446,11 @@
             "default": false,
             "title": "Generated",
             "type": "boolean"
+          },
+          "imported": {
+            "default": false,
+            "title": "Imported",
+            "type": "boolean"
           }
         },
         "required": [
@@ -29884,6 +29907,61 @@
           "pet"
         ],
         "title": "PetHatchResult",
+        "type": "object"
+      },
+      "PetImportParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "filename": {
+            "title": "Filename",
+            "type": "string"
+          },
+          "dataBase64": {
+            "title": "Database64",
+            "type": "string"
+          }
+        },
+        "required": [
+          "filename",
+          "dataBase64"
+        ],
+        "title": "PetImportParams",
+        "type": "object"
+      },
+      "PetImportResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "slug": {
+            "title": "Slug",
+            "type": "string"
+          },
+          "displayName": {
+            "title": "Displayname",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ok",
+          "slug",
+          "displayName"
+        ],
+        "title": "PetImportResult",
         "type": "object"
       },
       "PetInfoMetaResult": {

@@ -64,6 +64,10 @@ class InstalledPet:
     def generated(self) -> bool:
         return self.created_by == "generator"
 
+    @property
+    def imported(self) -> bool:
+        return self.created_by == "import"
+
 
 def _ensure_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)

@@ -50,7 +50,14 @@ The desktop app draws the pet as a floating sprite or 3D VRM model and toggles
 it from **Settings → Appearance**. VRM-only pets do not render in the CLI or
 TUI; a pet with a spritesheet can use that sheet in the terminal.
 
-To add a local VRM pet, place the `.vrm` file and a `pet.json` in a folder such
+In **Settings → Appearance**, use **Browse…** beside the pet search to import a
+local `.vrm` model or a petdex-format `.webp` spritesheet (1536×1872 or
+1728×1664, up to 100 MiB). Hermes copies it into the active profile's pet
+folder and selects it; the original is unchanged. For remote connections the
+file is sent to that profile's gateway. Ordinary WebP images are not animated
+pet spritesheets.
+
+Alternatively, to add a local VRM pet manually, place the `.vrm` file and a `pet.json` in a folder such
 as `<HERMES_HOME>/pets/my-avatar/` for the relevant profile:
 
 ```json
@@ -63,10 +70,10 @@ as `<HERMES_HOME>/pets/my-avatar/` for the relevant profile:
 
 Then select it with `hermes pets select my-avatar`. `modelPath` must resolve to
 a `.vrm` file inside the pet folder; if omitted, Hermes looks for `model.vrm` or
-`avatar.vrm`. Supply a model whose license permits your intended use. VRM 0.x has
-been tested with a user-supplied model; visual compatibility with VRM 1.0 models
-has not yet been verified. Petdex gallery installation and `/pet hatch` remain
-sprite-based.
+`avatar.vrm`. Supply a model whose license permits your intended use. Both
+VRM 0.x and VRM 1.0 have been visually tested with user-supplied models in the
+desktop app; compatibility can still vary by model. Petdex gallery installation
+and `/pet hatch` remain sprite-based.
 
 ## Quick start (CLI)
 

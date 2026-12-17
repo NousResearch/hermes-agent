@@ -34,6 +34,8 @@ export interface ApprovalCopy {
     alwaysTitle: string
     alwaysDescription: string
   }
+  /** A connector call's effect on its card (`ApprovalRequest.effect`). */
+  effect: ApprovalEffectCopy
   /** On a tool row whose call ran on the user's computer (`device: "user"`). */
   device: UserDeviceBadgeCopy
 }
@@ -41,4 +43,18 @@ export interface ApprovalCopy {
 export interface UserDeviceBadgeCopy {
   badge: string
   badgeHint: string
+}
+
+export interface ApprovalEffectCopy {
+  sendsTo: string
+  draftFor: string
+  draftNotSent: string
+  deletesIn: string
+  nobodyNamed: string
+  actsAs: string
+  accountUnknown: string
+  undoable: string
+  notUndoable: string
+  undoUnknown: string
+  unread: string
 }

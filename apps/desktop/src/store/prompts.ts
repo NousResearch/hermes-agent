@@ -97,6 +97,21 @@ export interface ApprovalRequest extends KeyedPrompt {
   smartDenied?: boolean
   /** The folder (`access`) or site (`network`) the card names. */
   target?: ApprovalTarget
+  /** What a connector call will do, read from its arguments by the backend (`tools/connectors/effects.py`). */
+  effect?: ApprovalEffect
+}
+
+export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
+
+export interface ApprovalEffect {
+  action: ApprovalEffectAction
+  recipients: string[]
+  /** The signed-in account that acts; absent until a call on that connector has reported one. */
+  account?: string
+  /** Absent when the backend cannot tell. */
+  reversible?: boolean
+  /** What the card did not read (an attachment's contents). */
+  unreadable: string[]
 }
 
 // A sandbox asks for a folder (`access`) or a site (`network`) through the same
@@ -118,7 +133,7 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'target'>
+type ApprovalKindFields = Pick<ApprovalRequest, 'effect' | 'kind' | 'risk' | 'target'>
 
 // Code points that draw nothing, end the line or reorder the text around them: controls, format
 // characters (zero-width, bidirectional marks, overrides and isolates), unassigned and private-use
@@ -162,12 +177,44 @@ const nameText = (value: unknown): string | undefined =>
 export const withSpaceRuns = (name: string): string =>
   name.replace(/ {2,}/g, spaces => ` ${'\u00a0'.repeat(spaces.length - 1)}`)
 
-/** The kind, target and risk an approval payload carries (live request params,
+const EFFECT_ACTIONS: readonly ApprovalEffectAction[] = ['send', 'draft', 'delete']
+
+const nameList = (value: unknown): string[] =>
+  Array.isArray(value) ? value.map(nameText).filter((name): name is string => Boolean(name)) : []
+
+/** A connector call's effect as the card reads it. An unknown action is no effect: the card
+ *  never words a consequence the backend did not name. */
+export function approvalEffect(raw: unknown): ApprovalEffect | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const value = raw as Record<string, unknown>
+  const action = EFFECT_ACTIONS.find(known => known === value.action)
+
+  if (!action) {
+    return undefined
+  }
+
+  const account = nameText(value.account)
+
+  return {
+    action,
+    recipients: nameList(value.recipients),
+    unreadable: nameList(value.unreadable),
+    ...(account ? { account } : {}),
+    ...(typeof value.reversible === 'boolean' ? { reversible: value.reversible } : {})
+  }
+}
+
+/** The kind, target, risk and effect an approval payload carries (live request params,
  *  `approval.pending` entries, resume snapshots). Missing or unknown kinds read
  *  as a command, so an older or newer backend never gets a blank card. */
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
+  const effect = approvalEffect(raw?.effect)
+
   if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
-    return {}
+    return effect ? { effect } : {}
   }
 
   const risk = wireText(raw.risk)

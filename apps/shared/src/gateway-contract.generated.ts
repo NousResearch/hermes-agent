@@ -6168,10 +6168,20 @@ export interface ApprovalRequestParams {
   host?: string | null
   label?: string | null
   risk?: string | null
+  effect?: ApprovalEffect | null
   [key: string]: unknown
 }
 export type ApprovalKind = 'command' | 'access' | 'network'
 export type ApprovalAccessLevel = 'read' | 'read_write'
+/** What a connector call will do, read from its own arguments (``tools/connectors/effects.py``): who receives it, the signed-in account that acts (null until a call on that connector has reported one), whether it can be undone (null when unknown), and what the card did not read. */
+export interface ApprovalEffect {
+  action: ApprovalEffectAction
+  recipients?: string[]
+  account?: string | null
+  reversible?: boolean | null
+  unreadable?: string[]
+}
+export type ApprovalEffectAction = 'send' | 'draft' | 'delete'
 /** ``reason``: why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
 export interface ApprovalResult {
   choice: ApprovalChoice

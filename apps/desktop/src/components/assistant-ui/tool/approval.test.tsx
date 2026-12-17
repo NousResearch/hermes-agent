@@ -824,3 +824,56 @@ describe('folder and site approval cards', () => {
     expect(dialog.textContent).toContain('example.com')
   })
 })
+
+describe('connector effect on a command card', () => {
+  afterEach(() => {
+    cleanup()
+    clearAllPrompts()
+  })
+
+  const park = (effect: Record<string, unknown>) => {
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({
+      command: '<connectors__gmail__GMAIL_SEND_EMAIL> (plugin approval rule)',
+      description: 'Sending email needs your OK',
+      requestId: 'effect-1',
+      sessionId: 'sess-1',
+      ...approvalKindFields({ effect })
+    })
+  }
+
+  it('names both recipients, the account, the unread attachment and that a send cannot be undone', () => {
+    park({
+      account: 'work (sam@studio.example)',
+      action: 'send',
+      recipients: ['ana@client.example', 'ben@client.example'],
+      reversible: false,
+      unreadable: ['q3-report.pdf']
+    })
+    const { container } = render(<PendingApprovalStack />)
+    const effect = container.querySelector('[data-slot="tool-approval-effect"]') as HTMLElement
+
+    expect(effect.textContent).toContain('Sends to')
+    expect(effect.textContent).toContain('ana@client.example, ben@client.example')
+    expect(effect.textContent).toContain('work (sam@studio.example)')
+    expect(effect.textContent).toContain('Not read by Hermes')
+    expect(effect.textContent).toContain('q3-report.pdf')
+    expect(effect.textContent).toContain('Can’t be undone.')
+  })
+
+  it('a draft says nothing is sent; an unknown action draws no effect', () => {
+    park({ action: 'draft', recipients: ['ana@client.example'], reversible: true, unreadable: [] })
+    const { container, unmount } = render(<PendingApprovalStack />)
+    const effect = container.querySelector('[data-slot="tool-approval-effect"]') as HTMLElement
+
+    expect(effect.textContent).toContain('Draft for')
+    expect(effect.textContent).toContain('Nothing is sent.')
+    expect(effect.textContent).not.toContain('Sends to')
+    expect(effect.textContent).toContain('the signed-in account (not known until a call on this app runs)')
+    unmount()
+    clearAllPrompts()
+
+    park({ action: 'publish', recipients: ['everyone'] })
+    expect(render(<PendingApprovalStack />).container.querySelector('[data-slot="tool-approval-effect"]')).toBeNull()
+  })
+})

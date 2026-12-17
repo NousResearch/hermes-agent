@@ -42,6 +42,7 @@ import { notifyError } from '@/store/notifications'
 import {
   accessTarget,
   answerApproval,
+  type ApprovalEffect,
   type ApprovalRequest,
   clearApprovalRequest,
   isCommandApproval,
@@ -294,6 +295,53 @@ function ApprovalTargetLines({ request }: { request: ApprovalRequest }) {
         </p>
       )}
     </div>
+  )
+}
+
+/** What a connector call will do: who receives it, as whom, whether it can be undone and what
+ *  Hermes did not read. Every value comes from the backend's reading of the call's arguments. */
+function ApprovalEffectLines({ effect }: { effect?: ApprovalEffect }) {
+  const { t } = useI18n()
+  const copy = t.assistant.approval.effect
+
+  if (!effect) {
+    return null
+  }
+
+  const who = effect.recipients.length > 0 ? effect.recipients.join(', ') : copy.nobodyNamed
+
+  const target =
+    effect.action === 'draft' ? copy.draftFor : effect.action === 'delete' ? copy.deletesIn : copy.sendsTo
+
+  const undo =
+    effect.reversible === true ? copy.undoable : effect.reversible === false ? copy.notUndoable : copy.undoUnknown
+
+  return (
+    <dl
+      className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-0.5 px-2.5 pb-2 text-xs leading-relaxed"
+      data-effect-action={effect.action}
+      data-slot="tool-approval-effect"
+    >
+      <dt className="text-(--ui-text-secondary)">{target}</dt>
+      <dd className="m-0 min-w-0 [overflow-wrap:anywhere] text-(--ui-text-primary)" style={NAME_STYLE}>
+        {who}
+      </dd>
+      <dt className="text-(--ui-text-secondary)">{copy.actsAs}</dt>
+      <dd className="m-0 min-w-0 [overflow-wrap:anywhere] text-(--ui-text-primary)" style={NAME_STYLE}>
+        {effect.account ?? copy.accountUnknown}
+      </dd>
+      {effect.unreadable.length > 0 && (
+        <>
+          <dt className="text-(--ui-text-secondary)">{copy.unread}</dt>
+          <dd className="m-0 min-w-0 [overflow-wrap:anywhere] text-(--ui-text-primary)" style={NAME_STYLE}>
+            {effect.unreadable.join(', ')}
+          </dd>
+        </>
+      )}
+      <dd className="col-span-2 m-0 text-(--ui-text-secondary)">
+        {effect.action === 'draft' ? `${copy.draftNotSent} ${undo}` : undo}
+      </dd>
+    </dl>
   )
 }
 
@@ -611,6 +659,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
           {details}
         </pre>
       )}
+      <ApprovalEffectLines effect={request.effect} />
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
           {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : copy.reject}

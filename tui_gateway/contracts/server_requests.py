@@ -184,6 +184,24 @@ class ApprovalAccessLevel(WireEnum):
     read_write = "read_write"
 
 
+class ApprovalEffectAction(WireEnum):
+    send = "send"
+    draft = "draft"
+    delete = "delete"
+
+
+class ApprovalEffect(Params):
+    """What a connector call will do, read from its own arguments (``tools/connectors/effects.py``):
+    who receives it, the signed-in account that acts (null until a call on that connector has
+    reported one), whether it can be undone (null when unknown), and what the card did not read."""
+
+    action: ApprovalEffectAction
+    recipients: list[str] = Field(default_factory=list)
+    account: str | None = None
+    reversible: bool | None = None
+    unreadable: list[str] = Field(default_factory=list)
+
+
 class ApprovalRequestParams(ServerRequestParams):
     """``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side.
 
@@ -213,6 +231,7 @@ class ApprovalRequestParams(ServerRequestParams):
     host: str | None = None
     label: str | None = None
     risk: str | None = None
+    effect: ApprovalEffect | None = None
     # The approval queue entry carries tool-specific context the card may render; the closed set
     # of keys is owned by approval/gate.py, so it stays open here.
     model_config = Params.model_config | {"extra": "allow"}

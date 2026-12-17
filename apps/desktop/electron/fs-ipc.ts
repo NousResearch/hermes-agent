@@ -274,7 +274,7 @@ export function registerFsIpc({
 
     const text = String(content ?? '')
 
-    if (text.length > 1_000_000) {
+    if (Buffer.byteLength(text, 'utf8') > 8 * 1024 * 1024) {
       throw new Error('Content too large')
     }
 

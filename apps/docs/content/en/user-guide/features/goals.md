@@ -6,7 +6,7 @@ description: "Set a standing goal and let Hermes keep working across turns until
 
 # Persistent Goals (`/goal`)
 
-`/goal` gives Hermes a standing objective that survives across turns. After every turn a lightweight judge model checks whether the goal is satisfied by the assistant's last response. If not, Hermes automatically feeds a continuation prompt back into the same session and keeps working — until the goal is achieved, you pause or clear it, or the turn budget runs out.
+`/goal` gives Hermes a standing objective that survives across turns. After a turn, a lightweight judge model checks whether the goal is satisfied by the assistant's last response. If not, Hermes automatically feeds a continuation prompt back into the same session and keeps working — until the goal is achieved, you pause or clear it, or the turn budget runs out.
 
 It's our take on the **Ralph loop**, directly inspired by [Codex CLI 0.128.0's `/goal`](https://github.com/openai/codex) by Eric Traut (OpenAI). The core idea — keep a goal alive across turns and don't stop until it's achieved — is theirs. The implementation here is independent and adapted to Hermes' architecture.
 
@@ -63,7 +63,7 @@ What you'll see:
 | `/goal show` | Print the active goal's completion contract. |
 | `/goal` or `/goal status` | Show the current goal, its status, and turns used. |
 | `/goal pause` | Stop the auto-continuation loop without clearing the goal. |
-| `/goal resume` | Resume the loop (resets the turn counter back to zero). |
+| `/goal resume [N]` or `/goal continue [N]` | Resume a paused goal with a fresh turn counter. Omit `N` to reuse its budget, or give a positive integer for the new round. |
 | `/goal clear` | Drop the goal entirely. |
 | `/goal wait <pid> [reason]` | Park the loop on a background process — it stops re-poking the agent every turn while the process runs, and auto-resumes when it exits. |
 | `/goal unwait` | Drop the wait barrier and resume the loop immediately. |
@@ -177,28 +177,13 @@ At each turn boundary the gate first re-hashes its frozen paths. If any byte cha
 - To change a frozen file on purpose, `/goal gate remove` the gate and add it again. This takes a new snapshot.
 - `/goal gate list` shows each gate's frozen paths. Freezes persist with the gate across `/resume` and context compression.
 
-## Parking on a background process: automatic, with a manual override
+## When the goal continues
 
-Some goals are gated on something that takes minutes and runs on its own — CI on a pushed PR, a long build, a test matrix, a deploy, a rate-limit cooldown. Without help, the goal loop would re-poke the agent every turn into "is it done yet?" busy-work while it waits.
+Hermes checks whether to continue after a turn ends, not on a repeating timer. At most one automatic continuation can be waiting for the current goal. A long turn doesn't build up a backlog of reminders.
 
-**This is handled automatically.** Every turn, the judge is shown the agent's own live background processes (the `terminal(background=true)` registry entries this session spawned — pid, session id, command, uptime, recent output, and any `watch_patterns` / `notify_on_complete` trigger; processes started by delegated subagents are not shown, so a fan-out parent is never parked on a worker's poller) alongside the goal and the agent's response. When the agent's progress is genuinely gated on one of them, the judge returns a **`wait`** verdict instead of `continue`, and the loop **parks**: the next turns are skipped (no judge call, no continuation, no turn consumed) until the wait is satisfied — then it resumes normally with the result in hand. A pid/session wait is capped at 30 minutes; a process that never exits (a watcher, a forgotten poller) cannot park the goal indefinitely. The judge can also park on a **time** basis (`wait_for_seconds`) for backoff/cooldown waits. `/goal status` shows `⏳ Goal (parked …)` while parked.
+While subagents from this session are working, Hermes lets them finish instead of sending another automatic reminder. You can still send messages, and completed results still reach the parent. Subagents in other sessions don't hold up this goal.
 
-The judge picks the right kind of wait from the process's own signal:
-
-- **`wait_on_session <id>`** — releases when the process's *own trigger* fires: it exits, **or** (if it was started with `watch_patterns`) its pattern matches. This is the one for a long-lived watcher / server / poller that signals **mid-run** (e.g. a build process that prints `BUILD SUCCESSFUL` and keeps running, or a `notify_on_complete` watcher) and may never exit on its own.
-- **`wait_on_pid <pid>`** — releases on process exit only.
-- **`wait_for_seconds <n>`** — releases after a fixed delay.
-
-You don't type anything for this — it's the judge's decision, made from the process context the loop hands it. The manual commands exist as an override:
-
-| Command | What it does |
-|---|---|
-| `/goal wait <pid> [reason]` | Manually park the loop until the process with that PID exits. The PID must be a live process on the Hermes host; a remote or already-exited PID is rejected (and a judge `wait_on_pid` naming one continues instead of parking). |
-| `/goal unwait` | Clear any wait barrier (judge- or manually-set) and resume immediately. |
-
-The barrier (pid- or time-based) is persisted with the goal in the session store's `state_meta`, so it survives `/resume`. `/goal pause`, `/goal resume`, and `/goal clear` all drop it. If the PID is already dead when the barrier is set (or dies while parked), or the time deadline passes, the barrier clears on the next check — a stale barrier can never wedge the loop.
-
-Typical flow: the agent pushes a PR, starts a CI watcher with `terminal(background=true, notify_on_complete=true)`, and reports "watching CI." The judge sees the watcher process still running, returns `wait` on its pid, and the loop goes quiet — then picks back up the instant CI finishes and judges the goal against the actual result.
+**Background terminal processes don't count as active agents.** For example, starting a CI watcher doesn't pause the goal, even if the watcher stays open indefinitely. Its notifications still arrive normally. To explicitly wait for a particular local process, use `/goal wait <pid> [reason]`. Use `/goal unwait` to lift that wait early.
 
 ## Behavior details
 

@@ -24,7 +24,6 @@ from gateway.config import Platform
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
-from gateway.run_busy import approval_input_words
 from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
@@ -520,23 +519,6 @@ class GatewayInboundMixin(
                 pending.clarify_id, session_key)
         return released
 
-    # Reply → choice for a pending slash-confirm prompt; the command spelling wins over the
-    # bang/slash-stripped free-text spelling.
-    _SLASH_CONFIRM_CMD_CHOICES = {
-        "approve": "once", "yes": "once", "ok": "once", "confirm": "once",
-        "always": "always", "remember": "always",
-        "cancel": "cancel", "no": "cancel", "deny": "cancel", "nevermind": "cancel",
-    }
-    # Free-text spellings: ``approval.inputs.confirm_*`` comma-lists (English ∪ active language).
-    _SLASH_CONFIRM_TEXT_INPUT_KEYS = (("confirm_once", "once"), ("confirm_always", "always"), ("confirm_cancel", "cancel"))
-
-    def _slash_confirm_text_choices(self) -> dict[str, str]:
-        choices: dict[str, str] = {}
-        for input_key, choice in self._SLASH_CONFIRM_TEXT_INPUT_KEYS:
-            for word in approval_input_words(input_key):
-                choices.setdefault(word, choice)
-        return choices
-
     async def _hm_slash_confirm_reply(self, event: MessageEvent, _quick_key: str) -> Optional[str]:
         """Resolve a reply (/approve, /always, /cancel + aliases) to a pending slash-confirm prompt;
         None when it falls through — a stale pending confirm does NOT block other commands. A pending
@@ -544,6 +526,9 @@ class GatewayInboundMixin(
         from approval import slash_confirm as _slash_confirm_mod
         _pending_confirm = _slash_confirm_mod.get_pending(_quick_key)
         if not _pending_confirm:
+            return None
+        # A burst received before /new or /reset can flush after the prompt opens.
+        if _pending_confirm["command"] == "new" and event._received_at < _pending_confirm["created_at"]:
             return None
         with suppress(Exception):
             from approval.gate import has_blocking_approval
@@ -553,10 +538,9 @@ class GatewayInboundMixin(
         # prefix (typed `/` is blocked in Slack threads) and adapters only rewrite
         # `!<known-command>` — confirm keywords aren't commands, so the `!` survives to here.
         _norm_reply = (event.text or "").strip().lstrip("!/").lower()
-        _confirm_choice = (
-            self._SLASH_CONFIRM_CMD_CHOICES.get(event.get_command())
-            or self._slash_confirm_text_choices().get(_norm_reply)
-        )
+        # The command spelling (``/approve``) wins over the bang/slash-stripped free-text spelling.
+        _confirm_choice = (_slash_confirm_mod.typed_choice(event.get_command())
+                           or _slash_confirm_mod.typed_choice(_norm_reply))
         if _confirm_choice is not None:
             if _refusal := self._refused_slash_confirm(event, _quick_key, _pending_confirm.get("confirm_id") or ""):
                 return _refusal  # left pending for its requester
@@ -669,7 +653,7 @@ class GatewayInboundMixin(
                 self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
-                await self._hm_stop_owner_turn(_quick_key)
+                await self._hm_stop_owner_turn(_quick_key, arrival=getattr(event, '_relay_arrival', None))
             # Any recognized slash command dispatches per its declared busy_policy (dispatch /
             # interrupt_then_dispatch / reject). Unrecognized commands and plain text fall through.
             return True, await self._dispatch_busy_slash_command(event, _cmd_def_inner, _quick_key, source)
@@ -690,10 +674,10 @@ class GatewayInboundMixin(
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
 
-    async def _hm_stop_owner_turn(self, _quick_key: str) -> None:
+    async def _hm_stop_owner_turn(self, _quick_key: str, *, arrival: Optional[int] = None) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main
         cancelled the adapter task that ran it and dropped its pending slot. Cancels the still-queued
-        ``messaging:*`` rows of this route's logical owner first (automation wakes, LOCAL/API input
+        ``messaging:*`` rows and their goal reminders first (other automation, LOCAL/API input
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
@@ -702,7 +686,7 @@ class GatewayInboundMixin(
         if not sid or sid not in authority.sessions:
             if authority is not None:
                 # The chat's first input, and a command's turn, not committed yet never commit.
-                authority.fence_route(_quick_key)
+                authority.fence_route(_quick_key, arrival)
             return
         from gateway.session_contract import SessionActor, SessionRef
         from gateway.session_persistence import authority_persistence
@@ -720,14 +704,19 @@ class GatewayInboundMixin(
             # Input (and a command's turn) that arrived before this and is not committed yet never
             # commits after it; one that committed before the fence is in the second listing and
             # cancelled below. A paused FIFO keeps both, like its queued followers.
-            authority.fence_route(_quick_key)
-            if (ordered := getattr(authority, '_ordered_writes', None)) is not None:
-                # An input that passed the fence before it moved commits before the listing, which cancels it.
-                async with ordered:
-                    pass
-            rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
+            authority.fence_route(_quick_key, arrival)
+            # Snapshot between ordered writes: every listed relay row must have published
+            # its read order before we decide whether this command cancels it.
+            if (ordered := getattr(authority, '_ordered_writes', None)) is None:
+                ordered = authority._ordered_writes = asyncio.Lock()
+            async with ordered:
+                rows = await asyncio.to_thread(store.admissions.list, session_id=sid)
+        from gateway.session_automation import goal_wake_round
         for row in [] if paused else rows:
-            if row.status == 'queued' and row.principal_id.startswith('messaging:'):
+            if row.status == 'queued' and (row.principal_id.startswith('messaging:') or (
+                    row.principal_id == 'automation:' + _quick_key and goal_wake_round(row.request_id)[0])):
+                if arrival is not None and authority.queued_after_relay_command(row.admission_id, arrival):
+                    continue
                 # Claimed meanwhile (stale_generation): it runs as main's post-claim race does.
                 with suppress(AuthorityRefusal):
                     await authority.cancel_queued(actor, ref, row.admission_id)
@@ -952,18 +941,23 @@ class GatewayInboundMixin(
         if new_command is not None:
             command = new_command
             _cmd_def, canonical = _canon(command)
-        if is_interrupt_then_dispatch(canonical):
+        if canonical != "new" and is_interrupt_then_dispatch(canonical):
             self._hm_drop_held_input(event)
         return False, None, command, canonical
 
     async def _hm_confirm_destructive(self, event, command: str, detail: str, handler) -> tuple[bool, Optional[str]]:
         async def _execute():
+            if command == "new":  # /reset is an alias; Cancel must leave held input intact.
+                self._hm_drop_held_input(event)
             return await handler(event)
         return True, await self._maybe_confirm_destructive_slash(
             event=event, command=command, title=f"/{command}", detail=detail, execute=_execute,
         )
 
     async def _hm_cmd_new(self, event, source, _quick_key):
+        from gateway.session_ingress_burst import fence_held_burst
+        if (adapter := self._intake_adapter_for(source)) is not None:  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            fence_held_burst(adapter, adapter._event_session_key(event), self._route_stop_epoch(_quick_key))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if await asyncio.to_thread(self._is_telegram_topic_root_lobby, source):
             return True, self._telegram_topic_root_new_message()
         # A plugin turn waiting before its agent exists leaves the chat idle here, so /new asks
@@ -1354,11 +1348,22 @@ class GatewayInboundMixin(
             # The FIFO turn restores a fresh event: it reuses the transcript and echo paid above.
             from gateway.run_inbound_transcription import hand_prepared_voice_to_turn
             await asyncio.to_thread(hand_prepared_voice_to_turn, event)
+        burst_epoch = getattr(event, "_burst_stop_epoch", None)
+        if burst_epoch is not None and burst_epoch != self._route_stop_epoch(_quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return True, None  # held at /new, flushed during confirmation, fenced before admission
         note_busy_admitting(event)
         notice = pending_setup_busy_notice(self, _quick_key, source) if busy else None
-        if notice is not None:  # sent now: the admission below waits until this follow-up has run
-            await self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice)
-        return True, await admit_message(authority, event)
+        if notice is None:
+            return True, await admit_message(authority, event)
+        # Enter admission on this task without yielding to the transport: _route_turn
+        # takes the stop fence and FIFO position before its first suspension. The ack
+        # can run while we wait for the turn, but must not outlive it.
+        ack = asyncio.create_task(self._send_busy_ack_reply(event, self._delivery_adapter_for(source), notice))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        try:
+            return True, await admit_message(authority, event)
+        finally:
+            ack.cancel()
+            await asyncio.gather(ack, return_exceptions=True)
 
     async def _handle_message(self, event: MessageEvent) -> Optional[str]:
         """Handle an incoming message from any platform: auth → command check → running-agent
@@ -1439,7 +1444,7 @@ class GatewayInboundMixin(
         start_reply_clock(source, internal=is_internal)
         self._persist_active_agents()
         _run_generation = self._begin_session_run_generation(_quick_key)
-
+        stop_epoch = self._route_stop_epoch(_quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         try:
             from gateway.session_moa_turn import arm_admitted_moa
             arm_admitted_moa(self, _quick_key, event)  # restored by the finally below
@@ -1461,7 +1466,7 @@ class GatewayInboundMixin(
                 return t("gateway.busy.another_turn_running")
             try:
                 await self._run_post_turn_hooks(
-                    agent_result=_agent_result, source=source, is_internal=is_internal, event=event,
+                    agent_result=_agent_result, source=source, is_internal=is_internal, event=event, stop_epoch=stop_epoch,
                 )
             except Exception as _goal_exc:
                 logger.debug("post-turn hook failed: %s", _goal_exc)

@@ -312,6 +312,7 @@ gateway:
   reload_mcp:
     cancelled: "🟡 /reload mcp скасовано. MCP-інструменти без змін."
     always_followup: "ℹ️ Наступні виклики `/reload mcp` виконуватимуться без підтвердження. Увімкнути знову можна через `approvals.mcp_reload_confirm: true` у config.yaml."
+    always_save_failed: "⚠️ Не вдалося зберегти це налаштування, тож `/reload mcp` наступного разу знову спитає. Щоб вимкнути запит назавжди, задайте `approvals.mcp_reload_confirm: false` у config.yaml."
     confirm_prompt: "⚠️ **Підтвердження /reload mcp**\n\nПерезавантаження MCP-серверів перебудовує набір інструментів для цього сеансу та **інвалідує кеш промпта провайдера** — наступне повідомлення повторно надішле всі вхідні токени. На моделях із довгим контекстом або високим рівнем міркувань це може бути дорого.\n\nОберіть:\n• **Схвалити один раз** — перезавантажити зараз\n• **Завжди схвалювати** — перезавантажити та назавжди приховати цей запит\n• **Скасувати** — залишити MCP-інструменти без змін\n\n_Текстова альтернатива: відповідайте `/approve`, `/always` або `/cancel`._"
     header: "🔄 **MCP-сервери перезавантажено**\n"
     reconnected: "♻️ Перепідключено: {names}"
@@ -320,6 +321,7 @@ gateway:
     none_connected: "Немає підключених MCP-серверів."
     tools_available: "\n🔧 {tools} інструмент(ів) доступно з {servers} сервер(ів)"
     failed: "❌ Помилка перезавантаження MCP: {error}"
+    not_connected: "⚠️ Не підключилися: {names}"
   reload_skills:
     header: "🔄 **Навички перезавантажено**\n"
     no_new: "Нових навичок не виявлено."
@@ -1501,6 +1503,8 @@ slash:
     model-runtime: "Перемкнути середовище codex app-server для моделей OpenAI/Codex"
     status-egress: "Показати стан вихідного проксі Docker"
     help-pages: "Переглянути всі команди та навички (посторінково)"
+    reload-mcp: "Перезавантажити MCP-сервери з конфігурації"
+    reload-skills: "Пересканувати {home}/skills/ на нові або видалені навички"
   rewind:
     description: "Відкотитися до попереднього запиту, щоб відредагувати й надіслати його знову, або відгалузитися звідти (Esc Esc)"
   approve:
@@ -2396,7 +2400,6 @@ cli:
     unrecognized_choice: "🟡 Нерозпізнаний вибір '{raw}'. /{command} скасовано."
     cancelled: "🟡 /{command} скасовано. {unchanged}"
     re_enable_hint: "   Увімкнути знову можна через `approvals.{setting}: true` у config.yaml."
-    persist_opt_out_failed: "⚠️  Не вдалося зберегти відмову — {once_verb} один раз."
     persist_failed_proceeding: "⚠️  Не вдалося зберегти відмову — продовжуємо один раз."
     choice_prompt: "Вибір [1/2/3]: "
     destructive_title: "⚠️  /{command} — знищує стан розмови"
@@ -3315,8 +3318,6 @@ cli:
     choice_cancel: "Скасувати"
     choice_cancel_hint: "залишити MCP-інструменти без змін"
     unchanged: "MCP-інструменти без змін."
-    always_msg: "🔒 Наступні виклики /reload mcp виконуватимуться без підтвердження."
-    once_verb: "перезавантаження"
     reloading: "🔄 Перезавантаження MCP-серверів..."
     reconnected: "♻️  Перепідключено: {names}"
     added: "➕ Додано: {names}"

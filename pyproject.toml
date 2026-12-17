@@ -4,7 +4,7 @@
 
 [project]
 name = "hermes-agent"
-version = "0.0.0"
+version = "1.0.6"
 description = "The self-improving AI agent — creates skills from experience, improves them during use, and runs anywhere"
 readme = "README.md"
 # 3.14 is the newest python we know we have wheels for.
@@ -402,7 +402,7 @@ google-chat = [
 # can re-sync exactly the pin from core.
 doc-extract = ["firecrawl-anydoc==0.2.4"]
 # Office/PDF authoring libraries for skills/productivity/{docx,xlsx,powerpoint,pdf}.
-# Baked into the Docker image (Dockerfile `--extra documents`), whose sealed
+# Baked into the Docker image (its Dockerfile builds `--all-extras`), whose sealed
 # venv has no pip and whose root fs resets on restart; ~25 MB there. Not in
 # [all]: plain installs keep the skills' persistent side environment instead.
 documents = [
@@ -750,6 +750,8 @@ include = [
   "hermes_platform.*",
   "hermes_agent",
   "hermes_agent.*",
+  "hermes_secret_port",
+  "hermes_secret_port.*",
   "pm",
   "pm.*",
   "persistence",

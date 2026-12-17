@@ -807,10 +807,13 @@ def _read_file_columns(
         return tool_error("Column offset is beyond the end of this line.")
     width = min(_results.get_max_line_length(), max(1, _get_max_read_chars() // 8))
     after = column + width
+    piece = content[column - 1:after - 1]
     fragment: dict[str, object] = {
-        "content": f"{line}|{content[column - 1:after - 1]}",
+        "content": f"{line}|{piece}",
         "line": line, "column_offset": column, "file_version": digest,
     }
+    if is_programmatic_read():
+        fragment["text"] = piece
     if after <= len(content):
         fragment["next_read"] = _column_cursor(path, line, after, digest)
     return json.dumps(fragment, ensure_ascii=False)
@@ -959,6 +962,7 @@ def read_file_tool(
         if _err or result_dict.get("is_binary"):
             return json.dumps(result_dict, ensure_ascii=False)
 
+        read_path = resolved_str if _file_ops_uses_host_paths(file_ops) else path
         redacted = _format_read_page(
             file_ops, read_path, path, resolved_str, offset, limit, result, result_dict, task_id,
         )

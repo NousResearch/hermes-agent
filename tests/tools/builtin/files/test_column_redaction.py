@@ -14,6 +14,8 @@ from hermes_constants import (
     set_hermes_home_override,
 )
 from tools.builtin.files import tool
+from tools.builtin.files.tracking import programmatic_file_read
+from tools.code_execution_tool import generate_hermes_tools_module
 from tools.registry import registry
 
 
@@ -213,3 +215,23 @@ def test_char_budget_uses_visible_columns_and_skips_hidden_lines(tmp_path, monke
     path.write_bytes(b"first\n" + b"x" * 2100)
     page = read({"path": str(path)})
     assert page["next_offset"] == 2 and "next_read" not in page
+
+
+def test_generated_file_helper_can_follow_the_returned_cursor(tmp_path):
+    path = tmp_path / "long.txt"
+    path.write_bytes(b"header\n" + b"a" * 2000 + b"last word\n")
+    namespace = {}
+    exec(generate_hermes_tools_module(["read_file"], transport="file"), namespace)
+
+    def call(name, args):
+        with programmatic_file_read():
+            raw = registry.dispatch(name, args, task_id="columns-a")
+        return json.loads(raw) if isinstance(raw, str) else raw
+
+    namespace["_call"] = call
+    read_file = namespace["read_file"]
+    page = read_file(str(path), 2, 1)
+    end = read_file(**page["next_read"])
+    assert end["content"] == "2|last word"
+    assert end["text"] == "last word"
+    assert "next_read" not in end

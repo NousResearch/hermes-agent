@@ -899,6 +899,7 @@ export interface SubmitTextOptions {
    *  words, flagged; the backend frames them for the model. */
   voiceAside?: VoiceAside
   fromQueue?: boolean
+  interruptTurn?: boolean
   /** Called once with the EXACT session identity the backend accepted the
    *  prompt into — the live runtime id after any stale-runtime recovery, plus
    *  the durable stored id when the caller knows it. A caller that must prove

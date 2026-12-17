@@ -649,6 +649,79 @@ describe('list session-scroll restore', () => {
     }
   })
 
+  it('keeps following when a growth frame rounds the pinned scrollTop down by a pixel', async () => {
+    // A long chat's settled turn grows the rows while the browser quantizes the
+    // pinned scrollTop one pixel lower in the same scroll event. That is layout,
+    // not a reader leaving the end: follow must survive it and keep pinning.
+    const previousObserver = globalThis.ResizeObserver
+    const observers = new Set<{ callback: ResizeObserverCallback; targets: Set<Element> }>()
+
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        targets = new Set<Element>()
+        constructor(public callback: ResizeObserverCallback) {
+          observers.add(this)
+        }
+        observe(target: Element) {
+          this.targets.add(target)
+        }
+        unobserve(target: Element) {
+          this.targets.delete(target)
+        }
+        disconnect() {
+          this.targets.clear()
+        }
+      }
+    )
+
+    const { container, unmount } = render(
+      <ScrollHarness isRunning messages={sessionMessages('round')} sessionKey="round" />
+    )
+
+    try {
+      const vp = viewportEl(container)
+      await settleScroll(10)
+
+      const deliverContentResize = (height: number) => {
+        for (const observer of observers) {
+          const targets = [...observer.targets].filter(el => el.getAttribute('data-slot') === 'aui_thread-content')
+
+          if (targets.length) {
+            observer.callback(
+              targets.map(target => ({ target, contentRect: { height } })) as ResizeObserverEntry[],
+              observer as unknown as ResizeObserver
+            )
+          }
+        }
+      }
+
+      act(() => deliverContentResize(scrollHeightValue))
+      await settleScroll(3)
+      const pinnedTop = vp.scrollTop
+      expect(pinnedTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+
+      act(() => {
+        scrollHeightValue += 42
+        vp.scrollTop = pinnedTop - 1
+        vp.dispatchEvent(new Event('scroll'))
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(6)
+
+      act(() => {
+        scrollHeightValue += 400
+        deliverContentResize(scrollHeightValue)
+      })
+      await settleScroll(8)
+
+      expect(vp.scrollTop).toBeGreaterThanOrEqual(scrollHeightValue - CLIENT_H - 1)
+    } finally {
+      unmount()
+      vi.stubGlobal('ResizeObserver', previousObserver)
+    }
+  })
+
   it('pages the requested conversation by exactly one viewport in either direction', async () => {
     expect(keybindAction('conversation.scrollPageUp')?.defaults).toEqual(['pageup'])
     expect(keybindAction('conversation.scrollPageDown')?.defaults).toEqual(['pagedown'])

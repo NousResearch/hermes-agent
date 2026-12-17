@@ -10393,6 +10393,23 @@
             "title": "Text",
             "type": "string"
           },
+          "surface": {
+            "anyOf": [
+              {
+                "enum": [
+                  "desktop",
+                  "tui",
+                  "cli"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Surface"
+          },
           "attachments": {
             "anyOf": [
               {
@@ -12361,6 +12378,18 @@
             "default": false,
             "title": "Queued",
             "type": "boolean"
+          },
+          "interrupt_admission_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Interrupt Admission Id"
           },
           "attachments": {
             "anyOf": [
@@ -20711,6 +20740,18 @@
             "default": null,
             "title": "Session Authority"
           },
+          "reply_surface": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reply Surface"
+          },
           "skin_etag": {
             "default": "",
             "title": "Skin Etag",
@@ -27162,6 +27203,11 @@
             ],
             "default": null,
             "title": "Can Disable Reasoning"
+          },
+          "persistent_reasoning": {
+            "default": false,
+            "title": "Persistent Reasoning",
+            "type": "boolean"
           },
           "reasoning_efforts": {
             "anyOf": [
@@ -35118,6 +35164,21 @@
             "title": "Isnoproject",
             "type": "boolean"
           },
+          "folders": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Folders"
+          },
           "sessionCount": {
             "default": 0,
             "title": "Sessioncount",
@@ -36528,10 +36589,15 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
+          },
+          "remembered": {
+            "title": "Remembered",
+            "type": "boolean"
           }
         },
         "required": [
-          "ok"
+          "ok",
+          "remembered"
         ],
         "title": "PromptHistoryAddResult",
         "type": "object"
@@ -37064,6 +37130,26 @@
         ],
         "title": "PromptSubmitStatus",
         "type": "string"
+      },
+      "PromptSuggestionPayload": {
+        "additionalProperties": false,
+        "description": "``gateway/session_prompt_suggestion.publish_suggestion``: the likely next message after the\nturn whose ``message.start`` carried ``turn_id``; published only while the session is idle on it.",
+        "properties": {
+          "text": {
+            "title": "Text",
+            "type": "string"
+          },
+          "turn_id": {
+            "title": "Turn Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "turn_id"
+        ],
+        "title": "PromptSuggestionPayload",
+        "type": "object"
       },
       "ProviderLimit": {
         "additionalProperties": false,
@@ -40733,6 +40819,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -42006,6 +42104,18 @@
             ],
             "default": null,
             "title": "End Reason"
+          },
+          "reset_to_session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reset To Session Id"
           }
         },
         "required": [
@@ -55044,7 +55154,7 @@
     },
     {
       "name": "prompt.history.add",
-      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry).",
+      "summary": "Append one prompt the owner sent from Desktop to the profile's prompt history (skipped when it repeats the newest entry or has a credential shape).",
       "params": [
         {
           "name": "params",
@@ -55062,7 +55172,7 @@
     },
     {
       "name": "prompt.history.list",
-      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions.",
+      "summary": "The machine owner's prompt history (`<profile home>/.hermes_history`, the file the classic CLI and the TUI complete from), for Desktop's composer suggestions. A prompt with a credential shape is left out.",
       "params": [
         {
           "name": "params",
@@ -56538,6 +56648,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ProjectsChangedPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "prompt.suggestion",
+      "summary": "Ghost text for an empty composer after a finished turn; accepting it fills the draft, never sends.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/PromptSuggestionPayload"
           }
         }
       ]

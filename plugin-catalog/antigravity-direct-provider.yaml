@@ -1,0 +1,34 @@
+# Entrada del catálogo: es la única fuente de verdad y se copia tal cual a la rama del
+# catálogo. El sha fija el commit publicado (el de código/asset), nunca `main`; un cambio
+# de código pide SHA nuevo. Es el commit 5982fc88, no HEAD: el commit de este pineo va
+# encima, así que HEAD != sha al terminar y eso es correcto.
+name: antigravity-direct-provider
+repo: https://github.com/fgvilches/antigravity-direct-provider
+sha: "5982fc88348ac20bdfc6a82f8feb946bc083b860"
+title: "Antigravity Direct Provider"
+description: "Google Antigravity as a normal Hermes model provider: runs the official agy CLI over ACP (Hermes' public ACPClient), lists the account's live models (Gemini 4, Claude 5.5, Orchestrator, at the tier baked into each id) in the /model picker, serves them through --provider antigravity, and reports the plan's quota (weekly / five-hour windows per model family) via fetch_account_usage — which antigravity-agy and antigravity-acp-provider do not implement. Disclosure — the plugin never reads, copies or stores any credential file: no .env, no auth.json, no other tool's login and no credential store; sign-in belongs to the CLI's own `agy login` and the token never passes through the plugin. It shells out to the user's own `agy` binary (declared as external_dependencies: command: agy; the CLI is NOT distributed with the plugin) and consumes the user's own Antigravity subscription through it: `agy models` (model catalog, cached 5 min), `agy usage` (quota windows) and `agy acp` (inference over ACP stdio). It writes nothing outside Hermes' own state, has no telemetry and no self-update."
+maintainer: "Felipe González"
+tier: community
+category: models
+requires_hermes: ">=0.21.0"
+version: "1.0.0"
+docs_url: "https://github.com/fgvilches/antigravity-direct-provider#readme"
+image: https://raw.githubusercontent.com/fgvilches/antigravity-direct-provider/5982fc88348ac20bdfc6a82f8feb946bc083b860/docs/screenshots/portada.png
+screenshots:
+  - https://raw.githubusercontent.com/fgvilches/antigravity-direct-provider/5982fc88348ac20bdfc6a82f8feb946bc083b860/docs/screenshots/portada.png
+readme: true
+platforms: [linux, macos]
+onboarding: false
+default: false
+known_issues:
+  - "Requires the Antigravity CLI (agy) on PATH and an active Antigravity subscription; the CLI is not distributed with the plugin."
+  - "No vision: the ACP prompt bridge is text-only, so images are dropped before reaching agy; supports_vision is declared False everywhere."
+  - "Tool calls are prompt-bridged (Hermes' toolset rendered into the prompt), not ACP-native; Antigravity's own permission requests are answered cancelled."
+  - "Quota comes from `agy usage` (cached 5 min) and is scoped per model family, never per account; a fresh login or changed plan can take up to 5 minutes to show."
+  - "Without `agy` on PATH or a login, the picker falls back to the curated FALLBACK_MODELS list; supports_health_check is false (no HTTP endpoint on acp://antigravity)."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  # The plugin declares no env of its own: credentials live inside `agy login`.
+  requires_env: []

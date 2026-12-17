@@ -1,6 +1,6 @@
 # WhatsApp passkey pairing
 
-The bridge uses the official `@whiskeysockets/baileys` 7.0.0-rc13 npm release.
+The bridge uses the official `@whiskeysockets/baileys` 7.2.0 npm release.
 
 `passkey_flow.js` and `passkey_crypto.js` adapt the MIT-licensed handshake from
 vinikjkkj's [Baileys PR #2689](https://github.com/WhiskeySockets/Baileys/pull/2689).

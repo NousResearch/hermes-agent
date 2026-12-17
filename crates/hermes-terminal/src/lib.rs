@@ -15,7 +15,9 @@ mod process_group;
 pub mod types;
 
 pub use adapters::{
+    DEFAULT_DOCKER_MEMORY_MB, DEFAULT_DOCKER_MOUNT_TARGET, DEFAULT_DOCKER_PIDS_LIMIT,
     DEFAULT_KUBERNETES_NAMESPACE, DEFAULT_KUBERNETES_POD, DockerTerminal, KubernetesTerminal,
+    MAX_DOCKER_MEMORY_MB, MAX_DOCKER_PIDS_LIMIT, MIN_DOCKER_MEMORY_MB, MIN_DOCKER_PIDS_LIMIT,
     SshTerminal, backend_from_config,
 };
 pub use background::{BackgroundProcessRegistry, DEFAULT_BG_TIMEOUT_SECS};
@@ -742,16 +744,18 @@ mod tests {
 
     #[test]
     fn kubernetes_argv_uses_namespace_container_and_terminator() {
-        let terminal = KubernetesTerminal::new("sandbox", "runner-1").with_container("main");
+        let terminal = KubernetesTerminal::new("sandbox", "runner-1")
+            .with_container("main")
+            .unwrap();
         let argv = terminal.build_argv(&request("echo pod")).unwrap();
         assert_eq!(terminal.kind(), TerminalBackendKind::Kubernetes);
         assert_eq!(argv[0], "kubectl");
         assert_eq!(argv[1], "exec");
         assert_eq!(argv[2], "--namespace");
         assert_eq!(argv[3], "sandbox");
-        assert_eq!(argv[4], "--container");
-        assert_eq!(argv[5], "main");
-        assert_eq!(argv[6], "runner-1");
+        assert_eq!(argv[4], "runner-1");
+        assert_eq!(argv[5], "-c");
+        assert_eq!(argv[6], "main");
         assert_eq!(argv[7], "--");
         assert_eq!(argv[8], "sh");
         assert_eq!(argv[9], "-c");
@@ -788,9 +792,11 @@ mod tests {
 
     #[test]
     fn kubernetes_rejects_invalid_container() {
-        let terminal =
-            KubernetesTerminal::new("sandbox", "runner-1").with_container("bad container");
-        assert!(terminal.validate().is_err());
+        assert!(
+            KubernetesTerminal::new("sandbox", "runner-1")
+                .with_container("bad container")
+                .is_err()
+        );
     }
 
     #[tokio::test]

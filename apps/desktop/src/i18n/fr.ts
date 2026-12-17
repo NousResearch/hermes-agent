@@ -4103,6 +4103,13 @@ export const frOverrides = {
     switchingProfileSlow: 'Connexion en cours. Les messages envoyés maintenant attendront et iront à cet agent.',
     switchProfileFailed: profile => `Impossible de passer à ${profile}`,
     willSendTo: profile => `Sera envoyé à ${profile}`,
+    channelReply: {
+      both: p => `Discussion ${p} · les réponses sont publiées sur ${p} et ici ; votre message reste ici`,
+      queued: p => `En attente derrière la réponse ${p} · sa réponse sera publiée sur ${p} et ici`,
+      local: p => `Discussion ${p} · cette réponse reste ici ; ${p} ne la voit pas`,
+      busy: p => `Non envoyé · Hermes répond sur ${p}. Renvoyez-le quand cette réponse sera terminée`,
+      unconfirmed: p => `Peut-être déjà en file derrière la réponse ${p} · vérifiez la discussion avant de renvoyer`,
+    },
     placeholderStarting: 'Démarrage de Hermes…',
     placeholderReconnecting: 'Reconnexion à Hermes…',
     placeholderFollowUp: 'Envoyer un suivi',

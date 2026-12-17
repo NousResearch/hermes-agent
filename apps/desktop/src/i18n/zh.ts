@@ -3544,6 +3544,13 @@ export const zhOverrides = {
     switchingProfileSlow: '仍在连接。现在发送的消息会等待连接完成后发给此智能体。',
     switchProfileFailed: profile => `无法切换到 ${profile}`,
     willSendTo: profile => `将发送给 ${profile}`,
+    channelReply: {
+      both: p => `${p} 聊天 · 回复会发到 ${p} 和这里；你的消息只显示在这里`,
+      queued: p => `排在 ${p} 的回复之后 · 它的回复会发到 ${p} 和这里`,
+      local: p => `${p} 聊天 · 这条回复只留在这里；${p} 看不到`,
+      busy: p => `未发送 · Hermes 正在 ${p} 上回复。等该回复结束后再发送`,
+      unconfirmed: p => `可能已排在 ${p} 的回复之后 · 再次发送前请先查看聊天`,
+    },
     placeholderStarting: '正在启动 Hermes…',
     placeholderReconnecting: '正在重新连接 Hermes…',
     placeholderFollowUp: '发送后续消息',

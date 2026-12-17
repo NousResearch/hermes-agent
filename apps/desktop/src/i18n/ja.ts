@@ -2688,6 +2688,13 @@ export const jaOverrides = {
     switchingProfileSlow: 'まだ接続中です。今送信したメッセージは接続を待ってからこのエージェントに届きます。',
     switchProfileFailed: profile => `${profile} に切り替えられませんでした`,
     willSendTo: profile => `${profile} に送信します`,
+    channelReply: {
+      both: p => `${p} のチャット · 返信は ${p} とここに投稿されます。あなたのメッセージはここだけに表示されます`,
+      queued: p => `${p} の返信待ちの列に追加済み · その返信は ${p} とここに投稿されます`,
+      local: p => `${p} のチャット · この返信はここだけに残り、${p} には表示されません`,
+      busy: p => `未送信 · Hermes は ${p} で返信中です。その返信が終わってから再送してください`,
+      unconfirmed: p => `${p} の返信待ちの列にすでに入っている可能性があります · 再送する前にチャットを確認してください`,
+    },
     placeholderStarting: 'Hermes を起動中...',
     placeholderReconnecting: 'Hermes に再接続中…',
     placeholderFollowUp: 'フォローアップを送信',

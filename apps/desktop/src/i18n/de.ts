@@ -4097,6 +4097,13 @@ export const deOverrides = {
     switchingProfileSlow: 'Verbindung wird noch hergestellt. Nachrichten, die du jetzt sendest, warten und gehen an diesen Agenten.',
     switchProfileFailed: profile => `Wechsel zu ${profile} fehlgeschlagen`,
     willSendTo: profile => `Wird an ${profile} gesendet`,
+    channelReply: {
+      both: p => `${p}-Chat · Antworten erscheinen auf ${p} und hier; deine Nachricht nur hier`,
+      queued: p => `Wartet auf die ${p}-Antwort · die Antwort erscheint auf ${p} und hier`,
+      local: p => `${p}-Chat · diese Antwort bleibt hier; ${p} sieht sie nicht`,
+      busy: p => `Nicht gesendet · Hermes antwortet gerade auf ${p}. Sende erneut, wenn die Antwort fertig ist`,
+      unconfirmed: p => `Vielleicht schon hinter der ${p}-Antwort eingereiht · prüfe den Chat, bevor du erneut sendest`,
+    },
     placeholderStarting: 'Hermes wird gestartet…',
     placeholderReconnecting: 'Verbindung zu Hermes wird wiederhergestellt…',
     placeholderFollowUp: 'Folge senden',

@@ -986,11 +986,19 @@ platforms:
 
 The server then gets three more utility tools:
 
-- `list_event_types`: the event types the server offers, and your current subscriptions to them
+- `list_event_types`: the event types the server offers, and your current subscriptions to them.
+  It also names ready-made **recipes** it finds in the server's own catalog (a new email in a
+  mailbox, a new message in a channel), each with the arguments it needs and whether it is ready to
+  arm, and lists the events Hermes cannot arm with the reason (for example, an event the server
+  only delivers by polling).
 - `subscribe_event`: subscribe with the event's arguments, what to do when it arrives
   (`instructions`, up to 2000 characters) and where each run's result goes (`deliver`,
   `deliver_chat_id`). You are asked to approve every subscription, since it starts unattended agent
-  runs; the approval shows the instructions and the destination in full.
+  runs; the approval shows the instructions and the destination in full. Before that question,
+  Hermes checks that the server offers the event by webhook, that the HTTPS callback is set, that
+  required arguments are present and, when the event can also be polled, that the connected account
+  can see events for those arguments (a channel the bot was never invited to is refused here). A
+  trigger that fails a check is explained and never armed.
 - `unsubscribe_event`: cancel a subscription
 
 Each subscription is stored as a dynamic webhook route (`hermes webhook list` shows it) with its own

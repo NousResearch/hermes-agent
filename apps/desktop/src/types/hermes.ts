@@ -1950,6 +1950,8 @@ export interface PreferenceImportApplyResponse {
   skipped: { duplicate: string[]; refused: string[] }
   staged: boolean
   pending_id?: string
+  /** The actual queued lines, excluding skipped picks. */
+  staged_facts?: string[]
   error?: string
   usage: PreferenceImportUsage
 }

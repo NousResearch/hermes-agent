@@ -570,6 +570,12 @@ function CandidateRow({ candidate, choice, onChoice, p }: CandidateRowProps) {
   )
 }
 
+/** The lines a staged import is holding, exactly as the server reports them; none from an older
+ *  backend that does not say, since the client can't know which picks its re-check dropped. */
+export function stagedFacts(result: PreferenceImportApplyResponse): string[] {
+  return Array.isArray(result.staged_facts) ? result.staged_facts.filter(fact => typeof fact === 'string') : []
+}
+
 function DoneStep({
   agent,
   onClose,
@@ -585,7 +591,7 @@ function DoneStep({
     <div className="grid gap-3" data-slot="preference-import-result" data-state={result.staged ? 'staged' : 'saved'}>
       <p className="text-sm font-medium">{result.staged ? p.stagedTitle : p.savedTitle}</p>
       {result.staged ? (
-        <p className="text-sm text-(--ui-text-secondary)">{p.staged(agent)}</p>
+        <StagedDetail agent={agent} p={p} result={result} />
       ) : (
         <p className="text-sm text-(--ui-text-secondary)">
           {p.saved(result.added, result.replaced, agent)} {result.added + result.replaced > 0 ? p.newChatsNote : null}
@@ -598,5 +604,57 @@ function DoneStep({
         <Button onClick={onClose}>{p.close}</Button>
       </DialogFooter>
     </div>
+  )
+}
+
+/** A staged import: what is waiting, its pending id, the exact approve command for this agent, and
+ *  USER.md usage as it stands (the server's count; nothing is projected client-side). */
+function StagedDetail({
+  agent,
+  p,
+  result
+}: {
+  agent: string
+  p: PreferenceImportTranslations
+  result: PreferenceImportApplyResponse
+}) {
+  const facts = stagedFacts(result)
+  const id = typeof result.pending_id === 'string' && result.pending_id ? result.pending_id : ''
+  const command = id ? `/memory approve ${id}` : ''
+
+  return (
+    <>
+      <p className="text-sm text-(--ui-text-secondary)">{p.staged(agent)}</p>
+      {facts.length > 0 ? (
+        <div className="grid gap-1">
+          <p className="text-xs text-(--ui-text-tertiary)">{p.stagedFactsLabel}</p>
+          <ul className="grid max-h-[30vh] gap-1 overflow-y-auto pr-1" data-slot="preference-import-staged-facts">
+            {facts.map((fact, index) => (
+              <li className="break-words rounded-md border border-(--ui-stroke-tertiary) px-3 py-1.5 text-sm" key={`${index}:${fact}`}>
+                {fact}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {id ? (
+        <div className="grid gap-1" data-slot="preference-import-approve">
+          <p className="text-xs text-(--ui-text-tertiary)" data-slot="preference-import-pending-id">
+            {p.pendingId(id)}
+          </p>
+          <p className="text-sm text-(--ui-text-secondary)">{p.approveIn(agent)}</p>
+          <div className="flex min-w-0 items-center gap-2">
+            <code className="min-w-0 break-all rounded-md bg-(--ui-bg-tertiary) px-2 py-1 font-mono text-xs">{command}</code>
+            <CopyButton buttonSize="xs" buttonVariant="outline" label={p.copyCommand} showLabel text={command} />
+          </div>
+        </div>
+      ) : (
+        <p className="text-sm text-(--ui-text-secondary)">{p.approveFallback(agent)}</p>
+      )}
+      <p className="text-xs text-(--ui-text-tertiary)">
+        {id ? `${p.pendingListHint} ` : null}
+        {p.usageBeforeApproval(result.usage.used, result.usage.limit)}
+      </p>
+    </>
   )
 }

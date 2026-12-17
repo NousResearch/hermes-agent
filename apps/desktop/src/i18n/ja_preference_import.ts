@@ -60,7 +60,14 @@ export const jaPreferenceImport: PreferenceImportTranslations = {
   newChatsNote: '新しいチャットで使われます。すでに開いているチャットは開始時のメモリのままです。',
   stagedTitle: '承認待ち',
   staged: agent =>
-    `${agent} はメモリへの書き込みを保存前に確認するため、取り込みは保留中の変更として待機しています。/memory pending で承認してください。`,
+    `${agent} はメモリへの書き込みを保存前に確認するため、まだ何も保存されていません。取り込みは保留中の変更として待機しています。`,
+  stagedFactsLabel: '保存待ち:',
+  pendingId: id => `保留中の変更 ${id}`,
+  approveIn: agent => `保存するには、${agent} とのチャットでこれを実行してください:`,
+  approveFallback: agent => `保存するには、${agent} とのチャットで /memory pending を実行し、表示された変更を承認してください。`,
+  pendingListHint: '/memory pending は、この変更だけでなく承認待ちのすべての変更を一覧表示します。',
+  copyCommand: 'コマンドをコピー',
+  usageBeforeApproval: (used, limit) => `USER.md は引き続き ${limit} 文字中 ${used} 文字を使用しています。承認するまで変わりません。`,
   failedTitle: '取り込めませんでした',
   previewFailed: 'その回答を読み取れませんでした。もう一度お試しください。',
   stalePreview:

@@ -62,7 +62,14 @@ export const frPreferenceImport: PreferenceImportTranslations = {
     'Les nouvelles discussions les utilisent. Celles déjà ouvertes gardent la mémoire avec laquelle elles ont commencé.',
   stagedTitle: 'En attente de ton approbation',
   staged: agent =>
-    `${agent} vérifie les écritures en mémoire avant de les enregistrer : l’import attend donc comme une modification en attente. Approuve-la avec /memory pending.`,
+    `${agent} vérifie les écritures en mémoire avant de les enregistrer : rien n’est encore enregistré, l’import attend comme une modification en attente.`,
+  stagedFactsLabel: 'En attente d’enregistrement :',
+  pendingId: id => `Modification en attente ${id}`,
+  approveIn: agent => `Pour l’enregistrer, lance ceci dans une discussion avec ${agent} :`,
+  approveFallback: agent => `Pour l’enregistrer, lance /memory pending dans une discussion avec ${agent} et approuve la modification indiquée.`,
+  pendingListHint: '/memory pending liste toutes les modifications en attente d’approbation, pas seulement celle-ci.',
+  copyCommand: 'Copier la commande',
+  usageBeforeApproval: (used, limit) => `USER.md utilise toujours ${used} caractères sur ${limit}. Cela ne change qu’après ton approbation.`,
   failedTitle: 'Import impossible',
   previewFailed: 'Impossible de lire cette réponse. Réessaie.',
   stalePreview:

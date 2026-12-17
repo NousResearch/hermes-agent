@@ -57,7 +57,14 @@ export const arPreferenceImport: PreferenceImportTranslations = {
   newChatsNote: 'تستخدمها المحادثات الجديدة. تحتفظ المحادثات المفتوحة بالذاكرة التي بدأت بها.',
   stagedTitle: 'بانتظار موافقتك',
   staged: agent =>
-    `يراجع ${agent} كتابات الذاكرة قبل حفظها، لذا ينتظر الاستيراد كتغيير معلّق واحد. وافق عليه عبر /memory pending.`,
+    `يراجع ${agent} كتابات الذاكرة قبل حفظها، لذا لم يُحفظ شيء بعد: ينتظر الاستيراد كتغيير معلّق واحد.`,
+  stagedFactsLabel: 'بانتظار الحفظ:',
+  pendingId: id => `التغيير المعلّق ${id}`,
+  approveIn: agent => `لحفظه، شغّل هذا في محادثة مع ${agent}:`,
+  approveFallback: agent => `لحفظه، شغّل /memory pending في محادثة مع ${agent} ووافق على التغيير الذي يعرضه.`,
+  pendingListHint: 'يعرض /memory pending كل التغييرات المنتظرة للموافقة، وليس هذا التغيير وحده.',
+  copyCommand: 'نسخ الأمر',
+  usageBeforeApproval: (used, limit) => `لا يزال USER.md يستخدم ‏${used} من ${limit} حرفًا. لن يتغير إلا بعد موافقتك.`,
   failedTitle: 'تعذّر الاستيراد',
   previewFailed: 'تعذّرت قراءة هذه الإجابة. حاول مرة أخرى.',
   stalePreview:

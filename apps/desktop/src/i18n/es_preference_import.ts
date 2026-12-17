@@ -59,7 +59,14 @@ export const esPreferenceImport: PreferenceImportTranslations = {
   newChatsNote: 'Los chats nuevos los usan. Los chats ya abiertos mantienen la memoria con la que empezaron.',
   stagedTitle: 'Esperando tu aprobación',
   staged: agent =>
-    `${agent} revisa los cambios de memoria antes de guardarlos, así que la importación espera como un cambio pendiente. Apruébalo con /memory pending.`,
+    `${agent} revisa los cambios de memoria antes de guardarlos, así que aún no se ha guardado nada: la importación espera como un cambio pendiente.`,
+  stagedFactsLabel: 'Pendiente de guardar:',
+  pendingId: id => `Cambio pendiente ${id}`,
+  approveIn: agent => `Para guardarlo, ejecuta esto en un chat con ${agent}:`,
+  approveFallback: agent => `Para guardarlo, ejecuta /memory pending en un chat con ${agent} y aprueba el cambio que aparece.`,
+  pendingListHint: '/memory pending muestra todos los cambios que esperan aprobación, no solo este.',
+  copyCommand: 'Copiar comando',
+  usageBeforeApproval: (used, limit) => `USER.md sigue usando ${used} de ${limit} caracteres. Solo cambia cuando lo apruebes.`,
   failedTitle: 'No se pudo importar',
   previewFailed: 'No se pudo leer esa respuesta. Inténtalo de nuevo.',
   stalePreview:

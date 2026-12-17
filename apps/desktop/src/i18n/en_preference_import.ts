@@ -67,7 +67,14 @@ export const enPreferenceImport: PreferenceImportTranslations = {
   newChatsNote: 'New chats use them. Chats already open keep the memory they started with.',
   stagedTitle: 'Waiting for your approval',
   staged: agent =>
-    `${agent} reviews memory writes before saving them, so the import is waiting as one pending change. Approve it with /memory pending.`,
+    `${agent} reviews memory writes before saving them, so nothing is saved yet: the import is waiting as one pending change.`,
+  stagedFactsLabel: 'Waiting to be saved:',
+  pendingId: id => `Pending change ${id}`,
+  approveIn: agent => `To save it, run this in a chat with ${agent}:`,
+  approveFallback: agent => `To save it, run /memory pending in a chat with ${agent} and approve the change it lists.`,
+  pendingListHint: '/memory pending lists every change waiting for approval, not only this one.',
+  copyCommand: 'Copy command',
+  usageBeforeApproval: (used, limit) => `USER.md still uses ${used} of ${limit} characters. It changes only after you approve.`,
   failedTitle: 'Couldn’t import',
   previewFailed: 'Couldn’t read that answer. Try again.',
   stalePreview:

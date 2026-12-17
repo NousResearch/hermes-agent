@@ -60,7 +60,14 @@ export const dePreferenceImport: PreferenceImportTranslations = {
   newChatsNote: 'Neue Chats nutzen sie. Bereits offene Chats behalten das Gedächtnis, mit dem sie begonnen haben.',
   stagedTitle: 'Wartet auf deine Freigabe',
   staged: agent =>
-    `${agent} prüft Gedächtnis-Änderungen vor dem Speichern, daher wartet der Import als eine ausstehende Änderung. Gib sie mit /memory pending frei.`,
+    `${agent} prüft Gedächtnis-Änderungen vor dem Speichern, daher ist noch nichts gespeichert: Der Import wartet als eine ausstehende Änderung.`,
+  stagedFactsLabel: 'Wartet auf Speicherung:',
+  pendingId: id => `Ausstehende Änderung ${id}`,
+  approveIn: agent => `Zum Speichern führe dies in einem Chat mit ${agent} aus:`,
+  approveFallback: agent => `Zum Speichern führe /memory pending in einem Chat mit ${agent} aus und gib die aufgeführte Änderung frei.`,
+  pendingListHint: '/memory pending listet alle Änderungen, die auf Freigabe warten, nicht nur diese.',
+  copyCommand: 'Befehl kopieren',
+  usageBeforeApproval: (used, limit) => `USER.md belegt weiterhin ${used} von ${limit} Zeichen. Das ändert sich erst nach deiner Freigabe.`,
   failedTitle: 'Import nicht möglich',
   previewFailed: 'Die Antwort konnte nicht gelesen werden. Versuch es noch einmal.',
   stalePreview:

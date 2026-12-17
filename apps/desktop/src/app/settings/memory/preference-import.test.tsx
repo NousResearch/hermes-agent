@@ -125,7 +125,44 @@ describe('import from another assistant', () => {
     expect(screen.getByText(/1 fact added, 1 replaced to worker’s USER\.md/)).toBeTruthy()
   })
 
-  it('says the import is waiting for approval when the agent reviews memory writes', async () => {
+  it('shows only the lines the server staged, its pending id and the approve command for that agent', async () => {
+    $profiles.set([profile('default'), profile('worker')])
+    vi.mocked(previewPreferenceImport).mockResolvedValue({
+      candidates: [candidate('Works on drones', 'new'), candidate('Prefers tea', 'new'), candidate('Lives in Oslo', 'new')],
+      preview_token: 'tok-staged',
+      usage: { limit: 1375, used: 120 },
+      user_profile_enabled: true
+    })
+    // The server's re-check dropped "Prefers tea" (already staged elsewhere): it must not be listed.
+    vi.mocked(applyPreferenceImport).mockResolvedValue({
+      added: 2,
+      ok: true,
+      pending_id: 'abc123',
+      replaced: 0,
+      skipped: { duplicate: ['Prefers tea'], refused: [] },
+      staged: true,
+      staged_facts: ['Works on drones', 'Lives in Oslo'],
+      usage: { limit: 1375, used: 120 }
+    })
+
+    openAndPaste('worker')
+    fireEvent.click(screen.getByText('Preview'))
+    fireEvent.click(await screen.findByText('Save 3 facts'))
+
+    expect(await screen.findByText('Waiting for your approval')).toBeTruthy()
+    // The pick list is gone; the only list items left are the staged lines.
+    expect(screen.getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      'Works on drones',
+      'Lives in Oslo'
+    ])
+    expect(screen.getByText('Pending change abc123')).toBeTruthy()
+    expect(screen.getByText('To save it, run this in a chat with worker:')).toBeTruthy()
+    expect(screen.getByText('/memory approve abc123')).toBeTruthy()
+    expect(screen.getByText(/\/memory pending lists every change waiting for approval, not only this one\./)).toBeTruthy()
+    expect(screen.getByText(/USER\.md still uses 120 of 1375 characters/)).toBeTruthy()
+  })
+
+  it('lists no staged lines and points to /memory pending when an older backend omits them and the id', async () => {
     $profiles.set([profile('default')])
     vi.mocked(previewPreferenceImport).mockResolvedValue({
       candidates: [candidate('Works on drones', 'new')],
@@ -136,7 +173,6 @@ describe('import from another assistant', () => {
     vi.mocked(applyPreferenceImport).mockResolvedValue({
       added: 1,
       ok: true,
-      pending_id: 'abc',
       replaced: 0,
       skipped: { duplicate: [], refused: [] },
       staged: true,
@@ -150,7 +186,9 @@ describe('import from another assistant', () => {
     fireEvent.click(await screen.findByText('Save 1 fact'))
 
     expect(await screen.findByText('Waiting for your approval')).toBeTruthy()
-    expect(screen.getByText(/Approve it with \/memory pending/)).toBeTruthy()
+    expect(screen.queryAllByRole('listitem')).toHaveLength(0)
+    expect(screen.queryByText(/\/memory approve/)).toBeNull()
+    expect(screen.getByText(/run \/memory pending in a chat with Hermes and approve the change it lists/)).toBeTruthy()
   })
 
   it('saves with the exact token of the preview it shows, to that preview’s agent, and locks the target while busy', async () => {

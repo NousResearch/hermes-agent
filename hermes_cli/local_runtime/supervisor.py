@@ -24,6 +24,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.local_runtime.binaries import runtimes_root
 from hermes_cli.local_runtime.endpoint import child_query
 from hermes_cli.local_runtime.processes import server_child_env, spawn_server
@@ -256,7 +257,12 @@ class LlamaServerSupervisor:
         self._log_handle.flush()
         # list-args, never a shell: spaced paths (user homes) must survive. owned: the router
         # tree dies with this process on every OS, however this process dies (#126631).
+        # creationflags: when the owning process runs console-less (spawned DETACHED), a plain
+        # console-subsystem child allocates its own VISIBLE console — the empty llama-server.exe
+        # window on Windows. CREATE_NO_WINDOW gives the router a hidden console its children
+        # inherit (0 on POSIX). See _subprocess_compat.
         self.proc, self._job = spawn_server(cmd, owned=True, stdout=self._log_handle, stderr=subprocess.STDOUT,
+                                             creationflags=windows_hide_flags(),
                                              cwd=str(exe.parent), env=server_child_env(os.environ))
         logger.info("llama-server router spawned pid=%s port=%s", self.proc.pid, self.port)
         # State goes down at SPAWN, not after health: endpoint resolution treats a

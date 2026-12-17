@@ -162,6 +162,20 @@ def test_a_grown_window_wins_over_the_draft(model):
     assert grown == mtp and grown.keys["spec-type"] == "draft-mtp"
 
 
+def test_a_pinned_window_keeps_the_draft_on_an_idle_card(model):
+    """A live reading equal to capacity changes nothing: a pin between ladder rungs that the card
+    holds with the draft is not narrowed to the rung, which would drop the draft."""
+    gguf, _, _ = model
+    card, pin = _discrete(28), 150_000
+    unread = presets.preset_for_model(gguf, card, set(), requested_window=pin, engine_tag="b11671")
+    assert _drafts(unread) and unread.window == pin
+
+    idle = presets.preset_for_model(gguf, card, set(), requested_window=pin, live=card,
+                                    engine_tag="b11671")
+
+    assert idle == unread
+
+
 def test_each_draft_position_prices_a_copy_of_the_recurrent_state(model):
     """The same card that fits the draft beside 150 MiB of state per copy declines it at 1 GiB
     per copy: eight copies are 7 GiB more."""

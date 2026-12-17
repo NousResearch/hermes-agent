@@ -296,7 +296,8 @@ def _refresh_runtime(skip_msg: str, profile: Optional[str] = None) -> None:
     Never raises — the file operation already succeeded."""
     def refresh() -> None:
         # A resumed download may finish on a different request's worker.
-        with _config_profile_scope(profile):
+        # Stop must not land between the refresh's shutdown and forced restart.
+        with _config_profile_scope(profile), _server_control():
             bootstrap.refresh_local_runtime()
 
     _quiet(refresh, None, debug=skip_msg)
@@ -1214,5 +1215,5 @@ async def local_models_sideload(body: SideloadBody):
     # A projector or MTP head beside the original is declared by absolute path, so it stays
     # attached however the model was linked in.
     companions = sideload.adopt_beside(src, model_id_from_stem(dest.stem))
-    _refresh_runtime("post-sideload runtime refresh skipped")
+    await run_in_threadpool(_refresh_runtime, "post-sideload runtime refresh skipped")
     return {"ok": True, "model_id": dest.stem, "companions": sorted(companions)}

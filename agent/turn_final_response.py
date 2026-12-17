@@ -440,6 +440,10 @@ def finish_text_response(
         else:
             final_msg["content"] = final_response
     publish_held_final_row(agent, final_msg, final_response, _joined)
+    if getattr(agent, "_silence_marker_hides_reply", False) is True:
+        from gateway.response_filters import is_intentional_silence_response
+        if is_intentional_silence_response(agent._strip_think_blocks(final_response or "").strip()):
+            final_msg["display_kind"] = "hidden"  # the gateway delivers nothing; history shows nothing
 
     append_message(messages, final_msg)
     # Make the answer durable before leaving the loop (_DB_PERSISTED_MARKER keeps

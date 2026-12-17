@@ -442,11 +442,28 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
             ctx.seal_streamed_reply = seal_streamed_reply
 
+        from gateway.response_filters import is_intentional_silence_response, is_partial_silence_marker, silence_allowed
+        # A LOCAL viewer has no stream consumer to hold a bare marker, so its opening text waits
+        # only while it could still be the turn's permitted silence; any other reply streams as-is.
+        hold_marker = local_viewer_route and silence_allowed(
+            getattr(ctx, "persist_user_display_kind", None), getattr(ctx, "reply_expected", None))
+        marker_prefix = ""
         if delta_sinks or self._approval_owner is not None:
             def stream_delta_cb(text: Optional[str]) -> None:
-                nonlocal segment_has_deltas
+                nonlocal segment_has_deltas, marker_prefix
                 if not ctx._run_still_current():
                     return
+                if hold_marker and not segment_has_deltas and (text or marker_prefix):
+                    candidate = marker_prefix + (text or "")
+                    if text and is_partial_silence_marker(candidate):
+                        marker_prefix = candidate
+                        return
+                    marker_prefix = ""
+                    if text is None and candidate and not is_intentional_silence_response(candidate):
+                        segment_has_deltas = True  # the held start was a reply after all: flush it
+                        stream_delta_cb(candidate)
+                    elif text is not None:
+                        text = candidate
                 delivered = bool(delta_sinks)
                 if text is not None:
                     delivered = self._publish_execution("message.delta", {"text": text}) or delivered
@@ -1239,10 +1256,12 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 # marker that follows a written reply on that reply, before transform/persistence.
                 agent._silence_marker_needs_reply = not silence_allowed(
                     ctx.persist_user_display_kind, ctx.reply_expected)
+                # Where a bare marker IS the turn's silence, its stored row stays model-facing only.
+                agent._silence_marker_hides_reply = not agent._silence_marker_needs_reply
                 try:
                     result = agent.run_conversation(api_message, **kwargs)
                 finally:
-                    agent._silence_marker_needs_reply = False
+                    agent._silence_marker_needs_reply = agent._silence_marker_hides_reply = False
             if captured is not None:
                 incoming = max(0, (getattr(agent, 'session_prompt_tokens', 0) or 0) - before[0])
                 outgoing = max(0, (getattr(agent, 'session_completion_tokens', 0) or 0) - before[1])

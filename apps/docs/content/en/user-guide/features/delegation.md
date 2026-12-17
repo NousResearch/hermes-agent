@@ -240,6 +240,15 @@ process disappears while it is still running is recorded as `unknown`, because
 Hermes cannot prove whether its external side effects happened. Pending and
 delivered records are bounded and agent-local.
 
+### Deadline for one background result
+
+The agent can set a deadline on a background delegation from its own conversation: `delegate_task(action="deadline", subagent_id=<delegation_id>, seconds=N)`, with `N` between 1 and 86400. The agent then wakes once, from whichever happens first:
+
+- **The result arrives first.** It is delivered as usual and the deadline is cancelled.
+- **The deadline passes first.** A `[DELEGATION DEADLINE]` message starts a new turn and names the delegation, which is still running. If it finishes later, its result is stored but does not start another turn. `delegate_task(action="list")` shows that result under `finished_after_deadline`.
+
+Only results from the named delegation cancel its deadline, and each delegation accepts one deadline. Deadlines are kept in memory: like the background children themselves, they end when Hermes exits.
+
 ### Child background-process notifications
 
 Background processes a subagent starts (e.g. `npm ci` with

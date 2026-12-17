@@ -167,7 +167,7 @@ def delegation_wakes_parent(evt: dict) -> bool:
     requested stop). Its unviewed local parent runs it as a turn rather than a note
     (gateway/session_completion_notes.py), so the parent can re-dispatch or report. The early per-task
     notice is a diagnostic: the final result that follows it is the one that wakes."""
-    if evt.get("type") != "async_delegation" or evt.get("task_failure_notice"):
+    if evt.get("type") != "async_delegation" or evt.get("task_failure_notice") or evt.get("deadline_notice"):
         return False
     if evt.get("_sibling_failed"):
         return True
@@ -275,6 +275,19 @@ def _format_task_failure_notice(evt: dict, deleg_id: str) -> str:
     return "\n".join(line for line in lines if line)
 
 
+def _format_deadline_notice(evt: dict, deleg_id: str) -> str:
+    """The deadline the parent set with ``delegate_task(action='deadline')`` passed before the named result."""
+    lines = [
+        f"[DELEGATION DEADLINE — {deleg_id}]",
+        f"The {evt.get('deadline_seconds', '?')}s deadline you set on this background delegation passed before its "
+        "result arrived. It is still running. If it finishes later, its result is stored but does not start "
+        "another turn; use delegate_task(action='list') to see it running, or its transcript below.",
+        f"Original goal: {evt.get('goal', '') or ''}",
+    ]
+    lines += [f"Task index {index} transcript: {path}" for index, path in (evt.get("task_transcripts") or {}).items()]
+    return "\n".join(lines)
+
+
 def _recovery_lines(evt: dict) -> list[str]:
     """Owner-died recovery diagnostics (``recover_abandoned_delegations``): last persisted
     status, per-task transcript paths, their verbatim tails and the owner's git state."""
@@ -373,6 +386,8 @@ def _format_async_delegation(evt: dict) -> str:
     completed_at = evt.get("completed_at") or time.time()
     if evt.get("task_failure_notice"):
         return _format_task_failure_notice(evt, deleg_id)
+    if evt.get("deadline_notice"):
+        return _format_deadline_notice(evt, deleg_id)
     if evt.get("is_batch") or isinstance(evt.get("results"), list):
         return _format_batch_delegation(evt, deleg_id, completed_at)
     status, summary, error = evt.get("status") or "completed", evt.get("summary"), evt.get("error")
@@ -407,6 +422,8 @@ def _format_async_delegation(evt: dict) -> str:
 
 def async_delegation_display_text(evt: dict) -> str:
     """Compact UI title; the separate model notification retains all task evidence."""
+    if evt.get("deadline_notice"):
+        return f"Subagent Deadline Reached: {_short_title(' '.join(str(evt.get('goal') or 'Background task').split()))}"
     raw_results = evt.get("results")
     results = [r for r in raw_results if isinstance(r, dict)] if isinstance(raw_results, list) else []
     results = results or [evt]

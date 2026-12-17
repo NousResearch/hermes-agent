@@ -37,6 +37,7 @@ from agent.subagents.config import (
     _subagent_auto_approve, _subagent_auto_deny,
 )
 from agent.subagents.batch import _Batch, _announce_batch, _capture_origin, _run_batch
+from agent.subagents.deadline import arm_deadline, list_with_results_after_deadline
 from agent.subagents.progress import (
     SUBAGENT_FAILURE_STATUSES, _build_child_progress_callback,
     _build_child_system_prompt, _clean_error_text, _emit_parent_console, _quiet, _resolve_workspace_hint,
@@ -624,7 +625,7 @@ def delegate_task(
     max_iterations: Optional[int] = None, role: Optional[str] = None, background: Optional[bool] = None,
     output_schema: Optional[dict[str, Any]] = None, images: Optional[list[str]] = None, action: Optional[str] = None,
     subagent_id: Optional[str] = None, message: Optional[str] = None, parent_agent=None,
-    credentials_cfg: Optional[dict[str, Any]] = None,
+    credentials_cfg: Optional[dict[str, Any]] = None, seconds: Optional[int] = None,
 ) -> str:
     """Spawn child agents (single ``goal`` or ``tasks=[...]`` batch) or control running ones. ``action``
     list/steer/stop run synchronously and bypass the pause gate, depth limit and async dispatch. ``role`` is legacy
@@ -640,10 +641,14 @@ def delegate_task(
     if normalized_action == "continue":
         from agent.subagents.continuation import continue_subagent
         return continue_subagent(subagent_id, message, parent_agent, background=is_truthy_value(background, default=False))
+    if normalized_action == "list":
+        return list_with_results_after_deadline(parent_agent)
     if normalized_action in _CONTROL_ACTIONS:
         return _handle_control_action(normalized_action, subagent_id, message, parent_agent)
+    if normalized_action == "deadline":
+        return arm_deadline(subagent_id, seconds, parent_agent)
     if normalized_action and normalized_action != "spawn":
-        return tool_error(f"Unknown action '{action}'. Use spawn (default), list, steer, stop, or continue.")
+        return tool_error(f"Unknown action '{action}'. Use spawn (default), list, steer, stop, continue, or deadline.")
 
     # Operator kill switch (TUI / delegation.pause RPC): blocks NEW spawns only.
     if is_spawn_paused():

@@ -563,8 +563,9 @@ def claim_completion_delivery(delegation_id: str, claim_id: str) -> bool:
 def is_interim_delegation_event(evt: dict[str, Any]) -> bool:
     """An early per-task notice for a batch that is still running. It shares the batch's
     ``delegation_id`` but is NOT the durable completion: it must never claim, acknowledge or
-    dedup against the final result's row (independent review reproduced exactly that loss)."""
-    return evt.get("type") == "async_delegation" and bool(evt.get("task_failure_notice"))
+    dedup against the final result's row (independent review reproduced exactly that loss). A deadline
+    notice (``agent.subagents.deadline``) is one too: the unit it names is still running."""
+    return evt.get("type") == "async_delegation" and bool(evt.get("task_failure_notice") or evt.get("deadline_notice"))
 
 
 def claim_event_delivery(evt: dict[str, Any], consumer: str) -> Optional[str]:
@@ -1048,6 +1049,7 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
             return
         # Read before the status flips: the stall monitor stopped this unit (``_push_completion_event``).
         record["_stall_stopped"] = record.get("status") == "stalling"
+        record["_deadline_fired"] = _settle_deadline_locked(record)
         record["status"] = "finalizing"
         record["completed_at"] = time.time()
         record["interrupt_fn"] = None  # drop the closure; child is done
@@ -1066,6 +1068,19 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
             _records[delegation_id].pop("_context", None)
             _records[delegation_id].pop("_finished_children", None)
         _prune_completed_locked()
+
+
+def _settle_deadline_locked(record: dict[str, Any]) -> bool:
+    """Result side of a ``delegate_task(action='deadline')`` race (``agent.subagents.deadline``). Caller holds
+    ``_records_lock``, the same lock the timer consumes the token under, so exactly one side wins. Returns True
+    when the deadline already woke the parent: this result is then recorded but starts no second turn."""
+    token = record.get("_deadline")
+    if token is None:
+        return False
+    if token["state"] == "armed":
+        token["state"] = "result"
+        token["timer"].cancel()
+    return token["state"] == "fired"
 
 
 def completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> tuple[dict, dict, bool]:
@@ -1136,15 +1151,19 @@ def _push_completion_event(record: dict[str, Any], result: dict[str, Any], statu
                      "result lost: %s", record.get("delegation_id"), exc)
         return
     evt, result, silent = completion_event(record, result, status)
+    superseded = bool(record.get("_deadline_fired"))
+    if superseded:
+        # The parent's deadline already woke it: keep this result in the ledger, start no second turn.
+        evt["superseded_by_deadline"] = True
     try:
-        if _persist_completion(evt, result, delivery="delivered" if silent else "pending") == "dropped":
+        if _persist_completion(evt, result, delivery="delivered" if silent or superseded else "pending") == "dropped":
             return
     except Exception as exc:
         logger.error(f"Async delegation{label} %s: durable completion write failed; delivering in-memory "
                      "only (a restart may report this unit as unknown): %s", record.get("delegation_id"), exc)
-    if silent:
-        logger.info("Async delegation %s: every child waits on an automatic resume; no completion delivered",
-                    record.get("delegation_id"))
+    if silent or superseded:
+        logger.info("Async delegation %s: %s; no completion delivered", record.get("delegation_id"),
+                    "its deadline already woke the parent" if superseded else "every child waits on an automatic resume")
         return
     _mark_result_published(record.get("delegation_id"))  # before the put: a consumer must never see it owed
     try:

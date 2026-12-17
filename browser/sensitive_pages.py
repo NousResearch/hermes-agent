@@ -50,6 +50,7 @@ from urllib.parse import urlsplit
 from agent.i18n import t
 from agent.memory_provider import spawn_context_thread
 from agent.proxy_bypass import loopback_connect_kwargs
+from browser import site_grants
 
 logger = logging.getLogger(__name__)
 
@@ -118,6 +119,8 @@ WATCH_SOURCE = "(() => {" + _CHECK_FN + f"""
   // One watcher per world: a previous call's (its teardown never ran) stops first. The call's end runs
   // STOP_WATCHERS so nothing keeps scanning a page that stays open.
   if (globalThis.{_STOP}) globalThis.{_STOP}();
+  // Every document a call opens, a redirect page it passes through included, for restricted site access.
+  try {{ {_BINDING}(JSON.stringify({{visit: location.href}})); }} catch (e) {{}}
   globalThis.{_STOP} = () => {{
     clearInterval(timer);
     observer.disconnect();
@@ -175,6 +178,11 @@ class SensitiveFrame:
 class ShieldVerdict:
     sensitive: list[SensitiveFrame] = field(default_factory=list)
     unverifiable: Optional[str] = None  # why the browser could not be checked (withholds everything)
+    urls: list[str] = field(default_factory=list)  # every frame open now, and every document opened since start
+
+    @property
+    def origins(self) -> set[str]:
+        return site_grants.origins_of(self.urls)
 
 
 # Pages the user handed back, per (task, browser endpoint): only these stay readable while sensitive. The
@@ -214,6 +222,7 @@ class ShieldWatch:
         self._setup_tasks: list[asyncio.Task] = []
         self._unwatched: set[str] = set()  # sessions whose watcher could not be installed: never trusted
         self._seen: dict[str, SensitiveFrame] = {}
+        self._visited: set[str] = set()
         self._reader: Optional[asyncio.Task] = None
 
     # ── sync API ──
@@ -228,7 +237,8 @@ class ShieldWatch:
         except Exception as exc:  # health: allow BLE001 -- any CDP failure means the view is unverified
             return ShieldVerdict(unverifiable=f"{type(exc).__name__}: {exc}"[:200])
         merged = {f.key: f for f in list(self._seen.values()) + current.sensitive}
-        return ShieldVerdict(sensitive=list(merged.values()), unverifiable=current.unverifiable)
+        return ShieldVerdict(sensitive=list(merged.values()), unverifiable=current.unverifiable,
+                             urls=current.urls + sorted(self._visited))
 
     def reset_seen(self) -> None:
         """Start the watch window over (the user handled the pages the watcher saw while they were asked)."""
@@ -307,6 +317,9 @@ class ShieldWatch:
             return
         with contextlib.suppress(ValueError, TypeError, AttributeError):
             payload = json.loads(params.get("payload") or "{}")
+            if "visit" in payload:
+                self._visited.add(str(payload["visit"]))
+                return
             frame = SensitiveFrame(url=str(payload.get("url") or ""), kinds=tuple(sorted(payload.get("kinds") or ())))
             if frame.kinds:
                 self._seen[frame.key] = frame
@@ -369,6 +382,7 @@ class ShieldWatch:
         if self._unwatched:
             verdict.unverifiable = "a tab or frame could not be watched"
         async for frame, reply in self._in_every_frame(CHECK_EXPRESSION):
+            verdict.urls.append(str(frame.get("url") or ""))
             if reply.get("exceptionDetails"):
                 verdict.unverifiable = f"a frame of {page_key(frame.get('url', ''))} could not be checked"
                 continue
@@ -557,15 +571,26 @@ def _resolve_ws(cdp_url: str) -> str:
     return resolve_cdp_override(cdp_url)
 
 
-def _clear_to_run(watch: ShieldWatch, task_key: str, browser: str) -> Optional[dict[str, Any]]:
-    """Check the browser before a call; ask for a handback while a protected page is open, and check again
-    after each answer (the user may have moved on to another protected page). None = clear to run."""
+def active_guards() -> dict[str, bool]:
+    """Which browser guards this profile turned on: the sensitive-page shield, restricted site access."""
+    return {"shield": shield_enabled(), "sites": site_grants.restricted()}
+
+
+def _clear_to_run(watch: ShieldWatch, task_key: str, browser: str, *, shield: bool = True, sites: bool = False,
+                  once: Optional[set[str]] = None) -> Optional[dict[str, Any]]:
+    """Check the browser before a call; ask for a grant for each open site that has none (restricted
+    access), and for a handback while a protected page is open, checking again after each answer (the user
+    may have moved on to another protected page). None = clear to run."""
     for round_no in range(_HANDBACK_ROUNDS):
         verdict = watch.check()
-        blocked = _unapproved(verdict, task_key, browser)
-        if not (verdict.unverifiable or blocked):
+        blocked = _unapproved(verdict, task_key, browser) if shield else []
+        if verdict.unverifiable:
+            return _refusal(blocked, verdict.unverifiable, ran=False, handed_back=False, removed=[])
+        if sites and (why := site_grants.admit(verdict.origins, once if once is not None else set())):
+            return site_grants.refusal([], why, ran=False)
+        if not blocked:
             return None
-        if verdict.unverifiable or round_no == _HANDBACK_ROUNDS - 1 or not _ask_handback(blocked):
+        if round_no == _HANDBACK_ROUNDS - 1 or not _ask_handback(blocked):
             return _refusal(blocked, verdict.unverifiable, ran=False, handed_back=False, removed=[])
         hand_back(task_key, browser, blocked)
         watch.reset_seen()  # what the watcher saw while the user was signing in was theirs to see
@@ -573,8 +598,9 @@ def _clear_to_run(watch: ShieldWatch, task_key: str, browser: str) -> Optional[d
 
 
 def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
-             discard: Callable[[Any], list[str]]) -> tuple[bool, Any]:
-    """Run one browser tool call under the shield. Returns ``(True, run())`` when the view may be shown, or
+             discard: Callable[[Any], list[str]], *, shield: bool = True, sites: bool = False) -> tuple[bool, Any]:
+    """Run one browser tool call under the active guards (``shield``: sensitive pages; ``sites``: restricted
+    site access, see :mod:`browser.site_grants`). Returns ``(True, run())`` when the view may be shown, or
     ``(False, refusal dict)``; on a withheld call ``discard(outcome)`` deletes what it wrote first (also when
     ``run`` raised, e.g. timed out: ``outcome`` is then None). A call that raised on a page that may be shown
     re-raises."""
@@ -584,12 +610,13 @@ def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
     browser = _resolve_ws(cdp_url)
     watch = ShieldWatch(browser)
     raised: Optional[Exception] = None
+    once: set[str] = set()  # sites the user allowed for this call only
     try:
         try:
             watch.start()
         except Exception as exc:  # health: allow BLE001 -- unverifiable browser: withhold, never guess
             return False, _refusal([], type(exc).__name__, ran=False, handed_back=False, removed=[])
-        if (refused := _clear_to_run(watch, task_key, browser)) is not None:
+        if (refused := _clear_to_run(watch, task_key, browser, shield=shield, sites=sites, once=once)) is not None:
             return False, refused
         try:
             outcome = run()
@@ -600,12 +627,18 @@ def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
         after = watch.check()
     finally:
         watch.stop()
-    blocked = _unapproved(after, task_key, browser)
-    if not (after.unverifiable or blocked):
+    blocked = _unapproved(after, task_key, browser) if shield else []
+    reached = site_grants.unadmitted(after.origins, once) if sites and not after.unverifiable else []
+    if not (after.unverifiable or blocked or reached):
         if raised is not None:
             raise raised
         return True, outcome
     removed = discard(outcome)
+    if not (after.unverifiable or blocked):
+        refused = site_grants.refusal(reached, None, ran=True)
+        if removed:
+            refused["discarded_files"] = removed
+        return False, refused
     handed_back = not after.unverifiable and _ask_handback(blocked)
     if handed_back:
         hand_back(task_key, browser, blocked)
@@ -613,7 +646,8 @@ def shielded(cdp_url: str, task_key: str, run: Callable[[], Any],
 
 
 def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[str, Any]],
-               *, discard_roots: list[str], shots_log: Optional[str]) -> dict[str, Any]:
+               *, discard_roots: list[str], shots_log: Optional[str], shield: bool = True,
+               sites: bool = False) -> dict[str, Any]:
     """browser_exec under the shield: ``run`` returns ``{"proc": CompletedProcess}``; a withheld call returns
     the refusal dict instead, after deleting the screenshots (listed in ``shots_log``) and workspace files
     it wrote."""
@@ -632,5 +666,6 @@ def guard_exec(env: dict, task_key: str, started: float, run: Callable[[], dict[
         stdout = getattr((outcome or {}).get("proc"), "stdout", "") or ""
         return _discard_outputs(stdout, started, before, discard_roots, read_shots_log(shots_log))
 
-    _shown, result = shielded(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "", task_key, run_owned, discard)
+    _shown, result = shielded(env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "", task_key, run_owned, discard,
+                              shield=shield, sites=sites)
     return result

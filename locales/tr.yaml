@@ -18,6 +18,9 @@ approval:
   browser_handback_title: "Tarayıcı geri verilsin mi?"
   browser_handback_message: "Tarayıcı Hermes'e geri verilsin mi? Korunan sayfa: {pages}"
   browser_handback_description: "Bu sayfa parola, kart veya tek kullanımlık kod istediği için Hermes tarayıcıyı okumayı ve kontrol etmeyi durdurdu. Bu adımı tarayıcıda kendiniz tamamlayın. İzin ver, Hermes'in yalnızca burada listelenen sayfaları, üzerlerinde hâlâ gösterilenler dahil, yeniden okumasına ve kullanmasına izin verir; Reddet onları gizli tutar."
+  browser_site_title: "Hermes bu siteyi kullanabilsin mi?"
+  browser_site_message: "Hermes {origin} adresini görüp kullanabilsin mi?"
+  browser_site_description: "Kısıtlı site erişimi açık, bu yüzden Hermes yalnızca izin verdiğiniz sitelere bakar. Bu yalnızca tam olarak bu adres ve bağlantı noktası için geçerlidir, aynı ana makinedeki başka hiçbir şey için değil. Bir kez yalnızca bu adıma izin verir; Oturum sohbet bitene kadar sürer; Her zaman, config.yaml içindeki command_allowlist listesinden browser-site:{origin} kaldırılana kadar geçerlidir."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,onayla,evet,tamam,onaylıyorum,e"
     deny: "deny,no,reject,cancel,n,reddet,hayır,iptal,h"

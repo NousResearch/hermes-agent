@@ -379,12 +379,12 @@ def browser_cdp(method: str, params: Optional[dict[str, Any]] = None, target_id:
     WebSocket instead — the only reliable way to evaluate inside an iframe where fresh per-call connections
     hit signed-URL expiry (Browserbase). Both paths share the same private-page/SSRF guard. Returns JSON
     ``{"success": True, "method", "result"}`` or ``{"error": ...}``."""
-    if sensitive_pages.shield_enabled():
-        # Raw CDP reads the page as directly as browser_exec does, so it answers to the same shield.
+    if any((guards := sensitive_pages.active_guards()).values()):
+        # Raw CDP reads the page as directly as browser_exec does, so it answers to the same guards.
         shown, result = sensitive_pages.shielded(
             _resolve_cdp_endpoint() if _WS_AVAILABLE else "", task_id or "default",
             lambda: _browser_cdp_unshielded(method, params, target_id, frame_id, timeout, task_id),
-            lambda _result: [])
+            lambda _result: [], **guards)
         return result if shown else json.dumps(result, ensure_ascii=False)
     return _browser_cdp_unshielded(method, params, target_id, frame_id, timeout, task_id)
 

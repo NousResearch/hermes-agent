@@ -18,6 +18,9 @@ approval:
   browser_handback_title: "Gee die blaaier terug?"
   browser_handback_message: "Gee die blaaier terug aan Hermes? Beskermde bladsy: {pages}"
   browser_handback_description: "Hermes het opgehou om die blaaier te lees en te beheer, want hierdie bladsy vra vir 'n wagwoord, kaart of eenmalige kode. Voltooi daardie stap self in die blaaier. Laat toe gee Hermes weer toegang tot net die bladsye wat hier gelys is, insluitend enigiets wat nog daarop gewys word; Weier hou hulle versteek."
+  browser_site_title: "Laat Hermes hierdie werf gebruik?"
+  browser_site_message: "Laat Hermes {origin} sien en gebruik?"
+  browser_site_description: "Beperkte werftoegang is aan, so Hermes kyk net na werwe wat jy toelaat. Dit dek presies hierdie adres en poort, niks anders op dieselfde gasheer nie. Een keer laat net hierdie stap toe; Sessie duur tot die klets eindig; Altyd hou dit totdat jy browser-site:{origin} uit command_allowlist in config.yaml verwyder."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,goedkeur,ja,j,bevestig"
     deny: "deny,no,reject,cancel,n,weier,nee,verwerp,kanselleer"

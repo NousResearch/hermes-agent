@@ -420,8 +420,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # (faster navigation, no screenshots); "chrome" is read as "auto". Ignored while a cloud
         # provider, cdp_url or use_real_profile is active.
         "engine": "auto",
-        # Chromium binary for local sessions. "" = pm's chromium (`hermes pm install chromium`), the
-        # Docker image's build, else a system chromium where pm builds none (Termux).
+        # Chromium binary for local sessions. "" = pm's chromium, the Docker image's build, else a system chromium.
         "executable_path": "",
         # Persistent Chromium profile directory shared by local sessions; "" = a fresh throwaway profile per session.
         "user_data_dir": "",
@@ -430,6 +429,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "auto_local_for_private_urls": True,
         "cdp_url": "",  # persistent CDP endpoint for attaching to an existing Chromium/Chrome
         "sensitive_pages": "off",  # "shield": withhold password/card/one-time-code pages until the user hands them back
+        "site_access": "open",  # "ask": observe only sites (exact origin) the user granted; see browser/site_grants.py
         # Consent to browse with the user's REAL logins locally: runs on a Hermes-managed SNAPSHOT
         # of the ACTIVE default-Chromium profile (Local State -> profile.last_used; cookies, logins,
         # prefs copied and re-synced per fresh session) driven by Hermes' packaged Chromium. The

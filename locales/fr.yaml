@@ -18,6 +18,9 @@ approval:
   browser_handback_title: "Rendre le navigateur ?"
   browser_handback_message: "Rendre le navigateur à Hermes ? Page protégée : {pages}"
   browser_handback_description: "Hermes a cessé de lire et de contrôler le navigateur, car cette page demande un mot de passe, une carte ou un code à usage unique. Terminez cette étape vous-même dans le navigateur. Autoriser permet à Hermes de relire et d'utiliser uniquement les pages listées ici, y compris ce qu'elles affichent encore ; Refuser les garde masquées."
+  browser_site_title: "Autoriser Hermes à utiliser ce site ?"
+  browser_site_message: "Autoriser Hermes à voir et utiliser {origin} ?"
+  browser_site_description: "L'accès restreint aux sites est activé : Hermes ne consulte que les sites que vous autorisez. Cela couvre exactement cette adresse et ce port, rien d'autre sur le même hôte. Une fois autorise cette étape seulement ; Session dure jusqu'à la fin de la conversation ; Toujours le garde jusqu'à ce que vous retiriez browser-site:{origin} de command_allowlist dans config.yaml."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,approuver,oui,confirmer,o"
     deny: "deny,no,reject,cancel,n,refuser,non,rejeter,annuler"

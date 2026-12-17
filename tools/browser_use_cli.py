@@ -926,7 +926,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         from agent.periodic_scheduler import schedule
         owning = schedule(lambda: _own_harness_daemon_until_owned(env), _OWN_DURING_CALL_S)
         try:
-            if sensitive_pages.shield_enabled():
+            if any((guards := sensitive_pages.active_guards()).values()):
                 shots_log = _create_targets_log()
                 if shots_log:
                     env[SHOTS_LOG_ENV] = shots_log
@@ -934,7 +934,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                     return sensitive_pages.guard_exec(
                         env, task_id or "default", started,
                         lambda: {"proc": _run_cli_killing_process_group(cmd, code, env, timeout)},
-                        discard_roots=[workspace or ""], shots_log=shots_log)
+                        discard_roots=[workspace or ""], shots_log=shots_log, **guards)
                 finally:
                     env.pop(SHOTS_LOG_ENV, None)
                     if shots_log:

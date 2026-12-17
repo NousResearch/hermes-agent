@@ -18,6 +18,9 @@ approval:
   browser_handback_title: "هل تعيد المتصفح؟"
   browser_handback_message: "هل تعيد المتصفح إلى Hermes؟ صفحة محمية: {pages}"
   browser_handback_description: "توقف Hermes عن قراءة المتصفح والتحكم فيه لأن هذه الصفحة تطلب كلمة مرور أو بطاقة أو رمزًا لمرة واحدة. أكمل هذه الخطوة بنفسك في المتصفح. السماح يتيح لـ Hermes قراءة الصفحات المدرجة هنا فقط واستخدامها مجددًا، بما في ذلك أي شيء لا يزال معروضًا عليها؛ الرفض يبقيها مخفية."
+  browser_site_title: "هل تسمح لـ Hermes باستخدام هذا الموقع؟"
+  browser_site_message: "هل تسمح لـ Hermes برؤية {origin} واستخدامه؟"
+  browser_site_description: "الوصول المقيد إلى المواقع مفعّل، لذا لا ينظر Hermes إلا إلى المواقع التي تسمح بها. يشمل هذا هذا العنوان والمنفذ بالضبط فقط، ولا شيء آخر على نفس المضيف. مرة واحدة تسمح بهذه الخطوة فقط؛ الجلسة تستمر حتى تنتهي المحادثة؛ دائمًا يبقى حتى تزيل browser-site:{origin} من command_allowlist في config.yaml."
   inputs:
     approve: "approve,yes,ok,okay,confirm,y,موافق,نعم,أوافق,تأكيد,حسنًا"
     deny: "deny,no,reject,cancel,n,رفض,لا,أرفض,إلغاء"

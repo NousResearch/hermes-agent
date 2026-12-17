@@ -671,6 +671,44 @@ custom card widget drawn on a canvas, a name the check does not know) is not wit
 On a shared `/browser connect` Chrome every tab is checked, so one of your own tabs showing a
 sign-in or payment form withholds the agent's calls too until you hand it back.
 
+## Letting the agent see only the sites you allow
+
+Set `browser.site_access: ask` to make the agent ask before it looks at any site:
+
+```yaml
+browser:
+  site_access: ask   # default: open
+```
+
+A site here is an exact origin: scheme, host and port. Allowing
+`http://localhost:5173` does not allow `http://localhost:8080`, and allowing
+`https://shop.example` does not allow `https://pay.shop.example`. Every `browser_exec`
+and `browser_cdp` call is checked against every open tab, popup and frame, and against
+every page the call opened on the way:
+
+- **Before the call.** Each open site you have not allowed is put to you: **Once** (this
+  call only), **Session** (until the chat ends) or **Always**. If you deny one, the call
+  does not run.
+- **After the call.** If the call reached a site you have not allowed (it navigated
+  there, opened a popup, or was redirected), its whole result is withheld the same way
+  the sensitive-page shield withholds one: output dropped, the files and screenshots it
+  wrote deleted. The agent is told which site it was, runs its next step again, and
+  Hermes asks you about that site first.
+
+Sites on your [website blocklist](../security.md#website-access-policy) are never
+offered and never shown, even if you allowed them earlier.
+
+Grants are checked on every call, so taking one back also covers tabs that are already
+open on that site. A **Session** grant ends with the chat. An **Always** grant is saved
+as `browser-site:<origin>` in `command_allowlist` in your profile's `config.yaml`;
+delete that line to take it back.
+
+Restricted access controls what the agent **sees**, not every request the browser makes:
+a call that navigates to a site you have not allowed still loads it (and any click or
+form post in that call still happens) before its result is withheld. The in-app Browser
+in the desktop app is not covered. Like the shield, it needs a CDP endpoint and covers
+the browser tools only.
+
 ## Turning browsing off
 
 There is no config switch for the browser — disable the `browser` toolset

@@ -224,6 +224,31 @@ def _read_browser_cfg() -> dict:
         return {}
 
 
+def _browser_timings_enabled() -> bool:
+    """Opt-in structured per-call timings for browser_exec (``browser.timings``). Read per call."""
+    try:
+        return _read_browser_cfg().get("timings") is True
+    except Exception:
+        return False
+
+
+def _browser_timings_attach(result: Any, timings: dict[str, Any]) -> Any:
+    """Attach the timings dict to a dict or JSON-string result; multimodal envelopes carry it in ``meta``."""
+    if isinstance(result, dict):
+        if result.get("_multimodal"):
+            result.setdefault("meta", {})["timings"] = timings
+        else:
+            result["timings"] = timings
+        return result
+    if isinstance(result, str):
+        with contextlib.suppress(Exception):
+            payload = json.loads(result)
+            if isinstance(payload, dict):
+                payload["timings"] = timings
+                return json.dumps(payload)
+    return result
+
+
 def _use_gateway(browser_cfg: dict) -> bool:
     """True when the browser section selects the Nous Tool Gateway — by the current ``hermes tools``
     picker row (``cloud_provider: nous``) or the pre-picker ``use_gateway: true`` flag. Reading only
@@ -857,6 +882,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
     # A direct (non-dispatch) entry meets the same allowlist, before any setup.
     if refusal := hosted_tool_refusal("browser_exec") or _no_code_error(code):
         return tool_error(refusal)
+    _timings_on = _browser_timings_enabled()  # read the opt-in once: no config lookup inside the phases
+    _t0 = time.monotonic()
+    _code_bytes = len(code.encode("utf-8"))  # the caller's code, before any preamble injection
 
     # The verdict is carried into the route, never re-derived: the predicate resolves DNS, so a second
     # evaluation could relax the floor and still pick the cloud for a rebinding host.
@@ -945,17 +973,37 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
                 )
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
+    _t_routed = time.monotonic()  # end of route/setup (workspace, env, command preparation)
     if bot_desktop_browser:
         from browser.session import run_fenced
         dispatched = run_fenced({"features": {"local": True}}, dispatch)
     else:
         dispatched = dispatch()
+    _t_dispatched = time.monotonic()
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
+
+    def _finalize_timings(payload: Any, output_text: str = "") -> Any:
+        """Attach the call's timings when enabled; instrumentation never changes the outcome."""
+        if not _timings_on:
+            return payload
+        with contextlib.suppress(Exception):
+            _t_done = time.monotonic()
+            _timings = {"route_ms": round((_t_routed - _t0) * 1000, 1),
+                        "dispatch_ms": round((_t_dispatched - _t_routed) * 1000, 1),
+                        "post_ms": round((_t_done - _t_dispatched) * 1000, 1),
+                        "total_ms": round((_t_done - _t0) * 1000, 1),
+                        "code_bytes": _code_bytes,
+                        # redacted stdout bytes
+                        "output_bytes": len(output_text.encode("utf-8"))}
+            logger.info("browser_exec timing: %s", json.dumps(_timings))
+            return _browser_timings_attach(payload, _timings)
+        return payload
+
     if "proc" not in dispatched:
         if "error_result" in dispatched:
-            return dispatched["error_result"]
-        return tool_result(dispatched)
+            return _finalize_timings(dispatched["error_result"])
+        return _finalize_timings(tool_result(dispatched))
     proc = dispatched["proc"]
 
     # browser_vault fill registers injected values with this forced model-egress
@@ -980,8 +1028,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         result["screenshot_path"] = screenshot
         native = _native_screenshot_result(result, screenshot)
         if native is not None:
-            return native
-    return tool_result(result)
+            return _finalize_timings(native, result["output"])
+    return _finalize_timings(tool_result(result), result["output"])
 
 
 _HEADER_BASE = (

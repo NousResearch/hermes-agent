@@ -410,6 +410,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # gets a one-time notice) and copies AGENT_BROWSER_* from .env to the keys below; other
         # user values stay untouched.
         "inactivity_timeout": 120,
+        # Opt-in structured per-call timings for browser_exec (route/dispatch/post/total ms and
+        # byte counts), logged and attached to the result — measurement-only instrumentation.
+        "timings": False,
         # Seconds a local Chromium launch may take to open its DevTools port; a launch always waits
         # at least 120 s (a cold first start unpacks the profile).
         "command_timeout": 30,

@@ -479,6 +479,37 @@ def test_detached_refusal_cancels_only_its_own_group(monkeypatch):
     assert sorted(launched) == [0, 1]
 
 
+def test_agents_rows_name_each_running_task_of_a_queued_fan_out(monkeypatch):
+    """Three items at concurrency two: /agents (gateway and CLI) lists each admitted task by its own number and real
+    api-call count, never the monitor token's wrapper tuple ("child 2: (1, None, 0) api calls")."""
+    from agent.subagents.background import list_async_delegations
+    from gateway.slash_commands_status import _agents_delegation_lines
+    from tests.tools.test_async_delegation import _drain_one
+    from tests.waiting import wait_until
+
+    release, started = threading.Event(), set()
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        started.add(task_index)
+        assert release.wait(30)
+        return _entry(task_index)
+
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 3}, run)
+    monkeypatch.setattr(_Child, "get_activity_summary",
+                        lambda self: {"api_call_count": 7, "current_tool": None, "last_activity_ts": 0})
+    handle = json.loads(dt.delegate_task(tasks=_tasks(3), background=True, parent_agent=_parent()))
+    assert handle["status"] == "dispatched", handle
+    try:
+        wait_until(lambda: started == {0, 1}, timeout=30)
+        (unit,) = [d for d in list_async_delegations() if d.get("status") == "running"]
+        rows = _agents_delegation_lines(unit)[1:]
+        assert [r.split("·")[0].strip() for r in rows] == ["- child 1: 7 api calls", "- child 2: 7 api calls"]
+        assert [(c["task_index"], c["api_calls"]) for c in unit["children_activity"]] == [(0, 7), (1, 7)]
+    finally:
+        release.set()
+    assert _drain_one(timeout=30)["status"] == "completed"
+
+
 @pytest.fixture(autouse=True)
 def _no_live_transcripts(monkeypatch):
     monkeypatch.setattr("agent.subagents.live_log.create_live_transcripts", lambda *a, **k: (None, [], []))

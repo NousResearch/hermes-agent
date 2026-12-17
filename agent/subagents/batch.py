@@ -413,9 +413,11 @@ def _resolve_async_session_key(parent_agent: Any, origin_ui_session_id: str) -> 
             session_key = agent_session_id
     return session_key or agent_session_id, origin_ui_session_id
 
-def _batch_progress_token(child_agents: list[Any]) -> tuple:
-    """Progress token for the async registry's stale monitor: every child's (api_call_count, current_tool,
-    last_activity_ts). last_activity_ts ticks on streamed chunks, tool transitions and API-call start/completion,
+def _batch_progress_token(children: list[tuple[int, Any]]) -> tuple:
+    """Progress token for the async registry's stale monitor AND its public ``children_activity``: one
+    (api_call_count, current_tool, last_activity_ts, task_index) per ``(task_index, child)`` holding a worker, so a
+    changed worker set is progress and /agents labels each row with its own task (never a wrapper tuple).
+    last_activity_ts ticks on streamed chunks, tool transitions and API-call start/completion,
     so a child streaming a long response counts as alive; a fully frozen token past the threshold means the batch
     is wedged. ``in_tool`` is True while ANY child is inside a tool so slow tools get the higher ceiling (mirrors
     the sync heartbeat)."""
@@ -426,11 +428,11 @@ def _batch_progress_token(child_agents: list[Any]) -> tuple:
     # completes (same liveness signal as the compaction inactivity budget, PR #71508).
     parts = []
     in_tool = False
-    for c in child_agents:
+    for i, c in children:
         try:
             summary = c.get_activity_summary()
             tool = summary.get("current_tool")
-            parts.append((summary.get("api_call_count", 0), tool, summary.get("last_activity_ts")))
+            parts.append((summary.get("api_call_count", 0), tool, summary.get("last_activity_ts"), i))
             in_tool = in_tool or bool(tool)
         except Exception:
             parts.append(None)
@@ -518,12 +520,11 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
     child_agents = [c for (_, _, c) in unit.children]
     def _progress():
         if unit.waves is None or not unit.waves.queues:
-            return _batch_progress_token(child_agents)
+            return _batch_progress_token([(i, c) for (i, _, c) in unit.children])
         active = unit.waves.progress_workers(unit.unit_key)
         if active is None:
             return None, False  # no worker has a slot; no idle clock yet
-        token, in_tool = _batch_progress_token([agent for _, agent in active])
-        return (tuple(i for i, _ in active), token), in_tool
+        return _batch_progress_token(list(active))
 
     def _interrupt():
         for c in child_agents:
@@ -546,6 +547,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         task_transcripts={str(i): str(unit.live_writers[i].path) for i, _, _ in unit.children
                           if i < len(unit.live_writers) and unit.live_writers[i] is not None
                           and unit.live_writers[i].path is not None},
+        task_keys={str(i): t["key"] for i, t, _ in unit.children if t.get("key")},
         progress_fn=_progress, **routing,
     )
 

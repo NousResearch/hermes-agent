@@ -172,7 +172,8 @@ def _persist_dispatch(record: dict[str, Any]) -> None:
         owner_started_at = None
     task_payload = {
         key: record.get(key)
-        for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_transcripts", *_ROUTING_KEYS)
+        for key in ("goal", "goals", "context", "toolsets", "role", "model", "is_batch", "task_indexes", "task_keys",
+                    "task_transcripts", *_ROUTING_KEYS)
         if key in record}
     try:  # where the children's terminals started; lets recovery add a git-state hint
         task_payload["owner_cwd"] = os.getcwd()
@@ -233,7 +234,13 @@ def _recovered_results(task: dict[str, Any], stored: Any, error: str) -> Optiona
         return None
     recorded = {r["task_index"]: r for r in partial["results"] if isinstance(r.get("task_index"), int)}
     indexes = task.get("task_indexes") or list(range(len(task.get("goals") or [])))
-    return [recorded.get(i) or {"task_index": i, "status": "unknown", "summary": None, "error": error} for i in indexes]
+    return [recorded.get(i) or _unfinished_entry(task, i, "unknown", error) for i in indexes]
+
+
+def _unfinished_entry(task: dict[str, Any], i: int, status: str, error: Any) -> dict[str, Any]:
+    """The stand-in result of task *i* that never reported, still carrying the caller's manifest key."""
+    key = (task.get("task_keys") or {}).get(str(i))
+    return {"task_index": i, **({"key": key} if key else {}), "status": status, "summary": None, "error": error}
 
 
 def _owner_liveness() -> Optional[Callable[[Any, Any], bool]]:
@@ -977,6 +984,7 @@ def _dispatch_admitted(
     progress_fn: Optional[Callable[[], tuple]], capacity_error: str, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
+    task_keys: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Shared dispatch core for single (``goals is None``) and batch units. Capacity check +
     record insert happen under ONE lock hold so concurrent dispatches can't both pass the check
@@ -1003,6 +1011,8 @@ def _dispatch_admitted(
         **({"task_transcripts": dict(task_transcripts)} if task_transcripts else {}),
         # Which of the call's ``goals`` this unit runs (None = all of them).
         **({"task_indexes": list(task_indexes)} if task_indexes is not None else {}),
+        # The caller's manifest keys by task index: stand-ins for unfinished tasks (stall, crash, recovery) keep them.
+        **({"task_keys": dict(task_keys)} if task_keys else {}),
         # The one stale-monitor thread serves every profile and starts with an empty Context;
         # a forced finalization runs under the dispatcher's so it settles the same state.db.
         "_context": contextvars.copy_context(),
@@ -1125,6 +1135,7 @@ def dispatch_async_delegation_batch(
     progress_fn: Optional[Callable[[], tuple]] = None, slot_key: Optional[str] = None,
     task_indexes: Optional[list[int]] = None,
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
+    task_keys: Optional[dict[str, str]] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1142,7 +1153,7 @@ def dispatch_async_delegation_batch(
         parent_session_id=parent_session_id, runner=runner,
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
-        task_indexes=task_indexes, task_transcripts=task_transcripts, unit_limit=unit_limit,
+        task_indexes=task_indexes, task_transcripts=task_transcripts, unit_limit=unit_limit, task_keys=task_keys,
         capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
@@ -1161,8 +1172,8 @@ def _keep_finished_children(record: dict[str, Any], result: Any, status: str) ->
     if not finished or result.get("results"):
         return result
     indexes = record.get("task_indexes") or range(len(record.get("goals") or []))
-    return {**result, "results": [finished.get(i) or {"task_index": i, "status": status, "summary": None,
-                                                      "error": result.get("error")} for i in indexes]}
+    return {**result, "results": [finished.get(i) or _unfinished_entry(record, i, status, result.get("error"))
+                                  for i in indexes]}
 
 
 def _finalize(delegation_id: str, result: Any, status: str) -> None:
@@ -1446,8 +1457,8 @@ def _stalled_result(delegation_id: str, event_record: dict[str, Any]) -> dict[st
 # ── Observability + control ─────────────────────────────────────────────────
 def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
     """Parse a progress token into per-child activity dicts (best-effort): child_run
-    emits one ``(api_call_count, current_tool, last_activity_ts)`` tuple per child;
-    foreign token shapes degrade to ``None`` entries."""
+    emits one ``(api_call_count, current_tool, last_activity_ts)`` tuple per child, a fan-out unit appends the
+    child's ``task_index`` (``batch._batch_progress_token``); foreign token shapes degrade to ``None`` entries."""
     try:
         parts = list(token)
     except TypeError:
@@ -1460,6 +1471,8 @@ def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
         entry: dict[str, Any] = {"api_calls": part[0], "current_tool": part[1]}
         if len(part) >= 3 and isinstance(part[2], (int, float)):
             entry["seconds_since_activity"] = round(max(0.0, now - float(part[2])), 1)
+        if len(part) >= 4 and isinstance(part[3], int):
+            entry["task_index"] = part[3]
         out.append(entry)
     return out
 

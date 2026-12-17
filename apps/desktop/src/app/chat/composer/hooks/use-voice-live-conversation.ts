@@ -323,6 +323,9 @@ export function useVoiceLiveConversation({
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
+  const lastSpokenDelegationRef = useRef<null | string>(null)
+  const retriedSpeechRef = useRef<null | string>(null)
+  const retryTimerRef = useRef<null | ReturnType<typeof window.setTimeout>>(null)
   // The card asked aloud and the user's spoken answer to it: one tracker per call (start), so a
   // previous call's utterance numbers and pending answers never decide a newer call's words.
   const askedCardRef = useRef<LiveAskedCard | null>(null)
@@ -435,6 +438,11 @@ export function useVoiceLiveConversation({
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
   const unheardFinishedAnswer = useCallback((): string[] => {
+    // A reply is only this call's while a request holds it: a typed turn's is not the next one's.
+    if (!delegationRef.current) {
+      return []
+    }
+
     // Only the voice request still holding the call, from its own admission's turn: a typed turn's
     // reply is never the next request's context. A legacy gateway (no admissions) reads as before.
     const starts = latest.current.turnStarts?.()
@@ -459,6 +467,12 @@ export function useVoiceLiveConversation({
    *  said from here, including what the transport still holds for the voice to read. */
   const forgetUnsaid = useCallback(() => {
     ledger.clear()
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+    lastSpokenDelegationRef.current = null
+    retriedSpeechRef.current = null
     sessionRef.current?.dropQueuedSpeech?.()
   }, [ledger])
 
@@ -639,6 +653,14 @@ export function useVoiceLiveConversation({
       window.clearTimeout(utteranceTimerRef.current)
       utteranceTimerRef.current = null
     }
+
+    if (retryTimerRef.current !== null) {
+      window.clearTimeout(retryTimerRef.current)
+      retryTimerRef.current = null
+    }
+
+    lastSpokenDelegationRef.current = null
+    retriedSpeechRef.current = null
 
     userUtteranceRef.current = ''
     spokenLines.flush()
@@ -1198,6 +1220,41 @@ export function useVoiceLiveConversation({
         corrections.voiceSpeaking(speaking, Date.now())
         levelStore.set(speaking ? 0.6 : 0)
         refreshStatus()
+      }),
+      onSpeechUnheard: whileCurrent((delegationId, content) => {
+        if (!delegationId || !content.trim()) {
+          return
+        }
+        if (delegationRef.current !== null && delegationRef.current !== delegationId) {
+          return
+        }
+        if (delegationRef.current === null && lastSpokenDelegationRef.current !== delegationId) {
+          return
+        }
+        if (retriedSpeechRef.current === delegationId) {
+          return
+        }
+        retriedSpeechRef.current = delegationId
+        const attempt = (triesLeft: number) => {
+          retryTimerRef.current = null
+          if (sessionRef.current !== session) {
+            return
+          }
+          if (delegationRef.current !== null && delegationRef.current !== delegationId) {
+            return
+          }
+          if (delegationRef.current === null && lastSpokenDelegationRef.current !== delegationId) {
+            return
+          }
+          if (floor.free(Date.now())) {
+            session.speak(delegationId, content)
+            return
+          }
+          if (triesLeft > 0) {
+            retryTimerRef.current = window.setTimeout(() => attempt(triesLeft - 1), 250)
+          }
+        }
+        attempt(8)
       })
     }
 
@@ -1385,6 +1442,7 @@ export function useVoiceLiveConversation({
       const mayRelease = resultFlowingRef.current ? !floorRef.current.userTalking(now) : floorRef.current.free(now)
 
       if (unsaid.length > 0 && mayRelease) {
+        lastSpokenDelegationRef.current = delegationId
         session.speak(delegationId, unsaid.join(' '))
         ledger.mark(unsaid)
         resultFlowingRef.current = true

@@ -71,7 +71,7 @@ def _resolve(base_url: str) -> tuple[str, dict[str, str]]:
         raw = cfg.get("model")
         model_cfg: dict[str, Any] = raw if isinstance(raw, dict) else {}
         key, headers = _configured_key(model_cfg, slot[1]).strip(), _configured_headers(cfg, model_cfg, slot[1])
-    except (Exception, ConfigBackendUnavailable):  # the backend's outage is a SystemExit
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- probes are best-effort; tracebacks can contain credentials
         logger.debug("Probe credential lookup failed; probing without configured auth")
         return "", {}
     evict_oldest(_resolved, slot, lambda value: value[0], _MAX_ENDPOINTS)

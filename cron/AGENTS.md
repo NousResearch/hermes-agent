@@ -40,6 +40,12 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   finds the stamp with a dead owner restores the instant ONCE (`cron/occurrences.py`), the
   executions ledger's `scheduled_instant` blocks a second fire, `cron.catch_up_missed: false`
   skips past-grace misses with a logged reason. Never drop a slot silently (#107485).
+- **A live fire lease precedes due-scan repairs.** Direct wakes can run in another process,
+  outside the ticker's local in-flight set. `_evaluate_due_job` must check `fire_claim` with
+  `_claim_is_live` and the CAS TTL before restoring `pending_slot`, repairing/advancing the
+  schedule or stamping dispatch. Heartbeats retain the exact acquisition token; dead, expired,
+  malformed and future-dated leases remain recoverable. A worker losing the later fire CAS
+  closes its unstarted receipt as `cancelled`, not a failed run; storage exceptions still fail.
 - Per-home tick lock `<home>/cron/.tick.lock` prevents duplicate ticks across processes for
   that profile's store; never a `~/.hermes/...` literal.
 - **Headless ticks refuse, never spawn.** `hermes cron tick` (system crontab / external scheduler)

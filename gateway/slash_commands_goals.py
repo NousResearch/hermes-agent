@@ -182,7 +182,7 @@ class GatewayGoalCommandsMixin:
             event, quick_key, args, native_images=False, native_media=True)
         if refusal is not None:
             return refusal
-        from agent.background_review import check_review_media
+        from agent.background_review import prepare_review_media
         if not snapshot and quick_key and quick_key not in self._running_agents:
             # A local session's conversation is its stored transcript, not the cached agent: /moa
             # (and its settle) drop that agent, so /refine reads the session itself (T7).
@@ -212,8 +212,8 @@ class GatewayGoalCommandsMixin:
                 from tools.context import host_feature_enabled
                 self._mark_attachments_used(carried and host_feature_enabled("background_review"))
             else:
-                if evidence:
-                    await asyncio.to_thread(check_review_media, agent, evidence)
+                if evidence:  # every part built before the reply says the files were used
+                    evidence = await asyncio.to_thread(prepare_review_media, agent, evidence)
                 running = getattr(agent, "_background_review_run", None)
                 agent._spawn_background_review(
                     messages_snapshot=snapshot, review_memory=True,

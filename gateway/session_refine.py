@@ -98,15 +98,16 @@ async def refine_local_session(runner, source, focus, *, focus_text=None, on_sta
             agent.background_review_callback = publish
             agent._print_fn = lambda *_a, **_k: None
             try:
-                if media:
-                    from agent.background_review import check_review_media
-                    check_review_media(agent, media)
+                prepared = None
+                if media:  # every part built before the reply acknowledges the files
+                    from agent.background_review import prepare_review_media
+                    prepared = prepare_review_media(agent, media)
                 checked.set_result(None)
                 review, _prompt = spawn_background_review_thread(
                     agent, _clone_background_review_messages(history), review_memory=True,
                     review_skills='skill_manage' in getattr(agent, 'valid_tool_names', set()),
                     focus=(focus if focus_text is None else focus_text) or None, review_run=run, explicit=True,
-                    media=list(media) if media else None)
+                    media=prepared or None)
                 review()
             finally:
                 with contextlib.suppress(Exception):

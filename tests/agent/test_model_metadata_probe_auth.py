@@ -68,6 +68,23 @@ def _port(url: str) -> int:
     return int(url.rsplit(":", 1)[1].split("/")[0])
 
 
+def test_live_lookup_failure_keeps_probe_keyless_and_logs_no_secrets(monkeypatch, caplog):
+    from agent.model_metadata_auth import probe_api_key
+
+    url = "https://example.invalid/v1?token=endpoint-marker"
+    save_config({"model": {"provider": "custom", "base_url": url, "api_key": KEY}})
+
+    def unavailable(name):
+        raise RuntimeError("lookup-marker")
+
+    monkeypatch.setattr("agent.auxiliary_client._runtime_main_value", unavailable)
+    with caplog.at_level("DEBUG", logger="agent.model_metadata_auth"):
+        assert probe_api_key("", url) == ""
+    assert "Live runtime lookup failed" in caplog.text
+    assert "endpoint-marker" not in caplog.text
+    assert "lookup-marker" not in caplog.text
+
+
 def test_no_saved_key_goes_beside_a_live_credential_source(gated_server):
     """A live main runtime that authenticates the endpoint with a credential source (key_cmd, Entra ID)
     owns it: a keyless probe sends neither the saved key nor a minted token, yet keeps the configured

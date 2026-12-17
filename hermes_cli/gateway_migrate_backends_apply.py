@@ -167,6 +167,10 @@ class Run:
         return [s["name"] for s in self.data["steps"] if s["state"] in ("done", "running", "failed")]
 
     def finish(self, state: str, message: str) -> None:
+        if self.data.get("registration_retry"):
+            warning = "Warning: could not restore the Nous sign-in callback. Run `hermes webapp register` when online."
+            print(f"⚠ {warning}")
+            message += f". {warning}"
         self.data.update(state=state, message=message, finished_at=self.host.now())
         self.save()
 
@@ -693,8 +697,7 @@ def _linger_note(linger: Optional[bool]) -> str:
 
 
 def _restore_file(home: Path, name: str, backup: Optional[str], mode: Optional[int] = None) -> None:
-    """Put ``home/name`` back from *backup* (absent before: removed). The copy is private from its
-    creation; the file's recorded mode is set again afterwards."""
+    """Restore the backup privately and reset its mode, or remove a file that was absent before."""
     target = Path(home) / name
     if backup is None:
         target.unlink(missing_ok=True)
@@ -704,9 +707,8 @@ def _restore_file(home: Path, name: str, backup: Optional[str], mode: Optional[i
         os.chmod(target, mode)
 
 
-#: The files a rollback or --restore puts back from its backups. Their digests as the apply wrote them
-#: are recorded, so neither overwrites edits made since.
 def _restored_files(m: dict) -> list[tuple[str, str]]:
+    """Files whose post-apply digests guard against overwriting later edits."""
     files = [("config", "config.yaml"), ("env", ".env")]
     if "registration" in (m.get("backups") or {}):
         files.append(("registration", REGISTRATION))
@@ -738,10 +740,7 @@ def _backup_digest(m: dict, key: str) -> Optional[str]:
 
 
 def _put_back(home: Path, m: dict, key: str, name: str) -> None:
-    """Write ``home/name`` back from its backup, checked immediately before the write: only while it is
-    exactly as this migration wrote it and the backup can be read. Otherwise nothing is written (the
-    caller keeps the old backend down and prints the manual steps). ``.env`` is checked and written under
-    the ``.env`` write lock Hermes' own writers take, as the apply's write is."""
+    """Restore only untouched files, taking the same .env write lock as apply."""
     from hermes_cli.config import _env_write_lock
     with _env_write_lock(Path(home) / name) if name == ".env" else contextlib.nullcontext():
         _put_back_checked(home, m, key, name)
@@ -749,18 +748,15 @@ def _put_back(home: Path, m: dict, key: str, name: str) -> None:
 
 def _put_back_checked(home: Path, m: dict, key: str, name: str) -> None:
     target, backups = Path(home) / name, m["backups"]
-    now, backup = _file_digest(target), backups.get(key)
-    if backup is not None and _backup_digest(m, key) in (None, "unreadable"):
+    now, backup, before = _file_digest(target), backups.get(key), _backup_digest(m, key)
+    if backup is not None and before in (None, "unreadable"):
         raise StepFailed(f"the backup of {name} ({backup}) is missing or cannot be read, so {target} was not "
                          f"written back; it was left as it is")
-    if now != "unreadable" and now == _backup_digest(m, key):
-        return  # already as before the migration (an earlier, interrupted rollback put it back)
+    if now == before or (name == REGISTRATION and now and now == m.get("registration_retry")):
+        return  # an earlier, interrupted rollback put it back
     recorded = m.get("files_after_apply")
-    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key) and \
-            now not in _accepted_digests(m, name) - {recorded.get(name)}:
-        # The migration never changed it (its record still holds the backup's digest), and neither did the
-        # gateway it started: nothing to undo.
-        return
+    if isinstance(recorded, dict) and recorded.get(name, False) == before and now not in _accepted_digests(m, name):
+        return  # neither migration nor gateway changed it
     if isinstance(recorded, dict) and recorded.get(name) == "writing":
         raise StepFailed(f"the migration stopped while writing {target}, so it may hold the migration's changes; "
                          f"it was not written back")
@@ -768,13 +764,36 @@ def _put_back_checked(home: Path, m: dict, key: str, name: str) -> None:
             (now != recorded[name] and now not in _accepted_digests(m, name)):
         raise StepFailed(f"{target} changed since the migration wrote it, so it was not written back and your "
                          f"edits were kept; merge them with {backup or 'nothing (it did not exist before)'} by hand")
-    _restore_file(home, name, backup, backups.get(f"{key}_mode"))
+    if name == REGISTRATION and m.get("registration_action") == "register" and backup:
+        _restore_registration(home, m, backup)
+    else:
+        _restore_file(home, name, backup, backups.get(f"{key}_mode"))
+
+
+def _restore_registration(home: Path, m: dict, backup: str) -> None:
+    """Undo an in-place update before restoring the saved callback (which would suppress the POST)."""
+    from hermes_cli import webapp_access
+    from utils import read_json_or_empty
+    prior = read_json_or_empty(backup)
+    owner = webapp_access._registration_client(prior)
+    callback = prior.get("callback")
+    if owner and owner == webapp_access.sign_in_client(home) and isinstance(callback, str) and callback:
+        try:
+            result = webapp_access._register_nous_sign_in(callback, target_home=home, portal_override=owner[1])
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError):
+            result = {}  # never expose provider errors, which can contain credentials
+        if not result or result.get("client_id") != owner[0] or result.get("callback") != callback:
+            prior.pop("callback")  # keep ownership, but make the next `webapp register` retry
+            data = json.dumps(prior).encode()
+            m["registration_retry"] = hashlib.sha256(data).hexdigest()
+            write_manifest(home, m)
+            write_private_file(home / REGISTRATION, data)
+            return
+    _restore_file(home, REGISTRATION, backup, m["backups"].get("registration_mode"))
 
 
 def _accepted_digests(m: dict, name: str) -> set:
-    """The digests of *name* a rollback or ``--restore`` may write the backup over: as the move wrote it,
-    and for config.yaml also as the gateway the move started rewrote it (recorded by the move's own run,
-    :func:`note_gateway_config_write`). Nothing is replayed here: a later change is the user's."""
+    """Accept only the move's own writes, including the gateway's recorded config.yaml rewrite."""
     accepted = {(m.get("files_after_apply") or {}).get(name)}
     if name == "config.yaml" and isinstance(gateway := m.get("gateway_config_write"), str):
         accepted.add(gateway)
@@ -831,9 +850,7 @@ def _note_gateway_write(run: Run) -> None:
 
 
 def _restore_files_problem(home: Path, m: dict) -> Optional[str]:
-    """Why a restore would lose data or could not put a file back, else None: every recorded backup must
-    be readable, and config.yaml/.env must be exactly as the apply left them (a manifest that has no
-    record of that is unknown: refused)."""
+    """Require readable backups and unedited files before stopping any service."""
     backups = m.get("backups") or {}
     files = _restored_files(m)
     for key, name in files:
@@ -1384,18 +1401,10 @@ def _windows_caller_refused(host) -> Optional[str]:
 def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
     """The exit code of a --restore that must change nothing (prints why and the manual steps), else None."""
     rec = m.get("old_backend") or {}
-    if (why := _windows_caller_refused(host)) is not None:
-        print(f"✗ Nothing changed: {why}.")
-        if detached:
-            record_refusal(host, mode="restore", reason=why, exit_code=EXIT_BLOCKED)
-        return EXIT_BLOCKED
-    if rec.get("supervisor") == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)):
+    reason = _windows_caller_refused(host)
+    if not reason and rec.get("supervisor") == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)):
         reason = f"a restore would start the hand-started old backend, but {why}"
-        print(f"✗ Nothing changed: {reason}.")
-        if detached:
-            record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)
-        return EXIT_BLOCKED
-    if (reason := _symlinked(host.home, m)) is not None:
+    if reason or (reason := _symlinked(host.home, m)):
         print(f"✗ Nothing changed: {reason}.")
         if detached:
             record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)

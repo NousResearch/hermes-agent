@@ -216,7 +216,7 @@ def _lock_holder_provably_dead(record) -> bool:
     is False: FAIL CLOSED and defer.  Unstamped records keep probing: see ``process_identity``."""
     try:
         pid = int(record["pid"])
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError):  # OverflowError: a JSON float that parsed as inf
         return False
     if pid <= 0:
         return False

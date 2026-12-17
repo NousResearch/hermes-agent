@@ -354,8 +354,8 @@ importers:
         specifier: 6.0.0
         version: 6.0.0(supports-color@11.0.0)
       remend:
-        specifier: 1.4.0
-        version: 1.4.0
+        specifier: 1.5.1
+        version: 1.5.1
       semver:
         specifier: 7.8.6
         version: 7.8.6
@@ -7001,7 +7001,7 @@ snapshots:
       rehype-raw: 7.0.0
       rehype-sanitize: 6.0.0
       remark-rehype: 11.1.2
-      remend: 1.4.0
+      remend: 1.5.1
       streamdown: 2.8.1(react-dom@19.3.1(react@19.3.1))(react@19.3.1)(supports-color@11.0.0)
     optionalDependencies:
       '@streamdown/code': 1.1.1(react@19.3.1)

@@ -293,8 +293,11 @@ def test_background_fail_fast_keeps_keys_trigger_and_stop_cause_through_to_the_p
     monkeypatch.setattr(batch_mod, "record_unit_child", lambda uid, entry: recorded.append(dict(entry)) or real_record(uid, entry))
     monkeypatch.setattr("agent.subagents.auto_resume.refuse_waiting_duplicates", lambda tasks, routes, parent: [
         replace(r, error="no route for this task") if i == 3 else r for i, r in enumerate(routes)])
-    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 4}, run)
+    # The refused task sits in its own group: a same-group refusal would cancel the build group before it starts.
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 4, "independent_completions": True},
+             run)
     tasks = _tasks(4, group="build")
+    tasks[3]["group"] = "docs"
     handle = json.loads(dt.delegate_task(tasks=tasks, fail_fast=True, background=True, parent_agent=_parent()))
     assert handle["status"] == "dispatched", handle
     assert [r["key"] for r in handle["refused"]] == ["item-3"]
@@ -374,6 +377,53 @@ def _no_registry_leaks():
     with _active_subagents_lock:
         for sid in [s for s in _active_subagents if s.startswith("sa-")]:
             _active_subagents.pop(sid, None)
+
+
+def _refuse(monkeypatch, *indexes):
+    from dataclasses import replace
+
+    monkeypatch.setattr("agent.subagents.auto_resume.refuse_waiting_duplicates", lambda tasks, routes, parent: [
+        replace(r, error="no route for this task") if i in indexes else r for i, r in enumerate(routes)])
+
+
+def test_refused_task_fails_its_one_message_call_before_any_child_starts(monkeypatch):
+    """A joined call is one delivery group: a task its backend refused is that group's failure, so under fail_fast
+    no queued child starts and the result names the refused task as the trigger."""
+    launched = []
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3},
+             lambda task_index, **kw: launched.append(task_index) or _entry(task_index))
+    _refuse(monkeypatch, 1)
+    result = json.loads(dt.delegate_task(tasks=_tasks(3), fail_fast=True, parent_agent=_parent()))
+
+    assert launched == []
+    by_index = {r["task_index"]: r for r in result["results"]}
+    assert by_index[1]["route"]["refused"] is True and by_index[1]["key"] == "item-1"
+    assert all(by_index[i]["not_started"] and by_index[i]["status"] == "cancelled" for i in (0, 2))
+    assert result["fail_fast"]["trigger_task_index"] == 1 and result["fail_fast"]["trigger_key"] == "item-1"
+
+
+def test_detached_refusal_cancels_only_its_own_group(monkeypatch):
+    """Detached per-group units: a refusal in docs cancels docs before it is admitted, build runs to the end, and a
+    group whose every task was refused (lint) has no unit and cancels nothing else."""
+    from tests.tools.test_async_delegation import _drain_one
+
+    launched = []
+    _install(monkeypatch, {"max_concurrent_children": 2, "max_tasks_per_call": 5, "independent_completions": True},
+             lambda task_index, **kw: launched.append(task_index) or _entry(task_index))
+    _refuse(monkeypatch, 3, 4)
+    tasks = _tasks(5)
+    for i, group in enumerate(["build", "build", "docs", "docs", "lint"]):
+        tasks[i]["group"] = group
+    handle = json.loads(dt.delegate_task(tasks=tasks, fail_fast=True, background=True, parent_agent=_parent()))
+    assert handle["status"] == "dispatched", handle
+    assert [r["key"] for r in handle["refused"]] == ["item-3", "item-4"]
+
+    units = {evt["group"]: evt for evt in (_drain_one(timeout=30), _drain_one(timeout=30))}
+    assert {r["status"] for r in units["build"]["results"]} == {"completed"} and "fail_fast" not in units["build"]
+    docs = units["docs"]
+    assert [(r["task_index"], r["status"], r.get("not_started")) for r in docs["results"]] == [(2, "cancelled", True)]
+    assert docs["fail_fast"]["trigger_task_index"] == 3 and docs["fail_fast"]["trigger_key"] == "item-3"
+    assert sorted(launched) == [0, 1]
 
 
 @pytest.fixture(autouse=True)

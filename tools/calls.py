@@ -15,9 +15,11 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
+from hermes_cli import plugins
 from tools import context as tool_context, schemas
 from tools.arg_coercion import coerce_tool_args
 from tools.context import CallIds
+from tools.managed_gateway_identity import CallRef
 from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
@@ -195,15 +197,32 @@ def _dispatch_bridge_tool(function_name: str, function_args: dict[str, Any],
         return None
     if not ts.is_bridge_tool(function_name):
         return None
+    manager = plugins.get_plugin_manager()
+    # A gateway can first import tools.calls after an update with the old plugin manager cached.
+    settled = getattr(manager, "settled_tool_generation", None)
+    generation = settled() if settled is not None else 0
+    if generation is None:
+        return tool_error("Plugin discovery is in progress. No tool was dispatched. Try again shortly."), None
+    result = _resolve_bridge_tool(ts, function_name, function_args, enabled_toolsets, disabled_toolsets, ids)
+    # A new force sweep may have started after the wait. Discard a mixed lookup,
+    # never replay a remote search or dispatch a tool from the old selection.
+    if settled is not None and generation != manager.tool_reload_generation:
+        return tool_error("Plugins reloaded during lookup. No tool was dispatched. Try again."), None
+    return result
+
+
+def _resolve_bridge_tool(ts: Any, function_name: str, function_args: dict[str, Any],
+                         enabled_toolsets: Optional[list[str]], disabled_toolsets: Optional[list[str]],
+                         ids: Optional[CallIds]):
     # Un-collapsed catalog scoped to the session's toolsets, so a restricted
     # session (subagent, kanban worker) can't reach the whole registry via the bridge.
     try:
         current_defs = schemas.get_tool_definitions(enabled_toolsets=enabled_toolsets, disabled_toolsets=disabled_toolsets,
                                             quiet_mode=True, skip_tool_search_assembly=True) or []
     except Exception:
+        logger.debug("Could not build the session tool catalog", exc_info=True)
         current_defs = []
     args = function_args or {}
-    from tools.managed_gateway_identity import CallRef
     call = CallRef(turn_id=ids.turn_id, tool_call_id=ids.tool_call_id, task_id=ids.task_id) if ids else None
     if function_name == ts.TOOL_SEARCH_NAME:
         return ts.dispatch_tool_search(args, current_tool_defs=current_defs, call=call), None

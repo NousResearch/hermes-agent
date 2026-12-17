@@ -15,6 +15,8 @@ import os
 import uuid
 from dataclasses import dataclass
 
+from hermes_cli.goals.evidence import record_human_input
+
 logger = logging.getLogger(__name__)
 
 
@@ -86,4 +88,11 @@ def human_input_request(kind: str, *, prompt: str = "", session_key: str | None 
     try:
         yield request
     finally:
-        _fire("on_human_input_resolved", {**payload, "outcome": str(request.outcome or "error")})
+        outcome = str(request.outcome or "error")
+        _fire("on_human_input_resolved", {**payload, "outcome": outcome})
+        try:
+            record_human_input(session_id=str(payload.get("session_id") or ""),
+                               session_key=str(payload.get("session_key") or ""),
+                               kind=kind, prompt=str(payload.get("prompt") or ""), outcome=outcome)
+        except Exception:  # evidence is best-effort; never break the prompt lifecycle
+            logger.debug("human-input goal evidence record failed", exc_info=True)

@@ -1050,3 +1050,52 @@ class TestBackgroundReviewDeleteGate:
             reset_current_write_origin(token)
         assert result["success"] is True
         assert "rewritten by refine" in store._entries_for("memory")
+
+
+class TestBackgroundReviewStaleRead:
+    """Two writers race on one memory file: the session's background review consolidates from
+    the entries it was shown while the user corrects one of them from another surface. The
+    review's proposal must target the entry version it read, never the user's newer text."""
+
+    @staticmethod
+    def _review(store, operations):
+        token = set_current_write_origin("background_review")
+        try:
+            return json.loads(memory_tool(operations=operations, store=store))
+        finally:
+            reset_current_write_origin(token)
+
+    @staticmethod
+    def _two_writers(tmp_path, monkeypatch, *entries):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        (tmp_path / "MEMORY.md").write_text("\n§\n".join(entries), encoding="utf-8")
+        session, desktop = MemoryStore(), MemoryStore()
+        session.load_from_disk()  # the entries this session (and its review fork) was shown
+        desktop.load_from_disk()
+        return session, desktop
+
+    def test_consolidation_of_an_entry_edited_since_read_is_refused(self, store, tmp_path, monkeypatch):
+        from approval.write_approval import MEMORY, list_pending
+        session, desktop = self._two_writers(tmp_path, monkeypatch, "User drinks tea", "Project uses uv")
+        assert desktop.patch("memory", "drinks tea", "drinks tea, never coffee (corrected)")["success"]
+        merge = [{"action": "remove", "old_text": "drinks tea"},
+                 {"action": "patch", "old_text": "Project uses uv", "content": "Project uses uv; user drinks tea"}]
+        result = self._review(session, merge)
+        assert result["success"] is False and not result.get("staged")
+        assert "User drinks tea, never coffee (corrected)" in result["error"]
+        assert list_pending(MEMORY) == []
+        assert "User drinks tea, never coffee (corrected)" in desktop._read_file(tmp_path / "MEMORY.md")
+        # Rebasing on the text the refusal showed is a fresh proposal against the current entry.
+        redo = self._review(session, [{**merge[0], "old_text": "never coffee (corrected)"}, merge[1]])
+        assert redo["staged"] is True
+        pinned = list_pending(MEMORY)[0]["payload"]["operations"][0]["matched_entry"]
+        assert pinned == "User drinks tea, never coffee (corrected)"
+
+    def test_consolidation_of_unchanged_entries_still_stages(self, store, tmp_path, monkeypatch):
+        session, desktop = self._two_writers(tmp_path, monkeypatch, "User drinks tea", "Repo A", "Repo B")
+        assert desktop.patch("memory", "drinks tea", "drinks coffee")["success"]
+        assert session.add("memory", "Repo C")["success"]  # the session's own write counts as read
+        result = self._review(session, [{"action": "remove", "old_text": "Repo B"},
+                                        {"action": "remove", "old_text": "Repo C"},
+                                        {"action": "patch", "old_text": "Repo A", "content": "Repos A, B, C"}])
+        assert result["staged"] is True

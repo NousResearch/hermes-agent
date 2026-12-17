@@ -368,6 +368,12 @@ staged before this pinning existed has no verifiable target and is refused too:
 reject it and recreate the change. `/memory approve` lists the full text of
 every entry it overwrote or removed.
 
+The background review also cannot stage a change built from an entry you edited
+after it read memory (for example from Desktop, `hermes journey edit` or another
+session). Such a proposal is not staged at all: the review is shown your current
+wording and may redo the change against it. Proposals about entries you did not
+touch are staged as usual.
+
 ## Background review notifications (`display.memory_notifications`)
 
 After a turn, the background self-improvement review may quietly save a memory

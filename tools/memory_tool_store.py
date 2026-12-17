@@ -192,6 +192,17 @@ class MemoryStore:
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
+        # Exact entry texts this agent has been shown (load snapshot, error inventories) or wrote
+        # itself. A background review consolidates from these; any other version came from
+        # another writer (Desktop, another session) after the read.
+        self._read_entries: dict[str, set[str]] = {"memory": set(), "user": set()}
+
+    def mark_read(self, target: str, entries) -> None:
+        self._read_entries[target].update(e for e in entries or () if isinstance(e, str))
+
+    def unread_entries(self, target: str, entries) -> list[str]:
+        """The given entries this agent never saw or wrote: another writer produced them since."""
+        return [e for e in entries if e is not None and e not in self._read_entries[target]]
 
     # Per-turn counter of failed at-capacity consolidation attempts; reset at each turn boundary by
     # reset_consolidation_failures() (#42405).
@@ -247,6 +258,7 @@ class MemoryStore:
             # Deduplicate (order-preserving, first occurrence wins).
             entries = list(dict.fromkeys(self._read_file(path)))
             self._set_entries(target, entries)
+            self.mark_read(target, entries)
             # External writers (MCP bridges, hand edits) can exceed the cap; the limit only fires on
             # add/replace, so the oversized block would silently ride in the prompt while every later
             # add is refused with no visible cause (#10877). Warn; never truncate a user's memories.
@@ -377,6 +389,7 @@ class MemoryStore:
             FAILURE_CLASS.set("other")  # read below: only this closure's refusal counts
             result = mutate(self._entries_for(target), self._char_limit(target))
             if isinstance(result, dict):
+                self.mark_read(target, [*result.get("current_entries", ()), *result.get("closest_entries", ())])
                 # Over budget beside an oversized entry: that entry is the obstacle, so report
                 # the drift (with its snapshot) rather than a budget the model cannot meet.
                 if oversized and result.get("success") is False and FAILURE_CLASS.get() == "over_budget":
@@ -396,6 +409,7 @@ class MemoryStore:
                         return _drift_error(path, bak)
                     extra_fields["drift_backup"] = bak
             self._set_entries(target, result[0])
+            self.mark_read(target, set(result[0]) - set(before))  # this agent's own writes
             from hermes_constants import mkdir_under_hermes_home
 
             mkdir_under_hermes_home(path.parent)
@@ -412,6 +426,7 @@ class MemoryStore:
 
         def _add(entries, limit):
             if content in entries:
+                self.mark_read(target, [content])
                 return self._success_response(target, "Entry already exists (no duplicate added).")
             if len(ENTRY_DELIMITER.join(entries + [content])) > limit:
                 return self._add_overflow(target, content, limit)

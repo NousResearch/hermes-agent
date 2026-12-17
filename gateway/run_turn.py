@@ -1964,29 +1964,20 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None, app_pins: Any = None,
     ) -> dict[str, Any]:
-        """Run the agent; returns the full run_conversation result dict.
-
-        Keys: "final_response", "messages", "api_calls", "completed"."""
+        """Run the agent and return its full run_conversation result."""
         if self._get_proxy_url():
-            # The proxy transmits chat text, not the local account binding. A model instruction
-            # cannot constrain the remote connector, even on a follow-up with no new mention.
-            from tools.connectors import account_pin
-            if app_pins is not None or await asyncio.to_thread(account_pin.pins_for, session_id):
-                return self._proxy_error_result(
-                    "This proxy cannot enforce @app: account choices. Nothing was sent. "
-                    "Open the chat on the machine running the agent to use the selected account."
-                )
+            from gateway.session_context_refs import proxy_pin_refusal
+            if refusal := await proxy_pin_refusal(app_pins, session_id):
+                return self._proxy_error_result(refusal)
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,
                 event_message_id=event_message_id, scheduled_heartbeat=scheduled_heartbeat,
             )
-            # The remote turn is this admission's executed turn (``TurnRunner.run_sync`` records
-            # the local one): without it a finite run would settle as a no-execution refusal.
+            # Record the remote execution so a finite run does not settle as a refusal.
             from gateway.session_results import execution_result
-            captured = execution_result.get()
-            if captured is not None and 'result' not in captured:
-                captured['result'] = result
+            if (captured := execution_result.get()) is not None:
+                captured.setdefault('result', result)
             return result
 
         from run_agent import AIAgent

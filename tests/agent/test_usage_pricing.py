@@ -932,3 +932,32 @@ def test_format_token_count_compact_promotes_unit_on_rounding_overflow():
     # Normal (non-rollover) values are unchanged.
     assert format_token_count_compact(260_000) == "260K"
     assert format_token_count_compact(1_500_000) == "1.5M"
+
+
+def test_normalize_usage_reads_zai_chat_shape():
+    """The zai (GLM) coding endpoint's chat-completions usage, verbatim from the provider (final
+    streaming chunk of the 2026-12-17 probe): reasoning lives in completion_tokens_details and the
+    cache hit rides prompt_tokens_details.cached_tokens like OpenAI's. normalize_usage must fold
+    all four buckets or the gateway session's per-turn token deltas read zero."""
+    usage = {
+        "completion_tokens": 5,
+        "prompt_tokens": 13,
+        "total_tokens": 18,
+        "completion_tokens_details": {
+            "accepted_prediction_tokens": None,
+            "audio_tokens": None,
+            "reasoning_tokens": 4,
+            "rejected_prediction_tokens": None,
+        },
+        "prompt_tokens_details": {
+            "audio_tokens": None,
+            "cached_tokens": 0,
+        },
+    }
+
+    normalized = normalize_usage(usage, provider="zai", api_mode="chat_completions")
+
+    assert normalized.input_tokens == 13
+    assert normalized.output_tokens == 5
+    assert normalized.reasoning_tokens == 4
+    assert normalized.cache_read_tokens == 0

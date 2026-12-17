@@ -572,7 +572,7 @@ _RO_MOUNT_SOURCES = (
     ("get_cache_directory_mounts", False, "cache dir"))
 
 
-def _readonly_skill_mount_args() -> list[str]:
+def _readonly_skill_mount_args(*, include_caches: bool) -> list[str]:
     """``-v host:container:ro`` args for credential files, skill dirs and cache dirs. Read-only so the
     container can authenticate/read but never modify host state. Missing or wrong-kind sources are
     skipped with a warning (Docker-in-Docker auto-creates a missing file source as a directory,
@@ -581,6 +581,9 @@ def _readonly_skill_mount_args() -> list[str]:
     try:
         import terminal_backends.credential_files as cf
         for getter, expects_file, noun in _RO_MOUNT_SOURCES:
+            # Upload directories belong to the whole profile, not an individual session.
+            if not include_caches and getter == "get_cache_directory_mounts":
+                continue
             for entry in getattr(cf, getter)():
                 src = Path(entry["host_path"])
                 if expects_file:
@@ -741,7 +744,7 @@ class DockerEnvironment(BaseEnvironment):
                 mount, cwd)
             cwd = mount
             self.cwd = mount
-        volume_args.extend(_readonly_skill_mount_args())
+        volume_args.extend(_readonly_skill_mount_args(include_caches=persistent_filesystem))
         egress_label, egress_volume_args, egress_host_args, env_args, validated_extra = (
             self._egress_and_env_args(extra_args))
         volume_args.extend(egress_volume_args)

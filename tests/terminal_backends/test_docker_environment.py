@@ -78,6 +78,23 @@ def test_ensure_docker_available_raises_when_not_found(monkeypatch):
         _make_dummy_env()
 
 
+@pytest.mark.parametrize("persistent", [False, True])
+def test_profile_cache_mounts_require_persistent_filesystem(monkeypatch, tmp_path, persistent):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(docker_env, "find_docker", lambda: "/usr/bin/docker")
+    calls = _mock_subprocess_run(monkeypatch)
+
+    _make_dummy_env(persistent_filesystem=persistent, persist_across_processes=False)
+
+    args = next(cmd for cmd, _ in calls if cmd[1] == "run")
+    for subdir in ("cache/documents", "cache/images", "attachments", "images", "composer-pastes"):
+        source = str(tmp_path / subdir)
+        if persistent:
+            assert f"{source}:/root/.hermes/{subdir}:ro" in args
+        else:
+            assert not any(arg.startswith(f"{source}:") for arg in args)
+
+
 def test_auto_mount_host_cwd_adds_volume(monkeypatch, tmp_path):
     """Opt-in docker cwd mounting should bind the host cwd to /workspace."""
     project_dir = tmp_path / "my-project"
@@ -786,7 +803,7 @@ def test_symlinked_skills_tree_reuses_container_across_processes(monkeypatch, tm
     # The safe copy really is per-construction volatile: proof the stability above
     # comes from canonicalization, not from the mount happening to be stable.
     mounts = []
-    for entry in docker_env._readonly_skill_mount_args():
+    for entry in docker_env._readonly_skill_mount_args(include_caches=False):
         if entry not in ("-v",) and ":/root/.hermes/skills" in entry:
             mounts.append(entry)
     assert mounts, "expected a skills mount from the symlink-safe copy"

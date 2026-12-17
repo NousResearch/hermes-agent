@@ -412,6 +412,30 @@ already running stays approved in that session until it next writes the file
 removed it for safety reasons, restart.
 :::
 
+### Comparing Approval Modes (`hermes approvals compare`)
+
+Before switching between Manual, Smart and Off, you can see how each mode
+would have handled your recent work:
+
+```bash
+hermes approvals compare             # the last 10 approval decisions
+hermes approvals compare --limit 25  # up to 50
+hermes approvals compare --json      # counts plus one redacted row per decision
+```
+
+Each recent approval decision (a terminal command you approved or denied, or
+that smart approval or a guard decided) is re-judged with the same dry-run
+guards as `hermes approvals test`, once per mode, and counted as **run**,
+**ask**, **blocked** or **unknown**. Every decision lands in exactly one
+column per mode, so each row adds up to the number compared. **Unknown** means
+Smart would hand the command to its safety model; the preview never calls it.
+
+Nothing runs, no model is called, nothing leaves the machine and no setting
+changes; the JSON rows carry the matched rule name and the recorded outcome,
+never the command text. In the desktop app the same preview sits under the
+approval-mode chooser (**Settings → Safety → Compare with recent work →
+Preview**); picking a mode stays a separate, explicit choice.
+
 ### Mining Approval History (`hermes approvals suggest`)
 
 Instead of answering the same prompt session after session, you can mine your

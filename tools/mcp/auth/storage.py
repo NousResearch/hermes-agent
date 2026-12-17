@@ -49,6 +49,9 @@ _CONFIGURED_CLIENT_MARK = "hermes_configured"
 # The authorization server a saved metadata document was fetched for (the PRM-advertised server). Its
 # ``issuer`` cannot stand in: path-scoped servers on one host may all name that host as their issuer.
 _METADATA_SERVER_KEY = "hermes_server"
+# The MCP server URL a token file was granted for. The file is keyed by the server's name, which
+# survives a ``url`` edit, so without this a grant made at one URL would be sent to the next one.
+_RESOURCE_KEY = "hermes_resource"
 _BINDING_LOCK_TIMEOUT_SECONDS = 30.0
 _binding_lock_holders: dict[str, threading.local] = {}
 _binding_lock_holders_guard = threading.Lock()
@@ -246,6 +249,11 @@ def _remaining_seconds(absolute_expiry: Any) -> int:
     return int(remaining) if math.isfinite(remaining) and remaining > 0 else 0
 
 
+def _resource_key(url: Any) -> str | None:
+    """*url* as compared for a token's server URL binding (a trailing slash ignored), or None."""
+    return (url.strip().rstrip("/") or None) if isinstance(url, str) else None
+
+
 def _model_json(model: Any) -> dict:
     """The on-disk JSON shape of an SDK pydantic model."""
     return model.model_dump(mode="json", exclude_none=True)
@@ -254,11 +262,14 @@ def _model_json(model: Any) -> dict:
 class HermesTokenStorage:
     """Persist OAuth state as ``HERMES_HOME/mcp-tokens/<server_name>`` + ``.json`` (tokens),
     ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused),
-    ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to)."""
+    ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to).
+    With *server_url*, tokens are stamped with it and tokens stamped with another URL read as absent."""
 
-    def __init__(self, server_name: str, *, hermes_home: str | Path | None = None):
+    def __init__(self, server_name: str, *, hermes_home: str | Path | None = None, server_url: str | None = None):
         self._server_name = _safe_filename(server_name)
         self._hermes_home = Path(hermes_home) if hermes_home is not None else None
+        self._resource = _resource_key(server_url)
+        self._loaded_resource: str | None = None
         self.loaded_issuer: str | None = None
         # Whether the client record ``get_client_info`` last returned is the configured client
         # (``write_configured_client_info``), read in the same load: never a registration of its own.
@@ -342,11 +353,38 @@ class HermesTokenStorage:
     def _fixup_loaded_tokens(self, data: dict) -> None:
         # ``hermes_issuer`` is Hermes bookkeeping, not an SDK OAuthToken field: pop before validation.
         self.loaded_issuer = data.pop("hermes_issuer", None)
+        self._loaded_resource = _resource_key(data.pop(_RESOURCE_KEY, None))
         self._rebase_expires_in(data)
 
     async def get_tokens(self) -> OAuthToken | None:
-        self.loaded_issuer = None
-        return self._load_model(self._tokens_path(), "OAuthToken", "tokens", self._fixup_loaded_tokens)
+        self.loaded_issuer = self._loaded_resource = None
+        tokens = self._load_model(self._tokens_path(), "OAuthToken", "tokens", self._fixup_loaded_tokens)
+        if tokens is None or self._resource is None:
+            return tokens
+        if self._loaded_resource is None:
+            # A token file from before the stamp adopts the current URL once rather than forcing a
+            # re-login, so a later URL change is caught.
+            self._stamp_resource()
+            return tokens
+        if self._loaded_resource != self._resource:
+            logger.warning("MCP OAuth '%s': stored tokens were granted for a different server URL; not using them",
+                           self._server_name)
+            self.loaded_issuer = None
+            return None
+        return tokens
+
+    def _stamp_resource(self) -> None:
+        try:
+            path = self._tokens_path()
+            data = _read_json(path)
+            if isinstance(data, dict) and not data.get(_RESOURCE_KEY):
+                if data.get("expires_at") is None and data.get("expires_in") is not None:
+                    # This write moves the mtime an ``expires_in`` without ``expires_at`` is dated from.
+                    with contextlib.suppress(TypeError, ValueError, OverflowError):
+                        data["expires_at"] = path.stat().st_mtime + int(data["expires_in"])
+                _write_json(path, {**data, _RESOURCE_KEY: self._resource})
+        except OSError as exc:
+            logger.debug("Could not stamp the server URL on tokens for %s: %s", self._server_name, exc)
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
         payload = _model_json(tokens)
@@ -356,6 +394,8 @@ class HermesTokenStorage:
         if self._bound_issuer:
             payload["hermes_issuer"] = self._bound_issuer
             self.loaded_issuer = self._bound_issuer
+        if self._resource:
+            payload[_RESOURCE_KEY] = self._resource
         _write_json(self._tokens_path(), payload)
         logger.debug("OAuth tokens saved for %s", self._server_name)
 
@@ -598,7 +638,11 @@ class HermesTokenStorage:
             self._tokens_path().stat()
         except (FileNotFoundError, NotADirectoryError):
             return False
-        return True
+        if self._resource is None:
+            return True
+        data = _read_json(self._tokens_path())
+        stored = _resource_key(data.get(_RESOURCE_KEY)) if isinstance(data, dict) else None
+        return stored in (None, self._resource)
 
     def credential_stamp(self) -> tuple:
         """``stat()`` of the token and client files: what any re-authorization rewrites. No bytes read."""

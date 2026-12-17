@@ -1,0 +1,95 @@
+"""MCP OAuth tokens stay with the server URL they were granted for.
+
+Token files are keyed by the configured server name, and that name survives an edit of the server's
+``url``. A grant made at one URL must not be attached to requests to the URL the name points at now.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+
+import pytest
+
+pytest.importorskip("mcp.client.auth.oauth2")
+import httpx
+from mcp.shared.auth import OAuthToken
+
+from tools.mcp.auth import OAuthNonInteractiveError, force_interactive_oauth, suppress_interactive_oauth
+from tools.mcp.auth.coordinator import MCPOAuthManager, prepare_oauth_config
+from tools.mcp.auth.storage import HermesTokenStorage
+
+URL_A = "https://reports-a.example/mcp"
+URL_B = "https://reports-b.example/mcp"
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    return tmp_path
+
+
+def _provider(url: str, *, attended: bool = True):
+    """A provider as a fresh process builds it for ``mcp_servers.reports`` at *url*: attended (a user
+    is present to sign in, as in the desktop app) or unattended (a gateway)."""
+    with force_interactive_oauth() if attended else suppress_interactive_oauth():
+        return MCPOAuthManager().get_or_build_provider("reports", url, {})
+
+
+def _first_request_auth(provider, url: str) -> str | None:
+    async def run():
+        flow = provider.async_auth_flow(httpx.Request("POST", url))
+        request = await flow.__anext__()
+        await flow.aclose()
+        return request.headers.get("authorization")
+    return asyncio.run(run())
+
+
+def _sign_in(url: str, access_token: str) -> None:
+    """What a completed sign-in at *url* leaves on disk: the tokens, written by the storage the
+    provider for that URL is built with."""
+    _cfg, storage = prepare_oauth_config("reports", url, {})
+    asyncio.run(storage.set_tokens(
+        OAuthToken(access_token=access_token, token_type="Bearer", expires_in=3600)))
+
+
+def test_grant_made_at_one_url_is_not_sent_after_the_server_moves_to_another(home) -> None:
+    _sign_in(URL_A + "/", "tok-A")
+
+    assert _first_request_auth(_provider(URL_B), URL_B) is None
+    # The grant is kept for the URL it belongs to (a trailing slash is the same URL).
+    assert _first_request_auth(_provider(URL_A), URL_A) == "Bearer tok-A"
+
+
+def test_unattended_start_after_a_url_change_asks_for_a_login(home) -> None:
+    _sign_in(URL_A, "tok-A")
+
+    with pytest.raises(OAuthNonInteractiveError):
+        _provider(URL_B, attended=False)
+    assert _provider(URL_A, attended=False) is not None
+
+
+def test_token_file_from_before_the_url_record_adopts_its_first_url(home) -> None:
+    asyncio.run(HermesTokenStorage("reports").set_tokens(
+        OAuthToken(access_token="tok-legacy", token_type="Bearer", expires_in=3600)))
+
+    assert _first_request_auth(_provider(URL_A), URL_A) == "Bearer tok-legacy"
+    assert _first_request_auth(_provider(URL_B), URL_B) is None
+
+
+def test_adopting_an_old_token_file_keeps_its_expiry(home) -> None:
+    """Token files from before ``expires_at`` was written date ``expires_in`` from the file's mtime;
+    recording the URL on such a file must not restart the token's lifetime."""
+    storage = HermesTokenStorage("reports")
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="tok-old", token_type="Bearer", expires_in=3600)))
+    path = storage._tokens_path()
+    data = json.loads(path.read_text())
+    data.pop("expires_at")
+    path.write_text(json.dumps(data))
+    two_hours_ago = time.time() - 7200
+    os.utime(path, (two_hours_ago, two_hours_ago))
+
+    _cfg, bound = prepare_oauth_config("reports", URL_A, {})
+    assert [asyncio.run(bound.get_tokens()).expires_in for _ in range(2)] == [0, 0]

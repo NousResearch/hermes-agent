@@ -30,9 +30,18 @@ vi.mock('@/store/goals', async importOriginal => {
   }
 })
 
+import { useRouteResume } from '@/app/session/hooks/use-route-resume'
 import { I18nProvider } from '@/i18n'
 import { clearQueuedPrompts, getQueuedPrompts } from '@/store/composer-queue'
 import { $goalsBySession } from '@/store/goals'
+import { setLiveWorkRosterRoutes } from '@/store/live-work-roster'
+import {
+  $sessionResumeRequest,
+  forgetSessionOwnerHintsForSession,
+  requestSessionResume,
+  setSelectedStoredSessionId,
+  setSessions
+} from '@/store/session'
 import {
   $sessionControlBySession,
   type SessionControlEntry,
@@ -152,7 +161,204 @@ describe('ComposerStatusStack session-control UI', () => {
     $sessionControlBySession.set({})
     $todosBySession.set({})
     $sessionStates.set({})
+    setSelectedStoredSessionId(null)
+    setSessions([])
+    setLiveWorkRosterRoutes({})
     clearQueuedPrompts('stored-1')
+  })
+
+  it('shows only incoming progress, read-only until binding, then accepts an empty live snapshot', () => {
+    const owner = { connectionId: 'work', profile: 'dev' }
+    $sessionStates.set({
+      old: { storedSessionId: 'other', owner } as never,
+      [SID]: { storedSessionId: 'incoming', owner } as never
+    })
+    $sessionControlBySession.set({
+      old: mockEntry({ error: 'Outgoing error' }),
+      [SID]: mockEntry({
+        snapshot: sampleSnapshot({ goal: sampleGoal({ title: 'Incoming goal' }), loop: sampleLoop() })
+      })
+    })
+    $goalsBySession.set({ [SID]: { status: 'active', title: 'Obsolete legacy goal', updatedAt: 1 } })
+    $todosBySession.set({
+      [SID]: [
+        { content: 'Checked', id: 'a', status: 'completed' },
+        { content: 'Still to check', id: 'b', status: 'pending' }
+      ]
+    })
+    const stack = (id: string | null) => (
+      <MemoryRouter initialEntries={['/incoming?connection=work&profile=dev']}>
+        <ComposerStatusStack queue={null} sessionId={id} />
+      </MemoryRouter>
+    )
+    const view = render(stack('old'))
+    expect(screen.queryByText(/Outgoing error/)).toBeNull()
+    expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+    expect(screen.getByRole('button', { name: /Tasks 1\/2/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
+    expect(screen.getByText('Incoming goal')).toBeTruthy()
+    expect(screen.queryByText('Obsolete legacy goal')).toBeNull()
+    expect(screen.queryByRole('button', { name: /loop actions/i })).toBeNull()
+    expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(true)
+
+    act(() => setSelectedStoredSessionId('incoming'))
+    view.rerender(stack(SID))
+    expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+    expect(screen.getByText('Incoming goal')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+    act(() => {
+      $sessionControlBySession.set({ [SID]: mockEntry({ snapshot: sampleSnapshot({ goal: null }) }) })
+      $todosBySession.set({})
+    })
+    expect(screen.queryByRole('button', { name: /Goal active|Tasks/ })).toBeNull()
+  })
+
+  it('honors the pop-out owner over a cached twin and a conflicting hash', () => {
+    const previous = window.location.href
+    const state = { storedSessionId: 'incoming', owner: { connectionId: 'work', profile: 'dev' } }
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=dev')
+      setSessions([{ id: 'incoming', connection_id: 'work', profile: 'dev' } as never])
+      $sessionStates.set({ [SID]: state as never })
+      $sessionControlBySession.set({ [SID]: mockEntry() })
+      const view = render(
+        <MemoryRouter initialEntries={['/incoming']}>
+          <ComposerStatusStack queue={null} sessionId={null} />
+        </MemoryRouter>
+      )
+      expect(screen.queryByRole('button', { name: /Goal active/ })).toBeNull()
+      expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+      view.unmount()
+
+      setSelectedStoredSessionId('incoming')
+      $sessionStates.set({ mini: { ...state, owner: { connectionId: 'mini', profile: 'dev' } } as never })
+      $sessionControlBySession.set({ mini: mockEntry() })
+      render(
+        <MemoryRouter initialEntries={['/incoming?connection=work&profile=dev']}>
+          <ComposerStatusStack queue={null} sessionId="mini" />
+        </MemoryRouter>
+      )
+      expect(mockRefreshSessionControl).toHaveBeenCalledWith('mini')
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+    } finally {
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('shows the explicitly selected pop-out profile only for that visit', () => {
+    const previous = window.location.href
+    const owner = { connectionId: 'mini', profile: 'research' }
+    const resumeSession = vi.fn(async () => undefined)
+    const search = '?connection=mini&profile=research'
+    function Chat({ route, runtime }: { route: string; runtime: null | string }) {
+      const settings = route === 'settings'
+      const selected = settings ? 'incoming' : route
+      useRouteResume({
+        activeSessionId: runtime,
+        activeSessionIdRef: { current: runtime },
+        creatingSessionRef: { current: false },
+        currentView: settings ? 'settings' : 'chat',
+        freshDraftReady: false,
+        gatewayState: 'open',
+        locationPathname: `/${route}`,
+        locationSearch: settings ? '' : search,
+        resumeExhaustedSessionId: null,
+        resumeFailedSessionId: null,
+        resumeSession,
+        routedSessionId: settings ? null : route,
+        runtimeIdByStoredSessionIdRef: { current: new Map([[selected, SID]]) },
+        selectedStoredSessionId: selected,
+        selectedStoredSessionIdRef: { current: selected },
+        sessionResumeRequest: $sessionResumeRequest.get(),
+        startFreshSessionDraft: vi.fn()
+      })
+
+      return settings ? null : (
+        <MemoryRouter initialEntries={[`/${route}${search}`]} key={route}>
+          <ComposerStatusStack queue={null} sessionId={runtime} />
+        </MemoryRouter>
+      )
+    }
+
+    try {
+      window.history.replaceState(null, '', '/?win=secondary&connectionId=mini&profile=dev')
+      $sessionStates.set({ [SID]: { storedSessionId: 'incoming', owner } as never })
+      $sessionControlBySession.set({ [SID]: mockEntry() })
+      requestSessionResume('incoming', owner)
+      const view = render(<Chat route="incoming" runtime={null} />)
+      expect(resumeSession).toHaveBeenCalledWith('incoming', true, owner)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+      act(() => setSelectedStoredSessionId('incoming'))
+      view.rerender(<Chat route="incoming" runtime={SID} />)
+      expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+      view.rerender(<Chat route="settings" runtime={SID} />)
+      view.rerender(<Chat route="incoming" runtime={SID} />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      expect(screen.getByRole('button', { name: /Goal active/ })).toBeTruthy()
+      act(() => {
+        // Compression can move the URL and runtime before the new sidebar row arrives.
+        $sessionStates.set({ [SID]: { storedSessionId: 'tip', owner } as never })
+        setSelectedStoredSessionId('tip')
+      })
+      view.rerender(<Chat route="tip" runtime={SID} />)
+      expect(resumeSession).toHaveBeenCalledTimes(1)
+      fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
+      expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+      act(() => setSessions([{ id: 'tip', _lineage_root_id: 'incoming' } as never]))
+      expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+      view.rerender(<Chat route="other" runtime={null} />)
+      view.rerender(<Chat route="incoming" runtime={null} />)
+      expect(resumeSession).toHaveBeenLastCalledWith('incoming', true, { connectionId: 'mini', profile: 'dev' })
+      expect(screen.queryByRole('button', { name: /Goal active/ })).toBeNull()
+    } finally {
+      cleanup()
+      $sessionResumeRequest.set(null)
+      forgetSessionOwnerHintsForSession('incoming')
+      window.history.replaceState(null, '', previous)
+    }
+  })
+
+  it('keeps goal controls live when selection and runtime advance past the root URL', () => {
+    setSessions([{ id: 'tip', _lineage_root_id: 'root-id' } as never])
+    setSelectedStoredSessionId('tip')
+    $sessionStates.set({ [SID]: { storedSessionId: 'tip' } as never })
+    $sessionControlBySession.set({ [SID]: mockEntry() })
+    render(
+      <MemoryRouter initialEntries={['/root-id']}>
+        <ComposerStatusStack queue={null} sessionId={SID} />
+      </MemoryRouter>
+    )
+    expect(mockRefreshSessionControl).toHaveBeenCalledWith(SID)
+    fireEvent.click(screen.getByRole('button', { name: /Goal active/ }))
+    expect(screen.getByRole('button', { name: /goal actions/i }).hasAttribute('disabled')).toBe(false)
+  })
+
+  it('withholds settled progress and never borrows a twin’s cached rows', () => {
+    const state = { storedSessionId: 'incoming', owner: { connectionId: 'work', profile: 'dev' } }
+    $sessionStates.set({ [SID]: state as never })
+    $goalsBySession.set({ [SID]: { status: 'waiting', title: 'Waiting for input', updatedAt: 1 } })
+    $todosBySession.set({ [SID]: [{ content: 'Finished', id: 'a', status: 'completed' }] })
+    const stack = (connection: string, id: null | string = null) => (
+      <MemoryRouter initialEntries={[`/incoming?connection=${connection}&profile=dev`]} key={connection}>
+        <ComposerStatusStack queue={null} sessionId={id} />
+      </MemoryRouter>
+    )
+    const view = render(stack('elsewhere'))
+    expect(screen.queryByRole('button', { name: /Goal|Tasks/ })).toBeNull()
+    act(() => setSelectedStoredSessionId('incoming'))
+    view.rerender(stack('elsewhere', SID))
+    expect(screen.queryByRole('button', { name: /Goal|Tasks/ })).toBeNull()
+    expect(mockRefreshSessionControl).not.toHaveBeenCalled()
+    view.rerender(stack('work'))
+    expect(screen.getByRole('button', { name: /Goal waiting/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Tasks/ })).toBeNull()
+    act(() => $sessionStates.set({ [SID]: { ...state, owner: { ...state.owner, profile: 'other' } } as never }))
+    expect(screen.queryByRole('button', { name: /Goal/ })).toBeNull()
+    act(() => $sessionStates.set({ [SID]: state as never }))
+    expect(screen.getByRole('button', { name: /Goal waiting/ })).toBeTruthy()
+    act(() => setLiveWorkRosterRoutes({ work: ['incoming'], elsewhere: ['incoming'] }))
+    expect(screen.queryByRole('button', { name: /Goal/ })).toBeNull()
   })
 
   // 1. initial structured hydration on mount; old-gateway/legacy goal remains until supported
@@ -452,6 +658,7 @@ describe('ComposerStatusStack session-control UI', () => {
 
   it('queues the resume continuation instead of failing when the target session is busy', async () => {
     const onSubmit = vi.fn().mockResolvedValue(false)
+    setSelectedStoredSessionId('stored-1')
     $sessionStates.set({ [SID]: { busy: true, storedSessionId: 'stored-1' } as never })
 
     mockRunSessionControlAction.mockResolvedValue({

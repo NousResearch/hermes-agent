@@ -50,8 +50,8 @@ import type { ConfirmState } from './session-control-utils'
 
 interface GoalSectionProps {
   goal: SessionControlGoal
-  sessionId: string
-  pendingAction: SessionControlAction | null
+  sessionId: string | null
+  disabled: boolean
   /** A turn is running in this session: the goal is being worked, so it is never stale. */
   sessionBusy: boolean
   onSubmit?: (value: string, options?: SubmitTextOptions) => Promise<boolean> | boolean
@@ -137,7 +137,7 @@ function goalStopAction(dismissable: boolean, ctrl: GoalStrings['control'], dism
 export const SessionControlGoalSection = memo(function SessionControlGoalSection({
   goal,
   sessionId,
-  pendingAction,
+  disabled: isBusy,
   sessionBusy,
   onSubmit,
   onFeedback
@@ -157,14 +157,16 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   // A goal can cross the stale line while the card sits open; a minute clock is plenty for it.
   useViewedInterval(() => setNowMs(Date.now()), 60_000, goal.status !== 'done')
 
-  const isBusy = Boolean(pendingAction)
-
   const handleAction = useCallback(
     async (
       action: SessionControlAction,
       args?: SessionControlActionArgs,
       onFailure?: (message: string) => void
     ): Promise<boolean> => {
+      if (!sessionId) {
+        return false
+      }
+
       onFeedback(null, null)
 
       try {

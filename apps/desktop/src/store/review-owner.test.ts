@@ -137,6 +137,28 @@ describe('turn review on two machines with the same checkout path', () => {
     expect(eastGit.list).toHaveBeenCalledTimes(1)
   })
 
+  it("records a new chat's first turn on the gateway its create dialled, before any event proves it", async () => {
+    // A new chat: the created view seeds the busy turn on a runtime state that has no folder yet,
+    // then applies the runtime's info (folder + the create's route). No event has arrived yet.
+    const seeded = { ...state(true, 'first'), cwd: undefined } as unknown as ClientSessionState
+    $sessionStates.set({ 'rt-new': seeded })
+    await flush()
+    $sessionStates.set({ 'rt-new': { ...state(true, 'first'), owner: { ...west, targetProfile: undefined } } })
+    await flush()
+    recordRuntimeSessionEventScope({ ...west, session_id: 'rt-new' })
+    $sessionStates.set({ 'rt-new': state(false, 'first', 'reply-first') })
+    await flush()
+    await flush()
+    await playTurn('rt-new', 'second')
+
+    expect(windowGit.snapshot).not.toHaveBeenCalled()
+    expect(westGit.snapshot).toHaveBeenCalledTimes(4)
+    expect(settledTurnsIn('/repo', west, $reviewTurnRecords.get()).map(record => record.prompt)).toEqual([
+      'second',
+      'first'
+    ])
+  })
+
   it('never falls back to another machine when the owning gateway is unreachable', async () => {
     bridges.delete('gw-west')
     await playTurn('rt-west', 'orphan')

@@ -23,7 +23,8 @@ import {
   type ReviewPin,
   reviewPinSpec,
   reviewRepoKey,
-  runtimeGitOwner
+  runtimeGitOwner,
+  turnGitOwner
 } from './review-range'
 import { $activeSessionId, $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
@@ -1008,6 +1009,11 @@ let prevBusyByRuntime: Record<string, boolean> = Object.fromEntries(
   Object.entries($sessionStates.get()).map(([runtimeId, state]) => [runtimeId, state.busy])
 )
 
+// Busy spans whose turn has not started yet: a new chat's turn goes busy before its runtime state
+// learns its folder (the created view seeds the turn, then applies the runtime's info), so the
+// turn starts on the first update that names the folder, still inside the same busy span.
+const awaitingTurnCwd = new Set<string>()
+
 $sessionStates.subscribe(states => {
   const nextBusy: Record<string, boolean> = {}
 
@@ -1016,11 +1022,16 @@ $sessionStates.subscribe(states => {
     const wasBusy = prevBusyByRuntime[runtimeId] ?? false
 
     if (state.busy && !wasBusy) {
+      awaitingTurnCwd.add(runtimeId)
+    }
+
+    if (state.busy && awaitingTurnCwd.has(runtimeId)) {
       const cwd = state.cwd?.trim()
 
       if (cwd) {
-        const owner = runtimeGitOwner(runtimeId)
+        const owner = turnGitOwner(runtimeId, state.owner)
 
+        awaitingTurnCwd.delete(runtimeId)
         void reviewGitFor(owner)
           ?.review?.revParse(cwd, 'HEAD')
           .then(sha => {
@@ -1028,9 +1039,10 @@ $sessionStates.subscribe(states => {
               recordTurnBase(reviewRepoKey(owner, cwd), sha)
             }
           })
-        beginReviewTurn(runtimeId, cwd, lastPromptText(state.messages ?? []))
+        beginReviewTurn(runtimeId, cwd, lastPromptText(state.messages ?? []), owner)
       }
     } else if (!state.busy && wasBusy) {
+      awaitingTurnCwd.delete(runtimeId)
       const reply = state.messages?.at(-1)
 
       void endReviewTurn(runtimeId, reply?.role === 'assistant' ? reply.id : undefined)

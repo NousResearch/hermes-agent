@@ -3,6 +3,8 @@ import { atom } from 'nanostores'
 import type { HermesReviewSnapshot, HermesReviewTargetMode } from '@/global'
 import { desktopGit, desktopGitFor, type GitOwnerRoute } from '@/lib/desktop-git'
 
+import { isPrimaryRegistryRoute } from './gateway-shared-route'
+import type { SessionOwnerScope } from './session-request-router'
 import { runtimeSessionOwner } from './session-runtime-owners'
 
 // Pinned Review comparisons: one past turn, or the work since a chosen base.
@@ -40,6 +42,23 @@ export function runtimeGitOwner(runtimeId: null | string | undefined): ReviewGit
 
   return owner && typeof owner === 'object' && owner.connectionId
     ? { connectionId: owner.connectionId, profile: owner.profile }
+    : null
+}
+
+/** The machine a turn runs on, bound when it starts: its runtime's event-proven owner, else the
+ *  route its create dialled. A fresh chat's first turn starts before any of its events arrive, so
+ *  only the create's route names a remote gateway then; a route on this window's primary socket,
+ *  or a bare profile, is this window's own git. Never the pane's or another chat's owner. */
+export function turnGitOwner(runtimeId: string, createOwner: SessionOwnerScope): ReviewGitOwner {
+  if (runtimeSessionOwner(runtimeId)) {
+    return runtimeGitOwner(runtimeId)
+  }
+
+  return createOwner &&
+    typeof createOwner === 'object' &&
+    createOwner.connectionId &&
+    !isPrimaryRegistryRoute(createOwner.connectionId, createOwner.profile)
+    ? { connectionId: createOwner.connectionId, profile: createOwner.profile }
     : null
 }
 
@@ -128,10 +147,9 @@ async function snapshotOf(owner: ReviewGitOwner, cwd: string): Promise<HermesRev
   }
 }
 
-/** A turn started in `cwd`: open its record and snapshot the tree it starts from. */
-export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string): void {
+/** A turn started in `owner`'s `cwd`: open its record and snapshot the tree it starts from. */
+export function beginReviewTurn(runtimeId: string, cwd: string, prompt: string, owner: ReviewGitOwner): void {
   const id = `turn-${(turnSeq += 1)}`
-  const owner = runtimeGitOwner(runtimeId)
   const label = prompt.replace(/\s+/g, ' ').trim().slice(0, PROMPT_LABEL_CHARS)
   const kept = $reviewTurnRecords.get().slice(-(MAX_REVIEW_TURN_RECORDS - 1))
 

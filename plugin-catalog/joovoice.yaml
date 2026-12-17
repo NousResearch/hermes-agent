@@ -1,8 +1,8 @@
 name: joovoice
 title: JooVoice
 repo: https://github.com/JooCorp/joovoice-hermes-plugin
-sha: d3e895f6363b70b896d1b7f1df1ca80574e72343
-version: "0.1.0"
+sha: 7d42300c29f618cfa257a1f78dda2a5371117c0e
+version: "0.1.1"
 description: >-
   JooVoice gives Hermes Agent outbound phone calling across 68 countries
   and territories in 80+ languages. Ask Hermes to book a restaurant in

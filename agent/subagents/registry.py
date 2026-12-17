@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from typing import Any, Dict, Iterator, List, Optional
+from agent.agent_init_session import agent_interface
 from agent.interrupt_compat import request_hard_interrupt
 from agent.subagents.live_log import show_transcript_paths
 from tools.registry import tool_error
@@ -270,7 +271,6 @@ def durable_owner_id(session_id: Optional[str], parent_agent: Any, store: Any = 
         return ""
     try:
         if store is None:
-            from agent.agent_init_session import agent_interface
             store = agent_interface(parent_agent)
         chain = tuple(store.lineage.lineage(sid)) if store is not None else ()
     except Exception:

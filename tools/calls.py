@@ -16,6 +16,7 @@ from contextvars import ContextVar
 from dataclasses import asdict
 from typing import Any, Optional
 
+from agent.subagents.effect_fence import refusal as fenced_refusal
 from approval.tool_policy import tool_policy_block
 from session_rules.recovery import LEGACY_TOOL_ALIASES as _LEGACY_TOOL_ALIASES, normalize_tool_call_entries
 from tools import context as tool_context, schemas
@@ -259,7 +260,6 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     ``(args, (result, error_type, error_message))`` when blocked.
     """
     # A resumed child never re-submits a call that may already have run (agent/subagents/effect_fence.py).
-    from agent.subagents.effect_fence import refusal as fenced_refusal
     if receipt := fenced_refusal(ids.session_id, function_name, function_args):
         return function_args, (receipt, "effect_fence", "fenced uncertain side effect")
     # pre_tool_call fires exactly once per execution: one invoke_hook pass yields

@@ -90,16 +90,15 @@ def _underlying(name: str, args: dict[str, Any]) -> list[tuple[str, dict[str, An
 
 
 def uncertain_calls(history: list[dict[str, Any]]) -> list[tuple[str, dict[str, Any], str]]:
-    """``(tool, args, call_id)`` for each mutating tool call in *history* with no tool result."""
-    answered = {m.get("tool_call_id") for m in history if m.get("role") == "tool"}
+    """Unresolved mutations, distinguishing repeated calls within a single bridge batch."""
+    from agent.subagents.effect_occurrences import pending_calls
+
     out = []
-    for msg in history:
-        for call in (msg.get("tool_calls") or []) if msg.get("role") == "assistant" else ():
-            if call.get("id") in answered:
-                continue
-            for name, args in _underlying((call.get("function") or {}).get("name") or "", _args(call)):
-                if name and name not in READ_ONLY_TOOLS:
-                    out.append((name, args, str(call.get("id") or "")))
+    for call, uid in pending_calls(history):
+        tool = (call.get("function") or {}).get("name") or ""
+        for index, (name, args) in enumerate(_underlying(tool, _args(call))):
+            if name and name not in READ_ONLY_TOOLS:
+                out.append((name, args, f"{uid}:{index}"))
     return out
 
 

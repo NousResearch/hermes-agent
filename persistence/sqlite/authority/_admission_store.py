@@ -186,7 +186,8 @@ def claim_session_input(holder, *, epoch: int, session_id: str, gate=None, head=
             raise AuthorityRefusal('unknown_execution')
         if blocked or workers:
             return None
-        row = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' ORDER BY seq LIMIT 1", (session_id,)).fetchone()
+        row = conn.execute("SELECT * FROM session_admissions WHERE target_session_id=? AND status='queued' "
+                           "ORDER BY (intent='redirect') DESC, seq LIMIT 1", (session_id,)).fetchone()
         if head is not _ANY_HEAD and (row['admission_id'] if row is not None else None) != head:
             return False
         if row is None:

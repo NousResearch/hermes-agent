@@ -960,7 +960,13 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
-        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        from dataclasses import replace
+        target = params.get('interrupt_admission_id')
+        submission = self.submission(ref, {k: v for k, v in params.items() if k != 'interrupt_admission_id'})
+        if target is not None:
+            if not isinstance(target, str) or not target or params.get('queued'):
+                raise AuthorityRefusal('invalid_params')
+            submission = replace(submission, interrupt_admission_id=target)
         explicit_attachments = 'attachments' in params
         staged_key = (ref.session_id, submission.request_id)
         # A plain send's first success records its attachment choice (even none), so its retry

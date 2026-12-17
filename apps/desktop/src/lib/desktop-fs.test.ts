@@ -27,6 +27,7 @@ import {
 } from './desktop-fs'
 import { isBrowserHostedDesktop } from './platform'
 import { markRemoteFsRenameSupport, resetRemoteFsRenameSupport } from './remote-fs-rename'
+import { exportReport, preflightReportExport } from './report-export'
 
 const readDir = vi.fn(async () => ({ entries: [{ name: 'local', path: '/local', isDirectory: true }] }))
 const readFileText = vi.fn(async (): Promise<unknown> => ({ path: '/local/file.txt', text: 'local', byteSize: 5 }))
@@ -99,6 +100,25 @@ describe('desktop filesystem facade', () => {
     resetRemoteFsRenameSupport()
   })
 
+  it('budgets both export helper calls plus transport time without changing other file deadlines', async () => {
+    const scope = { owner: { connectionId: 'gateway-a', profile: 'work' }, sessionId: 'session-1' }
+    api.mockResolvedValueOnce({ formats: {} }).mockResolvedValueOnce({ ok: true })
+    await preflightReportExport('/report.md', scope)
+    await exportReport('/report.md', 'Approved', ['pdf'], scope)
+    await createRemoteDir('/work/new')
+
+    expect(api).toHaveBeenCalledTimes(3)
+    expect(api.mock.calls[0][0]).not.toHaveProperty('timeoutMs')
+    expect(api.mock.calls[1][0]).toMatchObject({
+      ...scope.owner,
+      body: { content: 'Approved', formats: ['pdf'], path: '/report.md', session_id: 'session-1' },
+      method: 'POST',
+      path: '/api/fs/export-report',
+      timeoutMs: 660_000
+    })
+    expect(api.mock.calls[2][0]).not.toHaveProperty('timeoutMs')
+  })
+
   it('uses local Electron filesystem methods in local mode', async () => {
     $connection.set({ mode: 'local', profile: 'team-local' } as never)
 
@@ -156,6 +176,16 @@ describe('desktop filesystem facade', () => {
     expect(readFileText).not.toHaveBeenCalled()
     expect(readFileDataUrl).not.toHaveBeenCalled()
     expect(gitRoot).not.toHaveBeenCalled()
+  })
+
+  it('passes full read opt-in through both local IPC and remote REST (HADESK-884)', async () => {
+    $connection.set({ mode: 'local' } as never)
+    await readDesktopFileText('/work/big.html', undefined, { full: true })
+    expect(readFileText).toHaveBeenCalledWith('/work/big.html', { full: true })
+
+    $connection.set({ mode: 'remote' } as never)
+    await readDesktopFileText('/srv/big.html', undefined, { full: true })
+    expect(api).toHaveBeenCalledWith({ path: '/api/fs/read-text?path=%2Fsrv%2Fbig.html&full=1' })
   })
 
   it('creates remote folders through the backend mkdir route for the active profile', async () => {

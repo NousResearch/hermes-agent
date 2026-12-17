@@ -236,7 +236,19 @@ const METADATA_MUTATIONS: Record<string, (params: Record<string, unknown>) => Mu
 
 // The levels `hermes_constants.parse_reasoning_effort` accepts: a session `/reasoning <level>` is the
 // owner's `reasoning` mutation; the display words (show/hide/full/clamp) are config.yaml writes.
-const REASONING_EFFORTS = new Set(['none', 'false', 'disabled', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'])
+const REASONING_EFFORTS = new Set([
+  'none',
+  'false',
+  'disabled',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'ultra',
+  'persistent'
+])
 
 // Frozen-policy edits: a session-scope `/reasoning <level>` (`--global` stays the named refusal, no
 // owner config-write verb) and Move to project, which re-homes the execution cwd and TERMINAL_CWD

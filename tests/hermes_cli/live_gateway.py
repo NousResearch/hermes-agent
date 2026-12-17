@@ -98,7 +98,14 @@ def live_gateway(tmp_path: Path, *, webapp: bool = True, webapp_host: str | None
     env = home_env(home, user)
     if prepare is not None:
         prepare(home, env)
-    log_path = tmp_path / "gateway.log"
+    with launch_gateway(home, user, port, env) as gateway:
+        yield gateway
+
+
+@contextlib.contextmanager
+def launch_gateway(home: Path, user: Path, port: int, env: dict):
+    """Start or restart a prepared home without rewriting its configuration."""
+    log_path = home.parent / "gateway.log"
     with log_path.open("w+") as log:
         process = subprocess.Popen([sys.executable, "-m", "gateway.run"], cwd=REPO_ROOT, env=env,
                                    stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)

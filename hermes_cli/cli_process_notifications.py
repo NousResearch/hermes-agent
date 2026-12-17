@@ -62,7 +62,7 @@ class CLIProcessNotificationsMixin:
         for notifications in group_process_notifications(claimed):
             event, text = notifications[0]
             evt_type = event.get("type", "completion")
-            if evt_type == "completion":
+            if len(notifications) > 1 or evt_type == "completion":
                 pending = ProcessNotificationBatch(notifications)
             elif evt_type == "heartbeat":
                 pending = TimelineNotification(text, heartbeat_display_text(event), HEARTBEAT_DISPLAY_KIND)

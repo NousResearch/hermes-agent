@@ -18,6 +18,7 @@ import os
 import threading
 import time
 from contextlib import suppress
+from enum import Enum, auto
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Collection, Dict, Iterator, List, Optional, Tuple
 from hermes_cli.auth_constants import (
@@ -471,7 +472,7 @@ def _codex_quota_exhausted_error(retry_after: Optional[int]) -> AuthError:
         if retry_after is not None else
         "Codex provider quota exhausted (429). Credentials are still valid; "
         "retry after the usage limit resets.")
-    return _codex_err(message, CODEX_RATE_LIMITED_CODE, relogin=False)
+    return AuthError(message, provider="openai-codex", code=CODEX_RATE_LIMITED_CODE, retry_after=retry_after)
 
 
 def _codex_refresh_failure_error(response: httpx.Response) -> AuthError:
@@ -737,6 +738,10 @@ def resolve_codex_runtime_credentials(
                          "codex_auth_missing", relogin=True)
     tokens = dict(data["tokens"])
     access_token = _stripped(tokens.get("access_token"))
+    # Setup mirrors its login into the pool. Falling through after selection must not
+    # hand the caller the very bearer the quota check just rejected.
+    if not read_only and not force_refresh:
+        _check_codex_mirrored_probe(access_token)
     refresh_timeout_seconds = env_float("HERMES_CODEX_REFRESH_TIMEOUT_SECONDS", 20)
 
     def _should_refresh(token: str) -> bool:
@@ -808,12 +813,36 @@ def _entry_is_rate_limit_exhausted(entry: dict[str, Any]) -> bool:
 # Throttle for the live Codex quota probe. It runs on the hot credential-selection path while the
 # pool is exhausted, so without a floor a busy gateway would hammer the usage endpoint per call.
 CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS = 300  # 5 minutes
-_codex_quota_probe_cache: dict[str, tuple[float, Optional[bool]]] = {}
+
+
+class _ProbeAuth(Enum):
+    REJECTED = auto()  # refresh this token even before exp
+    RETRY = auto()  # allow one immediate GET with the rotated token
+    DENIED = auto()  # no more rotations during this throttle window
+    UNAVAILABLE = auto()  # transient refresh failure, not proof the grant is dead
+
+
+_ProbeOutcome = bool | _ProbeAuth | None
+_codex_quota_probe_cache: dict[str, tuple[float, _ProbeOutcome]] = {}
 _codex_quota_probe_lock = threading.Lock()
 
 
 def _codex_quota_probe_cache_key(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+
+
+def _mark_adopted_codex_retry(token: str) -> None:
+    """A replacement from another process is already the retry, not a new refresh budget."""
+    if not token:
+        return
+    key = _codex_quota_probe_cache_key(token)
+    with _codex_quota_probe_lock:
+        cached = _codex_quota_probe_cache.get(key)
+        now = time.monotonic()
+        if not cached or now - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
+            _codex_quota_probe_cache[key] = (now, _ProbeAuth.RETRY)
+        elif cached[1] is _ProbeAuth.REJECTED:
+            _codex_quota_probe_cache[key] = (cached[0], _ProbeAuth.DENIED)
 
 
 def _codex_usage_probe_url(base_url: Optional[str]) -> str:
@@ -846,8 +875,8 @@ def _record_codex_quota_exhausted(entry: Any) -> None:
 
 def _probe_codex_quota_restored(
     access_token: Any, *, base_url: Optional[str] = None,
-    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> Optional[bool]:
-    """Ask the Codex usage endpoint whether this account's quota is usable again.
+    min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> _ProbeOutcome:
+    """Only True releases a hold. False means limited, None unknown, _ProbeAuth a sign-in decision.
 
     Probes are throttled per access token (module-local cache) so the hot selection path can fire
     this freely.
@@ -862,12 +891,15 @@ def _probe_codex_quota_restored(
     now = time.monotonic()
     with _codex_quota_probe_lock:
         cached = _codex_quota_probe_cache.get(cache_key)
-        if cached is not None and (now - cached[0]) < min_interval_seconds:
-            return cached[1]
+        retry = False
+        if cached is not None and now - cached[0] < min_interval_seconds:
+            retry = cached[1] is _ProbeAuth.RETRY
+            if not retry:
+                return cached[1]
         # Reserve the slot immediately so concurrent selectors don't stampede the endpoint.
         reservation = (now, None)
         _codex_quota_probe_cache[cache_key] = reservation
-    result: Optional[bool] = None
+    result: _ProbeOutcome = None
     try:
         # Account/residency headers from the JWT (required for some account shapes).
         from agent.codex_headers import codex_account_headers
@@ -892,6 +924,8 @@ def _probe_codex_quota_restored(
                         worst_used = max(worst_used or 0.0, float(used))
             if worst_used is not None:
                 result = worst_used < 100.0
+        elif response.status_code == 401:
+            result = _ProbeAuth.DENIED if retry else _ProbeAuth.REJECTED
         elif response.status_code == 429:
             result = False
     except Exception:
@@ -900,15 +934,16 @@ def _probe_codex_quota_restored(
     with _codex_quota_probe_lock:
         current = _codex_quota_probe_cache.get(cache_key)
         if current is not reservation:  # a live 429 replaced the slot while this probe was in flight
-            return current[1] if current is not None else None
-        _codex_quota_probe_cache[cache_key] = (now, result)
+            result = current[1] if current is not None else None
+        else:
+            _codex_quota_probe_cache[cache_key] = (now, result)
     return result
 
 
 def _refresh_expired_codex_probe_token(
     access_token: Any, refresh_token: Any, *,
     min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> Optional[dict[str, Any]]:
-    """Refresh an EXPIRED stored access token so the quota probe can get a real answer.
+    """Refresh an expired or rejected access token so the quota probe can get a real answer.
 
     Exhausted pool entries are skipped by the proactive refresh chain (#44799), so by the time
     anything probes with the stored token it has expired; the usage endpoint answers
@@ -928,26 +963,49 @@ def _refresh_expired_codex_probe_token(
         return None
     token, refresh = _stripped(access_token), _stripped(refresh_token)
     now = time.monotonic()
+    key = _codex_quota_probe_cache_key(token)
+    with _codex_quota_probe_lock:
+        before = _codex_quota_probe_cache.get(key)
+    rejected = before is not None and before[1] is _ProbeAuth.REJECTED
     try:
-        return refresh_codex_oauth_pure(token, refresh)
-    except Exception:
+        fresh = refresh_codex_oauth_pure(token, refresh)
+    except Exception as exc:
         logger.debug("Codex pre-probe token refresh failed", exc_info=True)
+        failure = None
+        if isinstance(exc, AuthError) and exc.relogin_required:
+            failure = _ProbeAuth.DENIED
+        elif isinstance(exc, AuthError) and exc.code == CODEX_RATE_LIMITED_CODE:
+            failure = False
+        elif rejected:
+            failure = _ProbeAuth.UNAVAILABLE
         with _codex_quota_probe_lock:
-            _codex_quota_probe_cache[_codex_quota_probe_cache_key(token)] = (now, None)
+            if _codex_quota_probe_cache.get(key) is before:
+                _codex_quota_probe_cache[key] = (now, failure)
         return None
+    with _codex_quota_probe_lock:
+        new_key = _codex_quota_probe_cache_key(fresh["access_token"])
+        # Don't replace a newer 429 recorded while the refresh POST was in flight.
+        latest = _codex_quota_probe_cache.get(key)
+        if latest is not before and latest and latest[1] is False:
+            _codex_quota_probe_cache[new_key] = latest
+        elif _codex_quota_probe_cache.get(new_key) is (before if new_key == key else None):
+            _codex_quota_probe_cache[new_key] = (time.monotonic(), _ProbeAuth.RETRY)
+    return fresh
 
 
 def _codex_probe_refresh_due(
     access_token: Any, refresh_token: Any, *,
     min_interval_seconds: float = CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS) -> bool:
-    """Whether ``_refresh_expired_codex_probe_token`` would POST: an expired token with a grant, not throttled."""
+    """Whether ``_refresh_expired_codex_probe_token`` would POST: an expired or rejected token with a grant."""
     from hermes_cli.auth import _codex_quota_probe_cache
     token = _stripped(access_token)
-    if not token or not _stripped(refresh_token) or not _codex_access_token_is_expiring(token, 0):
+    if not token or not _stripped(refresh_token):
         return False
     with _codex_quota_probe_lock:
         cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
-    return cached is None or (time.monotonic() - cached[0]) >= min_interval_seconds
+    if cached is not None and time.monotonic() - cached[0] < min_interval_seconds:
+        return cached[1] is _ProbeAuth.REJECTED
+    return _codex_access_token_is_expiring(token, 0)
 
 
 def _codex_pool_owner_store() -> Optional[Path]:
@@ -960,7 +1018,7 @@ def _codex_pool_owner_store() -> Optional[Path]:
 
 
 def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
-    """Refresh an expired pool row's grant in the store that owns it; return the row's new token.
+    """Refresh an expired or rejected pool row's grant in the store that owns it; return the row's new token.
 
     Owner lookup, re-read, single-use POST and write-back are one transaction. The active store's
     lock pins ownership (a profile gaining Codex rows of its own writes under it), and the owner's
@@ -969,7 +1027,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
     adopted, never re-POSTed. None = nothing to refresh, or the refresh failed."""
     from hermes_cli.auth import _auth_file_path, _auth_store_lock, _load_auth_store, _save_auth_store
     grant = (_stripped(entry.get("access_token")), _stripped(entry.get("refresh_token")))
-    if not all(grant) or not _codex_access_token_is_expiring(grant[0], 0):
+    if not _codex_probe_refresh_due(*grant):
         return None
     lock_timeout = max(float(AUTH_LOCK_TIMEOUT_SECONDS), 25.0)  # outlive a peer's 20 s POST
     fresh: Optional[dict[str, Any]] = None
@@ -985,6 +1043,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
                 disk_grant = (_stripped(disk_entry.get("access_token")),
                               _stripped(disk_entry.get("refresh_token")))
                 if disk_grant != grant:
+                    _mark_adopted_codex_retry(disk_grant[0])
                     return disk_grant[0] or None  # a peer rotated it: newer than ours, and spent
                 probe_atomic_write(target or _auth_file_path(), 4096)  # never spend a token it can't save
                 fresh = _refresh_expired_codex_probe_token(*grant)
@@ -997,7 +1056,7 @@ def _rotate_expired_codex_pool_entry(entry: dict[str, Any]) -> Optional[str]:
 
 
 def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bool]:
-    """``_probe_codex_quota_restored`` for a persisted pool entry, refreshing an expired token first."""
+    """``_probe_codex_quota_restored`` for a pool entry; rotate once on expiry or rejection."""
     token = _stripped(entry.get("access_token"))
     rotated = _rotate_expired_codex_pool_entry(entry)
     if rotated:
@@ -1007,7 +1066,42 @@ def _probe_codex_pool_entry_quota_restored(entry: dict[str, Any]) -> Optional[bo
     if not token:
         return None
     # The row keeps the canonical URL; a gateway key belongs to its route host (#121486).
-    return _probe_codex_quota_restored(token, base_url=_codex_pool_route_base_url(entry.get("base_url")))
+    base = _codex_pool_route_base_url(entry.get("base_url"))
+    result = _probe_codex_quota_restored(token, base_url=base)
+    if not rotated and result is _ProbeAuth.REJECTED:
+        rotated = _rotate_expired_codex_pool_entry(entry)
+        if rotated:
+            token = entry["access_token"] = rotated
+        # A failed POST also records its verdict in the throttled probe slot.
+        result = _probe_codex_quota_restored(token, base_url=base)
+    _raise_codex_probe_auth_error(result)
+    return result if isinstance(result, bool) else None
+
+
+def _check_codex_mirrored_probe(token: str) -> None:
+    from hermes_cli.auth import _codex_quota_probe_cache
+    with _codex_quota_probe_lock:
+        cached = _codex_quota_probe_cache.get(_codex_quota_probe_cache_key(token))
+    if not cached or time.monotonic() - cached[0] >= CODEX_QUOTA_PROBE_MIN_INTERVAL_SECONDS:
+        return
+    if cached[1] is not False and not isinstance(cached[1], _ProbeAuth):
+        return
+    for row in _codex_pool_cooling_rows():
+        if row["access_token"] == token:
+            _raise_codex_probe_auth_error(cached[1])
+            if cached[1] is False:
+                reset = row.get("reset_at")
+                raise _codex_quota_exhausted_error(int(reset - time.time()) if reset else None)
+
+
+def _raise_codex_probe_auth_error(auth: _ProbeOutcome) -> None:
+    if auth is _ProbeAuth.UNAVAILABLE:
+        raise AuthError("Could not refresh the Codex sign-in. Try again later.", provider="openai-codex",
+                        code="codex_refresh_unavailable", retryable=True)
+    if auth in (_ProbeAuth.REJECTED, _ProbeAuth.DENIED):
+        raise _codex_err(
+            f"Codex authentication failed (401). Sign in again with `{_codex_relogin_command()}`.",
+            "codex_auth_failed", relogin=True)
 
 
 def clear_codex_pool_quota_cooldowns(access_token: Optional[str] = None) -> int:

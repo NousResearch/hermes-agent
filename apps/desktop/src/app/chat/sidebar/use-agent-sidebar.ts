@@ -1,7 +1,6 @@
 import { useStore } from '@nanostores/react'
 import { type ComponentProps, type SetStateAction, useCallback, useEffect, useMemo, useState } from 'react'
 
-import { mutateSessionHttp } from '@/api/sessions'
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
@@ -45,6 +44,7 @@ import { $sessionDotStateById, type SessionDotState } from '@/store/session-dot-
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
+import { markSessionUnread } from '@/store/session-unread-remote'
 import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
@@ -368,8 +368,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   }
 
   async function updateRow(row: SessionInfo, field: 'pinned' | 'unread', value: boolean) {
-    const scope = { connectionId: row.connection_id || undefined, profile: row.profile || 'default' }
-
     try {
       if (field === 'pinned') {
         await pinWrites.setPinned(row, value)
@@ -377,7 +375,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         return
       }
 
-      await mutateSessionHttp(row.id, 'PATCH', { [field]: value }, scope)
+      await markSessionUnread(row, value)
+      search.saveUnread(row, value)
       await props.onRetrySessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)

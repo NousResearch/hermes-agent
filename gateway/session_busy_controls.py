@@ -6,6 +6,27 @@ from pathlib import Path
 from persistence.core.errors import AuthorityRefusal
 
 
+async def accept_person_input(authority, actor, request):
+    """Only a new commit can lift a Stop or interrupt. Never cancel a successor after upload."""
+    from gateway.session_queue_hold import lift
+    ref = request.ref
+    live = authority.sessions[ref.session_id]
+    lift(live)
+    if not request.interrupt_admission_id or authority.runner._draining:
+        return
+    from gateway.session_managed_worker import interrupt_managed
+    execution = live.event_stream.execution
+    if execution.get('admission_id') != request.interrupt_admission_id:
+        return
+    generation = execution['execution_generation']
+    try:
+        if not interrupt_managed(authority, actor, ref, generation):
+            await authority.interrupt(actor, ref, generation)
+    except AuthorityRefusal as exc:
+        if exc.reason != 'stale_generation':
+            raise
+
+
 def handlers(connection):
     return {
         'config.get': partial(busy_config, connection),

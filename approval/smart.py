@@ -46,6 +46,8 @@ def _next_comment(text: str, start: int = 0) -> int | None:
     word_start = True
     padding = None
     for kind, i, _, quote in _scan_shell(text, start, subst="uq", brace=True):
+        if kind == "esc" and text[i + 1] == "\n":
+            continue  # bash deletes a line continuation before it splits words: `echo \<newline># c`
         unquoted = kind == "char" and quote is None
         if unquoted and text[i] == "#" and word_start:
             return i if padding is None else padding

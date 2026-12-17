@@ -5,6 +5,7 @@ import type { ClientSessionState } from '@/app/types'
 
 import {
   $reviewDiff,
+  $reviewDiffFailed,
   $reviewFiles,
   $reviewOpen,
   $reviewRangeReadFailed,
@@ -210,15 +211,58 @@ describe('a past turn', () => {
     await selectReviewFile(row)
     expect($reviewPinUnavailable.get()).toBe(false)
     expect($reviewFiles.get()).toEqual([row])
+    expect($reviewDiffFailed.get()).toBe(true)
 
-    // Outside a pin a failed diff stays the blank diff it always was.
+    // Outside a pin a failed diff is a failed read too, never an empty diff.
     clearReviewPin()
     await flush()
     review.diff.mockRejectedValueOnce(new Error('git failed'))
     await selectReviewFile(row)
     expect($reviewPinUnavailable.get()).toBe(false)
     expect($reviewSelectedPath.get()).toBe('turn.py')
-    expect($reviewDiff.get()).toBe('')
+    expect($reviewDiff.get()).toBeNull()
+    expect($reviewDiffFailed.get()).toBe(true)
+  })
+
+  it('clears the selection when the list confirms the current pin gone, even past a newer selection', async () => {
+    const row = { added: 1, path: 'turn.py', removed: 0, staged: false, status: 'M' }
+    const pin = { base: tree(1), cwd: '/repo', head: tree(2), kind: 'turn', owner: null } as const
+    const newer = { ...pin, base: tree(3), head: tree(4) }
+    let answerList: (value: unknown) => void = () => {}
+    const review = stubReview({ list: vi.fn(async () => ({ base: tree(1), files: [row] })) })
+
+    pinReviewRange(pin as never)
+    await flush()
+
+    // The list is in flight when a newer selection (persisted) starts; the list then says the
+    // pinned snapshot is gone. The selection still goes: it can never diff in this range.
+    review.list.mockImplementationOnce(() => new Promise(resolve => (answerList = resolve)))
+    const listing = refreshReview()
+    review.diff.mockImplementationOnce(() => new Promise(() => {}))
+    void selectReviewFile(row)
+    expect($reviewSelectedPath.get()).toBe('turn.py')
+    answerList({ base: null, files: [], unavailable: 'missing' })
+    await listing
+    expect($reviewPinUnavailable.get()).toBe(true)
+    expect($reviewSelectedPath.get()).toBeNull()
+    expect(localStorage.getItem('hermes.desktop.reviewSelectedPath')).toBeNull()
+    expect($reviewDiff.get()).toBeNull()
+
+    // A missing answer for a pin the pane has since left touches nothing on the new pin.
+    pinReviewRange(pin as never)
+    await flush()
+    review.list.mockImplementationOnce(() => new Promise(resolve => (answerList = resolve)))
+    const stale = refreshReview()
+    pinReviewRange(newer as never)
+    await flush()
+    review.diff.mockResolvedValueOnce('newer diff')
+    await selectReviewFile(row)
+    answerList({ base: null, files: [], unavailable: 'missing' })
+    await stale
+    expect($reviewPinUnavailable.get()).toBe(false)
+    expect($reviewFiles.get()).toEqual([row])
+    expect($reviewSelectedPath.get()).toBe('turn.py')
+    expect($reviewDiff.get()).toBe('newer diff')
   })
 
   it('keeps a turn whose snapshot failed listed as not recorded instead of guessing its range', async () => {

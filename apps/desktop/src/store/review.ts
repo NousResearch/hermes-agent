@@ -155,6 +155,9 @@ export const $reviewMaxChurn = computed($reviewFiles, files =>
 export const $reviewSelectedPath = persistentAtom<null | string>(SELECTED_KEY, null, Codecs.nullableText)
 export const $reviewDiff = atom<null | string>(null)
 export const $reviewDiffLoading = atom(false)
+// The selected file's diff read failed (IPC, git or connection error). Distinct from an empty
+// diff: the pane offers Retry instead of saying there is nothing to show, and Refresh re-reads it.
+export const $reviewDiffFailed = atom(false)
 
 // Ship state: gh availability + this branch's PR, and a busy flag for the
 // commit/push/PR action bar (disables buttons + shows progress).
@@ -241,6 +244,9 @@ type ReviewBridge = NonNullable<NonNullable<NonNullable<Window['hermesDesktop']>
 let reviewRefreshSeq = 0
 let reviewRefreshTimer: ReturnType<typeof setTimeout> | null = null
 let reviewSelectionSeq = 0
+// Bumped whenever the pinned comparison changes (pinned, re-pinned, cleared). A read reporting the
+// pin's snapshot missing applies only while the generation it was asked under is still current.
+let reviewPinGeneration = 0
 let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 
@@ -313,6 +319,7 @@ export async function refreshReview(): Promise<boolean> {
 
   try {
     const { scope, baseRef } = reviewReadParams()
+    const pinGeneration = reviewPinGeneration
 
     if (scope === 'range') {
       void recheckReviewTarget()
@@ -320,13 +327,27 @@ export async function refreshReview(): Promise<boolean> {
 
     const result = await review.list(cwd, scope, baseRef)
 
+    // A pruned snapshot is a fact about the pin itself, not about this request: while that pin is
+    // still the one on screen, drop the rows and the selection however newer list or selection
+    // work raced it (a persisted path would otherwise strand on a range that can no longer diff).
+    if (
+      scope === 'range' &&
+      result.unavailable === 'missing' &&
+      pinStillCurrent(pinGeneration) &&
+      paneRepoKey() === intentKey
+    ) {
+      markPinnedRangeUnavailable()
+
+      return true
+    }
+
     // Ignore a result that resolved after the cwd moved on.
     if (!ownsList()) {
       return false
     }
 
     $reviewRangeReadFailed.set(false)
-    $reviewPinUnavailable.set(scope === 'range' && result.unavailable === 'missing')
+    $reviewPinUnavailable.set(false)
 
     // Hide dep/build/cache dirs and OS noise even when the repo tracks them —
     // .gitignored paths are already dropped upstream by `git status`.
@@ -343,7 +364,8 @@ export async function refreshReview(): Promise<boolean> {
 
       if (selected && !selectedFile) {
         clearReviewSelection()
-      } else if (selectedFile && $reviewDiff.get() === null) {
+      } else if (selectedFile && ($reviewDiff.get() === null || $reviewDiffFailed.get())) {
+        // A restored selection, or one whose last read failed: Refresh and Retry re-read it.
         void selectReviewFile(selectedFile)
       }
     }
@@ -397,6 +419,9 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   const ownsSelection = () =>
     seq === reviewSelectionSeq && $reviewSelectedPath.get() === file.path && paneRepoKey() === intentKey
 
+  // A new read supersedes the previous one's failure (the pane shows its loading state instead).
+  $reviewDiffFailed.set(false)
+
   if (!ctx) {
     if (ownsSelection()) {
       $reviewDiff.set(null)
@@ -408,7 +433,7 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   $reviewDiffLoading.set(true)
 
   const { scope, baseRef } = reviewReadParams()
-  const pin = $reviewPin.get()
+  const pinGeneration = reviewPinGeneration
 
   try {
     const diff = await ctx.review.diff(ctx.cwd, file.path, scope, baseRef, file.staged)
@@ -417,17 +442,20 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiff.set(diff || '')
     }
   } catch (error) {
-    if (!ownsSelection()) {
-      return
-    }
-
     // Both Git backends signal a pruned snapshot explicitly. IPC may prefix the message.
     const missing = String(error).includes('Review range unavailable: missing')
 
-    if (missing && scope === 'range' && $reviewScope.get() === 'range' && pin && $reviewPin.get() === pin) {
+    // Confirmed gone for the pin still on screen: that holds whichever selection asked.
+    if (missing && scope === 'range' && pinStillCurrent(pinGeneration) && paneRepoKey() === intentKey) {
       markPinnedRangeUnavailable()
-    } else {
-      $reviewDiff.set('')
+
+      return
+    }
+
+    // Anything else is a failed read, not an empty diff: keep it retryable.
+    if (ownsSelection()) {
+      $reviewDiff.set(null)
+      $reviewDiffFailed.set(true)
     }
   } finally {
     if (ownsSelection()) {
@@ -447,11 +475,30 @@ function markPinnedRangeUnavailable(): void {
   clearReviewSelection()
 }
 
+/** The pin a read was asked under is still the pin the pane shows. */
+function pinStillCurrent(generation: number): boolean {
+  return generation === reviewPinGeneration && $reviewScope.get() === 'range' && $reviewPin.get() !== null
+}
+
 export function clearReviewSelection(): void {
   reviewSelectionSeq += 1
   $reviewSelectedPath.set(null)
   $reviewDiff.set(null)
   $reviewDiffLoading.set(false)
+  $reviewDiffFailed.set(false)
+}
+
+/** Retry a failed diff: refresh the list, then re-read the selected file if it is still listed
+ *  and its read has not already been restarted by the refresh. */
+export async function retryReviewDiff(): Promise<void> {
+  await refreshReview()
+
+  const selected = $reviewSelectedPath.get()
+  const file = selected && $reviewDiffFailed.get() ? $reviewFiles.get().find(f => f.path === selected) : null
+
+  if (file) {
+    await selectReviewFile(file)
+  }
 }
 
 // ── View state ───────────────────────────────────────────────────────────────
@@ -705,6 +752,7 @@ export function pinReviewRange(pin: ReviewPin): void {
     scopeBeforePin = scope
   }
 
+  reviewPinGeneration += 1
   $reviewFiles.set([])
   $reviewRangeReadFailed.set(false)
   $reviewPin.set(pin)
@@ -719,6 +767,7 @@ export function pinReviewRange(pin: ReviewPin): void {
 export function clearReviewPin(): void {
   targetCheckSeq += 1
   pinIntentSeq += 1
+  reviewPinGeneration += 1
   $reviewRangeReadFailed.set(false)
   $reviewPin.set(null)
   $reviewPinDrift.set(null)

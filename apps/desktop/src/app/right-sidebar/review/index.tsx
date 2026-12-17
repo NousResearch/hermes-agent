@@ -17,6 +17,7 @@ import { notifyError } from '@/store/notifications'
 import { $projectTree } from '@/store/project-tree'
 import {
   $reviewDiff,
+  $reviewDiffFailed,
   $reviewDiffLoading,
   $reviewFiles,
   $reviewIsRepo,
@@ -33,6 +34,7 @@ import {
   confirmRevert,
   refreshReview,
   requestRevert,
+  retryReviewDiff,
   stageReviewFile,
   toggleReviewTreeMode,
   unstageReviewFile
@@ -68,6 +70,7 @@ export function ReviewPane() {
   const selectedPath = useStore($reviewSelectedPath)
   const diff = useStore($reviewDiff)
   const diffLoading = useStore($reviewDiffLoading)
+  const diffFailed = useStore($reviewDiffFailed)
   const revertTarget = useStore($reviewRevertTarget)
   const treeMode = useStore($reviewTreeMode)
   const scope = useStore($reviewScope)
@@ -205,6 +208,19 @@ export function ReviewPane() {
               showDiffSkeleton ? (
                 <DiffSkeleton />
               ) : null
+            ) : diffFailed ? (
+              // A failed read is not an empty diff: say so and offer a re-read (list + this file).
+              <div
+                className="flex flex-col items-center gap-1.5 py-6 text-center text-[0.66rem] text-muted-foreground/80"
+                data-slot="review-diff-failed"
+                role="alert"
+              >
+                <span>{t.common.failed}</span>
+                <Button onClick={() => void retryReviewDiff()} size="xs" variant="ghost">
+                  <Codicon name="refresh" size="0.75rem" />
+                  {t.common.retry}
+                </Button>
+              </div>
             ) : diff ? (
               <FileDiffPanel className="mx-0 mb-0 h-full max-h-none" diff={diff} path={selectedFile.path} virtualized />
             ) : (

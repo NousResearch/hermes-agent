@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Union
 
 from hermes_cli.middleware import OBSERVER_SCHEMA_VERSION
+from tools.tool_binding import PluginReloading, policy_callbacks
 
 logger = logging.getLogger("hermes_cli.plugins")
 
@@ -321,7 +322,12 @@ class PluginDispatchMixin:
         # unrelated adapter payloads into one monolithic compatibility contract.
         if hook_name != "gateway_platform_event":
             kwargs.setdefault("telemetry_schema_version", OBSERVER_SCHEMA_VERSION)
-        return self._run_hook_callbacks(hook_name, self._hooks.get(hook_name, []), kwargs)
+        callbacks = self._hooks.get(hook_name, [])
+        if hook_name == "pre_tool_call":
+            callbacks = policy_callbacks(self, kwargs.get("tool_name"))
+            if callbacks is None:
+                return [{"action": "block", "message": PluginReloading("Plugins are reloading. Wait for discovery to finish.")}]
+        return self._run_hook_callbacks(hook_name, callbacks, kwargs)
 
     def _tracked_hook_owner(self, hook_name: str, cb: Callable) -> Optional[str]:
         """Return the owning plugin id recorded by :meth:`track_hook`, or ``None`` if untracked."""

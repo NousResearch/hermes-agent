@@ -115,3 +115,52 @@ def test_failed_route_prompts_and_never_falls_back(tmp_path, monkeypatch):
     parent = type("Parent", (), {"_fallback_chain": [{"provider": "anthropic", "model": "other"}]})()
     assert call["credentials_cfg"]["fallback_providers"] == []
     assert _resolve_child_fallback_chain(parent, call["credentials_cfg"], pinned=False) is None
+
+
+def _finished(tmp_path, entry, text=PLAN):
+    plan = _write_plan(tmp_path, text)
+    ctx, _calls = _ctx(tmp_path, ledger={"result": {"results": [{"status": "completed", **entry}]}})
+    run_execute_command(ctx, "--with fast")
+    run_execute_command(ctx, "accept")
+    return plan, ctx
+
+
+def test_a_claim_never_moves_to_another_identical_item(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    claims = {"requirements": [{"id": "R1", "status": "done", "evidence": "pytest: 3 passed"}]}
+    plan, ctx = _finished(tmp_path, {"summary": json.dumps(claims)}, "1. Run tests\n2. Add greet()\n3. Run tests\n")
+    status = run_execute_command(ctx, "status")
+    assert "R1  done" in status and "R3  not claimed" in status
+    # Deleting the claimed item leaves a twin with the same text: the claim is void, never inherited.
+    plan.write_text("1. Add greet()\n2. Run tests\n", encoding="utf-8")
+    status = run_execute_command(ctx, "status")
+    assert "R2  not claimed" in status and "R1  void: edited after the run  Run tests" in status
+
+
+def test_status_never_reads_as_completed_work_without_a_valid_proven_claim(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    cases = {
+        "truncated": ({"truncated": True, "exit_reason": "max_iterations", "schema_valid": True, "summary": json.dumps(
+            {"requirements": [{"id": "R1", "status": "done", "evidence": "pytest ok"}]})}, "iteration limit"),
+        "schema": ({"schema_valid": False, "schema_errors": ["requirements: required"],
+                    "summary": "All done, everything works!"}, "did not match the claim format"),
+        "unparsed": ({"summary": "All done, everything works!"}, "did not match the claim format"),
+    }
+    for name, (entry, notice) in cases.items():
+        home = tmp_path / name
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home / "home"))
+        _plan, ctx = _finished(home, entry)
+        status = run_execute_command(ctx, "status")
+        assert notice in status and "State: finished\n" not in status, (name, status)
+        if name != "truncated":
+            assert " done " not in status and "R1  not claimed" in status, (name, status)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "proof" / "home"))
+    (tmp_path / "proof").mkdir()
+    claims = {"requirements": [{"id": "R1", "status": "done", "evidence": "  "},
+                               {"id": "R2", "status": "completed", "evidence": "trust me"},
+                               {"id": "R9", "status": "done", "evidence": "x"}]}
+    _plan, ctx = _finished(tmp_path / "proof", {"schema_valid": True, "summary": json.dumps(claims)})
+    status = run_execute_command(ctx, "status")
+    assert " done " not in status
+    assert "R1  done, no evidence" in status and "R2  invalid claim" in status and "R9" in status

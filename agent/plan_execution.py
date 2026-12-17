@@ -9,7 +9,9 @@ run and asks you what to do instead of quietly running on another model.
 
 The executor reports a claim per requirement (one list item of the plan). Each claim is bound to the
 digest of the requirement text it was made against: ``/execute status`` re-reads the plan, and a claim
-whose requirement was edited or removed since no longer counts. Cost is shown in two scopes, the
+whose requirement was edited or removed since no longer counts. A claim follows its own item only: it never
+moves to another item with the same text. A reply that misses the claim format, a run stopped at its
+iteration limit, and ``done`` with no evidence are each shown as such, never as finished work. Cost is shown in two scopes, the
 executor run alone and this chat as a whole.
 
 Every surface (CLI, messaging gateway) calls :func:`run_execute_command`. Records are profile-scoped
@@ -43,6 +45,7 @@ _ROUTE_KEYS = ("provider", "model", "base_url", "api_key", "api_mode")
 _DIRECT_ENDPOINT_PROVIDERS = ("", "custom", "auto")
 _URL_USERINFO_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/\s@]*@")
 _URL_QUERY_RE = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://[^\s?#]*)[?#][^\s]*")
+_CLAIM_STATUSES = ("done", "not_done", "blocked")
 
 USAGE = (
     "Usage: /execute [plan] --with <executor>  propose running a saved plan on an executor preset\n"
@@ -110,6 +113,7 @@ class ExecutionRecord:
     executor_cost: dict[str, Any] = field(default_factory=dict)
     created_at: float = 0.0
     proposer: str = ""
+    notes: list[str] = field(default_factory=list)  # why the claims are incomplete or unusable
 
 
 def _store_path(session_id: str) -> Path:
@@ -337,7 +341,7 @@ def _accept(ctx: ExecuteContext, _arg: str) -> str:
     # An inline (joined) result also carries its live-transcript id as delegation_id: only a dispatch handle
     # means the result is still to come.
     record.delegation_id = str(result.get("delegation_id") or "")
-    record.claims, record.executor_cost = [], {}
+    record.claims, record.executor_cost, record.notes = [], {}, []
     if result.get("status") != "dispatched":
         _absorb_result(record, result)
     save_record(ctx.session_id, record)
@@ -380,48 +384,101 @@ def _absorb_result(record: ExecutionRecord, result: Mapping[str, Any]) -> None:
         record.state = "failed"
         record.error = _scrub_urls(str(entry.get("error") or result.get("error") or f"executor ended with status {status!r}"))
         return
-    by_id = {r["id"]: r for r in record.requirements}
-    claims = []
-    for claim in _claims_from_summary(entry.get("summary")):
-        requirement = by_id.get(str(claim.get("id") or ""))
-        if requirement is not None:
-            claims.append({"id": requirement["id"], "digest": requirement["digest"], "text": requirement["text"],
-                           "status": str(claim.get("status") or ""), "evidence": str(claim.get("evidence") or "")})
-    record.claims = claims
     record.state = "finished"
+    record.notes = []
+    if entry.get("truncated") or entry.get("exit_reason") == "max_iterations":
+        record.notes.append("Executor stopped at its iteration limit before finishing: its work may be incomplete.")
+    parsed = _claims_from_summary(entry.get("summary"))
+    if entry.get("schema_valid") is False or parsed is None:
+        errors = "; ".join(str(e) for e in (entry.get("schema_errors") or [])[:3])
+        record.notes.append("Executor reply did not match the claim format" + (f" ({errors})" if errors else "")
+                            + ", so no requirement counts as claimed.")
+        record.claims = []
+        return
+    record.claims, ignored = _validated_claims(record.requirements, parsed)
+    if ignored:
+        record.notes.append(f"Ignored claims for ids not in the plan: {', '.join(ignored)}.")
 
 
-def _claims_from_summary(summary: Any) -> list[Mapping[str, Any]]:
+def _validated_claims(requirements: list[dict[str, str]],
+                      parsed: list[Mapping[str, Any]]) -> tuple[list[dict[str, str]], list[str]]:
+    """One claim per known id; an off-schema status or a repeated id is kept as ``invalid``, never as done."""
+    by_id = {r["id"]: r for r in requirements}
+    claims: dict[str, dict[str, str]] = {}
+    ignored: list[str] = []
+    for claim in parsed:
+        claim_id = str(claim.get("id") or "")
+        requirement = by_id.get(claim_id)
+        if requirement is None:
+            ignored.append(claim_id or "(no id)")
+            continue
+        status = str(claim.get("status") or "")
+        status = status if status in _CLAIM_STATUSES and claim_id not in claims else "invalid"
+        claims[claim_id] = {"id": claim_id, "digest": requirement["digest"], "text": requirement["text"],
+                            "status": status, "evidence": str(claim.get("evidence") or "").strip()}
+    return list(claims.values()), ignored
+
+
+def _claims_from_summary(summary: Any) -> Optional[list[Mapping[str, Any]]]:
+    """The reply's claim list, or None when it carries no claim list at all."""
     if not isinstance(summary, str):
-        return []
+        return None
     text = summary.strip()
     fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
     try:
         data = json.loads(fenced.group(1) if fenced else text)
     except ValueError:
-        return []
+        return None
     items = data.get("requirements") if isinstance(data, Mapping) else None
-    return [c for c in items if isinstance(c, Mapping)] if isinstance(items, list) else []
+    return [c for c in items if isinstance(c, Mapping)] if isinstance(items, list) else None
+
+
+def _claim_label(claim: Mapping[str, str]) -> str:
+    status = claim.get("status") or ""
+    if status == "invalid" or status not in _CLAIM_STATUSES:
+        return "invalid claim"
+    if status == "done" and not (claim.get("evidence") or "").strip():
+        return "done, no evidence"
+    return status
 
 
 def claim_report(record: ExecutionRecord, plan_text: Optional[str]) -> list[str]:
     """One line per current requirement, judged against claims made on the accepted revision."""
     current = parse_requirements(plan_text) if plan_text is not None else []
-    claims = {c["digest"]: c for c in record.claims}
-    current_digests = {r.digest for r in current}
+    matched = _match_claims(record, current)
     lines = []
     for req in current:
-        claim = claims.get(req.digest)
-        if claim is None:
-            lines.append(f"  {req.id}  not claimed       {_clip(req.text)}")
-        else:
-            lines.append(f"  {req.id}  {claim['status']:<16}  {_clip(req.text)}")
-    void = [c for c in record.claims if c["digest"] not in current_digests]
-    for claim in void:
+        claim = matched.get(req.id)
+        label = "not claimed" if claim is None else _claim_label(claim)
+        lines.append(f"  {req.id}  {label:<16}  {_clip(req.text)}")
+    used = {id(c) for c in matched.values()}
+    for claim in (c for c in record.claims if id(c) not in used):
         lines.append(f"  {claim['id']}  void: edited after the run  {_clip(claim['text'])}")
     if plan_text is None:
         lines.append("  (plan file is gone: no claim can be checked)")
     return lines
+
+
+def _match_claims(record: ExecutionRecord, current: list[Requirement]) -> dict[str, dict[str, str]]:
+    """Current requirement id -> the claim made on that very item.
+
+    Same position and same text match directly. A claim whose item moved follows it only when its text is
+    unique in both the accepted and the current plan; with twins there is no telling which one it was for."""
+    def unique(digests: list[str]) -> set[str]:
+        return {d for d in digests if digests.count(d) == 1}
+
+    accepted_unique = unique([r["digest"] for r in record.requirements])
+    current_unique = unique([r.digest for r in current])
+    exact = {(c["id"], c["digest"]): c for c in record.claims}
+    moved = {c["digest"]: c for c in record.claims if c["digest"] in accepted_unique}
+    matched: dict[str, dict[str, str]] = {}
+    for req in current:
+        claim = exact.get((req.id, req.digest))
+        if claim is None and req.digest in current_unique:
+            claim = moved.get(req.digest)
+        if claim is not None and claim not in matched.values():
+            matched[req.id] = claim
+    return matched
 
 
 def _scope_text(usage: Mapping[str, Any], priced: bool) -> str:
@@ -480,7 +537,8 @@ def _status(ctx: ExecuteContext, _arg: str) -> str:
         save_record(ctx.session_id, record)
     plan = Path(record.plan_path)
     head = [f"Plan {plan.name} · executor '{record.executor}' ({_route_label(record.executor_route)}) · "
-            f"this chat on {_route_label(record.planner_route)}", f"State: {record.state}"]
+            f"this chat on {_route_label(record.planner_route)}",
+            f"State: {record.state}" + (" (incomplete, see below)" if record.notes else "")]
     if record.state == "dispatching":
         return "\n".join(head + [_DISPATCH_UNKNOWN])
     if record.state == "running" and record.subagent_id:
@@ -493,7 +551,9 @@ def _status(ctx: ExecuteContext, _arg: str) -> str:
         plan_text: Optional[str] = _read_plan(ctx, plan)
     except OSError:
         plan_text = None
-    return "\n".join(head + ["Requirements:"] + claim_report(record, plan_text) + _cost_lines(record, ctx.chat_usage()))
+    notes = [f"Note: {note}" for note in record.notes]
+    return "\n".join(head + notes + ["Requirements:"] + claim_report(record, plan_text)
+                     + _cost_lines(record, ctx.chat_usage()))
 
 
 @dataclass

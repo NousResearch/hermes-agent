@@ -45,6 +45,9 @@ outputs:
   desktop_core_deflake_specs:
     description: JSON array of touched existing apps/desktop/e2e/core/*.spec.ts files for PR deflake.
     value: ${{ steps.classify.outputs.desktop_core_deflake_specs }}
+  pr_files_unavailable:
+    description: Both the pinned comparison and the PR files fallback failed.
+    value: ${{ steps.classify.outputs.pr_files_unavailable }}
   e2e_desktop_update:
     description: Run the Desktop install/update Electron suite (apps/desktop/e2e/update).
     value: ${{ steps.classify.outputs.e2e_desktop_update }}
@@ -131,7 +134,8 @@ runs:
               break
             fi
             if [ "$i" = 3 ]; then
-              echo "::warning::compare API failed after 3 attempts — failing open (all lanes run)"
+              echo "::warning::compare API failed after 3 attempts — trying the PR files endpoint"
+              export COMPARE_FAILED=true
               CHANGED=""
               break
             fi

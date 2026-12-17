@@ -790,7 +790,7 @@ def test_pull_request_changed_files_skips_without_pr_number(tmp_path, monkeypatc
     monkeypatch.setenv("EVENT_NAME", "pull_request")
     monkeypatch.setenv("REPO", "NousResearch/hermes-agent")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path, number=None)))
-    assert pull_request_changed_files() == []
+    assert pull_request_changed_files() is None
 
 
 def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
@@ -817,7 +817,7 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
     ]
 
 
-def test_pull_request_changed_files_returns_empty_when_gh_fails(tmp_path, monkeypatch):
+def test_pull_request_changed_files_reports_failure_when_gh_fails(tmp_path, monkeypatch):
     monkeypatch.setenv("EVENT_NAME", "pull_request")
     monkeypatch.setenv("REPO", "NousResearch/hermes-agent")
     monkeypatch.setenv("GITHUB_EVENT_PATH", str(_write_event(tmp_path)))
@@ -826,7 +826,7 @@ def test_pull_request_changed_files_returns_empty_when_gh_fails(tmp_path, monkey
         return subprocess.CompletedProcess(args[0], 1, stdout="", stderr="gh: Not Found")
 
     monkeypatch.setattr(_mod.subprocess, "run", fake_run)
-    assert pull_request_changed_files() == []
+    assert pull_request_changed_files() is None
 
 
 def test_main_recovers_pr_files_instead_of_fail_open(monkeypatch, capsys):

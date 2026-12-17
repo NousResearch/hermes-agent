@@ -141,6 +141,9 @@ jobs:
           release = os.environ['RELEASE'] == 'true'
           e2e_allowed = release or os.environ['EVENT_NAME'] == 'workflow_dispatch'
           deflake_allowed = (not release) and os.environ['EVENT_NAME'] == 'pull_request'
+          # Broad lanes can run without a diff, but the stress job needs exact spec paths.
+          if values.pop('pr_files_unavailable', '') == 'true' and deflake_allowed:
+              raise SystemExit('::error::Cannot select Desktop core deflake specs: both PR file lookups failed. Rerun CI.')
           raw_specs = values.get('desktop_core_deflake_specs')
           deflake_specs = ''
           if (

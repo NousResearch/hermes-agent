@@ -912,6 +912,34 @@ def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release()
     assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None
 
 
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("compare, fallback", [(1, "error"), (0, "error"), (1, "empty"), (1, "spec")])
+def test_pr_deflake_requires_a_known_file_list(tmp_path, compare, fallback):
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"pull_request": {"number": 42}}))
+    spec = "apps/desktop/e2e/core/boot-lifecycle.spec.ts"
+    files = {"error": "exit 1", "empty": "exit 0", "spec": f"echo {spec}"}[fallback]
+    gh = tmp_path / "gh"
+    gh.write_text(f'''#!/bin/sh
+case "$*" in
+  */compare/*) exit {compare} ;;
+  */pulls/42/files*) {files} ;;
+esac
+''')
+    gh.chmod(0o755)
+    step = _yaml(".github/actions/detect-changes/action.yml")["runs"]["steps"][0]
+    script = 'export PATH="$STUBS:$PATH"\nsleep() { :; }\n' + step["run"]
+    env = {**step["env"], "STUBS": str(tmp_path), "GITHUB_EVENT_PATH": str(event)}
+    ctx = {"github": {"event_name": "pull_request", "repository": "owner/repo"}}
+    raw = workflow_steps.outputs({**step, "env": env, "run": script}, ctx, _REPO)
+    if compare != 0 and fallback == "error":
+        with pytest.raises(AssertionError, match="::error::.*deflake"):
+            _detect_outputs(raw, "pull_request")
+    else:
+        outputs = _detect_outputs(raw, "pull_request")
+        assert outputs["desktop_core_deflake_specs"] == (json.dumps([spec]) if fallback == "spec" else "")
+
+
 def test_pr_desktop_core_deflake_runs_only_for_pr_touched_core_specs_and_never_on_push_or_release():
     spec_list = json.dumps(["apps/desktop/e2e/core/boot-lifecycle.spec.ts"])
     with_deflake = {

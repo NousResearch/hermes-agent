@@ -842,8 +842,8 @@ def _gh_lines(*args: str) -> list[str] | None:
     return [line for line in completed.stdout.split("\n") if line.strip()]
 
 
-def pull_request_changed_files() -> list[str]:
-    """Recover the PR file list when the compare API returned nothing.
+def pull_request_changed_files() -> list[str] | None:
+    """Recover the PR file list, distinguishing a failed lookup (None) from an empty PR.
 
     ``detect-changes`` calls ``repos/.../compare/base...head`` with raw SHAs.
     A fork force-push can 404 for ~30s until GitHub attaches the new head SHA
@@ -859,9 +859,9 @@ def pull_request_changed_files() -> list[str]:
     repo = os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or ""
     pr = _pull_request_number()
     if not repo or not pr:
-        return []
+        return None
     return _gh_lines("api", "--paginate", f"repos/{repo}/pulls/{pr}/files", "--jq",
-                     '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv') or []
+                     '.[] | [.filename, (.previous_filename // ""), (.status // "")] | @tsv')
 
 
 def pull_request_labels() -> list[str]:
@@ -903,8 +903,10 @@ def changed_paths(lines: list[str]) -> list[str]:
 
 def main() -> int:
     lines = sys.stdin.read().split("\n")
+    pr_files_unavailable = False
     if not any(f.strip() for f in lines):
         recovered = pull_request_changed_files()
+        pr_files_unavailable = recovered is None and os.environ.get("COMPARE_FAILED") == "true"
         if recovered:
             print(
                 f"compare API returned no files; recovered {len(recovered)} "
@@ -922,6 +924,7 @@ def main() -> int:
     )
     output_pairs: dict[str, str] = {
         **{key: str(value).lower() for key, value in lanes.items()},
+        "pr_files_unavailable": str(pr_files_unavailable).lower(),
         **deflake_outputs(deflake),
     }
     out = "\n".join(f"{key}={value}" for key, value in output_pairs.items())

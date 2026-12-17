@@ -1,18 +1,18 @@
 name: hermes-toolbox
 title: Hermes Toolbox
 repo: https://github.com/medking82/hermes-toolbox
-sha: 66817c49f19be68d99c4cd3b73b1d2917cb595c5
-version: "3.0.0"
+sha: 111f84ae20a1157d4a2abcc90f8eb9c77ce3f4c3
+version: "3.4.2"
 requires_hermes: ">=1.0.4"
 maintainer: medking82
 tier: community
 category: desktop
-description: "Desktop suggestions, advice and worker controls. Opt-in AI sends filtered replies (up to four pairs with consent), advisor inputs or automatic check categories to potentially paid providers. Guidance changes prompts; hooks tag or limit workers. First-turn IDs are model-visible. Optional memory caches, role routing, local deduplication and on-demand provider usage checks. No automatic host patch."
-image: https://raw.githubusercontent.com/medking82/hermes-toolbox/66817c49f19be68d99c4cd3b73b1d2917cb595c5/docs/hero.jpg
+description: "New Desktop chats default to local suggestions, Smart guidance and Auto depth. Opt-in AI sends filtered replies (up to four pairs with consent), advisor inputs or automatic check categories to potentially paid providers. Guidance changes prompts; hooks tag or limit workers. First-turn IDs are model-visible. Optional memory caches, role routing, local deduplication and on-demand provider usage checks. No automatic host patch."
+image: https://raw.githubusercontent.com/medking82/hermes-toolbox/111f84ae20a1157d4a2abcc90f8eb9c77ce3f4c3/docs/hero.jpg
 screenshots:
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/66817c49f19be68d99c4cd3b73b1d2917cb595c5/docs/strip.png
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/66817c49f19be68d99c4cd3b73b1d2917cb595c5/docs/first.png
-  - https://raw.githubusercontent.com/medking82/hermes-toolbox/66817c49f19be68d99c4cd3b73b1d2917cb595c5/docs/toolbox.png
+  - https://raw.githubusercontent.com/medking82/hermes-toolbox/111f84ae20a1157d4a2abcc90f8eb9c77ce3f4c3/docs/strip.png
+  - https://raw.githubusercontent.com/medking82/hermes-toolbox/111f84ae20a1157d4a2abcc90f8eb9c77ce3f4c3/docs/first.png
+  - https://raw.githubusercontent.com/medking82/hermes-toolbox/111f84ae20a1157d4a2abcc90f8eb9c77ce3f4c3/docs/toolbox.png
 known_issues:
   - "Local default Desktop profile only. Filtering cannot guarantee removal of sensitive data. Keep AI off for sensitive conversations."
 capabilities:

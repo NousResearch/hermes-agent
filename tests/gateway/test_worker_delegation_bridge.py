@@ -69,12 +69,16 @@ def test_bridge_publishes_committed_completion_and_rejects_another_principal(tmp
         handle.close()
 
 
-def test_drops_answers_ledger_envelope_and_frees_next_transcript_append(tmp_path):
+def test_drops_answers_ledger_envelope_and_frees_next_transcript_append(tmp_path, monkeypatch):
     """delegation.drops must commit its receipt: an unrouted verb left the sequence pending and
     wedged the worker's next transcript.append behind it."""
     from agent.runtime_session_store import RuntimeSessionStore
     from agent.subagents.worker_ledger import WorkerDelegationLedger
     from gateway.session_worker import worker_request
+    from terminal_backends.process_registry import process_registry
+
+    target = queue.Queue()
+    monkeypatch.setattr(process_registry, 'completion_queue', target)
     handle = open_persistence(profile_scope(home=tmp_path / 'home'))
     worker = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -103,6 +107,7 @@ def test_drops_answers_ledger_envelope_and_frees_next_transcript_append(tmp_path
         ledger.complete(dict(type='async_delegation', delegation_id='deleg_dropped', parent_session_id='parent',
                              session_key='', origin_ui_session_id='', origin_session_id='', status='completed',
                              completed_at=time.time(), summary='durable'), {'summary': 'durable'})
+        assert target.get_nowait()['delegation_id'] == 'deleg_dropped'
         assert ledger.claim('deleg_dropped', 'claim-1') is True
         assert ledger.drop('deleg_dropped', 'claim-1', 'owner_lost') is True
         [row] = ledger.drops('parent')

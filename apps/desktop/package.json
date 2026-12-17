@@ -190,7 +190,7 @@
     "app-builder-lib": "27.0.0-alpha.6",
     "babel-plugin-react-compiler": "1.0.0",
     "bippy": "0.7.3",
-    "concurrently": "10.0.6",
+    "concurrently": "10.1.0",
     "cross-env": "10.1.0",
     "electron": "44.10.2",
     "electron-builder": "27.0.0-alpha.6",

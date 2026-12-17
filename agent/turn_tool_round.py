@@ -47,6 +47,16 @@ class ToolRoundVerdict:
     result: Optional[dict[str, Any]] = None
 
 
+def _log_tool_round_start(agent: Any, assistant_message: Any) -> None:
+    if not agent.quiet_mode:
+        agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
+    if agent.verbose_logging:
+        for tc in assistant_message.tool_calls:
+            raw_args = tc.function.arguments
+            args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
+            logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
+
+
 def run_tool_round(
     agent: Any, *, assistant_message: Any, finish_reason: Any, messages: Any,
     conversation_history: Any, api_call_count: Any, effective_task_id: Any, user_message: Any,
@@ -69,14 +79,12 @@ def run_tool_round(
             current_turn_user_idx=current_turn_user_idx, result=result,
         )
 
-    if not agent.quiet_mode:
-        agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
+    from agent.answer_only_guard import refuse_answer_only_tool_round
+    if (refusal := refuse_answer_only_tool_round(agent, assistant_message, logger)) is not None:
+        _turn_exit_reason, final_response, failed = "answer_only_action_refused", refusal, True
+        return _verdict("break")
 
-    if agent.verbose_logging:
-        for tc in assistant_message.tool_calls:
-            raw_args = tc.function.arguments
-            args_preview = raw_args[:200] if isinstance(raw_args, str) else repr(raw_args)[:200]
-            logging.debug("Tool call: %s with args: %s...", tc.function.name, args_preview)
+    _log_tool_round_start(agent, assistant_message)
 
     _tvv = validate_tool_calls(
         agent, assistant_message, finish_reason, messages=messages,

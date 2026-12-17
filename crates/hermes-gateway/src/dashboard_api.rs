@@ -16,7 +16,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
-use hermes_core::{HermesError, Message, SessionId};
+use hermes_core::{HermesError, Message, SecretScope, SessionId};
+use hermes_security::Redactor;
 use hermes_storage::{CronRunRecord, MemoryEntry, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -51,6 +52,8 @@ const MAX_MEMORY_CONTENT_BYTES: usize = 4_096;
 const MAX_MEMORY_TAGS: usize = 16;
 /// Maximum accepted memory tag length in bytes (aligned with `MemoryTool`).
 const MAX_MEMORY_TAG_BYTES: usize = 48;
+/// Maximum accepted memory search query length in bytes.
+const MAX_MEMORY_QUERY_BYTES: usize = 256;
 
 /// Refuse dashboard mutations on managed installations or pinned environment keys.
 ///
@@ -107,7 +110,10 @@ pub(crate) fn routes(state: Arc<RuntimeState>) -> Router<Arc<RuntimeState>> {
         .route("/api/jobs/{id}/runs", get(job_runs))
         .route("/api/jobs/{id}/pause", post(pause_job))
         .route("/api/jobs/{id}/resume", post(resume_job))
+        .route("/api/jobs/{id}/run", post(run_job))
+        .route("/api/config", get(get_config))
         .route("/api/memory", get(list_memory).put(upsert_memory))
+        .route("/api/memory/search", get(search_memory))
         .route("/api/memory/{scope}/{key}", delete(delete_memory))
         .route("/api/pairing", get(pairing_status))
         .route_layer(middleware::from_fn_with_state(state, dashboard_auth))
@@ -171,6 +177,13 @@ struct MemoryQuery {
     limit: Option<String>,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct MemorySearchQuery {
+    q: Option<String>,
+    scope: Option<String>,
+    limit: Option<String>,
+}
+
 #[derive(Debug, Deserialize)]
 struct UpsertMemoryRequest {
     scope: String,
@@ -187,6 +200,12 @@ struct MemoryResponse {
 #[derive(Serialize)]
 struct MemoryListResponse {
     memories: Vec<MemoryEntry>,
+}
+
+#[derive(Serialize)]
+struct MemorySearchResponse {
+    entries: Vec<MemoryEntry>,
+    count: usize,
 }
 
 #[derive(Serialize)]
@@ -252,6 +271,38 @@ fn validate_job_id(raw: &str) -> Result<(), Response> {
     } else {
         Ok(())
     }
+}
+
+fn validate_memory_search_query(raw: &str) -> Result<String, Response> {
+    let query = raw.trim();
+    if raw.len() > MAX_MEMORY_QUERY_BYTES
+        || query.is_empty()
+        || raw
+            .chars()
+            .any(|character| character.is_control() || is_forbidden_memory_char(character))
+    {
+        Err(crate::server::error_response(
+            StatusCode::BAD_REQUEST,
+            "Invalid search query",
+        ))
+    } else {
+        Ok(query.to_owned())
+    }
+}
+
+fn approx_memory_bytes(entry: &MemoryEntry) -> usize {
+    let tag_bytes = entry
+        .tags
+        .iter()
+        .map(String::len)
+        .fold(0_usize, usize::saturating_add);
+    entry
+        .id
+        .len()
+        .saturating_add(entry.scope.as_str().len())
+        .saturating_add(entry.key.len())
+        .saturating_add(entry.content.len())
+        .saturating_add(tag_bytes)
 }
 
 fn parse_memory_scope(raw: &str) -> Option<MemoryScope> {
@@ -383,7 +434,10 @@ async fn capabilities() -> Response {
                 "/api/jobs/{id}/runs",
                 "/api/jobs/{id}/pause",
                 "/api/jobs/{id}/resume",
+                "/api/jobs/{id}/run",
+                "/api/config",
                 "/api/memory",
+                "/api/memory/search",
                 "/api/memory/{scope}/{key}",
                 "/api/pairing"
             ],
@@ -392,8 +446,11 @@ async fn capabilities() -> Response {
                 "responses_api": true,
                 "responses_store": true,
                 "memory_api": true,
+                "memory_search": true,
                 "pairing_status": true,
                 "jobs_crud": true,
+                "jobs_run": true,
+                "config_api": true,
                 "managed_lock_guard": true,
                 "jobs": true
             }
@@ -422,6 +479,46 @@ async fn api_status(State(state): State<Arc<RuntimeState>>) -> Response {
         )
             .into_response(),
         Err(error) => store_failure(&error),
+    }
+}
+
+async fn get_config(State(state): State<Arc<RuntimeState>>) -> Response {
+    let managed_locked = managed_lock_state(&state).await;
+    (
+        StatusCode::OK,
+        Json(json!({
+            "bind": &state.config.bind,
+            "port": state.config.port,
+            "enable_openai_api": state.config.enable_openai_api,
+            "allow_from_count": state.config.allow_from.len(),
+            "allow_admin_from_count": state.config.allow_admin_from.len(),
+            "whatsapp_configured": state.config.whatsapp_phone_number_id.is_some(),
+            "msgraph_configured": state.config.msgraph_tenant_id.is_some(),
+            "memory_enabled": state.store.memory_enabled(),
+            "memory_max_entries": state.store.memory_max_entries(),
+            "cron_max_concurrency": state.cron.max_concurrency(),
+            "cron_job_timeout_secs": state.cron.job_timeout().as_secs(),
+            "managed_locked": managed_locked
+        })),
+    )
+        .into_response()
+}
+
+async fn managed_lock_state(state: &RuntimeState) -> bool {
+    let Some(hermes_home) = state.hermes_home.clone() else {
+        return true;
+    };
+    match crate::server::run_blocking_storage(&state.storage_permits, move || {
+        let pinned_env_keys = HashSet::new();
+        Ok(check_managed_write_allowed(&hermes_home, &pinned_env_keys, None).is_err())
+    })
+    .await
+    {
+        Ok(locked) => locked,
+        Err(error) => {
+            tracing::warn!(%error, "unable to determine managed lock state");
+            true
+        }
     }
 }
 
@@ -695,6 +792,75 @@ async fn list_memory(
     }
 }
 
+async fn search_memory(
+    State(state): State<Arc<RuntimeState>>,
+    Query(query): Query<MemorySearchQuery>,
+) -> Response {
+    let Some(raw_query) = query.q.as_deref() else {
+        return crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid search query");
+    };
+    let search_query = match validate_memory_search_query(raw_query) {
+        Ok(search_query) => search_query,
+        Err(response) => return response,
+    };
+    let scope = match query.scope.as_deref() {
+        Some(raw) => match parse_memory_scope(raw) {
+            Some(scope) => Some(scope),
+            None => {
+                return crate::server::error_response(
+                    StatusCode::BAD_REQUEST,
+                    "Invalid memory scope",
+                );
+            }
+        },
+        None => None,
+    };
+    let limit = match parse_limit_value(
+        query.limit.as_deref(),
+        DEFAULT_MEMORY_LIMIT,
+        MAX_MEMORY_LIMIT,
+    ) {
+        Ok(limit) => limit,
+        Err(response) => return response,
+    };
+    let fetch_limit = if scope.is_some() {
+        MAX_MEMORY_LIMIT
+    } else {
+        limit
+    };
+    let store = Arc::clone(&state.store);
+    let entries = crate::server::run_blocking_storage(&state.storage_permits, move || {
+        if !store.memory_enabled() {
+            return Ok(None);
+        }
+        let mut entries = store.search_memory(&search_query, fetch_limit)?;
+        if let Some(scope) = scope {
+            entries.retain(|entry| entry.scope == scope);
+        }
+        entries.truncate(limit);
+        let mut bounded = Vec::new();
+        let mut used_bytes = 0_usize;
+        for entry in entries {
+            let entry_bytes = approx_memory_bytes(&entry);
+            if used_bytes.saturating_add(entry_bytes) > crate::server::SESSION_HISTORY_MAX_BYTES {
+                break;
+            }
+            used_bytes = used_bytes.saturating_add(entry_bytes);
+            bounded.push(entry);
+        }
+        Ok(Some(bounded))
+    })
+    .await;
+    match entries {
+        Ok(Some(entries)) => {
+            let count = entries.len();
+            Json(MemorySearchResponse { entries, count }).into_response()
+        }
+        Ok(None) => crate::server::error_response(StatusCode::NOT_FOUND, "Memory is disabled"),
+        Err(error) => store_failure(&error),
+    }
+}
+
 async fn upsert_memory(State(state): State<Arc<RuntimeState>>, body: Bytes) -> Response {
     if let Err(response) = enforce_managed_write(&state).await {
         return response;
@@ -828,6 +994,82 @@ async fn set_job_enabled(state: Arc<RuntimeState>, id: String, enabled: bool) ->
     }
 }
 
+async fn run_job(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    if let Err(response) = validate_job_id(&id) {
+        return response;
+    }
+    if let Err(response) = enforce_managed_write(&state).await {
+        return response;
+    }
+    let Ok(_turn_permit) = Arc::clone(&state.turn_permits).try_acquire_owned() else {
+        return crate::server::error_response(
+            StatusCode::TOO_MANY_REQUESTS,
+            "Too many concurrent requests",
+        );
+    };
+    run_job_now_response(state.cron.as_ref(), &id, state.secrets()).await
+}
+
+async fn run_job_now_response(
+    cron: &hermes_cron::CronScheduler,
+    id: &str,
+    secrets: Option<&SecretScope>,
+) -> Response {
+    match cron.run_now(id).await {
+        Ok(record) => {
+            let CronRunRecord {
+                id: run_id,
+                job_id,
+                started_at,
+                finished_at,
+                status,
+                summary,
+            } = record;
+            let summary = Redactor::redact_text(&summary, secrets);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "run": {
+                        "id": run_id,
+                        "job_id": job_id,
+                        "started_at": started_at,
+                        "finished_at": finished_at,
+                        "status": status,
+                        "summary": summary
+                    }
+                })),
+            )
+                .into_response()
+        }
+        Err(error) => job_run_failure(&error),
+    }
+}
+
+fn job_run_failure(error: &HermesError) -> Response {
+    tracing::warn!(%error, "dashboard manual cron run failed");
+    match error {
+        HermesError::NotFound(_) => {
+            crate::server::error_response(StatusCode::NOT_FOUND, "Job not found")
+        }
+        HermesError::Validation(_) => {
+            crate::server::error_response(StatusCode::BAD_REQUEST, "Invalid request")
+        }
+        HermesError::Tool(_) => crate::server::error_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Cron scheduler executor is unavailable",
+        ),
+        HermesError::Conflict(_) => crate::server::error_response(StatusCode::CONFLICT, "Conflict"),
+        HermesError::Timeout(_) => crate::server::error_response(
+            StatusCode::GATEWAY_TIMEOUT,
+            "Cron job execution timed out",
+        ),
+        _ => store_failure(error),
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
@@ -835,11 +1077,15 @@ mod tests {
     use std::sync::Mutex;
 
     use async_trait::async_trait;
+    use axum::Router;
+    use axum::extract::Path as AxumPath;
     use axum::http::StatusCode;
+    use axum::routing::post;
     use chrono::{Duration, Utc};
     use hermes_core::{
-        GatewayConfig, HermesResult, Message, SessionId, SessionMetadata, TokenUsage,
+        GatewayConfig, HermesResult, Message, SecretScope, SessionId, SessionMetadata, TokenUsage,
     };
+    use hermes_cron::{CronScheduler, JobDispatchResult, JobExecutor, JobFuture, MissedRunPolicy};
     use hermes_security::PairingGate;
     use hermes_storage::{CronJobRecord, StateStore};
     use serde_json::{Value, json};
@@ -904,6 +1150,17 @@ mod tests {
             last_run_at: None,
             last_status: None,
             created_at: now,
+        }
+    }
+
+    struct SecretSummaryExecutor {
+        secret: String,
+    }
+
+    impl JobExecutor for SecretSummaryExecutor {
+        fn execute(&self, _job: CronJobRecord) -> JobFuture<'_> {
+            let summary = format!("completed with token {}", self.secret);
+            Box::pin(async move { Ok(JobDispatchResult { ok: true, summary }) })
         }
     }
 
@@ -984,6 +1241,16 @@ mod tests {
         bearer_token: Option<&str>,
         attach_home: bool,
     ) -> DashboardFixture {
+        dashboard_fixture_with_config(bearer_token, None, attach_home, GatewayConfig::default())
+            .await
+    }
+
+    async fn dashboard_fixture_with_config(
+        bearer_token: Option<&str>,
+        webhook_secret: Option<&str>,
+        attach_home: bool,
+        config: GatewayConfig,
+    ) -> DashboardFixture {
         let home = tempdir().unwrap();
         let store = Arc::new(StateStore::open_in_memory().unwrap());
         let session = test_session();
@@ -1000,9 +1267,10 @@ mod tests {
             Arc::clone(&pairing),
             TestRouterOptions {
                 bearer_token: bearer_token.map(|token| Zeroizing::new(token.to_owned())),
+                webhook_secret: webhook_secret.map(|secret| Zeroizing::new(secret.to_owned())),
                 store: Some(Arc::clone(&store)),
                 hermes_home: attach_home.then(|| home.path().to_path_buf()),
-                config: GatewayConfig::default(),
+                config,
                 ..TestRouterOptions::default()
             },
         )
@@ -1024,6 +1292,15 @@ mod tests {
 
     async fn dashboard_fixture() -> DashboardFixture {
         dashboard_fixture_with_options(Some("dashboard-token"), true).await
+    }
+
+    async fn spawn_router(router: Router) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        (format!("http://{address}"), server)
     }
 
     #[tokio::test]
@@ -1609,5 +1886,271 @@ mod tests {
                 .status(),
             StatusCode::NOT_FOUND
         );
+    }
+
+    #[tokio::test]
+    async fn dashboard_config_returns_sanitized_fields_without_secrets() {
+        let config = GatewayConfig {
+            bind: "127.0.0.1".to_owned(),
+            port: 9099,
+            enable_openai_api: true,
+            allow_from: vec!["telegram:private-user-id".to_owned()],
+            allow_admin_from: vec!["telegram:private-admin-id".to_owned()],
+            whatsapp_phone_number_id: Some("whatsapp-phone-id".to_owned()),
+            msgraph_tenant_id: Some("msgraph-tenant-id".to_owned()),
+        };
+        let fixture = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            Some("webhook-secret-value"),
+            true,
+            config,
+        )
+        .await;
+        let client = test_client();
+        let response = client
+            .get(format!("{}/api/config", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.text().await.unwrap();
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["bind"], "127.0.0.1");
+        assert_eq!(value["port"], 9099);
+        assert_eq!(value["allow_from_count"], 1);
+        assert_eq!(value["allow_admin_from_count"], 1);
+        assert!(value["whatsapp_configured"].as_bool().unwrap());
+        assert!(value["msgraph_configured"].as_bool().unwrap());
+        assert!(!value["managed_locked"].as_bool().unwrap());
+        assert_eq!(value["cron_max_concurrency"], 2);
+        assert_eq!(value.as_object().unwrap().len(), 12);
+        for forbidden in [
+            "dashboard-token",
+            "webhook-secret-value",
+            "telegram:private-user-id",
+            "telegram:private-admin-id",
+            "whatsapp-phone-id",
+            "msgraph-tenant-id",
+            "bearer_token",
+            "webhook_secret",
+        ] {
+            assert!(!body.contains(forbidden), "leaked {forbidden}");
+        }
+        assert!(!body.contains(fixture.home.path().to_str().unwrap()));
+
+        std::fs::write(fixture.home.path().join(".managed"), b"managed").unwrap();
+        let managed: Value = client
+            .get(format!("{}/api/config", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(managed["managed_locked"].as_bool().unwrap());
+
+        let no_home = dashboard_fixture_with_config(
+            Some("dashboard-token"),
+            None,
+            false,
+            GatewayConfig::default(),
+        )
+        .await;
+        let locked: Value = client
+            .get(format!("{}/api/config", no_home.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(locked["managed_locked"].as_bool().unwrap());
+    }
+
+    #[tokio::test]
+    async fn dashboard_memory_search_validates_query_respects_policy_and_scope() {
+        let fixture = dashboard_fixture().await;
+        fixture.store.set_memory_policy(true, 20);
+        let client = test_client();
+
+        for (scope, key, content) in [
+            ("user", "user-note", "hello user memory"),
+            ("agent", "agent-note", "hello agent memory"),
+        ] {
+            let response = client
+                .put(format!("{}/api/memory", fixture.base))
+                .bearer_auth("dashboard-token")
+                .json(&json!({ "scope": scope, "key": key, "content": content }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+
+        let all: Value = client
+            .get(format!("{}/api/memory/search", fixture.base))
+            .bearer_auth("dashboard-token")
+            .query(&[("q", "hello")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(all["count"], 2);
+        assert_eq!(all["entries"].as_array().unwrap().len(), 2);
+
+        let scoped: Value = client
+            .get(format!("{}/api/memory/search", fixture.base))
+            .bearer_auth("dashboard-token")
+            .query(&[("q", "hello"), ("scope", "user")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(scoped["count"], 1);
+        assert_eq!(scoped["entries"][0]["scope"], "user");
+
+        let limited: Value = client
+            .get(format!("{}/api/memory/search", fixture.base))
+            .bearer_auth("dashboard-token")
+            .query(&[("q", "hello"), ("limit", "1")])
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(limited["count"], 1);
+
+        let oversized = "x".repeat(MAX_MEMORY_QUERY_BYTES + 1);
+        let invalid_queries = vec![
+            vec![],
+            vec![("q", "")],
+            vec![("q", "   ")],
+            vec![("q", "bad\u{0007}query")],
+            vec![("q", "bad\u{200b}query")],
+            vec![("q", oversized.as_str())],
+            vec![("q", "hello"), ("scope", "bogus")],
+        ];
+        for query in invalid_queries {
+            let response = client
+                .get(format!("{}/api/memory/search", fixture.base))
+                .bearer_auth("dashboard-token")
+                .query(&query)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(
+                response.status(),
+                StatusCode::BAD_REQUEST,
+                "query={query:?}"
+            );
+        }
+
+        fixture.store.set_memory_policy(false, 20);
+        let disabled = client
+            .get(format!("{}/api/memory/search", fixture.base))
+            .bearer_auth("dashboard-token")
+            .query(&[("q", "hello")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(disabled.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn dashboard_job_run_checks_managed_lock_not_found_and_no_executor() {
+        let fixture = dashboard_fixture().await;
+        let client = test_client();
+
+        let missing_content_type = client
+            .post(format!("{}/api/jobs/dashboard-job/run", fixture.base))
+            .bearer_auth("dashboard-token")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            missing_content_type.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE
+        );
+
+        let no_executor = client
+            .post(format!("{}/api/jobs/dashboard-job/run", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(no_executor.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        std::fs::write(fixture.home.path().join(".managed"), b"managed").unwrap();
+        let managed = client
+            .post(format!("{}/api/jobs/dashboard-job/run", fixture.base))
+            .bearer_auth("dashboard-token")
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(managed.status(), StatusCode::CONFLICT);
+
+        let secret = "gateway-bearer-secret-value";
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let cron = Arc::new(
+            CronScheduler::new(Arc::clone(&store), 2, MissedRunPolicy::RunOnce)
+                .unwrap()
+                .with_executor(Arc::new(SecretSummaryExecutor {
+                    secret: secret.to_owned(),
+                })),
+        );
+        let mut secret_scope = SecretScope::in_memory();
+        secret_scope
+            .set("HERMES_GATEWAY_BEARER_TOKEN", secret)
+            .unwrap();
+        let secret_scope = Arc::new(secret_scope);
+        let router = Router::new().route(
+            "/api/jobs/{id}/run",
+            post({
+                let cron = Arc::clone(&cron);
+                let secret_scope = Arc::clone(&secret_scope);
+                move |AxumPath(id): AxumPath<String>| {
+                    let cron = Arc::clone(&cron);
+                    let secret_scope = Arc::clone(&secret_scope);
+                    async move {
+                        run_job_now_response(cron.as_ref(), &id, Some(secret_scope.as_ref())).await
+                    }
+                }
+            }),
+        );
+        let (base, server) = spawn_router(router).await;
+
+        let missing = client
+            .post(format!("{base}/api/jobs/unknown-job/run"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+        store.upsert_cron_job(&test_job()).unwrap();
+        let response = client
+            .post(format!("{base}/api/jobs/dashboard-job/run"))
+            .json(&json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = response.text().await.unwrap();
+        assert!(!body.contains(secret));
+        let value: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(value["run"]["job_id"], "dashboard-job");
+        assert_eq!(value["run"]["status"], "success");
+        assert_eq!(value["run"]["summary"], "completed with token [REDACTED]");
+        server.abort();
     }
 }

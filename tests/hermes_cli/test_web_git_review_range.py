@@ -99,3 +99,36 @@ def test_a_chosen_base_resolves_to_its_merge_base_and_never_falls_back(repo):
     _git(repo, "checkout", "-q", "--orphan", "unrelated")
     _git(repo, "commit", "-qm", "unrelated root", "--allow-empty")
     assert web_git.review_resolve_target(str(repo), "feature", "mergeBase") == {"error": "unrelated"}
+
+
+def _stored_objects(repo: Path) -> list[str]:
+    return sorted(_git(repo, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split())
+
+
+def test_a_snapshot_keeps_its_objects_out_of_the_repository_store_and_never_stages_secrets(repo, monkeypatch):
+    # A clean/smudge filter stands in for git-crypt: the repository stores the reversed text.
+    _git(repo, "config", "filter.crypt.clean", "rev")
+    _git(repo, "config", "filter.crypt.smudge", "rev")
+    (repo / ".gitattributes").write_text("vault.txt filter=crypt\n", encoding="utf-8")
+    (repo / "vault.txt").write_text("vault original\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "vault")
+    before = _stored_objects(repo)
+
+    start = web_git.review_snapshot(str(repo))
+    (repo / "vault.txt").write_text("VAULT-PLAINTEXT\n", encoding="utf-8")
+    (repo / ".env").write_text("API_KEY=ENV-SECRET\n", encoding="utf-8")
+    (repo / "notes.py").write_text("draft\n", encoding="utf-8")
+    end = web_git.review_snapshot(str(repo))
+
+    assert start and end
+    assert _stored_objects(repo) == before, "the repository object store is untouched"
+    spec = f"{start['tree']}..{end['tree']}"
+    assert _paths(web_git.review_list(str(repo), "range", spec)) == ["notes.py"]
+    assert "+draft" in web_git.review_diff(str(repo), "notes.py", "range", spec, False)
+
+    # An attribute enumeration that fails skips the snapshot instead of staging blind.
+    real = web_git._git
+    monkeypatch.setattr(web_git, "_git", lambda cwd, args, **kw: (1, "", "x") if args[0] == "check-attr"
+                        else real(cwd, args, **kw))
+    assert web_git.review_snapshot(str(repo)) is None

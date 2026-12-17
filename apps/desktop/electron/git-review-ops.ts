@@ -19,6 +19,7 @@ import {
   REPO_PROGRAM_GIT_CONFIG_UNSAFE,
   repoProgramEnv
 } from './git-repo-programs'
+import { boundStores, type GitRun, repoObjects, reviewStore, snapshotPaths, storeReadEnv } from './git-review-store'
 import { resolveRequestedPathForIpc } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
@@ -129,12 +130,14 @@ function gitFor(cwd, gitBin) {
 // Git for an automatic read (status, diff, log of whatever project is open), with the repository's
 // filter drivers, configured hooks and hooks directory pinned off. Null when the repository's program
 // names cannot be discovered: the caller treats that like a folder git cannot read.
-async function readGitFor(cwd, gitBin) {
-  const env = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
+async function readGitFor(cwd, gitBin, extra: NodeJS.ProcessEnv = {}) {
+  const programs = await repoProgramEnv(cwd, gitBin || 'git', simpleGitHostEnv(process.env, gitBin || 'git'), READ_GIT_CONFIG)
 
-  if (!env) {
+  if (!programs) {
     return null
   }
+
+  const env = { ...programs, ...extra }
 
   const pinned = Object.keys(env).filter(isGuardedGitEnvKey)
 
@@ -381,7 +384,7 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
 
   try {
     if (ends) {
-      return await rangeList(git, cwd, ends)
+      return await rangeList((await rangeReadGit(cwd, gitBin, read)).git, cwd, ends)
     }
 
     if (scope === 'branch' || scope === 'lastTurn') {
@@ -498,7 +501,10 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
   }
 
   if (scope === 'range') {
-    return safe([...rangeEnds(baseRef), '--', filePath])
+    const ends = rangeEnds(baseRef)
+    const ranged = await rangeReadGit(cwd, gitBin, read)
+
+    return ranged.git.diff([...NO_DRIVER_DIFF_FLAGS, ...ends, '--', filePath]).catch(() => '')
   }
 
   if (staged) {
@@ -631,11 +637,6 @@ async function reviewRevParse(repoPath, ref, gitBin) {
 // A full object id (SHA-1 or SHA-256). A range names both ends by id, so a moved
 // branch or a later commit can never change what a pinned comparison shows.
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
-// A snapshot copies untracked files into the object store; past these bounds it
-// is skipped (that turn reads as unavailable) rather than writing a dataset or a
-// dependency tree.
-const SNAPSHOT_UNTRACKED_CAP = 2_000
-const SNAPSHOT_FILE_MAX_BYTES = 10 * 1024 * 1024
 const TARGET_MODES = new Set(['commit', 'mergeBase'])
 let snapshotSeq = 0
 
@@ -648,6 +649,18 @@ function rangeEnds(spec: unknown): [string, string] {
   }
 
   return [base, head]
+}
+
+// A pinned range reads its snapshot trees through the repository's private
+// store (as an alternate: never written). No store → the plain read, where a
+// snapshot id then reads as missing.
+async function rangeReadGit(cwd: string, gitBin, read: { env: NodeJS.ProcessEnv; git: ReturnType<typeof simpleGitFor> }) {
+  const run: GitRun = (args, at) =>
+    execGit(gitBin || 'git', readGitArgs(args), { cwd: at, env: read.env, timeoutMs: 30_000 })
+
+  const extra = await storeReadEnv(run, cwd).catch(() => ({}))
+
+  return Object.keys(extra).length > 0 ? ((await readGitFor(cwd, gitBin, extra)) ?? read) : read
 }
 
 /** Every id still names a tree-ish here (a pruned snapshot or a foreign id does not). */
@@ -687,35 +700,12 @@ async function rangeList(git, cwd, [base, head]: [string, string]) {
   return { files, base }
 }
 
-/** Pathspecs keeping oversized untracked files out of a snapshot; null when there are too many
- *  untracked files to snapshot at all. */
-async function snapshotExcludes(root: string, untracked: string[]): Promise<null | string[]> {
-  if (untracked.length > SNAPSHOT_UNTRACKED_CAP) {
-    return null
-  }
-
-  const big: string[] = []
-
-  for (const rel of untracked) {
-    const size = await fs.stat(path.join(root, rel)).then(
-      stat => stat.size,
-      () => 0
-    )
-
-    if (size > SNAPSHOT_FILE_MAX_BYTES) {
-      big.push(`:(exclude,literal)${rel}`)
-    }
-  }
-
-  return big
-}
-
 // Name the working tree as it is now (tracked + untracked, .gitignore honoured)
-// without touching the user's index, refs or files: a private copy of the index
-// under the git dir stages it and `write-tree` returns the tree id. Nothing
-// references the tree, so git's own gc prunes it on its schedule and a range over
-// it then reads as unavailable. Runs at turn edges (not on a user action), so it
-// takes the automatic-read env: the repository's filters and hooks stay off.
+// without touching the user's index, refs, files or object store: a private
+// index copy stages the changed paths into this repository's private store
+// (git-review-store.ts) and `write-tree` returns the tree id. Runs at turn edges
+// (not on a user action), so it takes the automatic-read env: the repository's
+// filters and hooks stay off, which is why filter-managed files are never restaged.
 async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | string; tree: string }> {
   if (gitBin === null) {
     return null
@@ -737,53 +727,73 @@ async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | s
 
   const bin = gitBin || 'git'
 
-  const run = (args: string[], at: string, extra: NodeJS.ProcessEnv = {}) =>
+  const run: GitRun = (args, at, extra = {}) =>
     execGit(bin, readGitArgs(args), { cwd: at, env: { ...read.env, ...extra }, timeoutMs: 30_000 })
 
-  const root = (await run(['rev-parse', '--show-toplevel'], cwd)).stdout.trim()
-  const index = root
-    ? (await run(['rev-parse', '--path-format=absolute', '--git-path', 'index'], root)).stdout.trim()
-    : ''
-
-  if (!root || !index) {
-    return null
-  }
-
-  const listed = await run(['ls-files', '--others', '--exclude-standard', '-z'], root)
-  const excludes = listed.code === 0 ? await snapshotExcludes(root, listed.stdout.split('\0').filter(Boolean)) : null
-
-  if (!excludes) {
-    return null
-  }
-
-  const scratch = `${index}.hermes-review-${process.pid}-${(snapshotSeq += 1)}`
-
   try {
-    await fs.copyFile(index, scratch).catch(error => {
-      // An unborn repository has no index yet; the private one starts empty.
-      if (error?.code !== 'ENOENT') {
-        throw error
+    const root = (await run(['rev-parse', '--show-toplevel'], cwd)).stdout.trim()
+
+    const index = root
+      ? (await run(['rev-parse', '--path-format=absolute', '--git-path', 'index'], root)).stdout.trim()
+      : ''
+
+    const objects = index ? await repoObjects(run, root) : null
+    const paths = objects ? await snapshotPaths(run, root) : null
+    const store = objects && paths ? await reviewStore(objects, true) : null
+
+    if (!objects || !paths || !store) {
+      return null
+    }
+
+    await boundStores(store)
+
+    const tag = `${process.pid}-${(snapshotSeq += 1)}`
+    const scratch = path.join(store, `index-${tag}`)
+    const spec = path.join(store, `paths-${tag}`)
+
+    const env = {
+      GIT_ALTERNATE_OBJECT_DIRECTORIES: objects,
+      GIT_INDEX_FILE: scratch,
+      GIT_OBJECT_DIRECTORY: path.join(store, 'objects')
+    }
+
+    // A split or untracked-cache index would write its side files into the real git dir.
+    const pins = ['-c', 'core.splitIndex=false', '-c', 'core.untrackedCache=false']
+
+    try {
+      await fs.copyFile(index, scratch).catch(error => {
+        // An unborn repository has no index yet; the private one starts empty.
+        if (error?.code !== 'ENOENT') {
+          throw error
+        }
+      })
+
+      if (paths.length > 0) {
+        await fs.writeFile(spec, paths.map(rel => `:(top,literal)${rel}\0`).join(''), { mode: 0o600 })
+
+        const added = await run([...pins, 'add', '-A', `--pathspec-from-file=${spec}`, '--pathspec-file-nul'], root, env)
+
+        if (added.code !== 0) {
+          return null
+        }
       }
-    })
 
-    if ((await run(['add', '-A', '--', ':/', ...excludes], root, { GIT_INDEX_FILE: scratch })).code !== 0) {
-      return null
+      const written = await run([...pins, 'write-tree'], root, env)
+      const tree = written.stdout.trim()
+
+      if (written.code !== 0 || !OBJECT_ID.test(tree)) {
+        return null
+      }
+
+      const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD'], root)
+
+      return { head: head.code === 0 ? head.stdout.trim() || null : null, tree }
+    } finally {
+      await fs.rm(scratch, { force: true }).catch(() => undefined)
+      await fs.rm(spec, { force: true }).catch(() => undefined)
     }
-
-    const written = await run(['write-tree'], root, { GIT_INDEX_FILE: scratch })
-    const tree = written.stdout.trim()
-
-    if (written.code !== 0 || !OBJECT_ID.test(tree)) {
-      return null
-    }
-
-    const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD'], root)
-
-    return { head: head.code === 0 ? head.stdout.trim() || null : null, tree }
   } catch {
     return null
-  } finally {
-    await fs.rm(scratch, { force: true }).catch(() => undefined)
   }
 }
 

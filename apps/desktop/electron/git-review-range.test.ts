@@ -132,3 +132,36 @@ test('a chosen base resolves to its real merge base, discloses a move, and never
   git('commit', '-qm', 'unrelated root', '--allow-empty')
   assert.deepEqual(await reviewResolveTarget(root, 'feature', 'mergeBase', 'git'), { error: 'unrelated' })
 })
+
+// Every object id the repository's own store holds (loose and packed).
+const storedObjects = (git: (...args: string[]) => string) =>
+  git('cat-file', '--batch-all-objects', '--batch-check=%(objectname)').split('\n').sort()
+
+test('a snapshot keeps its objects out of the repository store and never stages secrets or filtered files', async () => {
+  const { git, root, write } = makeRepo()
+
+  // A clean/smudge filter stands in for git-crypt: the repository stores the reversed text.
+  git('config', 'filter.crypt.clean', 'rev')
+  git('config', 'filter.crypt.smudge', 'rev')
+  write('.gitattributes', 'vault.txt filter=crypt\n')
+  write('vault.txt', 'vault original\n')
+  git('add', '-A')
+  git('commit', '-qm', 'vault')
+  const before = storedObjects(git)
+
+  const start = await reviewSnapshot(root, 'git')
+  write('vault.txt', 'VAULT-PLAINTEXT\n')
+  write('.env', 'API_KEY=ENV-SECRET\n')
+  write('notes.py', 'draft\n')
+  const end = await reviewSnapshot(root, 'git')
+
+  assert.ok(start && end)
+  assert.deepEqual(storedObjects(git), before, 'the repository object store is untouched')
+
+  const spec = `${start.tree}..${end.tree}`
+
+  assert.deepEqual(paths(await reviewList(root, 'range', spec, 'git')), ['notes.py'])
+  assert.match(await reviewDiff(root, 'notes.py', 'range', spec, false, 'git'), /\+draft/)
+  assert.equal(await reviewDiff(root, 'vault.txt', 'range', spec, false, 'git'), '')
+  assert.equal(await reviewDiff(root, '.env', 'range', spec, false, 'git'), '')
+})

@@ -331,8 +331,11 @@ def read_core_base_closure(
 
 # A package's ``sdist = { ... }`` line and ``wheels = [ ... ]`` block, as uv writes them: one
 # inline table per line, the block's entries indented and its ``]`` at column 0. They are ~90% of
-# uv.lock's bytes and the closure walk reads none of them.
-_LOCK_ARTIFACTS = re.compile(r"^sdist = \{[^\n]*\}\n|^wheels = \[\n(?:[ \t][^\n]*\n)*\]\n", re.MULTILINE)
+# uv.lock's bytes and the closure walk reads none of them. Every entry starts with the artifact's
+# location, so an extra or dependency group named ``wheels`` (entries ``{ name = ... }``) stays.
+_LOCK_ARTIFACTS = re.compile(
+    r"^sdist = \{ (?:url|path|filename) = [^\n]*\}\n"
+    r"|^wheels = \[\n(?:[ \t]+\{ (?:url|path|filename) = [^\n]*\n)+\]\n", re.MULTILINE)
 
 
 def _load_lock_graph(text: str) -> dict:

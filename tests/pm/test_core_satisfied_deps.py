@@ -1246,21 +1246,43 @@ def test_unreadable_core_extras_keep_optional_dependencies_conservative(tmp_path
     assert any("[project.optional-dependencies]" in reason for reason in assessment.reasons)
 
 
-def test_the_lock_graph_is_the_full_lock_without_its_artifact_entries():
-    """The launch's closure walk parses uv.lock without its sdist/wheel entries, the bulk of its bytes:
-    everything else must read exactly as a full parse does."""
+def _full_lock_minus_artifacts(text):
     import tomllib
 
-    from pm.plugin_declarations import _load_lock_graph
-
-    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8-sig")
     full = tomllib.loads(text)
     stripped = 0
     for package in full["package"]:
         for key in ("sdist", "wheels"):
             stripped += package.pop(key, None) is not None
+    return full, stripped
+
+
+def test_the_lock_graph_is_the_full_lock_without_its_artifact_entries():
+    """The launch's closure walk parses uv.lock without its sdist/wheel entries, the bulk of its bytes:
+    everything else must read exactly as a full parse does."""
+    from pm.plugin_declarations import _load_lock_graph
+
+    text = (REPO_ROOT / "uv.lock").read_text(encoding="utf-8-sig")
+    full, stripped = _full_lock_minus_artifacts(text)
     assert stripped, "the lock carries artifact entries"
     assert _load_lock_graph(text) == full
+
+
+@pytest.mark.parametrize("table", ["optional-dependencies", "dev-dependencies"])
+@pytest.mark.parametrize("name", ["wheels", "sdist"])
+def test_an_extra_or_group_named_like_an_artifact_table_stays_in_the_lock_graph(table, name):
+    from pm.plugin_declarations import _load_lock_graph
+
+    text = (
+        '[[package]]\nname = "a"\nversion = "1"\nsource = { registry = "https://pypi.org/simple" }\n'
+        'sdist = { url = "https://x/a-1.tar.gz", hash = "sha256:00", size = 1 }\n'
+        'wheels = [\n    { url = "https://x/a-1-py3-none-any.whl", hash = "sha256:01", size = 1 },\n]\n\n'
+        f'[package.{table}]\n{name} = [\n    {{ name = "b" }},\n    {{ name = "c", marker = "sys_platform == \'linux\'" }},\n]\n'
+    )
+    full, stripped = _full_lock_minus_artifacts(text)
+    assert stripped == 2
+    assert _load_lock_graph(text) == full
+    assert [dep["name"] for dep in full["package"][0][table][name]] == ["b", "c"]
 
 
 def test_marker_environment_of_this_interpreter_needs_no_child(monkeypatch):

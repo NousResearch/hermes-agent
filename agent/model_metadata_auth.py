@@ -18,7 +18,7 @@ import logging
 import sys
 import time
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Optional
 
 from agent.cache_bounds import evict_oldest
 from agent.command_token_source import materialize_probe_api_key
@@ -137,6 +137,26 @@ def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:
     """``endpoint_memo_key`` for the auth a probe of *normalized* sends; configured headers get their own slot."""
-    url, slot = endpoint_memo_key(normalized, api_key)
     headers = _resolve(normalized)[1] if normalized else {}
+    return _memo_key_with_headers(normalized, api_key, headers)
+
+
+def _memo_key_with_headers(normalized: str, api_key: object, headers: dict[str, str]) -> tuple[str, str]:
+    url, slot = endpoint_memo_key(normalized, api_key)
     return (url, f"{slot}|h:{fingerprint_secret_value(repr(sorted(headers.items())))}") if headers else (url, slot)
+
+
+def resolved_probe_memo_key(normalized: str, *, allow_expired: bool = False) -> Optional[tuple[str, str]]:
+    """The ``(url, auth slot)`` a foreground probe of *normalized* would memo under, from the
+    in-memory resolution memo ONLY (a capability read never touches the config backend). ``None``
+    while unresolved — unresolved is not keyless, so the caller reads nothing and queues the warm.
+    With *allow_expired*, the last positively resolved account's slot answers past the TTL while
+    its catalog memo is itself fresh (the caller's TTL check governs); the positively new
+    resolution always wins. The keyless slot answers only when resolution positively says the
+    route carries no key, or a live credential source owns the endpoint and probes keyless beside
+    any saved key (:func:`probe_api_key`'s account)."""
+    hit = _resolved.get((str(get_hermes_home()), normalized.strip().rstrip("/")))
+    if hit is None or (not allow_expired and time.monotonic() - hit[0] >= _TTL_SECONDS):
+        return None
+    slot = "" if _live_credential_source_serves(normalized) else (hit[2] or "")
+    return _memo_key_with_headers(normalized, slot, hit[3])

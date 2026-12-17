@@ -24,6 +24,7 @@ from agent.model_metadata_cache import (
 from agent.context_default_record import mark_context_defaulted, mark_context_unconfirmed, records_context_defaults
 from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_context
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
+from agent.model_metadata_reasoning import advertised_reasoning_efforts
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
 from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
@@ -927,8 +928,10 @@ def fetch_model_metadata(force_refresh: bool = False) -> dict[str, dict[str, Any
 
 
 def _endpoint_model_entry(model: dict[str, Any], model_id: str, context_length: Optional[int]) -> dict[str, Any]:
-    """Cache entry for one ``/models`` item; optional keys are set only when known."""
-    optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)), ("pricing", _extract_pricing(model) or None))
+    """Cache entry for one ``/models`` item; optional keys are set only when known.
+    ``reasoning_efforts`` is the OpenRouter-shaped ``reasoning.supported_efforts`` the entry itself
+    publishes, absent when it publishes none."""
+    optional = (("context_length", context_length), ("max_completion_tokens", _extract_first_int(model, _MAX_COMPLETION_KEYS)), ("pricing", _extract_pricing(model) or None), ("reasoning_efforts", advertised_reasoning_efforts(model)))
     return {"name": model.get("name", model_id), **{k: v for k, v in optional if v is not None}}
 
 

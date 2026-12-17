@@ -1,0 +1,248 @@
+/**
+ * ```explainer — an interactive code explanation (request trace) the agent
+ * authors as JSON and the Desktop renders with its own safe, in-app React
+ * renderer: no iframe, no script, no network, no plugin.
+ *
+ * The spec is deliberately small. A `renderer` this build does not ship (an
+ * Atlas / GenUI style name, a typo) never triggers an install or a fetch: it
+ * degrades to the readable outline, which is also what the source view and
+ * the copy action produce.
+ *
+ * Pure module: parsing, the failure-path walk, and the outline are all here
+ * so the inline embed, the rail view and the tests share one reading.
+ */
+
+export type ExplainerPlacement = 'inline' | 'panel'
+
+/** Renderers this build draws natively. Anything else → outline fallback. */
+export const EXPLAINER_RENDERERS: ReadonlySet<string> = new Set(['trace', 'outline'])
+
+export interface ExplainerSample {
+  label: string
+  value: string
+}
+
+export interface ExplainerSource {
+  label: string
+  line?: number
+  path: string
+}
+
+export interface ExplainerStep {
+  detail: string
+  failure?: { detail: string; label: string }
+  from: string
+  label: string
+  /** Index into `sources`, when the step names where it happens. */
+  source?: number
+  to: string
+}
+
+export interface ExplainerSpec {
+  placement: ExplainerPlacement
+  /** The renderer the agent asked for, verbatim (lower-cased). */
+  renderer: string
+  samples: ExplainerSample[]
+  sources: ExplainerSource[]
+  steps: ExplainerStep[]
+  title: string
+}
+
+const MAX_STEPS = 40
+const MAX_ITEMS = 12
+const MAX_TEXT = 400
+const MAX_SAMPLE = 2000
+
+function text(value: unknown, max = MAX_TEXT): string {
+  return typeof value === 'string' ? value.trim().slice(0, max) : ''
+}
+
+function record(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+function list(value: unknown, max: number): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(record).filter((r): r is Record<string, unknown> => r !== null).slice(0, max) : []
+}
+
+function parseSource(raw: Record<string, unknown>): ExplainerSource | null {
+  const path = text(raw.path)
+
+  if (!path) {
+    return null
+  }
+
+  const line = typeof raw.line === 'number' && Number.isInteger(raw.line) && raw.line > 0 ? raw.line : undefined
+
+  return { label: text(raw.label) || path, line, path }
+}
+
+function parseStep(raw: Record<string, unknown>, sourceCount: number): ExplainerStep | null {
+  const label = text(raw.label)
+
+  if (!label) {
+    return null
+  }
+
+  const failureRaw = record(raw.failure)
+  const failureLabel = failureRaw ? text(failureRaw.label) : ''
+  const source = typeof raw.source === 'number' && raw.source >= 0 && raw.source < sourceCount ? raw.source : undefined
+
+  return {
+    detail: text(raw.detail),
+    failure: failureRaw && failureLabel ? { detail: text(failureRaw.detail), label: failureLabel } : undefined,
+    from: text(raw.from, 60),
+    label,
+    source,
+    to: text(raw.to, 60)
+  }
+}
+
+/** Parse an ```explainer fence body. Null when it is not (yet) a usable spec —
+ *  mid-stream JSON prefixes included, so callers keep the plain code block. */
+export function parseExplainer(code: string | undefined): ExplainerSpec | null {
+  let raw: unknown
+
+  try {
+    raw = JSON.parse((code ?? '').trim())
+  } catch {
+    return null
+  }
+
+  const root = record(raw)
+
+  if (!root) {
+    return null
+  }
+
+  const sources = list(root.sources, MAX_ITEMS)
+    .map(parseSource)
+    .filter((s): s is ExplainerSource => s !== null)
+
+  const steps = list(root.steps, MAX_STEPS)
+    .map(step => parseStep(step, sources.length))
+    .filter((s): s is ExplainerStep => s !== null)
+
+  if (steps.length === 0) {
+    return null
+  }
+
+  const samples = list(root.samples, MAX_ITEMS)
+    .map(sample => ({ label: text(sample.label, 80), value: text(sample.value, MAX_SAMPLE) }))
+    .filter(sample => sample.value)
+
+  return {
+    placement: root.placement === 'panel' ? 'panel' : 'inline',
+    renderer: (text(root.renderer, 40) || 'trace').toLowerCase(),
+    samples,
+    sources,
+    steps,
+    title: text(root.title, 120)
+  }
+}
+
+export function isSupportedExplainerRenderer(spec: Pick<ExplainerSpec, 'renderer'>): boolean {
+  return EXPLAINER_RENDERERS.has(spec.renderer)
+}
+
+export type TraceStepState = 'done' | 'current' | 'pending' | 'failed' | 'skipped'
+
+/** Index of the step where the failure path diverges, or -1 when no step
+ *  declares one (the failure toggle is then hidden). */
+export function failureIndex(spec: Pick<ExplainerSpec, 'steps'>): number {
+  return spec.steps.findIndex(step => step.failure)
+}
+
+/**
+ * State of every step at cursor `at` (0-based, the step being shown). With
+ * `failing`, the walk stops at the first failing step: it shows as `failed`
+ * and every later step as `skipped`, all computed locally.
+ */
+export function traceStates(spec: Pick<ExplainerSpec, 'steps'>, at: number, failing: boolean): TraceStepState[] {
+  const stop = failing ? failureIndex(spec) : -1
+  const last = stop === -1 ? spec.steps.length - 1 : stop
+  const cursor = Math.max(0, Math.min(at, last))
+
+  return spec.steps.map((_, index) => {
+    if (stop !== -1 && index > stop) {
+      return 'skipped'
+    }
+
+    if (index < cursor) {
+      return 'done'
+    }
+
+    if (index === cursor) {
+      return stop === index ? 'failed' : 'current'
+    }
+
+    return 'pending'
+  })
+}
+
+/** Last reachable cursor on the current path. */
+export function traceLastIndex(spec: Pick<ExplainerSpec, 'steps'>, failing: boolean): number {
+  const stop = failing ? failureIndex(spec) : -1
+
+  return stop === -1 ? spec.steps.length - 1 : stop
+}
+
+export function sourceRef(source: ExplainerSource): string {
+  return source.line ? `${source.path}:${source.line}` : source.path
+}
+
+/** Readable plain-text outline: the fallback for unsupported renderers, the
+ *  rail's source view, and the copy payload. */
+export function explainerOutline(spec: ExplainerSpec, labels: { failure: string; sample: string; sources: string }): string {
+  const lines: string[] = []
+
+  if (spec.title) {
+    lines.push(spec.title, '')
+  }
+
+  for (const sample of spec.samples) {
+    lines.push(`${labels.sample}${sample.label ? ` (${sample.label})` : ''}: ${sample.value}`)
+  }
+
+  if (spec.samples.length > 0) {
+    lines.push('')
+  }
+
+  spec.steps.forEach((step, index) => {
+    const route = step.from || step.to ? `${step.from || '?'} → ${step.to || '?'}: ` : ''
+    const where = step.source === undefined ? '' : ` [${sourceRef(spec.sources[step.source]!)}]`
+    lines.push(`${index + 1}. ${route}${step.label}${step.detail ? ` — ${step.detail}` : ''}${where}`)
+
+    if (step.failure) {
+      lines.push(`   ✗ ${labels.failure}: ${step.failure.label}${step.failure.detail ? ` — ${step.failure.detail}` : ''}`)
+    }
+  })
+
+  if (spec.sources.length > 0) {
+    lines.push('', `${labels.sources}:`)
+
+    for (const source of spec.sources) {
+      lines.push(`- ${source.label === source.path ? sourceRef(source) : `${source.label} (${sourceRef(source)})`}`)
+    }
+  }
+
+  return lines.join('\n')
+}
+
+/**
+ * The format contract the composer shortcut appends to the user's request, so
+ * the model learns the fence only when the user asks for it (no always-on
+ * prompt growth). Kept in English: it is a machine contract, the user's own
+ * request text above it is localized.
+ */
+export function explainerRequestFormat(placement: ExplainerPlacement): string {
+  return [
+    'Answer with one ```explainer fenced block containing JSON (no HTML, no scripts, no external URLs):',
+    `{"title": "...", "renderer": "trace", "placement": "${placement}",`,
+    ' "samples": [{"label": "sample request", "value": "..."}],',
+    ' "sources": [{"path": "relative/or/absolute/file", "line": 42, "label": "handler"}],',
+    ' "steps": [{"from": "Client", "to": "API", "label": "POST /login", "detail": "...", "source": 0,',
+    '   "failure": {"label": "401 Unauthorized", "detail": "what happens when this step fails"}}]}',
+    'Use real files from this workspace for sources, label every sample input as a sample, and give at least one step a failure branch.'
+  ].join('\n')
+}

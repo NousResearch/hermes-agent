@@ -1,3 +1,4 @@
+import { parseExplainer } from '@/lib/code-explainer'
 import { isLikelyProseCodeBlock, sanitizeLanguageTag } from '@/lib/markdown-code'
 
 /**
@@ -9,7 +10,7 @@ import { isLikelyProseCodeBlock, sanitizeLanguageTag } from '@/lib/markdown-code
  * everything here is a bounded regex scan or a line count. No store access.
  */
 
-export type ArtifactKind = 'code' | 'html' | 'svg'
+export type ArtifactKind = 'code' | 'explainer' | 'html' | 'svg'
 
 export interface ArtifactDetection {
   kind: ArtifactKind
@@ -143,6 +144,18 @@ export function detectArtifact(language: string | undefined, code: string | unde
     return null
   }
 
+  if (clean === 'explainer') {
+    // An interactive code explainer the user asked to open in the side panel
+    // becomes a rail artifact; `inline` (the default) stays a transcript embed
+    // through the rich-fence registry. Unparseable/partial JSON stays inline,
+    // where the embed falls back to the plain code block.
+    const spec = parseExplainer(trimmed)
+
+    return spec?.placement === 'panel'
+      ? { kind: 'explainer', language: clean, title: spec.title || 'Explainer' }
+      : null
+  }
+
   if (NON_ARTIFACT_LANGUAGES.has(clean)) {
     return null
   }
@@ -230,7 +243,14 @@ export function artifactDownloadName(kind: ArtifactKind, language: string, title
     return base
   }
 
-  const ext = kind === 'html' ? '.html' : kind === 'svg' ? '.svg' : DOWNLOAD_EXTENSION_BY_LANGUAGE[language] || '.txt'
+  const ext =
+    kind === 'html'
+      ? '.html'
+      : kind === 'svg'
+        ? '.svg'
+        : kind === 'explainer'
+          ? '.json'
+          : DOWNLOAD_EXTENSION_BY_LANGUAGE[language] || '.txt'
 
   return `${base}${ext}`
 }

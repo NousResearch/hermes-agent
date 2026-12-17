@@ -17,7 +17,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
-from agent.retry_utils import reset_delay_from_message
+from agent.provider_error_resets import body_reset
+from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
 
 logger = logging.getLogger(__name__)
 
@@ -1726,16 +1727,11 @@ def _has_usage_limit_transient_signal(error_msg: str, body: dict, response_heade
 def _rate_limit_reset_seconds(error_msg: str, body: dict, response_headers) -> Optional[float]:
     """Seconds until a 429's window reopens, from the body's reset fields, ``Retry-After`` or the
     message grammar (``retry after Ns`` / ``resets in 4hr``); None when the response names none."""
-    from agent.retry_utils import parse_retry_after_seconds, reset_delay_from_message
     for payload in (p for p in (body, _error_obj(body)) if isinstance(p, dict)):
-        for name in _RESET_FIELDS:
-            value = payload.get(name)
-            if value in (None, ""):
-                continue
-            if name.endswith("_at") and isinstance(value, (int, float)):
-                return max(0.0, float(value) - time.time())
-            if (seconds := parse_retry_after_seconds(value)) is not None:
-                return seconds
+        if (reset := body_reset(payload)) is not None:
+            return reset[1]
+        if (seconds := parse_retry_after_seconds(payload.get("retry_after"))) is not None:
+            return seconds
     if (seconds := parse_retry_after_seconds(response_headers)) is not None:
         return seconds
     return reset_delay_from_message(error_msg)

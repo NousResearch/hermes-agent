@@ -1,6 +1,7 @@
 import { renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { checkDispatch } from '@/api/dispatch-signal'
 import { en } from '@/i18n/en'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection } from '@/store/session'
@@ -11,7 +12,7 @@ import { useSlashCommand } from './slash'
 // Synthetic: the created chat's owner is Alice while the ambient socket is Bob's.
 const fixture = vi.hoisted(() => ({
   created: 'rt-created',
-  routed: [] as { method: string; owner: unknown; params?: Record<string, unknown> }[],
+  routed: [] as { method: string; owner: unknown; params?: Record<string, unknown>; signal?: AbortSignal }[],
   replies: {} as Record<string, unknown>
 }))
 
@@ -23,8 +24,15 @@ vi.mock('@/store/session-states', async original => ({
 
 vi.mock('@/store/session-request-router', async original => ({
   ...(await original<Record<string, unknown>>()),
-  requestForSessionProfile: async (owner: unknown, _ambient: unknown, method: string, params?: Record<string, unknown>) => {
-    fixture.routed.push({ method, owner, params })
+  requestForSessionProfile: async (
+    owner: unknown,
+    _ambient: unknown,
+    method: string,
+    params?: Record<string, unknown>,
+    _timeoutMs?: number,
+    signal?: AbortSignal
+  ) => {
+    fixture.routed.push({ method, owner, params, signal })
 
     return fixture.replies[method] ?? {}
   }
@@ -102,6 +110,23 @@ describe('confirmed slash submit', () => {
     expect(options.destination.source).toEqual({ connectionId: 'conn-alice', profile: 'alice' })
     // Submit owns the settle from here (its admission callback).
     expect(settle).not.toHaveBeenCalled()
+  })
+
+  it('routes command.learn_prompt to its owner with a dispatch signal that refuses once settled', async () => {
+    fixture.replies['command.learn_prompt'] = { message: 'LEARN PROMPT', type: 'send' }
+    let settled = false
+    const { confirmed, run } = setup()
+    Object.assign(confirmed, { isSettled: () => settled })
+
+    await run('/learn the repo')
+
+    const [learn] = fixture.routed
+    expect(learn).toMatchObject({ method: 'command.learn_prompt', owner: { connectionId: 'conn-alice', profile: 'alice' } })
+    expect(learn!.signal).toBeInstanceOf(AbortSignal)
+    expect(() => checkDispatch(learn!.signal)).not.toThrow()
+    settled = true
+    expect(() => checkDispatch(learn!.signal)).toThrow(expect.objectContaining({ name: 'AbortError' }))
+    expect(learn!.signal!.aborted).toBe(false)
   })
 
   it.each([

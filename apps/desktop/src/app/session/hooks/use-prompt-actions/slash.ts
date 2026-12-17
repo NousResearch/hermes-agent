@@ -2,6 +2,7 @@ import { LOCAL_CONNECTION_ID, skillInvocationText } from '@hermes/shared'
 import { mergeUsage, parseCommandDispatch, parseSlashCommand, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback, useRef } from 'react'
 
+import { dispatchSignal } from '@/api/dispatch-signal'
 import type { ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
@@ -97,6 +98,7 @@ import { desktopReadCommandHandlers } from './slash-desktop-commands'
 import { sessionCommandHandlers } from './slash-session-commands'
 import { captureSubmissionDestination, destinationAfterCreate } from './submission-destination'
 import {
+  forwardGatewayRequest,
   type GatewayRequest,
   isSessionIdCandidate,
   renderCommandsCatalog,
@@ -272,8 +274,12 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         options?.destination ?? captureSubmissionDestination(initialStoredId ?? initialRuntimeId, ambientRequestGateway)
 
       // Follows `destination`: a fresh draft's create rebinds it onto the created chat's owner.
-      const requestGateway: GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) =>
-        destination.requestGateway<T>(method, params, timeoutMs)
+      const requestGateway: GatewayRequest = <T>(
+        method: string,
+        params?: Record<string, unknown>,
+        timeoutMs?: number,
+        signal?: AbortSignal
+      ) => forwardGatewayRequest<T>(destination.requestGateway, method, params, timeoutMs, signal)
 
       const retryOptions = { ...options, retryText: rawCommand }
       // A plugin's confirmed submit: one direct prompt whose admission settles it, else refused
@@ -683,8 +689,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         let dispatch: CommandDispatch | null
 
         try {
+          // Settled while routing (owner probe, socket open): the guard refuses it before the wire.
+          const signal = dispatchSignal(guard.isSettled)
+
           dispatch = parseCommandDispatch(
-            await requestGateway<unknown>('command.learn_prompt', { arg })
+            await (signal
+              ? requestGateway<unknown>('command.learn_prompt', { arg }, undefined, signal)
+              : requestGateway<unknown>('command.learn_prompt', { arg }))
           )
         } catch {
           return void refuseConfirmed(CONFIRMED_SLASH_INVALID)

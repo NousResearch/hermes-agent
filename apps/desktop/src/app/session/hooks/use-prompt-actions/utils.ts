@@ -16,7 +16,28 @@ import { isSessionNotFoundError } from '@/store/session-gone-latch'
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
 import type { SubmissionDestination } from './submission-destination'
 
-export type GatewayRequest = <T>(method: string, params?: Record<string, unknown>, timeoutMs?: number) => Promise<T>
+export type GatewayRequest = <T>(
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+) => Promise<T>
+
+/** Forward a request with the caller's own arity: trailing `timeoutMs`/`signal` only when supplied,
+ *  so wrappers stay call-shape transparent for the many callers that pass neither. */
+export function forwardGatewayRequest<T>(
+  request: GatewayRequest,
+  method: string,
+  params?: Record<string, unknown>,
+  timeoutMs?: number,
+  signal?: AbortSignal
+): Promise<T> {
+  if (signal !== undefined) {
+    return request<T>(method, params, timeoutMs, signal)
+  }
+
+  return timeoutMs === undefined ? request<T>(method, params) : request<T>(method, params, timeoutMs)
+}
 
 export function delay(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))

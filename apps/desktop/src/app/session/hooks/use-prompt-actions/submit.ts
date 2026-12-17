@@ -1,6 +1,7 @@
 import { type PromptSubmitResult, randomUuid } from '@hermes/shared'
 import { type MutableRefObject, useCallback } from 'react'
 
+import { dispatchSignal } from '@/api/dispatch-signal'
 import { getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import { translateNow, type Translations } from '@/i18n'
 import { type ChatMessage, finalizeInterruptedMessages, textPart } from '@/lib/chat-messages'
@@ -1506,9 +1507,16 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         }
 
         // Mark ambiguous transport failures only at the prompt boundary, never during staging.
-        const sendPrompt = (sent: Record<string, unknown>) =>
-          requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS).catch(error => {
-            reportUncertainDelivery(error, options)
+        const sendPrompt = (sent: Record<string, unknown>, signal?: AbortSignal) =>
+          (signal
+            ? requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS, signal)
+            : requestGateway<SubmitReceipt>('prompt.submit', sent, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+          ).catch(error => {
+            // The dispatch guard refused before the wire: a known non-delivery, not an uncertain one.
+            if (!(signal && error instanceof DOMException && error.name === 'AbortError')) {
+              reportUncertainDelivery(error, options)
+            }
+
             throw error
           })
         let submitErr: unknown = null
@@ -1531,7 +1539,9 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
                 if (options.confirmed?.isSettled?.()) {
                   throw new Error('Confirmed submission expired before delivery')
                 }
-                return sendPrompt(sent)
+
+                // Each send (the api_text fallback too) is refused at the wire if settled while routing.
+                return sendPrompt(sent, dispatchSignal(options.confirmed?.isSettled))
               }).then(
                 result => ({ result, sessionId: liveSessionId })
               )

@@ -1,6 +1,8 @@
+import { JsonRpcGatewayError } from '@hermes/shared'
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { checkDispatch } from '@/api/dispatch-signal'
 import type { ComposerConfirmedResult, ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
 import * as contrib from '@/app/chat/composer/contrib'
 import { useMiddlewareSubmit } from '@/app/chat/composer/hooks/use-middleware-submit'
@@ -75,6 +77,7 @@ function harness(opts: {
   create?: (refs: Refs, overrides?: SessionCreateOverrides) => Promise<null | string>
   receipt?: Record<string, unknown>
   submitError?: unknown
+  firstSubmitError?: unknown
   syncTo?: string
 }) {
   const refs: Refs = {
@@ -85,6 +88,13 @@ function harness(opts: {
   const requestGateway = vi.fn(async (method: string, params?: Record<string, unknown>) => {
     if (method === 'prompt.submit' && opts.submitError) {
       throw opts.submitError
+    }
+
+    if (method === 'prompt.submit' && opts.firstSubmitError) {
+      const error = opts.firstSubmitError
+      opts.firstSubmitError = undefined
+
+      throw error
     }
 
     return { session_id: params?.session_id, status: 'started', submission_id: params?.submission_id, ...opts.receipt }
@@ -164,6 +174,34 @@ it('keeps a draft photo private when a middleware returns text alone for a confi
   expect($composerAttachments.get()).toEqual([photo])
   expect(sync).not.toHaveBeenCalled()
   expect(submit.mock.calls[0]?.[1]?.attachments).toEqual([])
+})
+
+// The settle check rides each prompt.submit (the older-backend api_text resend too) to the wire, so a
+// timeout landing while the request routes refuses it there; an unconfirmed send keeps its arity.
+it('guards every confirmed prompt.submit, api_text fallback included, with a dispatch signal', async () => {
+  const { confirmed, settled } = guard()
+  confirmed.isSettled = () => settled.length > 0
+  const refusal = new JsonRpcGatewayError('invalid params for prompt.submit: api_text: extra', { code: 4000 })
+  const { send, submits } = harness({ firstSubmitError: refusal })
+
+  await act(async () => {
+    expect(await send('teach me', { agentNote: ' [note]', confirmed, onAccepted: vi.fn() })).toBe(true)
+  })
+
+  expect(submits().map(call => 'api_text' in (call[1] as object))).toEqual([true, false])
+  const signals = submits().map(call => call[3] as AbortSignal | undefined)
+  expect(signals.every(signal => signal instanceof AbortSignal)).toBe(true)
+  signals.forEach(signal => expect(() => checkDispatch(signal)).not.toThrow())
+  confirmed.settle({ reason: 'timeout', status: 'unconfirmed' })
+  signals.forEach(signal => expect(() => checkDispatch(signal)).toThrow(expect.objectContaining({ name: 'AbortError' })))
+  expect(signals.some(signal => signal?.aborted)).toBe(false)
+
+  const plain = harness({})
+  await act(async () => {
+    await plain.send('hello', {})
+  })
+  expect(plain.submits()).toHaveLength(1)
+  expect(plain.submits()[0]).toHaveLength(3)
 })
 
 it('never dispatches after the plugin timed out during create', async () => {

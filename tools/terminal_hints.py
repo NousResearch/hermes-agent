@@ -172,7 +172,7 @@ def annotate_masked_success(command: str, output: str) -> Optional[str]:
                 return note
     # A trailing successful command can hide the runner's status without a
     # pipeline. Keep both scans bounded; progress can push the footer past the head.
-    if (re.search(r"(?:^|[\s/'\"])run_tests(?:\.sh|_parallel\.py)(?=\s|$)", cmd)
+    if (re.search(r"(?:^|[\s/'\"])run_tests(?:\.sh|_parallel\.py)(?=[\s'\";&|)]|$)", cmd)
             and (_RUNNER_FAILURE.search(window) or _RUNNER_FAILURE.search(output[-_SCAN_CHARS:]))):
         return ("The test runner reported failed files despite shell exit_code 0. Check the failed-file "
                 "summary before treating this as a pass; run the tests separately if needed.")

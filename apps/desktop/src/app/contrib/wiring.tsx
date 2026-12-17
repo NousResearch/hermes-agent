@@ -51,7 +51,7 @@ import {
   ALL_PROFILES,
   normalizeProfileKey
 } from '@/store/profile'
-import { $startWorkSessionRequest, followActiveSessionCwd } from '@/store/projects'
+import { $startWorkSessionRequest, followActiveSessionCwd, isolatedStartPath } from '@/store/projects'
 import { $backendRestartRequest, $routeRequest } from '@/store/recovery-requests'
 import {
   $activeSessionId,
@@ -753,14 +753,23 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     }
 
     lastStartWorkTokenRef.current = startWorkSessionRequest.token
-    startSessionInWorkspace(startWorkSessionRequest.path, {
-      openTab: startWorkSessionRequest.openTab,
-      owner: startWorkSessionRequest.owner
-    })
+    const { draft, openTab, owner, path } = startWorkSessionRequest
 
-    if (startWorkSessionRequest.draft) {
-      requestComposerInsert(startWorkSessionRequest.draft, { target: 'main' })
-    }
+    // A project this connection's `worktree_projects` isolates starts its new
+    // chat in a fresh worktree; a refused one (low disk, bad folder) starts none.
+    void (path ? isolatedStartPath(path, owner) : Promise.resolve(path))
+      .then(target => {
+        if (path && !target) {
+          return
+        }
+
+        startSessionInWorkspace(target, { openTab, owner })
+
+        if (draft) {
+          requestComposerInsert(draft, { target: 'main' })
+        }
+      })
+      .catch(err => notifyError(err, translateNow('sidebar.projects.startWorkFailed')))
   }, [startSessionInWorkspace, startWorkSessionRequest])
 
   // Opens a stored chat on screen: resume it, then route to it (resume alone selects it, the route

@@ -97,13 +97,15 @@ export function worktreeLowDiskError(detail: WorktreeLowDisk): Error {
 export async function checkWorktreeSpace(
   repoRoot: string,
   minFreeGb: number,
-  probe: WorktreeSpaceProbe
+  probe: WorktreeSpaceProbe,
+  lanesDir: string = path.join(repoRoot, '.worktrees')
 ): Promise<null | WorktreeLowDisk> {
   if (minFreeGb <= 0) {
     return null
   }
 
-  const free = await probe.freeBytes(path.join(repoRoot, '.worktrees'))
+  // The disk the new tree lands on: `<repo>/.worktrees`, or the project's configured parent.
+  const free = await probe.freeBytes(lanesDir)
   // Below the floor alone the answer is no: refuse without sizing.
   const sized = free !== null && free >= Math.max(0, minFreeGb) * GB
   const checkout = sized ? checkoutBytesFromLsTree(await probe.lsTree().catch(() => '')) : 0

@@ -13,6 +13,12 @@ import {
   statfsFreeBytes,
   worktreeLowDiskError
 } from './worktree-disk-space'
+import {
+  anyWorktreeProjectIsolates,
+  assertWorktreeParent,
+  DEFAULT_BRANCH_PREFIX,
+  matchWorktreeProjectDefault
+} from './worktree-project-defaults'
 
 function runGit(gitBin, args, cwd): Promise<string> {
   return execGit(gitBin, args, { cwd, timeoutMs: 30_000 }).then(result => {
@@ -270,23 +276,28 @@ function uniqueDir(base) {
 // "Create anyway" (`ignoreDiskSpace`). Switching the main checkout writes no
 // new tree, so only the paths that add a worktree directory ask. `ref` is what
 // git will check out: the existing branch, or the base a new branch starts from.
-async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref) {
+async function assertWorktreeSpace(gitBin, root, ignoreDiskSpace, minFreeGb, ref, lanesDir) {
   if (ignoreDiskSpace) {
     return
   }
 
-  const shortfall = await checkWorktreeSpace(root, minFreeGb, {
-    freeBytes: statfsFreeBytes,
-    // --no-lazy-fetch: a partial clone would download every missing blob to size it.
-    lsTree: () => runGit(gitBin, ['--no-lazy-fetch', 'ls-tree', '-r', '-l', '--end-of-options', ref], root)
-  })
+  const shortfall = await checkWorktreeSpace(
+    root,
+    minFreeGb,
+    {
+      freeBytes: statfsFreeBytes,
+      // --no-lazy-fetch: a partial clone would download every missing blob to size it.
+      lsTree: () => runGit(gitBin, ['--no-lazy-fetch', 'ls-tree', '-r', '-l', '--end-of-options', ref], root)
+    },
+    lanesDir
+  )
 
   if (shortfall) {
     throw worktreeLowDiskError(shortfall)
   }
 }
 
-async function addExistingBranchWorktree(gitBin, root, name, space) {
+async function addExistingBranchWorktree(gitBin, root, name, space, lanesDir) {
   const requested = sanitizeBranch(name)
 
   if (!requested) {
@@ -329,7 +340,7 @@ async function addExistingBranchWorktree(gitBin, root, name, space) {
   }
 
   await space(remote ? requested : branch)
-  const dir = uniqueDir(path.join(root, '.worktrees', slugify(branch)))
+  const dir = uniqueDir(path.join(lanesDir, slugify(branch)))
 
   if (remote) {
     // Best effort freshness: after a failure (offline, branch gone from the
@@ -358,28 +369,68 @@ async function addExistingBranchWorktree(gitBin, root, name, space) {
   return { path: dir, branch, repoRoot: root }
 }
 
-async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB) {
+// `isolate`: a new chat is starting in `resolved`. Its main checkout, when this
+// profile's worktree_projects opts that project into isolated chats; else null
+// (not opted in, not a committed repo, or already inside a linked worktree).
+// Decides without writing anything.
+async function isolatedRoot(gitBin, resolved, worktreeProjects) {
+  if (!anyWorktreeProjectIsolates(worktreeProjects)) {
+    return null
+  }
+
+  const top = await gitLine(gitBin, ['rev-parse', '--show-toplevel'], resolved)
+
+  if (!top || !(await gitOk(gitBin, ['rev-parse', '--verify', '--quiet', 'HEAD'], resolved))) {
+    return null
+  }
+
+  const root = await mainRoot(gitBin, resolved)
+
+  if (path.resolve(top) !== path.resolve(root)) {
+    return null
+  }
+
+  return matchWorktreeProjectDefault(worktreeProjects, root)?.isolate ? root : null
+}
+
+async function addWorktree(
+  repoPath,
+  options,
+  gitBin,
+  minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB,
+  worktreeProjects: unknown = undefined
+) {
   if (gitBin === null) {
     throw new Error('git is not available')
   }
 
   const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree add' })
+  const opts = options || {}
+
   // A new project's folder may not be a git repo yet — init it (with a root
   // commit) so the worktree has something to branch from.
   await ensureGitRepo(gitBin, resolved)
   const root = await mainRoot(gitBin, resolved)
-  const opts = options || {}
-  const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref)
+  const project = matchWorktreeProjectDefault(worktreeProjects, root)
+
+  // A configured parent that is missing or read-only stops here, before git
+  // writes anything into the main checkout.
+  if (project?.parent) {
+    assertWorktreeParent(project.parent)
+  }
+
+  const lanesDir = project?.parent || path.join(root, '.worktrees')
+  const space = ref => assertWorktreeSpace(gitBin, root, Boolean(opts.ignoreDiskSpace), minFreeGb, ref, lanesDir)
 
   if (opts.existingBranch) {
-    return addExistingBranchWorktree(gitBin, root, opts.existingBranch, space)
+    return addExistingBranchWorktree(gitBin, root, opts.existingBranch, space, lanesDir)
   }
 
   await space(opts.base ? String(opts.base) : 'HEAD')
 
   const slug = slugify(opts.name || `work-${Date.now().toString(36)}`)
-  const branch = sanitizeBranch(opts.branch) || `hermes/${slug}`
-  const dir = uniqueDir(path.join(root, '.worktrees', slug))
+  const branch = sanitizeBranch(opts.branch) || `${project?.branchPrefix || DEFAULT_BRANCH_PREFIX}${slug}`
+  const dir = uniqueDir(path.join(lanesDir, slug))
 
   const args = ['worktree', 'add', '-b', branch, dir]
 
@@ -427,6 +478,28 @@ async function addWorktree(repoPath, options, gitBin, minFreeGb = DEFAULT_WORKTR
   }
 
   return { path: dir, branch, repoRoot: root }
+}
+
+// A new chat is starting in `repoPath`: a fresh worktree when this profile's
+// worktree_projects opts the project into isolated chats, else null.
+async function addIsolatedWorktree(
+  repoPath,
+  options,
+  gitBin,
+  minFreeGb = DEFAULT_WORKTREE_MIN_FREE_GB,
+  worktreeProjects: unknown = undefined
+) {
+  if (gitBin === null) {
+    return null
+  }
+
+  const resolved = resolveRequestedPathForIpc(repoPath, { purpose: 'Worktree add' })
+
+  if (!(await isolatedRoot(gitBin, resolved, worktreeProjects))) {
+    return null
+  }
+
+  return addWorktree(resolved, options, gitBin, minFreeGb, worktreeProjects)
 }
 
 async function removeWorktree(repoPath, worktreePath, options, gitBin) {
@@ -633,6 +706,7 @@ async function listBaseBranches(repoPath, gitBin) {
 }
 
 export {
+  addIsolatedWorktree,
   addWorktree,
   ensureGitRepo,
   listBaseBranches,

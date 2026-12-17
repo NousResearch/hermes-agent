@@ -730,7 +730,7 @@ def _remote_of_ref(cwd: str, name: str) -> str:
     return name.split("/", 1)[0]
 
 
-def _worktree_for_existing(root: str, raw_name: str, options: dict) -> dict:
+def _worktree_for_existing(root: str, raw_name: str, options: dict, lanes_dir: str) -> dict:
     """Check out an existing local or remote-tracking branch into a worktree (or switch the
     main tree when it IS the trunk).
 
@@ -765,8 +765,8 @@ def _worktree_for_existing(root: str, raw_name: str, options: dict) -> dict:
         _git_ok(root, ["switch", existing])
         return {"path": root, "branch": existing, "repoRoot": root}
     # A new checkout of what git will check out needs room; switching the main tree does not.
-    _check_disk_space(root, options, requested if remote else existing)
-    target = _unique_dir(os.path.join(root, ".worktrees", _slugify(existing)))
+    _check_disk_space(root, options, requested if remote else existing, lanes_dir)
+    target = _unique_dir(os.path.join(lanes_dir, _slugify(existing)))
     if remote:
         # Best-effort freshness: on failure (offline, branch gone) the last known ref is still
         # there to branch from.
@@ -794,30 +794,94 @@ class WorktreeLowDisk(RuntimeError):
         self.shortfall = shortfall
 
 
-def _check_disk_space(root: str, options: dict, ref: str) -> None:
+def _check_disk_space(root: str, options: dict, ref: str, lanes_dir: str) -> None:
     from hermes_cli.worktree_space import worktree_space_shortfall
-    shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root, ref)
+    shortfall = None if options.get("ignoreDiskSpace") else worktree_space_shortfall(root, ref, lanes_dir)
     if shortfall is not None:
         raise WorktreeLowDisk(shortfall)
 
 
-def worktree_add(cwd: str, options: dict) -> dict:
+class WorktreeParentUnavailable(RuntimeError):
+    """The ``worktree_projects`` parent folder for this repo cannot hold a new worktree."""
+
+
+def _real(path: str) -> str:
+    return os.path.realpath(os.path.expanduser(path))
+
+
+def _project_default(root: str) -> dict | None:
+    """This profile's ``worktree_projects`` entry for the repo whose main checkout is *root*:
+    ``{"isolate", "parent", "branch_prefix"}``, or None. Mirrors the Electron reader
+    (apps/desktop/electron/worktree-project-defaults.ts)."""
+    from hermes_cli.config import load_config_readonly
+    entries = load_config_readonly().get("worktree_projects")
+    if not isinstance(entries, list):
+        return None
+    for entry in entries:
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str) and entry["path"].strip() \
+                and _real(entry["path"].strip()) == _real(root):
+            parent = entry.get("parent")
+            prefix = entry.get("branch_prefix")
+            return {"isolate": entry.get("isolate") is True,
+                    "parent": os.path.expanduser(parent.strip()) if isinstance(parent, str) and parent.strip() else None,
+                    "branch_prefix": prefix.strip() if isinstance(prefix, str) and prefix.strip() else "hermes/"}
+    return None
+
+
+def _isolated_root(cwd: str) -> str | None:
+    """A new chat is starting in *cwd*: its main checkout when ``worktree_projects`` opts that
+    project into isolated chats, else None (not opted in, no committed repo, or already in a
+    linked worktree). Writes nothing."""
+    from hermes_cli.config import load_config_readonly
+    entries = load_config_readonly().get("worktree_projects")
+    if not isinstance(entries, list) or not any(isinstance(e, dict) and e.get("isolate") is True for e in entries):
+        return None
+    top = _git_line(cwd, ["rev-parse", "--show-toplevel"])
+    if not top or not _ref_exists(cwd, "HEAD"):
+        return None
+    root = _main_root(cwd)
+    if _real(top) != _real(root):
+        return None
+    project = _project_default(root)
+    return root if project and project["isolate"] else None
+
+
+def _assert_worktree_parent(parent: str) -> None:
+    problem = ("it is not an absolute path" if not os.path.isabs(parent)
+               else "it does not exist" if not os.path.exists(parent)
+               else "it is not a folder" if not os.path.isdir(parent)
+               else "it is not writable" if not os.access(parent, os.W_OK)
+               else "")
+    if problem:
+        raise WorktreeParentUnavailable(
+            f"The worktree folder {parent} set in worktree_projects cannot be used: {problem}. Nothing was created.")
+
+
+def worktree_add(cwd: str, options: dict) -> dict | None:
     options = options or {}
+    if options.get("isolate") and _isolated_root(cwd) is None:
+        return None
     if not options.get("existingBranch") and options.get("base"):
         _revision_arg(str(options["base"]))  # before _ensure_repo may init a plain folder
     _ensure_repo(cwd)
     root = _main_root(cwd)
+    project = _project_default(root)
+    if project and project["parent"]:
+        # Before git writes anything into the main checkout.
+        _assert_worktree_parent(project["parent"])
+    lanes_dir = (project and project["parent"]) or os.path.join(root, ".worktrees")
     if options.get("existingBranch"):
-        result = _worktree_for_existing(root, options["existingBranch"], options)
+        result = _worktree_for_existing(root, options["existingBranch"], options, lanes_dir)
         if result.get("path") != root:  # a new checkout, not a switch of the main tree
             from hermes_cli.worktree_registry import record_worktree_repo
             record_worktree_repo(root)
         return result
 
-    _check_disk_space(root, options, str(options.get("base") or "HEAD"))
+    _check_disk_space(root, options, str(options.get("base") or "HEAD"), lanes_dir)
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
-    branch = _sanitize_branch(options.get("branch") or "") or f"hermes/{slug}"
-    target = _unique_dir(os.path.join(root, ".worktrees", slug))
+    prefix = project["branch_prefix"] if project else "hermes/"
+    branch = _sanitize_branch(options.get("branch") or "") or f"{prefix}{slug}"
+    target = _unique_dir(os.path.join(lanes_dir, slug))
     args = ["worktree", "add", "-b", branch, target]
     if options.get("base"):
         base = str(options["base"])

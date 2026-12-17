@@ -663,7 +663,7 @@ declare global {
         worktreeAdd: (
           repoPath: string,
           options?: HermesWorktreeAddOptions
-        ) => Promise<{ path: string; branch: string; repoRoot: string }>
+        ) => Promise<null | { path: string; branch: string; repoRoot: string }>
         worktreeRemove: (
           repoPath: string,
           worktreePath: string,
@@ -1939,6 +1939,9 @@ export interface HermesWorktreeAddOptions {
   existingBranch?: string
   /** Skip the free-disk-space check: the user chose "Create anyway". */
   ignoreDiskSpace?: boolean
+  /** A new chat is starting here: create a worktree only when this profile's
+   *  `worktree_projects` opts the project into isolated chats (null otherwise). */
+  isolate?: boolean
 }
 
 // A real git worktree as reported by `git worktree list` (source of truth for

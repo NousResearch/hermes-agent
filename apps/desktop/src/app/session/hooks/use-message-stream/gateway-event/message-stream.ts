@@ -27,6 +27,7 @@ import { noteTaskFinished } from '@/store/starter-ideas'
 import { pruneFinishedSessionSubagents } from '@/store/subagents'
 import { clearActiveSessionTodos } from '@/store/todos'
 
+import { withForeignPrompt } from '../foreign-prompt'
 import { continueStoppedReply } from '../interrupted-reply'
 import { segmentStamp } from '../segment-identity'
 
@@ -217,7 +218,11 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // A projected queued prompt drawn before this start is this turn's
     // prompt from here on, even while its row is still on screen. A stopped
     // reply with nothing visible after it is the reply this turn goes on with.
-    const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    // A messaging platform's prompt goes first: it ends the stopped reply above it.
+    const messages = continueStoppedReply(
+      withForeignPrompt(markQueuedPromptStarted(state.messages), payload, ctx.occurredAt),
+      payload
+    )
 
     return {
       ...state,

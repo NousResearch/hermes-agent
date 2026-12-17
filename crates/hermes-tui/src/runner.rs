@@ -24,7 +24,7 @@ use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use tokio::sync::mpsc;
 
-use crate::state::{AppState, UiAction};
+use crate::state::{AppState, UiAction, sanitize_terminal_inline};
 
 /// Boxed, object-safe future returned by [`TuiDriver`] methods.
 pub type DriverFuture<'a, T> = Pin<Box<dyn Future<Output = HermesResult<T>> + Send + 'a>>;
@@ -86,6 +86,82 @@ pub trait TuiDriver: Send + Sync {
     /// change models at runtime.
     fn set_model(&self, _model: String) -> DriverFuture<'_, ()> {
         Box::pin(async { Ok(()) })
+    }
+
+    /// Compact the active session's conversation context.
+    ///
+    /// Defaults to returning an informative unsupported notice so existing
+    /// drivers remain source-compatible.
+    fn compact(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Ok(Some(
+                "Context compaction is not supported by the active driver.".to_owned(),
+            ))
+        })
+    }
+
+    /// Roll back the workspace to the most recent checkpoint.
+    ///
+    /// Defaults to returning an informative unsupported notice so existing
+    /// drivers remain source-compatible.
+    fn undo(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Ok(Some(
+                "Checkpoint rollback is not supported by the active driver.".to_owned(),
+            ))
+        })
+    }
+
+    /// Fork the active session into a new branch, optionally titled `label`.
+    ///
+    /// Defaults to returning an informative unsupported notice so existing
+    /// drivers remain source-compatible.
+    fn fork_session(&self, _label: Option<String>) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Ok(Some(
+                "Session forking is not supported by the active driver.".to_owned(),
+            ))
+        })
+    }
+
+    /// Enable or disable read-only plan mode.
+    ///
+    /// Defaults to failing closed with [`HermesError::Validation`] so the UI
+    /// never presents an unenforced plan-mode indicator.
+    fn set_plan_mode(&self, _enabled: bool) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Err(HermesError::Validation(
+                "Plan mode is not supported by the active driver.".to_owned(),
+            ))
+        })
+    }
+
+    /// Return a redacted status summary for the active session, or `None` to
+    /// fall back to [`AppState::status_summary`].
+    fn status_summary(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Return a summary of scheduled cron jobs.
+    ///
+    /// Defaults to returning an informative notice when unavailable.
+    fn cron_summary(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Ok(Some(
+                "Cron job summary is not available from the active driver.".to_owned(),
+            ))
+        })
+    }
+
+    /// Return a summary of configured tool hooks.
+    ///
+    /// Defaults to returning an informative notice when unavailable.
+    fn hooks_summary(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async {
+            Ok(Some(
+                "Tool hook status is not available from the active driver.".to_owned(),
+            ))
+        })
     }
 }
 
@@ -278,6 +354,35 @@ pub(crate) async fn dispatch_action(
                 report_driver_error(state, &error);
             }
         }
+        UiAction::Compact => apply_optional_notice(state, driver.compact().await),
+        UiAction::Undo => apply_optional_notice(state, driver.undo().await),
+        UiAction::ForkSession(label) => {
+            apply_optional_notice(state, driver.fork_session(label).await);
+        }
+        UiAction::SetPlanMode(enabled) => match driver.set_plan_mode(enabled).await {
+            Ok(notice) => {
+                state.plan_mode = enabled;
+                let message = notice.unwrap_or_else(|| {
+                    if enabled {
+                        "Plan mode is ON (read-only).".to_owned()
+                    } else {
+                        "Plan mode is OFF.".to_owned()
+                    }
+                });
+                report_driver_notice(state, "info", &message);
+            }
+            Err(error) => report_driver_notice(state, "warn", &error.to_string()),
+        },
+        UiAction::ShowStatus => match driver.status_summary().await {
+            Ok(Some(summary)) => report_driver_notice(state, "info", &summary),
+            Ok(None) => {
+                let summary = state.status_summary();
+                report_driver_notice(state, "info", &summary);
+            }
+            Err(error) => report_driver_error(state, &error),
+        },
+        UiAction::ShowCron => apply_optional_notice(state, driver.cron_summary().await),
+        UiAction::ShowHooks => apply_optional_notice(state, driver.hooks_summary().await),
         UiAction::ChangeTheme(_) => {
             // Theme mutation is already reflected in `state.theme` / `state.palette`.
         }
@@ -319,13 +424,28 @@ pub(crate) async fn flush_pending_denials(state: &mut AppState, driver: &Arc<dyn
     }
 }
 
+fn apply_optional_notice(state: &mut AppState, result: HermesResult<Option<String>>) {
+    match result {
+        Ok(Some(message)) => report_driver_notice(state, "info", &message),
+        Ok(None) => {}
+        Err(error) => report_driver_error(state, &error),
+    }
+}
+
+/// Display a driver notice after redacting secrets and stripping C0/C1 control
+/// and Unicode bidirectional formatting characters.
+pub(crate) fn report_driver_notice(state: &mut AppState, level: &str, message: &str) {
+    let redacted = Redactor::redact_text(message, None);
+    let clean = sanitize_terminal_inline(&redacted);
+    state.apply_agent_event(AgentEvent::Status {
+        level: level.to_owned(),
+        message: clean,
+    });
+}
+
 /// Display a recoverable driver failure as an in-application error banner.
 pub(crate) fn report_driver_error(state: &mut AppState, error: &HermesError) {
-    let message = Redactor::redact_text(&error.to_string(), None);
-    state.apply_agent_event(AgentEvent::Status {
-        level: "error".to_owned(),
-        message,
-    });
+    report_driver_notice(state, "error", &error.to_string());
 }
 
 /// Spawn the blocking-pool terminal reader and return its event channel.

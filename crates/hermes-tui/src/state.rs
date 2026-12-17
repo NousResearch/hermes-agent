@@ -29,6 +29,9 @@ pub const MAX_SUBAGENTS: usize = 128;
 /// Maximum superseded approval `call_id`s queued for explicit denial.
 const MAX_PENDING_DENIALS: usize = 256;
 
+/// Maximum Unicode scalar values accepted for a `/fork <label>` argument.
+pub const MAX_FORK_LABEL_CHARS: usize = 120;
+
 /// Errors produced by terminal setup, rendering, and interactive state.
 #[derive(Debug, thiserror::Error)]
 pub enum TuiError {
@@ -99,6 +102,34 @@ pub const SLASH_COMMANDS: &[SlashCommandSpec] = &[
     SlashCommandSpec {
         name: "/clear",
         description: "Clear the visible transcript",
+    },
+    SlashCommandSpec {
+        name: "/compact",
+        description: "Compact conversation context now",
+    },
+    SlashCommandSpec {
+        name: "/undo",
+        description: "Roll back workspace to the last checkpoint",
+    },
+    SlashCommandSpec {
+        name: "/fork",
+        description: "Fork the active session into a new branch",
+    },
+    SlashCommandSpec {
+        name: "/plan",
+        description: "Toggle read-only plan mode",
+    },
+    SlashCommandSpec {
+        name: "/status",
+        description: "Show active session, model, and mode status",
+    },
+    SlashCommandSpec {
+        name: "/cron",
+        description: "Show scheduled cron jobs summary",
+    },
+    SlashCommandSpec {
+        name: "/hooks",
+        description: "Show configured tool hook status",
     },
     SlashCommandSpec {
         name: "/steer",
@@ -232,6 +263,20 @@ pub enum UiAction {
     ChangeTheme(ThemeName),
     /// Switch the active model and forward it to the driver.
     ChangeModel(String),
+    /// Compact the active session's conversation context.
+    Compact,
+    /// Roll back the workspace to the most recent checkpoint.
+    Undo,
+    /// Fork the active session into a new branch with an optional label.
+    ForkSession(Option<String>),
+    /// Enable or disable read-only plan mode.
+    SetPlanMode(bool),
+    /// Display active session, model, and mode status.
+    ShowStatus,
+    /// Display a summary of scheduled cron jobs.
+    ShowCron,
+    /// Display the configured tool-hook status.
+    ShowHooks,
     /// Request cancellation of the active turn.
     CancelTurn,
     /// Return an approval decision for a gated invocation.
@@ -301,6 +346,8 @@ pub struct AppState {
     pub spinner_tick: usize,
     /// Whether an agent turn is currently active.
     pub is_busy: bool,
+    /// Whether read-only plan mode is currently enabled.
+    pub plan_mode: bool,
     /// Optional `(level, message)` status banner.
     pub status_banner: Option<(String, String)>,
     /// Whether the application should terminate.
@@ -346,6 +393,7 @@ impl AppState {
             modal: ModalKind::None,
             spinner_tick: 0,
             is_busy: false,
+            plan_mode: false,
             status_banner: None,
             should_quit: false,
             pending_denials: Vec::new(),
@@ -727,6 +775,21 @@ impl AppState {
         self.spinner_tick = self.spinner_tick.wrapping_add(1);
     }
 
+    /// Formats a compact one-line summary of the active session, model, and mode.
+    #[must_use]
+    pub fn status_summary(&self) -> String {
+        let mode = if self.plan_mode {
+            "plan (read-only)"
+        } else {
+            "standard"
+        };
+        let activity = if self.is_busy { "busy" } else { "idle" };
+        let session_id = sanitize_terminal_inline(self.session_id.as_str());
+        let provider = sanitize_terminal_inline(&self.provider);
+        let model = sanitize_terminal_inline(&self.model);
+        format!("Session {session_id} · {provider}/{model} · mode: {mode} · {activity}")
+    }
+
     fn find_tool_card_mut(&mut self, call_id: &str) -> Option<&mut ToolCard> {
         self.transcript
             .iter_mut()
@@ -967,7 +1030,12 @@ impl AppState {
         };
         self.composer.clear();
         self.composer.push_str(command.name);
-        if keep_argument_space && matches!(command.name, "/theme" | "/model" | "/steer") {
+        if keep_argument_space
+            && matches!(
+                command.name,
+                "/theme" | "/model" | "/steer" | "/fork" | "/plan"
+            )
+        {
             self.composer.push(' ');
         }
         self.refresh_slash_suggestions();
@@ -1108,6 +1176,13 @@ impl AppState {
                 self.status_banner = None;
                 None
             }
+            "/compact" => self.no_arg_action(arguments, "/compact", UiAction::Compact),
+            "/undo" => self.no_arg_action(arguments, "/undo", UiAction::Undo),
+            "/fork" => self.handle_fork_command(arguments),
+            "/plan" => self.handle_plan_command(arguments),
+            "/status" => self.no_arg_action(arguments, "/status", UiAction::ShowStatus),
+            "/cron" => self.no_arg_action(arguments, "/cron", UiAction::ShowCron),
+            "/hooks" => self.no_arg_action(arguments, "/hooks", UiAction::ShowHooks),
             "/steer" => {
                 if arguments.is_empty() {
                     self.set_status("warn", "Usage: /steer <instructions>");
@@ -1128,6 +1203,69 @@ impl AppState {
                 None
             }
         }
+    }
+
+    fn no_arg_action(
+        &mut self,
+        arguments: &str,
+        command: &str,
+        action: UiAction,
+    ) -> Option<UiAction> {
+        if arguments.is_empty() {
+            Some(action)
+        } else {
+            self.set_status("warn", format!("Usage: {command}"));
+            None
+        }
+    }
+
+    fn handle_fork_command(&mut self, arguments: &str) -> Option<UiAction> {
+        if arguments.is_empty() {
+            return Some(UiAction::ForkSession(None));
+        }
+        if arguments
+            .chars()
+            .any(|ch| ch.is_control() || is_bidi_char(ch))
+        {
+            self.set_status(
+                "warn",
+                "Fork label must not contain control or bidi characters.",
+            );
+            return None;
+        }
+        if arguments.chars().count() > MAX_FORK_LABEL_CHARS {
+            self.set_status(
+                "warn",
+                format!("Fork label must be at most {MAX_FORK_LABEL_CHARS} characters."),
+            );
+            return None;
+        }
+        Some(UiAction::ForkSession(Some(arguments.to_owned())))
+    }
+
+    fn handle_plan_command(&mut self, arguments: &str) -> Option<UiAction> {
+        match arguments.to_ascii_lowercase().as_str() {
+            "" => Some(UiAction::SetPlanMode(!self.plan_mode)),
+            "on" => Some(UiAction::SetPlanMode(true)),
+            "off" => Some(UiAction::SetPlanMode(false)),
+            "status" => {
+                self.announce_plan_mode();
+                None
+            }
+            _ => {
+                self.set_status("warn", "Usage: /plan [on|off|status]");
+                None
+            }
+        }
+    }
+
+    fn announce_plan_mode(&mut self) {
+        let message = if self.plan_mode {
+            "Plan mode is ON (read-only)."
+        } else {
+            "Plan mode is OFF."
+        };
+        self.set_status("info", message);
     }
 
     fn set_status(&mut self, level: impl Into<String>, message: impl Into<String>) {
@@ -1227,6 +1365,25 @@ fn append_bounded_str(buffer: &mut String, delta: &str, max_bytes: usize) {
     }
 }
 
+/// Returns whether `ch` is a Unicode bidirectional formatting character.
+pub(crate) const fn is_bidi_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+    )
+}
+
+/// Strips Unicode C0/C1 control characters (including ESC, CSI, OSC) and
+/// bidirectional formatting marks from single-line terminal text.
+pub(crate) fn sanitize_terminal_inline(text: &str) -> String {
+    if !text.chars().any(|ch| ch.is_control() || is_bidi_char(ch)) {
+        return text.to_owned();
+    }
+    text.chars()
+        .filter(|ch| !ch.is_control() && !is_bidi_char(*ch))
+        .collect()
+}
+
 fn truncate_to_bytes(buffer: &mut String, max_bytes: usize) {
     if buffer.len() <= max_bytes {
         return;
@@ -1236,4 +1393,153 @@ fn truncate_to_bytes(buffer: &mut String, max_bytes: usize) {
         end -= 1;
     }
     buffer.truncate(end);
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn test_state() -> AppState {
+        AppState::new(
+            "default",
+            "openai",
+            "gpt-5",
+            ThemeName::Dark,
+            false,
+            SessionId("sess-1".to_owned()),
+        )
+    }
+
+    #[test]
+    fn slash_commands_dispatch_new_actions_and_validate_arguments() {
+        let mut state = test_state();
+        assert_eq!(
+            state.execute_slash_command("/compact"),
+            Some(UiAction::Compact)
+        );
+        assert_eq!(state.execute_slash_command("/compact extra"), None);
+        assert_eq!(
+            state.status_banner.as_ref().map(|(l, _)| l.as_str()),
+            Some("warn")
+        );
+
+        assert_eq!(state.execute_slash_command("/undo"), Some(UiAction::Undo));
+        assert_eq!(state.execute_slash_command("/undo 1"), None);
+
+        assert_eq!(
+            state.execute_slash_command("/fork"),
+            Some(UiAction::ForkSession(None))
+        );
+        assert_eq!(
+            state.execute_slash_command("/fork my branch"),
+            Some(UiAction::ForkSession(Some("my branch".to_owned())))
+        );
+        let exact = "é".repeat(MAX_FORK_LABEL_CHARS);
+        assert_eq!(
+            state.execute_slash_command(&format!("/fork {exact}")),
+            Some(UiAction::ForkSession(Some(exact)))
+        );
+        let too_long = "é".repeat(MAX_FORK_LABEL_CHARS + 1);
+        assert_eq!(
+            state.execute_slash_command(&format!("/fork {too_long}")),
+            None
+        );
+        assert_eq!(
+            state.status_banner.as_ref().map(|(l, _)| l.as_str()),
+            Some("warn")
+        );
+        assert_eq!(state.execute_slash_command("/fork bad\x1b[31mlabel"), None);
+        assert_eq!(state.execute_slash_command("/fork bad\nlabel"), None);
+        assert_eq!(state.execute_slash_command("/fork bad\u{202E}label"), None);
+
+        // `/plan` requests a driver change without optimistically flipping `plan_mode`.
+        state.status_banner = None;
+        assert!(!state.plan_mode);
+        assert_eq!(
+            state.execute_slash_command("/plan"),
+            Some(UiAction::SetPlanMode(true))
+        );
+        assert!(!state.plan_mode);
+        assert_eq!(state.status_banner, None);
+        assert_eq!(
+            state.execute_slash_command("/plan On"),
+            Some(UiAction::SetPlanMode(true))
+        );
+        assert!(!state.plan_mode);
+        assert_eq!(
+            state.execute_slash_command("/plan OFF"),
+            Some(UiAction::SetPlanMode(false))
+        );
+        assert!(!state.plan_mode);
+        assert_eq!(state.execute_slash_command("/plan status"), None);
+        assert_eq!(
+            state
+                .status_banner
+                .as_ref()
+                .map(|(l, m)| (l.as_str(), m.contains("OFF"))),
+            Some(("info", true))
+        );
+
+        state.plan_mode = true;
+        assert_eq!(
+            state.execute_slash_command("/plan"),
+            Some(UiAction::SetPlanMode(false))
+        );
+        assert!(state.plan_mode);
+        assert_eq!(state.execute_slash_command("/plan status"), None);
+        assert_eq!(
+            state
+                .status_banner
+                .as_ref()
+                .map(|(l, m)| (l.as_str(), m.contains("ON"))),
+            Some(("info", true))
+        );
+        assert_eq!(state.execute_slash_command("/plan bogus"), None);
+        assert_eq!(
+            state.status_banner.as_ref().map(|(l, _)| l.as_str()),
+            Some("warn")
+        );
+        assert!(state.plan_mode);
+
+        assert_eq!(
+            state.execute_slash_command("/status"),
+            Some(UiAction::ShowStatus)
+        );
+        assert_eq!(
+            state.execute_slash_command("/cron"),
+            Some(UiAction::ShowCron)
+        );
+        assert_eq!(
+            state.execute_slash_command("/hooks"),
+            Some(UiAction::ShowHooks)
+        );
+    }
+
+    #[test]
+    fn every_slash_command_dispatches_without_unknown_command_warning() {
+        for spec in SLASH_COMMANDS {
+            let mut state = test_state();
+            let _ = state.execute_slash_command(spec.name);
+            let banner = state
+                .status_banner
+                .as_ref()
+                .map_or("", |(_, message)| message.as_str());
+            assert!(
+                !banner.starts_with("Unknown command"),
+                "{} reported unknown command: {banner}",
+                spec.name
+            );
+        }
+
+        // `/fork` and `/plan` preserve a trailing space when argument space is requested.
+        for prefix in ["/fork", "/plan"] {
+            let mut state = test_state();
+            state.composer = prefix.to_owned();
+            state.refresh_slash_suggestions();
+            assert_ne!(state.slash_suggestions.len(), 0);
+            state.accept_slash_suggestion(true);
+            assert_eq!(state.composer, format!("{prefix} "));
+        }
+    }
 }

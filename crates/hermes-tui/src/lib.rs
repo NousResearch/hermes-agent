@@ -1049,4 +1049,149 @@ mod tests {
         assert!(rendered.contains("[2] Approve session"), "{rendered}");
         assert!(rendered.contains("▸ [3] Deny"), "{rendered}");
     }
+
+    #[test]
+    fn help_modal_includes_every_slash_command_and_plan_badge_respects_no_color() {
+        let view = view_raw("Dark", ", modal: Some(Help)");
+        let rendered = snapshot(&view, 90, 30);
+        for spec in crate::state::SLASH_COMMANDS {
+            assert!(
+                rendered.contains(spec.name),
+                "help modal missing {}:\n{rendered}",
+                spec.name
+            );
+        }
+
+        let mut state = app_state();
+        assert!(!snapshot(&UiView::from_state(&state), 120, 24).contains("PLAN"));
+        state.plan_mode = true;
+        assert_contains(&UiView::from_state(&state), 120, 24, "PLAN");
+
+        state.no_color = true;
+        let buffer = draw_buffer(&UiView::from_state(&state), 120, 24);
+        assert!(
+            buffer
+                .content
+                .iter()
+                .all(|cell| cell.fg == Color::Reset && cell.bg == Color::Reset)
+        );
+    }
+
+    struct PlanModeDriver;
+
+    impl crate::runner::TuiDriver for PlanModeDriver {
+        fn submit_prompt(&self, _prompt: String) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn steer(&self, _prompt: String) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn cancel(&self) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn new_session(&self) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn switch_session(&self, _session_id: String) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn respond_approval(
+            &self,
+            _choice: hermes_core::ApprovalChoice,
+        ) -> crate::runner::DriverFuture<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn subscribe_events(
+            &self,
+        ) -> crate::runner::DriverFuture<'_, crate::runner::TuiEventReceiver> {
+            let (_tx, rx) = tokio::sync::mpsc::channel(1);
+            Box::pin(async move { Ok(rx) })
+        }
+        fn set_plan_mode(&self, _enabled: bool) -> crate::runner::DriverFuture<'_, Option<String>> {
+            Box::pin(async { Ok(None) })
+        }
+    }
+
+    #[tokio::test]
+    async fn runner_dispatches_all_new_actions_with_safe_default_notices() {
+        let mut state = app_state();
+        let recording = std::sync::Arc::new(RecordingDriver {
+            decisions: std::sync::Mutex::new(Vec::new()),
+        });
+        let driver: std::sync::Arc<dyn crate::runner::TuiDriver> = recording;
+
+        for (action, needle) in [
+            (UiAction::Compact, "Context compaction"),
+            (UiAction::Undo, "Checkpoint rollback"),
+            (UiAction::ForkSession(Some("branch".to_owned())), "forking"),
+            (UiAction::ShowStatus, "session-1"),
+            (UiAction::ShowCron, "Cron job"),
+            (UiAction::ShowHooks, "Tool hook"),
+        ] {
+            let quit = crate::runner::dispatch_action(&mut state, &driver, action).await;
+            assert!(!quit);
+            let (level, message) = state.status_banner.clone().unwrap();
+            assert_eq!(level, "info");
+            assert!(
+                message.contains(needle),
+                "expected {needle:?} in {message:?}"
+            );
+        }
+
+        // Default driver fails closed on plan mode: state stays false and badge stays hidden.
+        crate::runner::dispatch_action(&mut state, &driver, UiAction::SetPlanMode(true)).await;
+        assert!(!state.plan_mode);
+        let (level, message) = state.status_banner.clone().unwrap();
+        assert_eq!(level, "warn");
+        assert!(
+            message.contains("Plan mode is not supported by the active driver."),
+            "{message}"
+        );
+        assert!(!snapshot(&UiView::from_state(&state), 120, 24).contains("PLAN"));
+
+        // A driver confirming plan mode (`Ok(None)`) flips state cleanly in both directions.
+        let plan_driver: std::sync::Arc<dyn crate::runner::TuiDriver> =
+            std::sync::Arc::new(PlanModeDriver);
+        crate::runner::dispatch_action(&mut state, &plan_driver, UiAction::SetPlanMode(true)).await;
+        assert!(state.plan_mode);
+        crate::runner::dispatch_action(&mut state, &plan_driver, UiAction::ShowStatus).await;
+        let (_, status_msg) = state.status_banner.clone().unwrap();
+        assert!(status_msg.contains("plan (read-only)"), "{status_msg}");
+        crate::runner::dispatch_action(&mut state, &plan_driver, UiAction::SetPlanMode(false))
+            .await;
+        assert!(!state.plan_mode);
+    }
+
+    #[test]
+    fn status_summary_and_driver_notice_strip_c0_c1_and_bidi_controls() {
+        let mut state = AppState::new(
+            "prof\u{009B}31m",
+            "prov\x1b[31m",
+            "mod\u{202E}el",
+            ThemeName::Dark,
+            false,
+            SessionId("s\u{009B}1\u{202E}".to_owned()),
+        );
+        let summary = state.status_summary();
+        assert!(!summary.contains('\u{009B}'), "{summary:?}");
+        assert!(!summary.contains('\u{202E}'), "{summary:?}");
+        assert!(!summary.contains('\x1b'), "{summary:?}");
+        assert!(summary.contains("s1"));
+        assert!(summary.contains("prov[31m/model"));
+
+        crate::runner::report_driver_notice(
+            &mut state,
+            "info",
+            "ok \u{009B}31mred \u{202E}rlo \x1b[0mdone",
+        );
+        let (_, notice) = state.status_banner.clone().unwrap();
+        assert!(!notice.contains('\u{009B}'), "{notice:?}");
+        assert!(!notice.contains('\u{202E}'), "{notice:?}");
+        assert!(!notice.contains('\x1b'), "{notice:?}");
+
+        let view = UiView::from_state(&state);
+        assert!(!view.profile.contains('\u{009B}'));
+        assert!(!view.provider.contains('\x1b'));
+        assert!(!view.model.contains('\u{202E}'));
+    }
 }

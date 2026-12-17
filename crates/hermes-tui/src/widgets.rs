@@ -18,7 +18,8 @@ use unicode_width::UnicodeWidthChar;
 use self::debug::DebugParser;
 use crate::markdown::render_markdown;
 use crate::state::{
-    AppState, DEFAULT_APPROVAL_SELECTION, ModalKind, SLASH_COMMANDS, TranscriptEntry,
+    AppState, DEFAULT_APPROVAL_SELECTION, ModalKind, SLASH_COMMANDS, TranscriptEntry, is_bidi_char,
+    sanitize_terminal_inline,
 };
 use crate::theme::Palette;
 
@@ -42,9 +43,11 @@ const MAX_REASONING_LINES: usize = 12;
 
 /// A compact, renderer-owned view of the application state.
 #[derive(Debug, Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct UiView {
     pub(crate) theme: ThemeName,
     pub(crate) no_color: bool,
+    pub(crate) plan_mode: bool,
     pub(crate) profile: String,
     pub(crate) provider: String,
     pub(crate) model: String,
@@ -309,9 +312,10 @@ impl UiView {
         Self {
             theme: state.theme,
             no_color,
-            profile: strip_bidi(&state.profile),
-            provider: strip_bidi(&state.provider),
-            model: strip_bidi(&state.model),
+            plan_mode: state.plan_mode,
+            profile: sanitize_terminal_inline(&state.profile),
+            provider: sanitize_terminal_inline(&state.provider),
+            model: sanitize_terminal_inline(&state.model),
             input_tokens: state.usage.input_tokens,
             output_tokens: state.usage.output_tokens,
             cache_read_tokens: state.usage.cache_read_tokens,
@@ -378,7 +382,7 @@ impl UiView {
             status: state
                 .status_banner
                 .as_ref()
-                .map(|(_, message)| strip_bidi(message))
+                .map(|(_, message)| sanitize_terminal_inline(message))
                 .filter(|message| !message.is_empty()),
         }
     }
@@ -533,6 +537,7 @@ impl UiView {
             input,
             cursor,
             show_sidebar: field_bool(&root, &["show_sidebar", "sidebar_visible"]).unwrap_or(false),
+            plan_mode: field_bool(&root, &["plan_mode"]).unwrap_or(false),
             slash_suggestions,
             slash_selected: field_number(
                 &root,
@@ -624,9 +629,9 @@ impl UiView {
 
     #[cfg(test)]
     fn strip_bidi_all(&mut self) {
-        strip_bidi_in_place(&mut self.profile);
-        strip_bidi_in_place(&mut self.provider);
-        strip_bidi_in_place(&mut self.model);
+        self.profile = sanitize_terminal_inline(&self.profile);
+        self.provider = sanitize_terminal_inline(&self.provider);
+        self.model = sanitize_terminal_inline(&self.model);
         strip_bidi_in_place(&mut self.streaming_text);
         strip_bidi_in_place(&mut self.reasoning_text);
         strip_bidi_in_place(&mut self.input);
@@ -636,7 +641,7 @@ impl UiView {
         strip_bidi_in_place(&mut self.approval_action);
         strip_bidi_in_place(&mut self.approval_reason);
         if let Some(status) = &mut self.status {
-            strip_bidi_in_place(status);
+            *status = sanitize_terminal_inline(status);
         }
         for entry in &mut self.transcript {
             match entry {
@@ -716,7 +721,7 @@ pub(crate) fn header_line(view: &UiView, palette: &Palette) -> Line<'static> {
         .fg(palette.accent_primary)
         .add_modifier(Modifier::BOLD);
 
-    Line::from(vec![
+    let mut spans = vec![
         Span::styled(" ◆ HERMES ", accent),
         Span::raw(" "),
         Span::styled(format!(" {} ", view.profile), badge),
@@ -737,7 +742,17 @@ pub(crate) fn header_line(view: &UiView, palette: &Palette) -> Line<'static> {
                 .bg(palette.elevated),
         ),
         Span::styled("  Ctrl+K ", Style::default().fg(palette.accent_primary)),
-    ])
+    ];
+    if view.plan_mode {
+        spans.push(Span::styled(
+            " PLAN ",
+            Style::default()
+                .fg(palette.warning)
+                .bg(palette.warning_bg)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    Line::from(spans)
 }
 
 /// Lines for the calm empty-state welcome card.
@@ -1386,40 +1401,42 @@ pub(crate) fn session_picker_lines(view: &UiView, palette: &Palette) -> Vec<Line
     lines
 }
 
-/// Build the help modal content.
+/// Build the help modal content covering keyboard shortcuts and every entry in
+/// [`SLASH_COMMANDS`].
 pub(crate) fn help_modal_lines(palette: &Palette) -> Vec<Line<'static>> {
-    let mut lines = vec![
-        Line::styled(
-            "Hermes keyboard shortcuts",
-            Style::default()
-                .fg(palette.accent_primary)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Line::from(""),
-    ];
-    for (key, action) in [
-        ("Enter", "send prompt"),
-        ("Ctrl+K", "command palette"),
-        ("Ctrl+N", "new session"),
-        ("Ctrl+S", "switch session"),
-        ("Ctrl+T", "cycle theme"),
-        ("Ctrl+B", "toggle sidebar"),
-        ("Esc", "cancel / close"),
-        ("Ctrl+C", "cancel running turn"),
-        ("Ctrl+D", "quit"),
-        ("?", "show this help"),
+    let heading = Style::default()
+        .fg(palette.accent_primary)
+        .add_modifier(Modifier::BOLD);
+    let secondary = Style::default().fg(palette.text_secondary);
+    let mut lines = vec![Line::styled("Hermes keyboard shortcuts", heading)];
+    for ((left_key, left_action), (right_key, right_action)) in [
+        (("Enter", "send prompt"), ("Ctrl+K", "command palette")),
+        (("Ctrl+N", "new session"), ("Ctrl+S", "switch session")),
+        (("Ctrl+T", "cycle theme"), ("Ctrl+B", "toggle sidebar")),
+        (("Esc", "cancel / close"), ("Ctrl+C", "cancel running turn")),
+        (("Ctrl+D", "quit"), ("?", "show this help")),
     ] {
         lines.push(Line::from(vec![
-            Span::styled(
-                format!("{key:<10}"),
-                Style::default()
-                    .fg(palette.accent_primary)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(action, Style::default().fg(palette.text_secondary)),
+            Span::styled(format!("{left_key:<8}"), heading),
+            Span::styled(format!("{left_action:<23}"), secondary),
+            Span::raw("  "),
+            Span::styled(format!("{right_key:<8}"), heading),
+            Span::styled(right_action, secondary),
         ]));
     }
     lines.push(Line::from(""));
+    lines.push(Line::styled("Slash commands", heading));
+    for pair in SLASH_COMMANDS.chunks(2) {
+        let mut spans = Vec::with_capacity(5);
+        for (column, command) in pair.iter().enumerate() {
+            if column == 1 {
+                spans.push(Span::raw("  "));
+            }
+            spans.push(Span::styled(format!("{:<10}", command.name), heading));
+            spans.push(Span::styled(padded(command.description, 19), secondary));
+        }
+        lines.push(Line::from(spans));
+    }
     lines.push(Line::styled(
         format!("hermes-tui {}", crate::CRATE_VERSION),
         Style::default().fg(palette.text_muted),
@@ -2080,7 +2097,7 @@ fn clamp_selection(selected: usize, len: usize) -> usize {
 }
 
 fn is_bidi_override(ch: char) -> bool {
-    matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+    is_bidi_char(ch)
 }
 
 fn strip_bidi(value: &str) -> String {

@@ -55,6 +55,7 @@ __all__ = [
     "note_unseen_failure",
     "receipt",
     "receipt_lines",
+    "served_aggregator_route",
     "session_receipt",
     "take_dispatch_route",
 ]
@@ -246,6 +247,11 @@ def cancel_dispatch(agent: Any) -> None:
     setattr(agent, _DISPATCH_ATTR, None)
 
 
+def _resolved_for_dispatch(client: Any, previous: Any) -> Optional[dict]:
+    resolved = getattr(client, "last_aggregator_route", None)
+    return resolved if isinstance(resolved, dict) and resolved is not previous else None
+
+
 def _dispatch_route(agent: Any, *, take: bool) -> Optional[tuple[str, str]]:
     route = getattr(agent, _DISPATCH_ATTR, None)
     if not isinstance(route, tuple):
@@ -255,10 +261,19 @@ def _dispatch_route(agent: Any, *, take: bool) -> Optional[tuple[str, str]]:
     sent, client, previous = route
     if client is None:
         return sent
-    resolved = getattr(client, "last_aggregator_route", None)
-    if not isinstance(resolved, dict) or resolved is previous:
+    resolved = _resolved_for_dispatch(client, previous)
+    if resolved is None:
         return sent[0], ""
     return str(resolved.get("model") or sent[0]), str(resolved.get("base_url") or "")
+
+
+def served_aggregator_route(agent: Any) -> Optional[dict]:
+    """The MoA aggregator route the pending request was really served on (a fallback's, not the configured
+    slot's), without consuming the dispatch; None when it is not a MoA dispatch or no route was resolved for it."""
+    route = getattr(agent, _DISPATCH_ATTR, None)
+    if not isinstance(route, tuple) or route[1] is None:
+        return None
+    return _resolved_for_dispatch(route[1], route[2])
 
 
 def take_dispatch_route(agent: Any) -> tuple[str, str]:

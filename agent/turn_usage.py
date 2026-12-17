@@ -20,7 +20,7 @@ from agent.image_token_cost import calibrate_from_usage
 from agent.stream_diag import api_timing_field
 from agent.usage_anchor import capture_usage_anchor, set_usage_anchor
 from agent.usage_pricing import estimate_usage_cost, normalize_usage, with_served_service_tier
-from agent.where_ran import note_model_call, receipt_session_id, take_dispatch_route
+from agent.where_ran import note_model_call, receipt_session_id, served_aggregator_route, take_dispatch_route
 
 logger = logging.getLogger("agent.conversation_loop")
 
@@ -234,6 +234,21 @@ def with_write_tier(usage: Any, tier: str | None) -> Any:
     return replace(usage, cache_write_by_ttl=(("1h", usage.cache_write_tokens),))
 
 
+def _aggregator_pricing_route(agent: Any, moa_client: Any) -> tuple[Any, Any, Any]:
+    """``(model, provider, base_url)`` to price this response at. MoA's agent.model/provider are the virtual
+    preset/"moa" with no pricing entry: price at the route the aggregator request was really SERVED on (a
+    fallback's, e.g. paid OpenRouter behind a subscription Codex slot), resolved for THIS dispatch only;
+    the configured slot when none was. Read before ``take_dispatch_route`` consumes the dispatch."""
+    served = served_aggregator_route(agent)
+    if served and served.get("model"):
+        return (served["model"], served.get("provider") or agent.provider,
+                served.get("base_url") or agent.base_url)
+    slot = getattr(moa_client, "last_aggregator_slot", None) if moa_client is not None else None
+    if slot and slot.get("model"):
+        return slot["model"], slot.get("provider") or agent.provider, slot.get("base_url") or agent.base_url
+    return agent.model, agent.provider, agent.base_url
+
+
 def record_response_usage(
     agent: Any, response: Any, *, messages: list[dict[str, Any]], api_call_count: int,
     api_duration: float, compression_attempts: int, max_compression_attempts: int,
@@ -386,17 +401,9 @@ def record_response_usage(
             from agent.nous_wire import maybe_switch_wire_after_first_response
             maybe_switch_wire_after_first_response(agent, response, agent.session_api_calls)
 
-    # MoA: agent.model/provider are the virtual preset/"moa" with no pricing entry, silently
-    # dropping aggregator spend. Price at the REAL model/provider from the aggregator slot.
-    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = agent.model, agent.provider, agent.base_url
+    _agg_cost_model, _agg_cost_provider, _agg_cost_base_url = _aggregator_pricing_route(agent, _moa_client)
     # The receipt names the endpoint the request went to (the MoA aggregator slot's), never a route switched to since.
     _sent_model, _sent_base_url = take_dispatch_route(agent)
-    _agg_slot = getattr(_moa_client, "last_aggregator_slot", None) if _moa_client is not None else None
-    if _agg_slot and _agg_slot.get("model"):
-        _agg_cost_model = _agg_slot["model"]
-        _agg_cost_provider = _agg_slot.get("provider") or agent.provider
-        _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
-        # The slot has no resolved URL. Keep the dispatch destination, not the virtual preset.
     from agent.prompt_cache_clock import record_cache_response, response_upstream
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.

@@ -6,14 +6,14 @@ from __future__ import annotations
 import datetime as dt
 import json
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 import hermes_yaml as yaml
 from agent import background_review as bg
 from hermes_cli import plugins as plugins_mod
-from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
+from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, _dispatch_pre_tool_call_hooks
 
 DESTINATION = "fixture-matters.updates"
 TOOL = "fixture_matters_update"
@@ -111,6 +111,47 @@ def test_a_failing_destination_render_reviews_without_it(plugin_manager, monkeyp
         target()
 
     assert captured == {"prompt": prompt, "kwargs": {}}
+
+
+def test_a_skill_veto_keeps_memory_destinations_and_drops_skills_ones(plugin_manager):
+    """A ``pre_background_review`` veto turns a combined review memory-only: the memory
+    destination stays in the prompt and the whitelist, a skills destination leaves both."""
+    skills_id, skills_tool = "fixture-playbook.updates", "fixture_playbook_update"
+    skills_text = "If a reusable procedure emerged, call fixture_playbook_update once."
+    ctx = PluginContext(PluginManifest(name="fixture_playbook", key="fixture_playbook", source="user"),
+                        plugin_manager)
+    ctx.register_tool(name=skills_tool, toolset="fixture_playbook",
+                      schema={"name": skills_tool, "parameters": {"type": "object", "properties": {}}},
+                      handler=lambda args, **kwargs: "{}")
+    ctx.register_review_destination(skills_id, skills_text, tools=(skills_tool,), on="skills")
+    parent = _session_agent(valid_tool_names={TOOL, skills_tool, "memory", "skill_manage"})
+    task_cfg = {"destinations": [DESTINATION, skills_id]}
+    prompt, kwargs = bg._with_review_destinations(
+        parent, bg._COMBINED_REVIEW_PROMPT, (DESTINATION, skills_id), True, True)
+    assert INSTRUCTIONS in prompt and skills_text in prompt
+    fork = SimpleNamespace(
+        model="small-model", provider="openrouter", base_url="https://x", api_mode="chat_completions",
+        _memory_enabled=True, _user_profile_enabled=False, _fallback_chain=[],
+        run_conversation=MagicMock(), _session_messages=[], release_clients=MagicMock(),
+    )
+    admitted = []
+    fork.run_conversation.side_effect = lambda **_: admitted.append(
+        {name for name in (TOOL, skills_tool, "skill_manage") if _dispatch_pre_tool_call_hooks(name, {})[0] is None})
+
+    def veto(name, **_kwargs):
+        return [{"action": "skip_skills"}] if name == "pre_background_review" else []
+
+    with patch.object(bg, "build_cache_parity_fork", return_value=(fork, {}, True)), \
+         patch("hermes_cli.plugins.invoke_hook", veto), \
+         patch.object(bg, "_track_review_fork", lambda *a, **k: None), \
+         patch.object(bg, "_record_review_usage_to_parent", lambda *a, **k: None):
+        bg._run_review_fork(parent, [], prompt, task_cfg, None, bg._ReviewForkState(), review_memory=True,
+                            destination_tools=kwargs["destination_tools"])
+
+    message = fork.run_conversation.call_args.kwargs["user_message"]
+    assert message.startswith(bg._MEMORY_REVIEW_PROMPT)
+    assert INSTRUCTIONS in message and skills_text not in message
+    assert admitted == [{TOOL}]
 
 
 def _destination_transcript() -> list[dict]:

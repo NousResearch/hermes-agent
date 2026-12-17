@@ -19,10 +19,10 @@ describe('useBackendLiveness', () => {
   })
 
   it('coalesces focus and visibility events while a probe is pending', async () => {
-    let settle!: (result: { state: 'running' }) => void
+    let settle!: (result: { state: 'alive' }) => void
     const probe = vi.fn()
       .mockImplementationOnce(() => new Promise(resolve => { settle = resolve }))
-      .mockResolvedValue({ state: 'running' })
+      .mockResolvedValue({ state: 'alive' })
     vi.stubGlobal('hermesDesktop', { getBackendLiveness: probe })
 
     renderHook(() => useBackendLiveness('closed', 'default', false))
@@ -34,7 +34,7 @@ describe('useBackendLiveness', () => {
     })
     expect(probe).toHaveBeenCalledTimes(1)
 
-    await act(async () => { settle({ state: 'running' }) })
+    await act(async () => { settle({ state: 'alive' }) })
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
     expect(probe).toHaveBeenCalledTimes(2)
     await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
@@ -43,7 +43,7 @@ describe('useBackendLiveness', () => {
 
   it('does not show the previous profile after switching to a failing probe', async () => {
     const probe = vi.fn()
-      .mockResolvedValueOnce({ state: 'running' })
+      .mockResolvedValueOnce({ state: 'alive' })
       .mockRejectedValueOnce(new Error('IPC unavailable'))
     vi.stubGlobal('hermesDesktop', { getBackendLiveness: probe })
 
@@ -52,7 +52,7 @@ describe('useBackendLiveness', () => {
       { initialProps: { profile: 'first' } }
     )
     await act(async () => { await Promise.resolve() })
-    expect(result.current?.state).toBe('running')
+    expect(result.current?.state).toBe('alive')
 
     rerender({ profile: 'second' })
     expect(result.current).toBeNull()

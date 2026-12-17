@@ -157,13 +157,6 @@ def _capture_pre_swap_route(agent: Any) -> Optional[dict[str, Any]]:
     except Exception:  # health: allow BLE001 -- no record only loses the rollback, never the bind
         logger.debug("Could not record the pre-swap route", exc_info=True)
         return None
-    # A live settings edit may have replaced or removed the startup pin. Save the window
-    # we are actually leaving, never a later fallback's window or a rotated credential.
-    primary = getattr(agent, "_primary_runtime", None)
-    if (primary and primary.get("config_context_length") != snapshot["config_context_length"]
-            and (primary.get("model"), primary.get("provider")) == (agent.model, agent.provider)):
-        primary["config_context_length"] = snapshot["config_context_length"]
-        primary["compressor_context_length"] = snapshot["compressor_context_length"]
     fields = (*_INSTALL_ROLLBACK_FIELDS, *ROUTE_VERDICT_FIELDS)
     return {"snapshot": snapshot, "fields": {name: getattr(agent, name, None) for name in fields}}
 
@@ -205,8 +198,14 @@ def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
         agent._use_prompt_caching = False
         agent._use_native_cache_layout = False
     _rebuild_primary_client(agent, rt, reason="restore_primary")
+    window = rt["compressor_context_length"]
+    if window is None:  # Pin removed by a settings edit while the primary was inactive.
+        from agent.model_metadata import get_model_context_length
+        window = get_model_context_length(rt["compressor_model"], base_url=rt["compressor_base_url"],
+                                          provider=rt["compressor_provider"],
+                                          custom_providers=getattr(agent, "_custom_providers", None))
     agent.context_compressor.update_model(
-        model=rt["compressor_model"], context_length=rt["compressor_context_length"],
+        model=rt["compressor_model"], context_length=window,
         base_url=rt["compressor_base_url"], api_key=rt["compressor_api_key"],
         provider=rt["compressor_provider"], api_mode=rt.get("compressor_api_mode", ""),
     )

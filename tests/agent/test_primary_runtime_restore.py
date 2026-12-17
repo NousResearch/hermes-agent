@@ -39,6 +39,14 @@ def test_fallback_round_trip_scopes_the_live_context_pin():
     assert agent._config_context_length == cc._config_context_length == cc.context_length == 128_000
     assert agent_context_marker(agent) == "pinned"
 
+    # The TUI consumes a settings revision once, even when a fallback is serving it.
+    from tui_gateway.session_compression import _apply_live_compression_config
+    assert bind_route_entry(agent, entry, entry["provider"], entry["model"])
+    _apply_live_compression_config(agent, {"model": {"default": "gpt-4.1", "context_length": 300_000}})
+    assert cc._config_context_length is None
+    assert restore_primary_runtime(agent)
+    assert agent._config_context_length == cc._config_context_length == cc.context_length == 300_000
+
 
 def _make_tool_defs(*names: str) -> list:
     return [

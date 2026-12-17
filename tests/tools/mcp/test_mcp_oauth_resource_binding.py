@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
@@ -17,6 +19,7 @@ pytest.importorskip("mcp.client.auth.oauth2")
 import httpx
 from mcp.shared.auth import OAuthToken
 
+from tools.mcp.auth import storage as storage_module
 from tools.mcp.auth import OAuthNonInteractiveError, force_interactive_oauth, suppress_interactive_oauth
 from tools.mcp.auth.coordinator import MCPOAuthManager, prepare_oauth_config
 from tools.mcp.auth.storage import HermesTokenStorage
@@ -93,3 +96,35 @@ def test_adopting_an_old_token_file_keeps_its_expiry(home) -> None:
 
     _cfg, bound = prepare_oauth_config("reports", URL_A, {})
     assert [asyncio.run(bound.get_tokens()).expires_in for _ in range(2)] == [0, 0]
+
+
+def test_legacy_adoption_preserves_concurrent_sign_in(home, monkeypatch):
+    asyncio.run(HermesTokenStorage("reports").set_tokens(OAuthToken(access_token="old", token_type="Bearer")))
+    _, reader = prepare_oauth_config("reports", URL_A, {})
+    _, writer = prepare_oauth_config("reports", URL_A, {})
+    write, lock = storage_module._write_json, writer._binding_lock
+    ready = threading.Event()
+    started = threading.Event()
+
+    def pause_adoption(path, data):
+        if data.get("access_token") == "old":
+            ready.set()
+            assert started.wait(5)
+        write(path, data)
+
+    def entering_lock():
+        started.set()
+        return lock()
+
+    monkeypatch.setattr(storage_module, "_write_json", pause_adoption)
+    monkeypatch.setattr(writer, "_binding_lock", entering_lock)
+    with ThreadPoolExecutor() as pool:
+        read = pool.submit(asyncio.run, reader.get_tokens())
+        read.add_done_callback(lambda _: ready.set())  # no migration on older versions
+        assert ready.wait(5)
+        try:
+            asyncio.run(writer.set_tokens(OAuthToken(access_token="new", token_type="Bearer")))
+        finally:
+            started.set()
+        read.result()
+    assert asyncio.run(reader.get_tokens()).access_token == "new"

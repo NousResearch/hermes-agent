@@ -292,7 +292,7 @@ class HermesTokenStorage:
 
     @contextmanager
     def _binding_lock(self):
-        """Cross-process lock over ``.client-binding.json``: every write to it re-reads it under this lock,
+        """Serialize token adoption, saves and removal with client binding updates. Re-read the binding
         so a provider build recording evidence never replaces a binding another process's sign-in just
         completed, and two first sign-ins cannot both bind."""
         from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- hermes_cli.auth is heavy; only binding writes need it
@@ -356,17 +356,24 @@ class HermesTokenStorage:
         self._loaded_resource = _resource_key(data.pop(_RESOURCE_KEY, None))
         self._rebase_expires_in(data)
 
-    async def get_tokens(self) -> OAuthToken | None:
+    def _read_tokens(self) -> OAuthToken | None:
         self.loaded_issuer = self._loaded_resource = None
-        tokens = self._load_model(self._tokens_path(), "OAuthToken", "tokens", self._fixup_loaded_tokens)
+        return self._load_model(self._tokens_path(), "OAuthToken", "tokens", self._fixup_loaded_tokens)
+
+    async def get_tokens(self) -> OAuthToken | None:
+        tokens = self._read_tokens()
         if tokens is None or self._resource is None:
             return tokens
         if self._loaded_resource is None:
-            # A token file from before the stamp adopts the current URL once rather than forcing a
-            # re-login, so a later URL change is caught.
-            self._stamp_resource()
-            return tokens
-        if self._loaded_resource != self._resource:
+            # A peer may have replaced or adopted the legacy file since the first read.
+            try:
+                with self._binding_lock():
+                    tokens = self._read_tokens()
+                    if tokens is not None and self._loaded_resource is None:
+                        self._stamp_resource()
+            except OSError:
+                tokens = self._read_tokens()
+        if self._loaded_resource not in (None, self._resource):
             logger.warning("MCP OAuth '%s': stored tokens were granted for a different server URL; not using them",
                            self._server_name)
             self.loaded_issuer = None
@@ -387,16 +394,17 @@ class HermesTokenStorage:
             logger.debug("Could not stamp the server URL on tokens for %s: %s", self._server_name, exc)
 
     async def set_tokens(self, tokens: OAuthToken) -> None:
-        payload = _model_json(tokens)
-        if payload.get("expires_in") is not None:
+        record = _model_json(tokens)
+        if record.get("expires_in") is not None:
             with contextlib.suppress(TypeError, ValueError, OverflowError):
-                payload["expires_at"] = time.time() + int(payload["expires_in"])
+                record["expires_at"] = time.time() + int(record["expires_in"])
         if self._bound_issuer:
-            payload["hermes_issuer"] = self._bound_issuer
+            record["hermes_issuer"] = self._bound_issuer
             self.loaded_issuer = self._bound_issuer
         if self._resource:
-            payload[_RESOURCE_KEY] = self._resource
-        _write_json(self._tokens_path(), payload)
+            record[_RESOURCE_KEY] = self._resource
+        with self._binding_lock():
+            _write_json(self._tokens_path(), record)
         logger.debug("OAuth tokens saved for %s", self._server_name)
 
     def bind_issuer(self, issuer: str | None) -> None:
@@ -575,8 +583,11 @@ class HermesTokenStorage:
         server's metadata document cannot be re-fetched (#115329)."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
-        self.record_configured_client_evidence()
-        for p in (self._tokens_path(), self._client_info_path(), self._cimd_rejected_path(),
+        if self._tokens_path().exists():
+            with self._binding_lock():
+                self.record_configured_client_evidence()
+                self._tokens_path().unlink(missing_ok=True)
+        for p in (self._client_info_path(), self._cimd_rejected_path(),
                   *(() if keep_metadata else (self._meta_path(),))):
             p.unlink(missing_ok=True)
 

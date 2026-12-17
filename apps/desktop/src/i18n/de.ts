@@ -4998,7 +4998,21 @@ export const deOverrides = {
       off: 'Aus',
       offDescription: 'Ohne Genehmigungs-Abfragen ausführen',
       unread: 'Unbekannt',
-      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.'
+      unreadDescription: 'Dieser Agent ist gerade nicht verbunden, daher lässt sich sein Genehmigungsmodus noch nicht lesen.',
+      compare: {
+        title: 'Mit letzter Arbeit vergleichen',
+        description: 'Sieh, wie jeder Modus deine letzten 10 Freigabeentscheidungen behandelt hätte. Nichts wird ausgeführt, nichts verlässt dieses Gerät und dein Modus bleibt unverändert.',
+        action: 'Vorschau',
+        loading: 'Vergleiche…',
+        failed: 'Freigabemodi konnten nicht verglichen werden.',
+        empty: 'Noch keine Freigabeentscheidungen zum Vergleichen.',
+        summary: count => `Letzte ${count} Freigabeentscheidungen`,
+        run: 'Ausgeführt',
+        ask: 'Nachfrage',
+        block: 'Blockiert',
+        unknown: 'Unbekannt',
+        unknownHint: 'Unbekannt: Smart würde sein Sicherheitsmodell fragen, das diese Vorschau nie aufruft.'
+      }
     },
     statusbar: {
       unknown: 'unbekannt',

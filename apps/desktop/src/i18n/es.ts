@@ -4982,7 +4982,21 @@ export const esOverrides = {
       off: 'Desactivado',
       offDescription: 'Ejecutar sin solicitudes de aprobación',
       unread: 'Desconocido',
-      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.'
+      unreadDescription: 'Este agente no está conectado ahora, así que aún no se puede leer su modo de aprobación.',
+      compare: {
+        title: 'Comparar con el trabajo reciente',
+        description: 'Mira cómo habría gestionado cada modo tus últimas 10 decisiones de aprobación. No se ejecuta nada, nada sale de este dispositivo y tu modo no cambia.',
+        action: 'Vista previa',
+        loading: 'Comparando…',
+        failed: 'No se pudieron comparar los modos de aprobación.',
+        empty: 'Aún no hay decisiones de aprobación recientes para comparar.',
+        summary: count => `Últimas ${count} decisiones de aprobación`,
+        run: 'Se ejecuta',
+        ask: 'Pregunta',
+        block: 'Bloqueado',
+        unknown: 'Desconocido',
+        unknownHint: 'Desconocido: Smart consultaría su modelo de seguridad, que esta vista previa nunca llama.'
+      }
     },
     statusbar: {
       unknown: 'desconocido',

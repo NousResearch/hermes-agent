@@ -4390,7 +4390,21 @@ export const zhOverrides = {
       off: '关闭',
       offDescription: '不显示审批提示，直接运行',
       unread: '未知',
-      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。'
+      unreadDescription: '此智能体当前未连接，暂时无法读取其审批模式。',
+      compare: {
+        title: '与近期工作对比',
+        description: '查看每种模式会如何处理你最近 10 次批准决定。不会执行任何操作，数据不会离开此设备，模式也不会改变。',
+        action: '预览',
+        loading: '正在对比…',
+        failed: '无法对比批准模式。',
+        empty: '还没有可对比的近期批准决定。',
+        summary: count => `最近 ${count} 次批准决定`,
+        run: '运行',
+        ask: '询问',
+        block: '已阻止',
+        unknown: '未知',
+        unknownHint: '未知：智能模式会询问其安全模型，此预览从不调用它。'
+      }
     },
     statusbar: {
       unknown: '未知',

@@ -4502,7 +4502,21 @@ export const en: Translations = {
       off: 'Off',
       offDescription: 'Run without approval prompts',
       unread: 'Unknown',
-      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet.",
+      compare: {
+        title: 'Compare with recent work',
+        description: 'See how each mode would have handled your last 10 approval decisions. Nothing runs, nothing leaves this device, and your mode does not change.',
+        action: 'Preview',
+        loading: 'Comparing…',
+        failed: 'Couldn\'t compare approval modes.',
+        empty: 'No recent approval decisions to compare yet.',
+        summary: count => `Last ${count} approval decisions`,
+        run: 'Runs',
+        ask: 'Asks',
+        block: 'Blocked',
+        unknown: 'Unknown',
+        unknownHint: 'Unknown: Smart would ask its safety model, which this preview never calls.'
+      }
     },
     statusbar: {
       unknown: 'unknown',

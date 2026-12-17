@@ -5006,7 +5006,21 @@ export const frOverrides = {
       off: 'Désactivé',
       offDescription: "Exécuter sans invites d'approbation",
       unread: 'Inconnu',
-      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu."
+      unreadDescription: "Cet agent n'est pas connecté pour le moment : son mode d'approbation ne peut pas encore être lu.",
+      compare: {
+        title: 'Comparer avec le travail récent',
+        description: 'Voyez comment chaque mode aurait traité vos 10 dernières décisions d’approbation. Rien ne s’exécute, rien ne quitte cet appareil et votre mode ne change pas.',
+        action: 'Aperçu',
+        loading: 'Comparaison…',
+        failed: 'Impossible de comparer les modes d’approbation.',
+        empty: 'Aucune décision d’approbation récente à comparer.',
+        summary: count => `${count} dernières décisions d’approbation`,
+        run: 'Exécuté',
+        ask: 'Demande',
+        block: 'Bloqué',
+        unknown: 'Inconnu',
+        unknownHint: 'Inconnu : Smart consulterait son modèle de sécurité, que cet aperçu n’appelle jamais.'
+      }
     },
     statusbar: {
       unknown: 'inconnu',

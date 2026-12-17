@@ -407,7 +407,21 @@ export const zhHantChrome = {
       off: '關閉',
       offDescription: '不顯示核准提示，直接執行',
       unread: '未知',
-      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。',
+      compare: {
+        title: '與近期工作比較',
+        description: '查看每種模式會如何處理你最近 10 次核准決定。不會執行任何操作，資料不會離開此裝置，模式也不會改變。',
+        action: '預覽',
+        loading: '正在比較…',
+        failed: '無法比較核准模式。',
+        empty: '還沒有可比較的近期核准決定。',
+        summary: count => `最近 ${count} 次核准決定`,
+        run: '執行',
+        ask: '詢問',
+        block: '已封鎖',
+        unknown: '未知',
+        unknownHint: '未知：智慧模式會詢問其安全模型，此預覽從不呼叫它。'
+      }
     },
     statusbar: {
       unknown: '未知',

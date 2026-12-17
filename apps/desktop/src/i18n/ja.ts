@@ -3468,7 +3468,21 @@ export const jaOverrides = {
       off: 'オフ',
       offDescription: '承認プロンプトなしで実行します',
       unread: '不明',
-      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。'
+      unreadDescription: 'このエージェントは現在接続されていないため、承認モードをまだ読み取れません。',
+      compare: {
+        title: '最近の作業と比較',
+        description: '直近10件の承認判断を各モードがどう扱ったかを確認します。何も実行されず、データはこの端末から出ず、モードも変わりません。',
+        action: 'プレビュー',
+        loading: '比較中…',
+        failed: '承認モードを比較できませんでした。',
+        empty: '比較できる最近の承認判断はまだありません。',
+        summary: count => `直近${count}件の承認判断`,
+        run: '実行',
+        ask: '確認',
+        block: 'ブロック',
+        unknown: '不明',
+        unknownHint: '不明: スマートは安全モデルに問い合わせますが、このプレビューは呼び出しません。'
+      }
     },
     statusbar: {
       unknown: '不明',

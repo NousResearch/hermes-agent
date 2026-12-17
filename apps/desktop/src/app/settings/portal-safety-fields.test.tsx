@@ -3,6 +3,7 @@ import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as GatewayStore from '@/store/gateway'
+import { requestGatewayForAgent } from '@/store/gateway'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { PortalSafetyFields, PortalSafetySettings } from './portal-safety-fields'
@@ -90,4 +91,50 @@ it('carries the usage-stats switch on the one Safety page only where its host as
     </MemoryRouter>
   )
   expect(screen.queryByRole('switch', { name: /Share usage stats with Nous/ })).toBeNull()
+})
+
+it('previews every mode against recent decisions only on request and never changes the mode', async () => {
+  const onChange = vi.fn()
+  const request = vi.mocked(requestGatewayForAgent)
+  request.mockClear()
+
+  request.mockResolvedValueOnce({
+    total: 10,
+    limit: 10,
+    env_type: 'local',
+    modes: {
+      manual: { run: 2, ask: 7, block: 1, unknown: 0 },
+      smart: { run: 2, ask: 0, block: 1, unknown: 7 },
+      off: { run: 9, ask: 0, block: 1, unknown: 0 }
+    },
+    decisions: []
+  })
+  render(
+    <PortalSafetyFields
+      advancedOpen={false}
+      config={{ approvals: { mode: 'smart' } }}
+      fields={[['approvals.mode', { type: 'select', options: ['smart', 'manual', 'off'] }]]}
+      onChange={onChange}
+      onManagePasswords={vi.fn()}
+    />
+  )
+
+  expect(request).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Preview' }))
+  const table = await screen.findByRole('table', { name: 'Last 10 approval decisions' })
+  expect(request).toHaveBeenCalledWith(null, expect.any(String), 'approvals.compare', { limit: 10 }, undefined, undefined, {
+    spawnPriority: 'foreground'
+  })
+
+  const rows = [...table.querySelectorAll('tbody tr')].map(row =>
+    [...row.querySelectorAll('th, td')].map(cell => cell.textContent)
+  )
+
+  expect(rows).toEqual([
+    ['Manual', '2', '7', '1', '0'],
+    ['Smart', '2', '0', '1', '7'],
+    ['Off', '9', '0', '1', '0']
+  ])
+  expect(table.querySelector('tr[aria-current="true"] th')!.textContent).toBe('Smart')
+  expect(onChange).not.toHaveBeenCalled()
 })

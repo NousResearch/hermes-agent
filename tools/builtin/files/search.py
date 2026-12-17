@@ -5,6 +5,7 @@ helpers are pure (no I/O).
 """
 
 import base64
+import ntpath
 import os
 import posixpath
 import re
@@ -412,7 +413,7 @@ def _windows_root(path: str, cwd: str) -> str | None:
     full = os.path.join(cwd, path)
     if not re.match(r"^[a-zA-Z]:[\\/]", full):
         return None
-    reserved = os.path.isreserved(full) if sys.version_info >= (3, 13) else Path(full).is_reserved()
+    reserved = ntpath.isreserved(full) if sys.version_info >= (3, 13) else Path(full).is_reserved()
     return None if reserved else full
 
 

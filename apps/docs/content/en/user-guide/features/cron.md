@@ -401,9 +401,9 @@ Sometimes you want to look at what an agent run is doing before it starts its ne
 stopping it. A hold asks the job's **newest live agent run** to wait before its next tool call:
 
 ```bash
-hermes cron hold <job_id_or_name> [--minutes 15] [--reason "checking the diff first"]
+hermes cron hold <job_id_or_name> --minutes 15 --reason "checking the diff first"
 hermes cron hold-status <job_id_or_name>
-hermes cron resume-hold <job_id_or_name> [--hold-id <id from hold-status>]
+hermes cron resume-hold <job_id_or_name> --hold-id <hold_id>
 ```
 
 - **Nothing in flight is stopped.** The tool that is running keeps running, and so do any

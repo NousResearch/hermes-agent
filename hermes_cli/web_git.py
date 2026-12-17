@@ -16,6 +16,7 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
+from typing import NamedTuple
 
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
@@ -809,9 +810,17 @@ def _real(path: str) -> str:
     return os.path.realpath(os.path.expanduser(path))
 
 
-def _project_default(root: str) -> dict | None:
-    """This profile's ``worktree_projects`` entry for the repo whose main checkout is *root*:
-    ``{"isolate", "parent", "branch_prefix"}``, or None. Mirrors the Electron reader
+class ProjectDefault(NamedTuple):
+    """One ``worktree_projects`` entry, validated: config values are untyped YAML."""
+
+    isolate: bool
+    parent: str | None
+    branch_prefix: str
+
+
+def _project_default(root: str) -> ProjectDefault | None:
+    """This profile's ``worktree_projects`` entry for the repo whose main checkout is *root*,
+    or None. Mirrors the Electron reader
     (apps/desktop/electron/worktree-project-defaults.ts)."""
     from hermes_cli.config import load_config_readonly
     entries = load_config_readonly().get("worktree_projects")
@@ -822,9 +831,10 @@ def _project_default(root: str) -> dict | None:
                 and _real(entry["path"].strip()) == _real(root):
             parent = entry.get("parent")
             prefix = entry.get("branch_prefix")
-            return {"isolate": entry.get("isolate") is True,
-                    "parent": os.path.expanduser(parent.strip()) if isinstance(parent, str) and parent.strip() else None,
-                    "branch_prefix": prefix.strip() if isinstance(prefix, str) and prefix.strip() else "hermes/"}
+            return ProjectDefault(
+                isolate=entry.get("isolate") is True,
+                parent=os.path.expanduser(parent.strip()) if isinstance(parent, str) and parent.strip() else None,
+                branch_prefix=prefix.strip() if isinstance(prefix, str) and prefix.strip() else "hermes/")
     return None
 
 
@@ -843,7 +853,7 @@ def _isolated_root(cwd: str) -> str | None:
     if _real(top) != _real(root):
         return None
     project = _project_default(root)
-    return root if project and project["isolate"] else None
+    return root if project and project.isolate else None
 
 
 def _assert_worktree_parent(parent: str) -> None:
@@ -866,10 +876,11 @@ def worktree_add(cwd: str, options: dict) -> dict | None:
     _ensure_repo(cwd)
     root = _main_root(cwd)
     project = _project_default(root)
-    if project and project["parent"]:
+    parent = project.parent if project else None
+    if parent:
         # Before git writes anything into the main checkout.
-        _assert_worktree_parent(project["parent"])
-    lanes_dir = (project and project["parent"]) or os.path.join(root, ".worktrees")
+        _assert_worktree_parent(parent)
+    lanes_dir = parent or os.path.join(root, ".worktrees")
     if options.get("existingBranch"):
         result = _worktree_for_existing(root, options["existingBranch"], options, lanes_dir)
         if result.get("path") != root:  # a new checkout, not a switch of the main tree
@@ -879,7 +890,7 @@ def worktree_add(cwd: str, options: dict) -> dict | None:
 
     _check_disk_space(root, options, str(options.get("base") or "HEAD"), lanes_dir)
     slug = _slugify(options.get("name") or f"work-{os.urandom(4).hex()}")
-    prefix = project["branch_prefix"] if project else "hermes/"
+    prefix = project.branch_prefix if project else "hermes/"
     branch = _sanitize_branch(options.get("branch") or "") or f"{prefix}{slug}"
     target = _unique_dir(os.path.join(lanes_dir, slug))
     args = ["worktree", "add", "-b", branch, target]

@@ -820,6 +820,20 @@ def adopt_saved_response_style(agent: Any, prompt: Any) -> None:
     """Every path that adopts saved prompt bytes freezes the style those bytes were built with."""
     if isinstance(prompt, str) and prompt:
         agent._response_style = restore_response_style(prompt)
+        agent._style_session = getattr(agent, "session_id", None)
+
+
+def _session_style(agent: Any) -> str:
+    """Cold compression or a model switch can build before the first normal turn."""
+    session = getattr(agent, "session_id", None)
+    if session and getattr(agent, "_style_session", None) != session:
+        adopt_saved_response_style(agent, _session_prompt(agent))
+        agent._style_session = session
+    if getattr(agent, "_response_style", "") is None:  # reused agent, no saved prompt
+        from hermes_cli.config import load_config_readonly
+        display = load_config_readonly().get("display")
+        agent._response_style = response_style(display.get("response_style") if isinstance(display, dict) else None)
+    return getattr(agent, "_response_style", "")
 
 
 def _join_tier(parts: list[Optional[str]]) -> str:
@@ -884,7 +898,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # prefix then stays byte-identical across every profile (and home) on the host.
     volatile_parts.append(_active_profile_line(agent))
     # Style precedes the identity trailer: rebuild checks read only the paragraph ending identity.
-    style = getattr(agent, "_response_style", "")
+    style = _session_style(agent)
     if isinstance(style, str) and style:
         volatile_parts.append(style)
     volatile_parts.append(_timestamp_line(agent))

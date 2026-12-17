@@ -56,6 +56,42 @@ def test_profile_style_choices_match_desktop_after_loading_config(tmp_path, monk
     )
 
 
+def test_cold_rebuild_uses_saved_style_before_any_turn(tmp_path):
+    from agent.agent_init import _apply_display_config
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+    from persistence_assembly import open_persistence, profile_scope
+
+    handle = open_persistence(profile_scope(home=tmp_path))
+    try:
+        old = _make_agent(skip_context_files=True)
+        _apply_display_config(old, {"display": {"response_style": {"emoji": "less"}}}, "cli")
+        saved = build_system_prompt_parts(old)["volatile"]
+        handle.sessions.create(NewSession(session_id=SessionId("style-cold"), source="cli", system_prompt=saved))
+        agent = _make_agent(skip_context_files=True, session_id="style-cold", _session_db=handle,
+                            persistence=handle)
+        _apply_display_config(agent, {"display": {"response_style": {"emoji": "more"}}}, "cli")
+        assert old._response_style in build_system_prompt_parts(agent)["volatile"]
+    finally:
+        handle.close()
+
+
+def test_new_chat_on_reused_agent_resolves_current_profile_once(tmp_path, monkeypatch):
+    from run_agent import AIAgent
+    from tests.agent.test_session_reset_fix import _make_minimal_agent
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    path.write_text("display:\n  response_style:\n    emoji: more\n", encoding="utf-8")
+    agent = _make_minimal_agent()
+    vars(agent)["_response_style"] = "Response style: Use fewer emoji."
+    AIAgent.reset_session_state(agent)
+    fresh = _make_agent(skip_context_files=True, **vars(agent))
+    assert "Response style: Use more emoji." in build_system_prompt_parts(fresh)["volatile"]
+    path.write_text("display: {}\n", encoding="utf-8")
+    assert "Response style: Use more emoji." in build_system_prompt_parts(fresh)["volatile"]
+
+
 def test_response_style_is_independent_of_personality_and_frozen_on_resume():
     from agent.agent_init import _apply_display_config
     from agent.system_prompt import restore_response_style

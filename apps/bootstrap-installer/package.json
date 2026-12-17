@@ -33,7 +33,7 @@
     "@vscode/codicons": "0.0.45",
     "class-variance-authority": "0.7.1",
     "clsx": "2.1.1",
-    "katex": "0.19.0",
+    "katex": "0.19.1",
     "lucide-react": "0.577.0",
     "nanostores": "1.4.2",
     "radix-ui": "1.7.0",

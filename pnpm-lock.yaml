@@ -14,7 +14,7 @@ overrides:
   protobufjs: ^8.7.1
   brace-expansion: 5.1.2
   dompurify: 3.5.1
-  katex: 0.19.0
+  katex: 0.19.1
   ip-address: 10.7.7
   nanoid@^3: 3.3.20
   nanoid@^6: 6.0.2
@@ -101,8 +101,8 @@ importers:
         specifier: 2.1.1
         version: 2.1.1
       katex:
-        specifier: 0.19.0
-        version: 0.19.0
+        specifier: 0.19.1
+        version: 0.19.1
       lucide-react:
         specifier: 0.577.0
         version: 0.577.0(react@19.3.0)
@@ -306,8 +306,8 @@ importers:
         specifier: 4.3.2
         version: 4.3.2
       katex:
-        specifier: 0.19.0
-        version: 0.19.0
+        specifier: 0.19.1
+        version: 0.19.1
       lucide-react:
         specifier: 0.577.0
         version: 0.577.0(react@19.3.0)
@@ -4868,8 +4868,8 @@ packages:
   jsonfile@6.2.1:
     resolution: {integrity: sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q==}
 
-  katex@0.19.0:
-    resolution: {integrity: sha512-v6Tznz3zJ7u3niRCoDTsumM2+HA2XXcCu+WAacCeHD2z3p9A9Ks987o5FzfTGBN0e8A0vjEgIDvLbICrXpdw/Q==}
+  katex@0.19.1:
+    resolution: {integrity: sha512-jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==}
     hasBin: true
 
   keyv@5.6.0:
@@ -8913,7 +8913,7 @@ snapshots:
 
   '@streamdown/math@1.0.4(react@19.3.0)(supports-color@11.0.0)':
     dependencies:
-      katex: 0.19.0
+      katex: 0.19.1
       react: 19.3.0
       rehype-katex: 7.0.1
       remark-math: 6.0.0(supports-color@11.0.0)
@@ -11119,7 +11119,7 @@ snapshots:
     optionalDependencies:
       graceful-fs: 4.2.11
 
-  katex@0.19.0:
+  katex@0.19.1:
     dependencies:
       commander: 15.0.0
 
@@ -11587,7 +11587,7 @@ snapshots:
     dependencies:
       '@types/katex': 0.16.8
       devlop: 1.1.0
-      katex: 0.19.0
+      katex: 0.19.1
       micromark-factory-space: 2.1.0
       micromark-util-character: 2.1.1
       micromark-util-symbol: 2.0.1
@@ -12422,7 +12422,7 @@ snapshots:
       '@types/katex': 0.16.8
       hast-util-from-html-isomorphic: 2.0.0
       hast-util-to-text: 4.0.5
-      katex: 0.19.0
+      katex: 0.19.1
       unist-util-visit-parents: 6.0.2
       vfile: 6.0.3
 

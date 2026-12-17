@@ -339,6 +339,8 @@ def import_board(
         kb.init_db(db_path=staged_db)
 
         board_root = kb.board_dir(target)
+        if kb.kanban_db_path(board=target) != board_root / "kanban.db":
+            raise ValueError("cannot import a new board while the database is pinned elsewhere")
         board_root.mkdir(parents=True, exist_ok=True)
         for tree in ("attachments", "logs"):
             src = extracted / tree

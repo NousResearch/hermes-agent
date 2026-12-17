@@ -364,6 +364,17 @@ def test_import_rejects_a_future_format_version(kanban_root, tmp_path):
         kt.import_board(str(bumped))
 
 
+def test_import_refuses_a_worker_pin_before_creating_the_board(kanban_root, tmp_path, monkeypatch):
+    ids = _seed_board()
+    archive = kt.export_board("alpha", str(tmp_path / "alpha"))["archive"]
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(kb.kanban_db_path(board="alpha")))
+    monkeypatch.setenv("HERMES_KANBAN_TASK", ids["scratch"])
+
+    with pytest.raises(ValueError, match="pinned"):
+        kt.import_board(archive, "copy")
+    assert not kb.board_dir("copy").exists()
+
+
 def test_archive_schema_objects_do_not_reach_the_imported_board(kanban_root, tmp_path):
     ids = _seed_board()
     archive = Path(kt.export_board("alpha", str(tmp_path / "alpha"))["archive"])

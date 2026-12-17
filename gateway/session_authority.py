@@ -1700,11 +1700,11 @@ class SessionAuthority:
                         if await settle_unattended_unknown(self, ref):
                             continue
                     if exc.reason == 'admission_conflict':
-                        # A verdict on the head alone (its route or binding moved under it) that every drain
-                        # repeats: pausing behind it strands the FIFO for good. Refused only once the same
-                        # head conflicted twice, read after each: never a successor a cancel advanced to.
-                        head = next((row.admission_id for row in authority_persistence(self).admissions.list(
-                            session_id=ref.session_id) if row.status == 'queued'), None)
+                        # Refuse only after the same head conflicts twice: never a successor a
+                        # cancellation advanced to, or an older row behind a redirect.
+                        from gateway.session_queue_hold import next_queued
+                        first = next_queued(self._pending_rows(ref))
+                        head = first['admission_id'] if first else None
                         if head is not None and head != conflicted:
                             conflicted = head
                             continue

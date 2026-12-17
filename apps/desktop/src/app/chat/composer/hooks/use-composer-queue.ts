@@ -470,12 +470,11 @@ export function useComposerQueue({
     // continuation has completed.
     const interrupt = delivery === 'interrupt' && canInterrupt
     if (!replyPaused && serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey)) {
-      // The owner must admit the attachment before it stops this turn. A
-      // separate Stop would let an older queued message claim the next slot.
       return Promise.resolve(
-        onSubmit(interrupt ? text : (frozen.frozenTransport ?? frozen.text), {
+        onSubmit(frozen.frozenTransport ?? frozen.text, {
           attachments: cloneAttachments(attachments),
-          ...(interrupt ? { interruptTurn: true } : { fromQueue: true, displayText: frozen.displayText }),
+          ...(frozen.displayText ? { displayText: frozen.displayText } : {}),
+          fromQueue: true,
           sessionId: sessionId ?? null,
           storedSessionId: activeQueueSessionKey,
           ...(submissionId ? { submission_id: submissionId } : {})

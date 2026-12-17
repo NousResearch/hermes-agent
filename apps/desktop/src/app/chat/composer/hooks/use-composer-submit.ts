@@ -469,7 +469,12 @@ export function useComposerSubmit({
         steerDraft(busyInputMode)
       }
     } else if (interruptAttachment(busyInputMode, attachments.length, blockingPrompt, compacting)) {
-      void queueCurrentDraft(undefined, undefined, 'interrupt')
+      if (serverOwnsComposerQueue(sessionId ?? activeQueueSessionKey) && !backendTransition) {
+        // A real send owns a journal identity, including across a lost acknowledgement.
+        sendDraftNow(text, true)
+      } else {
+        void queueCurrentDraft(undefined, undefined, 'interrupt')
+      }
     } else if (payloadPresent) {
       // Don't interrupt a parked tool, compaction or a turn the user asked to leave running.
       queueCurrentDraft()
@@ -677,7 +682,7 @@ export function useComposerSubmit({
     refocusAfterSend(editorHadFocus)
   }
 
-  const sendDraftNow = (text: string) => {
+  const sendDraftNow = (text: string, interruptTurn = false) => {
     const submittedAttachments = cloneAttachments(attachments)
     const retry = takeDraftRetry?.(text, submittedAttachments)
     triggerHaptic('submit')
@@ -686,7 +691,13 @@ export function useComposerSubmit({
     // Keep blob: previews alive for the optimistic bubble; revoke when that
     // consumer is discarded/replaced (not here — clear would race the clone).
     scope.attachments.clear({ retainPreviewUrls: true })
-    sendOrHold(text, submittedAttachments, retry)
+    if (interruptTurn) {
+      dispatchSubmit(text, submittedAttachments, undefined, {
+        interruptTurn, sessionId: sessionId ?? null, storedSessionId: activeQueueSessionKey
+      })
+    } else {
+      sendOrHold(text, submittedAttachments, retry)
+    }
   }
 
   // A typed `/queue <prompt>` with attachments is the queue action on `<prompt>`: behind a running

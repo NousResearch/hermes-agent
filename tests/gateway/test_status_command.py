@@ -492,11 +492,18 @@ async def test_agents_keeps_a_handed_off_process_through_compression_but_not_a_n
         id="proc-other", session_key="orchestrator", owner_task_id=entry.session_id,
         started_at=time.time(), command="sleep 30",
     )
-    with monkeypatch.context() as active:
+    with open_persistence(profile_scope(home=tmp_path)) as db, monkeypatch.context() as active:
+        runner.persistence = db
+        seed_session(db, "original", "telegram")
+        seed_session(db, "orchestrator", "subagent", parent_session_id="original", end_reason="compression")
+        seed_session(db, "worker-tip", "subagent", parent_session_id="orchestrator")
         active.setitem(_active_subagents, "sa-child", {"agent": child})
         with monkeypatch.context() as nested:
             nested.setitem(_active_subagents, "sa-leaf", {"agent": leaf})
             assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-leaf")["status"] == "handed_off"
+        result = await runner._handle_agents_command(event)
+        assert "proc-child" in result and "proc-other" not in result
+        child.session_id = "worker-tip"
         result = await runner._handle_agents_command(event)
         assert "proc-child" in result and "proc-other" not in result
         assert handoff_process("proc-child", {"data": "Watch the job"}, "sa-child")["status"] == "handed_off"
@@ -504,7 +511,7 @@ async def test_agents_keeps_a_handed_off_process_through_compression_but_not_a_n
 
     with open_persistence(profile_scope(home=tmp_path)) as db:
         runner.persistence = db
-        seed_session(db, "original", "telegram", end_reason="compression")
+        db.sessions.end("original", "compression")
         seed_session(db, "tip", "telegram", parent_session_id="original")
         for session_id in ("original", "tip"):
             entry.session_id = session_id

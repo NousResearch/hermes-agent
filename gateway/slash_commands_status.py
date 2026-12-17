@@ -695,6 +695,8 @@ class GatewayStatusCommandsMixin:
 
     async def _handle_agents_command(self: GatewayRunner, event: MessageEvent) -> str:
         """Show only this conversation's active agents and processes, never commands or goals."""
+        from gateway.session_ancillary import _compression_lineage
+        from persistence_assembly import Persistence
         from terminal_backends.hosted_scope import sandbox_visible
         from terminal_backends.process_registry import process_registry
 
@@ -702,13 +704,18 @@ class GatewayStatusCommandsMixin:
             snapshot = await self._chat_activity(event.source)
             # list_sessions also refreshes detached processes and writes checkpoints. Read live owners only.
             owners = snapshot.worker_sessions.keys() | snapshot.owners
-            # Handoff re-keys a child's process to the parent's stored session ID, not the chat route.
-            # A nested handoff belongs only to the worker whose own stored ID matches.
             process_keys = snapshot.work_routes | snapshot.owners
-            processes = [p for owner in owners for p in process_registry.running_owned_by(owner)
-                         if (p.session_key in process_keys or
-                             (p.session_key and p.session_key == snapshot.worker_sessions.get(owner)))
-                         and sandbox_visible(p.sandbox_key)]
+            processes = []
+            for owner in owners:
+                owned = process_registry.running_owned_by(owner)
+                # A nested handoff keeps the recipient's stored ID even when that worker compresses.
+                sid = snapshot.worker_sessions.get(owner)
+                keys = process_keys | {sid} if sid else process_keys
+                if sid and any(p.session_key not in keys for p in owned):
+                    store = self.persistence
+                    if isinstance(store, Persistence):
+                        keys |= await asyncio.to_thread(_compression_lineage, store, sid)
+                processes.extend(p for p in owned if p.session_key in keys and sandbox_visible(p.sandbox_key))
         count = int(snapshot.agent is not None) + len(snapshot.worker_sessions)
         lines = [t("gateway.agents.header"), "", t("gateway.agents.active_agents", count=count), *snapshot.lines]
         lines += ["", t("gateway.agents.running_processes", count=len(processes))]

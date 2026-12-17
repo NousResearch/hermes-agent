@@ -148,6 +148,21 @@ def _profile_room_rows(sibling, store, subject, include_disbanded) -> list[dict[
             and same_owner(owner, subject)]
 
 
+def _configured_room_rows(home, profile, target, sibling, subject, include_disbanded):
+    """Read a configured profile outside this process without starting it or claiming rooms."""
+    from hermes_constants import profile_layout_root
+    from persistence_assembly import open_persistence_reader
+
+    root = profile_layout_root(Path(home)).resolve()
+    expected = root if profile == 'default' else root / 'profiles' / profile
+    if (not profile or Path(profile).name != profile or profile in ('.', '..')
+            or Path(target).resolve() != expected or expected.resolve() != expected
+            or (expected / 'state.db').is_symlink()):
+        raise ValueError('not a canonical profile on this installation')
+    with open_persistence_reader(expected, patience_s=0.25, record_init_error=False) as reader:
+        return _profile_room_rows(sibling, reader, subject, include_disbanded)
+
+
 def _list_all_groups(authority, actor, params, *, host_scope=False):
     """Merge the hosted room inventory of the local profiles this gateway serves (host scope only)."""
     if not host_scope:
@@ -160,19 +175,39 @@ def _list_all_groups(authority, actor, params, *, host_scope=False):
     include_disbanded = params.get('include_disbanded', False)
     runner = getattr(authority, 'runner', None)
     if getattr(runner, 'session_authorities', None) is None:
+        bots = []
         profiles = [(served_profile_name(authority.profile_id), authority)]
     else:
-        profiles = [(bot.name, bot.authority) for bot in local_bots(runner)
+        bots = list(local_bots(runner))
+        profiles = [(bot.name, bot.authority) for bot in bots
                     if not bot.problem and not bot.retiring]
 
     newest: dict[str, dict[str, Any]] = {}
     unread: list[str] = []
-    for profile, sibling in profiles:
-        store = getattr(sibling, 'persistence', None)
-        if store is None:
+    # A host may run a separate gateway for each profile. Only include explicit
+    # room roster entries, never rediscover retiring or ambiguous authorities.
+    covered = {bot.name for bot in bots} | {name for name, _ in profiles}
+    sources = [(name, sibling, None) for name, sibling in profiles]
+    for _, sibling in profiles:
+        service = getattr(sibling, 'hosted_room_service', None)
+        if not callable(getattr(service, 'profile_homes', None)):
             continue
+        for name, target in service.profile_homes().items():
+            if name not in covered and target is not None:
+                sources.append((name, sibling, target))
+                covered.add(name)
+
+    for profile, sibling, target in sources:
         try:
-            result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
+            if target is None:
+                store = getattr(sibling, 'persistence', None)
+                if store is None:
+                    unread.append(profile)
+                    continue
+                result = _profile_room_rows(sibling, store, actor.subject, include_disbanded)
+            else:
+                result = _configured_room_rows(authority.profile_id, profile, target, sibling,
+                                               actor.subject, include_disbanded)
         except Exception:  # health: allow BLE001 -- one broken profile must not hide the others
             logger.warning('groups.list_all could not read rooms for profile %s', profile, exc_info=True)
             unread.append(profile)

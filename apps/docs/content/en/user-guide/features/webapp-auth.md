@@ -34,7 +34,7 @@ If you don't want to configure tunnels, TLS reverse proxies, OAuth registration,
 hermes auth add nous            # sign in to Nous Portal (recommended auth)
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keep loopback when the tunnel/proxy runs on this machine
-hermes gateway restart          # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status          # confirm: Serving at ...
 ```
 
@@ -157,7 +157,7 @@ Examples:
 hermes auth add nous
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when proxy/tunnel runs on this host
-hermes gateway restart                                 # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach                        # reload public_url & OAuth registration if 9120 was already running
 
 # Register for direct LAN access (plain HTTP)
 hermes webapp register --lan
@@ -167,7 +167,7 @@ hermes webapp --host 0.0.0.0
 hermes webapp register
 ```
 
-Native Hermes Desktop's **Settings → Web Access** writes the same `<gateway_home>/webapp/sign-in-registration.json` file, so registrations created from the CLI and from Desktop stay in sync.
+Native Hermes Desktop's **Settings → Machines → Web access** writes the same `<gateway_home>/webapp/sign-in-registration.json` file, so registrations created from the CLI and from Desktop stay in sync.
 
 ### Managing registrations in Nous Portal
 
@@ -445,7 +445,7 @@ dashboard:
 
 Tailscale Serve terminates tailnet-only HTTPS on `https://<machine>.<tailnet>.ts.net` while forwarding to loopback `127.0.0.1:9120`. **MagicDNS** is enabled by default on new tailnets; if **Serve** or **HTTPS Certificates** are not yet enabled on your tailnet, `tailscale serve` prints a one-click browser approval link.
 
-Check existing Serve routes first so you do not overwrite an existing port-443 mapping, start Tailscale Serve to get your `https://<machine>.<tailnet>.ts.net` URL, then register it with Nous Portal OAuth (either via **Settings → Web access → My own URL → Start** in Hermes Desktop, or via the CLI below):
+Check existing Serve routes first so you do not overwrite an existing port-443 mapping, start Tailscale Serve to get your `https://<machine>.<tailnet>.ts.net` URL, then register it with Nous Portal OAuth (either via **Settings → Machines → Web access → My own URL → Start** in Hermes Desktop, or via the CLI below):
 
 ```bash
 tailscale serve status                  # check existing port-443 routes first
@@ -453,7 +453,7 @@ tailscale serve --bg 9120               # prints https://<machine>.<tailnet>.ts.
 hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<machine>.<tailnet>.ts.net
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
-hermes gateway restart                  # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach         # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status                  # confirm: Serving at ...
 ```
 
@@ -476,13 +476,13 @@ Cloudflare Tunnel exposes your Webapp at `https://<your-hostname>` over an outbo
 1. In the [Cloudflare dashboard](https://dash.cloudflare.com/), go to **Networking → Tunnels** → **Create a tunnel**, give it a name (e.g. `hermes`), and select **Create Tunnel**.
 2. Under **Setup Environment**, pick your host's OS and architecture, then copy and run the commands under **Install and Run** on your Hermes host — this installs `cloudflared` and runs it as a background service (macOS, Linux, Windows, or Docker; see [Cloudflare Tunnel docs](https://developers.cloudflare.com/tunnel/get-started/) for full package options). Wait for the tunnel to connect and select **Continue**.
 3. On the tunnel's **Routes** tab, select **Add route** → **Published application**, choose your subdomain (`https://<your-hostname>`), set **Service URL** to `http://127.0.0.1:9120`, and select **Add route**.
-4. Register that URL with **Nous Portal OAuth** and start the Webapp on loopback `9120` — either via **Settings → Providers** + **Settings → Web access → My own URL → Start** in Hermes Desktop, or from the CLI:
+4. Register that URL with **Nous Portal OAuth** and start the Webapp on loopback `9120` — either via **Settings → Providers** + **Settings → Machines → Web access → My own URL → Start** in Hermes Desktop, or from the CLI:
 
 ```bash
 hermes auth add nous                    # if not already logged into Nous Portal
 hermes webapp register --public-url https://<your-hostname>
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
-hermes gateway restart                  # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach         # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status                  # confirm: Serving at ...
 ```
 

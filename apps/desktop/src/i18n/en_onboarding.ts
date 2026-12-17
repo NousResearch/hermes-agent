@@ -90,6 +90,7 @@ export const enOnboarding: Translations['onboarding'] = {
   providerNames: {
     anthropic: 'Anthropic Account',
     'claude-code': 'Anthropic OAuth: Required Extra Usage Credits to Use Subscription',
+    'google-ai-ultra': 'Google AI Ultra plan',
     'openai-codex': 'ChatGPT or Codex Subscription'
   },
   customEndpointName: 'Local / custom endpoint',

@@ -486,6 +486,25 @@ describe('New chat while main holds a chat (#166424)', () => {
     expect(profile.newSessionInAgent).toHaveBeenCalledOnce()
   })
 
+  it('takes the main chat on a plain click or pick in a Webapp tab, whose URL names main; ⌘-click still stacks', () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+    onTestFinished(() => {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    })
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    openPicker()
+    fireEvent.click(screen.getByRole('option', { name: /^Hermes ·/ }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenNthCalledWith(1, { connectionId: 'alpha', profile: 'research' })
+    expect(profile.newSessionInAgent).toHaveBeenNthCalledWith(2, { connectionId: 'alpha', profile: 'default' })
+
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { ctrlKey: true })
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+  })
+
   it('leaves the session.new shortcut on the main chat', () => {
     $selectedStoredSessionId.set('open-chat')
     const onSplit = vi.fn()

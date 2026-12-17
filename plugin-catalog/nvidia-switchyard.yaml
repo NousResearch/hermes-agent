@@ -5,7 +5,7 @@
 # python_dependency, installed by Hermes at plugin install time.
 name: nvidia-switchyard
 repo: https://github.com/NVIDIA/switchyard-local-first-routing
-sha: "34046b28541098fcd1b88181a3143f91a19bdc37"
+sha: "8e789c81a01fd0bf316222af17da21a612cf7784"
 subdir: switchyard
 title: NVIDIA Switchyard (Beta)
 description: >-
@@ -15,23 +15,27 @@ description: >-
   Hermes; each provider's terms and conditions apply. Presets are selectable as switchyard/<preset> models,
   with a Desktop page and dashboard tab showing each decision live. Disclosure —
   installs nemo-switchyard from PyPI; runs a loopback sidecar on 127.0.0.1:4110 that keeps running after Hermes
-  quits (`hermes switchyard stop`), and Open in browser starts Hermes's web dashboard; reads every model request
-  and response to route it, and adds to each tier's system prompt the model-specific guidance Hermes gives that
-  tier's model; for a provider tier it takes that provider's credential (sign-in tokens included)
-  from Hermes on each call and sends it only to that provider; stores a generated sidecar token and any tier API
-  keys in Hermes's .env through Hermes's config API; setup makes switchyard/<preset> the default model and sends
-  titles and smart approvals to the local model; copies its provider profile to
-  <HERMES_HOME>/plugins/model-providers/switchyard/ on load; logs and routing records stay in
-  <HERMES_HOME>/switchyard/; after removal it restores the replaced models, stops its sidecar and deletes its
-  provider copy; it never rewrites saved conversations. No telemetry.
+  quits (`hermes switchyard stop`) and also serves OpenShell sandboxes' model calls; Open in browser starts
+  Hermes's web dashboard; reads every model request and response to route it, and adds Hermes's model-specific
+  guidance to each tier's system prompt; takes a provider tier's credential (sign-in tokens included) from
+  Hermes per call and sends it only to that provider; polls a llama.cpp local tier's /props for image support;
+  stores a sidecar token and tier API keys in Hermes's .env; setup (and an update, once) makes
+  switchyard/NVIDIA-Switchyard the default model, clears Hermes's model cache and sends titles and smart
+  approvals to the local model; copies its provider profile to <HERMES_HOME>/plugins/model-providers/switchyard/;
+  posts a card when a model starts or stops failing (conversation.cards, when granted); logs stay in
+  <HERMES_HOME>/switchyard/; removal restores the replaced models, stops its sidecar and deletes
+  its provider copy; it never rewrites saved conversations. No telemetry.
+known_issues:
+  - "Model-failure cards in gateway turns need the conversation.cards capability; without it they show only in the classic CLI and `hermes switchyard status`."
+  - "When both models fail, the reply names each model's error, but Hermes's own CLI error line still says the request was rejected and the Desktop card says to retry in a moment."
 maintainer: NVIDIA
 tier: verified
 category: models
-version: "0.1.1"
+version: "0.2.0"
 platforms: [linux, macos, windows]
 screenshots:
-  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/34046b28541098fcd1b88181a3143f91a19bdc37/docs/screenshots/desktop-page.jpg
-  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/34046b28541098fcd1b88181a3143f91a19bdc37/docs/screenshots/monitor-dashboard.jpg
+  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/8e789c81a01fd0bf316222af17da21a612cf7784/docs/screenshots/desktop-page.jpg
+  - https://raw.githubusercontent.com/NVIDIA/switchyard-local-first-routing/8e789c81a01fd0bf316222af17da21a612cf7784/docs/screenshots/monitor-dashboard.jpg
 capabilities:
   provides_tools: []
   provides_hooks:

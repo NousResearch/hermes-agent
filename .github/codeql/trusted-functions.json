@@ -53,7 +53,7 @@
       "file": "hermes_cli/web_routers/files.py",
       "name": "fs_write_text",
       "trusted_for": "The spot-editor save route. hermes/py/path-injection does not report it, because writing a caller-chosen path is its purpose; its own authentication and write denylist are the control.",
-      "sha256": "54ce755acd4bf14dfec44ffbfdd1ab352ef0cadedc5a8039d38d74d7760643ea"
+      "sha256": "02fef572e7594ec8d8b315f83517a5e5425c294c6a748c71b7c05d74331b1290"
     },
     {
       "file": "agent/redact.py",

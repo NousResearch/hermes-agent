@@ -81,6 +81,7 @@ export const ruOnboarding: TranslationOverrides['onboarding'] = {
   providerNames: {
     anthropic: 'Аккаунт Anthropic',
     'claude-code': 'Anthropic OAuth: для подписки нужны кредиты Extra Usage',
+    'google-ai-ultra': 'Тариф Google AI Ultra',
     'openai-codex': 'Подписка ChatGPT или Codex'
   },
   customEndpointName: 'Локальная или своя конечная точка',

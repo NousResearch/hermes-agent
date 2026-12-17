@@ -205,6 +205,7 @@ describe('providerDisplayName', () => {
 
     expect(providerDisplayName('openai-codex', ru)).toBe(ru.onboarding.providerNames['openai-codex'])
     expect(providerDisplayName('openai-codex', ru)).not.toBe(providerDisplayName('openai-codex', TRANSLATIONS.en))
+    expect(providerDisplayName('google-ai-ultra', ru)).toBe('Тариф Google AI Ultra')
     expect(providerDisplayName(' Nous ', ru)).toBe('Nous Portal')
     expect(providerDisplayName('xai-oauth', ru)).toBe('xAI Grok')
     expect(providerDisplayName('my-endpoint', ru)).toBe('my-endpoint')

@@ -126,7 +126,7 @@ Binding the Webapp beyond loopback (`0.0.0.0`, `::`, or a LAN/Tailscale IP) or s
 hermes auth add nous
 hermes webapp register --public-url https://hermes.example.com
 hermes webapp --host 127.0.0.1 --port 9120 --no-open   # keeps loopback when the tunnel/proxy runs on this machine
-hermes gateway restart                                 # reload public_url & OAuth registration if 9120 was already running
+hermes gateway restart --detach                        # reload public_url & OAuth registration if 9120 was already running
 hermes webapp --status
 
 # Local network only (plain HTTP — prefer HTTPS above; never port-forward 9120 to the web)
@@ -173,7 +173,7 @@ or subagent runs, stay read-only.
 
 ### Open it from your phone or another computer
 
-In the native app, **Settings → Web Access** turns the Webapp on for other devices, behind sign-in with
+In the native app, **Settings → Machines → Web access** (listed directly as **Settings → Web access** in the classic shell) turns the Webapp on for other devices, behind sign-in with
 your Nous account (Providers → Accounts). It appears only in the native app on its local connection,
 and only that app can change it: a browser signed in over the network cannot.
 
@@ -762,7 +762,7 @@ The connection has two halves: on the remote host you protect the gateway Webapp
 
 **Recommended sign-in & transport:**
 
-- **Sign-in — Nous Portal OAuth (recommended).** Authenticate through your Nous account via **Hermes Desktop** (**Settings → Providers** + **Settings → Web access → My own URL**) or the CLI (`hermes auth add nous` + `hermes webapp register --public-url`), and manage or revoke registered Webapp clients anytime at [Nous Portal (`/local-dashboards`)](https://portal.nousresearch.com/local-dashboards). A [self-hosted OIDC provider](./features/webapp-auth.md#self-hosted-oidc) works the same way if your organization requires its own IdP.
+- **Sign-in — Nous Portal OAuth (recommended).** Authenticate through your Nous account via **Hermes Desktop** (**Settings → Providers** + **Settings → Machines → Web access → My own URL**) or the CLI (`hermes auth add nous` + `hermes webapp register --public-url`), and manage or revoke registered Webapp clients anytime at [Nous Portal (`/local-dashboards`)](https://portal.nousresearch.com/local-dashboards). A [self-hosted OIDC provider](./features/webapp-auth.md#self-hosted-oidc) works the same way if your organization requires its own IdP.
 - **Transport — Tailscale Serve or Cloudflare Tunnel (recommended safe methods).** Keep `webapp.host` on loopback `127.0.0.1` (port `9120`) and terminate HTTPS through **Tailscale Serve** (private tailnet HTTPS) or **Cloudflare Tunnel** (your own domain, no open router ports). A TLS-terminating reverse proxy (Caddy, nginx, Traefik) works the same way.
 - **Username/password basic auth is discouraged.** It uses a single shared password with no MFA or external IdP; use it only as a last resort on an offline or isolated LAN where OAuth/OIDC is unavailable, and never on an internet-facing host.
 
@@ -774,7 +774,7 @@ A signed-in remote backend can read and write your `.env` (API keys, secrets) an
 
 Enable **Nous Portal OAuth** for your remote HTTPS URL (Tailscale Serve `ts.net` hostname or Cloudflare Tunnel hostname), either in the **Hermes Desktop** app or from the CLI:
 
-- **In Hermes Desktop:** Connect **Nous Portal** under **Settings → Providers** (`Accounts`), then open **Settings → Web access → My own URL**, paste your `https://<your-hostname>` address, and click **Start**.
+- **In Hermes Desktop:** Connect **Nous Portal** under **Settings → Providers** (`Accounts`), then open **Settings → Machines → Web access → My own URL**, paste your `https://<your-hostname>` address, and click **Start**.
 - **From the CLI (or headless hosts):**
 
 ```bash
@@ -786,7 +786,7 @@ hermes webapp register --public-url https://<your-hostname>
 
 # 3. Start (or reload) the gateway Webapp on loopback 127.0.0.1:9120 and confirm it is serving
 hermes webapp --host 127.0.0.1 --port 9120 --no-open
-hermes gateway restart   # required if the Webapp was already running on 127.0.0.1:9120 so it loads the new URL & OAuth client
+hermes gateway restart --detach   # required if the Webapp was already running on 127.0.0.1:9120 so it loads the new URL & OAuth client
 hermes webapp --status
 ```
 

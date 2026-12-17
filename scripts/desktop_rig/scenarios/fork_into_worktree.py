@@ -40,7 +40,7 @@ def git(cwd, *args) -> str:
 
 
 def send(leg, text: str) -> None:
-    leg.click(selector='[contenteditable="true"]')
+    leg.click(selector='[contenteditable="true"]', timeout=60)
     leg.cdp("Input.insertText", text=text)
     for kind in ("keyDown", "keyUp"):
         leg.cdp("Input.dispatchKeyEvent", type=kind, key="Enter", code="Enter", windowsVirtualKeyCode=13)

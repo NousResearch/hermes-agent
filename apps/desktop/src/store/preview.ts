@@ -1080,7 +1080,8 @@ function stripTrailingRenameSeparator(path: string): string {
   return isWindowsAbsolutePath(cleaned) ? cleaned.replace(/[\\/]+$/, '') : cleaned.replace(/\/+$/, '')
 }
 
-function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
+/** The connection that owns `sessionId` (its session row, else the owner hint), or undefined. */
+export function sessionConnectionId(sessionId: null | string | undefined): string | undefined {
   if (!sessionId) {
     return undefined
   }

@@ -1,6 +1,8 @@
 import { useEffect, useRef } from 'react'
 
+import { useSurfaceDictation } from '@/app/chat/composer/hooks/use-surface-dictation'
 import { Codicon } from '@/components/ui/codicon'
+import { useI18n } from '@/i18n'
 import {
   ANNOTATE_CARD_HEIGHT,
   ANNOTATE_CARD_WIDTH,
@@ -30,9 +32,35 @@ interface PreviewAnnotateCardProps extends AnnotateCardPlacement {
   onCancel: () => void
   onChange: (note: string) => void
   onSave: () => void
+  /** The preview tab's session owner: the mic warm-up and transcription go to its connection and
+   *  profile, not whichever chat the window has in front. */
+  owner: { connectionId: null | string; profile: null | string }
   placeholder: string
   saveLabel: string
   title: string
+}
+
+// One key per pin draft object: a new pin remounts the card, and with it the card's recorder.
+const annotateDraftKeys = new WeakMap<object, number>()
+let annotateDraftSerial = 0
+
+export function annotateDraftKey(draft: object): number {
+  let key = annotateDraftKeys.get(draft)
+
+  if (key === undefined) {
+    key = ++annotateDraftSerial
+    annotateDraftKeys.set(draft, key)
+  }
+
+  return key
+}
+
+/** Scrolling replaces the geometry, not the pin or its in-flight dictation. */
+export function repositionDraft<T extends { rect: object }>(draft: T, rect: T['rect']): T {
+  const next = { ...draft, rect }
+  annotateDraftKeys.set(next, annotateDraftKey(draft))
+
+  return next
 }
 
 export function placeAnnotateCard({ paneHeight, paneWidth, rect }: PlaceAnnotateCardInput): AnnotateCardPlacement {
@@ -60,12 +88,35 @@ export function PreviewAnnotateCard({
   onCancel,
   onChange,
   onSave,
+  owner,
   placeholder,
   saveLabel,
   title,
   top
 }: PreviewAnnotateCardProps) {
+  const { t } = useI18n()
   const field = useRef<HTMLInputElement>(null)
+  // The transcript settles after an await: append to the note as it is then, not as it was at mic-open.
+  const noteRef = useRef(note)
+  noteRef.current = note
+
+  // Mount one card per pin draft (the pane keys it): closing the pin unmounts this recorder, which
+  // drops a take still transcribing, so late words reach neither the next pin nor the chat composer.
+  // Words only ever land in this pin's field; saving stays an explicit click or Enter.
+  const dictation = useSurfaceDictation({
+    focusInput: () => field.current?.focus(),
+    onTranscript: text => {
+      const words = text.trim()
+      const current = noteRef.current
+
+      if (words) {
+        onChange(current && !/\s$/.test(current) ? `${current} ${words}` : current + words)
+      }
+    },
+    owner
+  })
+
+  const listening = dictation.status !== 'idle'
 
   useEffect(() => {
     field.current?.focus()
@@ -79,7 +130,11 @@ export function PreviewAnnotateCard({
       data-annotate-number={number}
       onSubmit={event => {
         event.preventDefault()
-        onSave()
+
+        // A take still recording or transcribing has words the person has not reviewed yet.
+        if (!listening) {
+          onSave()
+        }
       }}
       style={{
         background: ANNOTATE_PILL_BG,
@@ -97,7 +152,13 @@ export function PreviewAnnotateCard({
         onKeyDown={event => {
           if (event.key === 'Escape') {
             event.preventDefault()
-            onCancel()
+
+            // Escape discards the take first; a second Escape closes the pin.
+            if (dictation.status === 'recording') {
+              dictation.cancel()
+            } else {
+              onCancel()
+            }
           }
         }}
         placeholder={placeholder}
@@ -106,9 +167,42 @@ export function PreviewAnnotateCard({
         style={{ caretColor: ANNOTATE_PILL_FG, color: ANNOTATE_PILL_FG, colorScheme: 'dark' }}
         value={note}
       />
+      {dictation.status === 'recording' ? (
+        <button
+          aria-label={t.composer.cancelDictation}
+          className="grid size-7 shrink-0 place-items-center rounded-full text-white/70 hover:text-white"
+          data-annotate-dictation-cancel="true"
+          onClick={dictation.cancel}
+          type="button"
+        >
+          <Codicon name="close" size="0.875rem" />
+        </button>
+      ) : null}
+      <button
+        aria-label={
+          dictation.status === 'recording'
+            ? t.composer.stopDictation
+            : dictation.status === 'transcribing'
+              ? t.composer.transcribing
+              : t.composer.dictate
+        }
+        aria-pressed={dictation.status === 'recording'}
+        className="grid size-7 shrink-0 place-items-center rounded-full text-white/85 hover:text-white disabled:opacity-60"
+        data-annotate-dictation={dictation.status}
+        disabled={dictation.status === 'transcribing'}
+        onClick={dictation.dictate}
+        type="button"
+      >
+        <Codicon
+          name={dictation.status === 'recording' ? 'debug-stop' : dictation.status === 'transcribing' ? 'loading' : 'mic'}
+          size="0.875rem"
+          spinning={dictation.status === 'transcribing'}
+        />
+      </button>
       <button
         aria-label={saveLabel}
-        className="grid size-8 shrink-0 place-items-center rounded-full text-white/85 hover:text-white"
+        className="grid size-8 shrink-0 place-items-center rounded-full text-white/85 hover:text-white disabled:opacity-60"
+        disabled={listening}
         style={{ background: ANNOTATE_PILL_SEND }}
         type="submit"
       >

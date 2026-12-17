@@ -41,6 +41,7 @@ import { notify, notifyError } from '@/store/notifications'
 import {
   $browserPages,
   $previewServerRestart,
+  $previewTabs,
   commitBrowserTabLocation,
   failPreviewServerRestart,
   noteBrowserPage,
@@ -48,6 +49,7 @@ import {
   type PreviewRenderMode,
   previewTabOwnerProfile,
   type PreviewTarget,
+  sessionConnectionId,
   setPreviewRenderMode
 } from '@/store/preview'
 import { currentSessionId } from '@/store/preview-ownership'
@@ -57,7 +59,7 @@ import { canOpenBrowserWindow, isBrowserWindow } from '@/store/windows'
 
 import { previewPartitionForProfile } from '../../../../electron/preview-guest-throttle'
 
-import { placeAnnotateCard, PreviewAnnotateCard } from './preview-annotate-card'
+import { annotateDraftKey, placeAnnotateCard, PreviewAnnotateCard, repositionDraft } from './preview-annotate-card'
 import {
   captureAnnotateCrop,
   createPreviewAnnotateGuest,
@@ -365,6 +367,23 @@ function previewPartitionForTab(sessionId: null | string | undefined, tabId?: nu
   const sessionProfile = knownSessionProfile(ownerLookupSessionRows(), currentSessionId(sessionId))
 
   return previewPartitionForProfile(sessionProfile ?? previewTabOwnerProfile(tabId))
+}
+
+/** The tab owner's connection and profile, for work done on the tab's behalf (comment dictation).
+ *  Prefer the tab stamp over a session id which can exist on more than one connection. */
+function previewOwnerForTab(sessionId: null | string | undefined, tabId?: null | string) {
+  const connectionId = tabId && $previewTabs.get().find(tab => tab.id === tabId)?.connectionId?.trim()
+
+  if (connectionId) {
+    return { connectionId, profile: previewTabOwnerProfile(tabId) }
+  }
+
+  const sid = currentSessionId(sessionId)
+
+  return {
+    connectionId: sessionConnectionId(sid) ?? null,
+    profile: knownSessionProfile(ownerLookupSessionRows(), sid) ?? previewTabOwnerProfile(tabId) ?? null
+  }
 }
 
 /** Figma L4's floating comment pill: over the page (not in the bar), so the
@@ -761,7 +780,7 @@ export function PreviewPane({
 
       if (event.type === 'reposition') {
         setAnnotate(session =>
-          session.draft ? { ...session, draft: { ...session.draft, rect: event.rect } } : session
+          session.draft ? { ...session, draft: repositionDraft(session.draft, event.rect) } : session
         )
 
         continue
@@ -1575,6 +1594,7 @@ export function PreviewPane({
             onFlushComments={() => void flushComments()}
             onSaveDraft={() => void saveAnnotateDraft()}
             onStopAnnotate={stopAnnotate}
+            owner={previewOwnerForTab(sessionId, tabId)}
             portal={portal}
             previewContentRef={previewContentRef}
             startConsoleResize={startConsoleResize}
@@ -1602,6 +1622,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments,
   onSaveDraft,
   onStopAnnotate,
+  owner,
   portal,
   previewContentRef,
   startConsoleResize,
@@ -1626,6 +1647,7 @@ function PreviewAnnotateAndConsoleOverlays({
   onFlushComments: () => void
   onSaveDraft: () => void
   onStopAnnotate: () => void
+  owner: { connectionId: null | string; profile: null | string }
   portal: boolean
   previewContentRef: React.RefObject<HTMLDivElement | null>
   startConsoleResize: (event: React.PointerEvent<HTMLDivElement>) => void
@@ -1635,6 +1657,7 @@ function PreviewAnnotateAndConsoleOverlays({
     <>
       {isWebPreview && annotate.draft ? (
         <PreviewAnnotateCard
+          key={annotateDraftKey(annotate.draft)}
           {...placeAnnotateCard({
             paneHeight: previewContentRef.current?.clientHeight || 360,
             paneWidth: previewContentRef.current?.clientWidth || 360,
@@ -1645,6 +1668,7 @@ function PreviewAnnotateAndConsoleOverlays({
           onCancel={onCancelDraft}
           onChange={onChangeDraft}
           onSave={onSaveDraft}
+          owner={owner}
           placeholder={copy.commentPlaceholder}
           saveLabel={copy.saveComment}
           title={copy.commentTitle(annotate.stack.nextNumber)}

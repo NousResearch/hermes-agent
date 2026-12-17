@@ -33,6 +33,8 @@ logger = logging.getLogger(__name__)
 
 # Default for the pending-spend session key: the facade's agent's session at call time.
 _CURRENT_SESSION = object()
+# Longest a turn exit / agent close waits for a late advisor charge already writing (never unbounded).
+_LATE_SETTLE_WAIT_S = 2.0
 
 # Privacy filter (moa.privacy_filter: '' | display | full): PII classes agent.redact
 # leaves alone. The phone pattern requires explicit delimiters so line numbers,
@@ -1056,6 +1058,12 @@ class MoAChatCompletions:
         # change still lands on its own session. The lock guards late callbacks on worker threads.
         self._pending_reference: dict[Any, tuple[Any, Any]] = {}
         self._accounting_lock = threading.Lock()
+        # Set at turn exit (drain_reference_usage): a late deposit landing while no turn has fanned
+        # out since goes straight to it, so it is charged without waiting for a next turn.
+        self._late_settler: Any = None
+        # Held while a late deposit is being charged, so a drain at agent close can wait (bounded)
+        # for that write to finish before the store is released.
+        self._late_settling = threading.Lock()
         # Real aggregator slot so cost accounting prices the acting turn at its model.
         self.last_aggregator_slot: Any = None
         # Resolved aggregator destination + the cache facts of the payload sent (prompt-cache clock).
@@ -1088,10 +1096,17 @@ class MoAChatCompletions:
             usage, cost = self._pending_reference.pop(key, (None, None))
         return usage or CanonicalUsage(), cost
 
-    def drain_reference_usage(self) -> dict[Any, tuple[Any, Any]]:
-        """Pop every session's pending fan-out spend: ``{session_id: (CanonicalUsage, cost_or_None)}``."""
+    def drain_reference_usage(self, late_settler: Any = None) -> dict[Any, tuple[Any, Any]]:
+        """Pop every session's pending fan-out spend: ``{session_id: (CanonicalUsage, cost_or_None)}``.
+        With *late_settler* (turn exit), every late deposit landing before the next fan-out is handed
+        to ``late_settler({session_id: (usage, cost)})`` instead of waiting here for a turn that may
+        never come. Pop and handover share the lock, so each deposit is charged exactly once."""
         with self._accounting_lock:
             pending, self._pending_reference = self._pending_reference, {}
+            if late_settler is not None:
+                self._late_settler = late_settler
+        if late_settler is not None and self._late_settling.acquire(timeout=_LATE_SETTLE_WAIT_S):
+            self._late_settling.release()  # a late charge already under way has finished
         return pending
 
     def last_reference_metrics(self) -> Any:
@@ -1103,17 +1118,28 @@ class MoAChatCompletions:
         session the fan-out ran for (bound at dispatch), not whichever is current when it lands."""
         if not isinstance(accounting, _RefAccounting):
             return
-        self._fold_pending_accounting(*_sum_reference_accounting([(label, "", accounting)]), session_id=session_id)
+        usage, cost = _sum_reference_accounting([(label, "", accounting)])
+        key = self._owner_session() if session_id is _CURRENT_SESSION else session_id
+        with self._accounting_lock:
+            settler = self._late_settler
+            if settler is None:
+                self._fold_pending_locked(key, usage, cost)
+        if settler is not None:
+            with self._late_settling:
+                settler({key: (usage, cost)})
         logger.debug("MoA: recorded late accounting for interrupted reference %s", label)
 
     def _fold_pending_accounting(self, usage: Any, cost: Any, session_id: Any = _CURRENT_SESSION) -> None:
         """Add (never overwrite) fan-out spend so late interrupted-reference deposits survive."""
         key = self._owner_session() if session_id is _CURRENT_SESSION else session_id
         with self._accounting_lock:
-            prior_usage, prior_cost = self._pending_reference.get(key, (CanonicalUsage(), None))
-            if cost is not None:
-                prior_cost = (prior_cost or 0) + cost
-            self._pending_reference[key] = (prior_usage + usage, prior_cost)
+            self._fold_pending_locked(key, usage, cost)
+
+    def _fold_pending_locked(self, key: Any, usage: Any, cost: Any) -> None:
+        prior_usage, prior_cost = self._pending_reference.get(key, (CanonicalUsage(), None))
+        if cost is not None:
+            prior_cost = (prior_cost or 0) + cost
+        self._pending_reference[key] = (prior_usage + usage, prior_cost)
 
     def consume_and_save_trace(self, session_id: Any = None, aggregator_output_fallback: Any = None) -> None:
         """Flush the pending full-turn trace to disk (no-op when nothing is pending).
@@ -1366,6 +1392,8 @@ class MoAChatCompletions:
         """
         raw_reference_timeout = preset.get("reference_timeout")
         fanout_session = self._owner_session()
+        with self._accounting_lock:
+            self._late_settler = None  # a turn is fanning out again: its acting response or exit settles
         reference_outputs = _run_references_parallel(
             reference_models, ref_messages, temperature=_preset_temperature(preset, "reference_temperature"),
 
@@ -1516,8 +1544,8 @@ class MoAClient:
     def consume_reference_usage(self, session_id: Any = _CURRENT_SESSION) -> Any:
         return self.chat.completions.consume_reference_usage(session_id)
 
-    def drain_reference_usage(self) -> Any:
-        return self.chat.completions.drain_reference_usage()
+    def drain_reference_usage(self, late_settler: Any = None) -> Any:
+        return self.chat.completions.drain_reference_usage(late_settler)
 
     @property
     def last_aggregator_slot(self) -> Any:

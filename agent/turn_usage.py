@@ -10,6 +10,7 @@ model/provider. Logger name stays ``agent.conversation_loop`` for caplog parity.
 
 from __future__ import annotations
 
+import functools
 import logging
 from contextlib import suppress
 from dataclasses import dataclass
@@ -102,7 +103,7 @@ def _loop_mod():
 
 @runtime_checkable
 class _ReferenceUsageSource(Protocol):
-    def drain_reference_usage(self) -> dict[Any, tuple[Any, Any]]: ...
+    def drain_reference_usage(self, late_settler: Any = None) -> dict[Any, tuple[Any, Any]]: ...
 
 
 def _usage_client(agent: Any) -> Any:
@@ -138,23 +139,40 @@ def _fold_moa_usage(agent, canonical_usage):
     return _moa_client, canonical_usage, _moa_ref_cost
 
 
-def settle_moa_reference_spend(agent: Any) -> None:
+def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     """Turn exit: charge MoA advisor spend no acting-model response carried (the aggregator failed,
-    was interrupted, or returned no usage) to the session each fan-out ran for. The current session
-    gets it in memory and in state.db; an earlier session (a late interrupted-advisor deposit landing
-    after the session changed) only in state.db. A usage-only delta: ``api_call_count=0`` and no
-    receipt entry, since each advisor's call is already on its own receipt line. Idempotent: the
-    facade pops what it hands out, so a second call finds nothing."""
+    was interrupted, or returned no usage) to the session each fan-out ran for, and hand the facade
+    a settler for advisors still billing: one finishing after this exit, with no later turn on this
+    agent, is charged when it lands instead of waiting for a turn that may never come. *closing*
+    (agent close, before its store is released): later deposits are dropped, never written to a
+    released store. Idempotent: the facade pops what it hands out, so a second call finds nothing."""
     client = _usage_client(agent)
     if not isinstance(client, _ReferenceUsageSource):
         return
+    # The route is captured now, so a late deposit is stamped with the turn's route, not a later /model's.
+    route = (agent.provider, agent.base_url, agent.model)
+    late_settler = _drop_late_reference_spend if closing else functools.partial(
+        charge_moa_reference_spend, agent, route=route)
     try:
-        pending = client.drain_reference_usage()
+        pending = client.drain_reference_usage(late_settler)
     except Exception as exc:  # pragma: no cover - accounting never breaks a turn exit
         logger.debug("MoA pending advisor spend drain failed: %s", exc, exc_info=True)
         return
+    charge_moa_reference_spend(agent, pending)
+
+
+def _drop_late_reference_spend(pending: dict[Any, tuple[Any, Any]]) -> None:
+    logger.debug("MoA: advisor spend landed after its agent closed; not charged: %s", list(pending))
+
+
+def charge_moa_reference_spend(agent: Any, pending: dict[Any, tuple[Any, Any]], *, route: Any = None) -> None:
+    """Charge ``{session_id: (usage, cost)}`` advisor spend: the agent's current session in memory
+    and in state.db, an earlier session (a deposit landing after ``/new``) only in state.db. A
+    usage-only delta: ``api_call_count=0`` and no receipt entry, since each advisor's call is
+    already on its own receipt line. No model call; the flush is bounded."""
     from agent.prompt_cache_lifecycle import session_totals_lock
 
+    provider, base_url, model = route or (agent.provider, agent.base_url, agent.model)
     queued = False
     for session_id, (usage, cost) in (pending if isinstance(pending, dict) else {}).items():
         if not usage.total_tokens and cost is None:
@@ -175,7 +193,7 @@ def settle_moa_reference_spend(agent: Any) -> None:
                 input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
                 cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
                 reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=cost,
-                billing_provider=agent.provider, billing_base_url=agent.base_url, model=agent.model,
+                billing_provider=provider, billing_base_url=base_url, model=model,
                 api_call_count=0, task=_usage_task(agent) if session_id == agent.session_id else "",
             )
             queued = True

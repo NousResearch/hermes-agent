@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
+from agent.source_history import revoked_url_rule
 from hermes_constants import get_hermes_home
 from utils.url_safety import _normalize_hostname as _normalize_host
 
@@ -164,8 +165,15 @@ def check_website_access(url: str, config_path: Optional[Path] = None) -> Option
     """``None`` if the URL is allowed by the blocklist policy, else block metadata (host/rule/source/message).
 
     Fails open on policy errors (warn + ``None``) so a config typo can't break all web tools — except with
-    an explicit ``config_path`` (tests), where errors propagate.
+    an explicit ``config_path`` (tests), where errors propagate. A source the user revoked with
+    ``hermes sources revoke`` is refused even when the blocklist is disabled.
     """
+    if rule := revoked_url_rule(url):
+        host = _extract_host_from_urlish(url)
+        return {
+            "url": url, "host": host, "rule": rule, "source": "hermes sources revoke",
+            "message": f"Blocked: '{rule}' was revoked as a source; do not access it or a copy of it",
+        }
     # Fast path: only a fresh disabled policy for THIS profile may skip loading/host parsing.
     if config_path is None:
         default_path = get_hermes_home() / "config.yaml"

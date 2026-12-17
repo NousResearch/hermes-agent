@@ -377,6 +377,12 @@ def _reg_clipboard(sp, _p, _h: CliHandlers) -> None:
     build_clipboard_parser(sp)
 
 
+def _reg_sources(sp, _p, _h: CliHandlers) -> None:
+    from hermes_cli.subcommands.sources import build_sources_parser
+
+    build_sources_parser(sp)
+
+
 def _reg_journey(sp, _p, _h: CliHandlers) -> None:
     from hermes_cli.subcommands.journey import build_journey_parser
 
@@ -556,6 +562,7 @@ SUBCOMMAND_ENTRIES: tuple[SubcommandEntry, ...] = (
     SubcommandEntry(("clipboard",), _reg_clipboard),
     SubcommandEntry(("journey", "learning", "memory-graph"), _reg_journey),
     SubcommandEntry(("memory",), _reg_memory),
+    SubcommandEntry(("sources",), _reg_sources),
     SubcommandEntry(("tools",), _reg_tools),
     SubcommandEntry(("computer-use",), _reg_computer_use),
     SubcommandEntry(("mcp",), _reg_mcp),

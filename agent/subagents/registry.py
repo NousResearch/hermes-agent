@@ -237,11 +237,18 @@ _PRIVATE_RECORD_KEYS = frozenset({
     "goal_preview", "owner_profile_home",
 })
 
+def snapshot_started_at(record: dict[str, Any]) -> Optional[float]:
+    """A record's start time for a viewer: None while it is queued (its registration time is not a start; the run
+    re-registers it running with the real one)."""
+    started = record.get("started_at")
+    return None if record.get("status") == "queued" or not isinstance(started, (int, float)) else float(started)
+
 def list_active_subagents() -> list[dict[str, Any]]:
     """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model,
     started_at, tool_count, status, ...}); safe from any thread."""
     with _active_subagents_lock:
-        return [{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS} for r in _active_subagents.values()]
+        return [{**{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS}, "started_at": snapshot_started_at(r)}
+                for r in _active_subagents.values()]
 
 def _is_descendant_of(child_agent: Any, parent_agent: Any) -> bool:
     """True when *child_agent* sits below *parent_agent* in the spawn tree (:func:`ancestors`). Identity only — a
@@ -299,7 +306,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     for r in records:
         if not _owns_subagent_record(r, parent_agent):
             continue
-        started = r.get("started_at") if r.get("status") != "queued" else None
+        started = snapshot_started_at(r)
         entries.append({
             "subagent_id": r.get("subagent_id"),
             "parent_id": r.get("parent_id"),

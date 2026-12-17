@@ -56,10 +56,11 @@ def _(rid, params):
     transport, owner = _current_session_steer_authority(session_id)
     if transport is None or owner is None:
         return _err(rid, 4001, "session not found or not owned by this transport")
+    from agent.subagents.registry import snapshot_started_at
     live = _visible_subagent_records(session_id, transport, owner)
     failed, outcomes = _finished_delegations(session_id, owner)
     return _ok(rid, {
-        "subagents": [{**{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS},
+        "subagents": [{**{key: r.get(key) for key in _SUBAGENT_SNAPSHOT_FIELDS}, "started_at": snapshot_started_at(r),
                        "child_session_id": _child_session_id(r)} for r in live],
         "delegations": failed,
         "outcomes": outcomes,

@@ -731,8 +731,9 @@ def _compression_lineage(db, session_id):
 def subagent_row(record):
     """One ``subagent.list`` row; ``child_session_id`` is the child's own stored session, the one
     ``session.transcript`` reads for its ``subagent_id``."""
+    from agent.subagents.registry import snapshot_started_at
     child = getattr(record.get('agent'), 'session_id', None)
-    return {**{key: record.get(key) for key in _SUBAGENT_FIELDS},
+    return {**{key: record.get(key) for key in _SUBAGENT_FIELDS}, 'started_at': snapshot_started_at(record),
             'child_session_id': child if isinstance(child, str) and child else None}
 
 

@@ -109,12 +109,37 @@ interface McpAppCardProps {
 }
 
 /** Mounted under a tool row whose live completion carried `mcp_app`. */
-export function McpAppSlot({ mcpApp }: { mcpApp: McpAppRef }) {
+/** A JSON-RPC frame posted by THIS view's frame (opaque origin), or null. */
+function frameMessage(event: MessageEvent, frameWindow: Window | null | undefined): JsonRpcFrame | null {
+  const msg = event.data as JsonRpcFrame
+
+  if (!frameWindow || event.source !== frameWindow || !msg || typeof msg !== 'object') {
+    return null
+  }
+
+  return msg.jsonrpc === '2.0' && typeof msg.method === 'string' ? msg : null
+}
+
+function frameSize(msg: JsonRpcFrame): number {
+  try {
+    return JSON.stringify(msg).length
+  } catch {
+    return Number.POSITIVE_INFINITY
+  }
+}
+
+function objectOr(value: unknown): object {
+  return value && typeof value === 'object' ? value : {}
+}
+
+export function McpAppSlot({ mcpApp, pending }: { mcpApp?: McpAppRef; pending: boolean }) {
   const view = useSessionView()
   const sessionId = useStore(view.$runtimeId) ?? ''
   const storedId = useStore(view.$storedId) ?? sessionId
 
-  return sessionId ? <McpAppCard mcpApp={mcpApp} sessionId={sessionId} storedId={storedId} /> : null
+  return sessionId && mcpApp && !pending ? (
+    <McpAppCard mcpApp={mcpApp} sessionId={sessionId} storedId={storedId} />
+  ) : null
 }
 
 export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
@@ -224,55 +249,35 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
         })
     }
 
-    const onMessage = (event: MessageEvent) => {
-      const frameWindow = iframeRef.current?.contentWindow
-
-      if (!frameWindow || event.source !== frameWindow) {
-        return
-      }
-
-      const msg = event.data as JsonRpcFrame
-
-      if (!msg || typeof msg !== 'object' || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
-        return
-      }
-
-      let size = 0
-
-      try {
-        size = JSON.stringify(msg).length
-      } catch {
-        return
-      }
-
-      const hasId = typeof msg.id === 'string' || typeof msg.id === 'number'
-
-      if (size > MAX_FRAME_CHARS) {
-        if (hasId) {
-          post({ error: { code: -32600, message: 'Message too large' }, id: msg.id })
+    const initialize = (id: JsonRpcFrame['id']) => {
+      post({
+        id,
+        result: {
+          hostCapabilities: { serverResources: {}, serverTools: {} },
+          hostContext: { availableDisplayModes: ['inline'], displayMode: 'inline', theme: hostTheme() },
+          hostInfo: { name: 'Hermes', version: '1' },
+          protocolVersion: PROTOCOL_VERSION
         }
+      })
+      clearTimeout(graceTimer)
+      graceTimer = setTimeout(sendViewData, INITIALIZED_GRACE_MS)
+    }
+
+    const notify = (method: string, params: Record<string, unknown>) => {
+      if (method === 'ui/notifications/initialized') {
+        sendViewData()
 
         return
       }
 
-      const method = msg.method
-      const params = msg.params && typeof msg.params === 'object' ? (msg.params as Record<string, unknown>) : {}
+      const next = method === 'ui/notifications/size-changed' ? clampHeight(params) : undefined
 
-      // Notifications carry no id and get no reply.
-      if (!hasId) {
-        if (method === 'ui/notifications/size-changed') {
-          const next = clampHeight(params)
-
-          if (next !== undefined) {
-            setHeight(next)
-          }
-        } else if (method === 'ui/notifications/initialized') {
-          sendViewData()
-        }
-
-        return
+      if (next !== undefined) {
+        setHeight(next)
       }
+    }
 
+    const overRate = () => {
       const now = Date.now()
 
       if (now - windowStart > RATE_WINDOW_MS) {
@@ -282,78 +287,71 @@ export function McpAppCard({ mcpApp, sessionId, storedId }: McpAppCardProps) {
 
       windowCount += 1
 
-      if (windowCount > RATE_LIMIT) {
-        post({ error: { code: -32000, message: 'Rate limit exceeded' }, id: msg.id })
+      return windowCount > RATE_LIMIT
+    }
+
+    // Requests the view may send, each proxied to its call's own server through the gateway.
+    const routes: Record<string, (id: JsonRpcFrame['id'], params: Record<string, unknown>) => void> = {
+      ping: id => post({ id, result: {} }),
+      'resources/read': (id, params) =>
+        typeof params.uri === 'string' && params.uri
+          ? proxy(id, 'mcp.app.read_resource', { uri: params.uri })
+          : post({ error: { code: -32602, message: 'resources/read needs a uri' }, id }),
+      'tools/call': (id, params) =>
+        typeof params.name === 'string' && params.name
+          ? proxy(
+              id,
+              'mcp.app.call_tool',
+              { arguments: objectOr(params.arguments), name: params.name },
+              CALL_TOOL_TIMEOUT_MS
+            )
+          : post({ error: { code: -32602, message: 'tools/call needs a name' }, id }),
+      'ui/initialize': id => initialize(id)
+    }
+
+    const request = (msg: JsonRpcFrame, method: string, params: Record<string, unknown>) => {
+      const route = Object.hasOwn(routes, method) ? routes[method] : undefined
+      const refusal = !route
+        ? { code: -32601, message: `Method not found: ${method}` }
+        : overRate()
+          ? { code: -32000, message: 'Rate limit exceeded' }
+          : method !== 'ui/initialize' && method !== 'ping' && inFlight >= MAX_IN_FLIGHT
+            ? { code: -32000, message: 'Too many requests in flight' }
+            : null
+
+      if (refusal || !route) {
+        post({ error: refusal ?? { code: -32601, message: method }, id: msg.id })
 
         return
       }
 
-      switch (method) {
-        case 'ui/initialize':
-          post({
-            id: msg.id,
-            result: {
-              hostCapabilities: {
-                serverResources: {},
-                serverTools: {},
-                updateModelContext: { structuredContent: {}, text: {} }
-              },
-              hostContext: { availableDisplayModes: ['inline'], displayMode: 'inline', theme: hostTheme() },
-              hostInfo: { name: 'Hermes', version: '1' },
-              protocolVersion: PROTOCOL_VERSION
-            }
-          })
-          clearTimeout(graceTimer)
-          graceTimer = setTimeout(sendViewData, INITIALIZED_GRACE_MS)
+      route(msg.id, params)
+    }
 
-          return
+    const onMessage = (event: MessageEvent) => {
+      const msg = frameMessage(event, iframeRef.current?.contentWindow)
 
-        case 'ping':
-          post({ id: msg.id, result: {} })
-
-          return
-
-        case 'tools/call':
-        case 'resources/read':
-        case 'ui/update-model-context':
-          break
-
-        default:
-          post({ error: { code: -32601, message: `Method not found: ${method}` }, id: msg.id })
-
-          return
+      if (!msg) {
+        return
       }
 
-      if (inFlight >= MAX_IN_FLIGHT) {
-        post({ error: { code: -32000, message: 'Too many requests in flight' }, id: msg.id })
+      const hasId = typeof msg.id === 'string' || typeof msg.id === 'number'
+
+      if (frameSize(msg) > MAX_FRAME_CHARS) {
+        if (hasId) {
+          post({ error: { code: -32600, message: 'Message too large' }, id: msg.id })
+        }
 
         return
       }
 
-      if (method === 'tools/call') {
-        if (typeof params.name !== 'string' || !params.name) {
-          post({ error: { code: -32602, message: 'tools/call needs a name' }, id: msg.id })
+      const params = objectOr(msg.params) as Record<string, unknown>
 
-          return
-        }
-
-        const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {}
-        proxy(msg.id, 'mcp.app.call_tool', { arguments: args, name: params.name }, CALL_TOOL_TIMEOUT_MS)
-      } else if (method === 'resources/read') {
-        if (typeof params.uri !== 'string' || !params.uri) {
-          post({ error: { code: -32602, message: 'resources/read needs a uri' }, id: msg.id })
-
-          return
-        }
-
-        proxy(msg.id, 'mcp.app.read_resource', { uri: params.uri })
+      // Notifications carry no id and get no reply.
+      if (hasId) {
+        request(msg, msg.method as string, params)
       } else {
-        proxy(msg.id, 'mcp.app.update_model_context', {
-          ...(Array.isArray(params.content) ? { content: params.content } : {}),
-          ...(params.structuredContent && typeof params.structuredContent === 'object'
-            ? { structured_content: params.structuredContent }
-            : {})
-        })
+        notify(msg.method as string, params)
       }
     }
 

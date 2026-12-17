@@ -20,6 +20,7 @@ from collections import OrderedDict
 from contextvars import ContextVar
 from typing import Any, Optional
 
+from approval.context import current_tool_call_id, get_current_session_key
 from tools.mcp.schema import mcp_prefixed_tool_name
 
 SETTLED_VIEWS_PER_SESSION = 64
@@ -94,8 +95,6 @@ def open_view(server_name: str, server: Any, tool_name: str, arguments: dict) ->
     uri = resource_uri(live_tool(server, tool_name))
     if uri is None:
         return None
-    from approval.context import current_tool_call_id, get_current_session_key
-
     call_id = current_tool_call_id()
     if not call_id:
         return None

@@ -203,6 +203,7 @@ class ExecuteResult:
     # the command never ran, so the verdict is about the working directory, not
     # the requested path (callers must neither cache it nor blame the path).
     cwd_error: str = ""
+    limit_reason: Optional[str] = None
 
 
 # ---------------------------------------------------------------------------

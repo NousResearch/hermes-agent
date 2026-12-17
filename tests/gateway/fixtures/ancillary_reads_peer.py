@@ -75,7 +75,7 @@ async def probe(mode):
                 assert 'PRIVATE_' not in json.dumps(snap) and len(snap['revision']) == 64
                 assert raw_holder(authority.persistence)._conn.total_changes == before
                 for method, expected in [('process.list', {'processes': []}),
-                                         ('subagent.list', {'subagents': [], 'delegations': []})]:
+                                         ('subagent.list', {'subagents': [], 'delegations': [], 'outcomes': []})]:
                     result = await rpc(ws, method, session_id=sid)
                     assert result.get('result') == expected, result
                 assert authority.agent(ref) is None
@@ -85,6 +85,8 @@ async def probe(mode):
                 assert result.get('error', {}).get('message') == 'not_found', result
                 assert sid not in authority.sessions, 'read restored a cold session'
                 authority.sessions[sid] = live
+            elif mode == 'outcomes':
+                await finished_outcomes(ws, rpc, authority, home, sid, ref)
             else:
                 from terminal_backends.process_registry import process_registry
                 from agent.subagents.child_run import _register_child
@@ -180,6 +182,48 @@ async def probe(mode):
                 'foreign_actor_denied': True, 'foreign_profile_denied': True, 'no_inference': True}))
     finally:
         await stop_gateway_api(api)
+
+
+async def finished_outcomes(ws, rpc, authority, home, sid, ref):
+    """Finished background delegations, written by the real ledger writer, come back on ``subagent.list``
+    for the session that dispatched them only: never another session's, nor another profile's store."""
+    import time
+    from agent.subagents import background as ad
+    from gateway.session_ancillary import physical_target
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    other = (await rpc(ws, 'session.create', request_id='read-other', source='gui', toolsets=[]))['result']['session_id']
+    from gateway.session_contract import SessionRef
+    target, other_target = physical_target(authority, ref), physical_target(authority, SessionRef(str(home), other))
+    assert target and other_target and target != other_target
+
+    def seed(delegation_id, parent, statuses):
+        now = time.time()
+        ad._persist_dispatch({'delegation_id': delegation_id, 'session_key': '', 'parent_session_id': parent,
+                              'dispatched_at': now - 60, 'is_batch': True, 'goals': [f'g{i}' for i in range(len(statuses))]})
+        ad._persist_completion({'delegation_id': delegation_id, 'status': 'completed', 'completed_at': now},
+                               {'results': [{'task_index': i, 'status': s, 'error': 'boom' if s == 'failed' else None}
+                                            for i, s in enumerate(statuses)]})
+
+    await asyncio.to_thread(seed, 'deleg_mine', target, ['completed', 'failed'])
+    await asyncio.to_thread(seed, 'deleg_other', other_target, ['completed'])
+    foreign_home = home / 'profiles' / 'foreign'
+    foreign_home.mkdir(parents=True)
+    token = set_hermes_home_override(str(foreign_home))
+    try:  # same parent id in another profile's store
+        await asyncio.to_thread(seed, 'deleg_foreign_profile', target, ['completed'])
+        assert ad.delegation_outcomes_for_session(parent_session_id=target)[1][0]['delegation_id'] == 'deleg_foreign_profile'
+    finally:
+        reset_hermes_home_override(token)
+
+    mine = (await rpc(ws, 'subagent.list', session_id=sid))['result']
+    assert mine['outcomes'] == [{'delegation_id': 'deleg_mine', 'task_index': 0, 'status': 'completed'},
+                                {'delegation_id': 'deleg_mine', 'task_index': 1, 'status': 'failed'}], mine
+    assert [(d['delegation_id'], d['task_index'], d['goal'], d['error']) for d in mine['delegations']] == [
+        ('deleg_mine', 1, 'g1', 'boom')], mine
+    theirs = (await rpc(ws, 'subagent.list', session_id=other))['result']
+    assert theirs['outcomes'] == [{'delegation_id': 'deleg_other', 'task_index': 0, 'status': 'completed'}], theirs
+    assert theirs['delegations'] == [], theirs
 
 
 if __name__ == '__main__':

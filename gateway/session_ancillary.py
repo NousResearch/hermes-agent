@@ -6,6 +6,7 @@ reconciles only the requesting profile's MCP servers; ``file.attach`` stages for
 """
 import asyncio
 from functools import partial
+import logging
 from pathlib import Path
 import sys
 
@@ -317,7 +318,9 @@ async def read(connection, ref, params, *, kind):
                 return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
             stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
-            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+            finished = _finished_delegations(target) if kind == 'subagents' else None
+            return locked_projection(authority, live, ref,
+                                     partial(_project, authority, ref, params, kind, lineage, stored, target, finished))
 
         return _while_live(authority, live, ref, run)
     return await asyncio.to_thread(project)
@@ -348,7 +351,7 @@ def _project_tail_path(authority, ref, subagent_id, target=None):
     return _subagent_tail_path(records, subagent_id)
 
 
-def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
+def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None, finished=None):
     if kind == 'control':
         # Persisted per session id, never the route's live objects: readable after a messaging
         # route moved on to another conversation.
@@ -356,7 +359,9 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
-        return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        failed, outcomes = finished or ([], [])
+        return {'subagents': [subagent_row(record) for record in records], 'delegations': failed,
+                'outcomes': outcomes}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
@@ -564,6 +569,20 @@ def _interrupt_delegations(authority, ref):
         return 0
     return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
                                         parent_session_id=physical_target(authority, ref), reason='/stop')
+
+
+def _finished_delegations(target):
+    """``(failed, outcomes)`` of the async delegations this conversation dispatched, from the durable
+    store (``delegation_outcomes_for_session``, tui_gateway's ``subagent.list`` reader): the live roster
+    forgets ended children and dies with a process reload. A gateway turn stamps no UI session id, so the
+    one selector is the stored id its agent ran under (*target*). Read in the dispatch's owner scope (this
+    worker inherits it), so only the owning profile's store; a store error degrades to no rows."""
+    from agent.subagents.background import delegation_outcomes_for_session
+    try:
+        return delegation_outcomes_for_session(parent_session_id=target)
+    except Exception:
+        logging.getLogger(__name__).debug('subagent.list: finished-delegation read failed', exc_info=True)
+        return [], []
 
 
 def _require_current_route(authority, ref, *, target=None):

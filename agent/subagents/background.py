@@ -29,7 +29,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from agent.subagents.auto_resume import waiting_on_resume
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
-from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.status import SUBAGENT_FAILURE_STATUSES
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
 logger = logging.getLogger(__name__)

@@ -10,12 +10,9 @@ import threading
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents.status import SUBAGENT_FAILURE_STATUSES
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
-
-# Terminal child statuses that mean "the subagent did NOT deliver a usable result". Shared by the CLI spinner echo,
-# the gateway failure notice, and the parent-facing failure summary so every surface agrees.
-SUBAGENT_FAILURE_STATUSES = frozenset({"failed", "error", "timeout"})
 
 @contextmanager
 def _quiet(log_message: Optional[str], *log_args: Any, exc_info: bool = False):

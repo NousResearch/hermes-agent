@@ -490,7 +490,7 @@ otlp = [
 ]
 bedrock = ["boto3==1.44.23"]
 vertex = ["google-auth==2.62.0"]
-azure-identity = ["azure-identity==1.26.0"]
+azure-identity = ["azure-identity==1.27.1"]
 termux = [
   # Baseline Android / Termux path for reliable fresh installs.
   "python-telegram-bot[webhooks]==22.8",

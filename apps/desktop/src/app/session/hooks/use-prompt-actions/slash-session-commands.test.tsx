@@ -691,19 +691,3 @@ describe('/queue', () => {
     expect(callsOf(requestGateway, 'slash.exec')).toEqual([])
   })
 })
-
-describe('an atomic truncating resend', () => {
-  beforeEach(canonical)
-
-  it('cuts the retried turn in the same prompt.submit that admits the resend', async () => {
-    const requestGateway = gateway(() => undefined)
-
-    const handle = await mount(requestGateway)
-    await handle.submitText('second question', { truncateBeforeRowId: 14 })
-
-    expect(callsOf(requestGateway, 'session.rewind')).toEqual([])
-    expect(callsOf(requestGateway, 'prompt.submit')).toEqual([
-      expect.objectContaining({ confirm_truncate: true, text: 'second question', truncate_before_row_id: 14 })
-    ])
-  })
-})

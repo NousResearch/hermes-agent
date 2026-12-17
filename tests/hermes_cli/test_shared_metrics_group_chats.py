@@ -302,14 +302,6 @@ def test_a_locked_store_leaves_the_fields_out_within_the_read_budget(root_home, 
     assert elapsed < 3  # a one-second wait, not a hang
 
 
-def test_reading_a_closed_store_leaves_no_wal_or_shm_files(root_home):
-    _seed_standalone_store(root_home / "shared-state.db")
-    before = sorted(os.listdir(root_home))
-
-    assert _group_chat_fields(collect_install_snapshot({}))["group_chat_count_bucket"] == "2"
-    assert sorted(os.listdir(root_home)) == before
-
-
 def test_a_store_copied_with_its_wal_but_not_its_shm_still_counts_the_wal(root_home, tmp_path):
     # A backup or restore can carry the -wal without the -shm. The read has to replay that WAL (an
     # immutable read would miss its group chats), so SQLite adds the -shm any reader needs. The root

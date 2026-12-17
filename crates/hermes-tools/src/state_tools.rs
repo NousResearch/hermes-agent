@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use hermes_core::{HermesError, HermesResult, SessionId};
+use hermes_security::Redactor;
 use hermes_skills::SkillFrontmatter;
 use hermes_storage::{CronJobRecord, CronRunRecord, MemoryScope, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use crate::trait_def::{Tool, ToolContext, ToolResult};
@@ -41,6 +43,7 @@ const MAX_SKILL_VIEW_BYTES: usize = 128 * 1024;
 const MAX_DELEGATE_TASK_BYTES: usize = 16 * 1024;
 const MAX_DELEGATE_CONTEXT_BYTES: usize = 16 * 1024;
 const MAX_DELEGATE_LABEL_BYTES: usize = 64;
+const MAX_PARALLEL_DELEGATE_TASKS: usize = 8;
 const MAX_DELEGATE_CHILDREN_PER_SESSION: usize = 16;
 const MAX_DELEGATE_SESSIONS: usize = 256;
 const DELEGATE_CAPPED_TTL: Duration = Duration::from_hours(24);
@@ -1107,6 +1110,37 @@ impl DelegateTracker {
     }
 
     fn record_child_at(&mut self, root_session_id: &SessionId, now: Instant) -> HermesResult<()> {
+        self.record_children_at(root_session_id, 1, now)
+    }
+
+    fn record_children(&mut self, root_session_id: &SessionId, count: usize) -> HermesResult<()> {
+        self.record_children_at(root_session_id, count, Instant::now())
+    }
+
+    fn record_children_at(
+        &mut self,
+        root_session_id: &SessionId,
+        count: usize,
+        now: Instant,
+    ) -> HermesResult<()> {
+        if count == 0 {
+            return Err(HermesError::Validation(
+                "delegation batch must contain at least one task".to_owned(),
+            ));
+        }
+        if count > MAX_DELEGATE_CHILDREN_PER_SESSION {
+            return Err(delegate_fanout_cap_error());
+        }
+        let current = self
+            .sessions
+            .get(root_session_id)
+            .map_or(0, |entry| entry.count);
+        if current.saturating_add(count) > MAX_DELEGATE_CHILDREN_PER_SESSION {
+            return Err(delegate_fanout_cap_error());
+        }
+        let updated_count = current
+            .checked_add(count)
+            .ok_or_else(delegate_fanout_cap_error)?;
         if !self.sessions.contains_key(root_session_id)
             && self.sessions.len() >= MAX_DELEGATE_SESSIONS
         {
@@ -1124,13 +1158,6 @@ impl DelegateTracker {
                 })?;
             self.sessions.remove(&victim);
         }
-        if let Some(existing) = self.sessions.get(root_session_id)
-            && existing.count >= MAX_DELEGATE_CHILDREN_PER_SESSION
-        {
-            return Err(HermesError::Tool(format!(
-                "delegation fan-out cap reached: maximum {MAX_DELEGATE_CHILDREN_PER_SESSION} subtasks per session"
-            )));
-        }
         let touched = self.next_tick();
         let entry = self
             .sessions
@@ -1141,14 +1168,21 @@ impl DelegateTracker {
                 last_touched_at: now,
             });
         entry.tick = touched;
-        entry.count += 1;
+        entry.count = updated_count;
         entry.last_touched_at = now;
         Ok(())
     }
 }
 
-/// Delegate a task to a configured subagent runner, subject to depth and
-/// per-session fan-out caps.
+fn delegate_fanout_cap_error() -> HermesError {
+    HermesError::Tool(format!(
+        "delegation fan-out cap reached: maximum \
+         {MAX_DELEGATE_CHILDREN_PER_SESSION} subtasks per session"
+    ))
+}
+
+/// Delegate one task or a parallel batch to a configured subagent runner,
+/// subject to depth and per-session fan-out caps.
 #[derive(Debug, Clone)]
 pub struct DelegateTaskTool {
     tracker: Arc<Mutex<DelegateTracker>>,
@@ -1176,6 +1210,63 @@ impl DelegateTaskTool {
             .lock()
             .is_ok_and(|mut tracker| tracker.sessions.remove(session_id).is_some())
     }
+
+    async fn execute_batch(
+        &self,
+        args: &Value,
+        ctx: &ToolContext,
+        next_depth: usize,
+    ) -> HermesResult<ToolResult> {
+        let values = args.get("tasks").and_then(Value::as_array).ok_or_else(|| {
+            HermesError::Validation("delegation 'tasks' must be an array".to_owned())
+        })?;
+        if values.is_empty() {
+            return Err(HermesError::Validation(
+                "delegation 'tasks' array must not be empty".to_owned(),
+            ));
+        }
+        if values.len() > MAX_PARALLEL_DELEGATE_TASKS {
+            return Err(HermesError::Validation(format!(
+                "delegation 'tasks' exceeds maximum of {MAX_PARALLEL_DELEGATE_TASKS} parallel tasks"
+            )));
+        }
+        let items = values
+            .iter()
+            .enumerate()
+            .map(|(index, value)| parse_delegate_item(value, Some(index), next_depth))
+            .collect::<HermesResult<Vec<_>>>()?;
+        let root_session_id = resolve_root_session_id(&ctx.store, &ctx.session_id)?;
+        self.tracker
+            .lock()
+            .map_err(|_| HermesError::Tool("delegation tracker mutex is poisoned".to_owned()))?
+            .record_children(&root_session_id, items.len())?;
+        let Some(runner) = ctx.subagent_runner.as_ref() else {
+            let intents = items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    json!({
+                        "index": index,
+                        "task": item.task,
+                        "label": item.label,
+                        "context": item.context_value.clone().unwrap_or(Value::Null),
+                    })
+                })
+                .collect::<Vec<_>>();
+            return json_output(json!({
+                "delegated": false,
+                "depth": next_depth,
+                "count": items.len(),
+                "intents": intents,
+                "guidance": concat!(
+                    "No subagent runner is configured; an orchestrator may execute these ",
+                    "intents at the indicated depth."
+                )
+            }));
+        };
+        let slots = run_delegate_batch(&items, runner).await?;
+        delegate_batch_output(&items, slots, ctx, next_depth)
+    }
 }
 
 #[async_trait]
@@ -1185,7 +1276,7 @@ impl Tool for DelegateTaskTool {
     }
 
     fn description(&self) -> &str {
-        "Delegate a bounded subtask to a subagent, or return a structured delegation intent."
+        "Delegate bounded subtasks serially or in parallel, or return structured intents."
     }
 
     fn toolset(&self) -> &str {
@@ -1193,83 +1284,101 @@ impl Tool for DelegateTaskTool {
     }
 
     fn parameters_schema(&self) -> Value {
-        json!({
+        let bounded_label = |description| {
+            json!({
+                "type": "string",
+                "maxLength": MAX_DELEGATE_LABEL_BYTES,
+                "description": description
+            })
+        };
+        let item = json!({
             "type": "object",
             "properties": {
                 "task": {"type": "string", "maxLength": MAX_DELEGATE_TASK_BYTES},
                 "context": {"description": "Optional JSON context for the subagent"},
-                "role": {"type": "string", "maxLength": MAX_DELEGATE_LABEL_BYTES, "description": "Optional subagent role label"},
-                "label": {"type": "string", "maxLength": MAX_DELEGATE_LABEL_BYTES, "description": "Optional alias for the subagent label"}
+                "role": bounded_label("Optional subagent role label"),
+                "label": bounded_label("Optional alias for the subagent label")
             },
             "required": ["task"],
+            "additionalProperties": false
+        });
+        let mut properties = item["properties"].clone();
+        properties["tasks"] = json!({
+            "type": "array",
+            "minItems": 1,
+            "maxItems": MAX_PARALLEL_DELEGATE_TASKS,
+            "items": item
+        });
+        json!({
+            "type": "object",
+            "properties": properties,
             "additionalProperties": false
         })
     }
 
     async fn execute(&self, args: Value, ctx: &ToolContext) -> HermesResult<ToolResult> {
+        let Some(obj) = args.as_object() else {
+            return Err(HermesError::Validation(
+                "delegation arguments must be a JSON object".to_owned(),
+            ));
+        };
+        if obj.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "task" | "tasks" | "context" | "role" | "label"
+            )
+        }) {
+            return Err(HermesError::Validation(
+                "unknown delegation argument".to_owned(),
+            ));
+        }
+        let has_task = obj.get("task").is_some_and(|value| !value.is_null());
+        let has_tasks = obj.get("tasks").is_some_and(|value| !value.is_null());
+        if has_task && has_tasks {
+            return Err(HermesError::Validation(
+                "specify either 'task' or 'tasks', not both".to_owned(),
+            ));
+        }
+        if !has_task && !has_tasks {
+            return Err(HermesError::Validation(
+                "missing required 'task' or 'tasks' field".to_owned(),
+            ));
+        }
+        if has_tasks
+            && ["context", "role", "label"]
+                .iter()
+                .any(|key| obj.get(*key).is_some_and(|value| !value.is_null()))
+        {
+            return Err(HermesError::Validation(
+                "top-level 'context', 'role', and 'label' cannot be combined with 'tasks'"
+                    .to_owned(),
+            ));
+        }
         if ctx.delegation_depth >= ctx.max_delegation_depth {
             return Err(HermesError::Tool(format!(
                 "delegation depth cap reached: current {} maximum {}",
                 ctx.delegation_depth, ctx.max_delegation_depth
             )));
         }
-        let raw_task = raw_required_string(&args, "task")?;
-        validate_multiline_text("delegation", "task", raw_task, MAX_DELEGATE_TASK_BYTES)?;
-        let task = raw_task.trim();
-        let role = match raw_optional_string(&args, "role")? {
-            Some(raw) => {
-                validate_inline_text("delegation", "role", raw, MAX_DELEGATE_LABEL_BYTES)?;
-                Some(raw.trim().to_owned())
-            }
-            None => None,
-        };
-        let label_override = match raw_optional_string(&args, "label")? {
-            Some(raw) => {
-                validate_inline_text("delegation", "label", raw, MAX_DELEGATE_LABEL_BYTES)?;
-                Some(raw.trim().to_owned())
-            }
-            None => None,
-        };
-        let context_value = args
-            .get("context")
-            .filter(|value| !value.is_null())
-            .cloned();
-        let context_json = match context_value.as_ref() {
-            Some(value) => {
-                let compact = crate::bounded_compact_json(
-                    value,
-                    MAX_DELEGATE_CONTEXT_BYTES,
-                    "delegation context",
-                )
-                .map_err(|error| HermesError::Validation(error.to_string()))?;
-                Some(escape_delegation_context_json(&compact)?)
-            }
-            None => None,
-        };
         let next_depth = ctx
             .delegation_depth
             .checked_add(1)
             .ok_or_else(|| HermesError::Tool("delegation depth overflow".to_owned()))?;
-        let label = role
-            .or(label_override)
-            .unwrap_or_else(|| format!("subagent-d{next_depth}"));
+        if has_tasks {
+            return self.execute_batch(&args, ctx, next_depth).await;
+        }
+        let item = parse_delegate_item(&args, None, next_depth)?;
         let root_session_id = resolve_root_session_id(&ctx.store, &ctx.session_id)?;
         self.tracker
             .lock()
             .map_err(|_| HermesError::Tool("delegation tracker mutex is poisoned".to_owned()))?
             .record_child(&root_session_id)?;
         if let Some(runner) = ctx.subagent_runner.as_ref() {
-            let prompt = match context_json {
-                Some(context) => {
-                    format!("{task}\n\n<delegation_context>\n{context}\n</delegation_context>")
-                }
-                None => task.to_owned(),
-            };
-            let result = runner(prompt, label.clone()).await?;
+            let result = runner(item.prompt(), item.label.clone()).await?;
             return json_output(json!({
                 "delegated": true,
-                "task": task,
-                "label": label,
+                "task": item.task,
+                "label": item.label,
                 "depth": next_depth,
                 "result": result,
             }));
@@ -1278,13 +1387,183 @@ impl Tool for DelegateTaskTool {
             "delegated": false,
             "depth": next_depth,
             "intent": {
-                "task": task,
-                "label": label,
-                "context": context_value.unwrap_or(Value::Null),
+                "task": item.task,
+                "label": item.label,
+                "context": item.context_value.unwrap_or(Value::Null),
             },
-            "guidance": "No subagent runner is configured; an orchestrator may execute this intent at the indicated depth."
+            "guidance": concat!(
+                "No subagent runner is configured; an orchestrator may execute this ",
+                "intent at the indicated depth."
+            )
         }))
     }
+}
+
+struct ParsedDelegateItem {
+    task: String,
+    label: String,
+    context_value: Option<Value>,
+    context_json: Option<String>,
+}
+
+impl ParsedDelegateItem {
+    fn prompt(&self) -> String {
+        match self.context_json.as_ref() {
+            Some(context) => format!(
+                "{}\n\n<delegation_context>\n{context}\n</delegation_context>",
+                self.task
+            ),
+            None => self.task.clone(),
+        }
+    }
+}
+
+fn optional_delegate_label(value: &Value, key: &str) -> HermesResult<Option<String>> {
+    let Some(raw) = raw_optional_string(value, key)? else {
+        return Ok(None);
+    };
+    validate_inline_text("delegation", key, raw, MAX_DELEGATE_LABEL_BYTES)?;
+    Ok(Some(raw.trim().to_owned()))
+}
+
+fn parse_delegate_item(
+    value: &Value,
+    index: Option<usize>,
+    next_depth: usize,
+) -> HermesResult<ParsedDelegateItem> {
+    let object = value.as_object().ok_or_else(|| {
+        HermesError::Validation("delegation task items must be JSON objects".to_owned())
+    })?;
+    if index.is_some()
+        && object
+            .keys()
+            .any(|key| !matches!(key.as_str(), "task" | "context" | "role" | "label"))
+    {
+        return Err(HermesError::Validation(
+            "unknown delegation task field".to_owned(),
+        ));
+    }
+    let raw_task = raw_required_string(value, "task")?;
+    validate_multiline_text("delegation", "task", raw_task, MAX_DELEGATE_TASK_BYTES)?;
+    let role = optional_delegate_label(value, "role")?;
+    let label_override = optional_delegate_label(value, "label")?;
+    let context_value = value
+        .get("context")
+        .filter(|value| !value.is_null())
+        .cloned();
+    let context_json = match context_value.as_ref() {
+        Some(value) => {
+            let compact = crate::bounded_compact_json(
+                value,
+                MAX_DELEGATE_CONTEXT_BYTES,
+                "delegation context",
+            )
+            .map_err(|error| HermesError::Validation(error.to_string()))?;
+            Some(escape_delegation_context_json(&compact)?)
+        }
+        None => None,
+    };
+    let label = role.or(label_override).unwrap_or_else(|| {
+        index.map_or_else(
+            || format!("subagent-d{next_depth}"),
+            |index| format!("subagent-d{next_depth}-{}", index + 1),
+        )
+    });
+    Ok(ParsedDelegateItem {
+        task: raw_task.trim().to_owned(),
+        label,
+        context_value,
+        context_json,
+    })
+}
+
+async fn run_delegate_batch(
+    items: &[ParsedDelegateItem],
+    runner: &crate::trait_def::SubagentCallback,
+) -> HermesResult<Vec<Option<HermesResult<String>>>> {
+    let mut tasks = JoinSet::new();
+    let mut task_indices = HashMap::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let runner = Arc::clone(runner);
+        let prompt = item.prompt();
+        let label = item.label.clone();
+        let abort_handle = tasks.spawn(async move { (index, runner(prompt, label).await) });
+        task_indices.insert(abort_handle.id(), index);
+    }
+    let mut slots: Vec<Option<HermesResult<String>>> = (0..items.len()).map(|_| None).collect();
+    while let Some(joined) = tasks.join_next().await {
+        match joined {
+            Ok((_, Err(HermesError::Cancelled(reason)))) => {
+                // Dropping `tasks` aborts all remaining sibling subagent tasks.
+                return Err(HermesError::Cancelled(reason));
+            }
+            Ok((index, outcome)) => {
+                if let Some(slot) = slots.get_mut(index) {
+                    *slot = Some(outcome);
+                }
+            }
+            Err(join_error) if join_error.is_cancelled() => {
+                return Err(HermesError::Cancelled(
+                    "delegated subagent task cancelled".to_owned(),
+                ));
+            }
+            Err(join_error) => {
+                if let Some(slot) = task_indices
+                    .remove(&join_error.id())
+                    .and_then(|index| slots.get_mut(index))
+                {
+                    *slot = Some(Err(HermesError::Tool(
+                        "delegated subagent task panicked".to_owned(),
+                    )));
+                }
+            }
+        }
+    }
+    Ok(slots)
+}
+
+fn delegate_batch_output(
+    items: &[ParsedDelegateItem],
+    slots: Vec<Option<HermesResult<String>>>,
+    ctx: &ToolContext,
+    next_depth: usize,
+) -> HermesResult<ToolResult> {
+    let mut results = Vec::with_capacity(items.len());
+    let mut succeeded = 0_usize;
+    for (index, (item, outcome)) in items.iter().zip(slots).enumerate() {
+        let (ok, payload_key, payload) = match outcome {
+            Some(Ok(output)) => {
+                let redacted = Redactor::redact_text(&output, Some(ctx.secrets.as_ref()));
+                (true, "result", json!(redacted))
+            }
+            Some(Err(HermesError::Cancelled(reason))) => {
+                return Err(HermesError::Cancelled(reason));
+            }
+            Some(Err(error)) => {
+                let redacted =
+                    Redactor::redact_text(&error.to_string(), Some(ctx.secrets.as_ref()));
+                (false, "error", json!(redacted))
+            }
+            None => (
+                false,
+                "error",
+                json!("delegated subagent did not report a result"),
+            ),
+        };
+        succeeded += usize::from(ok);
+        results.push(json!({
+            "index": index, "task": item.task, "label": item.label,
+            "ok": ok, (payload_key): payload
+        }));
+    }
+    json_output(json!({
+        "delegated": true,
+        "depth": next_depth,
+        "count": items.len(),
+        "succeeded": succeeded,
+        "failed": items.len().saturating_sub(succeeded),
+        "results": results,
+    }))
 }
 
 fn action(args: &Value) -> HermesResult<&str> {
@@ -1669,6 +1948,33 @@ mod delegate_tracker_tests {
             Err(HermesError::Validation(_))
         ));
     }
+
+    #[test]
+    fn batch_reservation_is_atomic_at_caps() {
+        let mut tracker = DelegateTracker::default();
+        let now = Instant::now();
+        let root = SessionId("root-0".to_owned());
+        tracker.record_children_at(&root, 14, now).unwrap();
+        for index in 1..MAX_DELEGATE_SESSIONS {
+            let session = SessionId(format!("root-{index}"));
+            tracker.record_children_at(&session, 1, now).unwrap();
+        }
+        let oldest = SessionId("root-1".to_owned());
+        let tick = tracker.tick;
+
+        assert!(tracker.record_children_at(&root, 3, now).is_err());
+        assert!(tracker.record_children_at(&root, 0, now).is_err());
+        assert_eq!(
+            tracker.sessions.get(&root).map(|entry| entry.count),
+            Some(14)
+        );
+        let newcomer = SessionId("newcomer".to_owned());
+        assert!(tracker.record_children_at(&newcomer, 17, now).is_err());
+        assert_eq!(tracker.sessions.len(), MAX_DELEGATE_SESSIONS);
+        assert!(tracker.sessions.contains_key(&oldest));
+        assert!(!tracker.sessions.contains_key(&newcomer));
+        assert_eq!(tracker.tick, tick);
+    }
 }
 
 #[cfg(test)]
@@ -1703,6 +2009,10 @@ mod state_tool_security_tests {
             max_delegation_depth: 2,
             subagent_runner: None,
         }
+    }
+
+    async fn delegated(tool: &DelegateTaskTool, args: Value, ctx: &ToolContext) -> Value {
+        tool.execute(args, ctx).await.unwrap().metadata
     }
 
     #[tokio::test]
@@ -1759,6 +2069,266 @@ mod state_tool_security_tests {
                 "{args}: {error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn delegate_batch_rejects_invalid_input_without_reserving_slots() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = DelegateTaskTool::new();
+        let schema = tool.parameters_schema();
+        assert_eq!(
+            schema["properties"]["tasks"]["maxItems"],
+            MAX_PARALLEL_DELEGATE_TASKS
+        );
+        assert!(schema.get("required").is_none());
+        let too_many = (0..9)
+            .map(|index| json!({"task": format!("task-{index}")}))
+            .collect::<Vec<_>>();
+        let invalid = [
+            json!({"task": "one", "tasks": [{"task": "two"}]}),
+            json!({}),
+            json!([]),
+            json!({"tasks": []}),
+            json!({"tasks": {}}),
+            json!({"tasks": too_many}),
+            json!({"tasks": ["not an object"]}),
+            json!({"tasks": [{"task": "ok", "unknown": true}]}),
+            json!({"tasks": [{"task": "ok"}, {"task": "bad", "role": 1}]}),
+            json!({"tasks": [{"task": "ok"}], "role": "reviewer"}),
+            json!({"tasks": [{"task": "ok"}], "label": "custom"}),
+            json!({"tasks": [{"task": "ok"}], "context": {"file": "a.rs"}}),
+            json!({"tasks": [{"task": "ok"}], "unknown": true}),
+        ];
+        for args in invalid {
+            let error = tool.execute(args.clone(), &ctx).await.unwrap_err();
+            assert!(
+                matches!(error, HermesError::Validation(_)),
+                "{args}: {error}"
+            );
+        }
+        assert_eq!(tool.tracker.lock().unwrap().sessions.len(), 0);
+    }
+
+    #[tokio::test]
+    async fn delegate_batch_runs_in_parallel_and_restores_result_order() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        ctx.subagent_runner = Some(Arc::new(|prompt, label| {
+            Box::pin(async move {
+                let delay = if prompt == "first" { 30 } else { 0 };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+                if prompt == "third" {
+                    return Err(HermesError::Tool("boom sk-secret-token-12345".to_owned()));
+                }
+                Ok(format!("done-{label}"))
+            })
+        }));
+        let tool = DelegateTaskTool::new();
+        let args = json!({"tasks": [
+            {"task": "first"},
+            {"task": "second", "label": "custom"},
+            {"task": "third"}
+        ]});
+        let value = delegated(&tool, args, &ctx).await;
+        assert_eq!(value["delegated"], true);
+        assert_eq!(value["count"], 3);
+        assert_eq!(value["succeeded"], 2);
+        assert_eq!(value["failed"], 1);
+        let results = value["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        for (index, result) in results.iter().enumerate() {
+            assert_eq!(result["index"], index);
+        }
+        assert_eq!(results[0]["label"], "subagent-d1-1");
+        assert_eq!(results[1]["label"], "custom");
+        assert_eq!(results[2]["label"], "subagent-d1-3");
+        assert_eq!(results[2]["ok"], false);
+        let error = results[2]["error"].as_str().unwrap();
+        assert!(!error.contains("sk-secret-token-12345"), "{error}");
+        assert!(error.contains("[REDACTED]"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn delegate_batch_without_runner_returns_ordered_intents() {
+        let directory = tempfile::tempdir().unwrap();
+        let ctx = test_context(directory.path());
+        let tool = DelegateTaskTool::new();
+        let args = json!({"tasks": [
+            {"task": "first", "context": {"file": "a.rs"}},
+            {"task": "second"}
+        ]});
+        let value = delegated(&tool, args, &ctx).await;
+        assert_eq!(value["delegated"], false);
+        assert_eq!(value["count"], 2);
+        assert_eq!(
+            value["intents"],
+            json!([
+                {
+                    "index": 0, "task": "first", "label": "subagent-d1-1",
+                    "context": {"file": "a.rs"}
+                },
+                {"index": 1, "task": "second", "label": "subagent-d1-2", "context": null}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn delegate_single_task_preserves_legacy_json_shapes() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut ctx = test_context(directory.path());
+        let tool = DelegateTaskTool::new();
+        let args = json!({"task": "Inspect code", "context": {"file": "lib.rs"}});
+        let value = delegated(&tool, args, &ctx).await;
+        assert_eq!(
+            value,
+            json!({
+                "delegated": false,
+                "depth": 1,
+                "intent": {
+                    "task": "Inspect code",
+                    "label": "subagent-d1",
+                    "context": {"file": "lib.rs"}
+                },
+                "guidance": concat!(
+                    "No subagent runner is configured; an orchestrator may execute this ",
+                    "intent at the indicated depth."
+                )
+            })
+        );
+        ctx.subagent_runner = Some(Arc::new(|_prompt, _label| {
+            Box::pin(async { Ok("done".to_owned()) })
+        }));
+        let args = json!({"task": "Run checks", "role": "reviewer"});
+        let value = delegated(&tool, args, &ctx).await;
+        assert_eq!(
+            value,
+            json!({
+                "delegated": true,
+                "task": "Run checks",
+                "label": "reviewer",
+                "depth": 1,
+                "result": "done"
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn delegate_batch_propagates_cancellation_isolates_panics_and_checks_edges() {
+        const QUOTED_SECRET: &str = "opaque\"batch\"secret-1234";
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut secrets = hermes_core::SecretScope::in_memory();
+        secrets.set("DELEGATE_QUOTED", QUOTED_SECRET).unwrap();
+        let mut ctx = test_context(directory.path());
+        ctx.secrets = Arc::new(secrets);
+
+        // Unknown top-level and item keys return static errors without echoing key names.
+        let bad_arg = DelegateTaskTool::new()
+            .execute(json!({"task": "ok", "secret_key_name": 1}), &ctx)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            bad_arg.to_string(),
+            "validation error: unknown delegation argument"
+        );
+        let bad_field = DelegateTaskTool::new()
+            .execute(
+                json!({"tasks": [{"task": "ok", "secret_field_name": 1}]}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            bad_field.to_string(),
+            "validation error: unknown delegation task field"
+        );
+
+        // Explicit `null` sibling fields: `{"task": null, "tasks": [...]}` succeeds; both null fails.
+        let tool = DelegateTaskTool::new();
+        let with_null = delegated(
+            &tool,
+            json!({"task": null, "tasks": [{"task": "ok"}]}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(with_null["delegated"], false);
+        assert_eq!(with_null["count"], 1);
+        let both_null = tool
+            .execute(json!({"task": null, "tasks": null}), &ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(both_null, HermesError::Validation(_)));
+
+        // Depth-cap rejection on a batch does not reserve tracker slots.
+        let depth_tool = DelegateTaskTool::new();
+        let mut deep_ctx = test_context(directory.path());
+        deep_ctx.delegation_depth = deep_ctx.max_delegation_depth;
+        let depth_err = depth_tool
+            .execute(json!({"tasks": [{"task": "a"}, {"task": "b"}]}), &deep_ctx)
+            .await
+            .unwrap_err();
+        assert!(matches!(depth_err, HermesError::Tool(_)));
+        assert_eq!(depth_tool.tracker.lock().unwrap().sessions.len(), 0);
+
+        // Cancellation in one slot returns `Err(Cancelled)` promptly without waiting on slow sibling.
+        ctx.subagent_runner = Some(Arc::new(|prompt, _label| {
+            Box::pin(async move {
+                if prompt == "cancel" {
+                    return Err(HermesError::Cancelled("parent stopped".to_owned()));
+                }
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok("late".to_owned())
+            })
+        }));
+        let cancelled = tokio::time::timeout(
+            Duration::from_secs(2),
+            DelegateTaskTool::new().execute(
+                json!({"tasks": [{"task": "slow"}, {"task": "cancel"}]}),
+                &ctx,
+            ),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(
+            matches!(cancelled, HermesError::Cancelled(ref reason) if reason == "parent stopped"),
+            "{cancelled:?}"
+        );
+
+        // Panicking slot 1 maps to index 1 while slots 0 and 2 succeed; `Ok` output is redacted pre-JSON.
+        ctx.subagent_runner = Some(Arc::new(|prompt, label| {
+            Box::pin(async move {
+                assert_ne!(prompt, "panic", "scripted subagent panic");
+                if prompt == "zero" {
+                    return Ok(format!("leaked {QUOTED_SECRET} here"));
+                }
+                Ok(format!("ok-{label}"))
+            })
+        }));
+        let value = delegated(
+            &DelegateTaskTool::new(),
+            json!({"tasks": [{"task": "zero"}, {"task": "panic"}, {"task": "two"}]}),
+            &ctx,
+        )
+        .await;
+        assert_eq!(value["succeeded"], 2);
+        assert_eq!(value["failed"], 1);
+        let results = value["results"].as_array().unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0]["index"], 0);
+        assert_eq!(results[0]["ok"], true);
+        assert_eq!(results[0]["result"], "leaked [REDACTED] here");
+        assert_eq!(results[1]["index"], 1);
+        assert_eq!(results[1]["ok"], false);
+        assert!(
+            results[1]["error"]
+                .as_str()
+                .unwrap()
+                .contains("delegated subagent task panicked")
+        );
+        assert_eq!(results[2]["index"], 2);
+        assert_eq!(results[2]["ok"], true);
     }
 }
 

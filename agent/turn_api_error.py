@@ -134,6 +134,7 @@ def handle_api_error(
         context_length=_ctx_len, num_messages=len(api_messages) if api_messages else 0,
         base_url=str(getattr(agent, "base_url", "") or ""),
         api_key=getattr(agent, "api_key", None),
+        session_id=getattr(agent, "session_id", "") or "", retry_count=retry_count, max_retries=max_retries,
     )
     logger.debug(
         "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",

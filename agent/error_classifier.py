@@ -884,6 +884,9 @@ class _Ctx:
     num_messages: int
     base_url: str = ""  # the route the call went to; "" when the caller did not say
     anonymous: bool = False
+    session_id: str = ""
+    retry_count: int = 0
+    max_retries: int = 0
 
     def __post_init__(self) -> None:
         self.error_type = type(self.error).__name__
@@ -910,6 +913,7 @@ def _plugin_verdict(c: _Ctx) -> Optional[Verdict]:
             provider=c.provider, model=c.model, status_code=c.status_code, error_type=c.error_type,
             error_code=c.error_code, error_message=c.msg, error_body=c.body, error=c.error,
             approx_tokens=c.approx_tokens, context_length=c.context_length, num_messages=c.num_messages,
+            session_id=c.session_id, retry_count=c.retry_count, max_retries=c.max_retries,
         )
     except Exception as exc:
         logger.debug("Plugin error classification unavailable: %s", exc)
@@ -1215,6 +1219,7 @@ def classify_api_error(
     approx_tokens: int = 0, context_length: int = 200000, num_messages: int = 0,
     base_url: str = "",
     api_key: Any = None,
+    session_id: str = "", retry_count: int = 0, max_retries: int = 0,
 ) -> ClassifiedError:
     """Classify an API error into a structured recovery recommendation (see ``_STAGES``).
 
@@ -1233,6 +1238,7 @@ def classify_api_error(
         error, status_code, body, _build_error_msg(error, body), provider, model,
         approx_tokens, context_length, num_messages, str(base_url or ""),
         anonymous=is_anonymous_request(provider, api_key),
+        session_id=session_id, retry_count=retry_count, max_retries=max_retries,
     )
     stage, verdict = next(((s, v) for s in _STAGES if (v := s(c)) is not None), (None, _V_UNKNOWN))
     extra = _shape_context(c, verdict, hooked=stage in (_plugin_verdict, _profile_verdict))

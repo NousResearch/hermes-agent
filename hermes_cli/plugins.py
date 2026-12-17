@@ -135,6 +135,8 @@ VALID_HOOKS: set[str] = {
     # "should_rotate_credential"/"should_fallback": bool, "message": str, "error_context": dict}.
     # Run-all-then-pick-first (see get_plugin_error_classification). Privacy: error_message/
     # error_body may be unredacted.
+    # filter_fallback_candidate: return {"skip": True} to decline a backup before binding.
+    "filter_fallback_candidate",
     "transform_api_error_classification", "on_session_start", "on_session_end",
     "on_session_finalize", "on_session_reset", "on_session_delete",
     # on_session_open: local session created/opened, before its first turn. Kwargs: session_id, platform, reason.
@@ -227,7 +229,9 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_background_review"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {
+    "transform_api_error_classification", "pre_background_review", "filter_fallback_candidate",
+}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -1457,6 +1461,7 @@ def get_plugin_error_classification(
     error_code: str = "", error_message: str = "", error_body: Optional[dict[str, Any]] = None,
     error: Optional[BaseException] = None, approx_tokens: int = 0, context_length: int = 0,
     num_messages: int = 0,
+    session_id: str = "", retry_count: int = 0, max_retries: int = 0,
 ) -> Optional[dict[str, Any]]:
     """Consult ``transform_api_error_classification`` hooks BEFORE the built-in classifier.
     Run-all-then-pick-first: the first valid result in registration order wins, losing valid results
@@ -1479,6 +1484,7 @@ def get_plugin_error_classification(
         error_message=error_message, error_body=error_body if isinstance(error_body, dict) else {},
         error=error, approx_tokens=approx_tokens, context_length=context_length,
         num_messages=num_messages,
+        session_id=session_id, retry_count=retry_count, max_retries=max_retries,
     )
 
     def _reason(result: Any) -> Any:

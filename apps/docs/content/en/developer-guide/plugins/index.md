@@ -1959,6 +1959,21 @@ The kanban lifecycle hooks fire **after** the board DB change commits, so a call
 
 The **API request hooks** are observers for the raw provider request, one level below the per-turn `pre_llm_call` / `post_llm_call` pair: a single turn that calls tools makes several API requests, and these hooks fire around each one. They exist for observability plugins (tracing, cost accounting, latency dashboards). The `request` and `response` kwargs are sanitized, size-capped JSON views of the provider payload (sensitive keys redacted, long strings truncated, SDK objects normalized), and `usage` is a plain token-summary dict. Every payload carries the correlation fields `turn_id`, `api_request_id`, `task_id`, `session_id`, and `api_call_count`, so a plugin can stitch requests, tool calls, and turns together. `api_request_error` fires when a provider call raises and adds `status_code`, `retry_count` / `max_retries`, `retryable`, `reason`, and an `error` dict with `type` and `message`.
 
+### Filtering fallback candidates
+
+A plugin managing a shared model pool can learn that a provider is exhausted after another
+session has already built its fallback chain. Use `transform_api_error_classification` to
+associate a failed call with its `session_id`, zero-based `retry_count` and `max_retries`
+(attempt budget including the first call). Outside the turn loop these may default to an
+empty session ID and zero counts. Accept extra keyword arguments in callbacks.
+
+Register a Python `filter_fallback_candidate` hook to check availability again after the
+built-in checks and before binding each remaining candidate. It receives `session_id`, the
+current `provider` and `model`, `candidate_provider`, `candidate_model`, and the failover
+`reason` string (or `None`). Any callback returning `{"skip": True}` skips this entry for
+this traversal. Other results leave it eligible. Skipping every entry uses normal chain
+exhaustion. The hook cannot add or reorder routes. Keep checks local and quick.
+
 ### Where each hook fires [#hook-fire-sites]
 
 Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. This table names the function that fires each one, so you can read the exact call and payload. Paths are relative to the repository root. When you add a hook, add its row here in the same change.
@@ -1981,6 +1996,7 @@ Every name in `hermes_cli.plugins.VALID_HOOKS` has at least one core fire site. 
 | `post_api_request` | `agent/turn_response_intake.py` `_fire_post_api_request_hook` |
 | `api_request_error` | `agent/api_request_hooks.py` `ApiRequestHooksMixin._invoke_api_request_error_hook` |
 | `pre_auxiliary_call` / `post_auxiliary_call` | `agent/auxiliary_hooks.py` `_AuxCallHooks.pre` / `_AuxCallHooks.post` |
+| `filter_fallback_candidate` | `agent/chat_completion_helpers.py` before binding each eligible fallback. Return `{"skip": True}` to skip this entry for this traversal. |
 | `transform_api_error_classification` | `hermes_cli/plugins.py` `get_plugin_error_classification`, called from `agent/error_classifier.py` `_plugin_verdict` |
 | `on_session_start` | `agent/conversation_loop.py` `_restore_or_build_system_prompt` |
 | `on_session_end` | `agent/turn_finalizer.py` `finalize_turn`; interrupted exits: `hermes_cli/cli_shutdown.py` `_invoke_interrupted_session_end`, `tui_gateway/session_lifecycle.py` `_finalize_session` |

@@ -304,7 +304,7 @@ def _describe_lock_holder(record) -> str:
     if not isinstance(record, dict) or "pid" not in record:
         return "unknown (no holder record; pre-fix writer or non-Hermes)"
     age = ""
-    with contextlib.suppress(TypeError, ValueError):
+    with contextlib.suppress(TypeError, ValueError, OverflowError):  # OverflowError: an int past float range
         if record.get("acquired_at") is not None:
             age = f", acquired {time.time() - float(record['acquired_at']):.0f}s ago"
     return f"pid {record.get('pid')}{age}"

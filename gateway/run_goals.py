@@ -373,18 +373,13 @@ class GatewayGoalsMixin:
         if turn_received_at is not None and turn_received_at < mgr.state.created_at:
             return
 
-        _active_deleg = 0
-        with suppress(Exception):
-            from hermes_cli.goals import count_active_delegations
-            _active_deleg = count_active_delegations(getattr(session_entry, "session_id", None))
-
         # judge_goal() is a synchronous aux-LLM HTTP call (10-40 s; would block Discord heartbeats).
         # _run_in_executor_with_context carries the profile secret scope / aux runtime contextvars
         # without which aux credential resolution fails under multiplexing.
         def judge():  # a goal replaced while the judge ran keeps its row: no stale save or continuation
             with mgr.unless_replaced():
                 return mgr.evaluate_after_turn(
-                    final_response or "", user_initiated=True, active_delegations=_active_deleg,
+                    final_response or "", user_initiated=True,
                 )
         decision = await self._run_in_executor_with_context(
             judge,
@@ -415,7 +410,8 @@ class GatewayGoalsMixin:
             def waiting(row) -> bool:  # runs inside the ordered admission write
                 is_goal, row_round = goal_wake_round(row.request_id)
                 # A pre-round (legacy) wake stands for any round: it is the one waiting.
-                return is_goal and row.principal_id == "automation:" + _quick_key and row_round in (None, round_key)
+                return (is_goal and row.principal_id == "automation:" + _quick_key
+                        and (row_round == round_key or (row_round is None and row.payload.get("text") == prompt)))
             try:
                 await admit_route_wake(self, self._delivery_adapter_for(source), source, prompt, "goal-continuation",
                                        request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting)
@@ -429,9 +425,12 @@ class GatewayGoalsMixin:
                 return
             pending = getattr(adapter, "_pending_messages", {}).get(_quick_key)
             # Check and enqueue in one loop step: nothing can admit a second one in between.
-            if any(self._is_goal_continuation_event(e) for e in (pending, *(self._overflow_queue(_quick_key) or ()))):
+            if any(self._is_goal_continuation_event(e) and getattr(e, "metadata", {}).get("goal_round", round_key) == round_key
+                   for e in (pending, *(self._overflow_queue(_quick_key) or ()))):
                 return
-            self._enqueue_fifo(_quick_key, self._synthetic_prompt_event(source, prompt), adapter)
+            followup = self._synthetic_prompt_event(source, prompt)
+            followup.metadata["goal_round"] = round_key
+            self._enqueue_fifo(_quick_key, followup, adapter)
         except Exception as exc:
             logger.debug("goal continuation: enqueue failed: %s", exc)
 
@@ -441,18 +440,23 @@ class GatewayGoalsMixin:
         (its completion wakes the parent, whose judgment queues the next one). Its still-queued
         siblings on the same route (duplicates an older build stacked) are cancelled first, so a
         backlog collapses to the one now running; user input and other producers are untouched."""
+        if not getattr(event, "internal", False) or event.source.platform != Platform.LOCAL:
+            return True
         from gateway.session_automation import goal_wake_round
         is_goal, row_round = goal_wake_round(getattr(event, "message_id", None))
         if not is_goal:  # the adapter-FIFO form is rechecked by ``_goal_still_active_for_session``
             return True
-        await self._cancel_waiting_goal_wakes(session_entry.session_key)
+        if row_round is None:  # Only old builds could stack duplicates; never cancel a newer round.
+            await self._cancel_waiting_goal_wakes(session_entry.session_key)
         sid = session_entry.session_id
 
         def current() -> str:
             from hermes_cli.goals import GoalManager, count_active_delegations
             mgr = GoalManager(session_id=sid)
-            if not mgr.is_active():
+            if mgr.state is None or not mgr.is_active():
                 return "goal no longer active"
+            if row_round is None and not event.text.partition("\n")[2].startswith(f"Goal: {mgr.state.goal}\n\n"):
+                return "legacy reminder for a replaced goal"
             if row_round is not None and goal_round_key(mgr.state) != row_round:
                 return "goal replaced or a new round began"
             with mgr.unless_replaced():  # is_waiting may clear an expired barrier

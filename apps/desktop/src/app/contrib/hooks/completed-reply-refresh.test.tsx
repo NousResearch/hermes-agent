@@ -26,6 +26,7 @@ import {
 import { $sessionStates, $sessionTiles, clearAllSessionStates } from '@/store/session-states'
 import {
   $retainedTodosBySession,
+  $todoRevisionsBySession,
   $todosBySession,
   clearSessionTodos,
   restoreSessionTodosFromSnapshot,
@@ -326,6 +327,57 @@ it.each(['in_progress', 'completed'])('keeps idle %s tasks review-only on histor
     })
   })
   expect($retainedTodosBySession.get()[RUNTIME]).toBeUndefined()
+})
+
+it('retains the latest confirmed legacy result without replaying older checkmarks on refresh', async () => {
+  const todos = [{ id: 'a', content: 'New checklist', status: 'completed' as const }]
+  const result = (id: number, content: string): SessionMessage[] => [
+    {
+      id,
+      role: 'assistant',
+      content: '',
+      timestamp: id,
+      tool_calls: [{ id: `todo-${id}`, type: 'function', function: { name: 'todo', arguments: '{}' } }]
+    },
+    { id: id + 1, role: 'tool', content, timestamp: id + 1, tool_call_id: `todo-${id}`, tool_name: 'todo' }
+  ]
+  const legacy = result(6, JSON.stringify({ todos }))
+  const older = result(4, JSON.stringify({ todos: [{ ...todos[0], content: 'Old checklist' }], revision: 3 }))
+  const hydrate = async (rows: SessionMessage[]) => {
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({ session_id: STORED, messages: [...history, ...rows] })
+    await act(async () => {
+      await hydrateStoredSessionTranscript({
+        attempts: 1,
+        storedSessionId: STORED,
+        runtimeSessionId: RUNTIME,
+        storedProfile: 'default',
+        updateSessionState: cache.updateSessionState
+      })
+    })
+  }
+
+  render(<Harness />)
+  await hydrate(legacy)
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
+
+  // A legacy clear following revision zero isn't an unused store.
+  await hydrate([...result(4, JSON.stringify({ todos, revision: 0 })), ...result(6, '{"todos":[]}')])
+  expect($retainedTodosBySession.get()[RUNTIME]).toBeUndefined()
+
+  act(() => setSessionTodos(RUNTIME, [{ ...todos[0], status: 'in_progress' }]))
+  await hydrate([...older, ...legacy])
+  expect($todosBySession.get()[RUNTIME]).toEqual(todos)
+  expect($todoRevisionsBySession.get()[RUNTIME]).toBe(3)
+  act(() => {
+    vi.advanceTimersByTime(3_000)
+  })
+  await hydrate([...older, ...legacy])
+  act(() => {
+    vi.advanceTimersByTime(1_100)
+  })
+  expect($todosBySession.get()[RUNTIME]).toBeUndefined()
+  expect($retainedTodosBySession.get()[RUNTIME]).toEqual(todos)
 })
 
 it.each([false, true])(

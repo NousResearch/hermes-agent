@@ -2,7 +2,7 @@ import { atom, computed } from 'nanostores'
 
 import { keyedTimeouts } from '@/lib/keyed-timeouts'
 import { stableRecord } from '@/lib/stable-array'
-import { parseTodoRevision, parseTodos, type TodoItem } from '@/lib/todos'
+import { latestSessionTodoSnapshot, parseTodoRevision, parseTodos, type TodoItem } from '@/lib/todos'
 
 import { $sessions, lineageAliases } from './session'
 import { $storedIdByRuntime } from './stored-id-by-runtime'
@@ -230,9 +230,27 @@ export function restoreSessionTodosFromSnapshot(sid: string, snapshot: unknown, 
     return
   }
 
+  applySessionTodos(sid, todos, revision, running)
+}
+
+/** A paired tool result, even an empty legacy list, takes precedence over
+ * optimistic arguments. Return whether the transcript supplied one. */
+export function restoreSessionTodosFromHistory(sid: string, messages: readonly { parts?: unknown }[]): boolean {
+  const snapshot = latestSessionTodoSnapshot(messages)
+
+  if (!snapshot || !sid) {
+    return false
+  }
+
+  applySessionTodos(sid, snapshot.todos, snapshot.revision, false)
+
+  return true
+}
+
+function applySessionTodos(sid: string, todos: TodoItem[], revision: null | number, running: boolean) {
   const visible = running ? todos : todosForHydration(todos)
 
-  if (visible !== null) {
+  if (visible?.length) {
     setSessionTodos(sid, visible, revision)
   } else if (acceptRevision(sid, revision)) {
     if (revision != null) {

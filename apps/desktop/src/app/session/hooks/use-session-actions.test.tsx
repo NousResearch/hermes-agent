@@ -2238,7 +2238,7 @@ describe('resumeSession failure recovery', () => {
     expect(resumedState?.turnStartedAt).toBe(1_700_000_000_000)
   })
 
-  it('restores a paused checklist from REST when deferred resume has no todo_state', async () => {
+  it.each([false, true])('restores a deferred checklist from REST (legacy clear: %s)', async cleared => {
     const todos = [{ id: 'next', content: 'Next task', status: 'in_progress' as const }]
     vi.mocked(getLatestSessionMessages).mockResolvedValue({
       session_id: 'stored-1',
@@ -2256,13 +2256,12 @@ describe('resumeSession failure recovery', () => {
           role: 'tool',
           tool_call_id: 'todo-call',
           tool_name: 'todo_list',
-          content: JSON.stringify({ todos, revision: 3 }),
+          content: JSON.stringify(cleared ? { todos: [] } : { todos, revision: 3 }),
           timestamp: 3
         },
         { id: 4, role: 'assistant', content: 'Continuing later', timestamp: 4 }
       ]
     } as never)
-
     const requestGateway = vi.fn(async (method: string) => {
       if (method === 'session.resume') {
         return {
@@ -2272,6 +2271,7 @@ describe('resumeSession failure recovery', () => {
           messages_omitted: true,
           messages: [],
           message_count: 4,
+          todo_state: cleared ? { todos, revision: 0 } : undefined,
           running: false,
           info: {}
         } as never
@@ -2281,7 +2281,7 @@ describe('resumeSession failure recovery', () => {
     })
 
     await runResume(requestGateway)
-    expect($retainedTodosBySession.get()['runtime-1']).toEqual(todos)
+    expect($retainedTodosBySession.get()['runtime-1']).toEqual(cleared ? undefined : todos)
   })
 
   it('preserves a runtime-cache delta that arrives while cold resume waits for REST', async () => {

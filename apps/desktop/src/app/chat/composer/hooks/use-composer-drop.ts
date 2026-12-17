@@ -1,10 +1,11 @@
 import { type DragEvent as ReactDragEvent, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 
+import { connectionAuthorityKey } from '@/app/session/hooks/use-prompt-actions/submission-destination'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $activeGatewayRoute } from '@/store/gateway'
 import { notify } from '@/store/notifications'
-import { $terminalBackend } from '@/store/session'
+import { $connection, $terminalBackend } from '@/store/session'
 import { isSessionRemote } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -63,10 +64,17 @@ export function useComposerDrop({
     const invalidate = () => {
       generation.current += 1
     }
-    const off = $activeGatewayRoute.listen(invalidate)
+    const offRoute = $activeGatewayRoute.listen(invalidate)
+    // Two gateways can serve the same profile. Ignore window and log updates on the same connection.
+    const offConnection = $connection.listen((next, previous) => {
+      if (connectionAuthorityKey(next) !== connectionAuthorityKey(previous)) {
+        invalidate()
+      }
+    })
 
     return () => {
-      off()
+      offConnection()
+      offRoute()
       invalidate()
     }
   }, [sessionKey, queueEntryId])

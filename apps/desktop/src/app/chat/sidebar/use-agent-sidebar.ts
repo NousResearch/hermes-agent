@@ -49,13 +49,20 @@ import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
 
+import { byChatActivity } from './portal/agent-chat-order'
 import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
-import { filterPortalSessions, hasPortalSessionFilter, narrowingStatusFilter } from './portal/portal-session-filter'
+import {
+  effectivePortalOrdering,
+  filterPortalSessions,
+  hasPortalSessionFilter,
+  narrowingStatusFilter
+} from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
+import { useSidebarTurnActivity } from './use-sidebar-turn-activity'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
@@ -153,6 +160,12 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [revealSession, setRevealSession] = useState<{ key: string } | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
 
+  const trimmedQuery = query.trim()
+  const isSearching = Boolean(trimmedQuery)
+  const liveActivity = useSidebarTurnActivity(owner)
+  const turnActivity =
+    effectivePortalOrdering(ordering) === 'updated' && !isSearching && !showArchived ? liveActivity : undefined
+
   const allCandidates = useMemo(() => {
     const keyFor = (row: SessionInfo) => sessionRowKey(row, sessionPinId(row))
     const carriedRows = sidebarPortalCarriedRows(carried, owner)
@@ -207,7 +220,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       .filter(
         row => !row.hidden && !isDelegatedSubagent(row) && !removed.has(row.id) && !removed.has(sessionRowKey(row))
       )
-      .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
+      .sort(byChatActivity(turnActivity))
   }, [
     carried,
     connectionsRegistry,
@@ -219,6 +232,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     messaging,
     cron,
     removed,
+    turnActivity,
     pinWrites.rows
   ])
 
@@ -231,9 +245,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at)),
     [archivedSessions, removed]
   )
-
-  const trimmedQuery = query.trim()
-  const isSearching = Boolean(trimmedQuery)
 
   const matches = useCallback(
     (row: SessionInfo) =>
@@ -532,6 +543,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     loadMore,
     resumePinned,
     ordering,
+    turnActivity,
     statusFilter,
     showArchived,
     hideMessaging,

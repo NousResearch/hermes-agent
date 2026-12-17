@@ -2,13 +2,43 @@ import type { SessionInfo } from '@/hermes'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import { sessionPinId } from '@/store/session'
 
+export type TurnActivity = ReadonlyMap<SessionInfo, number>
+
 const activity = (row: SessionInfo) => (row.last_active ?? row.started_at) * 1000
+
+function orderingActivity(row: SessionInfo, turns?: TurnActivity) {
+  const at = turns?.get(row)
+
+  return at === undefined ? activity(row) : at * 1000
+}
+
+/** Break Updated ties by creation and durable id. A stable sort alone
+ *  would inherit the latest tool-write order from the underlying session store. */
+export function byChatActivity(turns?: TurnActivity) {
+  return (a: SessionInfo, b: SessionInfo) =>
+    orderingActivity(b, turns) - orderingActivity(a, turns) ||
+    (turns ? b.started_at - a.started_at || sessionPinId(a).localeCompare(sessionPinId(b)) : 0)
+}
+
+/** mergePortalProjectView appends separately fetched rows in raw activity order. Rank just
+ *  that page: the main window is already ordered and must stay ahead of the extra rows. */
+export function orderProjectPage(rows: SessionInfo[], listed: ReadonlyMap<string, SessionInfo>, turns?: TurnActivity) {
+  const start = turns ? rows.findIndex(row => listed.get(row.id) !== row) : -1
+
+  return start < 0 || start === rows.length - 1
+    ? rows
+    : [...rows.slice(0, start), ...rows.slice(start).sort(byChatActivity(turns))]
+}
 
 /** An agent's chats in the order the user arranged them. The arrangement holds for the chats it
  *  names until one of them has news: a chat active since then rises above it by recency, as a new
  *  chat does, so a hand-made order never buries what just happened. Chats it does not name (an
  *  older page that loaded later) stay below, by recency. Rows arrive most recent first. */
-export function orderAgentChats(rows: SessionInfo[], order: AgentChatOrder | undefined): SessionInfo[] {
+export function orderAgentChats(
+  rows: SessionInfo[],
+  order: AgentChatOrder | undefined,
+  turnActivity?: TurnActivity
+): SessionInfo[] {
   if (!order?.ids.length) {
     return rows
   }
@@ -19,7 +49,7 @@ export function orderAgentChats(rows: SessionInfo[], order: AgentChatOrder | und
   const rest: SessionInfo[] = []
 
   for (const row of rows) {
-    if (activity(row) > order.at) {
+    if (orderingActivity(row, turnActivity) > order.at) {
       fresh.push(row)
     } else {
       ;(rank.has(sessionPinId(row)) ? arranged : rest).push(row)

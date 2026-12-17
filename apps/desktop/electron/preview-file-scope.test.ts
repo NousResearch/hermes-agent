@@ -259,6 +259,26 @@ describe('preview file:// gate', () => {
     }
   })
 
+  it('never resolves a top-level load onto another host from a local page, yet a new tab opens one', async () => {
+    const { guest, load } = await openedAt(at('A', 'index.html'))
+    const realpath = vi.spyOn(fs.realpathSync, 'native')
+    windowsUnc.on = true
+
+    try {
+      expect(await load('file://share-host.test/share/x.html', 'mainFrame', guest)).toBe(false)
+      expect(realpath.mock.calls.filter(([target]) => String(target).includes('share-host.test'))).toEqual([])
+      expect(await load(at('B', 'page.html'), 'mainFrame', guest)).toBe(true)
+
+      // A fresh tab has no document yet: opening a page from a share stays the user's choice.
+      realpath.mockImplementation(target => String(target))
+      expect(await load('file://share-host.test/share/x.html', 'mainFrame', fakeGuest())).toBe(true)
+      expect(realpath.mock.calls.some(([target]) => String(target).includes('share-host.test'))).toBe(true)
+    } finally {
+      windowsUnc.on = false
+      realpath.mockRestore()
+    }
+  })
+
   it('refuses loads with no committed document or no tab', async () => {
     const { load, session } = fakeSession()
     installPreviewFileScope(session)
@@ -523,7 +543,11 @@ describe('previewFileVerdict on Windows paths', () => {
     ['file://other-host/share/x.png', 'image', pin('\\\\server\\share\\site'), true],
     ['file://server/share/x.png', 'image', pin('C:\\Users\\Ana\\Site'), true],
     ['file://server/share/x.png', 'xhr', undefined, true],
-    ['file://server/share/site/index.html', 'mainFrame', undefined, false]
+    ['file://server/share/site/index.html', 'mainFrame', undefined, false],
+    ['file://server/share/site/index.html', 'mainFrame', pin('C:\\Users\\Ana\\Site'), true],
+    ['file://other-host/share/x.html', 'mainFrame', pin('\\\\server\\share\\site'), true],
+    ['file://server/share/other/x.html', 'mainFrame', pin('\\\\server\\share\\site'), false],
+    ['file:///C:/Users/Ana/page.html', 'mainFrame', pin('\\\\server\\share\\site'), false]
   ])('%s as %s', (url, type, scope, outside) => {
     expect(fileUrlHostOutsidePin(url, type, scope)).toBe(outside)
   })

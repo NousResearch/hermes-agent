@@ -45,10 +45,11 @@ export function previewFileVerdict(
  * Whether a subresource names a `file://` host other than the one its document was opened from.
  * Windows reads such a URL from a network share, and merely resolving it contacts that host (and
  * offers the user's sign-in) before any folder check could refuse it, so it is refused unresolved.
- * Top-level loads are judged as usual: opening a page from a share is the user's choice.
+ * A tab's first page may come from a share (the user's choice), but a tab already showing a `file://`
+ * document cannot navigate itself onto a share on another host: that top-level load is refused too.
  */
 export function fileUrlHostOutsidePin(url: string, resourceType: string, pin: PreviewFilePin | undefined): boolean {
-  if (resourceType === 'mainFrame') {
+  if (resourceType === 'mainFrame' && !pin) {
     return false
   }
 
@@ -63,7 +64,8 @@ export function fileUrlHostOutsidePin(url: string, resourceType: string, pin: Pr
   // A pin root on a share is `\\host\share\...` (realpath output); any other root has no host.
   const pinHost = pin?.root.startsWith('\\\\') ? pin.root.slice(2).split('\\', 1)[0].toLowerCase() : ''
 
-  return host !== pinHost
+  // Leaving a share for a local file contacts no host; that top-level load is judged as usual.
+  return host !== pinHost && !(resourceType === 'mainFrame' && !host)
 }
 
 // Both sides are fs.realpathSync.native output: absolute, normalized and in the on-disk case

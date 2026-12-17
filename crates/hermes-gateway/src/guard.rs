@@ -107,6 +107,47 @@ pub fn parse_control_command(text: &str) -> Option<ControlCommand> {
     }
 }
 
+/// Maximum UTF-8 byte length of a Telegram inline-approval request identifier.
+///
+/// Telegram caps `callback_data` at 64 bytes; the longest action prefix
+/// (`approve_session:`) consumes 16 of them, leaving 48 bytes for the request
+/// identifier.
+pub const MAX_APPROVAL_CALLBACK_REQUEST_BYTES: usize = 48;
+
+/// Maximum UTF-8 byte length accepted for one Telegram inline-approval
+/// `callback_data` value.
+pub const MAX_APPROVAL_CALLBACK_DATA_BYTES: usize = 64;
+
+/// Parse bounded inline-keyboard approval data into an [`ApprovalChoice`].
+///
+/// Accepted forms are exactly `approve_once:<request_id>`,
+/// `approve_session:<request_id>`, and `deny:<request_id>`.  The request
+/// identifier must be non-empty ASCII alphanumeric, `-`, or `_`, and at most
+/// [`MAX_APPROVAL_CALLBACK_REQUEST_BYTES`] bytes.  The complete callback value
+/// must be at most [`MAX_APPROVAL_CALLBACK_DATA_BYTES`] bytes.  Anything else
+/// returns `None` fail-closed.
+pub fn parse_approval_callback_data(data: &str) -> Option<(ApprovalChoice, &str)> {
+    if data.is_empty() || data.len() > MAX_APPROVAL_CALLBACK_DATA_BYTES {
+        return None;
+    }
+    let (action, request_id) = data.split_once(':')?;
+    if request_id.is_empty()
+        || request_id.len() > MAX_APPROVAL_CALLBACK_REQUEST_BYTES
+        || !request_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return None;
+    }
+    let choice = match action {
+        "approve_once" => ApprovalChoice::ApproveOnce,
+        "approve_session" => ApprovalChoice::ApproveSession,
+        "deny" => ApprovalChoice::Deny,
+        _ => return None,
+    };
+    Some((choice, request_id))
+}
+
 /// Lifecycle state of one session's active turn slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TurnState {
@@ -699,5 +740,57 @@ mod tests {
             assert!(coordinator.finish_turn(&id));
         }
         assert_eq!(coordinator.session_count(), 0);
+    }
+
+    #[test]
+    fn parses_only_bounded_strict_approval_callback_data() {
+        assert_eq!(
+            parse_approval_callback_data("approve_once:call-1"),
+            Some((ApprovalChoice::ApproveOnce, "call-1"))
+        );
+        assert_eq!(
+            parse_approval_callback_data("approve_session:session_2"),
+            Some((ApprovalChoice::ApproveSession, "session_2"))
+        );
+        assert_eq!(
+            parse_approval_callback_data("deny:call_3"),
+            Some((ApprovalChoice::Deny, "call_3"))
+        );
+
+        for malformed in [
+            "",
+            "approve_once",
+            "approve_once:",
+            "approve_once:bad id",
+            "approve_once:bad/id",
+            "approve_once:bad:extra",
+            "approve:call-1",
+            "APPROVE_ONCE:call-1",
+            "deny:call\n1",
+            "deny:callé",
+        ] {
+            assert_eq!(
+                parse_approval_callback_data(malformed),
+                None,
+                "{malformed:?}"
+            );
+        }
+
+        let max_request = "a".repeat(MAX_APPROVAL_CALLBACK_REQUEST_BYTES);
+        let max_data = format!("approve_session:{max_request}");
+        assert_eq!(
+            max_data.len(),
+            MAX_APPROVAL_CALLBACK_DATA_BYTES,
+            "{max_data}"
+        );
+        assert_eq!(
+            parse_approval_callback_data(&max_data),
+            Some((ApprovalChoice::ApproveSession, max_request.as_str()))
+        );
+
+        let oversized_request = format!("approve_once:{}", "a".repeat(49));
+        assert_eq!(parse_approval_callback_data(&oversized_request), None);
+        let oversized_data = format!("deny:{}", "a".repeat(60));
+        assert_eq!(parse_approval_callback_data(&oversized_data), None);
     }
 }

@@ -75,6 +75,18 @@ const MIN_WEBHOOK_SECRET_SEGMENT_LEN: usize = 4;
 /// and logged diagnostic messages.
 pub(crate) const MAX_SANITIZED_ERROR_BYTES: usize = 512;
 
+/// Maximum character count accepted in one Telegram message.
+const TELEGRAM_MESSAGE_MAX_CHARS: usize = 4_096;
+
+/// Maximum automatic retries after a Telegram HTTP 429 response.
+const MAX_TELEGRAM_429_RETRIES: u8 = 2;
+
+/// Fallback delay when Telegram omits a usable `retry_after` value.
+const DEFAULT_TELEGRAM_429_DELAY: Duration = Duration::from_secs(1);
+
+/// Upper bound applied to any Telegram `retry_after` hint.
+const MAX_TELEGRAM_429_DELAY: Duration = Duration::from_secs(30);
+
 /// A message received from a chat platform.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InboundMessage {
@@ -272,7 +284,28 @@ pub struct TelegramUpdate {
     /// Monotonically increasing Bot API update identifier.
     pub update_id: i64,
     /// New incoming message, when this update is a message event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<TelegramIncomingMessage>,
+    /// Inline-keyboard callback, when this update is a `callback_query` event.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub callback_query: Option<TelegramCallbackQuery>,
+}
+
+/// Telegram inline-keyboard callback query.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelegramCallbackQuery {
+    /// Opaque callback identifier used to answer the query.
+    #[serde(default)]
+    pub id: String,
+    /// User who pressed the inline button; absent for malformed updates.
+    #[serde(default)]
+    pub from: Option<TelegramUser>,
+    /// Message carrying the inline keyboard, when Telegram supplied it.
+    #[serde(default)]
+    pub message: Option<TelegramIncomingMessage>,
+    /// Bounded callback payload from the pressed button.
+    #[serde(default)]
+    pub data: Option<String>,
 }
 
 /// Telegram sender identity.
@@ -306,6 +339,9 @@ pub struct TelegramIncomingMessage {
     pub chat: TelegramChat,
     /// UTF-8 message text; non-text updates carry `None`.
     pub text: Option<String>,
+    /// Forum topic identifier for messages sent inside a Telegram topic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_thread_id: Option<i64>,
     /// Chat on whose behalf the message was sent, when not sent by a user directly.
     #[serde(default)]
     pub sender_chat: Option<serde_json::Value>,
@@ -346,6 +382,119 @@ impl TelegramIncomingMessage {
     /// Whether Telegram explicitly identified this message's chat as private.
     pub fn is_private_chat(&self) -> bool {
         self.chat.chat_type.as_deref() == Some("private")
+    }
+}
+
+/// Telegram's maximum byte length for one inline-keyboard `callback_data` value.
+pub const TELEGRAM_MAX_CALLBACK_DATA_BYTES: usize = 64;
+
+/// Maximum number of buttons accepted in one inline keyboard.
+const MAX_INLINE_KEYBOARD_BUTTONS: usize = 100;
+
+/// One Telegram inline-keyboard button.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineKeyboardButton {
+    /// Visible button label.
+    pub text: String,
+
+    /// Opaque callback payload delivered back to the bot.
+    pub callback_data: String,
+}
+
+impl InlineKeyboardButton {
+    /// Build a validated inline-keyboard button.
+    ///
+    /// Fails closed when the label is empty or the callback payload is empty,
+    /// contains control characters, or exceeds
+    /// [`TELEGRAM_MAX_CALLBACK_DATA_BYTES`].
+    pub fn new(text: impl Into<String>, callback_data: impl Into<String>) -> HermesResult<Self> {
+        let button = Self {
+            text: text.into(),
+            callback_data: callback_data.into(),
+        };
+        button.validate()?;
+        Ok(button)
+    }
+
+    /// Validate this button against Telegram's inline-keyboard limits.
+    pub fn validate(&self) -> HermesResult<()> {
+        if self.text.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "Telegram inline-keyboard button text must not be empty".to_owned(),
+            ));
+        }
+        if self.text.chars().any(char::is_control) {
+            return Err(HermesError::Validation(
+                "Telegram inline-keyboard button text must not contain control characters"
+                    .to_owned(),
+            ));
+        }
+        if self.callback_data.is_empty() {
+            return Err(HermesError::Validation(
+                "Telegram inline-keyboard callback_data must not be empty".to_owned(),
+            ));
+        }
+        if self.callback_data.len() > TELEGRAM_MAX_CALLBACK_DATA_BYTES {
+            return Err(HermesError::Validation(format!(
+                "Telegram inline-keyboard callback_data is {} bytes; the limit is {TELEGRAM_MAX_CALLBACK_DATA_BYTES}",
+                self.callback_data.len()
+            )));
+        }
+        if self.callback_data.chars().any(char::is_control) {
+            return Err(HermesError::Validation(
+                "Telegram inline-keyboard callback_data must not contain control characters"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Telegram inline keyboard attached below a message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InlineKeyboardMarkup {
+    /// Rows of buttons; an empty list removes any existing keyboard.
+    pub inline_keyboard: Vec<Vec<InlineKeyboardButton>>,
+}
+
+impl InlineKeyboardMarkup {
+    /// Build a validated inline keyboard from rows of buttons.
+    pub fn new(inline_keyboard: Vec<Vec<InlineKeyboardButton>>) -> HermesResult<Self> {
+        let markup = Self { inline_keyboard };
+        markup.validate()?;
+        Ok(markup)
+    }
+
+    /// An empty keyboard, used with `editMessageText` to clear `reply_markup`.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// Validate every button and Telegram's per-message button budget.
+    pub fn validate(&self) -> HermesResult<()> {
+        let count = self
+            .inline_keyboard
+            .iter()
+            .try_fold(0usize, |total, row| total.checked_add(row.len()))
+            .ok_or_else(|| {
+                HermesError::Validation("Telegram inline keyboard is too large".to_owned())
+            })?;
+        if count > MAX_INLINE_KEYBOARD_BUTTONS {
+            return Err(HermesError::Validation(format!(
+                "Telegram inline keyboard has {count} buttons; the limit is {MAX_INLINE_KEYBOARD_BUTTONS}"
+            )));
+        }
+        for row in &self.inline_keyboard {
+            if row.is_empty() {
+                return Err(HermesError::Validation(
+                    "Telegram inline-keyboard rows must contain at least one button".to_owned(),
+                ));
+            }
+            for button in row {
+                button.validate()?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -505,13 +654,26 @@ impl TelegramAdapter {
             offset,
             timeout: timeout_secs.min(50),
             limit: 100,
-            allowed_updates: &["message"],
+            allowed_updates: &["message", "callback_query"],
         };
         self.api_request("getUpdates", &payload, timeout_secs).await
     }
 
     /// Send a Telegram chat action such as the `typing` indicator.
     pub async fn send_chat_action(&self, chat_id: &str, action: &str) -> HermesResult<()> {
+        self.send_chat_action_in_thread(chat_id, action, None).await
+    }
+
+    /// Send a Telegram chat action inside an optional forum topic.
+    ///
+    /// Existing callers use [`TelegramAdapter::send_chat_action`]; this variant
+    /// echoes `message_thread_id` for topic-scoped typing indicators.
+    pub async fn send_chat_action_in_thread(
+        &self,
+        chat_id: &str,
+        action: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
         ensure_chat_id(chat_id)?;
         if !matches!(
             action,
@@ -531,13 +693,27 @@ impl TelegramAdapter {
                 "unsupported Telegram chat action '{action}'"
             )));
         }
-        let payload = TelegramSendChatAction { chat_id, action };
+        let payload = TelegramSendChatAction {
+            chat_id,
+            action,
+            message_thread_id,
+        };
         let _: serde_json::Value = self.api_request("sendChatAction", &payload, 0).await?;
         Ok(())
     }
 
     /// Deliver a complete response with Telegram-safe UTF-8 chunking.
     pub async fn send_chunked(&self, chat_id: &str, text: &str) -> HermesResult<()> {
+        self.send_chunked_in_thread(chat_id, text, None).await
+    }
+
+    /// Deliver a complete response with chunking inside an optional forum topic.
+    pub async fn send_chunked_in_thread(
+        &self,
+        chat_id: &str,
+        text: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
         ensure_chat_id(chat_id)?;
         if text.is_empty() {
             return Ok(());
@@ -549,10 +725,230 @@ impl TelegramAdapter {
         }
         chunks.extend(streamer.flush());
         for chunk in chunks {
-            self.send(OutboundMessage::new(TELEGRAM_PLATFORM, chat_id, chunk))
+            self.send_message_plain(chat_id, &chunk, message_thread_id)
                 .await?;
         }
         Ok(())
+    }
+
+    /// Send already-rendered Telegram HTML with an optional topic and inline
+    /// keyboard.
+    ///
+    /// If Telegram rejects the HTML entities with an HTTP 400 response, the
+    /// message is retried once as plain text without `parse_mode`.
+    pub async fn send_html_message(
+        &self,
+        chat_id: &str,
+        html: &str,
+        message_thread_id: Option<i64>,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        self.send_html_with_fallback(chat_id, html, html, message_thread_id, reply_markup)
+            .await
+    }
+
+    /// Convert Markdown to Telegram HTML and send it, falling back to the
+    /// original Markdown as plain text when the rendered HTML exceeds
+    /// Telegram's character limit (while the plain text fits) or when Telegram
+    /// returns HTTP 400.
+    pub async fn send_rich_message(
+        &self,
+        chat_id: &str,
+        markdown: &str,
+        message_thread_id: Option<i64>,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        let html = markdown_to_telegram_html(markdown);
+        self.send_html_with_fallback(chat_id, &html, markdown, message_thread_id, reply_markup)
+            .await
+    }
+
+    /// Send one HTML message, falling back to plain text when HTML expansion
+    /// exceeds Telegram's limit or on HTTP 400.
+    async fn send_html_with_fallback(
+        &self,
+        chat_id: &str,
+        html: &str,
+        plain_text: &str,
+        message_thread_id: Option<i64>,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        if let Some(markup) = reply_markup {
+            markup.validate()?;
+        }
+        if html.chars().count() > TELEGRAM_MESSAGE_MAX_CHARS
+            && plain_text.chars().count() <= TELEGRAM_MESSAGE_MAX_CHARS
+        {
+            ensure_telegram_message_text(plain_text)?;
+            let plain = TelegramSendMessage {
+                chat_id,
+                text: plain_text,
+                parse_mode: None,
+                message_thread_id,
+                reply_markup,
+            };
+            let _: serde_json::Value = self.api_request("sendMessage", &plain, 0).await?;
+            return Ok(());
+        }
+        ensure_telegram_message_text(html)?;
+        let payload = TelegramSendMessage {
+            chat_id,
+            text: html,
+            parse_mode: Some("HTML"),
+            message_thread_id,
+            reply_markup,
+        };
+        let result: HermesResult<serde_json::Value> =
+            self.api_request("sendMessage", &payload, 0).await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) if is_telegram_http_400(&error) => {
+                if ensure_telegram_message_text(plain_text).is_err() {
+                    return Err(error);
+                }
+                let plain = TelegramSendMessage {
+                    chat_id,
+                    text: plain_text,
+                    parse_mode: None,
+                    message_thread_id,
+                    reply_markup,
+                };
+                let _: serde_json::Value = self.api_request("sendMessage", &plain, 0).await?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Edit an existing Telegram message, optionally using HTML parse mode.
+    ///
+    /// The same one-shot HTML-to-plain-text fallback used by
+    /// [`TelegramAdapter::send_html_message`] applies when `parse_mode_html` is
+    /// true and Telegram returns HTTP 400.
+    pub async fn edit_message_text(
+        &self,
+        chat_id: &str,
+        message_id: i64,
+        text: &str,
+        parse_mode_html: bool,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        ensure_message_id(message_id)?;
+        ensure_telegram_message_text(text)?;
+        if let Some(markup) = reply_markup {
+            markup.validate()?;
+        }
+        let payload = TelegramEditMessageText {
+            chat_id,
+            message_id,
+            text,
+            parse_mode: parse_mode_html.then_some("HTML"),
+            reply_markup,
+        };
+        let result: HermesResult<serde_json::Value> =
+            self.api_request("editMessageText", &payload, 0).await;
+        match result {
+            Ok(_) => Ok(()),
+            Err(error) if parse_mode_html && is_telegram_http_400(&error) => {
+                let plain = TelegramEditMessageText {
+                    chat_id,
+                    message_id,
+                    text,
+                    parse_mode: None,
+                    reply_markup,
+                };
+                let _: serde_json::Value = self.api_request("editMessageText", &plain, 0).await?;
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Answer a Telegram inline-keyboard callback query.
+    ///
+    /// `text` is sanitized and truncated to Telegram's 200-character limit;
+    /// `show_alert` requests a modal alert instead of a toast.
+    pub async fn answer_callback_query(
+        &self,
+        callback_query_id: &str,
+        text: Option<&str>,
+        show_alert: bool,
+    ) -> HermesResult<()> {
+        ensure_callback_query_id(callback_query_id)?;
+        let sanitized = text.and_then(sanitize_callback_answer_text);
+        let payload = TelegramAnswerCallbackQuery {
+            callback_query_id,
+            text: sanitized.as_deref(),
+            show_alert,
+        };
+        let _: serde_json::Value = self.api_request("answerCallbackQuery", &payload, 0).await?;
+        Ok(())
+    }
+
+    /// Set one emoji reaction on a Telegram message.
+    ///
+    /// The emoji is capped at 32 UTF-8 bytes and must not contain control
+    /// characters.
+    pub async fn set_message_reaction(
+        &self,
+        chat_id: &str,
+        message_id: i64,
+        emoji: &str,
+    ) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        ensure_message_id(message_id)?;
+        ensure_reaction_emoji(emoji)?;
+        let payload = TelegramSetMessageReaction {
+            chat_id,
+            message_id,
+            reaction: vec![TelegramReaction {
+                reaction_type: "emoji",
+                emoji,
+            }],
+        };
+        let _: serde_json::Value = self.api_request("setMessageReaction", &payload, 0).await?;
+        Ok(())
+    }
+
+    /// Send one plain-text message with an optional forum topic and inline
+    /// keyboard.
+    ///
+    /// This method never sets `parse_mode`, so reply-markup-bearing prompts can
+    /// include arbitrary literal text without HTML-entity failures.
+    pub async fn send_plain_message(
+        &self,
+        chat_id: &str,
+        text: &str,
+        message_thread_id: Option<i64>,
+        reply_markup: Option<&InlineKeyboardMarkup>,
+    ) -> HermesResult<()> {
+        ensure_chat_id(chat_id)?;
+        ensure_telegram_message_text(text)?;
+        if let Some(markup) = reply_markup {
+            markup.validate()?;
+        }
+        let payload = TelegramSendMessage {
+            chat_id,
+            text,
+            parse_mode: None,
+            message_thread_id,
+            reply_markup,
+        };
+        let _: serde_json::Value = self.api_request("sendMessage", &payload, 0).await?;
+        Ok(())
+    }
+
+    /// Send one plain Telegram message with an optional forum topic.
+    async fn send_message_plain(
+        &self,
+        chat_id: &str,
+        text: &str,
+        message_thread_id: Option<i64>,
+    ) -> HermesResult<()> {
+        self.send_plain_message(chat_id, text, message_thread_id, None)
+            .await
     }
 
     async fn api_request<R, B>(
@@ -596,13 +992,9 @@ impl PlatformAdapter for TelegramAdapter {
     }
 
     async fn send(&self, msg: OutboundMessage) -> HermesResult<()> {
-        ensure_outbound(&msg, TELEGRAM_PLATFORM, 4_096)?;
-        let payload = TelegramSendMessage {
-            chat_id: &msg.channel_id,
-            text: &msg.text,
-        };
-        let _: serde_json::Value = self.api_request("sendMessage", &payload, 0).await?;
-        Ok(())
+        ensure_outbound(&msg, TELEGRAM_PLATFORM, TELEGRAM_MESSAGE_MAX_CHARS)?;
+        self.send_message_plain(&msg.channel_id, &msg.text, None)
+            .await
     }
 }
 
@@ -618,9 +1010,11 @@ struct TelegramGetUpdates<'a> {
 struct TelegramSendChatAction<'a> {
     chat_id: &'a str,
     action: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_thread_id: Option<i64>,
 }
 
-/// Telegram `sendMessage` payload.
+/// Telegram `sendMessage` payload for plain, HTML, and rich messages.
 #[derive(Serialize)]
 struct TelegramSendMessage<'a> {
     /// Destination chat identifier.
@@ -628,6 +1022,55 @@ struct TelegramSendMessage<'a> {
 
     /// Message text.
     text: &'a str,
+
+    /// Optional Bot API parse mode (`HTML` for rich messages).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_mode: Option<&'a str>,
+
+    /// Optional forum-topic identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message_thread_id: Option<i64>,
+
+    /// Optional inline keyboard.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_markup: Option<&'a InlineKeyboardMarkup>,
+}
+
+/// Telegram `editMessageText` payload.
+#[derive(Serialize)]
+struct TelegramEditMessageText<'a> {
+    chat_id: &'a str,
+    message_id: i64,
+    text: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parse_mode: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reply_markup: Option<&'a InlineKeyboardMarkup>,
+}
+
+/// Telegram `answerCallbackQuery` payload.
+#[derive(Serialize)]
+struct TelegramAnswerCallbackQuery<'a> {
+    callback_query_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text: Option<&'a str>,
+    show_alert: bool,
+}
+
+/// One emoji reaction in a `setMessageReaction` payload.
+#[derive(Serialize)]
+struct TelegramReaction<'a> {
+    #[serde(rename = "type")]
+    reaction_type: &'static str,
+    emoji: &'a str,
+}
+
+/// Telegram `setMessageReaction` payload.
+#[derive(Serialize)]
+struct TelegramSetMessageReaction<'a> {
+    chat_id: &'a str,
+    message_id: i64,
+    reaction: Vec<TelegramReaction<'a>>,
 }
 
 fn ensure_chat_id(chat_id: &str) -> HermesResult<()> {
@@ -637,6 +1080,791 @@ fn ensure_chat_id(chat_id: &str) -> HermesResult<()> {
         ));
     }
     Ok(())
+}
+
+/// Validate outbound Telegram message text length.
+fn ensure_telegram_message_text(text: &str) -> HermesResult<()> {
+    if text.is_empty() {
+        return Err(HermesError::Validation(
+            "Telegram message text must not be empty".to_owned(),
+        ));
+    }
+    let chars = text.chars().count();
+    if chars > TELEGRAM_MESSAGE_MAX_CHARS {
+        return Err(HermesError::Validation(format!(
+            "Telegram message has {chars} characters; the limit is {TELEGRAM_MESSAGE_MAX_CHARS}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a Telegram message identifier.
+fn ensure_message_id(message_id: i64) -> HermesResult<()> {
+    if message_id <= 0 {
+        return Err(HermesError::Validation(
+            "Telegram message id must be positive".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate an opaque Telegram callback-query identifier.
+fn ensure_callback_query_id(callback_query_id: &str) -> HermesResult<()> {
+    if callback_query_id.trim().is_empty()
+        || callback_query_id.len() > 256
+        || callback_query_id.chars().any(char::is_control)
+    {
+        return Err(HermesError::Validation(
+            "Telegram callback query id must be non-empty, at most 256 bytes, and contain no control characters"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate one emoji reaction token.
+fn ensure_reaction_emoji(emoji: &str) -> HermesResult<()> {
+    if emoji.trim().is_empty() {
+        return Err(HermesError::Validation(
+            "Telegram reaction emoji must not be empty".to_owned(),
+        ));
+    }
+    if emoji.len() > 32 {
+        return Err(HermesError::Validation(format!(
+            "Telegram reaction emoji is {} bytes; the limit is 32",
+            emoji.len()
+        )));
+    }
+    if emoji.chars().any(char::is_control) {
+        return Err(HermesError::Validation(
+            "Telegram reaction emoji must not contain control characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Sanitize and bound a callback-answer toast to Telegram's 200-character cap.
+fn sanitize_callback_answer_text(text: &str) -> Option<String> {
+    let mut out = String::with_capacity(text.len().min(512));
+    let mut chars = 0usize;
+    for ch in text.chars() {
+        if chars >= 200 {
+            break;
+        }
+        let mapped = match ch {
+            '\r' | '\n' | '\t' => ' ',
+            control if control.is_control() => continue,
+            other => other,
+        };
+        out.push(mapped);
+        chars += 1;
+    }
+    let trimmed = out.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Whether an error was produced by an HTTP 400 or Telegram `error_code` 400.
+fn is_telegram_http_400(error: &HermesError) -> bool {
+    let HermesError::Provider(text) = error else {
+        return false;
+    };
+    text.contains("returned HTTP 400") || text.contains("failed (code 400):")
+}
+
+/// Maximum nested inline Markdown formatting depth.
+const MAX_INLINE_MARKDOWN_DEPTH: u8 = 8;
+
+/// Maximum delimiter look-ahead for one inline Markdown construct.
+const MAX_INLINE_DELIMITER_SCAN_CHARS: usize = 4_096;
+
+/// Maximum label length accepted for one Markdown link.
+const MAX_MARKDOWN_LINK_LABEL_CHARS: usize = 4_096;
+
+/// Maximum URL length accepted for one Markdown link.
+const MAX_MARKDOWN_LINK_URL_CHARS: usize = 2_048;
+
+/// Maximum nested parenthesis depth accepted inside a Markdown link URL.
+const MAX_MARKDOWN_LINK_PAREN_DEPTH: usize = 8;
+
+/// Remove up to three leading spaces or tabs, as permitted for Markdown block
+/// constructs.
+fn trim_markdown_indent(line: &str) -> &str {
+    let mut bytes = 0usize;
+    for ch in line.chars() {
+        if bytes >= 3 || (ch != ' ' && ch != '\t') {
+            break;
+        }
+        bytes += ch.len_utf8();
+    }
+    &line[bytes..]
+}
+
+/// Detect an opening fenced-code line and return its fence marker.
+fn opening_fence_marker(line: &str) -> Option<char> {
+    let trimmed = trim_markdown_indent(line);
+    if trimmed.starts_with("```") {
+        Some('`')
+    } else if trimmed.starts_with("~~~") {
+        Some('~')
+    } else {
+        None
+    }
+}
+
+/// Whether a line closes the currently open fenced-code block.
+fn is_closing_fence(line: &str, marker: char) -> bool {
+    let trimmed = trim_markdown_indent(line);
+    let run = trimmed.chars().take_while(|ch| *ch == marker).count();
+    run >= 3 && trimmed[run..].trim().is_empty()
+}
+
+/// Extract ATX heading content from `#` through `######`.
+fn heading_text(line: &str) -> Option<&str> {
+    let trimmed = trim_markdown_indent(line);
+    let hashes = trimmed.bytes().take_while(|byte| *byte == b'#').count();
+    if hashes == 0 || hashes > 6 {
+        return None;
+    }
+    let rest = &trimmed[hashes..];
+    if rest.is_empty() {
+        return Some("");
+    }
+    if !rest.starts_with(' ') && !rest.starts_with('\t') {
+        return None;
+    }
+    Some(rest.trim())
+}
+
+/// Extract blockquote content from a `>`-prefixed line.
+fn blockquote_text(line: &str) -> Option<&str> {
+    let trimmed = trim_markdown_indent(line);
+    let rest = trimmed.strip_prefix('>')?;
+    Some(rest.strip_prefix(' ').unwrap_or(rest))
+}
+
+/// Convert Markdown into Telegram's strict HTML subset.
+///
+/// Supports headings (`#`..`######` rendered as `<b>`), bold, italic,
+/// strikethrough, inline code, fenced code blocks, `<blockquote>` sections, and
+/// `http`/`https` links.  Every literal `&`, `<`, and `>` is HTML-escaped, and
+/// double quotes are escaped inside `href` attributes.  Unsafe link schemes
+/// (`javascript:`, `data:`, `file:`, `tg://`, ...) are degraded to their escaped
+/// label text.  The scanner is single-pass over input sized windows, uses no
+/// regular expressions or backtracking, and always emits balanced tags.
+#[allow(clippy::cognitive_complexity)]
+pub fn markdown_to_telegram_html(markdown: &str) -> String {
+    let mut out = String::with_capacity(markdown.len());
+    let lines: Vec<&str> = markdown.split('\n').collect();
+    let mut index = 0usize;
+    while index < lines.len() {
+        if let Some(marker) = opening_fence_marker(lines[index]) {
+            let mut close = index + 1;
+            while close < lines.len() && !is_closing_fence(lines[close], marker) {
+                close += 1;
+            }
+            let content_end = close.min(lines.len());
+            out.push_str("<pre><code>");
+            for (offset, line) in lines[index + 1..content_end].iter().enumerate() {
+                if offset > 0 {
+                    out.push('\n');
+                }
+                push_html_escaped_str(&mut out, line);
+            }
+            out.push_str("</code></pre>");
+            index = if close < lines.len() {
+                close + 1
+            } else {
+                lines.len()
+            };
+        } else if let Some(heading) = heading_text(lines[index]) {
+            out.push_str("<b>");
+            out.push_str(&render_inline_markdown(heading));
+            out.push_str("</b>");
+            index += 1;
+        } else if blockquote_text(lines[index]).is_some() {
+            out.push_str("<blockquote>");
+            let mut first = true;
+            while index < lines.len() {
+                let Some(content) = blockquote_text(lines[index]) else {
+                    break;
+                };
+                if !first {
+                    out.push('\n');
+                }
+                out.push_str(&render_inline_markdown(content));
+                first = false;
+                index += 1;
+            }
+            out.push_str("</blockquote>");
+        } else {
+            out.push_str(&render_inline_markdown(lines[index]));
+            index += 1;
+        }
+        if index < lines.len() {
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Render inline Markdown with a bounded recursion depth.
+fn render_inline_markdown(text: &str) -> String {
+    render_inline_depth(text, 0)
+}
+
+/// Render inline Markdown at `depth`, escaping plain text exactly once.
+#[allow(clippy::cognitive_complexity)]
+fn render_inline_depth(text: &str, depth: u8) -> String {
+    if depth >= MAX_INLINE_MARKDOWN_DEPTH {
+        let mut escaped = String::with_capacity(text.len());
+        push_html_escaped_str(&mut escaped, text);
+        return escaped;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0usize;
+    while index < chars.len() {
+        match chars[index] {
+            '\\' => {
+                if let Some(next) = chars.get(index + 1).copied() {
+                    push_html_escaped_char(&mut out, next);
+                    index += 2;
+                } else {
+                    out.push('\\');
+                    index += 1;
+                }
+            }
+            '`' => {
+                if let Some(close) = find_unescaped_char(&chars, index + 1, '`') {
+                    let code: String = chars[index + 1..close].iter().collect();
+                    out.push_str("<code>");
+                    push_html_escaped_str(&mut out, &code);
+                    out.push_str("</code>");
+                    index = close + 1;
+                } else {
+                    out.push('`');
+                    index += 1;
+                }
+            }
+            '[' => {
+                if let Some((label, url, end)) = parse_markdown_link(&chars, index) {
+                    if let Some(safe_url) = sanitize_markdown_link_url(&url) {
+                        out.push_str("<a href=\"");
+                        push_html_escaped_attr(&mut out, &safe_url);
+                        out.push_str("\">");
+                        push_html_escaped_str(&mut out, &label);
+                        out.push_str("</a>");
+                    } else {
+                        push_html_escaped_str(&mut out, &label);
+                    }
+                    index = end;
+                } else {
+                    push_html_escaped_char(&mut out, '[');
+                    index += 1;
+                }
+            }
+            marker @ ('*' | '_') => {
+                let doubled = chars.get(index + 1) == Some(&marker);
+                let width = if doubled { 2 } else { 1 };
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|position| chars.get(position))
+                    .copied();
+                let next = chars.get(index + width).copied();
+                if emphasis_can_open(marker, previous, next) {
+                    if let Some(close) = find_emphasis_close(&chars, index + width, marker, width) {
+                        let inner: String = chars[index + width..close].iter().collect();
+                        let tag = if doubled { "b" } else { "i" };
+                        out.push('<');
+                        out.push_str(tag);
+                        out.push('>');
+                        out.push_str(&render_inline_depth(&inner, depth.saturating_add(1)));
+                        out.push_str("</");
+                        out.push_str(tag);
+                        out.push('>');
+                        index = close + width;
+                    } else {
+                        for _ in 0..width {
+                            push_html_escaped_char(&mut out, marker);
+                        }
+                        index += width;
+                    }
+                } else {
+                    for _ in 0..width {
+                        push_html_escaped_char(&mut out, marker);
+                    }
+                    index += width;
+                }
+            }
+            '~' => {
+                if chars.get(index + 1) != Some(&'~') {
+                    push_html_escaped_char(&mut out, '~');
+                    index += 1;
+                    continue;
+                }
+                let previous = index
+                    .checked_sub(1)
+                    .and_then(|position| chars.get(position))
+                    .copied();
+                let next = chars.get(index + 2).copied();
+                if emphasis_can_open('~', previous, next) {
+                    if let Some(close) = find_emphasis_close(&chars, index + 2, '~', 2) {
+                        let inner: String = chars[index + 2..close].iter().collect();
+                        out.push_str("<s>");
+                        out.push_str(&render_inline_depth(&inner, depth.saturating_add(1)));
+                        out.push_str("</s>");
+                        index = close + 2;
+                    } else {
+                        out.push_str("~~");
+                        index += 2;
+                    }
+                } else {
+                    out.push_str("~~");
+                    index += 2;
+                }
+            }
+            other => {
+                push_html_escaped_char(&mut out, other);
+                index += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Parse `[label](url)` starting at `start`, bounding label and URL scans.
+#[allow(clippy::cognitive_complexity)]
+fn parse_markdown_link(chars: &[char], start: usize) -> Option<(String, String, usize)> {
+    if chars.get(start) != Some(&'[') {
+        return None;
+    }
+    let mut label = String::new();
+    let mut escaped = false;
+    let mut cursor = start + 1;
+    let label_limit = (cursor + MAX_MARKDOWN_LINK_LABEL_CHARS).min(chars.len());
+    let mut label_close = None;
+    while cursor < label_limit {
+        let ch = chars[cursor];
+        if escaped {
+            label.push(ch);
+            escaped = false;
+            cursor += 1;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                cursor += 1;
+            }
+            ']' => {
+                label_close = Some(cursor);
+                break;
+            }
+            other => {
+                label.push(other);
+                cursor += 1;
+            }
+        }
+    }
+    let close = label_close?;
+    if chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let url_start = close + 2;
+    let url_limit = (url_start + MAX_MARKDOWN_LINK_URL_CHARS).min(chars.len());
+    let mut url = String::new();
+    let mut depth = 0usize;
+    let mut escaped = false;
+    let mut cursor = url_start;
+    while cursor < url_limit {
+        let ch = chars[cursor];
+        if escaped {
+            url.push(ch);
+            escaped = false;
+            cursor += 1;
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                cursor += 1;
+            }
+            '(' => {
+                depth = depth.saturating_add(1);
+                if depth > MAX_MARKDOWN_LINK_PAREN_DEPTH {
+                    return None;
+                }
+                url.push('(');
+                cursor += 1;
+            }
+            ')' => {
+                if depth == 0 {
+                    return Some((label, url, cursor + 1));
+                }
+                depth -= 1;
+                url.push(')');
+                cursor += 1;
+            }
+            other => {
+                url.push(other);
+                cursor += 1;
+            }
+        }
+    }
+    None
+}
+
+/// Validate and normalize a Markdown link URL, allowing only `http://` and
+/// `https://` and stripping embedded userinfo.
+fn sanitize_markdown_link_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_MARKDOWN_LINK_URL_CHARS
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        return None;
+    }
+    let mut parsed = reqwest::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return None;
+    }
+    if parsed.host_str().is_none_or(str::is_empty) {
+        return None;
+    }
+    if (!parsed.username().is_empty() || parsed.password().is_some())
+        && (parsed.set_username("").is_err() || parsed.set_password(None).is_err())
+    {
+        return None;
+    }
+    let normalized = parsed.as_str();
+    if normalized.len() > MAX_MARKDOWN_LINK_URL_CHARS {
+        return None;
+    }
+    Some(normalized.to_owned())
+}
+
+/// Whether a delimiter run may open emphasis.
+fn emphasis_can_open(marker: char, previous: Option<char>, next: Option<char>) -> bool {
+    let Some(next) = next else {
+        return false;
+    };
+    if next.is_whitespace() {
+        return false;
+    }
+    if marker == '_' && previous.is_some_and(char::is_alphanumeric) && next.is_alphanumeric() {
+        return false;
+    }
+    true
+}
+
+/// Find a closing delimiter within a bounded window.
+fn find_emphasis_close(chars: &[char], start: usize, marker: char, width: usize) -> Option<usize> {
+    let end = (start + MAX_INLINE_DELIMITER_SCAN_CHARS).min(chars.len());
+    let mut index = start;
+    while index + width <= end {
+        let matches_run =
+            chars[index] == marker && (width == 1 || chars.get(index + 1) == Some(&marker));
+        if matches_run && !is_markdown_escaped(chars, index) {
+            let previous = index
+                .checked_sub(1)
+                .and_then(|position| chars.get(position))
+                .copied();
+            let after = chars.get(index + width).copied();
+            let previous_ok = previous.is_some_and(|ch| !ch.is_whitespace());
+            let after_ok = !(marker == '_' && after.is_some_and(char::is_alphanumeric));
+            if previous_ok && after_ok {
+                return Some(index);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Find an unescaped delimiter within a bounded window.
+fn find_unescaped_char(chars: &[char], start: usize, needle: char) -> Option<usize> {
+    let end = (start + MAX_INLINE_DELIMITER_SCAN_CHARS).min(chars.len());
+    let mut index = start;
+    while index < end {
+        if chars[index] == needle && !is_markdown_escaped(chars, index) {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// Whether the character at `index` is preceded by an odd backslash run.
+fn is_markdown_escaped(chars: &[char], index: usize) -> bool {
+    let mut backslashes = 0usize;
+    let mut cursor = index;
+    while cursor > 0 {
+        cursor -= 1;
+        if chars[cursor] == '\\' {
+            backslashes += 1;
+        } else {
+            break;
+        }
+    }
+    backslashes % 2 == 1
+}
+
+/// Append one HTML-escaped character, dropping the `\0` sentinel.
+fn push_html_escaped_char(out: &mut String, ch: char) {
+    match ch {
+        '&' => out.push_str("&amp;"),
+        '<' => out.push_str("&lt;"),
+        '>' => out.push_str("&gt;"),
+        '\0' => {}
+        other => out.push(other),
+    }
+}
+
+/// Append HTML-escaped text to `out`.
+fn push_html_escaped_str(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        push_html_escaped_char(out, ch);
+    }
+}
+
+/// Append an HTML attribute value with quotes and markup escaped.
+fn push_html_escaped_attr(out: &mut String, text: &str) {
+    for ch in text.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\0' => {}
+            other => out.push(other),
+        }
+    }
+}
+
+/// Count Unicode scalar values in Markdown text.
+fn markdown_char_count(text: &str) -> usize {
+    text.chars().count()
+}
+
+/// Split `text` after at most `max_chars` UTF-8 characters.
+fn split_at_markdown_chars(text: &str, max_chars: usize) -> (&str, &str) {
+    match text.char_indices().nth(max_chars) {
+        Some((offset, _)) => text.split_at(offset),
+        None => (text, ""),
+    }
+}
+
+/// Fence state used while chunking Markdown.
+#[derive(Debug, Clone)]
+struct MarkdownFence {
+    /// Opening/closing marker (` ``` ` or `~~~`).
+    marker: &'static str,
+    /// Language tag following the opening marker.
+    language: String,
+}
+
+/// Detect an opening fence while chunking, preserving its language tag.
+fn chunk_fence_open(line: &str) -> Option<MarkdownFence> {
+    let trimmed = trim_markdown_indent(line);
+    let (marker, rest) = if let Some(stripped) = trimmed.strip_prefix("```") {
+        ("```", stripped)
+    } else {
+        ("~~~", trimmed.strip_prefix("~~~")?)
+    };
+    Some(MarkdownFence {
+        marker,
+        language: rest.trim().to_owned(),
+    })
+}
+
+/// Whether a line closes `fence` while chunking.
+fn is_chunk_fence_close(line: &str, fence: &MarkdownFence) -> bool {
+    let trimmed = trim_markdown_indent(line);
+    trimmed.starts_with(fence.marker) && trimmed[fence.marker.len()..].trim().is_empty()
+}
+
+/// Number of characters needed to close a fence on the current line.
+fn fence_close_cost(current: &str, marker: &str) -> usize {
+    markdown_char_count(marker) + usize::from(!current.ends_with('\n'))
+}
+
+/// Append a closing fence line to the current chunk.
+fn push_fence_close(current: &mut String, marker: &str) {
+    if !current.ends_with('\n') {
+        current.push('\n');
+    }
+    current.push_str(marker);
+}
+
+/// Finish the current fenced chunk and append it to `chunks`.
+fn flush_fenced_chunk(chunks: &mut Vec<String>, current: &mut String, marker: &str) {
+    if current.is_empty() {
+        return;
+    }
+    push_fence_close(current, marker);
+    chunks.push(std::mem::take(current));
+}
+
+/// Start a new chunk with the same fenced-code language tag.
+fn begin_fenced_chunk(current: &mut String, fence: &MarkdownFence, max_chars: usize) {
+    current.clear();
+    let marker_chars = markdown_char_count(fence.marker);
+    let max_language = max_chars.saturating_sub(marker_chars + 1 + marker_chars + 2);
+    let (language, _) = split_at_markdown_chars(&fence.language, max_language);
+    current.push_str(fence.marker);
+    current.push_str(language);
+    current.push('\n');
+}
+
+/// Append plain text to chunks at UTF-8 boundaries.
+fn append_plain_chunk_text(
+    text: &str,
+    chunks: &mut Vec<String>,
+    current: &mut String,
+    max_chars: usize,
+) {
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        let used = markdown_char_count(current);
+        if used >= max_chars {
+            chunks.push(std::mem::take(current));
+            continue;
+        }
+        let (piece, rest) = split_at_markdown_chars(remaining, max_chars - used);
+        if piece.is_empty() {
+            break;
+        }
+        current.push_str(piece);
+        remaining = rest;
+        if !remaining.is_empty() && markdown_char_count(current) >= max_chars {
+            chunks.push(std::mem::take(current));
+        }
+    }
+}
+
+/// Append fenced-code text while reserving room for a closing fence.
+fn append_fenced_chunk_text(
+    text: &str,
+    chunks: &mut Vec<String>,
+    current: &mut String,
+    fence: &MarkdownFence,
+    max_chars: usize,
+) {
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        let used = markdown_char_count(current);
+        // Reserve the worst case: a newline plus the closing fence marker.
+        let close_cost = markdown_char_count(fence.marker) + 1;
+        if used.saturating_add(close_cost) >= max_chars {
+            flush_fenced_chunk(chunks, current, fence.marker);
+            begin_fenced_chunk(current, fence, max_chars);
+            continue;
+        }
+        let available = max_chars - used - close_cost;
+        if available == 0 {
+            flush_fenced_chunk(chunks, current, fence.marker);
+            begin_fenced_chunk(current, fence, max_chars);
+            continue;
+        }
+        let (piece, rest) = split_at_markdown_chars(remaining, available);
+        if piece.is_empty() {
+            break;
+        }
+        current.push_str(piece);
+        remaining = rest;
+        if !remaining.is_empty() {
+            flush_fenced_chunk(chunks, current, fence.marker);
+            begin_fenced_chunk(current, fence, max_chars);
+        }
+    }
+}
+
+/// Hard-split text at UTF-8 boundaries for `max_chars < 16`.
+fn chunk_markdown_hard(text: &str, max_chars: usize) -> Vec<String> {
+    let mut chunks = Vec::new();
+    let mut remaining = text;
+    while !remaining.is_empty() {
+        let (piece, rest) = split_at_markdown_chars(remaining, max_chars.max(1));
+        if piece.is_empty() {
+            break;
+        }
+        chunks.push(piece.to_owned());
+        remaining = rest;
+    }
+    chunks
+}
+
+/// Split Markdown into UTF-8-safe chunks of at most `max_chars` characters.
+///
+/// Splitting is fence-aware: when a boundary falls inside a fenced code block,
+/// the current chunk is closed with the same fence marker and the next chunk is
+/// reopened with the same marker and language tag.  For `max_chars >= 16` every
+/// returned chunk respects the limit, including synthetic fence lines.  Input
+/// that already fits is returned untouched, and empty input yields no chunks.
+/// This helper is independent of [`PrefixStableStreamer`]; streaming invariants
+/// are unchanged.
+#[allow(clippy::cognitive_complexity)]
+pub fn chunk_markdown_message(text: &str, max_chars: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    if max_chars == 0 {
+        return vec![text.to_owned()];
+    }
+    if markdown_char_count(text) <= max_chars {
+        return vec![text.to_owned()];
+    }
+    if max_chars < 16 {
+        return chunk_markdown_hard(text, max_chars);
+    }
+
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    let mut open_fence: Option<MarkdownFence> = None;
+    for line in text.split_inclusive('\n') {
+        if let Some(fence) = open_fence.clone() {
+            if is_chunk_fence_close(line, &fence) {
+                if markdown_char_count(&current) + markdown_char_count(line) > max_chars {
+                    flush_fenced_chunk(&mut chunks, &mut current, fence.marker);
+                    begin_fenced_chunk(&mut current, &fence, max_chars);
+                }
+                if markdown_char_count(&current) + markdown_char_count(line) <= max_chars {
+                    current.push_str(line);
+                } else {
+                    current.push_str(fence.marker);
+                    if line.ends_with('\n') {
+                        current.push('\n');
+                    }
+                }
+                open_fence = None;
+            } else {
+                append_fenced_chunk_text(line, &mut chunks, &mut current, &fence, max_chars);
+            }
+            continue;
+        }
+        if let Some(fence) = chunk_fence_open(line) {
+            if !current.is_empty() {
+                chunks.push(std::mem::take(&mut current));
+            }
+            if markdown_char_count(line) + fence_close_cost(line, fence.marker) > max_chars {
+                begin_fenced_chunk(&mut current, &fence, max_chars);
+            } else {
+                current.push_str(line);
+            }
+            open_fence = Some(fence);
+            continue;
+        }
+        append_plain_chunk_text(line, &mut chunks, &mut current, max_chars);
+    }
+    if !current.is_empty() {
+        if let Some(fence) = open_fence.as_ref() {
+            push_fence_close(&mut current, fence.marker);
+        }
+        chunks.push(current);
+    }
+    chunks
 }
 
 /// Discord webhook adapter.
@@ -1377,6 +2605,15 @@ struct TelegramApiEnvelope<T> {
     result: Option<T>,
     description: Option<String>,
     error_code: Option<i64>,
+    #[serde(default)]
+    parameters: Option<TelegramApiResponseParameters>,
+}
+
+/// Telegram Bot API response metadata used for rate-limit retries.
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+struct TelegramApiResponseParameters {
+    #[serde(default)]
+    retry_after: Option<u64>,
 }
 
 async fn telegram_api_post<R, B>(
@@ -1415,53 +2652,95 @@ where
     R: serde::de::DeserializeOwned,
     B: Serialize + ?Sized,
 {
-    let (url, addrs) = resolve_and_validate_url_bounded(target, allow_private, "Telegram").await?;
-    let request_timeout = Duration::from_secs(u64::from(long_poll_secs.min(50)) + 15);
-    let client = telegram_http_client(url.domain(), &addrs, request_timeout)?;
-    let response = client
-        .post(url)
-        .json(payload)
-        .send()
-        .await
-        .map_err(|error| {
-            HermesError::Provider(format!(
-                "Telegram {operation} transport failure: {}",
-                error.without_url()
+    let mut attempt = 0u8;
+    loop {
+        let (url, addrs) =
+            resolve_and_validate_url_bounded(target, allow_private, "Telegram").await?;
+        let request_timeout = Duration::from_secs(u64::from(long_poll_secs.min(50)) + 15);
+        let client = telegram_http_client(url.domain(), &addrs, request_timeout)?;
+        let response = client
+            .post(url)
+            .json(payload)
+            .send()
+            .await
+            .map_err(|error| {
+                HermesError::Provider(format!(
+                    "Telegram {operation} transport failure: {}",
+                    error.without_url()
+                ))
+            })?;
+        let retry_after_header = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<u64>().ok());
+        let status = response.status();
+        let body = read_telegram_body(response, operation).await?;
+        if !status.is_success() {
+            let error_envelope: Option<TelegramApiEnvelope<serde_json::Value>> =
+                serde_json::from_slice(&body).ok();
+            let retry_after = retry_after_header.or_else(|| {
+                error_envelope
+                    .as_ref()
+                    .and_then(|envelope| envelope.parameters.as_ref())
+                    .and_then(|parameters| parameters.retry_after)
+            });
+            let rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                || error_envelope
+                    .as_ref()
+                    .and_then(|envelope| envelope.error_code)
+                    == Some(429);
+            if rate_limited && attempt < MAX_TELEGRAM_429_RETRIES {
+                attempt = attempt.saturating_add(1);
+                let delay = retry_after
+                    .map_or(DEFAULT_TELEGRAM_429_DELAY, Duration::from_secs)
+                    .min(MAX_TELEGRAM_429_DELAY);
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            let preview = String::from_utf8_lossy(&body);
+            let scrubbed = scrub_telegram_text(&preview, bot_token);
+            let preview = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
+            return Err(HermesError::Provider(format!(
+                "Telegram {operation} returned HTTP {status}: {preview}"
+            )));
+        }
+        let envelope: TelegramApiEnvelope<R> = serde_json::from_slice(&body).map_err(|error| {
+            HermesError::Protocol(format!(
+                "Telegram {operation} returned malformed JSON: {error}"
             ))
         })?;
-    let status = response.status();
-    let body = read_telegram_body(response, operation).await?;
-    if !status.is_success() {
-        let preview = String::from_utf8_lossy(&body);
-        let scrubbed = scrub_telegram_text(&preview, bot_token);
-        let preview = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
-        return Err(HermesError::Provider(format!(
-            "Telegram {operation} returned HTTP {status}: {preview}"
-        )));
+        if !envelope.ok {
+            let retry_after = envelope
+                .parameters
+                .as_ref()
+                .and_then(|parameters| parameters.retry_after);
+            if envelope.error_code == Some(429) && attempt < MAX_TELEGRAM_429_RETRIES {
+                attempt = attempt.saturating_add(1);
+                let delay = retry_after
+                    .map_or(DEFAULT_TELEGRAM_429_DELAY, Duration::from_secs)
+                    .min(MAX_TELEGRAM_429_DELAY);
+                tokio::time::sleep(delay).await;
+                continue;
+            }
+            let raw_description = envelope
+                .description
+                .unwrap_or_else(|| "Bot API rejected the request".to_owned());
+            let scrubbed = scrub_telegram_text(&raw_description, bot_token);
+            let description = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
+            return Err(HermesError::Provider(format!(
+                "Telegram {operation} failed (code {}): {description}",
+                envelope
+                    .error_code
+                    .map_or_else(|| "unknown".to_owned(), |code| code.to_string()),
+            )));
+        }
+        return envelope.result.ok_or_else(|| {
+            HermesError::Protocol(format!(
+                "Telegram {operation} succeeded without a result payload"
+            ))
+        });
     }
-    let envelope: TelegramApiEnvelope<R> = serde_json::from_slice(&body).map_err(|error| {
-        HermesError::Protocol(format!(
-            "Telegram {operation} returned malformed JSON: {error}"
-        ))
-    })?;
-    if !envelope.ok {
-        let raw_description = envelope
-            .description
-            .unwrap_or_else(|| "Bot API rejected the request".to_owned());
-        let scrubbed = scrub_telegram_text(&raw_description, bot_token);
-        let description = sanitize_error_text(&scrubbed, MAX_SANITIZED_ERROR_BYTES);
-        return Err(HermesError::Provider(format!(
-            "Telegram {operation} failed (code {}): {description}",
-            envelope
-                .error_code
-                .map_or_else(|| "unknown".to_owned(), |code| code.to_string()),
-        )));
-    }
-    envelope.result.ok_or_else(|| {
-        HermesError::Protocol(format!(
-            "Telegram {operation} succeeded without a result payload"
-        ))
-    })
 }
 
 fn telegram_http_client(
@@ -1613,10 +2892,18 @@ fn redact_telegram_error(error: HermesError, token: &str) -> HermesError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use std::sync::{Arc, mpsc};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
+    use axum::body::Body;
+    use axum::extract::{Path, State};
+    use axum::http::StatusCode;
+    use axum::response::{IntoResponse, Response};
+    use axum::routing::post;
+    use axum::{Json, Router};
     use hermes_core::HermesError;
+    use serde_json::{Value, json};
     use tokio::sync::Semaphore;
 
     use super::run_bounded_dns_lookup;
@@ -1934,6 +3221,421 @@ mod tests {
                 "{path}: {rendered}"
             );
         }
+        server.abort();
+    }
+
+    #[test]
+    fn markdown_to_telegram_html_renders_supported_subset_and_escapes_text() {
+        use super::markdown_to_telegram_html;
+
+        assert_eq!(
+            markdown_to_telegram_html("# Heading\n\n**bold** and *italic* and ~~gone~~"),
+            "<b>Heading</b>\n\n<b>bold</b> and <i>italic</i> and <s>gone</s>"
+        );
+        assert_eq!(
+            markdown_to_telegram_html("## Two\nplain"),
+            "<b>Two</b>\nplain"
+        );
+        assert_eq!(
+            markdown_to_telegram_html("> quote\n> more"),
+            "<blockquote>quote\nmore</blockquote>"
+        );
+        assert_eq!(
+            markdown_to_telegram_html("`<b>&`"),
+            "<code>&lt;b&gt;&amp;</code>"
+        );
+        assert_eq!(
+            markdown_to_telegram_html("```rust\n<b>&\n```"),
+            "<pre><code>&lt;b&gt;&amp;</code></pre>"
+        );
+        assert_eq!(
+            markdown_to_telegram_html("```\n**not bold** <x>\n```"),
+            "<pre><code>**not bold** &lt;x&gt;</code></pre>"
+        );
+        assert_eq!(markdown_to_telegram_html(""), "");
+        assert_eq!(markdown_to_telegram_html("   "), "   ");
+        assert_eq!(
+            markdown_to_telegram_html("<script>&\"'"),
+            "&lt;script&gt;&amp;\"'"
+        );
+    }
+
+    #[test]
+    fn markdown_links_allow_only_http_and_https_with_escaped_attributes() {
+        use super::markdown_to_telegram_html;
+
+        assert_eq!(
+            markdown_to_telegram_html("[click](https://example.com/?a=1&b=\"x\")"),
+            "<a href=\"https://example.com/?a=1&amp;b=%22x%22\">click</a>"
+        );
+        assert_eq!(
+            markdown_to_telegram_html("[click](https://user:pass@evil.com/path)"),
+            "<a href=\"https://evil.com/path\">click</a>"
+        );
+        for unsafe_url in [
+            "javascript:alert(1)",
+            "data:text/html,<b>x</b>",
+            "file:///etc/passwd",
+            "tg://resolve?domain=evil",
+            "https://",
+            "https://:443",
+            "https://example.com/with space",
+        ] {
+            assert_eq!(
+                markdown_to_telegram_html(&format!("[click]({unsafe_url})")),
+                "click",
+                "{unsafe_url}"
+            );
+        }
+        assert_eq!(
+            markdown_to_telegram_html("[click](java script:alert(1))"),
+            "click"
+        );
+    }
+
+    #[test]
+    fn markdown_conversion_emits_balanced_tags() {
+        use super::markdown_to_telegram_html;
+
+        let rendered = markdown_to_telegram_html(
+            "# H\n**b** *i* ~~s~~ `c` [l](https://e.test/?a=1&b=\"x\")\n> q\n```rust\nx<y\n```",
+        );
+        for tag in ["b", "i", "s", "code", "pre", "blockquote"] {
+            assert_eq!(
+                rendered.matches(&format!("<{tag}>")).count(),
+                rendered.matches(&format!("</{tag}>")).count(),
+                "{tag}: {rendered}"
+            );
+        }
+        assert_eq!(rendered.matches("<a href=").count(), 1);
+        assert_eq!(rendered.matches("</a>").count(), 1);
+        assert!(!rendered.contains("<script>"), "{rendered}");
+    }
+
+    #[test]
+    fn markdown_chunking_respects_utf8_and_reopens_fences() {
+        use super::chunk_markdown_message;
+
+        let emoji = "😀".repeat(40);
+        let chunks = chunk_markdown_message(&emoji, 16);
+        assert!(chunks.len() > 1);
+        assert!(chunks.iter().all(|chunk| chunk.chars().count() <= 16));
+        assert_eq!(chunks.concat(), emoji);
+
+        let fenced = format!("```rust\n{}\n```", "abcdefghij\n".repeat(6));
+        let chunks = chunk_markdown_message(&fenced, 32);
+        assert!(chunks.len() > 1);
+        for chunk in &chunks {
+            assert!(
+                chunk.chars().count() <= 32,
+                "len {}: {chunk:?}",
+                chunk.chars().count()
+            );
+        }
+        assert!(
+            chunks
+                .iter()
+                .filter(|chunk| chunk.starts_with("```rust"))
+                .count()
+                >= 2,
+            "{chunks:?}"
+        );
+
+        let long_language = format!("```javascript\n{}\n```", "x".repeat(100));
+        let chunks = chunk_markdown_message(&long_language, 16);
+        assert!(chunks.iter().all(|chunk| chunk.chars().count() <= 16));
+
+        assert_eq!(chunk_markdown_message("", 16).len(), 0);
+        assert_eq!(
+            chunk_markdown_message("```rust\nx\n```", 4_096),
+            vec!["```rust\nx\n```"]
+        );
+    }
+
+    #[test]
+    fn inline_keyboard_rejects_oversized_callback_data() {
+        use super::{InlineKeyboardButton, InlineKeyboardMarkup};
+
+        assert!(InlineKeyboardButton::new("ok", "approve_once:call-1").is_ok());
+        assert!(InlineKeyboardButton::new("bad", "a".repeat(65)).is_err());
+        assert!(InlineKeyboardButton::new("", "x").is_err());
+        let markup = InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![InlineKeyboardButton {
+                text: "bad".to_owned(),
+                callback_data: "a".repeat(65),
+            }]],
+        };
+        assert!(markup.validate().is_err());
+        assert!(InlineKeyboardMarkup::empty().validate().is_ok());
+    }
+
+    #[derive(Clone, Default)]
+    struct RichApiState {
+        calls: Arc<Mutex<Vec<(String, Value)>>>,
+        fail_html: Arc<AtomicBool>,
+        retry_once: Arc<AtomicBool>,
+    }
+
+    async fn rich_api_request(
+        State(state): State<RichApiState>,
+        Path((_token, method)): Path<(String, String)>,
+        Json(payload): Json<Value>,
+    ) -> Response {
+        state
+            .calls
+            .lock()
+            .unwrap()
+            .push((method.clone(), payload.clone()));
+        let html_mode = payload.get("parse_mode").and_then(Value::as_str) == Some("HTML");
+        if state.fail_html.load(Ordering::SeqCst)
+            && html_mode
+            && matches!(method.as_str(), "sendMessage" | "editMessageText")
+        {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({
+                    "ok": false,
+                    "error_code": 400,
+                    "description": "Bad Request: can't parse entities",
+                })),
+            )
+                .into_response();
+        }
+        if state.retry_once.swap(false, Ordering::SeqCst) {
+            let body = json!({
+                "ok": false,
+                "error_code": 429,
+                "description": "Too Many Requests",
+                "parameters": {"retry_after": 0},
+            })
+            .to_string();
+            return Response::builder()
+                .status(StatusCode::TOO_MANY_REQUESTS)
+                .header("retry-after", "0")
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+        }
+        Json(json!({"ok": true, "result": {}})).into_response()
+    }
+
+    #[tokio::test]
+    async fn telegram_rich_methods_fallback_retry_and_never_leak_tokens() {
+        use super::{InlineKeyboardMarkup, TelegramAdapter};
+
+        let state = RichApiState::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(rich_api_request))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let token = "123456:rich_Test-9";
+        let adapter =
+            TelegramAdapter::with_loopback_api_base(token, format!("http://{addr}"), "pairing-key")
+                .unwrap();
+
+        state.fail_html.store(true, Ordering::SeqCst);
+        adapter
+            .send_rich_message("42", "**bold** & <tag>", Some(77), None)
+            .await
+            .unwrap();
+        {
+            let calls = state.calls.lock().unwrap();
+            let html = calls
+                .iter()
+                .find(|(method, payload)| {
+                    method == "sendMessage" && payload["parse_mode"] == "HTML"
+                })
+                .map(|(_, payload)| payload)
+                .unwrap();
+            assert_eq!(html["text"], "<b>bold</b> &amp; &lt;tag&gt;");
+            assert_eq!(html["message_thread_id"], 77);
+            let plain = calls
+                .iter()
+                .find(|(method, payload)| {
+                    method == "sendMessage" && payload.get("parse_mode").is_none()
+                })
+                .map(|(_, payload)| payload)
+                .unwrap();
+            assert_eq!(plain["text"], "**bold** & <tag>");
+            assert_eq!(plain["message_thread_id"], 77);
+        }
+
+        state.calls.lock().unwrap().clear();
+        state.fail_html.store(false, Ordering::SeqCst);
+        state.retry_once.store(true, Ordering::SeqCst);
+        adapter
+            .send_html_message("42", "<b>ok</b>", None, None)
+            .await
+            .unwrap();
+        {
+            let calls = state.calls.lock().unwrap();
+            let sends = calls
+                .iter()
+                .filter(|(method, _)| method == "sendMessage")
+                .count();
+            assert_eq!(sends, 2);
+            assert!(
+                calls
+                    .iter()
+                    .all(|(_, payload)| payload["text"] == "<b>ok</b>")
+            );
+        }
+
+        state.calls.lock().unwrap().clear();
+        state.fail_html.store(true, Ordering::SeqCst);
+        adapter
+            .edit_message_text(
+                "42",
+                55,
+                "<b>edited</b>",
+                true,
+                Some(&InlineKeyboardMarkup::empty()),
+            )
+            .await
+            .unwrap();
+        {
+            let calls = state.calls.lock().unwrap();
+            assert_eq!(calls.len(), 2);
+            assert!(calls.iter().all(|(method, _)| method == "editMessageText"));
+            assert_eq!(calls[0].1["parse_mode"], "HTML");
+            assert!(calls[1].1.get("parse_mode").is_none());
+            for (_, payload) in calls.iter() {
+                assert_eq!(
+                    payload["reply_markup"]["inline_keyboard"]
+                        .as_array()
+                        .map(Vec::len),
+                    Some(0)
+                );
+            }
+        }
+
+        state.calls.lock().unwrap().clear();
+        state.fail_html.store(false, Ordering::SeqCst);
+        adapter
+            .answer_callback_query("cb-1", Some("Approved.\n"), false)
+            .await
+            .unwrap();
+        adapter.set_message_reaction("42", 55, "👍").await.unwrap();
+        {
+            let calls = state.calls.lock().unwrap();
+            let answer = calls
+                .iter()
+                .find(|(method, _)| method == "answerCallbackQuery")
+                .map(|(_, payload)| payload)
+                .unwrap();
+            assert_eq!(answer["callback_query_id"], "cb-1");
+            assert_eq!(answer["text"], "Approved.");
+            assert_eq!(answer["show_alert"], false);
+            let reaction = calls
+                .iter()
+                .find(|(method, _)| method == "setMessageReaction")
+                .map(|(_, payload)| payload)
+                .unwrap();
+            assert_eq!(reaction["reaction"][0]["type"], "emoji");
+            assert_eq!(reaction["reaction"][0]["emoji"], "👍");
+        }
+
+        let oversized = InlineKeyboardMarkup {
+            inline_keyboard: vec![vec![super::InlineKeyboardButton {
+                text: "bad".to_owned(),
+                callback_data: "a".repeat(65),
+            }]],
+        };
+        state.calls.lock().unwrap().clear();
+        assert!(
+            adapter
+                .send_html_message("42", "<b>x</b>", None, Some(&oversized))
+                .await
+                .is_err()
+        );
+        assert_eq!(state.calls.lock().unwrap().len(), 0);
+
+        server.abort();
+        let error = adapter
+            .send_html_message("42", "<b>x</b>", None, None)
+            .await
+            .unwrap_err();
+        let rendered = error.to_string();
+        assert!(!rendered.contains(token), "{rendered}");
+    }
+
+    #[tokio::test]
+    async fn telegram_rich_message_falls_back_to_plain_text_on_html_expansion() {
+        use super::{TELEGRAM_MESSAGE_MAX_CHARS, TelegramAdapter, is_telegram_http_400};
+
+        let state = RichApiState::default();
+        let app = Router::new()
+            .route("/bot{token}/{method}", post(rich_api_request))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let adapter = TelegramAdapter::with_loopback_api_base(
+            "123456:rich_Expand-9",
+            format!("http://{addr}"),
+            "pairing-key",
+        )
+        .unwrap();
+
+        for expanded in ["&".repeat(3_800), "<T>".repeat(1_200)] {
+            state.calls.lock().unwrap().clear();
+            adapter
+                .send_rich_message("42", &expanded, Some(77), None)
+                .await
+                .unwrap();
+            let calls = state.calls.lock().unwrap();
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].0, "sendMessage");
+            assert!(calls[0].1.get("parse_mode").is_none());
+            assert_eq!(calls[0].1["text"], expanded);
+            assert_eq!(calls[0].1["message_thread_id"], 77);
+        }
+
+        // Plain text itself over the limit still fails closed with zero HTTP calls.
+        state.calls.lock().unwrap().clear();
+        let oversized = "a".repeat(TELEGRAM_MESSAGE_MAX_CHARS + 1);
+        assert!(matches!(
+            adapter
+                .send_rich_message("42", &oversized, None, None)
+                .await,
+            Err(HermesError::Validation(_))
+        ));
+        assert_eq!(state.calls.lock().unwrap().len(), 0);
+
+        // If raw Markdown exceeds the limit but rendered HTML shrinks under it,
+        // an HTTP 400 returns the original provider error instead of sending an
+        // oversized plain-text fallback.
+        state.fail_html.store(true, Ordering::SeqCst);
+        let shrinking = "[a](javascript:x)".repeat(300);
+        assert!(matches!(
+            adapter
+                .send_rich_message("42", &shrinking, None, None)
+                .await,
+            Err(HermesError::Provider(_))
+        ));
+        assert_eq!(state.calls.lock().unwrap().len(), 1);
+
+        assert!(is_telegram_http_400(&HermesError::Provider(
+            "Telegram sendMessage returned HTTP 400 Bad Request: bad".to_owned(),
+        )));
+        assert!(is_telegram_http_400(&HermesError::Provider(
+            "Telegram sendMessage failed (code 400): bad".to_owned(),
+        )));
+        assert!(!is_telegram_http_400(&HermesError::Validation(
+            "returned HTTP 400".to_owned(),
+        )));
+        assert!(!is_telegram_http_400(&HermesError::Provider(
+            "echoed HTTP 400 in description".to_owned(),
+        )));
+
         server.abort();
     }
 }

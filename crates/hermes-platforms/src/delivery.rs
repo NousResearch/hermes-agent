@@ -145,6 +145,136 @@ pub fn chunk_platform_text(text: &str, max_chars: usize) -> Vec<String> {
     chunks
 }
 
+/// Maximum number of `MEDIA:` attachments extracted from one response.
+pub const MAX_MEDIA_ATTACHMENTS: usize = 16;
+
+/// Extract `MEDIA:<path>` markers from assistant output.
+///
+/// Markers are recognized only at the start of a line (after optional
+/// horizontal whitespace) or as whitespace-delimited tokens.  Marker lines are
+/// removed completely; inline markers have their token removed and surrounding
+/// whitespace normalized.  Extracted paths are returned in first-seen order
+/// with exact-string deduplication, so `report.png` and `report_1.png` remain
+/// distinct.  At most [`MAX_MEDIA_ATTACHMENTS`] paths are returned.
+///
+/// Empty paths, NUL bytes, control characters, and any `..` path component are
+/// rejected at the parser level.  File reads performed for returned paths must
+/// still enforce [`hermes_security::PathPolicy`].
+pub fn extract_media_markers(text: &str) -> (String, Vec<String>) {
+    let mut media = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut cleaned = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (content, has_newline) = match line.strip_suffix('\n') {
+            Some(content) => (content, true),
+            None => (line, false),
+        };
+        let trimmed = content.trim_start_matches([' ', '\t']);
+        if let Some(rest) = trimmed.strip_prefix("MEDIA:") {
+            collect_media_path(rest, &mut media, &mut seen);
+            continue;
+        }
+        cleaned.push_str(&extract_inline_media_markers(
+            content, &mut media, &mut seen,
+        ));
+        if has_newline {
+            cleaned.push('\n');
+        }
+    }
+    (cleaned, media)
+}
+
+/// Remove inline `MEDIA:` tokens from one line and collect their paths.
+#[allow(clippy::cognitive_complexity)]
+fn extract_inline_media_markers(
+    line: &str,
+    media: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut scan_from = 0usize;
+    let mut copy_from = 0usize;
+    while scan_from < line.len() {
+        let Some(relative) = line[scan_from..].find("MEDIA:") else {
+            break;
+        };
+        let marker = scan_from + relative;
+        let token_start = marker == 0
+            || line[..marker]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_whitespace);
+        if !token_start {
+            scan_from = marker + "MEDIA:".len();
+            continue;
+        }
+        out.push_str(&line[copy_from..marker]);
+        let mut path_start = marker + "MEDIA:".len();
+        while let Some(ch) = line[path_start..].chars().next() {
+            if ch == ' ' || ch == '\t' {
+                path_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let mut path_end = path_start;
+        for (offset, ch) in line[path_start..].char_indices() {
+            if ch.is_whitespace() {
+                break;
+            }
+            path_end = path_start + offset + ch.len_utf8();
+        }
+        collect_media_path(&line[path_start..path_end], media, seen);
+
+        while out.ends_with(' ') || out.ends_with('\t') {
+            let _ = out.pop();
+        }
+        let mut tail_start = path_end;
+        while let Some(ch) = line[tail_start..].chars().next() {
+            if ch == ' ' || ch == '\t' {
+                tail_start += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        if !out.is_empty() && tail_start < line.len() {
+            out.push(' ');
+        }
+        copy_from = tail_start;
+        scan_from = tail_start;
+    }
+    out.push_str(&line[copy_from..]);
+    out
+}
+
+/// Validate one candidate media path and record it once.
+fn collect_media_path(raw: &str, media: &mut Vec<String>, seen: &mut BTreeSet<String>) {
+    let Some(path) = clean_media_path(raw) else {
+        return;
+    };
+    if media.len() >= MAX_MEDIA_ATTACHMENTS {
+        return;
+    }
+    if seen.insert(path.clone()) {
+        media.push(path);
+    }
+}
+
+/// Trim and validate a `MEDIA:` path without resolving it on disk.
+fn clean_media_path(raw: &str) -> Option<String> {
+    let path = raw.trim();
+    if path.is_empty() {
+        return None;
+    }
+    if path.chars().any(|ch| ch == '\0' || ch.is_control()) {
+        return None;
+    }
+    if path.split(['/', '\\']).any(|component| component == "..") {
+        return None;
+    }
+    Some(path.to_owned())
+}
+
 /// Outcome of an outbound delivery attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -993,5 +1123,55 @@ mod tests {
                 "Mach-O payload should be blocked: {sample:?}"
             );
         }
+    }
+
+    #[test]
+    fn media_markers_preserve_underscore_suffixes_and_clean_text() {
+        let (cleaned, media) = extract_media_markers(
+            "first line\nMEDIA:/tmp/report.png\nsecond line\nMEDIA:/tmp/report_1.png\nlast",
+        );
+        assert_eq!(cleaned, "first line\nsecond line\nlast");
+        assert_eq!(
+            media,
+            vec!["/tmp/report.png".to_owned(), "/tmp/report_1.png".to_owned()]
+        );
+
+        let (cleaned, media) =
+            extract_media_markers("see MEDIA:/tmp/a.png and MEDIA:/tmp/a.png now");
+        assert_eq!(cleaned, "see and now");
+        assert_eq!(media, vec!["/tmp/a.png".to_owned()]);
+
+        let (cleaned, media) = extract_media_markers("MEDIA: /tmp/with space.png\nbody");
+        assert_eq!(cleaned, "body");
+        assert_eq!(media, vec!["/tmp/with space.png".to_owned()]);
+
+        let (cleaned, media) = extract_media_markers("xMEDIA:/tmp/not-a-token.png");
+        assert_eq!(cleaned, "xMEDIA:/tmp/not-a-token.png");
+        assert_eq!(media.len(), 0);
+    }
+
+    #[test]
+    fn media_markers_reject_empty_traversal_and_control_paths() {
+        let text = "MEDIA:\nMEDIA:   \nMEDIA:../etc/passwd\nMEDIA:/safe/../x.png\nMEDIA:..\\windows\\x.png\nMEDIA:/tmp/a\0b.png\nMEDIA:/tmp/a\u{1}b.png\nbody";
+        let (cleaned, media) = extract_media_markers(text);
+        assert_eq!(cleaned, "body");
+        assert_eq!(media.len(), 0);
+
+        let (_, media) = extract_media_markers("inline MEDIA:../escape.png done");
+        assert_eq!(media.len(), 0);
+    }
+
+    #[test]
+    fn media_markers_are_capped_without_losing_suffix_distinction() {
+        let mut text = String::new();
+        for index in 0..(MAX_MEDIA_ATTACHMENTS + 5) {
+            use std::fmt::Write as _;
+            let _ = writeln!(text, "MEDIA:/tmp/file_{index}.png");
+        }
+        let (cleaned, media) = extract_media_markers(&text);
+        assert_eq!(cleaned.len(), 0);
+        assert_eq!(media.len(), MAX_MEDIA_ATTACHMENTS);
+        assert_eq!(media[0], "/tmp/file_0.png");
+        assert_eq!(media[MAX_MEDIA_ATTACHMENTS - 1], "/tmp/file_15.png");
     }
 }

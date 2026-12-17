@@ -69,6 +69,8 @@ def run(leg) -> None:
     shop.mkdir(parents=True, exist_ok=True)
     notes.mkdir(parents=True, exist_ok=True)
     leg.cdp("Input.dispatchKeyEvent", type="keyDown", key="Escape", code="Escape", windowsVirtualKeyCode=27)
+    leg.wait_for("(async () => (await import('/src/store/session.ts')).$gatewayState.get() === 'open')()", 90,
+                 "the gateway connection")
 
     project = leg.eval(f"""(async () => {{ const p = await import('/src/store/projects.ts');
       const made = await p.createProject({{ name: 'Shop {token}', folders: [{json.dumps(str(shop))}],

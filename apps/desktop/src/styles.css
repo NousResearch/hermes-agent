@@ -2126,15 +2126,16 @@ body.guest-pointer-lock :is(webview, iframe) {
   overflow-anchor: auto;
 }
 
-/* The native composer overlays the scroll viewport. A nearest-edge reveal
-   (notably Approval needed) must treat that covered area as outside its useful
-   view, even when the target already has a browser-visible box. Scroll padding
-   preserves the overlay and scroll extent while revealing actionable content
-   above the whole dock. The gap covers its 8px measurement rounding buckets. */
-:where(html:not([data-hermes-desktop-host='browser']))
-  :where([data-chat-surface]:has([data-slot='composer-dock']:not([data-popped-out])))
+/* The dock host is beside composer-bounds, not in the transcript. For a nearest-edge
+   reveal, subtract the space already below the scrollport from the measured dock:
+   100cqh is the pane's full chat height; 100% is the scrollport. */
+:where([data-slot='composer-bounds']:not([data-hud-shell] *):has(+ * [data-slot='composer-dock']:not([data-popped-out]))) {
+  container-type: size;
+
   [data-slot='aui_thread-viewport'] {
-  scroll-padding-block-end: calc(var(--composer-measured-height) + min(0.5rem, var(--composer-measured-height)));
+    --composer-overlap: max(0px, var(--composer-measured-height) + 100% - 100cqh);
+    scroll-padding-block-end: calc(var(--composer-overlap) + min(0.5rem, var(--composer-overlap)));
+  }
 }
 
 [data-slot='aui_thread-content'] {

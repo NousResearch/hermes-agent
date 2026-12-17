@@ -23,7 +23,9 @@ test.beforeAll(async () => {
   })
   const stylesheet = await server.transformRequest('/src/styles.css?direct')
   expect(stylesheet).not.toBeNull()
-  css = stylesheet!.code
+  const portal = await server.transformRequest('/src/app/redesign/portal-composer.css?direct')
+  expect(portal).not.toBeNull()
+  css = stylesheet!.code + portal!.code
 
   // Use the real approval-jump action and session stores. Only the transcript
   // and dock DOM are reduced to isolate browser geometry from inference.
@@ -50,13 +52,15 @@ export function mount() {
     },
     tsconfig: path.resolve('tsconfig.json'),
     bundle: true,
+    outfile: 'probe.js',
     format: 'iife',
     globalName: 'NativeComposerProbe',
     define: { 'import.meta.env': '{}', 'import.meta.hot': 'undefined', 'process.env.NODE_ENV': '"development"' },
     write: false
   })
 
-  script = bundle.outputFiles[0].text
+  script = bundle.outputFiles.find(file => file.path.endsWith('.js'))!.text
+  css += bundle.outputFiles.find(file => file.path.endsWith('.css'))?.text ?? ''
 
   temporary = mkdtempSync(path.join(tmpdir(), 'hermes-native-reveal-'))
   const main = path.join(temporary, 'main.cjs')
@@ -90,22 +94,24 @@ test.afterAll(async () => {
 function surface(id: string, height: number): string {
   return `<section data-chat-surface data-testid="${id}" style="position:relative;width:50%;height:100%;
     --composer-measured-height:${Math.round(height / 8) * 8}px;--composer-surface-measured-height:80px">
-    <div style="height:var(--thread-viewport-height);overflow:hidden">
-      <div data-slot="aui_thread-viewport" class="size-full overflow-y-auto">
-        <div style="height:2400px;position:relative">
-          <div data-approval-stack data-session-id="${id}" style="position:absolute;top:1200px;height:72px">
-            <p>Approval request</p>
-            <button type="button" style="height:44px;width:80px;background:royalblue;color:white"
-              onclick="this.dataset.clicked='true'">Run</button>
+    <div data-slot="composer-bounds" class="relative h-full">
+      <div style="height:var(--thread-viewport-height);overflow:hidden">
+        <div data-slot="aui_thread-viewport" class="size-full overflow-y-auto">
+          <div style="height:2400px;position:relative">
+            <div data-approval-stack data-session-id="${id}" style="position:absolute;top:1200px;height:72px">
+              <p>Approval request</p>
+              <button type="button" style="height:44px;width:80px;background:royalblue;color:white"
+                onclick="this.dataset.clicked='true'">Run</button>
+            </div>
+            <div data-tail style="position:absolute;top:2360px;height:24px">Final reply</div>
           </div>
-          <div data-tail style="position:absolute;top:2360px;height:24px">Final reply</div>
+          <div data-slot="aui_composer-clearance" style="height:var(--thread-last-message-clearance)"></div>
         </div>
-        <div data-slot="aui_composer-clearance" style="height:var(--thread-last-message-clearance)"></div>
       </div>
+      <div data-jump="${id}"></div>
     </div>
-    <div data-slot="composer-dock" class="absolute bottom-0 left-1/2 -translate-x-1/2 z-30 flex flex-col"
-      style="height:${height}px;background:slategray"><div style="flex:1">Status</div><div>Input</div></div>
-    <div data-jump="${id}"></div>
+    <div class="contents"><div data-slot="composer-dock" class="absolute bottom-0 left-1/2 -translate-x-1/2 z-30 flex flex-col"
+      style="height:${height}px;background:slategray"><div style="flex:1">Status</div><div>Input</div></div></div>
   </section>`
 }
 
@@ -132,6 +138,20 @@ async function parkApproval(id: string) {
   })
 }
 
+async function approvalGeometry(id: string) {
+  return page.getByTestId(id).getByRole('button', { name: 'Run', exact: true }).evaluate(element => {
+    const rect = element.getBoundingClientRect()
+    const dock = element.closest('[data-chat-surface]')!.querySelector('[data-slot="composer-dock"]')!
+
+    return {
+      buttonBottom: rect.bottom,
+      stackBottom: element.closest('[data-approval-stack]')!.getBoundingClientRect().bottom,
+      dockTop: dock.getBoundingClientRect().top,
+      clickable: element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    }
+  })
+}
+
 test('the native approval jump reveals tappable controls above each composer', async () => {
   for (const size of [
     { width: 1100, height: 700 },
@@ -154,16 +174,7 @@ test('the native approval jump reveals tappable controls above each composer', a
         const before = await pane.locator('[data-slot="aui_thread-viewport"]').evaluate(element => element.scrollHeight)
         await pane.getByRole('button', { name: 'Approval needed' }).click()
 
-        const geometry = await pane.getByRole('button', { name: 'Run', exact: true }).evaluate(element => {
-          const rect = element.getBoundingClientRect()
-          const dock = element.closest('[data-chat-surface]')!.querySelector('[data-slot="composer-dock"]')!
-
-          return {
-            buttonBottom: rect.bottom,
-            dockTop: dock.getBoundingClientRect().top,
-            clickable: element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
-          }
-        })
+        const geometry = await approvalGeometry(id)
 
         expect(geometry.buttonBottom).toBeLessThanOrEqual(geometry.dockTop)
         expect(geometry.clickable).toBe(true)
@@ -190,16 +201,39 @@ test('the native approval jump reveals tappable controls above each composer', a
   }
 })
 
-test('HUD, detached, absent and browser composers do not reserve a native reveal inset', async () => {
+test('the browser approval jump clears only the overlapping part of the Portal dock', async () => {
+  await showSurfaces([123, 243])
+  await page.evaluate(() => {
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+    document.documentElement.dataset.shell = 'portal'
+    document.querySelector('main')!.style.height = '85vh'
+  })
+  const pane = page.getByTestId('right')
+  await parkApproval('right')
+  await pane.getByRole('button', { name: 'Approval needed' }).click()
+  const geometry = await approvalGeometry('right')
+  expect(geometry.buttonBottom).toBeLessThanOrEqual(geometry.dockTop)
+  expect(geometry.clickable).toBe(true)
+  // Only the rounding gap belongs between the revealed stack and the dock.
+  expect(geometry.dockTop - geometry.stackBottom).toBeLessThanOrEqual(12)
+})
+
+test('HUD, detached, absent and fully cleared browser composers do not reserve a reveal inset', async () => {
   for (const mode of ['hud', 'detached', 'absent', 'browser']) {
     await showSurfaces([123, 243])
     await page.evaluate(current => {
       if (current === 'browser') {
         document.documentElement.dataset.hermesDesktopHost = 'browser'
+        // A touch layout that already ends above the whole dock (#150731).
+        document.querySelector<HTMLElement>('[data-chat-surface]')!.style.setProperty(
+          '--thread-viewport-height', 'calc(100% - var(--composer-measured-height) - 0.5rem)'
+        )
       }
 
       if (current === 'hud') {
-        document.querySelector('main')!.setAttribute('data-hud-shell', '')
+        const hud = document.querySelector('main')!
+        hud.setAttribute('data-hud-shell', '')
+        hud.style.setProperty('--hud-band-height', '240px')
       }
 
       for (const dock of document.querySelectorAll('[data-slot="composer-dock"]')) {
@@ -212,6 +246,10 @@ test('HUD, detached, absent and browser composers do not reserve a native reveal
         }
       }
     }, mode)
+    if (mode === 'hud') {
+      const viewport = page.getByTestId('left').locator('[data-slot="aui_thread-viewport"]')
+      await expect.poll(() => viewport.evaluate(el => el.clientHeight)).toBe(240)
+    }
     const before = await parkApproval('left')
     await page
       .getByTestId('left')

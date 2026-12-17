@@ -2120,8 +2120,8 @@ ink beside the brand pixel.
   it is open hands the caret back to the pane composer.
   Active dictation or voice conversation pins the recipient until capture ends,
   keeping the microphone's stop controls and shortcut attached to its owner.
-- Native transcript reveals account for the whole docked composer as a covered
-  scroll area, so jumping to a pending approval exposes its controls. Keep the
+- Transcript reveals account for the part of the scrollport covered by the
+  docked composer, so jumping to a pending approval exposes its controls. Keep the
   overlay and ordinary bottom-follow extent; HUD bands and detached composers
   do not reserve that reveal inset.
 - Status-stack rows use `StatusRow` with a leading `dismiss` action, a state

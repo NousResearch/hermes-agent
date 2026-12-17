@@ -129,6 +129,22 @@ describe('host.composer.submitConfirmed', () => {
     expect(onSubmit.mock.calls[0]![0]).toBe('/learn the recorded flow')
   })
 
+  it('expires the claimed guard while a slow create is still in progress', async () => {
+    let finish!: () => void
+    const pending = new Promise<void>(resolve => { finish = resolve })
+    const onSubmit = vi.fn<OnSubmit>(async () => {
+      await pending
+      return false
+    })
+    renderComposer(false, onSubmit)
+    try {
+      await expect(submitConfirmed(expectRoute, 10)).resolves.toEqual({ reason: 'timeout', status: 'unconfirmed' })
+      expect(onSubmit.mock.calls[0]![1]?.confirmed?.isSettled?.()).toBe(true)
+    } finally {
+      finish()
+    }
+  })
+
   it('pins the consented destination independently of later caller and draft mutations', async () => {
     const expected = { ...expectRoute }
     const onSubmit = vi.fn<OnSubmit>(async (_text, options) => {

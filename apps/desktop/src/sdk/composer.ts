@@ -199,6 +199,7 @@ export const composerHost = {
       })
       const handle: ConfirmedSubmitHandle = {
         expect: identity,
+        isSettled: () => done,
         settle,
         verify: () => {
           const draft = resolveComposerAddress('new')

@@ -162,6 +162,17 @@ describe('confirmed submit create barrier', () => {
     expect(navigate).not.toHaveBeenCalled()
   })
 
+  it('closes a chat returned after timeout without publishing it or settling again', async () => {
+    const { methods, navigate, run } = await mountAliceDraftOverBob('m-alice')
+    const { guard, settled } = guardFor({ ...ALICE, model: 'm-alice' })
+    guard.isSettled = () => methods().some(([, method]) => method === 'session.create')
+
+    await expect(run({ confirmed: guard })).resolves.toBeNull()
+    expect(methods()).toEqual([['alice', 'session.create'], ['alice', 'session.close']])
+    expect(navigate).not.toHaveBeenCalled()
+    expect(settled).toEqual([])
+  })
+
   it('leaves an ordinary send unchanged when the backend reports no model', async () => {
     const { methods, run } = await mountAliceDraftOverBob(undefined)
 

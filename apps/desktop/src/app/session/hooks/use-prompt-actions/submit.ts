@@ -1524,7 +1524,13 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // A confirmed send goes out once, on the runtime it was verified for: no stale-runtime
           // recovery, busy retry or identityless replay may move or repeat it.
           const submitted = options?.confirmed
-            ? submitWithAgentNoteFallback<SubmitReceipt>({ ...prepared.params, session_id: liveSessionId }, sendPrompt).then(
+            ? submitWithAgentNoteFallback<SubmitReceipt>({ ...prepared.params, session_id: liveSessionId }, sent => {
+                // An older gateway can refuse api_text before admission. Do not retry after timeout.
+                if (options.confirmed?.isSettled?.()) {
+                  throw new Error('Confirmed submission expired before delivery')
+                }
+                return sendPrompt(sent)
+              }).then(
                 result => ({ result, sessionId: liveSessionId })
               )
             : withSessionNotFoundResume<SubmitReceipt>(

@@ -27,6 +27,8 @@ export type ComposerConfirmedResult =
 
 export interface ConfirmedSubmitGuard {
   readonly expect: Readonly<ComposerConfirmedIdentity>
+  /** The caller may time out while a gateway starts. Never initiate a send after settlement. */
+  isSettled?: () => boolean
   /** Runs synchronously in the claiming composer right before it sends; non-null refuses. */
   verify: () => ComposerConfirmedResult | null
   /** Receives the single result; later calls are ignored by the caller's once-guard. */
@@ -89,7 +91,7 @@ export function runConfirmedExternalSubmit(
     [],
     undefined,
     {
-      confirmed: Object.freeze({ expect: handle.expect, settle: handle.settle, verify: handle.verify }),
+      confirmed: Object.freeze({ expect: handle.expect, isSettled: handle.isSettled, settle: handle.settle, verify: handle.verify }),
       onAccepted: ({ runtimeSessionId, storedSessionId }) =>
         handle.settle({ runtimeSessionId, status: 'accepted', storedSessionId }),
       onDeliveryUnknown: () => {

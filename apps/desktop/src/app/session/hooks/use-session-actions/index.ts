@@ -579,6 +579,10 @@ export function useSessionActions({
         let stored: null | string
 
         try {
+          // Acquiring the owner socket can outlive the plugin’s confirmation deadline.
+          if (!confirmCreateRequest(createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject)) {
+            return null
+          }
           created = await createGatewaySessionForSend(capturedRoute, params, requestGateway, pendingProject)
 
           stored = created.stored_session_id ?? null

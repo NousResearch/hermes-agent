@@ -662,6 +662,10 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       ): Promise<void> {
         const guard = confirmed!
 
+        if (guard.isSettled?.()) {
+          return
+        }
+
         if (!isDesktopSlashCommand(name, arg) || desktopSubcommandUnavailableMessage(name, arg)) {
           return void refuseConfirmed(CONFIRMED_SLASH_INVALID)
         }

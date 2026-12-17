@@ -48,6 +48,11 @@ export function confirmCreateRequest(
     return true
   }
 
+  if (guard.isSettled?.()) {
+    discardPendingProjectCreate(pending)
+    return false
+  }
+
   const owner = capturedOwner(route, profile)
   const { expect } = guard
 
@@ -76,6 +81,11 @@ export function confirmCreatedModel(
 ): boolean {
   if (!guard) {
     return true
+  }
+
+  if (guard.isSettled?.()) {
+    discardPendingProjectCreate(pending)
+    return false
   }
 
   const model = typeof created.info?.model === 'string' ? created.info.model.trim() : ''

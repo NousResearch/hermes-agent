@@ -143,6 +143,20 @@ it('passes the guard to create and admits once on the created chat', async () =>
   expect(verify).not.toHaveBeenCalled()
 })
 
+it('never dispatches after the plugin timed out during create', async () => {
+  const { confirmed, settled } = guard()
+  confirmed.isSettled = () => settled.length > 0
+  const onAccepted = vi.fn()
+  const { send, submits } = harness({ create: async refs => {
+    confirmed.settle({ reason: 'timeout', status: 'unconfirmed' })
+    return createdChat(refs)
+  } })
+  await act(async () => { await send('teach me', { confirmed, onAccepted }) })
+  expect(submits()).toHaveLength(0)
+  expect(onAccepted).not.toHaveBeenCalled()
+  expect(settled).toHaveLength(1)
+})
+
 // Every path that would put the text anywhere but a fresh admission on the verified chat refuses
 // with nothing sent: an existing chat on screen, a busy target, a queue drain, a model changed on
 // the created chat before the send, an attach step that recovered onto another runtime.

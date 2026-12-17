@@ -113,9 +113,13 @@ export function confirmedDeliveryRefusal(
 /** The send's linearization point (nothing awaits between this and `prompt.submit`): true after
  *  settling the mismatch when a confirmed send may not leave. An unconfirmed send always may. */
 export function refuseConfirmedDelivery(
-  confirmed: (Pick<ConfirmedSubmitGuard, 'expect'> & NonNullable<Confirmed>) | undefined,
+  confirmed: (Pick<ConfirmedSubmitGuard, 'expect' | 'isSettled'> & NonNullable<Confirmed>) | undefined,
   delivery: ConfirmedDelivery
 ): boolean {
+  if (confirmed?.isSettled?.()) {
+    return true
+  }
+
   const refusal = confirmed ? confirmedDeliveryRefusal(confirmed, delivery) : null
 
   if (refusal) {

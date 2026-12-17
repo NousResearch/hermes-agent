@@ -7,8 +7,22 @@ call ran on; a view's ``tools/call`` runs through the model's own MCP handler, s
 server's write tool asks the user exactly like a model call would."""
 
 import json
+from typing import TYPE_CHECKING
 
 from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    # Installed by bind_module against the owning server namespace, not imported at runtime.
+    import logging
+    from collections.abc import Callable
+    from contextlib import AbstractContextManager
+    from typing import Any
+
+    logger: logging.Logger
+    _ok: Callable[..., dict]
+    _err: Callable[..., dict]
+    _current_session_steer_authority: Callable[[str], tuple[Any, dict | None]]
+    _session_profile_runtime_scope: Callable[..., AbstractContextManager[Any]]
 
 _registry = HandlerRegistry()
 method = _registry.method

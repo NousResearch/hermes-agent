@@ -47,9 +47,9 @@ class AuthRefresh:
 
 def key_was_judged(classified: Any) -> bool:
     """Whether a rejected request's classified error judged the credential at all: a 401 relaying a
-    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), so no
-    refresh is due for it."""
-    return classified.reason is not FailoverReason.timeout
+    connect failure is classified ``timeout`` (the proxy never reached its upstream, #154682), and a 401
+    its provider classifies ``invalid_encrypted_content`` rejected replayed items, so no refresh is due."""
+    return classified.reason not in (FailoverReason.timeout, FailoverReason.invalid_encrypted_content)
 
 
 def refresh_after_401(agent: Any, api_error: Exception, retry: Any, status_code: Optional[int]) -> AuthRefresh:

@@ -97,13 +97,26 @@ class _ManagedAttempt:
         }
         # Provider callback bookkeeping: "value"/"json" once it returned, "error" if it raised.
         self.raw_response: dict[str, Any] = {}
+        self._responses_input_overridden = False
         self.context = contextvars.copy_context()
 
     def provider_request(self, next_request: Any) -> dict[str, Any]:
-        return _provider_request(
+        request = _provider_request(
             self.request, next_request, relay_request_body=self.body,
             codec_baseline_body=self.codec_baseline, metadata=self.metadata,
         )
+        # The overlay keeps the original input object for untouched or codec-only fields.
+        # Actual Relay overrides happen after the transport's final preflight.
+        if _api_mode(self.metadata) == "codex_responses" and (
+            request.get("input") is not self.request.get("input")
+            or isinstance(extra := request.get("extra_body"), dict) and "input" in extra
+        ):
+            self._responses_input_overridden = True
+        return request
+
+    def mark_request_error(self, error: BaseException) -> None:
+        if self._responses_input_overridden:
+            error.__dict__["_hermes_relay_input_overridden"] = True
 
     def run_callback(self, callback: Callable[..., Any], *args: Any) -> Any:
         """Run a Hermes callback in a fresh copy of the captured context.
@@ -129,6 +142,7 @@ class _ManagedAttempt:
         try:
             yield
         except BaseException as exc:
+            self.mark_request_error(exc)
             self.raw_response["error"] = exc
             raise
 
@@ -380,6 +394,7 @@ class ManagedLlmStream(Iterator[Any]):
                 yield encoded_chunk
             self._provider_completed = True
         except BaseException as exc:
+            attempt.mark_request_error(exc)
             self._callback_error = exc
             raise
         finally:

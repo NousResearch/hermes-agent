@@ -42,6 +42,7 @@ from agent.route_verdicts import route_visit
 from agent.turn_retry_state import TurnRetryState
 from agent.turn_recovery_codex import (
     _codex_soft_failure_error, _is_codex_token_expired, _is_xai_bad_credentials_403, _recover_stale_codex_reasoning,
+    is_classified_replay_401,
 )
 from hermes_constants import display_hermes_home
 from utils import base_url_host_matches
@@ -460,8 +461,7 @@ def _recover_format_errors(
         )
         return True
 
-    # 400 ``invalid_encrypted_content`` on a stale ``codex_reasoning_items`` blob (the 401
-    # ``token_expired`` twin is taken ahead of the credential pool in the caller).
+    # Classified replay 401s and the ``token_expired`` twin are taken ahead of the credential pool in the caller.
     if classified.reason == FailoverReason.invalid_encrypted_content and _recover_stale_codex_reasoning(
         agent, _retry, messages, api_messages
     ):
@@ -695,14 +695,15 @@ def recover_after_classification(
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
     api_messages: Any,
 ) -> tuple[bool, bool]:
-    """One-shot recovery chain that runs AFTER ``classify_api_error`` and before the
-    generic retry path. Order is load-bearing (each branch may ``return`` early):
-    welcome-tier repair → credit-limited 402 output-cap clamp → ``reasoning.context`` opt-out → Nous paid-entitlement refresh →
-    Codex stale-reasoning strip on 401 ``token_expired`` → credential-pool rotation → image shrink → multimodal-tool-content strip → corrupt-image
-    strip → Anthropic OAuth 1M-beta disable → per-provider 401 credential refresh →
-    format-recovery strips.
+    """Load-bearing recovery order: classified replay 401 → welcome tier → 402 clamp → ``reasoning.context``
+    → legacy Codex ``token_expired`` → paid-entitlement refresh → credential pool → media/reasoning/1M-beta
+    repairs → per-provider 401 refresh → format repairs. Runs before generic retries.
     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
     from agent.conversation_loop import _is_nous_inference_route
+
+    # The provider judged the wire replay. Even a ``token_expired`` code cannot authorize the broad legacy strip.
+    if is_classified_replay_401(classified):
+        return _recover_stale_codex_reasoning(agent, _retry, messages, api_messages, rejected=api_error), False
 
     # The 402 clamp runs before pool rotation (which would bench a credential with credit). A ``reasoning.context``
     # 400 is reasoning_mandatory, whose rung drops the whole reasoning config; omit only the all_turns opt-in first.
@@ -1180,7 +1181,7 @@ def nonretryable_client_error_result(
     result = _failed_turn_result(_final_response, messages, api_call_count, _nonretryable_summary)
     result.update({
         "failure_reason": classified.reason.value,
-        "failure_retryable": bool(classified.retryable),
+        "failure_retryable": bool(classified.retryable) and not is_classified_replay_401(classified),
         # The live credential's kind: an auth card offers a sign-in, not a key field (#158828).
         "auth_kind": auth_kind(str(provider or ""), agent),
     })

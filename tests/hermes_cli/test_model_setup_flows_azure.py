@@ -22,4 +22,6 @@ def test_saved_key_stays_out_of_summary_and_prompt(monkeypatch, capsys):
     prompt.assert_called_once()
     captured = capsys.readouterr()
     assert "Current auth mode: API key" in captured.out
-    assert saved[:8] not in captured.out + captured.err + prompt.call_args.args[0]
+    prompt_text = prompt.call_args.args[0]
+    assert "Enter to keep" in prompt_text
+    assert saved[:8] not in captured.out + captured.err + prompt_text

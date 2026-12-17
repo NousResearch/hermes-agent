@@ -596,10 +596,14 @@ def _leased_launch_generation(root: Path) -> Path | None:
 
 
 def _in_process_venv_is_current(root: Path) -> bool | None:
-    """``venv_is_current`` for *root* with the checker imported from the committed generation (None: not here)."""
+    """``venv_is_current`` for *root* with the checker imported from the committed generation (None: not here).
+
+    This check is the one writer of PM's cross-launch plugin-selection cache: every launch runs it, so
+    the next launch skips an unchanged config.yaml's parse. Every other selection read only reads it."""
     import sys
 
     from pm.environments import site_packages
+    from pm.plugins_state import remembering_selections
 
     environment = _leased_launch_generation(root)
     if environment is None:
@@ -609,7 +613,8 @@ def _in_process_venv_is_current(root: Path) -> bool | None:
     try:
         from pm.install import venv_is_current
 
-        return venv_is_current(project_root=root)
+        with remembering_selections():
+            return venv_is_current(project_root=root)
     except ImportError:
         return None
     finally:

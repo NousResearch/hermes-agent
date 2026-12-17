@@ -41,10 +41,11 @@ def _write(home, text):
 
 
 def _launch(home):
-    """One launch's read of *home* through the cross-launch cache."""
-    cache = plugins_state._SelectionCache()
-    selection = cache.read(home)
-    cache.store([home])
+    """One launch's read of *home* through the cross-launch cache, as its currency check reads it."""
+    with plugins_state.remembering_selections():
+        cache = plugins_state._SelectionCache()
+        selection = cache.read(home)
+        cache.store([home])
     return selection
 
 
@@ -200,7 +201,8 @@ def test_the_shared_cache_keeps_only_the_selection_and_no_deleted_profile(root):
     other = root / "profiles" / "other"
     _write(other, "plugins:\n  enabled: [beta]\nmemory:\n  provider: mem\n  mem:\n    api_key: canary-provider-setting\n")
     _write(root, "plugins:\n  enabled: [alpha]\n  disabled_by_update: {alpha: {enabled: true}}\n")
-    plugins_state.enabled_selection()
+    with plugins_state.remembering_selections():
+        plugins_state.enabled_selection()
     cache = root / "cache" / "plugin-selection.json"
     assert set(json.loads(cache.read_text(encoding="utf-8"))["homes"]) == {str(root), str(other)}
     assert "canary-provider-setting" not in cache.read_text(encoding="utf-8")
@@ -208,7 +210,8 @@ def test_the_shared_cache_keeps_only_the_selection_and_no_deleted_profile(root):
 
     shutil.rmtree(other)
     _write(root, "plugins:\n  enabled: [alpha, gamma]\n")
-    plugins_state.enabled_selection()
+    with plugins_state.remembering_selections():
+        plugins_state.enabled_selection()
     assert set(json.loads(cache.read_text(encoding="utf-8"))["homes"]) == {str(root)}
 
 
@@ -222,7 +225,23 @@ def test_one_selection_pass_reads_and_writes_the_cache_once_whatever_the_profile
     monkeypatch.setattr(plugins_state, "_load_selection_cache", lambda: loads.append(1) or real_load())
     monkeypatch.setattr(plugins_state, "_store_selection_cache", lambda homes: stores.append(1) or real_store(homes))
 
-    plugins_state.enabled_selection()  # cold: every home misses
-    assert (len(loads), len(stores)) == (1, 1)
-    plugins_state.enabled_selection()  # warm: nothing changed, nothing to write
-    assert (len(loads), len(stores)) == (2, 1)
+    with plugins_state.remembering_selections():
+        plugins_state.enabled_selection()  # cold: every home misses
+        assert (len(loads), len(stores)) == (1, 1)
+        plugins_state.enabled_selection()  # warm: nothing changed, nothing to write
+        assert (len(loads), len(stores)) == (2, 1)
+
+
+def test_a_selection_read_outside_the_currency_check_writes_nothing_into_the_home(root, parses):
+    """Admission, publication and eviction read the selection, and a shipped caller's member list reads
+    it too: none of them writes into the home. They still use what a launch's currency check kept."""
+    _write(root, "plugins:\n  enabled: [alpha]\n")
+    cache = root / "cache" / "plugin-selection.json"
+    plugins_state.enabled_selection()
+    assert not cache.exists()
+    with plugins_state.remembering_selections():
+        plugins_state.enabled_selection()
+    before = cache.read_bytes()
+    assert list(plugins_state.enabled_selection()) == [root / "plugins"]
+    assert len(parses) == 2  # the third pass read the kept selection, not the YAML
+    assert cache.read_bytes() == before

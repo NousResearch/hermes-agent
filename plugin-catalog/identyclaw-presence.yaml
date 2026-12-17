@@ -1,16 +1,19 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: 8e5be4b278ef7ac10d72ab04e807cb4733ba51bf
+sha: 342b69a780dc73e1590199acd7f91288a03b2582
 subdir: packages/presence
-version: "0.1.4"
+version: "0.1.5"
 description: >-
   Optional agent presence for Hermes: LiveKit/Anam agent-face and Recall.ai
   Zoom/Teams/Google Meet join. Thin HTTP client to the worker control plane
   (IDENTYCLAW_PRESENCE_CONTROL_URL): status → GET /status; start → POST /start
   (channel=livekit|recall; meetingUrl required for recall); stop → POST /stop;
   speak → POST /speak. Optional IDENTYCLAW_PRESENCE_CONTROL_TOKEN matches worker
-  PRESENCE_CONTROL_TOKEN (shared gate only — not Recall/Anam/LiveKit). Face ≠
+  PRESENCE_CONTROL_TOKEN (shared gate only — not Recall/Anam/LiveKit).
+  Control URL + token resolve via the profile secret scope (or CLI override);
+  the HTTP client refuses redirects — a 302 can never forward the bearer;
+  under multiplexing an unscoped read fails closed ('not configured'). Face ≠
   proof — QR/MFSK codecs stay in identyclaw-auth; core Passport does not require
   this plugin. Install only when agent-face or meeting join is wanted. Disclosure
   — never stores or reads ANAM_*, LiveKit, or RECALL_* secrets (those stay on

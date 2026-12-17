@@ -218,6 +218,8 @@ def _idle_compaction(
     """Idle-triggered compaction (opt-in; ``idle_compact_after_seconds``): fires on the
     wall-clock gap since the newest pre-turn transcript row (``idle_reference_timestamp``;
     ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate."""
+    if getattr(agent, "idle_compaction_in_background", False):
+        return  # a gateway chat: the background idle run compacts it, never this turn
     messages = out.messages
     _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
     if not (agent.compression_enabled and _idle_after > 0 and messages):

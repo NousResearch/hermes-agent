@@ -17,7 +17,7 @@ from persistence.core.errors import AuthorityRefusal
 from persistence.core.identity import SessionId
 from persistence.sqlite._schema_ddl import LOCAL_POLICY_GLOB_LITERAL, local_policy_target_expr
 from session_rules.legacy_local import not_client_labels
-from session_rules.local_create import same_create_retry
+from session_rules.local_create import refused_retry_detail, same_create_retry
 
 from ..gateway._local_lineage import hand_off_conversations, moved_receipts
 from ._runtime import _epoch, _json
@@ -45,11 +45,15 @@ def commit_local_session(holder, *, epoch, receipt, client_request, created_sour
                 saved = json.loads(old[0])
                 same = all(saved[k] == receipt[k] for k in (
                     'profile_id', 'principal_id', 'request_id', 'session_id', 'route'))
-                same = same and same_create_retry(saved['policy'], receipt['policy']['request_json'], request)
+                detail = None
+                if same and not same_create_retry(saved['policy'], receipt['policy']['request_json'], request):
+                    detail = refused_retry_detail(saved['policy'], receipt['policy']['request_json'], request)
             except (ValueError, TypeError, KeyError) as exc:
                 raise AuthorityRefusal('storage_unavailable') from exc
             if not same:
                 raise AuthorityRefusal('invalid_params')
+            if detail:
+                raise AuthorityRefusal('invalid_params', field='request_id', detail=detail)
             return saved, False
         from ..conversation._store.retirement import RETIRED_PREFIX
         if conn.execute('SELECT 1 FROM state_meta WHERE key=?', (RETIRED_PREFIX + sid,)).fetchone():

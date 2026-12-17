@@ -10,6 +10,7 @@ export const zhHantChat = {
     placeholderStarting: '正在啟動 Hermes...',
     placeholderReconnecting: '正在重新連線至 Hermes…',
     placeholderFollowUp: '傳送後續訊息',
+    useSuggestion: '使用建議',
     browseAllSessions: '瀏覽所有工作階段…',
     newSessionPlaceholders: [
       '我們要建立什麼？',

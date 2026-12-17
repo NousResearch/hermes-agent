@@ -145,6 +145,9 @@ class _AdvisorLifetime:
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
+        # Callbacks need the charge lock while a drain waits on the facade. Never share these locks.
+        self.drain_lock = threading.Lock()
+        self.totals_lock = threading.Lock()
         self.closed = False
 
     def charge(self, agent: Any, route: tuple, pending: dict) -> None:
@@ -176,13 +179,20 @@ def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
     agent, is charged when it lands instead of waiting for a turn that may never come. *closing*
     (agent close, before its store is released): later deposits are dropped, never written to a
     released store. Idempotent: the facade pops what it hands out, so a second call finds nothing."""
+    if not closing and not advisor_sources(agent) and not isinstance(_usage_client(agent), _ReferenceUsageSource):
+        return
+    lifetime = _advisor_lifetime(agent)
+    # Cover detachment as well as the pop: close cannot see a retired source once a turn took it.
+    with lifetime.drain_lock:
+        if not lifetime.closed:
+            _drain_advisor_sources(agent, closing, lifetime)
+
+
+def _drain_advisor_sources(agent: Any, closing: bool, lifetime: _AdvisorLifetime) -> None:
     sources = advisor_sources(agent, take=True)
     client = _usage_client(agent)
     if isinstance(client, _ReferenceUsageSource) and id(client) not in sources:
         sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model, _usage_task(agent)))
-    if not sources and not closing:
-        return
-    lifetime = _advisor_lifetime(agent)
     try:
         for source, route in sources.values():
             if isinstance(source, _ReferenceUsageSource):
@@ -223,8 +233,8 @@ def charge_moa_reference_spend(agent: Any, pending: dict[Any, tuple[Any, Any]], 
     for session_id, (usage, cost) in (pending if isinstance(pending, dict) else {}).items():
         if not usage.total_tokens and cost is None:
             continue
-        if session_id == agent.session_id:
-            with session_totals_lock(agent):
+        with session_totals_lock(agent):
+            if session_id == agent.session_id:
                 add_session_usage(agent, usage, prompt_tokens=usage.prompt_tokens,
                                   completion_tokens=usage.output_tokens, total_tokens=usage.total_tokens)
                 if cost is not None:

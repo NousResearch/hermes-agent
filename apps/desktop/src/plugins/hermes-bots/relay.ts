@@ -11,6 +11,7 @@ import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
 import { RELAY_DELIVER_TIMEOUT_MS, RELAY_REPLY_WAIT_MS } from './relay-budget'
+import { sha256Hex } from './sha256-hex'
 import { ID, isRelayedBrowserSecondaryWindow } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
@@ -173,6 +174,9 @@ interface RelayAgentRow {
   connection_label: string
   description: string
   handle: string
+  /** Hash of the answering machine's install id: lets a gateway tell two Desktops naming ONE
+   *  machine from two Desktops whose registries merely share a connection id. */
+  install?: string
   profile: string
   title: string
 }
@@ -397,6 +401,12 @@ async function relayOwnedRequest<T>(
   }
 }
 
+/** The machine a connection reaches, as its peers may see it: a hash, so the install id itself
+ *  is never copied onto other gateways. */
+async function relayInstallKey(installId: string): Promise<string> {
+  return installId ? sha256Hex(`${installId}\0bot_relay`, 32) : ''
+}
+
 /** The agents living on one connection, as relay roster rows.
  *  Returns null on FAILURE (transient RPC blip, slow socket) — distinct from
  *  a genuine empty profile list. Conflating the two would push a fresh union
@@ -420,6 +430,7 @@ async function relayAgentsOn(
     // This connection's default is @hermes only while it has no real 'hermes' profile.
     const hermesTaken = profiles.some(profile => profile?.name === 'hermes')
     const label = labels.get(connection.id) || connection.id
+    const install = await relayInstallKey(String(res?.install_id || ''))
 
     const rows = profiles
       .map(profile => ({
@@ -431,7 +442,8 @@ async function relayAgentsOn(
         connection_id: connection.id,
         connection_label: label,
         title: String(profile?.ui_meta?.['hermes-bots']?.title || profile?.display_name || ''),
-        description: String(profile?.description || '')
+        description: String(profile?.description || ''),
+        ...(install ? { install } : {})
       }))
       .filter(row => row.profile)
 
@@ -616,6 +628,13 @@ function forgetDepartedRelayRoutes(connections: RelayConnection[]) {
   for (const key of [...drainedRelayRoutes]) {
     if (!live.has(key)) {
       drainedRelayRoutes.delete(key)
+    }
+  }
+
+  // A returning route may be an updated gateway: offer it the identity again.
+  for (const key of [...relayRoutesWithoutOwner]) {
+    if (!live.has(key)) {
+      relayRoutesWithoutOwner.delete(key)
     }
   }
 }

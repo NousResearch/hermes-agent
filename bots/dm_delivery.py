@@ -226,10 +226,18 @@ def _try_relay_delivery(root: Path, raw_target: str, content: str, me: str, *,
         if match is None:
             return None
         if match == "ambiguous":
-            want = raw_target.strip().lstrip("@").partition("@")[0].lower()
-            forms = ", ".join(form for r, form in zip(roster, remote_target_forms(roster, local_taken_forms(root)))
-                              if want in _target_aliases(r))
-            return _err(f"'{raw_target}' exists on several connected machines — disambiguate with one of: {forms}.")
+            want, _at, conn = (part.strip().lower() for part in raw_target.strip().lstrip("@").partition("@"))
+            forms = [form for r, form in zip(roster, remote_target_forms(roster, local_taken_forms(root)))
+                     if want in _target_aliases(r) and (not conn or r["connection_id"].lower() == conn)]
+            distinct = list(dict.fromkeys(forms))
+            if len(distinct) < len(forms):
+                # Two Desktops publish this (connection, profile) under one name: connection ids are
+                # fixed per Desktop, so only a bot's own name can tell the rows apart.
+                return _err(f"'{raw_target}' matches bots that more than one Desktop publishes under the same "
+                            "connection and name, so nothing tells them apart. Give one of them a different name "
+                            "in Bot Mode and address it by that name.")
+            return _err(f"'{raw_target}' exists on several connected machines — disambiguate with one of: "
+                        f"{', '.join(distinct)}.")
         try:
             envelope = enqueue_envelope(root, target=match, message=content, sender_profile=me,
                                        sender_handle=_handle(me, [n for n, _d in _roster(_hermes_root(root))]))

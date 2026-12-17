@@ -2022,6 +2022,7 @@ export interface RelayAgentRow {
   title?: string | null
   description?: string | null
   online?: boolean | null
+  install?: string | null
   [key: string]: unknown
 }
 export interface BotRelayRosterSyncResult {

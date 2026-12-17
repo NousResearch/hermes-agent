@@ -37735,6 +37735,18 @@
             ],
             "default": null,
             "title": "Online"
+          },
+          "install": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Install"
           }
         },
         "title": "RelayAgentRow",

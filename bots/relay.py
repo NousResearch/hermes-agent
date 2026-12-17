@@ -2,9 +2,10 @@
 
 Gateway-side half of the relay letting agents on ANY Desktop-connected gateway
 message agents on ANY other. Plain file plumbing under ``<root>/bot_relay/`` —
-no network; the Desktop owns every socket: ``roster.json`` (union roster of
-agents on OTHER connections, pushed via ``bot_relay.roster.sync``), ``outbox/``
-(envelopes queued by ``message_agent``, drained via ``bot_relay.outbox.drain``),
+no network; the Desktop owns every socket: ``roster.json`` (each Desktop's roster of
+agents on ITS other connections, pushed via ``bot_relay.roster.sync``), ``outbox/``
+(envelopes queued by ``message_agent``, drained via ``bot_relay.outbox.drain`` by a
+Desktop they were addressed through),
 ``replies/`` (one JSON per envelope via ``bot_relay.reply``; a waiter spawned at
 send time watches it so the reply wakes the sender like a local DM).
 Public helpers never raise, except ``enqueue_envelope`` → ``EnvelopeRefusedError``
@@ -28,6 +29,7 @@ from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
 
 from bots.roster_probe import _default_home, alias_forms
+from hermes_cli.active_sessions import _FileLock
 from utils import atomic_json_write, unlink_files_older_than
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,7 @@ STALE_AFTER_SECONDS = 6 * 3600
 # ('never conflates a transient fetch failure with an empty connection') runs that loop on fake
 # timers and expects the next roster.sync 60 s after the first.
 ROSTER_FRESH_SECONDS = 600
+ROSTER_LOCK_SECONDS = 2.0
 
 
 class EnvelopeRefusedError(RuntimeError):
@@ -118,14 +121,16 @@ def _bot_mode_cfg(key: str, *, loader: str) -> Any:
         return None
 
 
-#: A Desktop's relay identity: ``sha256(installationId\\0"bot_relay")[:32]``, minted by the Desktop
-#: (apps/desktop/electron/desktop-installation.ts) and sent with roster.sync / outbox.drain. Empty
-#: for a Desktop that predates the field, which keeps that install on the old single-Desktop path.
+#: A Desktop's relay identity, a scoped hash of its installation id minted by the Desktop
+#: (apps/desktop/electron/main.ts ``hermes:relay-owner-id``) and sent with roster.sync / outbox.drain.
+#: Empty for a Desktop that predates the field. A row's ``install`` has the same shape: the Desktop's
+#: hash of the machine a connection reaches, so two Desktops naming one machine can be told from two
+#: Desktops whose registries merely share a connection id.
 _OWNER_RE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def relay_owner(value: Any) -> str:
-    """The sender's relay identity, or "" when absent or malformed (never raises)."""
+    """A relay identity (or machine hash), or "" when absent or malformed (never raises)."""
     owner = str(value or "").strip().lower()
     return owner if _OWNER_RE.match(owner) else ""
 
@@ -151,46 +156,84 @@ def _normalize_roster_row(row: Any, owner: Optional[str] = None) -> Optional[dic
     # Liveness kept only when a real bool: absent == unknown == fail-open on enqueue.
     if isinstance(row.get("online"), bool):
         out["online"] = row["online"]
+    if install := relay_owner(row.get("install")):
+        out["install"] = install
     return out
 
 
 def write_remote_roster(root: Path | str, rows: Any, owner: Optional[str] = "") -> int:
-    """Atomically persist one Desktop's remote roster; returns the count IT published.
+    """Atomically persist one Desktop's remote roster; returns the rows accepted from it.
 
     Several Desktops may hold a line to one gateway — a shared team machine is the ordinary case —
     and each publishes the agents on ITS OWN other connections, named with ITS OWN registry ids
     (every Desktop calls its own machine ``local``). Replacing the whole file therefore let the
     second Desktop erase the first's fleet, and the bots here saw whichever roster landed last.
-    Rows are keyed by (publishing Desktop, connection, profile) so both survive; a Desktop that
-    sends no identity keeps the single-owner behaviour, replacing only the unowned rows."""
+    Rows are keyed by (publishing Desktop, connection, profile) and a sync replaces only its
+    caller's rows; a caller that sends no identity publishes the unowned set. A publisher that has
+    not synced for ``ROSTER_FRESH_SECONDS`` is gone (closed, reinstalled, or updated to a build
+    that names itself), so the next sync by anyone drops its rows."""
     base = _ensure_dirs(root)
     mine = relay_owner(owner)
-    by_key: dict[tuple[str, str, str], dict] = {
-        (row["desktop"], row["connection_id"], row["profile"]): row
-        for row in read_remote_roster(root) if row["desktop"] != mine}
-    published = 0
+    now = time.time()
+    own: dict[tuple[str, str], dict] = {}
     for norm in filter(None, (_normalize_roster_row(row, mine) for row in (rows if isinstance(rows, list) else []))):
-        key = (norm["desktop"], norm["connection_id"], norm["profile"])
-        if key not in by_key:
-            published += 1
-        by_key.setdefault(key, norm)
-    cleaned = [by_key[k] for k in sorted(by_key)]
-    _atomic_write_json(base / ROSTER_FILE, {"updated_at": int(time.time()), "agents": cleaned}, sort_keys=True)
-    return published
+        own.setdefault((norm["connection_id"], norm["profile"]), norm)
+    # Beside the roster, not under locks/: that folder holds one turn lock per profile name. Bounded,
+    # so a stuck holder fails this sync (the Desktop pushes again within a minute) instead of the caller.
+    with _FileLock(base / f"{ROSTER_FILE}.lock", timeout=ROSTER_LOCK_SECONDS):
+        stored, synced = _stored_roster(root)
+        kept = [row for row in stored
+                if row["desktop"] != mine and now - synced.get(row["desktop"], 0) <= ROSTER_FRESH_SECONDS]
+        cleaned = sorted(kept + list(own.values()), key=lambda r: (r["desktop"], r["connection_id"], r["profile"]))
+        _atomic_write_json(base / ROSTER_FILE, {
+            "updated_at": int(now), "agents": cleaned,
+            "synced": {row["desktop"]: synced[row["desktop"]] for row in kept} | {mine: int(now)},
+        }, sort_keys=True)
+    return len(own)
+
+
+def _stored_roster(root: Path | str) -> tuple[list[dict], dict[str, float]]:
+    """Every publisher's rows as stored, and when each publisher last synced (a file written before
+    publishers were tracked dates them all at its ``updated_at``). Empty when missing or unreadable."""
+    try:
+        data = json.loads((relay_root(root) / ROSTER_FILE).read_text(encoding="utf-8-sig"))
+        agents = data.get("agents") if isinstance(data, dict) else None
+        if not isinstance(agents, list):
+            return [], {}
+        rows = [r for r in map(_normalize_roster_row, agents) if r]
+        synced = data.get("synced") if isinstance(data.get("synced"), dict) else {}
+        written = data.get("updated_at")
+
+        def last_sync(owner: str) -> float:
+            at = synced.get(owner, written)
+            return float(at) if isinstance(at, (int, float)) else 0.0
+
+        return rows, {r["desktop"]: last_sync(r["desktop"]) for r in rows}
+    except FileNotFoundError:
+        return [], {}
+    except Exception:
+        logger.debug("bot_relay roster read failed", exc_info=True)
+        return [], {}
 
 
 def read_remote_roster(root: Path | str) -> list[dict]:
-    """The current remote roster (possibly empty). Never raises."""
-    try:
-        raw = (relay_root(root) / ROSTER_FILE).read_text(encoding="utf-8-sig")
-        data = json.loads(raw)
-        agents = data.get("agents") if isinstance(data, dict) else None
-        return [r for r in map(_normalize_roster_row, agents) if r] if isinstance(agents, list) else []
-    except FileNotFoundError:
-        return []
-    except Exception:
-        logger.debug("bot_relay roster read failed", exc_info=True)
-        return []
+    """The remote roster bots address (possibly empty): one row per target. Never raises.
+
+    Rows several publishers store for one (connection, profile) are folded where they name one
+    agent: an identified Desktop's row replaces the unowned copy (the same Desktop before its
+    update, or a client that cannot name itself), and identified Desktops whose rows carry the same
+    ``install`` reach the same machine, so they become one row any of them may deliver
+    (``desktops``). What is left twice is two machines under one name, which resolves ``ambiguous``."""
+    groups: dict[tuple[str, str], list[dict]] = {}
+    for row in _stored_roster(root)[0]:
+        groups.setdefault((row["connection_id"], row["profile"]), []).append(row)
+    out: list[dict] = []
+    for group in groups.values():
+        rows = [row for row in group if row["desktop"]] or group
+        if len(rows) > 1 and len({row.get("install", "") for row in rows}) == 1 and rows[0].get("install"):
+            rows = [{**rows[0], "desktops": [row["desktop"] for row in rows]}]
+        out.extend(rows)
+    return out
 
 
 def _target_ids(row: dict) -> set[str]:
@@ -301,7 +344,8 @@ def _target_liveness(root: Path | str, target: dict) -> Optional[bool]:
         roster = read_remote_roster(root)
         if not roster:
             return None
-        key = (relay_owner(target.get("desktop")), str(target.get("connection_id") or ""),
+        # The publisher too: two Desktops' rows for one (connection, profile) can each resolve by title.
+        key = (str(target.get("desktop") or ""), str(target.get("connection_id") or ""),
                str(target.get("profile") or ""))
         row = next((r for r in roster if (r["desktop"], r["connection_id"], r["profile"]) == key), None)
         if row is None:
@@ -329,11 +373,12 @@ def enqueue_envelope(root: Path | str, *, target: dict, message: str, sender_pro
         "from_profile": sender_profile, "from_handle": sender_handle,
         "target_connection": target["connection_id"], "target_profile": target["profile"],
         "target_handle": target["handle"], "message": message,
-        # Connection ids are each Desktop's own registry names — every Desktop calls its own
-        # machine ``local`` — so the id alone does not say WHICH machine. Carry the Desktop whose
-        # roster resolved this target; only that Desktop may claim the envelope.
-        **({"target_desktop": relay_owner(target.get("desktop"))} if relay_owner(target.get("desktop")) else {}),
     }
+    # Connection ids are each Desktop's own registry names — every Desktop calls its own machine
+    # ``local`` — so the id alone does not say WHICH machine. Carry the Desktops whose roster
+    # resolved this target; only they may claim the envelope.
+    if owners := [o for o in map(relay_owner, target.get("desktops") or [target.get("desktop")]) if o]:
+        envelope["target_desktops"] = owners
     _atomic_write_json(base / OUTBOX_DIR / f"{envelope['id']}.json", envelope)
     return envelope
 
@@ -358,6 +403,29 @@ def _expire_if_stale(root: Path | str, path: Path, ttl: float, now: float) -> bo
     return True
 
 
+def _addressed_elsewhere(envelope: Any, mine: str) -> bool:
+    """True when the envelope is stamped for other Desktops only: its connection id means something
+    only inside their registries, so delivering it here would run the turn on whatever machine
+    happens to share the name. An unstamped envelope (no identified publisher) is anyone's."""
+    owners = envelope.get("target_desktops") if isinstance(envelope, dict) else None
+    return isinstance(owners, list) and bool(owners) and mine not in owners
+
+
+def _sole_courier(claimed: Path, envelope: dict, mine: str) -> dict:
+    """An envelope several Desktops may deliver belongs, once claimed, to its claimer alone. Each
+    Desktop names the sender's connection its own way, so a second courier's delivery of the same
+    id is a different admission, which the target refuses and could report before the first one's
+    reply. The stamp is narrowed on disk, keeping the enqueue mtime the claim order reads."""
+    owners = envelope.get("target_desktops")
+    if not isinstance(owners, list) or len(owners) < 2:
+        return envelope
+    queued_at = claimed.stat()
+    envelope = {**envelope, "target_desktops": [mine]}
+    _atomic_write_json(claimed, envelope)
+    os.utime(claimed, (queued_at.st_atime, queued_at.st_mtime))
+    return envelope
+
+
 def _queued_at(path: Path) -> tuple[float, str]:
     """Claim order for one outbox entry: oldest first. ``mtime`` is what ``_sweep_stale`` already
     treats as an envelope's age, and unlike the whole-second ``created_at`` field it separates two
@@ -371,10 +439,8 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
     """Drain the envelopes THIS Desktop addressed (rename → claimed/ so a second drain can't
     double-deliver). TTL-expired envelopes get a 'queued_expired' reply and are removed instead.
 
-    An envelope stamped with another Desktop's identity is left queued: its connection id means
-    something only inside that Desktop's registry, so delivering it here would run the turn on
-    whatever machine happens to share the name (``local`` on both). Unstamped envelopes — a Desktop
-    that predates the field — stay claimable by anyone, which is the single-Desktop behaviour.
+    An envelope stamped for other Desktops is left queued for them (``_addressed_elsewhere``) and
+    still expires here, so its sender hears back when its Desktop never returns.
 
     Envelopes older than ``bot_mode.envelope_ttl_seconds`` are NOT delivered: each gets an error reply
     (reason ``'queued_expired'``) so the sender's waiter resolves, and its outbox file is removed (#93091
@@ -398,20 +464,18 @@ def claim_pending_envelopes(root: Path | str, owner: Optional[str] = "") -> list
         # at all, and claiming first would steal another Desktop's mail to inspect it.
         try:
             queued = json.loads(path.read_text(encoding="utf-8-sig"))
-        except OSError:
+        except FileNotFoundError:
             continue  # gone mid-drain (a concurrent claim)
-        except ValueError:
-            queued = None  # unparseable or not an object: never a Desktop's, quarantined below
-        if isinstance(queued, dict) and relay_owner(queued.get("target_desktop")) not in ("", mine):
-            continue  # addressed through another Desktop; it drains its own
+        except (OSError, ValueError):
+            queued = None  # unreadable: never a Desktop's, quarantined below (as is a non-object)
+        if _addressed_elsewhere(queued, mine):
+            continue
         claimed = base / CLAIMED_DIR / path.name
         order = _queued_at(path)
-        with contextlib.suppress(OSError, ValueError):
+        with contextlib.suppress(OSError):
             os.replace(path, claimed)  # atomic claim; the rename keeps the enqueue mtime
-            envelope = json.loads(claimed.read_text(encoding="utf-8-sig"))
-            if not isinstance(envelope, dict):
-                raise ValueError(f"expected a JSON object, got {type(envelope).__name__}")
-            out.append((order, envelope))
+            if isinstance(queued, dict):  # written once, so what was read is what was claimed
+                out.append((order, _sole_courier(claimed, queued, mine)))
     seen = {row["id"] for _order, row in out}
     # One enqueue-ordered list: a claimed-but-unanswered DM (Desktop reconnected before its reply)
     # is OLDER than mail queued since, so appending replays after fresh rows reversed them.
@@ -443,8 +507,6 @@ def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
                 raise ValueError(f"expected a JSON object, got {type(envelope).__name__}")
             if envelope.get("id") in seen:
                 continue
-            if relay_owner(envelope.get("target_desktop")) not in ("", mine):
-                continue  # the Desktop that addressed it replays it; delivering here runs it on the wrong machine
             env_id = str(envelope.get("id") or "")
             label = f"@{envelope.get('target_handle') or '?'} on {envelope.get('target_connection') or '?'}"
             if envelope.get("canonical_delivery_v1") is not True:
@@ -456,7 +518,11 @@ def _replay_unanswered(root: Path | str, base: Path, seen: set, now: float,
                     f"no reply from {label} within {REPLY_WAIT_SECONDS}s of sending — the Desktop picked "
                     "the message up but never reported a delivery. It will not be retried; resend if it matters."))
                 continue
-            out.append((_queued_at(path), envelope))
+            # Settled above by whoever drains, so the sender hears back even when the Desktop that
+            # claimed it is gone; handed out again only to its courier (``_sole_courier``; a stamp
+            # still naming several is a claim in progress).
+            if envelope.get("target_desktops") in (None, [mine]):
+                out.append((_queued_at(path), envelope))
     return out
 
 

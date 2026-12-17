@@ -68,6 +68,28 @@ def test_loopback_caller_gets_bound_host_and_effective_client_id(listener, host)
     assert body["auth_provider_issuers"] == {"nous": CLIENT_ID, "stub": None}
 
 
+@pytest.mark.parametrize("host", ["127.0.0.1", "localhost"])
+def test_dual_stack_listener_reports_snapshot_for_ipv4_loopback(listener, host):
+    listener.bound_host = "::"
+    body = _status(f"http://{host}:9120", client=("::ffff:127.0.0.1", 51000))
+
+    assert body["bound_host"] == "::"
+    assert body["auth_provider_issuers"] == {"nous": CLIENT_ID, "stub": None}
+
+
+def test_dual_stack_listener_withholds_snapshot_for_mapped_lan_peer(listener):
+    listener.bound_host = "::"
+    body = _status("http://localhost:9120", client=("::ffff:10.0.0.5", 51000))
+
+    assert not _SNAPSHOT_KEYS & body.keys()
+
+
+def test_duplicate_host_headers_get_no_snapshot(listener):
+    body = _status("http://localhost:9120", headers=[("Host", "localhost"), ("Host", "evil.example.com")])
+
+    assert not _SNAPSHOT_KEYS & body.keys()
+
+
 def test_tunnel_caller_with_public_host_gets_no_snapshot(listener):
     # cloudflared on this machine: loopback peer, the public hostname as Host.
     body = _status(f"https://{PUBLIC_HOST}")
@@ -98,6 +120,7 @@ def test_signed_out_webapp_caller_on_loopback_keeps_the_snapshot(listener):
 _RELAY_HEADERS = [
     {"X-Forwarded-For": "203.0.113.8"}, {"X-Forwarded-Host": "public.example"},
     {"X-Forwarded-Proto": "https"}, {"X-Forwarded-Port": "443"}, {"X-Forwarded-Server": "edge-1"},
+    {"X-Forwarded-Prefix": "/hermes"},
     {"Forwarded": "for=203.0.113.8;proto=https"}, {"X-Real-IP": "203.0.113.8"},
     {"CF-Connecting-IP": "203.0.113.8"}, {"CF-Ray": "8a1b2c3d4e5f-SYD"},
     {"True-Client-IP": "203.0.113.8"}, {"Via": "1.1 proxy.example"}]
@@ -171,6 +194,12 @@ def test_saved_loopback_socket_peer_without_relay_headers_gets_the_snapshot(list
     assert body["auth_provider_issuers"]["nous"] == CLIENT_ID
 
 
+def test_unknown_saved_socket_peer_does_not_fall_back_to_loopback_client(listener):
+    body = _status("http://localhost:9120", app=_with_socket_peer(None))
+
+    assert not _SNAPSHOT_KEYS & body.keys()
+
+
 def test_saved_remote_socket_peer_gets_no_snapshot(listener):
     body = _status("http://127.0.0.1:9120", app=_with_socket_peer(("192.168.1.23", 51000)))
 
@@ -214,7 +243,9 @@ def test_issuer_map_is_keyed_by_the_registry_key_not_a_reread_name(listener):
 
     issuers = body["auth_provider_issuers"]
     assert issuers == {"nous": CLIENT_ID, "stub": None, "lookalike": "agent:not-the-nous-client"}
-    assert issuers["nous"] == get_provider("nous").issuer_id
+    nous = get_provider("nous")
+    assert nous is not None
+    assert issuers["nous"] == nous.issuer_id
 
 
 def test_provider_list_and_issuer_map_carry_the_same_registry_keys(listener):

@@ -22,7 +22,7 @@
     "@nous-research/ui": "0.19.2",
     "@observablehq/plot": "0.6.19",
     "@react-three/fiber": "9.8.2",
-    "@tailwindcss/vite": "4.3.3",
+    "@tailwindcss/vite": "4.3.5",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/addon-unicode11": "0.9.0",
     "@xterm/addon-web-links": "0.12.0",

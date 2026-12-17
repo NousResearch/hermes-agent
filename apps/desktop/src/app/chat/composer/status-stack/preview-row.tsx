@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { memo, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { StatusRow } from '@/components/chat/status-row'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
@@ -9,7 +10,13 @@ import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { normalizeOrLocalPreviewTarget, openPreviewTargetInBrowser } from '@/lib/local-preview'
 import { cn } from '@/lib/utils'
 import { notifyError } from '@/store/notifications'
-import { $previewTabSources, closePreviewForSource, openPreview, renderedHtmlTarget } from '@/store/preview'
+import {
+  $previewTabs,
+  closePreviewForSource,
+  openPreview,
+  previewSourceOpenFor,
+  renderedHtmlTarget
+} from '@/store/preview'
 import { type PreviewArtifact } from '@/store/preview-status'
 
 interface PreviewStatusRowProps {
@@ -20,10 +27,15 @@ interface PreviewStatusRowProps {
 /** One detected artifact, single line, always visible: filename + open + close. */
 export const PreviewStatusRow = memo(function PreviewStatusRow({ item, onDismiss }: PreviewStatusRowProps) {
   const { t } = useI18n()
-  const openSources = useStore($previewTabSources)
+  // THIS chat's view (a background tile's row, not the focused chat's): another
+  // chat's pin of the same file is not open here, and the toggle never closes it.
+  const view = useSessionView()
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  const tabs = useStore($previewTabs)
+  const owner = { runtimeId: runtimeId ?? null, sessionId: storedId ?? null }
   const [opening, setOpening] = useState(false)
-  // A tab open IS a pane in the tree now, so its presence is the whole answer.
-  const isOpen = openSources.includes(item.target)
+  const isOpen = previewSourceOpenFor(item.target, owner, tabs)
 
   const resolveTarget = async () => {
     const target = await normalizeOrLocalPreviewTarget(item.target, item.cwd || undefined)
@@ -41,7 +53,7 @@ export const PreviewStatusRow = memo(function PreviewStatusRow({ item, onDismiss
     }
 
     if (isOpen) {
-      closePreviewForSource(item.target)
+      closePreviewForSource(item.target, owner)
 
       return
     }
@@ -49,7 +61,7 @@ export const PreviewStatusRow = memo(function PreviewStatusRow({ item, onDismiss
     setOpening(true)
 
     try {
-      openPreview(renderedHtmlTarget(await resolveTarget()))
+      openPreview(renderedHtmlTarget(await resolveTarget()), storedId ?? null, runtimeId ?? null)
     } catch (error) {
       notifyError(error, t.preview.unavailable)
     } finally {
@@ -68,7 +80,7 @@ export const PreviewStatusRow = memo(function PreviewStatusRow({ item, onDismiss
       // (Remote HTML stays on openPreviewTargetInBrowser, which stages a
       // sanitized local copy before opening it.)
       if (target.kind === 'file' && target.previewKind !== 'html' && isDesktopFsRemoteMode()) {
-        openPreview(target)
+        openPreview(target, storedId ?? null, runtimeId ?? null)
 
         return
       }

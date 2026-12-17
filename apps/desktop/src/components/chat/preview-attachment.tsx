@@ -11,7 +11,7 @@ import { localPreviewTarget, normalizeOrLocalPreviewTarget } from '@/lib/local-p
 import { downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
-import { $previewTabs, closeRightRailTab, openPreview, previewTabsFor } from '@/store/preview'
+import { $previewTabs, closePreviewForSource, openPreview, previewSourceOpenFor } from '@/store/preview'
 
 /** What the Electron main process said about this target's LOCAL filesystem
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
@@ -94,8 +94,8 @@ export function PreviewAttachment({ target }: { target: string }) {
   const storedId = useStore(view.$storedId)
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || ''
-  // Subscribed so the toggle repaints; the tabs read are THIS chat's, not the focused one's.
-  useStore($previewTabs)
+  // Subscribed so the toggle repaints.
+  const tabs = useStore($previewTabs)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
@@ -108,10 +108,10 @@ export function PreviewAttachment({ target }: { target: string }) {
   const name = previewName(target)
   const route = chatRoute(sessionId)
   const routeKind = route.kind
-  const ownTab = previewTabsFor({ runtimeId: runtimeId ?? null, sessionId: storedId ?? null }).find(
-    tab => tab.target.source === target
-  )
-  const isActive = Boolean(ownTab)
+  // THIS chat's tab for the link (its own or an ownerless pin), never the focused chat's or
+  // another chat's pin of the same file.
+  const owner = { runtimeId: runtimeId ?? null, sessionId: storedId ?? null }
+  const isActive = previewSourceOpenFor(target, owner, tabs)
 
   cwdRef.current = cwd
   ownerRef.current = storedId
@@ -192,8 +192,8 @@ export function PreviewAttachment({ target }: { target: string }) {
       return
     }
 
-    if (ownTab) {
-      closeRightRailTab(ownTab.id)
+    if (isActive) {
+      closePreviewForSource(target, owner)
 
       return
     }

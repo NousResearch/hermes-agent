@@ -666,10 +666,6 @@ export const $previewTarget = computed(
   (tabs, activeTabId) => resolveActiveTab(tabs, activeTabId)?.target ?? null
 )
 
-/** Raw `source` strings of every tab the active session sees, for the composer
- *  rows that toggle a preview open and closed by the target they were handed. */
-export const $previewTabSources = computed($visiblePreviewTabs, tabs => tabs.map(tab => tab.target.source))
-
 export interface BrowserPage {
   title: string
   url: string

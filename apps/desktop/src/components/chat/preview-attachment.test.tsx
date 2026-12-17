@@ -1,5 +1,4 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ApiClient from '@/api/client'
@@ -41,8 +40,6 @@ vi.mock('@/store/notifications', () => ({ notifyError }))
 
 vi.mock('@/store/preview', async importOriginal => ({
   ...(await importOriginal<typeof PreviewStore>()),
-  $previewTabSources: atom<string[]>([]),
-  closePreviewForSource: vi.fn(),
   openPreview
 }))
 

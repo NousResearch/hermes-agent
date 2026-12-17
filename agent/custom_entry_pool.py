@@ -302,7 +302,24 @@ def snapshot_pool_matches(pool: Any, snapshot: Optional[dict[str, Any]]) -> bool
         identity = f"{CUSTOM_POOL_PREFIX}{str(owner.get('provider_key') or '').strip() or owner['name']}"
         return pool_key.strip().lower() in _pool_keys_for_custom_entry(owner["name"], owner) and (
             credential_pool_matches_provider(pool, identity, base_url=snap.get("base_url")))
+    if _entry_supplies_builtin_route_key(snap):
+        return False
     return pool_matches_runtime(pool, snap.get("provider"), snap.get("requested_provider"), str(snap.get("base_url") or ""))
+
+
+def _entry_supplies_builtin_route_key(snap: dict[str, Any]) -> bool:
+    """Whether the snapshot's built-in route runs on a ``model.base_url`` whose ``providers:`` entry
+    declares its own credential. Resolution then sends that key and attaches no pool: the
+    built-in's rows are another account's, and one that recorded no address (a Claude Code login)
+    would pass the endpoint check and take the entry's host."""
+    from agent.credential_pool.providers import _load_config_safe
+    from hermes_cli.runtime_provider_custom import owned_config_url_credential
+    model_cfg = (_load_config_safe() or {}).get("model")
+    if not isinstance(model_cfg, dict):
+        return False
+    declared, _ = owned_config_url_credential(str(snap.get("base_url") or ""), model_cfg,
+                                              str(snap.get("provider") or ""), declaration_only=True)
+    return declared
 
 
 def named_custom_entry(provider_name: Optional[str], config: Optional[dict] = None) -> Optional[tuple[str, dict[str, Any]]]:

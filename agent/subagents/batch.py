@@ -288,6 +288,8 @@ def _execute_and_aggregate(batch: _Batch, *, honor_parent_interrupt: bool = True
         # Suppress paths for early notices and final results, retaining the host writers.
         batch = replace(batch, live_paths=[])
     results: list = []
+    if batch.waves is not None and batch.refused:  # one result message: every refusal is in this group
+        batch.waves.seed_refused(batch.unit_key, batch.refused)
     if len(batch.children) == 1:
         run_one = batch.run_child if batch.waves is None else partial(_run_waved, batch, batch.run_child,
                                                                         honor_parent_interrupt)
@@ -521,12 +523,18 @@ def _units_of(batch: _Batch) -> list[_Batch]:
         return [batch]
     members: dict[Any, list[tuple]] = {}
     for i, t, c in batch.children:
-        g = t.get("group")
-        key = ("g", str(g)) if g not in (None, "") else ("i", i)
-        members.setdefault(key, []).append((i, t, c))
+        g = _task_group(t)
+        members.setdefault(("g", g) if g is not None else ("i", i), []).append((i, t, c))
     return [replace(batch, children=ch, group=(key[1] if key[0] == "g" else None)) for key, ch in members.items()]
 
-def _unit_fields(unit: _Batch, unit_id: Optional[str]) -> dict:
+def _task_group(task: dict[str, Any]) -> Optional[str]:
+    """The delivery group a task names, or None (an ungrouped task is a unit of its own)."""
+    g = task.get("group")
+    return str(g) if g not in (None, "") else None
+
+def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str], routing: dict) -> dict:
+    """Hand ONE unit to the async registry; the runner joins on that unit's children only."""
+    from agent.subagents.background import dispatch_async_delegation_batch
     child_agents = [c for (_, _, c) in unit.children]
     def _progress():
         if unit.waves is None or not unit.waves.queues:
@@ -588,7 +596,18 @@ def _dispatch_background(batch: _Batch) -> str:
         parent_session_id=getattr(parent_agent, "session_id", None), max_async_children=_get_max_async_children(),
     )
 
-    units = [replace(unit, refused=[]) for unit in _units_of(batch)]
+    carved = _units_of(batch)
+    if batch.waves is not None and batch.refused:
+        # Refusals return in the dispatch handle, not a unit's message, so each one fails the unit of its own task
+        # group (the whole call when it is not split) before any unit is admitted.
+        for unit in carved:
+            batch.waves.seed_refused(unit.unit_key, [
+                r for r in batch.refused if unit is batch
+                or (unit.group is not None and _task_group(batch.task_list[r["task_index"]]) == unit.group)])
+    units = [replace(unit, refused=[]) for unit in carved]
+    dispatched: list[tuple[_Batch, str]] = []
+    inline_results: list[dict] = []
+    slot_key: Optional[str] = None
     for k, unit in enumerate(units):
         # One unit keeps the live-transcript directory's id so the returned delegation_id matches
         # cache/delegation/live/<id>/; several units suffix it (-1, -2, ...) and the call keeps the bare id.

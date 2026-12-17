@@ -27,8 +27,9 @@ def _profiles_root() -> Path:
 
 def _file_backend_selected() -> bool:
     from hermes_cli import config_backend
+    from hermes_cli.config_backend_selection import selected_backend_name
 
-    return config_backend.selected_backend_name() == config_backend.FileBackend.name
+    return selected_backend_name() == config_backend.FileBackend.name
 
 
 def _selection_readers(config_path: Path):

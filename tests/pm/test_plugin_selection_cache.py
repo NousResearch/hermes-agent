@@ -150,6 +150,36 @@ def test_a_backend_the_dotenv_selects_never_lands_in_a_cold_file_cache(root, dot
     assert not (root / "cache" / "plugin-selection.json").exists()
 
 
+_OLDER_CONFIG_BACKEND_CHILD = """
+import json, sys
+from pathlib import Path
+from hermes_cli import config_backend
+# The module as a process imported it before this checkout added the backend selector to it.
+vars(config_backend).pop("selected_backend_name", None)
+from pm import plugins_state
+home = Path(sys.argv[1])
+print(json.dumps({"home": plugins_state.read_home_selection(home)["plugins"]["enabled"],
+                  "pass": [str(plugins_dir) for plugins_dir in plugins_state.enabled_selection()]}))
+"""
+
+
+def test_the_selection_reads_through_a_config_backend_imported_before_this_checkout(root):
+    """``hermes update`` rewrites a source checkout under a long-lived REPL or TUI backend that already
+    holds ``hermes_cli.config_backend``; the plugin selection it reads later imports ``pm.plugins_state``
+    from the new tree, which must ask the old module only for names it has always had."""
+    import os
+    import subprocess
+    import sys
+
+    _write(root, "plugins:\n  enabled: [local-plug]\n")
+    env = {key: value for key, value in os.environ.items() if key != "HERMES_CONFIG_BACKEND"}
+    child = subprocess.run([sys.executable, "-c", _OLDER_CONFIG_BACKEND_CHILD, str(root)],
+                           env={**env, "HERMES_HOME": str(root)}, capture_output=True, text=True,
+                           timeout=60, check=False)
+    assert child.returncode == 0, child.stderr
+    assert json.loads(child.stdout.splitlines()[-1]) == {"home": ["local-plug"], "pass": [str(root / "plugins")]}
+
+
 def test_a_rewrite_the_stat_signature_cannot_see_is_still_noticed(home, parses, monkeypatch):
     """A filesystem with whole-second (or coarse-tick) timestamps gives two same-size in-place writes
     one stat signature. The cache outlives the process, so content, not stat, must decide a hit."""

@@ -2,7 +2,7 @@
 
 Each surface that does work for a session notes it here as it happens: the main loop's model calls
 (``turn_usage.record_response_usage`` on success; a failed attempt in ``turn_api_error.handle_api_error``,
-or in the streaming layer when it retries the attempt itself), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
+or in the streaming layer / refusal handler when the retry loop never sees it), auxiliary model calls (``auxiliary_hooks``), tool calls (``tool_executor``: the terminal
 backend a host tool ran on, or the kind of service a tool reaches) and the subagents a turn spawned
 (``subagents/results``). ``receipt`` rolls the session (plus its children) up into steps with a place
 (this computer / your network / cloud / unknown) and a charge, and ``receipt_lines`` renders them for
@@ -180,7 +180,9 @@ def _note_agent_failure(agent: Any) -> None:
 
 
 def note_failed_attempt(agent: Any) -> None:
-    """A main-loop attempt *agent* sent that failed and reached the turn's retry loop: listed, never priced."""
+    """One failed main-loop request *agent* sent: listed, never priced. Each request is noted once, by the layer
+    that last sees it fail: the turn's retry loop, the streaming layer (a failed non-streaming probe, a
+    content-filtered partial stream) or the refusal handler (an HTTP-200 refusal, before any fallback)."""
     _note_agent_failure(agent)
 
 

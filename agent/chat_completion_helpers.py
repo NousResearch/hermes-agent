@@ -32,7 +32,7 @@ from agent.error_classifier import (
     _extract_status_code)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.where_ran import note_unseen_failure
+from agent.where_ran import note_failed_attempt, note_unseen_failure
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
@@ -3590,6 +3590,8 @@ class _StreamingCall(StreamingWaitMonitor):
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
+            # Two failed requests (stream + probe) but only one error reaches the turn loop: note the other here.
+            note_failed_attempt(self.agent)
             probe_status = _extract_status_code(probe_err)
             if probe_status is not None and probe_status < 500:
                 # The provider's REAL validation error beats the opaque 5xx.
@@ -3647,10 +3649,11 @@ class _StreamingCall(StreamingWaitMonitor):
                 except Exception as e:
                     self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
                     self._close_managed_stream()
-                    if not note_unseen_failure(self.agent, self.result, self._handle_stream_error(e, _stream_attempt, _max_stream_retries)):
+                    _retry_here = self._handle_stream_error(e, _stream_attempt, _max_stream_retries)
+                    if _retry_here and self._route_switched_under_request():
+                        self.result["error"] = e  # propagates: the turn loop notes this attempt
                         return
-                    if self._route_switched_under_request():
-                        self.result["error"] = e
+                    if not note_unseen_failure(self.agent, self.result, _retry_here):
                         return
         except InterruptedError as e:
             # Fast pre-retry interrupt surfaces through the normal result channel.
@@ -3835,6 +3838,8 @@ class _StreamingCall(StreamingWaitMonitor):
             api_mode=getattr(self.agent, "api_mode", None))
         if _cls is not None and _cls.reason == FailoverReason.content_policy_blocked:
             _stub._content_filter_terminated = True
+            # A refused request the loop never sees as an error: noted on THIS route, before any fallback.
+            note_failed_attempt(self.agent)
         return _stub
 
     def run(self):

@@ -64,8 +64,15 @@ def evaluate_command(command: str, env_type: str = "local", mode: str | None = N
     ``mode`` answers for that ``approvals.mode`` instead of the configured one (``approvals compare``
     derives all three outcomes from one manual pass without a normalized trace). Pure composition of the runtime evaluators — no execution, prompt or persistence. The dict
     carries ``verdict``, ``exit_code``, ``rule``, ``detail`` and ``normalized_variants`` (the
-    de-obfuscated forms the detectors actually evaluated).
+    de-obfuscated forms the detectors actually evaluated). Its config reads are side-effect free: a
+    preview never initializes a cold profile or writes a config backup.
     """
+    from hermes_cli.config_store import without_config_backups
+    with without_config_backups():
+        return _evaluate(command, env_type, mode, trace)
+
+
+def _evaluate(command: str, env_type: str, mode: str | None, trace: bool) -> dict:
     from approval import gate as approval
     from approval import context as approval_context, floors as approval_floors
     from approval.detection import patterns as approval_detection
@@ -155,7 +162,7 @@ def evaluate_command(command: str, env_type: str = "local", mode: str | None = N
             detail="the hardline scan could not read the whole command: the runtime asks a human "
                    "once (no session/always scope; smart approval does not decide it) and refuses it "
                    "where no human can answer (cron, -q, unattended platforms)",
-        ), human_only=True, incomplete=True)
+        ), human_only=True, incomplete=bool(unread))
     verdict = result("ask-approval", rule=description,
                      detail=f"matches a dangerous-command pattern; the runtime would raise an interactive approval prompt (pattern key: {keys[0]!r})")
     if not approval.SMART_MANUAL_ONLY_DESCRIPTIONS.isdisjoint(keys):

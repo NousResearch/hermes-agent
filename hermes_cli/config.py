@@ -58,7 +58,7 @@ from hermes_cli.config_read_errors import (
     _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
-from hermes_cli.config_store import ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into
+from hermes_cli.config_store import _NO_BACKUPS, ConfigLayer, ConfigStore, OnReadError, _merge_user_config_into
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1979,7 +1979,7 @@ def _load_config_impl(
         pass
 
     with _CONFIG_LOCK:
-        if not explicit:
+        if not explicit and not _NO_BACKUPS.get():  # a side-effect-free read never initializes a cold home
             ensure_hermes_home()
         target_path = config_path if explicit else get_config_path()
         path_key = f"{target_path}\0ignored" if ignored else str(target_path)

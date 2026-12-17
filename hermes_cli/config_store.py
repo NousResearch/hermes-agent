@@ -33,7 +33,8 @@ _NO_BACKUPS = ContextVar("config_no_backups", default=False)
 
 @contextmanager
 def without_config_backups():
-    """Keep nested config reads side-effect free in credential previews, even on a cold cache."""
+    """Keep nested config reads side-effect free (no ``.good`` backup, no home initialization) in previews, even
+    on a cold cache or a cold profile."""
     token = _NO_BACKUPS.set(True)
     try:
         yield

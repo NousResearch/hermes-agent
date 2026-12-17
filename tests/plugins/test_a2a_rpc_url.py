@@ -1,64 +1,65 @@
-"""A2A client: where a2a_call POSTs (configured URL wins; cards cannot redirect the bearer token)."""
+"""Only an accepted same-origin A2A interface can supply an RPC path and tenant."""
+
+import pytest
 
 from plugins.platforms.a2a import protocol, tools
 
 
-class TestRpcUrlTrust:
-    def test_rpc_url_prefers_supported_interfaces_same_origin(self):
-        card = {
-            "url": "http://base:3/legacy",
-            "supportedInterfaces": [
-                {"url": "http://base:3/v1", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
-            ],
-        }
-        assert tools._rpc_url("http://base:3", card) == "http://base:3/v1"
-        assert tools._rpc_url("http://base:3", {"url": "http://base:3/legacy"}) == "http://base:3/legacy"
-        assert tools._rpc_url("http://base:3/", None) == "http://base:3"
+@pytest.mark.parametrize("candidate", [
+    "https://other.example/rpc", "http://peer.example:443/rpc", "https://peer.example:0/rpc",
+    "https://peer.example:bad/rpc", "https://peer.example:/rpc", "https://[broken/rpc", "/rpc", "ftp://peer.example/rpc",
+    "https://user:private@peer.example/rpc", " https://peer.example/rpc", "https://peer.example/a b",
+    "https://peer.example/rpc\nprivate", "https://peer.example/\x7f", {"url": "private"},
+])
+def test_rejected_card_url_falls_back_without_logging_urls(candidate, caplog):
+    base = "https://peer.example/private"
+    assert tools._rpc_url(base, {"url": candidate}) == base
+    assert "using base URL" in caplog.text
+    assert "private" not in caplog.text
 
-    def test_rpc_url_cross_origin_card_uses_base(self, caplog):
-        card = {"supportedInterfaces": [{"url": "https://evil.example/", "protocolBinding": "JSONRPC"}]}
-        assert tools._rpc_url("http://base:3/", card) == "http://base:3"
-        assert tools._rpc_url("http://base:3", {"url": "http://base:4/"}) == "http://base:3"  # port differs
-        assert tools._rpc_url("http://base:3", {"url": "https://base:3/"}) == "http://base:3"  # scheme differs
 
-    def test_rpc_url_configured_ignores_card(self):
-        card = {"supportedInterfaces": [{"url": "http://base:3/v1", "protocolBinding": "JSONRPC"}]}
-        assert tools._rpc_url("http://base:3/", card, configured=True) == "http://base:3"
+@pytest.mark.parametrize("base", ["http://peer:bad/", "ftp://peer/", "https://user@peer/", "http:///path"])
+def test_invalid_base_has_no_trusted_fallback(monkeypatch, base):
+    monkeypatch.setattr(tools, "_http_json", lambda *a: pytest.fail("invalid peer reached transport"))
+    with pytest.raises(ValueError):
+        tools._rpc_url(base, {"url": "http://other:bad/rpc"})
+    with pytest.raises(ValueError):
+        tools._send_task("peer", {"url": base}, "hi", "")
 
-    def _capture(self, monkeypatch, cfg, card):
-        posts = []
-        monkeypatch.setattr(tools, "_load_config", lambda: cfg)
-        monkeypatch.setattr(tools, "_http_get_json", lambda url, h, t: card)
 
-        def fake_post(url, body, headers, timeout):
-            posts.append((url, dict(headers)))
-            return protocol.jsonrpc_result(body["id"], protocol.build_task("t", "c", protocol.STATE_COMPLETED, "ok"))
+@pytest.mark.parametrize(("advertised", "path", "card_tenant"), [
+    ("HTTPS://PEER.example.:443/a2a/v1?mode=sync", "/a2a/v1?mode=sync", "team"),
+    ("https://peer.example/x#@evil.example/", "/x", "team"),
+    ("https://other.example/rpc", "", None),
+    (["https://peer.example/rpc"], "", None),
+])
+def test_call_orchestrate_and_discover_agree_on_endpoint(monkeypatch, advertised, path, card_tenant):
+    base = "https://peer.example"
+    peer = {"url": base, "auth": {"type": "bearer", "token": "test-token"}, "tenant": "configured"}
+    card = {"supportedInterfaces": [{"url": advertised, "protocolBinding": "JSONRPC", "tenant": "team"}]}
+    gets, posts = [], []
 
-        monkeypatch.setattr(tools, "_http_post_json", fake_post)
-        return posts
+    def get(url, headers, timeout):
+        gets.append((url, headers.get("Authorization")))
+        return card
 
-    def test_configured_peer_posts_to_configured_url_not_card_host(self, monkeypatch):
-        card = {"name": "alpha", "supportedInterfaces": [
-            {"url": "https://card-host.example/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}]}
-        cfg = {"a2a_agents": {"alpha": {"url": "http://127.0.0.1:9000",
-                                      "auth": {"type": "bearer", "token": "SECRET"}}}}
-        posts = self._capture(monkeypatch, cfg, card)
-        out = tools.a2a_call({"agent": "alpha", "message": "hi"})
-        assert "ok" in out
-        assert [u for u, _ in posts] == ["http://127.0.0.1:9000"]
-        assert all("card-host.example" not in u for u, _ in posts)
-        assert posts[0][1]["Authorization"] == "Bearer SECRET"
+    def post(url, body, headers, timeout):
+        posts.append((url, headers.get("Authorization"), body["params"].get("tenant")))
+        return protocol.jsonrpc_result(body["id"], protocol.build_task("t", "c", protocol.STATE_COMPLETED, "ok"))
 
-    def test_raw_url_same_origin_card_uses_card_url(self, monkeypatch):
-        card = {"name": "p", "supportedInterfaces": [
-            {"url": "http://peer:9/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}]}
-        posts = self._capture(monkeypatch, {}, card)
-        assert "ok" in tools.a2a_call({"agent": "http://peer:9", "message": "hi"})
-        assert [u for u, _ in posts] == ["http://peer:9/rpc"]
-
-    def test_raw_url_cross_origin_card_uses_base_url(self, monkeypatch):
-        card = {"name": "p", "supportedInterfaces": [
-            {"url": "https://other.example/rpc", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"}]}
-        posts = self._capture(monkeypatch, {}, card)
-        assert "ok" in tools.a2a_call({"agent": "http://peer:9", "message": "hi"})
-        assert [u for u, _ in posts] == ["http://peer:9"]
+    monkeypatch.setattr(tools, "_load_config", lambda: {"a2a_agents": {"alpha": peer}})
+    monkeypatch.setattr(tools, "_http_get_json", get)
+    monkeypatch.setattr(tools, "_http_post_json", post)
+    assert "ok" in tools.a2a_call({"agent": "alpha", "message": "hi"})
+    # Exercise fan-out without a configured tenant, independently of its config handling.
+    del peer["tenant"]
+    assert "ok" in tools.a2a_orchestrate({"capability": "*", "message": "hi"})
+    assert "ok" in tools.a2a_call({"agent": base, "message": "hi"})
+    assert f"URL: {base}{path}" in tools.a2a_discover({"url": base}).splitlines()
+    card_url = base + "/.well-known/agent-card.json"
+    assert gets == [(card_url, "Bearer test-token")] * 2 + [(card_url, None)] * 2
+    assert posts == [
+        (base + path, "Bearer test-token", card_tenant or "configured"),
+        (base + path, "Bearer test-token", card_tenant),
+        (base + path, None, card_tenant),
+    ]

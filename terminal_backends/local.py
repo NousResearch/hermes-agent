@@ -338,8 +338,9 @@ def _filter_secret_env(
     except Exception:
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
-    # Plugin secrets drop like provider keys, but env_passthrough may still register them.
-    registered = _per_call_secret_env() | plugin_secret_env()
+    registered = _per_call_secret_env()
+    # Exact names only (no numbered siblings); unlike provider keys, env_passthrough may register them.
+    plugin_secrets = plugin_secret_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -356,7 +357,8 @@ def _filter_secret_env(
         if _is_always_strip(key) and not first_party:
             continue
         passthrough = is_env_passthrough(key)
-        if _is_provider_env_blocklisted(key, registered) and not (passthrough or first_party):
+        if ((_is_provider_env_blocklisted(key, registered) or key.upper() in plugin_secrets)
+                and not (passthrough or first_party)):
             continue
         if passthrough and not first_party:
             value = resolve_passthrough_value(key, value)
@@ -1512,8 +1514,8 @@ class LocalEnvironment(BaseEnvironment):
         # suffix too (``_filter_secret_env``, ``_is_provider_env_blocklisted``), so every such
         # spelling the env or the captured shell state holds is excluded: a login profile may
         # export its own spelling.
-        registered = _home_declared_key_env() | _bootstrap_token_env_now() | plugin_secret_env()
-        folded = _plugin_terminal_env_strip_folded() | registered
+        registered = _home_declared_key_env() | _bootstrap_token_env_now()
+        folded = _plugin_terminal_env_strip_folded() | registered | plugin_secret_env()
         live = {n for n in self._captured_env_names()
                 if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
         declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))

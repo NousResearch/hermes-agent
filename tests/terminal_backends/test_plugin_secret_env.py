@@ -21,9 +21,9 @@ VALUE = "tok-TEST-plugin-value"
 KEPT_VALUE = "kept-value"
 # Names the manifest below declares, spelled out independently of the code that derives them.
 PLUGIN_SECRETS = ["EXAMPLE_PLUGIN_API_KEY", "PROBE_CUSTOM_TOKEN", "PROBE_REQUIRED_SECRET"]
-# Not secrets the plugin declares: a plain setting's name, an unmarked requires_env entry, an
-# operator variable.
-KEPT = ["EXAMPLE_PLUGIN_REGION", "PROBE_PLAIN_ENV", "OPERATOR_PLAIN_VAR"]
+# Not secrets the plugin declares: a plain setting's name (also one shaped like a numbered sibling
+# of a secret's), an unmarked requires_env entry, an operator variable.
+KEPT = ["EXAMPLE_PLUGIN_REGION", "EXAMPLE_PLUGIN_API_KEY_2", "PROBE_PLAIN_ENV", "OPERATOR_PLAIN_VAR"]
 
 MANIFEST = (
     "name: example-plugin\nversion: 0.0.1\ndescription: test\n"
@@ -34,6 +34,7 @@ MANIFEST = (
     "  api_key: {type: secret}\n"
     "  token: {type: secret, env: PROBE_CUSTOM_TOKEN}\n"
     "  region: {type: str, default: eu}\n"
+    "  api_key_2: {type: str}\n"
 )
 
 
@@ -49,10 +50,10 @@ def isolated_home(_isolated_child_env, monkeypatch):  # health: allow F811 -- py
     return _isolated_child_env
 
 
-def _install_plugin(home: Path) -> None:
+def _install_plugin(home: Path, manifest_name: str = "plugin.yaml") -> None:
     plugin = home / "plugins" / "example-plugin"
     plugin.mkdir(parents=True, exist_ok=True)
-    (plugin / "plugin.yaml").write_text(MANIFEST, encoding="utf-8")
+    (plugin / manifest_name).write_text(MANIFEST, encoding="utf-8")
     (plugin / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
 
 
@@ -68,9 +69,10 @@ def test_foreground_command_does_not_see_plugin_secrets(isolated_home):
         env.cleanup()
 
 
-def test_background_and_script_children_do_not_see_plugin_secrets(isolated_home):
+@pytest.mark.parametrize("manifest_name", ["plugin.yaml", "plugin.yml"])
+def test_background_and_script_children_do_not_see_plugin_secrets(isolated_home, manifest_name):
     """``_sanitize_subprocess_env`` builds background/PTY commands and cron/user script envs."""
-    _install_plugin(isolated_home / "hermes")
+    _install_plugin(isolated_home / "hermes", manifest_name)
     before = dict(os.environ)
     assert observe_child(local._sanitize_subprocess_env(dict(os.environ)), PLUGIN_SECRETS + KEPT) == EXPECTED
     assert dict(os.environ) == before

@@ -10,7 +10,7 @@ from pathlib import Path
 
 from hermes_cli.config import _platform_manifest_env_entries
 from hermes_cli.plugins_discovery import scan_directory
-from hermes_cli.plugins_settings.fields import _field_type, _manifest_config_schema, secret_env_name
+from hermes_cli.plugins_settings.fields import _field_type, secret_env_name
 from hermes_constants import get_hermes_home, hermes_home_key
 from utils.files import file_signature
 
@@ -21,9 +21,8 @@ _HOME_CACHE: dict[str, tuple] = {}
 def _manifest_secret_names(manifests) -> frozenset:
     names: set[str] = set()
     for manifest in manifests:
-        schema = _manifest_config_schema(Path(manifest.path) if manifest.path else None)
         names.update(secret_env_name(manifest.key or manifest.name, key, spec)
-                     for key, spec in schema.items() if _field_type(spec) == "secret")
+                     for key, spec in manifest.config_schema.items() if _field_type(spec) == "secret")
         if manifest.kind != "platform":
             names.update(name for name, _shaped, meta in _platform_manifest_env_entries(
                 {"requires_env": manifest.requires_env}, optional=False) if meta.get("password") or meta.get("secret"))

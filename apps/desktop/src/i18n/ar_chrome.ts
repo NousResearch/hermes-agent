@@ -432,6 +432,9 @@ export const arChrome = {
       poolLimited: (limited: number, total: number) => `${limited}/${total} من الحسابات محدودة`,
       poolAccount: (number: number) => `الحساب ${number}`,
       poolUnknown: 'بيانات الاستخدام غير متاحة',
+      sessionExpired: 'انتهت صلاحية الجلسة',
+      sessionExpiredDetail: 'انتهت صلاحية جلستك. أعِد الاتصال للمتابعة.',
+      signInExpired: (provider: string) => (provider ? `انتهت صلاحية تسجيل الدخول إلى ${provider}` : 'انتهت صلاحية تسجيل الدخول'),
       poolUnavailable: 'سجّل الدخول مجددًا',
       usageTip: (provider: string) => `${provider} يقترب من حد الاستخدام.`,
       usageWindow: (label: string, percent: number, time: null | string) =>
@@ -450,6 +453,7 @@ export const arChrome = {
       medium: 'متوسط',
       high: 'عالٍ',
       max: 'أقصى',
+      persistent: 'مستمر',
       sendsOnRoute: (level: string) => `يُرسل ${level} على هذا المسار`,
       updateFailed: 'فشل تحديث خيار النموذج',
       fastFailed: 'فشل تحديث الوضع السريع',
@@ -477,6 +481,7 @@ export const arChrome = {
       machineStatus: (machine, status) => `حالة ${machine}: ${status}`,
 
       address: 'العنوان',
+      cloudMachine: 'جهاز Hermes Cloud',
       deviceActions: device => `تفاصيل الجهاز وإجراءاته: ${device}`,
       expandAgentsFor: device => `توسيع وكلاء ${device}`,
       collapseAgentsFor: device => `طي وكلاء ${device}`,

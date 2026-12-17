@@ -20,7 +20,9 @@ from typing import Optional
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from pathlib import Path
 from typing import Optional
+from hermes_cli.profile_env import is_process_home
 from hermes_cli.pty_session import PtySessionRegistry
+from hermes_constants import apply_subprocess_home_env
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -524,11 +526,20 @@ def _resolve_chat_argv(
 
     argv, cwd = _make_tui_argv(PROJECT_ROOT / "ui-tui", tui_dev=False)
     # Secrets kept — the spawned agent needs provider creds.  An explicit profile
-    # scope overrides HERMES_HOME before config is bridged into the env.
-    from terminal_backends.local import build_subprocess_env
+    # scope overrides HERMES_HOME before config is bridged into the env.  A chat for
+    # another profile is Hermes for that profile and loads its own .env and sources:
+    # it gets none of the launch profile's residue or credentials, and HOME and scratch
+    # follow that profile's.  Bridged terminal settings are settled below, by the launch config's ownership.
+    from terminal_backends.local import build_subprocess_env, hermes_subprocess_env, strip_launch_profile_env
     env = build_subprocess_env(scrub_secrets=False, inherit_profile_home=True)
+    foreign = profile_dir is not None and not is_process_home(profile_dir)
+    if foreign:
+        env = hermes_subprocess_env(
+            base_env=strip_launch_profile_env(env, profile_dir, routed=True, bridged_terminal=False))
     if profile_dir is not None:
         env["HERMES_HOME"] = str(profile_dir)
+    if foreign:
+        apply_subprocess_home_env(env)
     try:
         from hermes_cli.config import (
             apply_terminal_config_to_env, read_raw_config, terminal_config_owned_env_vars)
@@ -541,6 +552,8 @@ def _resolve_chat_argv(
                 env.pop(env_var, None)
             with _config_profile_scope(requested):
                 apply_terminal_config_to_env(env=env)
+                if foreign:  # HOME follows that profile's home and its home mode
+                    apply_subprocess_home_env(env)
         else:
             apply_terminal_config_to_env(env=env)
     except Exception:

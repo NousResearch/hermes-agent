@@ -309,6 +309,7 @@ class CanonicalReplaceQueuedParams(CanonicalSessionParams):
     admission_id: str
     submission_id: str
     text: str
+    surface: Literal['desktop', 'tui', 'cli'] | None = None
     attachments: list[CanonicalAttachment] | None = None
     display_kind: Literal['hidden'] | None = None
     title_preview: str | None = None

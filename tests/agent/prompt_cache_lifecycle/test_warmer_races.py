@@ -95,6 +95,22 @@ def _armed(tmp_path, client, sid="s1", *, expect=None):
     return agent, warmer, run, db
 
 
+def _reaches(event, thread):
+    """True once ``thread`` got to the point that sets ``event``; False as soon as it ended without getting there.
+
+    The real send path runs first. The watchdog catches stuck workers even outside the repository runner;
+    the event, not elapsed time, establishes the ordering under test."""
+    from time import monotonic
+
+    deadline = monotonic() + 60
+    while not event.wait(0.05):
+        if not thread.is_alive():
+            return event.is_set()
+        if monotonic() >= deadline and not event.is_set():
+            raise AssertionError(f"{thread.name} still alive but never reached the race point after 60s")
+    return True
+
+
 def _compact(agent):
     from persistence.conversation.messages import NewMessage
     agent._session_db.messages.compact(agent.session_id, [NewMessage.from_live({"role": "user", "content": "NEW COMPACTED PREFIX"})])
@@ -116,7 +132,7 @@ def test_a_refresh_of_a_compacted_prefix_never_certifies_the_new_one(tmp_path, w
             srv.release.clear()
             worker = threading.Thread(target=warmer._refresh, args=(run,))
             worker.start()
-            assert srv.entered.wait(5)
+            assert _reaches(srv.entered, worker)
             _compact(agent)
             srv.release.set()
             worker.join(10)
@@ -150,7 +166,7 @@ def test_a_cancel_that_returned_admits_no_later_request(tmp_path):
 
         worker = threading.Thread(target=timer_thread)
         worker.start()
-        assert paused.wait(5)
+        assert _reaches(paused, worker)
         warmer.cancel("agent run settled")
         assert warmer.status["state"] == "inactive"
         resume.set()
@@ -171,7 +187,7 @@ def test_a_refresh_from_before_a_reset_stays_out_of_the_new_sessions_totals(tmp_
         srv.release.clear()
         worker = threading.Thread(target=warmer._refresh, args=(run,))
         worker.start()
-        assert srv.entered.wait(5)
+        assert _reaches(srv.entered, worker)
         warmer.cancel("agent run settled")
         agent.session_id = "new"
         from tests.fixtures.storage_seed import seed_session
@@ -246,23 +262,30 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
         paused, resume, reached, inside = (threading.Event() for _ in range(4))
         order: list[str] = []
 
+        # Each tracer returns itself only for the frame it watches; line-tracing the whole send path (config parse,
+        # SDK, httpx) made the worker ~4x slower for nothing.
+        add_code = pcw.PromptCacheWarmer._add_to_session_totals.__code__
+
         def worker_trace(frame, event, arg):  # a scheduler pause only: no return value or branch is patched
-            if frame.f_code is pcw.PromptCacheWarmer._add_to_session_totals.__code__:
-                if event == "call":
-                    paused.set()
-                    assert resume.wait(10)
-                elif event == "return":
-                    order.append("add")
+            if frame.f_code is not add_code:
+                return None
+            if event == "call":
+                paused.set()
+                assert resume.wait(10)
+            elif event == "return":
+                order.append("add")
             return worker_trace
 
+        lock_code, reset_code = pcw.session_totals_lock.__code__, AIAgent.reset_session_state.__code__
+
         def reset_trace(frame, event, arg):
-            if frame.f_code is pcw.session_totals_lock.__code__ and event == "return":
+            if frame.f_code is lock_code and event == "return":
                 reached.set()  # the reset holds the lock object and is entering it
-            elif frame.f_code is AIAgent.reset_session_state.__code__ and event == "line" and reached.is_set():
+            elif frame.f_code is reset_code and event == "line" and reached.is_set():
                 if not inside.is_set():  # the first statement past the ``with``: the lock was acquired
                     order.append("reset")
                     inside.set()
-            return reset_trace
+            return reset_trace if frame.f_code in (lock_code, reset_code) else None
 
         def traced(target, trace, *args):
             sys.settrace(trace)
@@ -273,10 +296,11 @@ def test_a_reset_never_lands_between_the_epoch_check_and_the_add(tmp_path):
 
         worker = threading.Thread(target=traced, args=(warmer._refresh, worker_trace, run))
         worker.start()
-        assert paused.wait(5)
+        assert _reaches(paused, worker), "the refresh ended without adding its reply to the session totals"
         reset = threading.Thread(target=traced, args=(AIAgent.reset_session_state, reset_trace, agent))
         reset.start()
-        assert reached.wait(5)  # the reset reached the contested lock while the add is paused inside it
+        # the reset reached the contested lock while the add is paused inside it
+        assert _reaches(reached, reset), "the reset ended without taking the session-totals lock"
         # Without the shared lock the reset's body runs now; with it, it cannot until the add returns.
         assert not inside.wait(2.0)
         resume.set()
@@ -355,7 +379,7 @@ def test_a_keep_alive_awaiting_its_reply_keeps_the_entry_warm_for_the_tier_and_t
             worker = threading.Thread(target=warmer._refresh, args=(run,))
             worker.start()
             try:
-                assert server.entered.wait(5)
+                assert _reaches(server.entered, worker)
                 now[0] = t0 + 301
                 assert not maybe_upgrade_cache_tier(agent)
                 assert run_proactive_prune(agent, history, 120_000, None) is history
@@ -399,11 +423,11 @@ def test_the_tier_check_never_reads_the_old_clock_and_a_cleared_in_flight_mark(t
             worker = threading.Thread(target=warmer._refresh, args=(run,))
             worker.start()
             try:
-                assert server.entered.wait(5)
+                assert _reaches(server.entered, worker)
                 now[0] = t0 + 301
                 user = threading.Thread(target=user_turn)
                 user.start()
-                assert paused.wait(5)  # the turn is past its clock read
+                assert _reaches(paused, user)  # the turn is past its clock read
                 server.release.set()
                 worker.join(10)
                 assert not worker.is_alive() and cache_certainly_warm(cache_window(agent))
@@ -505,7 +529,7 @@ def test_a_keep_alive_reply_landing_after_its_requests_own_reply_still_renews_th
             now[0] = t0 + 250
             worker = threading.Thread(target=warmer._refresh, args=(run,))
             worker.start()
-            assert server.entered.wait(5)
+            assert _reaches(server.entered, worker)
             now[0] = t0 + 255  # the request's own reply lands while the keep-alive is on the wire
             usage = SimpleNamespace(input_tokens=0, output_tokens=9_000, cache_read_input_tokens=_READ,
                                     cache_creation_input_tokens=400)
@@ -581,7 +605,7 @@ def test_a_late_keep_alive_reply_never_rewinds_a_newer_requests_fold(tmp_path, m
             now[0] = t0 + 250
             worker = threading.Thread(target=warmer._refresh, args=(run,))
             worker.start()
-            assert server.entered.wait(5)
+            assert _reaches(server.entered, worker)
             now[0] = t0 + 255
             fold(agent)
             warmer.cancel("the reply replaced the run")

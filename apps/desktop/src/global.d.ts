@@ -514,6 +514,10 @@ declare global {
       gatewayService?: GatewayServiceBridge
       setDisableF12?: (blocked: boolean) => void
       setF12ShortcutActive?: (active: boolean) => void
+      /** Tell main whether this window's archive undo should claim ⌘Z. */
+      setArchiveUndoShortcutActive?: (active: boolean) => void
+      /** macOS Edit → Undo (tagged `menu`) and the claimed ⌘Z: run the archive restore. */
+      onUndoShortcut?: (callback: (source?: 'menu') => void) => () => void
       onF12Shortcut?: (
         callback: (input: {
           alt?: boolean
@@ -587,6 +591,13 @@ declare global {
         onChanged: (callback: (payload: { level: number; percent: number }) => void) => () => void
       }
       revealLogs: () => Promise<{ ok: boolean; path: string; error?: string }>
+      /** One-shot: what Hermes recovered from since the renderer last asked (renderer reload, unclean last quit). */
+      takeCrashRecoveryNotices?: () => Promise<
+        Array<
+          | { kind: 'renderer-recovered'; reason: string; at: number }
+          | { kind: 'previous-run-unclean'; startedAt: number | null; version: string | null }
+        >
+      >
       getRecentLogs: () => Promise<{ path: string; lines: string[] }>
       /** Persist a renderer error-boundary catch to desktop.log (fire-and-forget). */
       reportRendererError?: (report: {
@@ -1452,6 +1463,7 @@ export interface DesktopRegistryConnection {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
   tokenSet: boolean
   tokenPreview: null | string
   // Names of the stored extra gateway headers (Cloudflare Access etc.);
@@ -1509,6 +1521,7 @@ export interface DesktopRegistryConnectionInput {
   keyPath?: string
   remoteHermesPath?: string
   remoteProfile?: string
+  agentExec?: boolean
 }
 
 // One agent in the union roster: a profile on a registered source, with the

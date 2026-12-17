@@ -631,6 +631,10 @@ def _ensure_session_db_row(session: dict) -> bool:
                 # backfill ran stayed NULL forever: profile-keyed matching then drops them from the sidebar
                 # and deep links can't resolve them (#99222).
                 profile_name=profile_name_for_home(profile_home) or _current_profile_name()))
+            # The first prompt and teammate tools check persisted ownership, not the draft hint.
+            # Use the same title claim as session.title; a duplicate must not authorize this chat.
+            if session.get("pending_title") == "Bot Chat" and not session.get("parent_session_id"):
+                _title_read(session, persistence, key)  # ty: ignore[unresolved-reference]  # bound by method_ctx
             # Born hidden (session.create hidden=true, or set_hidden before the row existed): apply the deferred intent.
             if session.get("pending_hidden"):
                 try:

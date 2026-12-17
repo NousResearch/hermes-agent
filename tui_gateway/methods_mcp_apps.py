@@ -46,7 +46,7 @@ def _app_rpc(rid, params, model, body):
             reset_current_session_key(token)
     except _Refusal as refusal:
         return _err(rid, *refusal.args)
-    except Exception as exc:  # health: allow BLE001 -- the RPC boundary answers every failure; the log keeps only its type
+    except (OSError, RuntimeError, ValueError, KeyError, TimeoutError) as exc:
         logger.warning("mcp.app request failed (%s)", type(exc).__name__)
         return _err(rid, 5034, "MCP App request failed")
 

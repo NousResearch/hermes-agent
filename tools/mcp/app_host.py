@@ -51,10 +51,9 @@ def capture_raw(result: Any) -> None:
 
 
 def client_extensions() -> dict:
-    """``ClientSession(extensions=...)``: Hermes hosts ``text/html;profile=mcp-app`` views."""
-    from mcp.server.apps import APP_MIME_TYPE, EXTENSION_ID  # health: allow PLC0415 -- the SDK stays lazy off CLI startup
-
-    return {EXTENSION_ID: {"mimeTypes": [APP_MIME_TYPE]}}
+    """``ClientSession(extensions=...)``: Hermes hosts ``text/html;profile=mcp-app`` views (the SDK's
+    ``mcp.server.apps`` constants, spelled out so this module stays importable without the SDK)."""
+    return {"io.modelcontextprotocol/ui": {"mimeTypes": ["text/html;profile=mcp-app"]}}
 
 
 def tool_ui(tool: Any) -> Optional[dict]:

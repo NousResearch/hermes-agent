@@ -2,6 +2,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as ApiClient from '@/api/client'
 import { StoredSessionViewProvider } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
@@ -15,10 +16,18 @@ import { $sessionStates } from '@/store/session-states'
 // re-downloading, a remote-backend file keeps the gateway-backed actions, and a
 // missing path reports instead of fabricating a preview tab.
 
-const { isDesktopFsRemoteMode, notifyError, openPreview } = vi.hoisted(() => ({
+const { isDesktopFsRemoteMode, notifyError, openPreview, sessionFileOwnerScope } = vi.hoisted(() => ({
   isDesktopFsRemoteMode: vi.fn(() => false),
   notifyError: vi.fn(),
-  openPreview: vi.fn()
+  openPreview: vi.fn(),
+  sessionFileOwnerScope: vi.fn<(id: string) => { connectionId?: string; profile: string } | null>(() => ({
+    profile: 'default'
+  }))
+}))
+
+vi.mock('@/api/client', async importOriginal => ({
+  ...(await importOriginal<typeof ApiClient>()),
+  sessionFileOwnerScope
 }))
 
 vi.mock('@/lib/desktop-fs', () => ({
@@ -53,14 +62,16 @@ function fileTarget(path: string, previewKind = 'text') {
 function mountDesktopStub(normalizePreviewTarget: (target: string, baseDir?: string) => unknown) {
   const openDir = vi.fn(async () => ({ ok: true }))
   const revealPath = vi.fn(async () => true)
+  const saveGatewayFile = vi.fn(async () => ({ saved: true }))
 
   window.hermesDesktop = {
     normalizePreviewTarget: vi.fn(normalizePreviewTarget),
     openDir,
-    revealPath
+    revealPath,
+    saveGatewayFile
   } as never
 
-  return { openDir, revealPath }
+  return { openDir, revealPath, saveGatewayFile }
 }
 
 async function buttons() {
@@ -71,6 +82,7 @@ describe('PreviewAttachment local target classification (#101683)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     isDesktopFsRemoteMode.mockReturnValue(false)
+    sessionFileOwnerScope.mockReturnValue({ profile: 'default' })
   })
 
   afterEach(() => {
@@ -179,6 +191,76 @@ describe('PreviewAttachment local target classification (#101683)', () => {
       $sessionStates.set({})
       setSelectedStoredSessionId(null)
     }
+  })
+
+  it("never stats another connection's chat files on this disk and downloads from that connection", async () => {
+    const { saveGatewayFile } = mountDesktopStub(() => fileTarget('/repo/b/src/app.ts'))
+    sessionFileOwnerScope.mockReturnValue({ connectionId: 'homelab', profile: 'coder' })
+    $sessionStates.set({ 'rt-b': { cwd: '/repo/b', storedSessionId: 'chat-b' } as ClientSessionState })
+
+    try {
+      render(
+        <StoredSessionViewProvider storedSessionId="chat-b">
+          <PreviewAttachment target="src/app.ts" />
+        </StoredSessionViewProvider>
+      )
+
+      expect(await buttons()).toEqual(['Download', 'Open preview'])
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Download' }))
+        fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+      })
+
+      expect(window.hermesDesktop!.normalizePreviewTarget).not.toHaveBeenCalled()
+      expect(saveGatewayFile).toHaveBeenCalledWith(
+        expect.objectContaining({ connectionId: 'homelab', profile: 'coder', sessionId: 'chat-b' })
+      )
+      expect(vi.mocked(openPreview).mock.calls[0]!.slice(0, 3)).toEqual([
+        expect.objectContaining({ path: '/repo/b/src/app.ts' }),
+        'chat-b',
+        'rt-b'
+      ])
+    } finally {
+      $sessionStates.set({})
+    }
+  })
+
+  it("acts nowhere for a chat whose backend is unknown instead of using the window's", async () => {
+    const { saveGatewayFile } = mountDesktopStub(() => fileTarget('/srv/report.md'))
+    sessionFileOwnerScope.mockReturnValue(null)
+
+    render(
+      <StoredSessionViewProvider storedSessionId="chat-x">
+        <PreviewAttachment target="/srv/report.md" />
+      </StoredSessionViewProvider>
+    )
+
+    await act(async () => {
+      fireEvent.click(await screen.findByRole('button', { name: 'Download' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Open preview' }))
+    })
+
+    expect(window.hermesDesktop!.normalizePreviewTarget).not.toHaveBeenCalled()
+    expect(saveGatewayFile).not.toHaveBeenCalled()
+    expect(openPreview).not.toHaveBeenCalled()
+    expect(notifyError).toHaveBeenCalledTimes(2)
+  })
+
+  it("reports a relative path with no chat folder instead of resolving it against the app's", async () => {
+    mountDesktopStub(() => fileTarget('/opt/app/src/app.ts'))
+
+    render(<PreviewAttachment target="src/app.ts" />)
+
+    const preview = await screen.findByRole('button', { name: 'Preview unavailable' })
+
+    await act(async () => {
+      fireEvent.click(preview)
+    })
+
+    expect(window.hermesDesktop!.normalizePreviewTarget).not.toHaveBeenCalled()
+    expect(openPreview).not.toHaveBeenCalled()
+    expect(notifyError).toHaveBeenCalled()
   })
 
   it('reports a missing path instead of opening a broken preview tab', async () => {

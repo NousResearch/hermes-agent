@@ -14,6 +14,10 @@ Pins are persisted per profile and per session (``<home>/connectors/app_account_
 survive a restart; compression moves them to the continuation id and leaves a forward behind; a
 delegated child (:func:`delegated_from`) is held to the choices of the conversation that spawned it.
 A new conversation has a new id and starts with none; ``@app:<slug>/*`` drops one explicitly.
+
+A record that exists but cannot be read or validated never counts as "no choice": every reader
+refuses (:class:`PinStoreError`) until the record is fixed or deleted, because running unpinned is the
+silent account switch this module exists to prevent.
 """
 
 from __future__ import annotations
@@ -35,11 +39,11 @@ from typing import Any, Callable, Iterator, Optional
 from gateway.session_context import get_session_env
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 from tools.connectors.gateway.merge import partition_calls
-from utils.files import atomic_json_write, read_json_or_empty
+from utils.files import atomic_json_write
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["AppPin", "PinProposal", "carry", "check_call", "clear", "commit", "completion_items", "delegated_from",
+__all__ = ["AppPin", "PinProposal", "PinStoreError", "carry", "check_call", "clear", "commit", "completion_items", "delegated_from",
            "pin_tool_args", "pins_for", "propose", "resolve_mention", "unpin_slug"]
 
 # ``slug/alias`` plus an optional ``:<connection_id>.<stamp>`` the composer completion appends.
@@ -65,6 +69,16 @@ _LIVE_SECONDS = 24 * 3600
 # chose in the conversation that delegated it still binds its calls.
 _DELEGATED_FROM: ContextVar[tuple[tuple[str, str], ...]] = ContextVar("app_pin_delegated_from",
                                                                                      default=())
+# (profile home, session id) -> number of delegated children in this process still reading that
+# conversation's choices. Compression forwards such a conversation even before it has a record, so a
+# choice the user makes after the rotation still reaches a child that holds the old id.
+_RUNNING: dict[tuple[str, str], int] = {}
+# Records that must refuse because carrying a choice into them failed (unreadable source, failed write).
+_UNSAFE: set[Path] = set()
+
+
+class PinStoreError(Exception):
+    """A session's account-choice record exists but cannot be read or trusted."""
 
 
 def _profile() -> str:
@@ -83,17 +97,50 @@ def _record_path(session_id: str, home: Optional[str] = None) -> Path:
     return _store(home) / f"{name}.json"
 
 
+def _valid(record: Any) -> bool:
+    if not isinstance(record, dict) or "unreadable" in record:
+        return False
+    if "forward" in record and not (isinstance(record["forward"], str) and record["forward"]):
+        return False
+    pins = record.get("pins", {})
+    return isinstance(pins, dict) and all(
+        isinstance(slug, str) and isinstance(row, dict) and all(isinstance(row.get(k), str) and row[k]
+                                                                for k in ("alias", "connection_id"))
+        and isinstance(row.get("updated_at", ""), str) for slug, row in pins.items())
+
+
+def _load(path: Path) -> dict[str, Any]:
+    """The record at *path*; ``{}`` only when there is none. Raises :class:`PinStoreError` otherwise."""
+    if path in _UNSAFE:
+        raise PinStoreError(f"the account choices carried into {path.name} could not be saved")
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return {}
+    except OSError as exc:
+        raise PinStoreError(f"cannot read {path}: {exc.strerror or exc}") from exc
+    try:
+        record = json.loads(text)
+    except ValueError as exc:
+        raise PinStoreError(f"{path} is not valid JSON") from exc
+    if not _valid(record):
+        raise PinStoreError(f"{path} is not a valid account-choice record")
+    return record
+
+
 def _read(session_id: str, home: Optional[str] = None) -> tuple[str, dict[str, Any]]:
     """``(live session id, record)``, following compression forwards (old id -> continuation id)."""
+    if not session_id:
+        return session_id, {}
     seen = set()
-    while session_id and session_id not in seen:
+    while session_id not in seen:
         seen.add(session_id)
-        record = read_json_or_empty(_record_path(session_id, home))
+        record = _load(_record_path(session_id, home))
         forward = record.get("forward")
-        if not isinstance(forward, str) or not forward:
+        if not forward:
             return session_id, record
         session_id = forward
-    return session_id, {}
+    raise PinStoreError(f"the account-choice forwards for {session_id} form a loop")
 
 
 def _write(session_id: str, record: dict[str, Any], home: Optional[str] = None) -> None:
@@ -109,12 +156,8 @@ def _decode(record: dict[str, Any]) -> dict[str, AppPin]:
     pins = record.get("pins")
     if not isinstance(pins, dict):
         return {}
-    out = {}
-    for slug, row in pins.items():
-        if isinstance(row, dict):
-            out[slug] = AppPin(slug, str(row.get("alias") or ""), str(row.get("connection_id") or ""),
-                               str(row.get("updated_at") or ""))
-    return out
+    return {slug: AppPin(slug, row["alias"], row["connection_id"], row.get("updated_at") or "")
+            for slug, row in pins.items()}
 
 
 def unpin_slug(target: str) -> Optional[str]:
@@ -186,6 +229,12 @@ def propose(session_id: str, targets: list[str],
     Naming two different accounts for one app, or an account and ``<app>/*``, is refused as a whole:
     which one the user meant cannot be guessed."""
     chosen: dict[str, tuple[str, str, Optional[AppPin]]] = {}  # lowered slug -> (as typed, slug, pin or None=unpin)
+    if targets and session_id:
+        try:
+            _read(session_id)
+        except PinStoreError as exc:  # commit could not apply the choice without losing the others
+            logger.warning("refusing @app: choices: %s", exc)
+            return None, f"this conversation's saved account choices cannot be read ({exc}); nothing was sent"
     for target in targets:
         pin: Optional[AppPin] = None
         if not (slug := unpin_slug(target) or ""):
@@ -202,7 +251,8 @@ def propose(session_id: str, targets: list[str],
 
 
 def commit(proposal: Optional[PinProposal]) -> None:
-    """Apply a proposal's pins and unpins together, under the profile it was resolved in."""
+    """Apply a proposal's pins and unpins together, under the profile it was resolved in. Raises
+    :class:`PinStoreError` rather than overwrite a record it cannot read."""
     if proposal is None:
         return
     with _lock:
@@ -226,13 +276,18 @@ def pins_for(session_id: Optional[str]) -> dict[str, AppPin]:
 
 
 def _profile_pins_app(slug: str) -> bool:
-    """Whether a recently active conversation in this profile pinned *slug*."""
+    """Whether a recently active conversation in this profile pinned *slug*. A store or recent record
+    that cannot be read counts as pinned: what it holds cannot be ruled out."""
     cutoff = time.time() - _LIVE_SECONDS
     try:
-        paths = [p for p in _store().glob("*.json") if p.stat().st_mtime >= cutoff]
-    except OSError:
+        with os.scandir(_store()) as entries:
+            paths = [Path(e.path) for e in entries if e.name.endswith(".json") and e.stat().st_mtime >= cutoff]
+        return any(slug in (_load(p).get("pins") or {}) for p in paths)
+    except FileNotFoundError:
         return False
-    return any(slug in (read_json_or_empty(p).get("pins") or {}) for p in paths)
+    except (OSError, PinStoreError):
+        logger.warning("could not read the @app: account choices of %s", _store(), exc_info=True)
+        return True
 
 
 def clear(session_id: Optional[str]) -> None:
@@ -240,25 +295,56 @@ def clear(session_id: Optional[str]) -> None:
     if not session_id:
         return
     with _lock:
-        _record_path(session_id).unlink(missing_ok=True)
+        path = _record_path(session_id)
+        _UNSAFE.discard(path)
+        path.unlink(missing_ok=True)
 
 
 def carry(old_session_id: Optional[str], new_session_id: Optional[str]) -> None:
     """Move pins to the continuation session compression rotated to: same conversation, same choice.
     The old id keeps a forward, so a reader still holding it (a delegated child, another process)
-    lands on the continuation."""
+    lands on the continuation. A conversation with no choice yet is forwarded too while a delegated
+    child still reads it, so a choice made after the rotation reaches that child.
+
+    Never raises (compression must go on); a choice that cannot be carried makes the continuation
+    refuse connector calls instead of running them unpinned."""
     if not old_session_id or not new_session_id or old_session_id == new_session_id:
         return
+    home = _profile()
     with _lock:
-        live, record = _read(old_session_id)
-        if not record or live == new_session_id:
-            return
-        destination, existing = _read(new_session_id)
-        if destination == live:
-            return
-        pins = {**(record.get("pins") or {}), **(existing.get("pins") or {})}
-        _write(destination, {**existing, "pins": pins})
-        _write(live, {"forward": destination})
+        try:
+            _carry_locked(old_session_id, new_session_id, home)
+        except (OSError, PinStoreError) as exc:
+            logger.warning("could not carry @app: account choices from %s to %s: %s",
+                           old_session_id, new_session_id, exc)
+            path = _record_path(new_session_id, home)
+            _UNSAFE.add(path)
+            with contextlib.suppress(OSError):  # outlive this process when the disk allows it
+                mkdir_under_hermes_home(path.parent)
+                atomic_json_write(path, {"unreadable": old_session_id}, indent=None)
+
+
+def _lands_on(session_id: str, live: str, home: str) -> bool:
+    try:
+        return _read(session_id, home)[0] == live
+    except PinStoreError:  # that child already refuses on its own unreadable record
+        return False
+
+
+def _carry_locked(old_session_id: str, new_session_id: str, home: str) -> None:
+    live, record = _read(old_session_id, home)
+    if live == new_session_id:
+        return
+    destination, existing = _read(new_session_id, home)
+    if destination == live:
+        return
+    pins = record.get("pins") or {}
+    watched = any(h == home and _lands_on(sid, live, home) for h, sid in _RUNNING)
+    if not pins and not watched:
+        return
+    if pins:
+        _write(destination, {**existing, "pins": {**pins, **(existing.get("pins") or {})}}, home)
+    _write(live, {"forward": destination}, home)
 
 
 @contextmanager
@@ -273,11 +359,19 @@ def delegated_from(parent_ref: Any) -> Iterator[None]:
     if not entered:
         yield
         return
-    token = _DELEGATED_FROM.set(_DELEGATED_FROM.get() + ((_profile(), entered),))
+    key = (_profile(), entered)
+    with _lock:
+        _RUNNING[key] = _RUNNING.get(key, 0) + 1
+    token = _DELEGATED_FROM.set(_DELEGATED_FROM.get() + (key,))
     try:
         yield
     finally:
         _DELEGATED_FROM.reset(token)
+        with _lock:
+            if _RUNNING[key] > 1:
+                _RUNNING[key] -= 1
+            else:
+                del _RUNNING[key]
 
 
 def current_session_id() -> str:
@@ -301,7 +395,13 @@ def check_call(plan: Any, session_id: Optional[str] = None,
     boundary always confirms."""
     slug = str(plan.connector or "").lower()  # app slugs are case-insensitive: ``GoogleDrive`` is the same app
     sid = session_id or current_session_id()
-    pin = pins_for(sid).get(slug)
+    try:
+        pin = pins_for(sid).get(slug)
+    except PinStoreError as exc:
+        logger.warning("refusing %s call: %s", plan.connector, exc)
+        return plan, _refusal(plan, "ACCOUNT_SCOPE_UNREADABLE",
+                              f"The account choices saved for this conversation cannot be read ({exc}), so "
+                              f"which {plan.connector} account the user chose is unknown; nothing was sent.")
     if pin is None and not sid and _profile_pins_app(slug):
         # No conversation is bound, so whether the user pinned this app cannot be known: refuse
         # rather than run under whatever account the service picks.
@@ -331,7 +431,7 @@ def check_call(plan: Any, session_id: Optional[str] = None,
                               f"The {pin.slug} account '{pin.alias}' the user chose was reconnected, renamed or "
                               "removed since; it was not used and no other account was substituted.")
     if sid:  # keeps a conversation that is still using its choice "recent" for the unbound-call refusal
-        with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, PinStoreError):
             os.utime(_record_path(_read(sid)[0]))
     return pinned, None
 

@@ -265,6 +265,68 @@ def test_pin_survives_restart_and_other_process_compression_and_binds_delegated_
     assert "error" not in entries[0] and sent[0].arguments["connector_alias"] == "home"
 
 
+def test_choice_made_after_an_empty_compression_still_binds_a_running_child(directory, monkeypatch, tmp_path):
+    """A parent with no choice yet compresses while a child runs; the user picks afterwards."""
+    import weakref
+
+    from agent.delegation_context import delegated_child_context
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
+
+    class Parent:
+        session_id = "sess-e"
+
+    parent = Parent()
+    with account_pin.delegated_from(weakref.ref(parent)), delegated_child_context("child-2"):
+        account_pin.carry("sess-e", "sess-f")
+        parent.session_id = "sess-f"
+        account_pin.carry("sess-f", "sess-g")  # a second rotation keeps the chain
+        account_pin.commit(account_pin.propose("sess-g", ["googledrive/work"])[0])
+        entries, sent = _run(monkeypatch, alias="home", sid="child-2")
+        assert entries[0]["error"]["code"] == "ACCOUNT_PINNED" and sent == []
+    # With no child watching, rotating an unpinned conversation leaves nothing on disk.
+    account_pin.carry("sess-lone", "sess-lone-2")
+    assert not account_pin._record_path("sess-lone").exists()
+
+
+@pytest.mark.parametrize("damage", ["garbage", "shape", "loop", "denied"])
+def test_damaged_record_refuses_instead_of_running_unpinned(directory, monkeypatch, tmp_path, damage):
+    """A record that exists but cannot be read or trusted never reads as "no choice": the wire, a new
+    pick, an unbound call and a compression all refuse rather than fall back to any account."""
+    import json
+    import os
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "a"))
+    account_pin.commit(account_pin.propose(SID, ["googledrive/work"])[0])
+    path = account_pin._record_path(SID)
+    if damage == "garbage":
+        path.write_text("{not json", encoding="utf-8")
+    elif damage == "shape":
+        path.write_text(json.dumps({"pins": {"googledrive": "work"}}), encoding="utf-8")
+    elif damage == "loop":
+        path.write_text(json.dumps({"forward": "sess-loop"}), encoding="utf-8")
+        account_pin._record_path("sess-loop").write_text(json.dumps({"forward": SID}), encoding="utf-8")
+    else:
+        if not hasattr(os, "geteuid") or os.geteuid() == 0:
+            pytest.skip("needs a POSIX non-root user for an unreadable file")
+        path.chmod(0)
+    try:
+        entries, sent = _run(monkeypatch, alias="home")
+        assert entries[0]["error"]["code"] == "ACCOUNT_SCOPE_UNREADABLE" and sent == []
+        proposal, refusal = account_pin.propose(SID, ["googledrive/home"])
+        assert proposal is None and "cannot be read" in refusal
+        if damage != "loop":  # a forward loop holds no choice an unbound call could miss
+            entries, sent = _run(monkeypatch, alias="home", sid="")
+            assert entries[0]["error"]["code"] == "ACCOUNT_SCOPE_MISSING" and sent == []
+        account_pin.carry(SID, "sess-next")  # compression goes on; the continuation refuses too
+        entries, sent = _run(monkeypatch, alias="home", sid="sess-next")
+        assert entries[0]["error"]["code"] == "ACCOUNT_SCOPE_UNREADABLE" and sent == []
+    finally:
+        path.chmod(0o600)
+        account_pin.clear("sess-next")
+        account_pin.clear("sess-loop")
+
+
 def test_unreadable_directory_refuses_the_pick_and_the_wire_and_logs_why(directory, monkeypatch, caplog):
     """A directory read that fails is never an unpinned turn nor an unconfirmed send; the log keeps the cause."""
     account_pin.commit(account_pin.propose(SID, ["googledrive/work"])[0])

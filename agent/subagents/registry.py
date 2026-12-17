@@ -192,8 +192,8 @@ def _request_stop(subagent_id: str) -> tuple[bool, bool]:
         never_starts = record.get("status") == "queued" and not record.get("start_claimed")
     try:
         ok = bool(request_hard_interrupt(agent, f"Interrupted via TUI ({subagent_id})"))
-    except Exception as exc:
-        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc)
+    except Exception as exc:  # the child's own interrupt hook: any failure leaves the stop flag set
+        logger.debug("interrupt_subagent(%s) failed: %s", subagent_id, exc, exc_info=True)
         ok = False
     # A child that never starts is stopped by the flag alone, whatever its interrupt hook did.
     return ok or never_starts, never_starts

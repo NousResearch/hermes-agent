@@ -1601,10 +1601,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if self._is_goal_continuation_event(pending_event) and not self._goal_still_active_for_session(
                 session_id, (getattr(pending_event, "metadata", None) or {}).get("goal_round"),
             ):
-                logger.info(
-                    "Discarding stale goal continuation for session %s — goal is no longer active",
-                    session_key or "?",
-                )
+                logger.info("Discarding stale goal continuation for session %s", session_key or "?")
                 return result
             # Resolve the follow-up's session key BEFORE preparing the inbound text: native image
             # paths are buffered under the key given and consumed under next_session_key.

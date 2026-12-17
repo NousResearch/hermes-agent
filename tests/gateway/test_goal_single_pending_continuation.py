@@ -47,7 +47,7 @@ class _AlwaysContinueModel(Model):
             (self.server.release if first else self.server.done).wait(60)
             content = 'CONTINUED'
         else:
-            time.sleep(.5)  # keep the round running while the next ones queue behind it
+            self.server.submitted.wait(30)
             content = 'ACK'
         message = {'role': 'assistant', 'content': content}
         if body.get('stream'):
@@ -81,6 +81,7 @@ def test_three_rounds_with_an_active_goal_leave_one_continuation(tmp_path):
     user.mkdir()
     work.mkdir()
     peer = ThreadingHTTPServer(('127.0.0.1', 0), _AlwaysContinueModel)
+    peer.submitted = threading.Event()
     peer.verdicts, peer.continuations, peer.lock = 0, 0, threading.Lock()
     peer.blocked, peer.release, peer.done = threading.Event(), threading.Event(), threading.Event()
     thread = threading.Thread(target=peer.serve_forever, daemon=True)
@@ -102,6 +103,7 @@ def test_three_rounds_with_an_active_goal_leave_one_continuation(tmp_path):
             await rpc(ws, 'slash.exec', session_id=sid, command='goal write the probe')
             for n in (1, 2, 3):  # three rounds back to back while the goal is active
                 await rpc(ws, 'prompt.submit', session_id=sid, input_id=f'r{n}', text=f'round {n}')
+            peer.submitted.set()
             deadline = time.monotonic() + 90
             # The first continuation is running (blocked) and every round has run and been judged
             # (a drain may deliver rounds 2 and 3 as one turn).
@@ -111,7 +113,6 @@ def test_three_rounds_with_an_active_goal_leave_one_continuation(tmp_path):
             while not (peer.blocked.is_set() and settled()):
                 assert time.monotonic() < deadline, (peer.blocked.is_set(), peer.verdicts, _rows(home))
                 await asyncio.sleep(.2)
-            await asyncio.sleep(2)  # any late admission from the last round's hook lands now
             out['rows'] = _rows(home)
             peer.release.set()  # the running continuation finishes: its judgment queues the next
             while peer.continuations < 2:
@@ -139,7 +140,8 @@ def test_three_rounds_with_an_active_goal_leave_one_continuation(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_messaging_fifo_keeps_one_continuation(hermes_home):
+@pytest.mark.usefixtures("hermes_home")
+async def test_messaging_fifo_keeps_one_continuation():
     """The messaging (adapter FIFO) path: three judged rounds while the first continuation still
     waits in the pending slot leave exactly one; at execution it does not run while a delegation
     of the session is still live."""
@@ -168,7 +170,6 @@ async def test_messaging_fifo_keeps_one_continuation(hermes_home):
     with patch("hermes_cli.goals.manager.judge_goal", return_value=("continue", "still needs work", False, None, False)):
         for n in (1, 2, 3):
             await runner._post_turn_goal_continuation(session_entry=entry, source=src, final_response=f"round {n}")
-            await asyncio.sleep(0.05)
     waiting = [adapter._pending_messages.get(key), *(runner._overflow_queue(key) or ())]
     waiting = [event for event in waiting if event is not None]
     assert len(waiting) == 1, [event.text for event in waiting]

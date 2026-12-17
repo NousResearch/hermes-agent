@@ -14,7 +14,7 @@ import logging
 import time
 import uuid
 from contextlib import nullcontext, suppress
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Optional, cast
 
 from gateway.config import Platform
 from gateway.delivery import prime_revived_egress
@@ -400,8 +400,9 @@ class GatewayGoalsMixin:
         """Leave at most ONE continuation waiting per session and goal round: a trigger finding one
         already queued is coalesced into it. A started continuation is no longer waiting, so it never
         blocks the successor its own post-turn judgment asks for."""
+        runner = cast("GatewayRunner", self)
         round_key = goal_round_key(state)
-        _quick_key = self._session_key_for_source(source)
+        _quick_key = runner._session_key_for_source(source)
         if getattr(source, "platform", None) == Platform.LOCAL:
             # A local session's adapter FIFO has no reader: its turns are authority admissions.
             # Commit the continuation there, as main's TUI chained it after the turn.
@@ -413,25 +414,25 @@ class GatewayGoalsMixin:
                 return (is_goal and row.principal_id == "automation:" + _quick_key
                         and (row_round == round_key or (row_round is None and row.payload.get("text") == prompt)))
             try:
-                await admit_route_wake(self, self._delivery_adapter_for(source), source, prompt, "goal-continuation",
+                await admit_route_wake(self, runner._delivery_adapter_for(source), source, prompt, "goal-continuation",
                                        request_id=f"{round_key}:{uuid.uuid4().hex}", coalesce=waiting)
             except Exception:  # health: allow BLE001 -- best-effort like the FIFO enqueue below; traceback logged
                 logger.debug("goal continuation: local admission failed", exc_info=True)
             return
         # Enqueue via the adapter's FIFO so a user message already in flight preempts naturally.
         try:
-            adapter = self._delivery_adapter_for(source)
+            adapter = runner._delivery_adapter_for(source)
             if not adapter or not _quick_key:
                 return
             pending = getattr(adapter, "_pending_messages", {}).get(_quick_key)
             # Check and enqueue in one loop step: nothing can admit a second one in between.
-            if any(self._is_goal_continuation_event(e) and getattr(e, "metadata", {}).get("goal_round", round_key) == round_key
-                   for e in (pending, *(self._overflow_queue(_quick_key) or ()))):
+            if any(runner._is_goal_continuation_event(e) and getattr(e, "metadata", {}).get("goal_round", round_key) == round_key
+                   for e in (pending, *(runner._overflow_queue(_quick_key) or ()))):
                 return
             followup = self._synthetic_prompt_event(source, prompt)
             followup.metadata["goal_round"] = round_key
-            self._enqueue_fifo(_quick_key, followup, adapter)
-        except Exception as exc:
+            runner._enqueue_fifo(_quick_key, followup, adapter)
+        except Exception as exc:  # health: allow BLE001 -- best-effort follow-up after reply delivery
             logger.debug("goal continuation: enqueue failed: %s", exc)
 
     async def _goal_continuation_is_current(self, event: Any, session_entry: Any) -> bool:
@@ -466,7 +467,7 @@ class GatewayGoalsMixin:
                 return "a delegation of this session is still running"
             return ""
         try:
-            reason = await self._run_in_executor_with_context(current)
+            reason = await cast("GatewayRunner", self)._run_in_executor_with_context(current)
         except Exception:  # health: allow BLE001 -- unreadable goal state never runs an automatic turn
             logger.debug("goal continuation: execution recheck failed", exc_info=True)
             reason = "goal state unreadable"
@@ -476,21 +477,15 @@ class GatewayGoalsMixin:
 
     async def _cancel_waiting_goal_wakes(self, session_key: str) -> None:
         from gateway.session_authorities import active_authority
-        from gateway.session_automation import _route_owner, authority_persistence, queued_goal_wakes
-        from gateway.session_contract import SessionActor, SessionRef
+        from gateway.session_automation import _route_owner, authority_persistence, queued_goal_wakes, withdraw_queued
         from gateway.session_detached import route_entry
-        from persistence.core.errors import AuthorityRefusal
         authority = active_authority(self)
         entry = route_entry(authority, session_key) if authority is not None else None
         if entry is None or (store := authority_persistence(authority)) is None:
             return
-        ref = SessionRef(authority.profile_id, _route_owner(authority, entry))
-        actor = SessionActor("messaging-control", authority.profile_id,
-                             frozenset({"session:submit", "session:control"}), "goal-coalesce")
-        rows = await asyncio.to_thread(store.admissions.list, session_id=ref.session_id)
+        rows = await asyncio.to_thread(store.admissions.list, session_id=_route_owner(authority, entry))
         for row in queued_goal_wakes(rows, session_key):
-            with suppress(AuthorityRefusal):  # claimed meanwhile: it runs and rechecks itself
-                await authority.cancel_queued(actor, ref, row.admission_id)
+            await withdraw_queued(authority, row)
 
     async def _run_post_turn_hooks(
         self, *, agent_result: Any, source: Any, is_internal: bool, event: Any = None,

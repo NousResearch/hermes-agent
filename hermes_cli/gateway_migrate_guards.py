@@ -50,6 +50,21 @@ def pid_is_other_users(pid: int) -> bool:
     return owner is not None and owner != my_uid
 
 
+def pid_in_foreign_root(pid: int) -> bool:
+    """True when *pid* sees a different filesystem root than we do (an LXC/Docker container, a chroot).
+
+    Its ``HERMES_HOME`` and argv can be the same strings as ours (``/root/.hermes``) while naming another
+    install on another filesystem, so a host-wide scan must not adopt it: ``hermes update`` waited the
+    whole drain budget on a container gateway whose state file it cannot read, and its sweeps could
+    SIGTERM it (#141516). No procfs or an unreadable root is unknown, never foreign.
+    """
+    try:
+        theirs, ours = os.stat(f"/proc/{pid}/root"), os.stat("/proc/self/root")
+    except OSError:
+        return False
+    return (theirs.st_dev, theirs.st_ino) != (ours.st_dev, ours.st_ino)
+
+
 def _system_unit_uid(unit_path: Path) -> Optional[int]:
     """uid a system unit runs as (``installed_unit_account``: its ``User=``, root when absent); None
     when the name is unknown."""

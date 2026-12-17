@@ -134,6 +134,31 @@ def test_other_users_gateways_are_not_ours_unless_root(euid, expected):
 
 
 @pytest.mark.platforms("linux")
+def test_container_gateway_with_same_home_string_is_not_ours():
+    """#141516: a gateway in another filesystem root (LXC/Docker) is skipped even when argv/home match."""
+    real_stat = os.stat
+    roots = {"/proc/self/root": (1, 2), "/proc/111/root": (1, 2), "/proc/222/root": (1, 4752375)}
+
+    def _stat(path, *a, **kw):
+        if str(path) in roots:
+            dev, ino = roots[str(path)]
+            return MagicMock(st_dev=dev, st_ino=ino)
+        if str(path) == "/proc/333/root":
+            raise PermissionError(path)  # unreadable root: unknown, keeps today's verdict
+        return real_stat(path, *a, **kw)
+
+    ps_out = f"111 {_GATEWAY_CMD}\n222 {_GATEWAY_CMD}\n333 {_GATEWAY_CMD}\n"
+    with (
+        patch("os.path.isdir", side_effect=lambda p: p != "/proc"),
+        patch("os.stat", side_effect=_stat),
+        patch("hermes_cli.gateway_migrate_guards.pid_is_other_users", return_value=False),
+        patch("hermes_cli.gateway._get_ancestor_pids", return_value=set()),
+        patch("subprocess.run", return_value=MagicMock(returncode=0, stdout=ps_out, stderr="")),
+    ):
+        assert gateway_mod._scan_gateway_pids(set(), all_profiles=True) == [111, 333]
+
+
+@pytest.mark.platforms("linux")
 class TestPsFallbackBsdCompat:
     """The ps fallback must use flags BSD/macOS ps accepts (#73626, #74075).
 

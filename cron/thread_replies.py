@@ -52,6 +52,34 @@ def _s(value: Any) -> Optional[str]:
     return None if value is None or value == "" else str(value)
 
 
+def _eligible(job: dict) -> bool:
+    origin = _origin(job)
+    return (job.get("deliver") == "origin" and not job.get("no_agent")
+            and all(_s(origin.get(k)) for k in ("platform", "chat_id", "user_id")))
+
+
+def reconcile_consent(old: dict, new: dict, updates: dict) -> None:
+    """Changing the audience invalidates even a seed from a still-running delivery."""
+    from uuid import uuid4
+    if OPT_IN_KEY in updates and type(updates[OPT_IN_KEY]) is not bool:
+        raise ValueError("thread_replies must be true or false")
+    if updates.get(OPT_IN_KEY) is True and not _eligible(new):
+        raise ValueError("Thread replies require an agent job delivering only to its original chat with a known owner.")
+    if not new.get(OPT_IN_KEY) or not _eligible(new) or old.get("origin") != new.get("origin"):
+        new.pop(RECORD_KEY, None)
+        new.pop("reply_consent", None)
+        new[OPT_IN_KEY] = False
+    elif not old.get(OPT_IN_KEY) or not old.get("reply_consent"):
+        new.pop(RECORD_KEY, None)
+        new["reply_consent"] = uuid4().hex
+
+
+def _same_job(job: dict, rec: dict) -> bool:
+    return (job.get(OPT_IN_KEY) is True and _eligible(job) and job.get("id") == rec.get("job_id")
+            and bool(job.get("reply_consent")) and job["reply_consent"] == rec.get("consent")
+            and _s(_origin(job).get("thread_id")) == rec.get("origin_thread_id"))
+
+
 def record_seed(job: dict, *, session_id: Optional[str], platform: str, chat_id: str,
                 session_chat_id: str, thread_id: str, scope_id: Optional[str]) -> None:
     """Persist which seeded thread session the next run may read. No-op unless opted in."""
@@ -59,15 +87,25 @@ def record_seed(job: dict, *, session_id: Optional[str], platform: str, chat_id:
         return
     origin = _origin(job)
     record = {
+        "job_id": job["id"], "consent": job.get("reply_consent"),
+        "origin_thread_id": _s(origin.get("thread_id")),
         "session_id": str(session_id), "platform": str(platform).lower(),
         "chat_id": str(chat_id), "session_chat_id": str(session_chat_id),
         "thread_id": str(thread_id), "scope_id": _s(scope_id), "profile": _profile(),
         "origin_user_id": _s(origin.get("user_id")), "seeded_at": time.time(),
     }
     try:
-        from cron.jobs import update_job
-        update_job(str(job["id"]), {RECORD_KEY: record})
-        job[RECORD_KEY] = record
+        from cron.jobs import _with_job, save_jobs
+
+        def save(jobs, index, current):
+            if not _same_job(current, record):
+                return False
+            jobs[index][RECORD_KEY] = record
+            save_jobs(jobs)
+            return True
+
+        if _with_job(job["id"], save):
+            job[RECORD_KEY] = record
     except Exception as e:
         logger.warning("Job '%s': could not record reply thread: %s", job.get("id"), e)
 
@@ -127,7 +165,7 @@ def collect_replies(job: dict, db: Any = None) -> list[dict]:
     if job.get(OPT_IN_KEY) is not True:
         return []
     rec = job.get(RECORD_KEY)
-    if not isinstance(rec, dict) or not rec.get("session_id"):
+    if not isinstance(rec, dict) or not rec.get("session_id") or not _same_job(job, rec):
         return []
     try:
         loaded = _read_thread(str(rec["session_id"]), db)
@@ -139,14 +177,17 @@ def collect_replies(job: dict, db: Any = None) -> list[dict]:
         if why:
             logger.info("Job '%s': ignoring reply thread (%s)", job.get("id"), why)
             return []
-        seeded_at = float(rec.get("seeded_at") or 0)
+        seeded_at = float(rec["seeded_at"])
+        if not seeded_at > 0:
+            return []
     except Exception as e:
         logger.warning("Job '%s': reply thread unreadable: %s", job.get("id"), e)
         return []
     out = [
         {"role": r.get("role"), "content": _quote(str(r.get("content") or ""))}
         for r in rows
-        if r.get("role") in ("user", "assistant") and float(r.get("timestamp") or 0) > seeded_at
+        if r.get("role") in ("user", "assistant") and isinstance(r.get("timestamp"), (float, int))
+        and r["timestamp"] > seeded_at
         and str(r.get("content") or "").strip()
     ]
     return out[-_MAX_REPLIES:]

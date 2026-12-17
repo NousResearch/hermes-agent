@@ -426,7 +426,7 @@ def fire_claim_fence(job_id: str, *, expected_owner: str):
 
 # Fields that must never change after creation: ``id`` is a path component under OUTPUT_DIR, so an
 # update could leak ``../escape``/absolute/nested values into output writes/deletes.
-_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft"})
+_IMMUTABLE_JOB_FIELDS = frozenset({"id", "paused_draft", "reply_consent", "reply_thread"})
 
 
 def _job_output_dir(job_id: str) -> Path:
@@ -2102,6 +2102,9 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _normalize_job_updates(job, updates)
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
+        if "thread_replies" in updates or job.get("thread_replies"):
+            from cron.thread_replies import reconcile_consent
+            reconcile_consent(job, updated, updates)
         _reject_terminal_activation(job, updated, job_id)
         # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
         if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):

@@ -27,9 +27,9 @@ def thread_env(tmp_path, monkeypatch):
     job = {
         "id": "abc123", "name": "brief", "prompt": "Summarise open PRs.",
         "origin": {"platform": "discord", "chat_id": "C1", "user_id": "U1", "scope_id": "G1"},
-        "thread_replies": True,
+        "thread_replies": True, "deliver": "origin", "reply_consent": "generation1",
         "reply_thread": {
-            "session_id": "cron-thread", "platform": "discord", "chat_id": "C1",
+            "job_id": "abc123", "consent": "generation1", "session_id": "cron-thread", "platform": "discord", "chat_id": "C1",
             "session_chat_id": "T1", "thread_id": "T1", "scope_id": "G1",
             "profile": thread_replies._profile(), "origin_user_id": "U1", "seeded_at": seeded_at,
         },
@@ -57,6 +57,11 @@ def test_next_run_prompt_quotes_only_this_threads_replies_as_untrusted(thread_en
     lambda j: j["reply_thread"].update(session_id="other-thread"),  # another thread's session
     lambda j: j["reply_thread"].update(thread_id="T9"),
     lambda j: j["reply_thread"].update(profile="someone-else"),
+    lambda j: j.update(deliver="origin,discord:elsewhere"),
+    lambda j: j.update(deliver="local"),
+    lambda j: j.update(id="cloned"),
+    lambda j: j.update(reply_consent="generation2"),
+    lambda j: j["origin"].update(thread_id="another"),
     lambda j: j["origin"].update(chat_id="C2"),  # job moved to another chat
     lambda j: j["origin"].update(scope_id="G2"),  # another workspace/tenant
     lambda j: j["origin"].update(user_id="U2"),  # job owner changed
@@ -67,6 +72,25 @@ def test_any_identity_mismatch_injects_nothing(thread_env, mutate):
     assert thread_replies.collect_replies(job, db)  # control: the clean record works
     mutate(job)
     assert thread_replies.render_section(job, db) == ""
+
+
+def test_audience_change_revokes_even_a_late_inflight_seed(thread_env):
+    from cron.jobs import create_job, get_job, update_job
+
+    _, example = thread_env
+    job = create_job(prompt="Daily brief", schedule="every 1d", origin=example["origin"])
+    key = job["id"]
+    snapshot = update_job(key, {"thread_replies": True})
+    seed = dict(session_id="cron-thread", platform="discord", chat_id="C1",
+                session_chat_id="T1", thread_id="T1", scope_id="G1")
+    thread_replies.record_seed(snapshot, **seed)
+    assert get_job(key)["reply_thread"]["session_id"] == "cron-thread"
+    update_job(key, {"deliver": "origin,discord:C2"})
+    with pytest.raises(ValueError, match="original chat"):
+        update_job(key, {"thread_replies": True})
+    update_job(key, {"deliver": "origin", "thread_replies": True})
+    thread_replies.record_seed(snapshot, **seed)
+    assert "reply_thread" not in get_job(key)
 
 
 def test_archived_or_reowned_thread_injects_nothing(thread_env):

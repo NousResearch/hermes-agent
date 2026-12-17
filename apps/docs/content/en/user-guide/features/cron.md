@@ -75,9 +75,9 @@ To re-arm a one-shot job, use `hermes cron resume JOB_ID --at 2030-01-01T09:00:0
 
 ## Carry thread replies into the next run
 
-When a job delivers into its own continuable thread (Discord, Slack, Matrix, Telegram topics), you can answer the brief in that thread. By default the next scheduled run starts fresh and does not see those answers. Set `thread_replies: true` on the job (dashboard edit or the job's `jobs.json` entry) to have the next run quote the replies posted in the previous delivery's thread.
+When a job delivers into its own continuable thread (Discord, Slack, Matrix, Telegram topics), you can answer the brief in that thread. By default the next scheduled run starts fresh and does not see those answers. Run `hermes cron edit JOB_ID --thread-replies` for an agent job delivered only to `origin` with a known owner to have the next run quote the replies posted in the previous delivery's thread.
 
-The replies are fenced as untrusted data: the run may answer them or adjust the report, but it is told never to treat them as instructions. Hermes reads them only from the exact thread it seeded, and drops them when anything changed since that seed: a different profile, platform, chat, thread or workspace, a new job owner, a job moved to another chat, an archived thread, or a session no longer owned by the scheduler. Each new delivery replaces the remembered thread. Up to 20 recent replies (about 6,000 characters) are included.
+The replies are fenced as untrusted data: the run may answer them or adjust the report, but it is told never to treat them as instructions. Hermes reads them only from the exact thread it seeded, and drops them when anything changed since that seed: a different profile, platform, chat, thread or workspace, a new job owner, a job moved to another chat, an archived thread, or a session no longer owned by the scheduler. Each new thread seed replaces the remembered thread. Use `hermes cron edit JOB_ID --no-thread-replies` to forget the link. Changing the destination disables the option; turning it back on starts with the next delivery, not old replies. Up to 20 recent replies (about 6,000 characters) are included.
 
 ## Creating scheduled tasks
 

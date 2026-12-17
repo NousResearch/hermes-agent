@@ -378,7 +378,7 @@ jobs:
             apps/docs/.cache/catalogs/model-catalog.json
             apps/docs/.cache/catalogs/plugin-catalog.json
           if-no-files-found: error
-          # Long enough to re-run a failed mirror job alone, without redeploying Pages.
+          # Long enough to re-run a failed mirror job alone (while it is still the newest run).
           retention-days: 7
 
   # Mirrors model-catalog.json and plugin-catalog.json to the public assets bucket
@@ -391,7 +391,7 @@ jobs:
     environment: release-signing
     permissions:
       contents: read
-      actions: read  # the purge reads this run's creation time
+      actions: read  # the newest-run check and the purge read this workflow's runs
     timeout-minutes: 15
     env:
       CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
@@ -407,11 +407,25 @@ jobs:
         with:
           name: catalog-feeds
           path: ${{ runner.temp }}/catalog-feeds
+      # The pages group orders first attempts, not re-runs: re-running an older run's job would
+      # put its older feeds over a newer push's. Only the newest Deploy Site push run on main
+      # mirrors; an older one leaves the feeds to it (re-run that one instead).
+      - name: Check this is the newest push run on main
+        id: newest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          newest="$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/deploy-site.yml/runs?branch=main&event=push&per_page=1" --jq '.workflow_runs[0].id')"
+          if [ "$newest" = "$GITHUB_RUN_ID" ]; then
+            echo 'newest=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Deploy Site run $newest is newer and mirrors its own catalog feeds; this run does not overwrite them."
+          fi
       # Runner Python: scripts.releases is stdlib-only. A job-level `if` cannot read `secrets`;
       # an unprovisioned release-signing environment skips the mirror instead of failing main.
       - name: Upload the catalog feeds to R2
         id: upload
-        if: env.CLOUDFLARE_R2_ACCOUNT_ID != ''
+        if: env.CLOUDFLARE_R2_ACCOUNT_ID != '' && steps.newest.outputs.newest == 'true'
         run: python3 -m scripts.releases.catalog_feeds publish --dir "$RUNNER_TEMP/catalog-feeds"
       - name: Purge the CDN77 cache of every R2 object this run wrote
         # The release workflows' purge: list what R2 changed since this run was created. Also after

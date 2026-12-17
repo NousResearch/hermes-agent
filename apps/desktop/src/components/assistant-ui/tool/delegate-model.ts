@@ -1,5 +1,10 @@
 import { firstStringField, normalize } from '@/lib/text'
-import { type SettledSubagentOutcome, subagentCallKey, type SubagentStatus } from '@/store/subagents'
+import {
+  type DelegationTaskOutcome,
+  type SettledSubagentOutcome,
+  subagentCallKey,
+  type SubagentStatus
+} from '@/store/subagents'
 
 import { numberValue, parseMaybeObject } from './fallback-model'
 
@@ -226,6 +231,35 @@ export function settledOutcomesForCall(
   }
 
   return keys.size ? settled.filter(item => keys.has(subagentCallKey(item))) : []
+}
+
+/**
+ * Settle the parked rows of a background call from the durable outcomes the
+ * session's `subagent.list` reported, after a renderer reload lost the live
+ * children. Exact keys only: the row's own delegation id (async units of the
+ * call included) and its task index. Only a row still `dispatched` after the
+ * live/settled join changes, and only its status: an outcome carries no goal,
+ * summary or session, so nothing is borrowed from another row.
+ */
+export function applyDelegationOutcomes(
+  rows: readonly DelegateRow[],
+  outcomes: readonly DelegationTaskOutcome[]
+): DelegateRow[] {
+  if (outcomes.length === 0) {
+    return [...rows]
+  }
+
+  return rows.map((row, index) => {
+    if (row.status !== 'dispatched' || !row.delegationId) {
+      return row
+    }
+
+    const outcome = outcomes.find(
+      item => item.taskIndex === index && sameDelegation(item.delegationId, row.delegationId!)
+    )
+
+    return outcome ? { ...row, status: outcome.status } : row
+  })
 }
 
 export const isDelegateRowLive = (status: DelegateRowStatus): boolean => status === 'running' || status === 'queued'

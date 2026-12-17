@@ -5,7 +5,12 @@ import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { $liveWorkRoster, latestRosterKindAt } from '@/store/live-work-roster'
 import { $gatewayState, $sessions, lineageAliases } from '@/store/session'
 import { knownOwnerForSession, requestForOwnedSession } from '@/store/session-states'
-import { $subagentsBySession, reconcileSubagentSnapshot, type SubagentPayload } from '@/store/subagents'
+import {
+  $subagentsBySession,
+  reconcileSubagentSnapshot,
+  recordDelegationOutcomes,
+  type SubagentPayload
+} from '@/store/subagents'
 
 export const rejectUnownedSubagentRequest = async <T>(): Promise<T> => {
   throw new Error('Subagent owner unavailable')
@@ -39,6 +44,8 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
     try {
       const snapshot = await requestForOwnedSession<{
         delegations?: SubagentPayload[]
+        /** Optional on newer backends: terminal `{delegation_id, task_index, status}` per finished task. */
+        outcomes?: SubagentPayload[]
         subagents: SubagentPayload[]
       }>(sessionId, rejectUnownedSubagentRequest, 'subagent.list', { session_id: sessionId })
 
@@ -49,6 +56,7 @@ export function useSubagentSnapshot(sessionId: string | null, poll = true, store
           Array.isArray(snapshot.subagents)
         ) {
           reconcileSubagentSnapshot(sessionId, snapshot.subagents, snapshot.delegations ?? [])
+          recordDelegationOutcomes(sessionId, Array.isArray(snapshot.outcomes) ? snapshot.outcomes : [])
         }
 
         state.failures = 0

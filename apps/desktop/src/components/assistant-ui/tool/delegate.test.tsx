@@ -7,10 +7,12 @@ import { I18nProvider } from '@/i18n/context'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { $activeSessionId } from '@/store/session'
 import {
+  $delegationOutcomesBySession,
   $settledSubagentsBySession,
   $subagentsBySession,
   clearSessionSubagents,
   pruneFinishedSessionSubagents,
+  recordDelegationOutcomes,
   upsertSubagent
 } from '@/store/subagents'
 
@@ -79,6 +81,7 @@ afterEach(() => {
   clearSessionSubagents(SESSION)
   $subagentsBySession.set({})
   $settledSubagentsBySession.set({})
+  $delegationOutcomesBySession.set({})
   $activeSessionId.set(null)
 })
 
@@ -197,6 +200,47 @@ describe('delegate card after its children are pruned', () => {
     expect(progressLine(renderCard(tasks, { error: 'delegation refused' }, 'call-refused').container)).toBe(
       '0 of 2 done · 2 waiting'
     )
+  })
+
+  // A renderer reload loses every live child of a background fan-out; the
+  // session's subagent.list outcomes settle exactly that call's tasks by index,
+  // never another call's or another session's, and never with borrowed text.
+  it('restores a finished background fan-out after a reload from its own outcomes only', () => {
+    const tasks = { tasks: goals.map(goal => ({ goal })) }
+    const dispatched = { delegation_id: 'deleg_bg', goals, status: 'dispatched' }
+    recordDelegationOutcomes('another-session', [{ delegation_id: 'deleg_bg', task_index: 0, status: 'failed' }])
+    recordDelegationOutcomes(SESSION, [
+      { delegation_id: 'deleg_bg-1', task_index: 0, status: 'completed' },
+      { delegation_id: 'deleg_bg-2', task_index: 1, status: 'timeout' },
+      { delegation_id: 'deleg_other', task_index: 0, status: 'completed' }
+    ])
+
+    const card = renderCard(tasks, dispatched, 'call-bg')
+    expect(progressLine(card.container)).toBe('2 of 2 done')
+    expect(card.container.querySelectorAll('[aria-label="Error"]').length).toBe(1)
+    expect(card.container.querySelector('[data-tool-ticker]')).toBeNull()
+
+    // A sibling call sharing the goals but not the id stays parked.
+    const sibling = { ...dispatched, delegation_id: 'deleg_bg2' }
+    expect(progressLine(renderCard(tasks, sibling, 'call-sibling').container)).toBe('0 of 2 done · 2 waiting')
+  })
+
+  it('lets a live child of the call win over a stale outcome', () => {
+    recordDelegationOutcomes(SESSION, [{ delegation_id: 'deleg_live', task_index: 0, status: 'completed' }])
+    upsertSubagent(
+      SESSION,
+      { delegation_id: 'deleg_live', goal: goals[0], status: 'running', subagent_id: 'live-0', task_index: 0 },
+      true,
+      'subagent.start'
+    )
+
+    const card = renderCard(
+      { tasks: goals.map(goal => ({ goal })) },
+      { delegation_id: 'deleg_live', goals, status: 'dispatched' },
+      'call-live'
+    )
+
+    expect(progressLine(card.container)).toBe('0 of 2 done · 1 running · 1 waiting')
   })
 
   it('keeps every outcome of a large fan-out, compactly', () => {

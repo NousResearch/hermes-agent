@@ -387,7 +387,72 @@ export function reconcileSubagentSnapshot(
   }
 }
 
+/** How one task of a background call ended, as `subagent.list` `outcomes` report it: status only. */
+export interface DelegationTaskOutcome {
+  delegationId: string
+  status: SubagentStatus
+  taskIndex: number
+}
+
+/**
+ * Terminal task outcomes the durable store still knows after the live roster
+ * (and a renderer reload) forgot the children. They carry no goal or summary,
+ * so a delegate card uses them only to settle a row of the exact call and task
+ * that nothing live describes. Bounded like the settled store: whole calls,
+ * oldest first.
+ */
+export const $delegationOutcomesBySession = atom<Record<string, DelegationTaskOutcome[]>>({})
+
+// Only a terminal report settles a row; a running/queued/unknown-empty one leaves it parked.
+const outcomeStatus = (v: unknown): SubagentStatus | undefined => {
+  const status = str(v).toLowerCase()
+
+  if (!status || status === 'running' || status === 'queued' || status === 'dispatched') {
+    return undefined
+  }
+
+  return status === 'ok' ? 'completed' : asStatus(status, true)
+}
+
+const outcomeCall = (item: DelegationTaskOutcome) => subagentCallKey({ delegationId: item.delegationId, id: '' })
+
+export function recordDelegationOutcomes(sid: string, payloads: readonly SubagentPayload[]) {
+  const incoming: DelegationTaskOutcome[] = []
+
+  for (const payload of payloads) {
+    const delegationId = str(payload?.delegation_id)
+    const taskIndex = num(payload?.task_index)
+    const status = outcomeStatus(payload?.status)
+
+    if (delegationId && taskIndex !== undefined && taskIndex >= 0 && status) {
+      incoming.push({ delegationId, status, taskIndex })
+    }
+  }
+
+  if (!incoming.length) {
+    return
+  }
+
+  const key = (item: DelegationTaskOutcome) => `${item.delegationId}\u0000${item.taskIndex}`
+  const map = $delegationOutcomesBySession.get()
+  const fresh = new Set(incoming.map(key))
+  const merged = [...(map[sid] ?? []).filter(item => !fresh.has(key(item))), ...incoming]
+  const keptCalls = new Set([...new Set(merged.map(outcomeCall))].slice(-MAX_SETTLED_CALLS))
+  const next = merged.filter(item => keptCalls.has(outcomeCall(item)))
+
+  if (JSON.stringify(next) !== JSON.stringify(map[sid] ?? [])) {
+    $delegationOutcomesBySession.set({ ...map, [sid]: next })
+  }
+}
+
 export function clearSessionSubagents(sid: string) {
+  const outcomes = $delegationOutcomesBySession.get()
+
+  if (Object.hasOwn(outcomes, sid)) {
+    const { [sid]: _outcomes, ...outcomesRest } = outcomes
+    $delegationOutcomesBySession.set(outcomesRest)
+  }
+
   const map = $subagentsBySession.get()
 
   if (!hasSubagentsForSession(map, sid)) {

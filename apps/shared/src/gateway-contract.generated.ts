@@ -5463,6 +5463,7 @@ export interface InboxItem {
   preview: string
   unread: boolean
   running: boolean
+  kept?: Record<string, string>
 }
 export interface InboxReadParams {
   profile?: string | null
@@ -5472,6 +5473,17 @@ export interface InboxReadParams {
 export interface InboxReadResult {
   session_id: string
   unread: boolean
+}
+export interface InboxKeepParams {
+  profile?: string | null
+  session_id: string
+  kind: 'save' | 'follow_up'
+}
+export interface InboxKeepResult {
+  session_id: string
+  kind: string
+  chat_id: string
+  created: boolean
 }
 export interface KanbanRunParams {
   board: string
@@ -7779,6 +7791,8 @@ export interface CanonicalRpcMethods {
   'groups.peer.revoke': { params: CanonicalGroupsPeerRevokeParams; result: GroupsPeerRevokeResult }
   'groups.retry': { params: CanonicalRoomAttemptParams; result: GroupsRetryResult }
   'image.attach_bytes': { params: ImageAttachBytesParams; result: CanonicalAttachedImageResult }
+  /** Keep a finished Inbox item as a chat (save) or a follow-up chat: at most one per item and kind, adopted when it exists; holds only the issued text and its source reference. */
+  'inbox.keep': { params: InboxKeepParams; result: InboxKeepResult }
   /** The owning profile's Inbox: cron run sessions filed by deliver=inbox, newest first. */
   'inbox.list': { params: InboxListParams; result: InboxListResult }
   /** Mark one Inbox item read (or unread): the session's shared last_read_at watermark. */
@@ -7871,6 +7885,7 @@ export const CANONICAL_RPC_METHODS = [
   'groups.peer.revoke',
   'groups.retry',
   'image.attach_bytes',
+  'inbox.keep',
   'inbox.list',
   'inbox.read',
   'kanban.run',

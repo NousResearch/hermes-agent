@@ -23542,6 +23542,14 @@
           "running": {
             "title": "Running",
             "type": "boolean"
+          },
+          "kept": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "default": {},
+            "title": "Kept",
+            "type": "object"
           }
         },
         "required": [
@@ -23554,6 +23562,70 @@
           "running"
         ],
         "title": "InboxItem",
+        "type": "object"
+      },
+      "InboxKeepParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "save",
+              "follow_up"
+            ],
+            "title": "Kind",
+            "type": "string"
+          }
+        },
+        "required": [
+          "session_id",
+          "kind"
+        ],
+        "title": "InboxKeepParams",
+        "type": "object"
+      },
+      "InboxKeepResult": {
+        "additionalProperties": false,
+        "properties": {
+          "session_id": {
+            "title": "Session Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "chat_id": {
+            "title": "Chat Id",
+            "type": "string"
+          },
+          "created": {
+            "title": "Created",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "session_id",
+          "kind",
+          "chat_id",
+          "created"
+        ],
+        "title": "InboxKeepResult",
         "type": "object"
       },
       "InboxListParams": {
@@ -55155,6 +55227,24 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/CanonicalAttachedImageResult"
+        }
+      }
+    },
+    {
+      "name": "inbox.keep",
+      "summary": "Keep a finished Inbox item as a chat (save) or a follow-up chat: at most one per item and kind, adopted when it exists; holds only the issued text and its source reference.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/InboxKeepParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/InboxKeepResult"
         }
       }
     },

@@ -559,6 +559,8 @@ class InboxItem(Result):
     preview: str
     unread: bool
     running: bool
+    # The chats made from this item by inbox.keep, by kind (save / follow_up); deleted ones drop out.
+    kept: dict[str, str] = {}
 
 
 class InboxListResult(Result):
@@ -582,6 +584,23 @@ class InboxReadResult(Result):
 
 canonical_method("inbox.read", params=InboxReadParams, result=InboxReadResult,
                  doc="Mark one Inbox item read (or unread): the session's shared last_read_at watermark.")
+
+
+class InboxKeepParams(ProfileParams):
+    session_id: str
+    kind: Literal["save", "follow_up"]
+
+
+class InboxKeepResult(Result):
+    session_id: str
+    kind: str
+    chat_id: str
+    created: bool
+
+
+canonical_method("inbox.keep", params=InboxKeepParams, result=InboxKeepResult,
+                 doc="Keep a finished Inbox item as a chat (save) or a follow-up chat: at most one per item and "
+                     "kind, adopted when it exists; holds only the issued text and its source reference.")
 
 
 class KanbanRunParams(Params):

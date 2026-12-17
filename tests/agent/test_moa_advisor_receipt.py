@@ -67,3 +67,23 @@ def test_advisor_estimates_add_up_to_the_turn_total(sid):
     assert round(fanout_cost, 6) == 0.03
     assert round(sum(s.cost_usd for s in steps.values()), 6) == round(0.01 + fanout_cost, 6) == 0.04
 
+
+def test_aggregator_receipt_uses_only_the_route_resolved_for_this_dispatch():
+    from agent.where_ran import begin_dispatch, note_failed_attempt, take_dispatch_route
+
+    client = SimpleNamespace(last_aggregator_route={"model": "old", "base_url": "https://old.example"})
+    agent = SimpleNamespace(client=client, session_id=uuid.uuid4().hex, provider="moa", model="preset",
+                            base_url="http://127.0.0.1")
+    begin_dispatch(agent)
+    client.last_aggregator_route = {"model": "agg", "base_url": _HOST}
+    assert take_dispatch_route(agent) == ("agg", _HOST)
+    begin_dispatch(agent)
+    client.last_aggregator_route = {"model": "retry", "base_url": "https://retry.example"}
+    agent.client = None  # route switched before the error reached the turn loop
+    note_failed_attempt(agent)
+    step, = receipt(agent.session_id).steps
+    assert (step.name, step.host, step.failed) == ("retry", "retry.example", 1)
+    agent.client = client
+    begin_dispatch(agent)
+    assert take_dispatch_route(agent) == ("preset", "")  # no new resolution, never reuse the last host
+

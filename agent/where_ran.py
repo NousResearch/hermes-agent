@@ -201,7 +201,10 @@ def _live_route(agent: Any) -> tuple[str, str]:
 
 def begin_dispatch(agent: Any) -> None:
     """A main-loop request is about to leave on *agent*'s current route."""
-    setattr(agent, _DISPATCH_ATTR, _live_route(agent))
+    client = getattr(agent, "client", None) if getattr(agent, "provider", None) == "moa" else None
+    # MoA resolves the actual destination inside the call. The client replaces this
+    # dictionary on dispatch, so its previous value cannot identify a new request.
+    setattr(agent, _DISPATCH_ATTR, (_live_route(agent), client, getattr(client, "last_aggregator_route", None)))
 
 
 def cancel_dispatch(agent: Any) -> None:
@@ -215,7 +218,13 @@ def _dispatch_route(agent: Any, *, take: bool) -> Optional[tuple[str, str]]:
         return None
     if take:
         cancel_dispatch(agent)
-    return route
+    sent, client, previous = route
+    if client is None:
+        return sent
+    resolved = getattr(client, "last_aggregator_route", None)
+    if not isinstance(resolved, dict) or resolved is previous:
+        return sent[0], ""
+    return str(resolved.get("model") or sent[0]), str(resolved.get("base_url") or "")
 
 
 def take_dispatch_route(agent: Any) -> tuple[str, str]:

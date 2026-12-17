@@ -304,7 +304,7 @@ def record_response_usage(
         _agg_cost_model = _agg_slot["model"]
         _agg_cost_provider = _agg_slot.get("provider") or agent.provider
         _agg_cost_base_url = _agg_slot.get("base_url") or agent.base_url
-        _sent_model, _sent_base_url = _agg_cost_model, _agg_cost_base_url
+        # The slot has no resolved URL. Keep the dispatch destination, not the virtual preset.
     from agent.prompt_cache_clock import record_cache_response, response_upstream
     from agent.prompt_cache_lifecycle.warmer import fold_reply
     # Under the warmer's lock: a keep-alive of this request renews its attempt before, or folds after.

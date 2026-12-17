@@ -1484,11 +1484,8 @@ def _(rid, params: dict) -> dict:
         return err
     if not isinstance(request_id := params.get("request_id"), str) or not request_id:
         return _err(rid, 4006, "request_id required")
-    try:
-        from approval.expired_rules import save_rule
-        return _ok(rid, save_rule(session["session_key"], request_id))
-    except Exception as e:
-        return _err(rid, 5004, str(e))
+    from approval.expired_rules import save_rule
+    return _ok(rid, save_rule(session["session_key"], request_id))
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

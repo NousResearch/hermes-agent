@@ -34,7 +34,7 @@ from approval.detection.patterns import (
     detect_dangerous_command, detect_hardline_command, hardline_scan_incomplete, SMART_MANUAL_ONLY_DESCRIPTIONS,
 )
 from approval.detection.remote_vcs import detect_remote_writes
-from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal
+from approval.expired_rules import forget_session as _forget_expired_rules, rule_proposal_field
 from approval.floors import (
     _command_matches_permanent_allowlist, _hardline_block_result, _has_allowlist_shell_operator,
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _sudo_stdin_block_result, _user_deny_block_result,
@@ -1208,8 +1208,7 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
                 "why": redact_approval_display(why_text),
             }
             # Typed rule an expired card may still save for next time (approval/expired_rules.py).
-            if spec.pending_keys and (proposal := rule_proposal(pattern_keys, allow_permanent=not one_shot)):
-                data["rule_proposal"] = proposal
+            data.update(rule_proposal_field(pattern_keys, allow_permanent=not one_shot, kind=spec.noun))
             if smart_denied:
                 data["smart_denied"] = True
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)

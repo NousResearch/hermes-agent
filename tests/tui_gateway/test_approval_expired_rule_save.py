@@ -41,6 +41,8 @@ def gateway_session(monkeypatch):
     gate.clear_session(SESSION_KEY)
     gate._gateway_queues.clear()
     gate._gateway_notify_cbs.clear()
+    gate._permanent_approved.clear()
+    gate._permanent_baseline_by_home.clear()
 
 
 def _rpc(method, **params):

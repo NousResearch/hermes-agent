@@ -20,6 +20,10 @@ from __future__ import annotations
 import threading
 import time
 from collections import OrderedDict
+from contextlib import nullcontext
+
+from agent.runtime_scope import bind_profile_scope
+from hermes_constants import named_profile_is_deleted
 
 # Expired requests kept per session, and for how long a missed card may still be turned into a rule.
 _PER_SESSION = 8
@@ -44,6 +48,12 @@ def rule_proposal(pattern_keys: list[str], *, allow_permanent: bool) -> dict | N
     if not allow_permanent or not keys or not set(keys) <= _known_keys():
         return None
     return {"kind": "command_patterns", "scope": "profile", "pattern_keys": keys}
+
+
+def rule_proposal_field(pattern_keys: list[str], *, allow_permanent: bool, kind: str) -> dict:
+    """``{"rule_proposal": ...}`` for a command or code prompt that has one, else ``{}``."""
+    proposal = rule_proposal(pattern_keys, allow_permanent=allow_permanent) if kind in ("command", "code") else None
+    return {"rule_proposal": proposal} if proposal else {}
 
 
 def _home_override():
@@ -104,26 +114,32 @@ def save_rule(session_key: str, request_id: str) -> dict:
     status, record = _take(session_key, request_id or "")
     if record is None:
         return {"status": status}
+    home = record["home_override"]
+    if home and named_profile_is_deleted(home):
+        _release(record, "expired")
+        return {"status": "profile_gone"}
+    # The profile that asked, never the caller's: a routed profile's rule lands in ITS config. An
+    # unscoped (launch-profile) record binds nothing, and the home check refuses a caller elsewhere.
+    with bind_profile_scope(home, hydrate_secrets=False) if home else nullcontext():
+        status = _save_keys(record)
+    _release(record, "saved" if status in ("saved", "already_covered") else "expired")
+    if status in ("saved", "already_covered"):
+        return {"status": status, "pattern_keys": list(record["proposal"]["pattern_keys"])}
+    return {"status": status}
+
+
+def _save_keys(record: dict) -> str:
+    from approval import gate
+    from hermes_constants import hermes_home_key
+
     keys = list(record["proposal"].get("pattern_keys") or [])
-    from hermes_constants import (hermes_home_key, named_profile_is_deleted, reset_hermes_home_override,
-                                  set_hermes_home_override)
-    token = set_hermes_home_override(record["home_override"])
-    try:
-        if record["home_override"] and named_profile_is_deleted(record["home_override"]):
-            _release(record, "expired")
-            return {"status": "profile_gone"}
-        if hermes_home_key() != record["home_key"] or rule_proposal(keys, allow_permanent=True) is None:
-            _release(record, "expired")
-            return {"status": "not_allowed"}
-        if all(gate._is_permanently_approved(key) for key in keys):
-            _release(record, "saved")
-            return {"status": "already_covered", "pattern_keys": keys}
-        for key in keys:
-            gate.approve_permanent(key)
-        with gate._lock:
-            grants = gate._permanent_set() - gate._permanent_baseline_by_home.get(gate._baseline_key(), set())
-        gate.save_permanent_allowlist(grants)
-    finally:
-        reset_hermes_home_override(token)
-    _release(record, "saved")
-    return {"status": "saved", "pattern_keys": keys}
+    if hermes_home_key() != record["home_key"] or rule_proposal(keys, allow_permanent=True) is None:
+        return "not_allowed"
+    if all(gate._is_permanently_approved(key) for key in keys):
+        return "already_covered"
+    for key in keys:
+        gate.approve_permanent(key)
+    with gate._lock:
+        grants = gate._permanent_set() - gate._permanent_baseline_by_home.get(gate._baseline_key(), set())
+    gate.save_permanent_allowlist(grants)
+    return "saved"

@@ -272,8 +272,7 @@ def test_launch_without_marker_publishes_then_skips_and_rebuilds_on_lock_change(
 
 @pytest.mark.platforms("posix")
 def test_current_launch_answers_without_a_worker_and_startup_reuses_its_verdict(source_launch, monkeypatch):
-    """Every launch asked a PM worker whether dependencies were current (0.6-1.8 s), then
-    ``check_runtime`` recomputed the same stamp in-process: the launch answers it once, here."""
+    """A current launch answers currency without a PM worker, and ``check_runtime`` reuses that verdict."""
     root, store_python, _ = source_launch
     assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
     client = importlib.import_module("pm.client")
@@ -317,14 +316,14 @@ def test_a_generation_unselected_while_the_launch_leased_it_is_not_imported_from
         return lambda: released.append(environment) or release()
 
     asked = []
-    monkeypatch.setattr(runtime_state, "lease_generation", tracked_lease)
     monkeypatch.setattr(environments, "committed_venv", moving)
+    monkeypatch.setattr(runtime_state, "lease_generation", tracked_lease)
     monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current",
                         lambda **k: pytest.fail("imported the checker from an unselected generation"))
     monkeypatch.setattr(pm, "venv_is_current", lambda **k: asked.append(k) or True)
     assert venv_sync._launch_venv_is_current(root) is True
-    assert released == [committed]
     assert asked == [{"project_root": root}]
+    assert released == [committed]
 
 
 @pytest.mark.platforms("posix")

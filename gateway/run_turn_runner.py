@@ -906,6 +906,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # Redact credentials before display: the raw command string can carry secrets. Both the button and plain-text paths use this value.
         cmd = _redact_approval_command(approval_data.get("command", ""))
         desc = _redact_approval_command(approval_data.get("description")) or ea_default_reason_text()
+        # Which policy asked rides as the reason's tail: the card's reason budget, cap and escaping
+        # apply to it, and a cut takes it before the flagged reason.
+        if why := _redact_approval_command(approval_data.get("why") or ""):
+            desc = f"{desc}\n{why}"
         # The user may be away from the screen while a realtime supervisor consult runs.
         if getattr(getattr(self, "_runner", None), "_voice_realtime_controllers", None):
             self._runner._notify_voice_realtime_blocked(ctx, "Hermes needs your approval in Discord.")

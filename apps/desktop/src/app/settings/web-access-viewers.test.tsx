@@ -5,9 +5,10 @@ vi.mock('@/hermes', () => ({
 }))
 
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $apiRequestScope } from '@/api/client'
 import type { WebAccessViewer, WebAccessViewers } from '@/api/webapp-access'
 import * as hermes from '@/hermes'
 import { I18nProvider } from '@/i18n'
@@ -64,6 +65,23 @@ afterEach(() => {
 })
 
 describe('WebAccessViewersList', () => {
+  it('dismisses a pending sign-out when the target machine changes', async () => {
+    const original = $apiRequestScope.get()
+    try {
+      renderList({ providers: [], viewers: [PHONE] })
+      fireEvent.click(await screen.findByRole('button', { name: v.signOut }))
+      expect(await screen.findByText(v.confirmTitle('Pixel phone'))).toBeTruthy()
+      mocked.getWebAccessViewers.mockResolvedValue({ providers: [], viewers: [LAPTOP] })
+      act(() => $apiRequestScope.setKey('connectionId', 'different-host'))
+      expect(await screen.findByText('Work laptop')).toBeTruthy()
+      expect(screen.queryByRole('dialog')).toBeNull()
+      expect(mocked.revokeWebAccessViewer).not.toHaveBeenCalled()
+    } finally {
+      cleanup()
+      $apiRequestScope.set(original)
+    }
+  })
+
   it('lists each device with its account, access and open connections, and says which sign-ins cannot be signed out alone', async () => {
     renderList({
       providers: [

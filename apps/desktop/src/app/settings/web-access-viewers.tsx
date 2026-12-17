@@ -20,12 +20,25 @@ const VIEWERS_POLL_MS = 10_000
  *  credential say why none of theirs can be signed out alone. The list is the machine's: it is keyed
  *  by the connection the pane reads, and only the owner on this computer gets an answer. */
 export function WebAccessViewersList({ v }: { v: WebAccessViewersTranslations }): ReactElement {
+  const scope = JSON.stringify(useStore($apiRequestScope))
+
+  return <ScopedViewers key={scope} scope={scope} v={v} />
+}
+
+function ScopedViewers({ scope, v }: { scope: string; v: WebAccessViewersTranslations }): ReactElement {
   const queryClient = useQueryClient()
-  const key = ['web-access-viewers', JSON.stringify(useStore($apiRequestScope))]
+  const key = ['web-access-viewers', scope]
+  const current = () => JSON.stringify($apiRequestScope.get()) === scope
   const [pending, setPending] = useState<null | WebAccessViewer>(null)
 
   const { data, error } = useQuery({
-    queryFn: getWebAccessViewers,
+    queryFn: () => {
+      if (!current()) {
+        throw new Error(v.failed)
+      }
+
+      return getWebAccessViewers()
+    },
     queryKey: key,
     refetchInterval: VIEWERS_POLL_MS,
     retry: false,
@@ -42,7 +55,9 @@ export function WebAccessViewersList({ v }: { v: WebAccessViewersTranslations })
       void queryClient.invalidateQueries({ queryKey: key })
     }
 
-    notify({ kind: 'success', message: v.revoked(viewer.device) })
+    if (current()) {
+      notify({ kind: 'success', message: v.revoked(viewer.device) })
+    }
   }
 
   return (
@@ -55,7 +70,7 @@ export function WebAccessViewersList({ v }: { v: WebAccessViewersTranslations })
         destructive
         onClose={() => setPending(null)}
         onConfirm={async () => {
-          if (pending) {
+          if (pending && current()) {
             await revoke(pending)
           }
         }}

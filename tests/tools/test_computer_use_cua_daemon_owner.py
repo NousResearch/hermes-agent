@@ -54,6 +54,17 @@ def _driver(root, rc=None):
     return path
 
 
+def _fds_on(path):
+    target, found = os.stat(path), []
+    for name in os.listdir("/dev/fd"):
+        try:
+            if os.path.samestat(os.fstat(int(name)), target):
+                found.append(name)
+        except OSError:
+            pass
+    return found
+
+
 def test_owner_lock_is_held_exactly_while_an_owner_lives(private_tmp):
     owners = daemon._owner_dir()
     assert owners and daemon._owner_dir() == owners  # stable across starts
@@ -117,3 +128,39 @@ def test_next_start_stops_only_orphans_through_their_own_socket(private_tmp):
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
+
+
+def test_stop_never_drops_ownership_of_a_daemon_still_listening(private_tmp):
+    """Through the real stop(): a stubborn daemon (driver `stop` exits 0, keeps listening) keeps its socket and
+    marker across repeated stop() calls, the lock is released with no fd leak, and the next start reaps it."""
+    owners = daemon._owner_dir()
+    owned, driver = [], _driver(private_tmp, rc=0)  # `stop` claims success, stops nothing
+    for _ in range(2):
+        d = daemon._EmbeddedCuaDaemon(driver, "unrestricted")
+        d._command = driver
+        d._take_ownership({})
+        owned.append((d, _spawn(_SERVE, d.socket_path)))
+    (stubborn, stubborn_srv), (late, late_srv) = owned
+    late_srv.kill(), late_srv.wait(), late_srv.stdout.close()
+    os.unlink(late.socket_path)  # a launch that never bound (yet): launchd may still bind it late
+    try:
+        stubborn._owns_runtime = stubborn._ever_ready = True  # a launched, ready daemon
+        stubborn.stop()
+        stubborn.stop()  # the startup-timeout path calls stop() twice
+        late.stop()
+        assert stubborn_srv.poll() is None and os.path.exists(stubborn.socket_path)
+        assert os.path.exists(stubborn._owner_marker) and os.path.exists(late._owner_marker)
+        for d in (stubborn, late):  # both locks released, no descriptor left on either marker
+            assert d._owner_fd is None and not _fds_on(d._owner_marker)
+            free = daemon._owner_lock(d._owner_marker, create=False)
+            assert free is not None
+            os.close(free)
+        daemon._reap_orphaned_daemons(_driver(private_tmp), {}, owners)  # the next start, a driver that stops
+        assert stubborn_srv.wait(timeout=5) == 0
+        assert not os.path.lexists(stubborn.socket_path) and not os.path.exists(stubborn._owner_marker)
+        assert os.path.exists(late._owner_marker)  # inside the late-bind grace: kept for a later reap
+    finally:
+        if stubborn_srv.poll() is None:
+            stubborn_srv.kill()
+        stubborn_srv.wait()
+        stubborn_srv.stdout.close()

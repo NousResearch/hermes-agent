@@ -181,6 +181,9 @@ def _retire_socket(driver_cmd: str, env: dict[str, str], path: str) -> bool:
     return True
 
 
+_LATE_BIND_GRACE_SECONDS = 120.0
+
+
 def _reap_orphaned_daemons(driver_cmd: str, env: dict[str, str], owner_dir: str) -> None:
     """Stop private daemons whose owner died without stop(): on macOS the daemon is launchd's child, so nothing
     else ends it (#126364). A marker whose lock we can take has no live owner; its socket is derived from the
@@ -198,7 +201,10 @@ def _reap_orphaned_daemons(driver_cmd: str, env: dict[str, str], owner_dir: str)
         if fd is None:
             continue
         try:
-            if _retire_socket(driver_cmd, env, _socket_for(token)):
+            sock = _socket_for(token)
+            if not os.path.lexists(sock) and time.time() - os.fstat(fd).st_mtime < _LATE_BIND_GRACE_SECONDS:
+                continue  # its launch may still bind late under launchd
+            if _retire_socket(driver_cmd, env, sock):
                 logger.info("stopped an orphaned embedded cua-driver daemon (%s)", token)
                 with contextlib.suppress(FileNotFoundError):
                     os.unlink(marker)
@@ -240,6 +246,7 @@ class _EmbeddedCuaDaemon:
         self._process: Any = None
         self._owner_fd: Optional[int] = None
         self._owner_marker = ""
+        self._ever_ready = False
         self._owns_runtime = self._running = False
         self._stderr_tail: deque[str] = deque(maxlen=20)
         self._token = token = uuid.uuid4().hex[:12]
@@ -323,7 +330,7 @@ class _EmbeddedCuaDaemon:
             if return_code is not None and (sys.platform != "darwin" or return_code != 0):
                 self._startup_failure("embedded cua-driver exited during startup", "no diagnostic output")
             if self._socket_ready(env):
-                self._running = True
+                self._running = self._ever_ready = True
                 return
             time.sleep(0.1)
         self.stop()
@@ -343,6 +350,9 @@ class _EmbeddedCuaDaemon:
         return self._command, [*self._mcp_args, "--embedded", "--socket", self.socket_path]
 
     def stop(self) -> None:
+        if self._owner_marker:  # macOS: the daemon is launchd's; only a verified retire may drop ownership
+            self._stop_owned()
+            return
         process, self._process = self._process, None
         owns_runtime, self._owns_runtime, self._running = self._owns_runtime, False, False
         if owns_runtime:
@@ -354,9 +364,22 @@ class _EmbeddedCuaDaemon:
         if sys.platform != "win32" and os.path.exists(self.socket_path):
             with contextlib.suppress(OSError):
                 os.remove(self.socket_path)
+
+    def _stop_owned(self) -> None:
+        """Stop a daemon we hold the owner lock for. The socket goes only through ``_retire_socket``; the marker
+        goes only while we still hold its lock, the daemon is shown gone, and it had bound (a launch that never
+        became ready may still bind late under launchd, so its marker stays for the next start's reaper). The
+        lock is released in every case; a later call without it changes nothing."""
+        process, self._process = self._process, None
         owner_fd, self._owner_fd = self._owner_fd, None
-        if owner_fd is not None:
-            if not os.path.lexists(self.socket_path):  # else keep the marker: the next start retries the stop
-                with contextlib.suppress(OSError):
+        self._owns_runtime = self._running = False
+        if owner_fd is None:
+            return
+        try:
+            if process is not None:
+                _wait_or_kill(process)  # the `open` launcher, our own child
+            if _retire_socket(self._command, self._sanitized_env(), self.socket_path) and self._ever_ready:
+                with contextlib.suppress(FileNotFoundError):
                     os.unlink(self._owner_marker)
+        finally:
             os.close(owner_fd)

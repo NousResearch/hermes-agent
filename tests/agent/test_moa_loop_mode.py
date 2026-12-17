@@ -1171,11 +1171,13 @@ def test_advisor_spend_without_acting_usage_settles_on_its_own_session_once(tmp_
     agent = _moa_settle_agent("sess-A")
     from agent.where_ran import begin_dispatch, note_failed_attempt
     agent.client = moa_loop.MoAClient("review", agent=agent)
+    agent._turn_route_task = "voice_chat"
     begin_dispatch(agent)
     with pytest.raises(RuntimeError):
         agent.client.chat.completions.create(messages=[{"role": "user", "content": "go"}], tools=[])
     note_failed_attempt(agent)
     agent.client, agent.provider = object(), "custom"  # outer fallback replaces the acting client
+    agent._turn_route_task = ""  # the voice route was restored before settlement
     settle_moa_reference_spend(agent)
     settle_moa_reference_spend(agent)  # idempotent: nothing left to charge
 
@@ -1186,6 +1188,7 @@ def test_advisor_spend_without_acting_usage_settles_on_its_own_session_once(tmp_
     assert session_id == "sess-A"
     assert (delta["input_tokens"], delta["output_tokens"], delta["api_call_count"]) == (1000, 200, 0)
     assert delta["estimated_cost_usd"] == pytest.approx(0.25)
+    assert (delta["task"], delta["billing_provider"]) == ("voice_chat", "moa")
 
 
 def test_late_advisor_deposit_after_a_session_change_stays_with_its_fanout_session(tmp_path, monkeypatch):

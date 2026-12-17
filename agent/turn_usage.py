@@ -153,7 +153,7 @@ def settle_moa_reference_spend(agent: Any, *, closing: bool = False) -> None:
         agent._turn_advisor_sources = {}
     client = _usage_client(agent)
     if isinstance(client, _ReferenceUsageSource) and id(client) not in sources:
-        sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model))
+        sources[id(client)] = (client, (agent.provider, agent.base_url, agent.model, _usage_task(agent)))
     for source, route in sources.values():
         if isinstance(source, _ReferenceUsageSource):
             _settle_advisor_source(agent, source, route, closing)
@@ -181,7 +181,7 @@ def charge_moa_reference_spend(agent: Any, pending: dict[Any, tuple[Any, Any]], 
     already on its own receipt line. No model call; the flush is bounded."""
     from agent.prompt_cache_lifecycle import session_totals_lock
 
-    provider, base_url, model = route or (agent.provider, agent.base_url, agent.model)
+    provider, base_url, model, task = route or (agent.provider, agent.base_url, agent.model, _usage_task(agent))
     queued = False
     for session_id, (usage, cost) in (pending if isinstance(pending, dict) else {}).items():
         if not usage.total_tokens and cost is None:
@@ -203,7 +203,7 @@ def charge_moa_reference_spend(agent: Any, pending: dict[Any, tuple[Any, Any]], 
                 cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
                 reasoning_tokens=usage.reasoning_tokens, estimated_cost_usd=cost,
                 billing_provider=provider, billing_base_url=base_url, model=model,
-                api_call_count=0, task=_usage_task(agent) if session_id == agent.session_id else "",
+                api_call_count=0, task=task if session_id == agent.session_id else "",
             )
             queued = True
         except Exception as exc:  # silent loss here undercounts analytics

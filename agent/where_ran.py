@@ -236,7 +236,7 @@ def begin_dispatch(agent: Any) -> None:
         if not isinstance(owners, dict):
             agent._turn_advisor_sources = owners = {}
         model, endpoint = _live_route(agent)
-        owners[id(client)] = (client, ("moa", endpoint, model))
+        owners[id(client)] = (client, ("moa", endpoint, model, getattr(agent, "_turn_route_task", "") or ""))
     # MoA resolves the actual destination inside the call. The client replaces this
     # dictionary on dispatch, so its previous value cannot identify a new request.
     setattr(agent, _DISPATCH_ATTR, (_live_route(agent), client, getattr(client, "last_aggregator_route", None)))

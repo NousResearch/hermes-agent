@@ -7,7 +7,7 @@ import { $agentTransfers, startTransfer, transferKey, undoAgentTransfer } from '
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import { gatewayState } from '@/store/gateway-registry-state'
 import { $activeGatewayProfile } from '@/store/profile'
-import { $profileRemoteOverrides } from '@/store/profile-remote-override'
+import { $profileRemoteOverrides, $profileRouteFacts } from '@/store/profile-remote-override'
 import {
   forgetInstructionDrafts,
   instructionDraftSlot,
@@ -313,6 +313,81 @@ describe('profile lifecycle and unsaved project instructions', () => {
       setRouteFacts()
       forgetInstructionDrafts(ends)
       forgetInstructionDrafts(keeps)
+    }
+  })
+
+  // Without the profile rail nothing refreshes every profile: either nothing was read, or only a
+  // cold read of `default` (ensureInstructionsRoute), which publishes no top-level answer.
+  it.each(localDeletes.flatMap(row => (['unread', 'cold default read'] as const).map(rail => ({ ...row, rail }))))(
+    "a hidden-rail explicit 'local' delete still ends the drafts where Electron sends it: $setup, $rail",
+    async ({ override, localEntries, primary, ends, keeps, rail }) => {
+      const order: string[] = []
+      setApiRequestLocalMode(primary === 'local')
+      $primaryGatewayRoute.set({ connectionId: null, mode: primary })
+      gatewayState().primaryProfile = 'default'
+      $profileRemoteOverrides.set({ [override]: { host: 'box', url: 'https://box.example' } })
+      setRouteFacts({ localEntries })
+      const route = $profileRouteFacts.get().routes.default
+      $profileRouteFacts.set({ routes: rail === 'unread' ? {} : { default: route } })
+      window.hermesDesktop = {
+        api: vi.fn(async () => (order.push('delete'), { ok: true })),
+        getConnectionConfig: vi.fn(async () => (order.push('read'), { instructionsRoute: route }))
+      } as unknown as Window['hermesDesktop']
+      try {
+        keepInstructionDraft(slot(ends, 'work'), { ...draft, content: 'deleted' })
+        keepInstructionDraft(slot(keeps, 'work'), { ...draft, content: 'kept' })
+
+        await deleteProfile('work', { connectionId: 'local', profile: 'work' })
+
+        expect(readInstructionDraft(slot(ends, 'work'))).toBeUndefined()
+        expect(readInstructionDraft(slot(keeps, 'work'))?.content).toBe('kept')
+        // Resolved before the request leaves, and only when no read has named it.
+        expect(order).toEqual(rail === 'unread' ? ['read', 'delete'] : ['delete'])
+      } finally {
+        setApiRequestLocalMode(false)
+        $primaryGatewayRoute.set({ connectionId: null, mode: null })
+        $profileRemoteOverrides.set({})
+        setRouteFacts()
+        forgetInstructionDrafts(ends)
+        forgetInstructionDrafts(keeps)
+      }
+    }
+  )
+
+  // A failed read, or a reply that lands after the routes moved, names no machine: neither one's
+  // agent of that name loses its drafts on a guess.
+  it.each(['failed read', 'late reply after a route move'])("a hidden-rail 'local' delete guesses no machine: %s", async kind => {
+    setApiRequestLocalMode(true)
+    $primaryGatewayRoute.set({ connectionId: null, mode: 'local' })
+    gatewayState().primaryProfile = 'default'
+    setRouteFacts()
+    const route = $profileRouteFacts.get().routes.default
+    $profileRouteFacts.set({ routes: {} })
+    const getConnectionConfig = vi.fn(async () => {
+      if (kind === 'failed read') {
+        throw new Error('bridge down')
+      }
+      // The window's gateway moved while the read was in flight (refreshMovedProfileRoutes).
+      $profileRouteFacts.set({ routes: {} })
+
+      return { instructionsRoute: route }
+    })
+    window.hermesDesktop = { api: vi.fn(async () => ({ ok: true })), getConnectionConfig } as unknown as Window['hermesDesktop']
+    try {
+      keepInstructionDraft(slot('local', 'work'), draft)
+      keepInstructionDraft(slot('@remote', 'work'), draft)
+
+      await deleteProfile('work', { connectionId: 'local', profile: 'work' })
+
+      expect(getConnectionConfig).toHaveBeenCalledWith('default')
+      expect(readInstructionDraft(slot('local', 'work'))).toEqual(draft)
+      expect(readInstructionDraft(slot('@remote', 'work'))).toEqual(draft)
+    } finally {
+      setApiRequestLocalMode(false)
+      $primaryGatewayRoute.set({ connectionId: null, mode: null })
+      setRouteFacts()
+      forgetInstructionDrafts('local')
+      forgetInstructionDrafts('@remote')
     }
   })
 

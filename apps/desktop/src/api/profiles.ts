@@ -3,7 +3,7 @@ import { forgetInstructionDrafts } from '@/store/project-instruction-drafts'
 import {
   concreteInstructionsConnection,
   primaryInstructionsConnection,
-  unprofiledLocalTokenConnection
+  resolveUnprofiledLocalTokenConnection
 } from '@/store/project-instruction-owner'
 import { forgetUserDeviceAgent } from '@/store/user-device'
 import type {
@@ -135,17 +135,20 @@ export async function deleteProfile(name: string, scope?: ProfileScope): Promise
   // forget the primary's drafts ('local' or the remote primary's), never the target's override.
   // Registry-pinned requests go to dispatchRegistryApiRequest with no route profile either, so an
   // explicit 'local' lands where that unprofiled token does, not on the target profile's own route.
+  // Its identity is settled before the DELETE leaves, asking Electron when no read has named it yet
+  // (the profile rail is hidden): the agent it deletes is the one that request reaches.
+  const request = {
+    ...profileOwnerScoped(scope),
+    path: `/api/profiles/${encodeURIComponent(normalized)}`,
+    method: 'DELETE' as const
+  }
+  const transfer = transferOwner(owner)
   const drafts = !owner.connectionId
     ? primaryInstructionsConnection()
     : owner.connectionId === 'local'
-      ? unprofiledLocalTokenConnection()
+      ? await resolveUnprofiledLocalTokenConnection()
       : draftOwner(owner, scope)
-  const transfer = transferOwner(owner)
-  const deleted = await hermesApi<{ ok: boolean; path: string }>({
-    ...profileOwnerScoped(scope),
-    path: `/api/profiles/${encodeURIComponent(normalized)}`,
-    method: 'DELETE'
-  })
+  const deleted = await hermesApi<{ ok: boolean; path: string }>(request)
 
   if (deleted.ok) {
     forgetInstructionDrafts(drafts, owner.profile)

@@ -76,9 +76,40 @@ export function concreteInstructionsConnection(
 }
 
 /** Where an explicit `'local'` request without a route profile lands: Electron dispatches a
- *  registry profile DELETE so (profile-delete-routing), and judges `default` for it. */
+ *  registry profile DELETE so (profile-delete-routing), and judges `default` for it. Every route
+ *  Electron reports carries that answer, so a cold read of `default` alone (no profile rail) names it. */
 export function unprofiledLocalTokenConnection(): null | string {
-  const target = reportedRoute('default') ? $profileRouteFacts.get().unprofiledLocal : undefined
+  const route = reportedRoute('default')
+  const target = route ? (route.unprofiledLocal ?? $profileRouteFacts.get().unprofiledLocal) : undefined
+
+  return target ? targetConnection(target, 'default') : null
+}
+
+/** unprofiledLocalTokenConnection, asking Electron for `default` itself while no read has named it.
+ *  The answer never touches the route facts (their refreshes own them), and it is dropped for
+ *  whatever is published now when any route input moved while it was in flight: a late reply may
+ *  describe the machine a request no longer reaches. Null when the read fails. */
+export async function resolveUnprofiledLocalTokenConnection(): Promise<null | string> {
+  const known = unprofiledLocalTokenConnection()
+
+  if (known) {
+    return known
+  }
+
+  const facts = $profileRouteFacts.get()
+  const primary = $primaryGatewayRoute.get()
+  const localMode = $apiRequestLocalMode.get()
+  let target: DesktopInstructionsRouteTarget | undefined
+
+  try {
+    target = (await window.hermesDesktop?.getConnectionConfig?.('default'))?.instructionsRoute?.unprofiledLocal
+  } catch {
+    target = undefined
+  }
+
+  if ($profileRouteFacts.get() !== facts || $primaryGatewayRoute.get() !== primary || $apiRequestLocalMode.get() !== localMode) {
+    return unprofiledLocalTokenConnection()
+  }
 
   return target ? targetConnection(target, 'default') : null
 }

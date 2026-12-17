@@ -151,3 +151,43 @@ def test_history_never_exceeds_its_cap_between_prunes(tmp_path, monkeypatch):
         assert history_rows() <= 5
     held = store.claim(_identity("held"), "push", 200.0)
     assert history_rows() == 5 and store.claim(_identity("held"), "push", 201.0) is None and held
+
+
+def test_a_replacement_store_on_the_same_database_never_quarantines_the_old_ones_live_work(tmp_path):
+    """An adapter replaced in-process (reconnect, reload) opens a new store on the same file while the old
+    generation's cron run and handoff are still going: they are this process's, so nothing is quarantined
+    and the surviving run records its result."""
+    old = WebhookReceipts(tmp_path / "r.db")
+    running, handing, waiting = (old.claim(_identity(d), "push", 1.0) for d in ("d-run", "d-hand", "d-wait"))
+    assert old.start_run(running, "cron_job:count") and old.handoff([handing], "sending")
+    old.settle(running, _identity("d-run"), ACCEPTED, webhook_receipts.RUN_PENDING, "cron_job:count", keep_claim=True)
+
+    new = WebhookReceipts(tmp_path / "r.db")
+    assert new.recover_abandoned() == 0  # the replacement's start gives back nothing still held
+    assert new.replay(_identity("d-run"))["run"] == "running"
+    assert new.replay(_identity("d-hand"))["outcome"] == "in_progress"
+    assert new.claim(_identity("d-wait"), "push", 2.0) is None  # still held: never retaken under it
+
+    old.finish_run(running, None)
+    old.settle(handing, _identity("d-hand"), ACCEPTED, "delivered", "", keep_claim=True)
+    old.close()
+    assert new.replay(_identity("d-run"))["run"] == "completed"
+    assert new.replay(_identity("d-hand"))["outcome"] == ACCEPTED and waiting
+
+
+def test_holds_on_one_database_never_cover_another(tmp_path):
+    """Row ids are per file: a run this process holds as row 1 of one database must not hide row 1 of
+    another database that a stopped gateway left mid-run."""
+    def accepted_run(store):
+        row = store.claim(_identity(), "push", 1.0)
+        assert store.start_run(row, "cron_job:count")
+        store.settle(row, _identity(), ACCEPTED, webhook_receipts.RUN_PENDING, "cron_job:count", keep_claim=True)
+        return row
+
+    live, left = WebhookReceipts(tmp_path / "a" / "r.db"), WebhookReceipts(tmp_path / "b" / "r.db")
+    row = accepted_run(live)
+    assert accepted_run(left) == row  # same row id, different file
+    left.abandon_run(row)  # that gateway stopped mid-run: the run is no longer this process's
+
+    assert left.replay(_identity())["run"] == webhook_receipts.QUARANTINED
+    assert live.replay(_identity())["run"] == "running"

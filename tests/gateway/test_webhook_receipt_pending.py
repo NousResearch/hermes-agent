@@ -13,7 +13,7 @@ from gateway.platforms.base import SendResult
 from gateway.platforms.webhooks.receipts import read_history, receipts_path
 from hermes_constants import get_hermes_home
 from tests.gateway.test_webhook_coalescing import _capture_admissions, _coalesce_route, _make_adapter, _payload
-from tests.gateway.test_webhook_receipts import _gateway
+from tests.gateway.test_webhook_receipts import _gateway, _new_process
 from tests.waiting import async_wait_until
 
 
@@ -96,6 +96,7 @@ async def test_a_buffered_batch_lost_with_its_gateway_is_retaken_and_an_ambiguou
         assert await _post(dying, delivery, "pr", _payload(7)) == (202, "coalesced")
     # The gateway exits with the batch still buffered: nothing was admitted, so the provider's resend
     # to the next gateway is buffered again instead of answered as a duplicate.
+    _new_process(monkeypatch)
     restarted = _make_adapter(routes=route)
     admitted = _capture_admissions(restarted, monkeypatch)
     assert await _post(restarted, "b-1", "pr", _payload(7)) == (202, "coalesced")
@@ -117,6 +118,7 @@ async def test_a_buffered_batch_lost_with_its_gateway_is_retaken_and_an_ambiguou
     assert await _post(restarted, "b-1", "pr", _payload(7)) == (200, "quarantined")
     assert admitted == []
     # A gateway start closes what is left: the batch head (pending, the ledger dedupes it) is given back.
+    _new_process(monkeypatch)
     assert await asyncio.to_thread(_make_adapter(routes=route)._receipts.recover_abandoned) == 1
 
 

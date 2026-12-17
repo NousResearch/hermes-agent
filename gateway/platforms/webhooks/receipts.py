@@ -40,8 +40,9 @@ from contextvars import ContextVar
 import sqlite3
 import threading
 import time
+import weakref
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
 
@@ -152,30 +153,63 @@ def receipts_path(home: Path) -> Path:
     return Path(home) / RECEIPTS_FILENAME
 
 
+@dataclass(eq=False)
+class _ProcessHolds:
+    """What THIS process holds on one receipts database, shared by every store opened on it.
+
+    An adapter generation that replaces another (reconnect, profile reload) opens its own store on the
+    same file while the old generation's requests and cron runs finish. Holds are facts about the
+    process, not one store object: kept per store, the new generation read the old one's live claims
+    as abandoned and quarantined them under it. A new process starts with none, so a crash's leftovers
+    are still recovered; another database's holds are never consulted (row ids are per file)."""
+
+    lock: threading.Lock = field(default_factory=threading.Lock)
+    # Claim rows (``pending`` / ``handoff``) a request, buffer or batch of this process still works on.
+    # A row in one of those states that is not in here has no holder left.
+    live: set[int] = field(default_factory=set)
+    # Claim rows whose cron run this process started and has not finished. A row still marked
+    # ``RUN_PENDING`` that is not in here was left by a gateway that stopped mid-run.
+    running: set[int] = field(default_factory=set)
+    # Claims a failed write could not give back, by claim row id. Kept until a later write lands
+    # them: a claim that stays held answers the provider's retry as a duplicate although nothing ran.
+    # The identity is set for a failed attempt (counted when it lands) and None for an abandonment.
+    unreleased: dict[int, tuple[Any, str]] = field(default_factory=dict)
+    # History (``claim = 0``) rows, counted once and then kept in step with every write, so the cap
+    # holds after each write without a table scan per delivery. None = recount on the next write.
+    history_rows: Optional[int] = None
+    next_prune_at: float = 0.0
+
+
+# Kept while any store on that database is alive; work still in flight references its adapter's store.
+_PROCESS_HOLDS: weakref.WeakValueDictionary[str, _ProcessHolds] = weakref.WeakValueDictionary()
+_PROCESS_HOLDS_LOCK = threading.Lock()
+
+
+def _holds_for(path: Path) -> _ProcessHolds:
+    key = str(Path(path).resolve())
+    with _PROCESS_HOLDS_LOCK:
+        holds = _PROCESS_HOLDS.get(key)
+        if holds is None:
+            holds = _PROCESS_HOLDS[key] = _ProcessHolds()
+        return holds
+
+
 class WebhookReceipts:
-    """Synchronous SQLite store; the adapter calls it on a worker thread so commits never block the loop."""
+    """Synchronous SQLite store; the adapter calls it on a worker thread so commits never block the loop.
+    Stores opened on the same file in one process share its holds (``_ProcessHolds``)."""
 
     def __init__(self, path: Path, retention_days: float = DEFAULT_RETENTION_DAYS):
         self.path = Path(path)
         self.retention_seconds = max(float(retention_days), 0.0) * 86400.0
-        self._next_prune_at = 0.0
         self._conn: Optional[sqlite3.Connection] = None
-        # One connection, opened on first use and shared by the worker threads that call in: closing
-        # the last connection to a WAL database checkpoints and fsyncs, which per delivery cost ~30 ms.
-        self._lock = threading.Lock()
-        # Claims a failed write could not give back, by claim row id. Kept until a later write lands
-        # them: a claim that stays held answers the provider's retry as a duplicate although nothing ran.
-        # The identity is set for a failed attempt (counted when it lands) and None for an abandonment.
-        self._unreleased: dict[int, tuple[Any, str]] = {}
-        # Claim rows (``pending`` / ``handoff``) a request, buffer or batch of THIS process still works
-        # on. A row in one of those states that is not in here has no holder left.
-        self._live: set[int] = set()
-        # Claim rows whose cron run THIS process started and has not finished. A row still marked
-        # ``RUN_PENDING`` that is not in here was left by a gateway that stopped mid-run.
-        self._running: set[int] = set()
-        # History (``claim = 0``) rows, counted once and then kept in step with every write, so the cap
-        # holds after each write without a table scan per delivery. None = recount on the next write.
-        self._history_rows: Optional[int] = None
+        self._holds = _holds_for(self.path)
+        # One connection per store, opened on first use and shared by the worker threads that call in:
+        # closing the last connection to a WAL database checkpoints and fsyncs, which per delivery cost
+        # ~30 ms. The lock is the database's, so a claim and its hold land together for every store.
+        self._lock = self._holds.lock
+        self._unreleased = self._holds.unreleased
+        self._live = self._holds.live
+        self._running = self._holds.running
 
     def close(self) -> None:
         """Release the cached connection (adapter teardown); a later call reopens it."""
@@ -474,22 +508,23 @@ class WebhookReceipts:
     def _note_history(self, conn: sqlite3.Connection, added: int) -> None:
         """Account for *added* new history rows and trim the oldest past ``MAX_HISTORY_ROWS``. Live claims
         are never trimmed, so trimming never re-opens a delivery to a replay."""
-        if self._history_rows is None:
-            self._history_rows = conn.execute("SELECT COUNT(*) FROM receipts WHERE claim = 0").fetchone()[0]
+        holds = self._holds
+        if holds.history_rows is None:
+            holds.history_rows = conn.execute("SELECT COUNT(*) FROM receipts WHERE claim = 0").fetchone()[0]
         else:
-            self._history_rows += added
-        if (excess := self._history_rows - MAX_HISTORY_ROWS) > 0:
+            holds.history_rows += added
+        if (excess := holds.history_rows - MAX_HISTORY_ROWS) > 0:
             conn.execute("DELETE FROM receipts WHERE id IN"
                          " (SELECT id FROM receipts WHERE claim = 0 ORDER BY id LIMIT ?)", (excess,))
-            self._history_rows = MAX_HISTORY_ROWS
+            holds.history_rows = MAX_HISTORY_ROWS
 
     def _prune(self, conn: sqlite3.Connection, now: float) -> None:
-        if now < self._next_prune_at:
+        if now < self._holds.next_prune_at:
             return
-        self._next_prune_at = now + _PRUNE_INTERVAL_SECONDS
+        self._holds.next_prune_at = now + _PRUNE_INTERVAL_SECONDS
         conn.execute("DELETE FROM receipts WHERE received_at < ?", (now - self.retention_seconds,))
         conn.execute("DELETE FROM failed_attempts WHERE failed_at < ?", (now - self.retention_seconds,))
-        self._history_rows = None  # recounted (and capped) by the next write's ``_note_history``
+        self._holds.history_rows = None  # recounted (and capped) by the next write's ``_note_history``
 
 
 def _has_owner(conn: sqlite3.Connection) -> bool:

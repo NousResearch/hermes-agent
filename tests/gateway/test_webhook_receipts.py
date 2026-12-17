@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import threading
+import weakref
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -16,6 +17,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import SendResult
 from gateway.platforms.webhook import WebhookAdapter, _INSECURE_NO_AUTH
+from gateway.platforms.webhooks import receipts as webhook_receipts
 from gateway.platforms.webhooks.receipts import read_history, receipts_path
 from hermes_constants import get_hermes_home
 from tests.waiting import async_wait_until
@@ -24,6 +26,12 @@ ROUTES = {
     "alerts": {"secret": _INSECURE_NO_AUTH, "deliver": "telegram", "deliver_only": True,
                "deliver_extra": {"chat_id": "fake-chat"}, "prompt": "alert {n}", "events": ["push"]},
 }
+
+
+def _new_process(monkeypatch) -> None:
+    """Adapters made from here on are a restarted gateway process: none of this process's holds on
+    the receipts database (an adapter replaced in the same process shares them)."""
+    monkeypatch.setattr(webhook_receipts, "_PROCESS_HOLDS", weakref.WeakValueDictionary())
 
 
 def _gateway(sent: list, reject: bool = False, **extra) -> WebhookAdapter:
@@ -272,7 +280,7 @@ async def _post_cron(adapter, route, n=1):
 
 
 @pytest.mark.asyncio
-async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_short_run_is_quarantined():
+async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_short_run_is_quarantined(monkeypatch):
     fired, finish = [], threading.Event()
     finish.set()
 
@@ -297,6 +305,7 @@ async def test_signed_cron_replay_after_restart_returns_its_receipt_and_a_cut_sh
         dying = _gateway([])
         assert (await _post_cron(dying, "nightly", n=2))[0] == 202
         await async_wait_until(lambda: len(fired) == 3, timeout=10)
+        _new_process(monkeypatch)
         cut_short = await _post_cron(_gateway([]), "nightly", n=2)
         again = await _post_cron(_gateway([]), "nightly", n=2)
         finish.set()

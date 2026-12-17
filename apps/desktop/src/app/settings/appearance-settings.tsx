@@ -19,6 +19,7 @@ import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { $backdrop, setBackdrop } from '@/store/backdrop'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { $composerHistorySuggestions, setComposerHistorySuggestions } from '@/store/composer-history-suggestions'
 import { $composerPopoutGesturesEnabled, setComposerPopoutGesturesEnabled } from '@/store/composer-popout'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
 import { $edgeHoverReveal, setEdgeHoverReveal } from '@/store/edge-hover-reveal'
@@ -1244,6 +1245,23 @@ function ComposerPopoutRow() {
   )
 }
 
+/** The composer's ghost text from past prompts. Off also keeps this app out of the shared history file. */
+function HistorySuggestionsRow() {
+  const { t } = useI18n()
+  const a = t.settings.appearance
+  const enabled = useStore($composerHistorySuggestions)
+
+  return (
+    <ToggleRow
+      checked={enabled}
+      description={a.historySuggestionsDesc}
+      id={settingElementId(ids.historySuggestions)}
+      label={a.historySuggestionsTitle}
+      onChange={setComposerHistorySuggestions}
+    />
+  )
+}
+
 function ReactionsRow({ copy }: RowProps) {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -1366,6 +1384,7 @@ function AppearanceBehaviorSettings({ subpage }: AppearanceSettingsProps) {
       {show('window-layout') && <ComposerPopoutRow />}
       {show('general') && <ResumeLastSessionSetting />}
       {show('chat-display') && <ReactionsRow />}
+      {show('chat-display') && <HistorySuggestionsRow />}
       {show('general') && <TipsRow />}
       {show('general') && <ToursRow />}
       {show('chat-display') && <AppearanceChatInteractionSettings />}
@@ -1412,6 +1431,7 @@ export function AppearanceAdvancedSettings() {
         <CollapseThinkingRow copy={copy.collapseThinking} />
         <LinkPreviewsRow copy={copy.linkPreviews} />
         <ReactionsRow copy={copy.reactions} />
+        <HistorySuggestionsRow />
         {!portal && <VibeHeartsRow copy={copy.vibeHearts} />}
         <BubbleRow copy={copy.bubble} />
       </AdvancedGroup>

@@ -925,6 +925,9 @@ export const zhOverrides = {
       toursDesc: '让 Hermes 逐步高亮每个位置，带你熟悉应用。开始使用满30天后自动关闭，你可以重新开启。',
       composerPopoutTitle: '悬浮输入框',
       composerPopoutDesc: '允许将输入框拖出底部停靠区。关闭时，输入框停靠在底部。',
+      historySuggestionsTitle: '提示词历史建议',
+      historySuggestionsDesc:
+        '输入时，根据此聊天以及与 CLI 共享的提示词历史，建议补全之前发送过的提示词。关闭时不显示任何建议，在此发送的提示词也不会写入该历史。',
       fileBrowserTitle: '文件浏览器',
       fileBrowserDesc: '打开工作区时，在聊天旁显示文件浏览器。标题栏的切换按钮也会更改此设置。',
       vibeHeartsTitle: '心情爱心',

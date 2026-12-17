@@ -426,6 +426,9 @@ export const zhHantSettings = {
       toursDesc: '讓 Hermes 逐步標示每個位置，帶你認識應用程式。開始使用滿30天後自動關閉，你可以重新開啟。',
       composerPopoutTitle: '懸浮輸入框',
       composerPopoutDesc: '允許將輸入框拖出底部停靠區。關閉時，輸入框停靠在底部。',
+      historySuggestionsTitle: '提示詞歷史建議',
+      historySuggestionsDesc:
+        '輸入時，根據此聊天以及與 CLI 共用的提示詞歷史，建議補全先前傳送過的提示詞。關閉時不顯示任何建議，在此傳送的提示詞也不會寫入該歷史。',
       fileBrowserTitle: '檔案瀏覽器',
       fileBrowserDesc: '開啟工作區時，在聊天旁顯示檔案瀏覽器。標題列的切換按鈕也會變更此設定。',
       vibeHeartsTitle: '心情愛心',

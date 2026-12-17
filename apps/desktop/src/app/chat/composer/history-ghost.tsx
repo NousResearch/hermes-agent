@@ -1,8 +1,10 @@
+import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import type { HermesGateway } from '@/hermes'
 import { hasCredentialShape } from '@/lib/browser-client-log-redaction'
 import { chatMessageText } from '@/lib/chat-messages'
+import { $composerHistorySuggestions } from '@/store/composer-history-suggestions'
 import { deriveUserHistory } from '@/store/composer-input-history'
 import { $gatewaySocketStates } from '@/store/gateway-socket-states'
 
@@ -78,6 +80,10 @@ function ghostFor(editor: HTMLElement, entries: readonly string[]): Ghost | null
  * sent before (this chat's, or any surface's via the shared prompt history)
  * shows the rest as dim ghost text; Right arrow or End takes it
  * ({@link HistoryGhost} paints it and owns the keys).
+ *
+ * Settings can turn it off (`$composerHistorySuggestions`). Off, the shared
+ * history is neither read nor added to, and {@link HistoryGhost} asks for no
+ * candidates.
  */
 export function useHistorySuggestion({
   gateway,
@@ -89,14 +95,15 @@ export function useHistorySuggestion({
   sessionId: null | string | undefined
 }) {
   const scope = useComposerScope()
+  const enabled = useStore($composerHistorySuggestions)
   const argsRef = useRef({ gateway, profile, sessionId })
   argsRef.current = { gateway, profile, sessionId }
 
   useEffect(() => {
-    if (gateway) {
+    if (gateway && enabled) {
       loadPromptHistory(gateway, completionOwner(sessionId), profile)
     }
-  }, [gateway, profile, sessionId])
+  }, [enabled, gateway, profile, sessionId])
 
   // Read per call: the session's owner can resolve after mount, and this chat's
   // newest prompts lead (they may not have reached the shared file yet).
@@ -115,6 +122,11 @@ export function useHistorySuggestion({
   }, [gateway, profile, scope, sessionId])
 
   const remember = useCallback((text: string) => {
+    // Off also stops the write: a prompt sent here stays out of the shared history file.
+    if (!$composerHistorySuggestions.get()) {
+      return
+    }
+
     const { gateway: gw, profile: p, sessionId: sid } = argsRef.current
 
     rememberPrompt(gw ?? null, completionOwner(sid), p, text)
@@ -154,7 +166,8 @@ export function HistoryGhost({
   const overlayRef = useRef<HTMLDivElement | null>(null)
   // The suffix the user can actually see; only that is taken.
   const paintedRef = useRef<null | string>(null)
-  const suppressed = disabled || Boolean(trigger)
+  const enabled = useStore($composerHistorySuggestions)
+  const suppressed = disabled || !enabled || Boolean(trigger)
   const beforeAcceptRef = useRef(onBeforeAccept)
   beforeAcceptRef.current = onBeforeAccept
 

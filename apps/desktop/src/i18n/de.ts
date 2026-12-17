@@ -1198,6 +1198,9 @@ export const deOverrides = {
       composerPopoutTitle: 'Schwebender Composer',
       composerPopoutDesc:
         'Erlaubt, den Composer aus seiner Ablage herauszuziehen. Wenn aus, bleibt er unten angedockt.',
+      historySuggestionsTitle: 'Vorschläge aus dem Prompt-Verlauf',
+      historySuggestionsDesc:
+        'Schlägt beim Tippen den Rest eines früheren Prompts vor, aus diesem Chat und aus dem mit der CLI geteilten Prompt-Verlauf. Wenn aus, wird nichts vorgeschlagen und hier gesendete Prompts werden diesem Verlauf nicht hinzugefügt.',
       fileBrowserTitle: 'Dateibrowser',
       fileBrowserDesc:
         'Zeigt den Dateibrowser neben dem Chat, wenn ein Arbeitsbereich geöffnet ist. Der Schalter in der Titelleiste ändert diese Einstellung ebenfalls.',

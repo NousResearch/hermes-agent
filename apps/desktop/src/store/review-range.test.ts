@@ -182,6 +182,12 @@ describe('a past turn', () => {
     expect($reviewSelectedPath.get()).toBe('turn.py')
     expect($reviewDiff.get()).toBe('newer diff')
 
+    // A connection error says nothing about snapshot retention. Leave the list available to retry.
+    review.diff.mockRejectedValueOnce(new Error('Connection lost'))
+    await selectReviewFile(row)
+    expect($reviewPinUnavailable.get()).toBe(false)
+    expect($reviewFiles.get()).toEqual([row])
+
     // Outside a pin a failed diff stays the blank diff it always was.
     clearReviewPin()
     await flush()

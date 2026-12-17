@@ -409,14 +409,15 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
     if (ownsSelection()) {
       $reviewDiff.set(diff || '')
     }
-  } catch {
+  } catch (error) {
     if (!ownsSelection()) {
       return
     }
 
-    // A pinned range read only fails when its snapshot is gone (pruned after the list answered):
-    // say so like the list does instead of opening an empty diff, and drop the stale rows.
-    if (scope === 'range' && $reviewScope.get() === 'range' && pin && $reviewPin.get() === pin) {
+    // Both Git backends signal a pruned snapshot explicitly. IPC may prefix the message.
+    const missing = String(error).includes('Review range unavailable: missing')
+
+    if (missing && scope === 'range' && $reviewScope.get() === 'range' && pin && $reviewPin.get() === pin) {
       markPinnedRangeUnavailable()
     } else {
       $reviewDiff.set('')

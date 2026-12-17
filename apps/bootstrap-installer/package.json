@@ -36,7 +36,7 @@
     "katex": "0.19.1",
     "lucide-react": "0.577.0",
     "nanostores": "1.4.2",
-    "radix-ui": "1.7.0",
+    "radix-ui": "1.8.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "tailwind-merge": "3.7.0",

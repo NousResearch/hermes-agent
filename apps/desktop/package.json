@@ -108,7 +108,7 @@
     "@tabler/icons-react": "3.55.0",
     "@tailwindcss/typography": "0.5.20",
     "@tailwindcss/vite": "4.3.5",
-    "@tanstack/react-query": "5.104.1",
+    "@tanstack/react-query": "5.108.4",
     "@tanstack/react-virtual": "3.14.14",
     "@vscode/codicons": "0.0.45",
     "@xterm/addon-fit": "0.11.0",

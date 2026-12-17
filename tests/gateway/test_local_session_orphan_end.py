@@ -462,10 +462,14 @@ async def test_a_watch_match_after_close_and_restart_is_noted_on_the_ended_sessi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('source, finished, stopped', [('oneshot', False, True), ('oneshot', True, False), ('gui', False, False)])
-async def test_a_killed_oneshot_client_stops_its_running_turn(tmp_path, monkeypatch, source, finished, stopped):
+@pytest.mark.parametrize('source, finite_turn, finished, stopped', [
+    ('oneshot', True, False, True), ('oneshot', True, True, False), ('oneshot', False, False, False),
+    ('gui', False, False, False), ('gui', True, False, False)])
+async def test_a_killed_oneshot_client_stops_its_running_turn(tmp_path, monkeypatch, source, finite_turn, finished,
+                                                              stopped):
     """A one-shot client killed without a Stop never reattaches: its running turn is interrupted. A finished
-    one-shot turn and interactive sources (#106742) are left alone."""
+    one-shot turn and interactive sources (#106742) are left alone, and so is the turn an interactive viewer
+    submitted after resuming a one-shot session: that viewer reattaches."""
     import gateway.session_finite as finite
     from gateway.session_controls import AuthorityConnection
     from gateway.session_local import create_local_session
@@ -490,7 +494,8 @@ async def test_a_killed_oneshot_client_stops_its_running_turn(tmp_path, monkeypa
     monkeypatch.setattr(finite, 'execute_finite_admission', execute)
     monkeypatch.setattr(AuthorityConnection, 'interrupt', interrupt)
     authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
-                                           session_id=sid, request_id='r1', payload={'text': 'long turn'})
+                                           session_id=sid, request_id='r1',
+                                           payload={'text': 'long turn', **({'finite': True} if finite_turn else {})})
     authority._schedule(ref)
     await asyncio.wait_for(started.wait(), 10)
     generation = authority._handle(ref).execution_generation
@@ -539,7 +544,7 @@ async def test_a_new_viewer_attaching_during_oneshot_teardown_keeps_the_turn_run
     monkeypatch.setattr(AuthorityConnection, 'interrupt', interrupt)
     monkeypatch.setattr(authority.persistence.bindings, 'receipt', receipt_while_second_attaches)
     authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
-                                           session_id=sid, request_id='r1', payload={'text': 'long turn'})
+                                           session_id=sid, request_id='r1', payload={'text': 'long turn', 'finite': True})
     authority._schedule(ref)
     await asyncio.wait_for(started.wait(), 10)
     await viewer.close()

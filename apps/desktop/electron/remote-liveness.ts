@@ -713,9 +713,22 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
     tracker.recordSuccess(baseUrl)
 
     return { ok: true, rebuilt: false }
-  } catch {
+  } catch (error) {
     if (currentConnectionPromise() !== connectionPromise) {
       return { ok: true, rebuilt: false }
+    }
+
+    // A refused port has no listener, so there is no live stream to protect.
+    // Waiting for a failure streak can keep a lost SSH forward cached forever
+    // when reconnect backoff spaces the probes beyond the streak window.
+    if (isConnectionRefused(error)) {
+      log(
+        `Cached remote Hermes backend refused the connection (${describeProbeFailure(error)}); dropping stale connection.`
+      )
+      tracker.recordSuccess(baseUrl)
+      resetConnection()
+
+      return { ok: true, rebuilt: true }
     }
 
     const failure = tracker.recordFailure(baseUrl)

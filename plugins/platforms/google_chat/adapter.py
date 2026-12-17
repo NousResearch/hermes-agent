@@ -10,6 +10,7 @@ events cache the bot id, card clicks are ACK'd only.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import contextvars
 import html
@@ -133,7 +134,7 @@ from gateway.config import Platform, PlatformConfig
 # Register the dynamic enum member at import time so ``Platform.GOOGLE_CHAT``
 # resolves before any adapter instance exists.
 Platform("google_chat")
-from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices
+from gateway.platforms.helpers import MessageDeduplicator, numbered_clarify_choices, typing_pause_key
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
     cache_audio_from_bytes_async, cache_document_from_bytes_async, cache_image_from_bytes_async,
@@ -158,6 +159,13 @@ _TRANSPORT_ERROR_PHRASES = ("timeout", "timed out", "broken pipe", "remote disco
 # ``_keep_typing`` from creating a fresh card and ``stop_typing`` from deleting
 # (tombstoning) the response we just patched.
 _TYPING_CONSUMED_SENTINEL = "<consumed>"
+# True inside this adapter's ``_keep_typing`` task: tells a refresh tick from an explicit
+# ``send_typing`` (the runner restarting typing for a follow-up turn).
+_IN_TYPING_REFRESH: contextvars.ContextVar[bool] = contextvars.ContextVar("google_chat_typing_refresh", default=False)
+# Typing stop/close marks kept, oldest dropped first. A mark matters only while its turn's refresh
+# loop or card create still runs, so 1024 newer marks retire it safely, and a thread that never
+# posts again does not pin its marks for the life of the process.
+_TYPING_MARKS_MAX = 1024
 # SSRF guard: attachment download URIs must target a Google-owned https host
 # (else the SA bearer token could be sent to e.g. the GCE metadata service).
 _TRUSTED_ATTACHMENT_HOSTS = (
@@ -393,6 +401,14 @@ def _create_kwargs(chat_id: str, body: dict[str, Any]) -> dict[str, Any]:
     return kwargs
 
 
+def _put_mark(marks: dict[tuple, None], key: tuple) -> None:
+    """Record a typing mark as the newest, dropping the oldest past ``_TYPING_MARKS_MAX``."""
+    marks.pop(key, None)
+    marks[key] = None
+    if len(marks) > _TYPING_MARKS_MAX:
+        del marks[next(iter(marks))]
+
+
 class GoogleChatAdapter(BasePlatformAdapter):
     """Google Chat bot adapter: Pub/Sub pull (or HTTP callbacks) + Chat REST API. Env vars
     are documented in gateway/config.py (GOOGLE_CHAT_PROJECT_ID, GOOGLE_CHAT_SUBSCRIPTION_NAME,
@@ -445,6 +461,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self._typing_card_inflight: dict[str, asyncio.Event] = {}
         # Typing cards that lost a race with send(); patched away at end of turn.
         self._orphan_typing_messages: dict[str, list[str]] = {}
+        # The refresh loop outlives the agent: it is stopped only after the reply is sent and
+        # on_processing_complete has run. A tick in that window must not post a fresh card, which
+        # nothing would reap. stop_typing marks a chat stopped (refresh ticks post nothing until an
+        # explicit send_typing or a new loop); on_processing_complete marks it closed (no card at
+        # all until the next turn's loop starts). Keyed on (chat, thread): turns in sibling threads
+        # of one space run concurrently. Insertion-ordered and capped at _TYPING_MARKS_MAX.
+        self._typing_stopped: dict[tuple, None] = {}
+        self._typing_closed: dict[tuple, None] = {}
+        # Running refresh loops per (chat, thread): concurrent turns of one space.
+        self._typing_loops: collections.Counter[tuple] = collections.Counter()
         # Snapshot profile-scoped settings now: Pub/Sub callbacks run on threads
         # where the ContextVar secret scope is unavailable.
         extra = self.config.extra
@@ -1328,6 +1354,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
         ``wait_for(timeout=1.5)``: a cancelled create would still land an unrecorded card and
         the next tick would create a second, so the slot is reserved with an in-flight Event
         and the create runs in a shielded task that records the msg_id regardless."""
+        key = typing_pause_key(chat_id, metadata)
+        if key in self._typing_closed:
+            return
+        if _IN_TYPING_REFRESH.get():
+            if key in self._typing_stopped:
+                return
+        else:
+            self._typing_stopped.pop(key, None)  # an explicit restart (follow-up turn)
+        if self._sibling_turn_finishing(key):
+            return
         # Already have a card (real msg_id, sentinel, or in-flight) — bail.
         if chat_id in self._typing_messages:
             return
@@ -1344,11 +1380,17 @@ class GoogleChatAdapter(BasePlatformAdapter):
             try:
                 result = await self._create_message(chat_id, body)
                 if result.success and result.message_id:
-                    if chat_id not in self._typing_messages:
+                    if key in self._typing_closed:
+                        # The turn was reaped while this create was in flight.
+                        await self._patch_quietly(result.message_id, "·",
+                                                  "[GoogleChat] late typing-card patch failed: %s", result.message_id)
+                    elif (chat_id not in self._typing_messages and key not in self._typing_stopped
+                          and not self._sibling_turn_finishing(key)):
                         self._typing_messages[chat_id] = result.message_id
                     else:
-                        # send() or another create claimed the slot first: orphan;
-                        # on_processing_complete cleans it up.
+                        # send() or another create claimed the slot first, or typing stopped (here
+                        # or in a finishing sibling thread) meanwhile: orphan; on_processing_complete
+                        # cleans it up.
                         self._orphan_typing_messages.setdefault(chat_id, []).append(result.message_id)
             except Exception as exc:
                 logger.debug("[GoogleChat] send_typing background create failed", exc_info=not _proxy_error(exc))
@@ -1359,12 +1401,38 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # The shielded task keeps running if our awaiter is cancelled.
         await asyncio.shield(asyncio.create_task(_create_and_record()))
 
-    async def stop_typing(self, chat_id: str) -> None:
-        """NO-OP for a live card: upstream calls ``stop_typing`` BEFORE ``send()`` patches it
-        (deleting would tombstone). Only the SENTINEL is popped so the next turn starts clean;
-        stranded cards are reaped by ``on_processing_complete``."""
+    async def stop_typing(self, chat_id: str, metadata: Any = None) -> None:
+        """Leaves a live card in place: upstream calls ``stop_typing`` BEFORE ``send()`` patches it
+        (deleting would tombstone). Marks the turn's thread stopped, so the still-running refresh loop
+        posts no fresh card, and pops the SENTINEL so an explicit restart (a follow-up turn)
+        gets a card; stranded cards are reaped by ``on_processing_complete``."""
+        _put_mark(self._typing_stopped, typing_pause_key(chat_id, metadata))
         if self._typing_messages.get(chat_id) == _TYPING_CONSUMED_SENTINEL:
             self._typing_messages.pop(chat_id, None)
+
+    def _sibling_turn_finishing(self, key: tuple) -> bool:
+        """Whether a turn in another thread of this space has stopped typing (its agent ended) but
+        is not yet closed while its refresh loop still runs. The space has one card slot, and that
+        turn can still send into it and then reaps it: a card posted now would carry its reply or
+        be labelled "no reply". This turn's card waits for that turn's close."""
+        return any(other[0] == key[0] and other != key and other in self._typing_stopped
+                   and other not in self._typing_closed for other in self._typing_loops)
+
+    async def _keep_typing(self, chat_id: str, interval: float = 2.0, metadata=None,
+                           stop_event: asyncio.Event | None = None) -> None:
+        """A new refresh loop is a new turn: lift the previous turn's stop and close."""
+        key = typing_pause_key(chat_id, metadata)
+        self._typing_stopped.pop(key, None)
+        self._typing_closed.pop(key, None)
+        self._typing_loops[key] += 1
+        token = _IN_TYPING_REFRESH.set(True)
+        try:
+            await super()._keep_typing(chat_id, interval=interval, metadata=metadata, stop_event=stop_event)
+        finally:
+            _IN_TYPING_REFRESH.reset(token)
+            self._typing_loops[key] -= 1
+            if not self._typing_loops[key]:
+                del self._typing_loops[key]
 
     async def _patch_quietly(self, message_name: str, text: str, log_msg: str, *log_args: Any) -> None:
         try:
@@ -1375,10 +1443,14 @@ class GoogleChatAdapter(BasePlatformAdapter):
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Reap typing card(s) after the turn: pop the SENTINEL on success; on
         failure/cancel patch a still-tracked card to a final label (no tombstone);
-        patch orphan cards (background creates that lost a race with send()) to "·"."""
+        patch orphan cards (background creates that lost a race with send()) to "·".
+        Closes the turn's thread first: a create still in flight patches its own card to "·"."""
         if event.source is None:
             return
         chat_id = event.source.chat_id
+        # The loop is stopped after this hook. Its key is the turn's typing metadata thread, which the
+        # runner derives from this same source.
+        _put_mark(self._typing_closed, (chat_id, event.source.thread_id))
         try:
             current = self._typing_messages.pop(chat_id, None)
             if current and current != _TYPING_CONSUMED_SENTINEL:

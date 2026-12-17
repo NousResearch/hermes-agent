@@ -25,6 +25,7 @@ import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { useMeetDialogLauncher } from '../meet-dialog-host'
 import { titleCasePhrase, useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -44,6 +45,7 @@ interface PortalVoiceOptionsMenuProps {
 export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak, profile }: PortalVoiceOptionsMenuProps) {
   const { t } = useI18n()
   const c = t.composer
+  const meet = useMeetDialogLauncher()
   const navigate = useNavigate()
   const wake = useStore($wakeWord)
   const activeProfile = useStore($activeGatewayProfile)
@@ -58,7 +60,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   const unheard = useWakeUnheardNotice()
   const wakeProblem = unheard || wakeWordProblem(wake)
 
-  return (
+  const menu = (
     <DropdownMenu
       onOpenChange={open => {
         if (open) {
@@ -144,6 +146,9 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
           <span aria-hidden className="sw portal-composer-switch" />
           <span className="min-w-0 flex-1">{c.speakReplies}</span>
         </DropdownMenuItem>
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={meet.open}>
+          {t.meet.menuItem}
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <CallKindStatus />
         <DropdownMenuItem
@@ -161,6 +166,13 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+
+  return (
+    <>
+      {menu}
+      {meet.dialog}
+    </>
   )
 }
 

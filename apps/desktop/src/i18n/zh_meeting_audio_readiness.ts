@@ -1,0 +1,40 @@
+import type { TranslationOverride } from '@hermes/shared/i18n'
+
+import type { Translations } from './types'
+
+export const zhMeetingAudioReadiness: TranslationOverride<Translations['meetingAudioReadiness']> = {
+  title: '会议音频检查',
+  modeOnline: '线上通话',
+  modeInPerson: '线下笔记',
+  micLabel: '你的麦克风',
+  systemLabel: '其他参会者（系统音频）',
+  micIdle: '尚未测试',
+  micRequesting: '正在等待麦克风权限…',
+  micMeasuring: '正在聆听几秒钟，请说点什么',
+  micHeard: '麦克风正在拾取声音',
+  micSilent: '未检测到声音。请检查输入设备或静音开关。',
+  micDenied: '麦克风权限被拒绝',
+  micNoDevice: '未找到麦克风',
+  micInUse: '另一个应用正在使用麦克风',
+  micUnsupported: '此处无法访问麦克风',
+  micPermissionTimeout: '权限请求没有得到回应。准备好后请再次测试。',
+  micInterrupted: '测试在完成前已停止',
+  micError: '麦克风测试失败',
+  systemUnknown: '没有可确认远端音频的采集途径',
+  systemUnavailable: '远端音频不可用',
+  systemDenied: '系统音频权限被拒绝',
+  systemVerified: '采集途径已确认远端音频',
+  overallReady: '可以开始采集',
+  overallChecking: '正在检查…',
+  overallNeedsMicCheck: '采集前请先测试麦克风',
+  overallMicUnavailable: '麦克风不可用',
+  overallRemoteAudioUnavailable: '尚未就绪：只会采集你这一侧。没有可用途径能听到其他参会者。',
+  overallNeedsConfirmation: '请确认仅使用麦克风采集以继续',
+  testMic: '测试麦克风',
+  retestMic: '重新测试',
+  cancelTest: '停止测试',
+  dismiss: '关闭',
+  confirmMicOnly: '仅使用我的麦克风采集（所有人都在同一房间）',
+  privacyNote: '测试只会在几秒钟内测量音量，不会录音、保存或上传任何内容。',
+  levelLabel: '麦克风音量'
+}

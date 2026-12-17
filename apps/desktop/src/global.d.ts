@@ -843,6 +843,8 @@ declare global {
       // `detail.profile`: only that profile's route moved (a plugin's setProfileBackend).
       onConnectionApplied?: (callback: (detail?: { profile?: string }) => void) => () => void
       onPowerResume?: (callback: () => void) => () => void
+      /** Machine about to sleep or screen locked; missing on an older preload. */
+      onPowerSuspend?: (callback: () => void) => () => void
       getOnBattery?: () => Promise<boolean>
       onBatteryChanged?: (callback: (onBattery: boolean) => void) => () => void
       /** Main's OS idle clock (`electron/presence.ts`); missing on an older preload. */

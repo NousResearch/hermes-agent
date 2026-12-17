@@ -5953,17 +5953,10 @@ function sendOpenFolderRequested() {
 // renderer's WebSocket to the local backend; the renderer reconnects on this
 // signal so the chat composer doesn't stay stuck on "Starting Hermes...".
 function sendPowerResume() {
-  if (!mainWindow || mainWindow.isDestroyed()) {
-    return
+  const contents = mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null
+  if (contents && !contents.isDestroyed()) {
+    contents.send('hermes:power-resume')
   }
-
-  const { webContents } = mainWindow
-
-  if (!webContents || webContents.isDestroyed()) {
-    return
-  }
-
-  webContents.send('hermes:power-resume')
 }
 
 let powerResumeRegistered = false
@@ -6000,6 +5993,9 @@ function registerPowerResumeListeners() {
     powerMonitor.on('suspend', () => keepAwake.noteSuspend(powerMonitor.getSystemIdleTime()))
     powerMonitor.on('resume', () => keepAwake.noteResume())
     powerMonitor.on('unlock-screen', sendPowerResume)
+    const sendPowerSuspend = () => sendToEveryWindow(BrowserWindow.getAllWindows(), 'hermes:power-suspend', null)
+    powerMonitor.on('suspend', sendPowerSuspend)
+    powerMonitor.on('lock-screen', sendPowerSuspend)
     powerMonitor.on('on-battery', () => broadcastBatteryState(true))
     powerMonitor.on('on-ac', () => broadcastBatteryState(false))
     onBatteryPower = powerMonitor.isOnBatteryPower()

@@ -751,6 +751,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
 
     return () => ipcRenderer.removeListener('hermes:power-resume', listener)
   },
+  // powerMonitor `suspend` / `lock-screen`, sent as the episode starts.
+  onPowerSuspend: callback => {
+    const listener = () => callback()
+    ipcRenderer.on('hermes:power-suspend', listener)
+
+    return () => ipcRenderer.removeListener('hermes:power-suspend', listener)
+  },
   // AC ↔ battery transitions; renderers slow their backstop polls on battery.
   getOnBattery: () => ipcRenderer.invoke('hermes:power-battery:get'),
   onBatteryChanged: callback => {

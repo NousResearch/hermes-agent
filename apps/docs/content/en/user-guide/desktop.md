@@ -452,6 +452,18 @@ On Linux, **Window…** requires X11 or XWayland, `xprop`, and `xwininfo`. Herme
 
 Talk to Hermes and hear it back, the same [voice mode](./features/voice-mode.md) available elsewhere. On macOS the OS will prompt once for microphone access.
 
+#### Meeting notes
+
+**Meeting notes…** in Voice options (the overflow menu on narrow layouts, or the microphone fan in the classic composer) opens bot-free notes for a conversation in the room. It lists every way to take notes with where it sends what it hears and the permissions it needs: typed notes (stay on this device, no permissions), a microphone recording kept in memory on this device, online call audio, cloud transcription and a meeting bot. Only typed notes and the in-memory microphone recording can start here; a joining bot and cloud transcription are never started from here, and call-audio capture is left to an installed meeting plugin (named, never installed or enabled for you). Each unavailable row says why. The list comes from the read-only `GET /api/meetings/routes` endpoint; an installed plugin being listed there only names it, it never grants permission or proves it is ready to record.
+
+The microphone recording is a plain recording, not a transcript: the audio stays in Hermes's memory on this computer, is never transcribed, uploaded or sent to a model, and does not depend on your speech-to-text setup. **Test microphone** opens the audio check on request; a recording can only start once that check hears your microphone, and typed notes never wait on it.
+
+Nothing starts until you answer **Where is everyone?** with *Everyone is here in the room*, tick that everyone present agreed, and press **Start notes** (or **Start recording and notes**). *Someone joins remotely* and *Not sure* refuse. The answers are asked again every time you open it, and switching agent profile or connecting to a different Hermes after confirming voids the confirmation, even when the profile has the same name.
+
+While recording, a card shows where the audio goes, its state and length, and **Pause**, **Resume**, **Stop** and **Discard recording**. After stopping you can play the recording back, and a receipt states how long and how large it is, that it is held only in memory, was not transcribed, and that 0 uploads are pending, plus why it stopped. Hiding the window, the computer sleeping or locking, switching agent profile, connecting to a different Hermes, losing the connection, unplugging the microphone or reaching the in-memory size or length limit stops the recording; nothing ever resumes or restarts it on its own. Closing **Meeting notes** discards the recording (it was never saved) and says so the next time you open it.
+
+Typed notes and recordings live in memory for the profile and connection that started them, are never sent anywhere, and are hidden from any other profile or connection; copy or discard the notes yourself. Dictation, voice conversations and the wake word are unchanged.
+
 ### HUD mode
 
 **⌘/Ctrl+Shift+H** (or the titlebar button) detaches the chat into a chrome-free, always-on-top floating bar that sits over whatever you are working in. The app window steps aside; the HUD keeps your live conversation and a composer. Where you park it is context — the bar's position tells Hermes which app and screen you're asking about, so "this", "here", and "that page" resolve to what's underneath it.

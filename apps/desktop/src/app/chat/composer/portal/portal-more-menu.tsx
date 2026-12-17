@@ -27,6 +27,7 @@ import { setModelPickerOpen } from '@/store/session'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { useMeetDialogLauncher } from '../meet-dialog-host'
 import type { ChatBarState } from '../types'
 import { useWakeUnheardNotice } from '../wake-unheard'
 
@@ -51,6 +52,7 @@ export function PortalMoreMenu({
 }: PortalMoreMenuProps) {
   const { t } = useI18n()
   const c = t.composer
+  const meet = useMeetDialogLauncher()
   const navigate = useNavigate()
   const activeProfile = useStore($activeGatewayProfile)
   const connectionId = useStore($activeConnectionId)
@@ -61,7 +63,7 @@ export function PortalMoreMenu({
   const wakeProblem = unheard || wakeWordProblem(wake)
   const phrase = wake.phrase || 'hey hermes'
 
-  return (
+  const menu = (
     <DropdownMenu>
       <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={c.moreOptions} placement="control">
         <DropdownMenuTrigger asChild>
@@ -150,6 +152,9 @@ export function PortalMoreMenu({
             </DropdownMenuSub>
           </>
         )}
+        <DropdownMenuItem className={dropdownMenuRow} onSelect={meet.open}>
+          {t.meet.menuItem}
+        </DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem
           className={dropdownMenuRow}
@@ -169,5 +174,12 @@ export function PortalMoreMenu({
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
+  )
+
+  return (
+    <>
+      {menu}
+      {meet.dialog}
+    </>
   )
 }

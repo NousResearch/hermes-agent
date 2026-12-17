@@ -112,6 +112,8 @@ test('review context follows the displayed Git side and refuses stale or oversiz
   fs.writeFileSync(file, 'staged\n')
   execFileSync('git', ['add', 'tracked.txt'], { cwd: dir })
   fs.writeFileSync(file, 'working\n')
+  const hidden = await reviewContext(dir, '.git/config', 'uncommitted', null, false, 1, 10, '', 'git')
+  assert.deepEqual(hidden.lines, [])
   const shown = await read('uncommitted', false)
   assert.deepEqual(shown.lines, ['working'])
   assert.deepEqual((await read('uncommitted', true)).lines, ['staged'])

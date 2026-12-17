@@ -538,6 +538,11 @@ const EMPTY_CONTEXT: ReviewContext = {
   total: 0
 }
 
+function validContextPath(file: unknown): file is string {
+  return typeof file === 'string' && file.length > 0 && !path.isAbsolute(file) && !file.includes('\0') &&
+    !file.split(path.sep).some(part => part === '..' || part.toLowerCase() === '.git')
+}
+
 // Unchanged lines `start..start+count-1` (1-based) of the blob the review diff
 // shows on its NEW side (HEAD for branch, the index for a staged row, else the
 // working tree), so Review can expand an omitted gap in place. `expectHash` is
@@ -555,7 +560,7 @@ async function reviewContext(
   expectHash,
   gitBin
 ): Promise<ReviewContext> {
-  if (gitBin === null || typeof filePath !== 'string' || !filePath) {
+  if (gitBin === null || !validContextPath(filePath)) {
     return EMPTY_CONTEXT
   }
 
@@ -602,10 +607,15 @@ function contextHash(bytes: Buffer, algorithm: string) {
 
 async function workingContext(git: ReturnType<typeof gitFor>, cwd: string, filePath: string, expectHash: null | string) {
   const root = await fs.realpath((await git.revparse(['--show-toplevel'])).trim())
-  const target = await fs.realpath(path.resolve(cwd, filePath))
+  const candidate = path.resolve(cwd, filePath)
+
+  if (!(await fs.lstat(candidate)).isFile()) {
+    return null
+  }
+  const target = await fs.realpath(candidate)
   const relative = path.relative(root, target)
 
-  if (!relative || relative.startsWith(`..${path.sep}`) || relative === '..' || path.isAbsolute(relative)) {
+  if (!validContextPath(relative)) {
     return null
   }
   const stat = await fs.stat(target)

@@ -559,6 +559,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         for c in child_agents:
             _signal_child_stop(c, "Async delegation cancelled")
 
+    abandon_context = contextvars.copy_context() if unit.waves is not None else None
     return dispatch_async_delegation_batch(
         # Call-wide goals: completion formatting indexes them by task_index.
         goals=[t["goal"] for t in unit.task_list], context=unit.context,
@@ -570,7 +571,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
         never_started=partial(_never_started_unit, unit),  # a waited start the scheduler refused
         # Bound to the dispatcher's context: a released child hands its durable claim back to this profile's store.
-        abandon_fn=partial(contextvars.copy_context().run, _abandon_unit, unit) if unit.waves is not None else None,
+        abandon_fn=(lambda: abandon_context.run(_abandon_unit, unit)) if abandon_context is not None else None,
         # A call queued behind its window holds no more worker threads than it can run children; ungated calls
         # never have more units than children that may run at once.
         unit_limit=unit.waves.limit if unit.waves is not None else None,

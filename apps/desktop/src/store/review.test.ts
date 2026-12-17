@@ -44,7 +44,7 @@ import {
   unstageReviewFile
 } from './review'
 import { $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
-import { $sessionStates } from './session-states'
+import { $sessionStates, $sessionTiles, type SessionTile } from './session-states'
 
 // requestOneShot is the only cross-module dependency that must be faked (it
 // reaches the gateway); everything else routes through window.hermesDesktop.git,
@@ -123,6 +123,11 @@ beforeEach(() => {
   $currentCwd.set('/repo')
   $busy.set(false)
   $sessionStates.set({})
+  // Open tiles on this window's own socket (no owner route): a pane scoped to one reads this
+  // window's git. A pane scoped to a tile that is not open names no machine at all.
+  $sessionTiles.set(
+    ['chat-b', 'project-b'].map(id => ({ dir: 'right', storedSessionId: id }) as unknown as SessionTile)
+  )
 })
 
 afterEach(() => {
@@ -526,8 +531,9 @@ describe('mutations', () => {
 
 describe('revert confirm dialog', () => {
   it('requestRevert(null) encodes the "revert all" target distinctly from closed', () => {
+    stubReview()
     requestRevert(null)
-    expect($reviewRevertTarget.get()).toEqual({ path: null })
+    expect($reviewRevertTarget.get()).toMatchObject({ cwd: '/repo', path: null })
   })
 
   it('confirmRevert closes the dialog then performs the revert', async () => {

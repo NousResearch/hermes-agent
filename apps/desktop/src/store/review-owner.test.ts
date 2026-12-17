@@ -6,18 +6,25 @@ import type * as DesktopGit from '@/lib/desktop-git'
 
 import {
   $reviewOpen,
+  $reviewRepoKey,
+  $reviewRevertTarget,
   $reviewScope,
   $reviewScopeCwd,
+  $reviewScopeTarget,
+  cancelRevert,
   clearReviewPin,
+  confirmRevert,
   openReviewForPath,
   pinnedReviewAccess,
   pinnedReviewEnds,
-  pinReviewRange
+  pinReviewRange,
+  requestRevert
 } from './review'
 import { $reviewPin, $reviewTurnRecords, recordedTurnForMessage, settledTurnsIn, turnPin } from './review-range'
 import { $activeSessionId, $currentCwd } from './session'
 import { clearRuntimeSessionOwners, recordRuntimeSessionEventScope } from './session-runtime-owners'
-import { $sessionStates } from './session-states'
+import { $sessionStates, $sessionTiles, type SessionTile } from './session-states'
+import { toStoredTile } from './session-tile-identity'
 
 // Two gateways each run a chat in a checkout at the SAME absolute path. Every git read for a
 // chat's turns — capture, pin, compare menu, diff, transcript link and the composer's review
@@ -50,6 +57,7 @@ function bridge(machine: string, trees = [1, 2, 2, 3, 3, 4]): Stub {
       return { base, head, objects: `/tmp-${machine}/hermes-review-objects-1000/store/objects` }
     }),
     revParse: vi.fn(async () => `${machine}-head`),
+    revert: vi.fn(async () => undefined),
     resolveTarget: vi.fn(async () => ({ error: 'unknown' })),
     shipInfo: vi.fn(async () => ({ ghReady: false, pr: null })),
     snapshot: vi.fn(async () => ({ head: `${machine}-head`, tree: tree(machine, trees[shot++]) }))
@@ -95,6 +103,9 @@ beforeEach(() => {
   $reviewOpen.set(true)
   $reviewScope.set('uncommitted')
   $reviewScopeCwd.set(null)
+  $reviewScopeTarget.set('main')
+  $sessionTiles.set([])
+  cancelRevert()
   $currentCwd.set('/repo')
   $activeSessionId.set('rt-east')
   $sessionStates.set({})
@@ -220,5 +231,72 @@ describe('turn review on two machines with the same checkout path', () => {
     expect(windowGit.snapshot).not.toHaveBeenCalled()
     expect(eastGit.snapshot).not.toHaveBeenCalled()
     expect(settledTurnsIn('/repo', west, $reviewTurnRecords.get())[0]).toMatchObject({ end: null, start: null })
+  })
+})
+
+// The main chat runs on this window's git at /repo; a tile runs on the west gateway, also at /repo.
+// Every bridge is an inert stub: nothing here touches a real checkout.
+describe('a tile and the main chat in checkouts at the same path', () => {
+  const westTile = (bound: boolean): SessionTile =>
+    ({
+      dir: 'right',
+      ownerRoute: { ...west, mode: 'remote' },
+      ...(bound ? { runtimeId: 'rt-west' } : {}),
+      storedSessionId: 'tile-west'
+    }) as unknown as SessionTile
+
+  beforeEach(() => {
+    $activeSessionId.set('rt-window')
+    $sessionTiles.set([westTile(true)])
+    $reviewScopeCwd.set('/repo')
+    $reviewScopeTarget.set('tile:tile-west')
+  })
+
+  it("keeps the tile's machine when a reconnect drops its runtime binding", async () => {
+    expect($reviewRepoKey.get()).toBe('gw-west::default::/repo')
+    requestRevert(null)
+
+    // A reconnect stores the tile back to its durable form: no runtime id, exact owner route kept.
+    $sessionTiles.set($sessionTiles.get().map(tile => toStoredTile(tile) as SessionTile))
+    expect($reviewRepoKey.get()).toBe('gw-west::default::/repo')
+    expect($reviewRevertTarget.get()).toMatchObject({ cwd: '/repo', owner: west, path: null })
+
+    await confirmRevert()
+    expect(westGit.revert).toHaveBeenCalledWith('/repo', null)
+    expect(windowGit.revert).not.toHaveBeenCalled()
+    expect(eastGit.revert).not.toHaveBeenCalled()
+  })
+
+  it('refuses a revert confirmed after the pane moved to another repository', async () => {
+    requestRevert(null)
+    // The pane follows the main chat now: same path, this window's git.
+    $reviewScopeCwd.set(null)
+    $reviewScopeTarget.set('main')
+    expect($reviewRepoKey.get()).toBe('/repo')
+    expect($reviewRevertTarget.get()).toBeUndefined()
+
+    await confirmRevert()
+    expect(windowGit.revert).not.toHaveBeenCalled()
+    expect(westGit.revert).not.toHaveBeenCalled()
+
+    // A confirm left over from the other repository (raced the move) is refused too.
+    $reviewRevertTarget.set({ cwd: '/repo', key: 'gw-west::default::/repo', owner: west, path: null })
+    await confirmRevert()
+    expect(windowGit.revert).not.toHaveBeenCalled()
+    expect(westGit.revert).not.toHaveBeenCalled()
+  })
+
+  it("reads and changes nothing once the pane's tile is gone", async () => {
+    requestRevert('a.ts')
+    $sessionTiles.set([])
+    expect($reviewRevertTarget.get()).toBeUndefined()
+
+    requestRevert('a.ts')
+    expect($reviewRevertTarget.get()).toBeUndefined()
+    await confirmRevert()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(windowGit.revert).not.toHaveBeenCalled()
+    expect(westGit.revert).not.toHaveBeenCalled()
+    expect(windowGit.list).not.toHaveBeenCalled()
   })
 })

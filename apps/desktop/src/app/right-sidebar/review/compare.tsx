@@ -51,7 +51,9 @@ export function ReviewCompareMenu({ onChooseBase }: { onChooseBase: () => void }
   useStore($reviewRepoKey)
   // Every retained turn of this repository (the record list is already bounded); the menu
   // scrolls, so none is listed in the store yet unreachable here.
-  const turns = settledTurnsIn(reviewRepoCwd(), reviewOwner(), records)
+  const owner = reviewOwner()
+  // No machine known for the pane's chat: no turn of any machine belongs to it.
+  const turns = owner === undefined ? [] : settledTurnsIn(reviewRepoCwd(), owner, records)
 
   return (
     <DropdownMenu>

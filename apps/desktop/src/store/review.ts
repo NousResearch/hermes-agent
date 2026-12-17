@@ -30,7 +30,7 @@ import {
 } from './review-range'
 import { $activeSessionId, $busy, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $focusedStoredSessionId } from './session-focus'
-import { $runtimeSessionOwnersVersion } from './session-runtime-owners'
+import { $runtimeSessionOwnersVersion, runtimeSessionOwner } from './session-runtime-owners'
 import { $focusedWorkspaceCwd, $sessionStates, $sessionTiles, storedSessionCwd } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
@@ -194,20 +194,41 @@ const repoCwd = reviewRepoCwd
 
 /** The machine whose checkout the pane reads: the gateway running the pane's chat (its tile's
  *  runtime when scoped to a tile, else the main chat's). A same-path checkout on another gateway
- *  is a different repository. */
-export function reviewOwner(): ReviewGitOwner {
+ *  is a different repository. A tile whose runtime binding was dropped (a reconnect stores it
+ *  back to its durable form) still names its machine through its exact owner route. Undefined
+ *  when the pane's tile is gone: no machine is known, so nothing is read or changed rather than
+ *  this window's same-path checkout. */
+export function reviewOwner(): ReviewGitOwner | undefined {
   const target = $reviewScopeTarget.get()
-  const tile = target.startsWith('tile:') ? target.slice('tile:'.length) : ''
 
-  const runtimeId = tile
-    ? $sessionTiles.get().find(candidate => candidate.storedSessionId === tile)?.runtimeId
-    : $activeSessionId.get()
+  if (!target.startsWith('tile:')) {
+    return runtimeGitOwner($activeSessionId.get())
+  }
 
-  return runtimeGitOwner(runtimeId)
+  const storedSessionId = target.slice('tile:'.length)
+  const tile = $sessionTiles.get().find(candidate => candidate.storedSessionId === storedSessionId)
+
+  if (!tile) {
+    return undefined
+  }
+
+  // The runtime's own events are what turn records are keyed by, so they win while bound.
+  if (tile.runtimeId && runtimeSessionOwner(tile.runtimeId)) {
+    return runtimeGitOwner(tile.runtimeId)
+  }
+
+  const route = tile.ownerRoute
+
+  // An un-routed tile rides this window's own socket, so its checkout is this window's.
+  return route?.connectionId ? { connectionId: route.connectionId, profile: route.profile } : null
 }
 
+/** One key per (machine, checkout path); an unknown machine never matches any real repository. */
+const repoKeyFor = (owner: ReviewGitOwner | undefined, cwd: null | string): string =>
+  owner === undefined ? `?unowned::${cwd ?? ''}` : reviewRepoKey(owner, cwd)
+
 /** The pane's repository identity: machine + path. Async results are kept only while it holds. */
-const paneRepoKey = (): string => reviewRepoKey(reviewOwner(), repoCwd())
+const paneRepoKey = (): string => repoKeyFor(reviewOwner(), repoCwd())
 
 /** Recomputed whenever anything naming the pane's repository changes (path, chat, owner proof). */
 export const $reviewRepoKey = computed(
@@ -224,11 +245,12 @@ let shipInfoLastCheckedAt = 0
 
 // The two things every review op needs: the repo cwd + its owner's git. Null when
 // either is missing (no session, owner unreachable), so callers bail in one line.
-function reviewCtx(): { cwd: string; key: string; review: ReviewBridge } | null {
+function reviewCtx(): { cwd: string; key: string; owner: ReviewGitOwner; review: ReviewBridge } | null {
   const cwd = repoCwd()
-  const review = reviewGitFor(reviewOwner())?.review
+  const owner = reviewOwner()
+  const review = owner === undefined ? undefined : reviewGitFor(owner)?.review
 
-  return cwd && review ? { cwd, key: paneRepoKey(), review } : null
+  return cwd && owner !== undefined && review ? { cwd, key: repoKeyFor(owner, cwd), owner, review } : null
 }
 
 // The scope + base ref for the current read. 'lastTurn' diffing is baseRef-
@@ -249,7 +271,7 @@ function reviewReadParams(): { scope: HermesReviewScope; baseRef: null | string 
 
   const cwd = repoCwd()
 
-  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[reviewRepoKey(reviewOwner(), cwd)] ?? null) : null }
+  return { scope, baseRef: cwd ? ($reviewTurnBase.get()[repoKeyFor(reviewOwner(), cwd)] ?? null) : null }
 }
 
 // ── Reads ────────────────────────────────────────────────────────────────────
@@ -700,7 +722,7 @@ export async function pinReviewTarget(
     head: resolved.head,
     kind: 'target',
     mode: resolved.mode,
-    owner: reviewOwner(),
+    owner: ctx.owner,
     ref: resolved.ref,
     target: resolved.target
   })
@@ -852,29 +874,50 @@ export async function revertReviewFile(path: null | string): Promise<void> {
 }
 
 // Revert is destructive (discards working-tree edits with no undo), so it always
-// routes through a confirm dialog. The target is `{ path }` where `path === null`
-// means "revert all"; `undefined` means no confirm is open. We wrap the path in
-// an object so the `null` ("all") case is distinguishable from "closed".
-export const $reviewRevertTarget = atom<{ path: null | string } | undefined>(undefined)
+// routes through a confirm dialog. `path === null` means "revert all"; `undefined`
+// means no confirm is open. The request is bound to the repository it was asked in
+// (machine + checkout path): a confirm whose repository is no longer the pane's is
+// refused, never run against whatever the pane reads by then.
+export interface ReviewRevertTarget {
+  path: null | string
+  cwd: string
+  key: string
+  owner: ReviewGitOwner
+}
 
-/** Open the revert confirm for a single file, or `null` for all changes. */
+export const $reviewRevertTarget = atom<ReviewRevertTarget | undefined>(undefined)
+
+/** Open the revert confirm for a single file, or `null` for all changes, in the pane's current
+ *  repository. Nothing opens while that repository's machine is unknown. */
 export function requestRevert(path: null | string): void {
-  $reviewRevertTarget.set({ path })
+  const ctx = reviewCtx()
+
+  $reviewRevertTarget.set(ctx ? { cwd: ctx.cwd, key: ctx.key, owner: ctx.owner, path } : undefined)
 }
 
 export function cancelRevert(): void {
   $reviewRevertTarget.set(undefined)
 }
 
-/** Confirm the pending revert (closes the dialog, then performs it). */
+/** Confirm the pending revert (closes the dialog, then performs it on the repository it was
+ *  requested in, through that repository's own machine). */
 export async function confirmRevert(): Promise<void> {
   const target = $reviewRevertTarget.get()
 
   $reviewRevertTarget.set(undefined)
 
-  if (target) {
-    await revertReviewFile(target.path)
+  if (!target || $reviewScope.get() !== 'uncommitted' || target.key !== paneRepoKey()) {
+    return
   }
+
+  const review = reviewGitFor(target.owner)?.review
+
+  if (!review) {
+    return
+  }
+
+  await review.revert(target.cwd, target.path)
+  await afterMutation()
 }
 
 // ── Ship flow (commit / push / PR) ───────────────────────────────────────────
@@ -1100,6 +1143,13 @@ function onReviewRepoMoved(): void {
 
   if (pin && reviewRepoKey(pin.owner, pin.cwd) !== paneRepoKey()) {
     clearReviewPin()
+  }
+
+  // A pending revert belongs to the repository it was asked in.
+  const revert = $reviewRevertTarget.get()
+
+  if (revert && revert.key !== paneRepoKey()) {
+    $reviewRevertTarget.set(undefined)
   }
 
   if ($reviewOpen.get()) {

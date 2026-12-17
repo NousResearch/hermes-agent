@@ -2,9 +2,20 @@
 
 Upstream: https://github.com/NousResearch/hermes-agent  
 Reference: `upstream/main`  
-Pinned commit: `54a7413f1de6116312cabcdc7dadaa5a7261768f`
+Pinned commit: `4492480d78b74c428d46d5cffccdd9bc6005dc7c`
 
 This file records the upstream improvements ported into the pure-Rust workspace. Each port keeps Rust's existing fail-closed boundaries and has local regression coverage rather than copying Python implementation details verbatim. The non-applicable sections also account for upstream changes whose source subsystems have no counterpart here.
+
+## Synchronization through `4492480d78b`
+
+The table below accounts for all **2 non-merge commits** (**2 commits total**, **0 merge commits**) in `54a7413f1de6116312cabcdc7dadaa5a7261768f..4492480d78b74c428d46d5cffccdd9bc6005dc7c`, bringing the cumulative range `580460aaab995a8091689a1ef53f4fe0191d97eb..4492480d78b74c428d46d5cffccdd9bc6005dc7c` to **1012 non-merge commits** (**1109 total** including **97 merge commits**).
+
+`git diff 54a7413f1de6..4492480d78b -- skills/ optional-skills/ locales/` is empty.
+
+| Upstream commit | Disposition | Rust accounting |
+|---|---|---|
+| `4492480d78b74c428d46d5cffccdd9bc6005dc7c` | N/A | `fix(desktop)` (`apps/desktop/src/app/chat/sidebar/use-simplified-session-search.test.tsx`, `apps/desktop/src/app/chat/sidebar/use-simplified-session-search.ts`, `hermes_cli/web_routers/sessions.py`, `tests/hermes_cli/test_web_server_session_search.py`): Electron desktop sidebar search and Python web session-search handling/tests — no Rust desktop or corresponding Python web-router counterpart. |
+| `14f9c050e31c5bd1e79e1790409c9b5024ba1b2f` | N/A | `fix(desktop)` (`apps/desktop/electron/backend-start-failure.test.ts`, `apps/desktop/electron/ssh-connection.test.ts`, `apps/desktop/electron/ssh-connection.ts`): Electron desktop SSH connection error handling and tests only — no Rust desktop counterpart. |
 
 ## Synchronization through `54a7413f1de6`
 

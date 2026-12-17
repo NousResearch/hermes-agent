@@ -2398,10 +2398,12 @@ class MatrixAdapter(BasePlatformAdapter):
             reacts_to = str(getattr(relates_to, "event_id", ""))
             key = str(getattr(relates_to, "key", ""))
         logger.info("Matrix: reaction %s from %s on %s in %s", key, sender, reacts_to, hash_for_log(room_id))
-        for handler in (self._handle_approval_reaction, self._handle_model_picker_reaction,
-                        self._handle_choice_picker_reaction):
-            if await handler(room_id, reacts_to, key, sender):
-                return
+        if await self._handle_approval_reaction(room_id, reacts_to, key, sender):
+            return
+        if await self._handle_model_picker_reaction(room_id, reacts_to, key, sender, event_id):
+            return
+        if await self._handle_choice_picker_reaction(room_id, reacts_to, key, sender):
+            return
 
     async def _claim_reaction_prompt(
         self, registry: dict, room_id: str, reacts_to: str, key: str, sender: str, label: str, invalid_text: str,
@@ -2458,7 +2460,8 @@ class MatrixAdapter(BasePlatformAdapter):
             logger.error("Failed to resolve gateway approval from Matrix reaction: %s", exc)
         return True
 
-    async def _handle_model_picker_reaction(self, room_id: str, reacts_to: str, key: str, sender: str) -> bool:
+    async def _handle_model_picker_reaction(self, room_id: str, reacts_to: str, key: str, sender: str,
+                                            reaction_event_id: str = "") -> bool:
         """Apply a model-picker reaction. True if the reaction targeted a pending picker."""
         prompt = self._model_picker_prompts_by_event.get(reacts_to)
         prompt_pages = getattr(prompt, "pages", None) or []
@@ -2469,28 +2472,44 @@ class MatrixAdapter(BasePlatformAdapter):
                 self._model_picker_prompts_by_event, room_id, reacts_to, key, sender, "model picker",
                 t("platform.matrix.picker.invalid_model_reaction"), self._expire_matrix_model_picker_prompt)
             if selection is not None:
-                await self._turn_model_picker_page(prompt, -1 if key == _MATRIX_PICKER_PREV_REACTION else 1)
+                turned = await self._turn_model_picker_page(prompt, -1 if key == _MATRIX_PICKER_PREV_REACTION else 1)
+                if turned and reaction_event_id:
+                    # Clear the user's tap so the arrow stays a one-tap control: clients toggle
+                    # an existing annotation off instead of sending a fresh one, and a homeserver
+                    # rejects the duplicate outright (M_DUPLICATE_ANNOTATION). Redacting the
+                    # user's own reaction after the page lands is what makes each tap count.
+                    await self._redact_reaction(room_id, reaction_event_id, "model picker page turn")
             return handled
         return await self._handle_picker_reaction(
             self._model_picker_prompts_by_event, room_id, reacts_to, key, sender, "model picker",
             t("platform.matrix.picker.invalid_model_reaction"), self._expire_matrix_model_picker_prompt,
             ("switch model", "platform.matrix.picker.verb_switch_model"), redact_bot_reactions=True)
 
-    async def _turn_model_picker_page(self, prompt: Any, step: int) -> None:
+    async def _turn_model_picker_page(self, prompt: Any, step: int) -> bool:
         """Walk a paged model picker to another row page: edit its message, rebind its keycaps.
 
         The seeded keycap annotations stay on the event and keep their ids, so a page turn costs one
-        edit and no reaction churn (re-seeding per page is what the homeserver rate-limits)."""
+        edit and no reaction churn (re-seeding per page is what the homeserver rate-limits).
+
+        Returns True when the page actually turned. The prompt state is rebound ONLY after the
+        edit succeeds: a failed edit (rate limit, network) leaves the card showing the old page,
+        so its keycaps must keep mapping to the old rows or a tap would commit a model the user
+        cannot see."""
         pages = getattr(prompt, "pages", None) or []
         if len(pages) < 2:
-            return
+            return False
         index = (prompt.page_index + step) % len(pages)
         rows, text = pages[index]
+        result = await self.edit_message(prompt.chat_id, prompt.message_id, text)
+        if not (result is not None and getattr(result, "success", False)):
+            logger.warning("Matrix: model picker page turn failed; leaving page %d/%d and its keycaps in %s",
+                           prompt.page_index + 1, len(pages), hash_for_log(prompt.chat_id))
+            return False
         prompt.page_index = index
         prompt.choices = {**rows, _MATRIX_PICKER_PREV_REACTION: (_MATRIX_PAGE_PREV, ""),
                           _MATRIX_PICKER_NEXT_REACTION: (_MATRIX_PAGE_NEXT, "")}
-        await self.edit_message(prompt.chat_id, prompt.message_id, text)
         logger.debug("Matrix: model picker page %d/%d in %s", index + 1, len(pages), hash_for_log(prompt.chat_id))
+        return True
 
     async def _handle_choice_picker_reaction(self, room_id: str, reacts_to: str, key: str, sender: str) -> bool:
         """Apply a choice-picker reaction. True if the reaction targeted a pending picker."""

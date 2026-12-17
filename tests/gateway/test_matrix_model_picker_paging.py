@@ -104,6 +104,7 @@ def _adapter():
     adapter.send = AsyncMock(return_value=SimpleNamespace(success=True, message_id="$picker-1"))
     adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=True))
     adapter._send_reaction = AsyncMock(return_value="$reaction")
+    adapter.redact_message = AsyncMock(return_value=True)
     return adapter
 
 
@@ -189,3 +190,49 @@ class TestModelPickerPaging:
         on_selected.assert_awaited_once_with(ROOM, "model-19", "ollama-cloud")
         assert prompt.resolved is True
         assert "$picker-1" not in adapter._model_picker_prompts_by_event
+
+    def test_page_turn_redacts_the_users_arrow_tap(self, monkeypatch):
+        """The arrow is a one-tap control: the user's own annotation is cleared after the page
+        lands, so the next tap is a fresh press (an un-redacted annotation toggles off instead,
+        costing two taps per page, and the homeserver rejects the duplicate annotation)."""
+        monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "false")
+        adapter = _adapter()
+        redact = AsyncMock(return_value=True)
+        adapter.redact_message = redact
+        adapter._approval_reaction_map = {}  # the reaction walk visits the approval handler first
+        asyncio.run(adapter.send_model_picker(
+            ROOM, _providers(32), "model-01", "ollama-cloud", "sess-1", AsyncMock()))
+        prompt = adapter._model_picker_prompts_by_event["$picker-1"]
+
+        asyncio.run(adapter._on_reaction(SimpleNamespace(
+            sender=USER, event_id="$tap-next", room_id=ROOM,
+            content={"m.relates_to": {"event_id": "$picker-1", "key": _MATRIX_PICKER_NEXT_REACTION}})))
+
+        assert prompt.page_index == 1
+        redact.assert_awaited_once_with(ROOM, "$tap-next", "model picker page turn")
+
+    def test_failed_page_edit_keeps_the_old_page_and_its_keycaps(self, monkeypatch):
+        """A failed edit (rate limit, network) must not rebind the keycaps: the card still
+        shows page 1, so keycap 1 must still commit model-01."""
+        monkeypatch.setenv("GATEWAY_ALLOW_ALL_USERS", "false")
+        adapter = _adapter()
+        adapter.edit_message = AsyncMock(return_value=SimpleNamespace(success=False))
+        redact = AsyncMock(return_value=True)
+        adapter.redact_message = redact
+        on_selected = AsyncMock(return_value="switched")
+        asyncio.run(adapter.send_model_picker(
+            ROOM, _providers(32), "model-01", "ollama-cloud", "sess-1", on_selected))
+        prompt = adapter._model_picker_prompts_by_event["$picker-1"]
+
+        handled = asyncio.run(adapter._handle_model_picker_reaction(
+            ROOM, "$picker-1", _MATRIX_PICKER_NEXT_REACTION, USER, "$tap-next"))
+
+        assert handled is True
+        assert prompt.page_index == 0
+        assert prompt.choices[_MATRIX_MODEL_PICKER_REACTIONS[0]] == ("model-01", "ollama-cloud")
+        # nothing changed, so the tap is left in place for the user to retry
+        redact.assert_not_awaited()
+
+        asyncio.run(adapter._handle_model_picker_reaction(
+            ROOM, "$picker-1", _MATRIX_MODEL_PICKER_REACTIONS[0], USER))
+        on_selected.assert_awaited_once_with(ROOM, "model-01", "ollama-cloud")

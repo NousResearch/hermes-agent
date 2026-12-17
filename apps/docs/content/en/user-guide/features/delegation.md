@@ -240,6 +240,22 @@ process disappears while it is still running is recorded as `unknown`, because
 Hermes cannot prove whether its external side effects happened. Pending and
 delivered records are bounded and agent-local.
 
+### When a child report never arrives
+
+Ask in the **original conversation** what happened to a missing report. The agent can use
+`delegate_task(action="list")` to check recent `dropped_reports`, even after a restart.
+Each receipt gives the delegation ID, the time delivery was abandoned, and a reason:
+
+- `user_boundary`: the conversation was reset or ended by the user.
+- `owner_lost`: Hermes could no longer route the report to its original owner.
+- `replay_expired`: the recovery window closed.
+- `attempts_exhausted`: delivery reached its retry limit.
+
+A temporary delay is not a dropped report. A receipt does not replay the child's answer,
+and a replacement chat cannot see the original chat's receipts. Older records may lack a
+reason or timestamp. If `delivery_history_unavailable` is set, Hermes could not check the
+history; it does not mean every report arrived.
+
 ### Child background-process notifications
 
 Background processes a subagent starts (e.g. `npm ci` with

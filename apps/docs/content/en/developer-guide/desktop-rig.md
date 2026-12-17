@@ -44,12 +44,17 @@ just desktop-rig shoot scripts/desktop_rig/scenarios/about_updates.py \
 # older attempt left behind
 just desktop-rig publish --legs main,head
 
-just desktop-rig down          # stop the newest run (or --run <id>)
+just desktop-rig down --run "$run"  # stop your run (always pass the id `up` printed)
 just desktop-rig status        # live runs; --all includes stopped ones
 just desktop-rig gc --days 7   # drop cached trees and run dirs unused for 7 days
 ```
 
 `up` runs `down` on its own failure, so a half-started run leaves nothing behind.
+
+Parallel lanes share the rig on one host, so `down` never guesses: without `--run` it stops a run
+only when it is the single live one (a run still building in `up` counts as live). With two or
+more live it refuses, lists each run's id, age, owning checkout and legs, and asks for
+`--run <id>`, or `--all` to stop every run on the host.
 
 ## Scenarios
 

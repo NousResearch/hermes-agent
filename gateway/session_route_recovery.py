@@ -28,6 +28,7 @@ from datetime import datetime
 from gateway.config import Platform
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.authority.vocabulary import LEGACY_LOCAL_SOURCES
+from persistence.conversation.sessions import BOUNDARY_END_REASONS
 
 
 def _messaging_platform(label):
@@ -99,6 +100,26 @@ def _mount_plan(authority, sid):
     platform = _messaging_platform(row.source) if route else None
     if platform is None or authority.logical_owner(sid) != sid:
         return None  # a compression continuation: its lineage root is the mount (session.resume maps it)
+    # ★ A row that ENDED for a DELIBERATE BOUNDARY reason is not mounted (#171456). The
+    #   conversation is over (a session_reset, a daily rotation, a suspended one): mounting it
+    #   would give a dead session a live entry, and a turn claimed on that entry would stamp it
+    #   as in-flight work with nothing able to finish it — a normal restart would then wait for
+    #   it forever.
+    #   ★ This is the FIRST line of defence; the mount plan refuses the row at the door. The
+    #   second one (gateway/session_authority._release_stale_claim) catches a live session that
+    #   leaves the chat's route while its row is still open.
+    #   ★ ★ The end REASON decides, not the mere fact of an end (never-patch-predicates):
+    #     - a row ended for an ACCIDENTAL reason (agent_close, ws_orphan_reap, ...) is mounted
+    #       live: the lane's next message reopens that conversation (this module's contract).
+    #     - a COMPRESSION root is ended too, and it is the lineage root every turn's admission
+    #       binds to ("compression advances the physical transcript, never the admission
+    #       identity"), so it must stay mountable.
+    #     - only a deliberate BOUNDARY (a reset, a rotation) ends the conversation itself.
+    #   ★ ONE definition of "the conversation is over", shared with the storage fence
+    #   (persistence/sqlite/authority/_admission_store.recover_session_inputs) and with
+    #   ``hermes sessions release``.
+    if row.ended_at is not None and row.end_reason in BOUNDARY_END_REASONS:
+        return None
     store = authority.runner.session_store
     registry = getattr(authority.runner, 'session_authorities', None)
     profile = store._named_profile_for_key(route)

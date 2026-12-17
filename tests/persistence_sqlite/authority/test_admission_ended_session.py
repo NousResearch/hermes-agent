@@ -36,7 +36,6 @@ def _status(store, session_id=SESSION):
             "SELECT status FROM session_admissions WHERE target_session_id=?", (session_id,)).fetchall()
     return [r[0] for r in rows]
 
-
 def test_a_claim_of_an_ended_session_is_demoted_in_the_same_epoch(seeded):
     """★ The exact scenario: same-epoch turn death + session_reset → the claim is demoted."""
     def seed(db, epoch):
@@ -103,3 +102,28 @@ def test_a_claim_from_another_epoch_is_still_demoted(seeded):
 
     assert store.admissions.recover(epoch=epoch) == 1
     assert _status(store) == ["unknown"]
+
+
+@pytest.mark.parametrize("reason", ["agent_close", "ws_orphan_reap", "compression"])
+def test_a_claim_of_a_session_ended_for_a_non_boundary_reason_is_not_demoted(seeded, reason):
+    """★ The end REASON decides, not the mere fact of an end.
+
+    Only a deliberate BOUNDARY (a reset, a rotation) ends the conversation, so only such a
+    row's claim is dead work. A row ended for an ACCIDENTAL reason (``agent_close``,
+    ``ws_orphan_reap``) is resumable: the lane's next message reopens that conversation. A
+    COMPRESSION root is ended too, and it is the lineage root every turn's admission binds to
+    ("compression advances the physical transcript, never the admission identity") — so its
+    claim IS live work.
+    """
+    def seed(db, epoch):
+        db.create_session(SESSION, source="telegram")
+        admit(db, SESSION, "req-1")
+        claimed = claim(db, SESSION)
+        _end_session(db, reason=reason)
+        return claimed
+
+    _, store, _values = seeded(seed)
+    epoch = store.runtime.current_epoch()
+
+    assert store.admissions.recover(epoch=epoch) == 0
+    assert _status(store) == ["started"]

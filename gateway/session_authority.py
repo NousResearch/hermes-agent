@@ -365,22 +365,27 @@ class SessionAuthority:
         for other_sid, other in self.sessions.items():
             if other.route == route and other_sid != sid:
                 detach(self, other, other_sid)
-                # ★ A conversation the chat moved past is over: its row is ended by the route
-                #   transition, so a turn it still claims cannot be live work. Clear its
-                #   execution stamp, or every drain report names it as in-flight and a normal
-                #   restart waits on it forever (#171456). The stamp is cleared HERE, where the
-                #   authority observes the conversation leaving the chat's route — the reset
-                #   itself only ends the row in SQLite and never touched the live entry.
-                self._release_ended_session(other_sid, other)
+                # ★ SECOND LINE OF DEFENCE (#171456). The chat moved past this conversation, so
+                #   it is no longer on the chat's lane: a turn it still claims cannot be live
+                #   work, and its execution stamp would otherwise keep it named as in-flight on
+                #   every drain report (a normal restart waits for it forever).
+                #   ★ The FIRST line of defence is at the mount plan
+                #   (gateway/session_route_recovery._mount_plan): a session whose row ENDED is
+                #   never mounted at all. This one catches the case the plan cannot: a live
+                #   session that is still open but has left the chat's route.
+                #   ★ The stamp is cleared HERE, where the authority observes the conversation
+                #   leaving the route — the reset itself only ends the row in SQLite and never
+                #   touched the live entry.
+                self._release_stale_claim(other_sid, other)
         if (live := self.sessions.get(sid)) is not None and live.route != route:
             left = live.route if live.detached else None
             live.source, live.route = source, route
             if left is not None:
                 forget_detached(self, left)
 
-    def _release_ended_session(self, session_id, live):
+    def _release_stale_claim(self, session_id, live):
         """A conversation the chat moved past keeps its live entry (its app viewers may still use
-        it), but its row has ended: a turn it still claims is not live work.
+        it), but it is off the chat's lane: a turn it still claims is not live work.
 
         ★ Clearing the execution stamp is what stops the leak: ``executing_sessions`` counts a
           session whose ``event_stream.execution`` names a generation while its task is

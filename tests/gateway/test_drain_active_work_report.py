@@ -151,7 +151,7 @@ def test_an_ended_session_is_not_named_as_in_flight_work(tmp_path, monkeypatch):
     assert [sid for sid, _, _ in executing_sessions(authority)] == ['s1']
 
     # ★ The chat moves past it: the authority releases the ended session.
-    authority._release_ended_session('s1', live)
+    authority._release_stale_claim('s1', live)
 
     assert live.event_stream.execution == {}
     assert live.event_stream.turn_segments is None

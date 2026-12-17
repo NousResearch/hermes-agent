@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 
 from hermes_cli.local_runtime.estimator import (
     HardwareBudget, LayerKind, ModelProfile, PhysicsRefusal, ctx_bytes, footprint_bytes,
-    physics_check)
+    kv_dtype_override, physics_check, resolve_kv_dtype)
 
 FLOOR = 64 * 1024                     # = target; one internal constant
 _LADDER_GROWTH = 1.5
@@ -294,8 +294,8 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
                 mtp_capable: bool = False, mtp_draft_depth: int = 3, uma: bool = False,
                 mtp_prefill: bool = False) -> list[str]:
     """Per-model launch flags from a window decision. Explicit -c puts fit into
-    spill-weights-and-hold-ctx; q8 KV cache wherever flash attention exists; -ot placement on
-    spilled configs — DISCRETE cards only."""
+    spill-weights-and-hold-ctx; the resolved KV cache dtype (kv_dtype.json knob) wherever flash
+    attention exists; -ot placement on spilled configs — DISCRETE cards only."""
     args = ["-c", str(decision.window)]
     if mtp_capable:
         args += ["--spec-type", "draft-mtp", "--spec-draft-n-max", str(mtp_draft_depth),
@@ -305,8 +305,11 @@ def launch_args(profile: ModelProfile, decision: WindowDecision, *, flash_attent
     else:
         args += ["-b", str(PREFILL_UBATCH), "-ub", str(PREFILL_UBATCH)]
     if flash_attention:
-        # q8_0 blocks are 32 elements and cannot serve head dims that 32 does not divide.
-        kv_type = "q8_0" if profile.kv_q8_ok else "f16"
+        # Quantized KV caches are 32-element blocks and cannot serve head dims that 32 does not
+        # divide. The dtype comes from the same resolver the estimator prices with (and the
+        # optional kv_dtype.json knob), so launch and pricing can never drift apart.
+        kv_type = resolve_kv_dtype(profile.kv_q8_ok, flash_attention=flash_attention,
+                                   configured=kv_dtype_override())
         args += ["-ctk", kv_type, "-ctv", kv_type, "-fa", "on"]
     if decision.spilled and not uma:
         args += spill_overrides(profile, decision.spill_bytes)

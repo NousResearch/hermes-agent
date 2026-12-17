@@ -437,6 +437,60 @@ def test_stop_landing_before_the_run_prevents_its_start_and_drops_the_registrati
     assert child.closed and "sa-7" not in _active_subagents
 
 
+def test_stop_landing_while_the_run_acquires_its_credential_promises_nothing_and_the_child_never_runs():
+    """#171421: a run that already claimed its start but is parked in its credential lease is no longer reported as
+    "will never start"; the stop is still honoured before the first turn: no ``subagent.start``, no turn, the
+    lease is handed back and the registration is dropped."""
+    from agent.subagents.child_run import _register_child
+    from agent.subagents.registry import _active_subagents
+
+    in_lease, may_lease, events, released = threading.Event(), threading.Event(), [], []
+
+    class _Pool:
+        def acquire_lease(self, cred_id=None):
+            in_lease.set()
+            assert may_lease.wait(30)
+            return "cred-1"
+
+        def entries(self):
+            return [type("E", (), {"id": "cred-1", "last_status": "ok", "base_url": None})()]
+
+        def release_lease(self, cred_id):
+            released.append(cred_id)
+
+    class _Built(_Child):
+        closed = False
+        base_url = None
+        _credential_pool = _Pool()
+
+        def tool_progress_callback(self, event, *a, **kw):
+            events.append(event)
+
+        def run_conversation(self, **kw):
+            raise AssertionError("a child stopped before its first turn must never run one")
+
+        def close(self):
+            self.closed = True
+
+    parent, child = _parent(), _Built(8)
+    _register_child(child, parent, "queued goal", owner_session_id=None, owner_transport=None,
+                    owner_session_record=None, status="queued")
+    out: dict = {}
+    runner = threading.Thread(target=lambda: out.setdefault(
+        "entry", dt._run_single_child(8, "queued goal", child=child, parent_agent=parent)), daemon=True)
+    runner.start()
+    assert in_lease.wait(30)
+
+    stop = json.loads(dt.delegate_task(action="stop", subagent_id="sa-8", parent_agent=parent))
+    assert stop["status"] == "interrupt_requested" and "never start" not in stop["note"], stop
+    may_lease.set()
+    runner.join(30)
+
+    assert out["entry"]["status"] == "cancelled" and out["entry"]["not_started"] is True, out
+    assert "subagent.start" not in events and "subagent.complete" in events, events
+    assert released == ["cred-1"] and child.closed and "sa-8" not in _active_subagents
+
+
 @pytest.fixture(autouse=True)
 def _no_registry_leaks():
     from agent.subagents.registry import _active_subagents, _active_subagents_lock

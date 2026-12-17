@@ -685,6 +685,30 @@ def _pre_tool_block(agent, ref: _ToolCallRef):
         return None, ref.args
 
 
+def _p0_tool_block(agent, tool_name: str) -> dict[str, Any] | None:
+    """Block forbidden plugin/tool calls from a P0 parent.
+
+    The delegation guard covers ``delegate_task`` routes, but plugin handlers
+    (``delegate_to_agy``/``delegate_to_codex``) and other direct tool calls
+    bypass that path. This is the tool-boundary check; it is inert for
+    non-P0 parents. If the guard cannot load its config, plugin tools fail
+    closed and ordinary tools remain available.
+    """
+    try:
+        from tools.p0_dispatch_guard import p0_tool_block
+
+        return p0_tool_block(agent, tool_name)
+    except Exception:
+        try:
+            from tools.p0_dispatch_guard import PLUGIN_TOOL_BASES, is_forbidden_tool
+
+            if is_forbidden_tool(tool_name, PLUGIN_TOOL_BASES):
+                return {"reason": "P0 plugin tool blocked: P0 guard unavailable; fail-closed", "exit": 3}
+        except Exception:
+            pass
+        return None
+
+
 def _dispatch_authorized_once(
     agent,
     state: _ManagedToolResult,
@@ -728,6 +752,12 @@ def _dispatch_authorized_once(
                 "argument_paths": pruned_paths,
             }
             block_error_type = _PRUNED_TOOL_ARGUMENTS_ERROR
+
+    if block_body is None:
+        p0_block = _p0_tool_block(agent, ref.name)
+        if p0_block is not None:
+            block_body = {"error": p0_block["reason"], "message": p0_block["reason"]}
+            block_error_type = "p0_tool_block"
 
     guardrail_decision = None
     if block_body is None:

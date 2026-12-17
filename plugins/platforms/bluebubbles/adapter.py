@@ -757,7 +757,7 @@ def register(ctx) -> None:
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(
         name="bluebubbles", label="BlueBubbles (iMessage)", adapter_factory=BlueBubblesAdapter,
-        dashboard_description="Use Hermes through iMessage via a BlueBubbles server.",
+        dashboard_description="Hermes'i bir BlueBubbles sunucusu üzerinden iMessage ile kullanın.",
         docs_url="https://bluebubbles.app/",
         dashboard_env_vars=("BLUEBUBBLES_SERVER_URL", "BLUEBUBBLES_PASSWORD", "BLUEBUBBLES_ALLOWED_USERS"),
         check_fn=check_bluebubbles_requirements, is_connected=_is_connected,

@@ -783,7 +783,8 @@ export function usePromptActions({
       // attachment send is refused instead: the draft stays intact rather than losing its files
       // behind a "sent" that never happened.
       if ($signUpRequired.get()) {
-        if (attachments.length) {
+        // Sign-up holds are replayed on another page without a destination guard.
+        if (options?.confirmed || attachments.length) {
           return false
         }
 

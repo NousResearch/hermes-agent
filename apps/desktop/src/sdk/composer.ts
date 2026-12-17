@@ -191,8 +191,25 @@ export const composerHost = {
         return settle({ reason: 'invalid', status: 'unavailable' })
       }
 
-      const { target } = resolveComposerAddress('new')
-      const handle: ConfirmedSubmitHandle = { settle, verify: () => confirmedSubmitRefusal(expect) }
+      const { target, stored } = resolveComposerAddress('new')
+      const identity = Object.freeze({
+        connectionId: String(expect.connectionId ?? '').trim(),
+        model: expect.model.trim(),
+        profile: expect.profile.trim()
+      })
+      const handle: ConfirmedSubmitHandle = {
+        expect: identity,
+        settle,
+        verify: () => {
+          const draft = resolveComposerAddress('new')
+
+          if (done || draft.target !== target || draft.stored !== stored) {
+            return { reason: 'route', status: 'mismatch' }
+          }
+
+          return confirmedSubmitRefusal(identity)
+        }
+      }
 
       if (target === null || target === 'active' || !requestComposerSubmitConfirmed(text, target, handle)) {
         return settle({ reason: 'no-composer', status: 'unavailable' })

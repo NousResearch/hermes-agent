@@ -1,6 +1,7 @@
 import type { AppendMessage } from '@assistant-ui/react'
 import { jsonRpcErrorReason, JsonRpcGatewayError } from '@hermes/shared'
 
+import type { ConfirmedSubmitGuard } from '@/app/chat/composer/confirmed-submit'
 import { translateNow, type Translations } from '@/i18n'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { isReadFileErrorResult } from '@/lib/desktop-fs'
@@ -855,6 +856,8 @@ export function visibleUserIndexAtOrdinal(messages: readonly ChatMessage[], targ
 }
 
 export interface SubmitTextOptions {
+  /** In-memory only. Never persisted, queued or replayed as an ordinary send. */
+  confirmed?: ConfirmedSubmitGuard
   /** Original slash invocation: retries must not re-expand a prepared prompt. */
   retryText?: string
   /** Captured by slash dispatch before asynchronous expansion. */

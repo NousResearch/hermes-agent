@@ -25,11 +25,15 @@ export type ComposerConfirmedResult =
     }
   | { reason: 'delivery-unknown' | 'not-admitted' | 'rejected' | 'timeout'; status: 'unconfirmed' }
 
-export interface ConfirmedSubmitHandle {
+export interface ConfirmedSubmitGuard {
+  readonly expect: Readonly<ComposerConfirmedIdentity>
   /** Runs synchronously in the claiming composer right before it sends; non-null refuses. */
   verify: () => ComposerConfirmedResult | null
   /** Receives the single result; later calls are ignored by the caller's once-guard. */
   settle: (result: ComposerConfirmedResult) => void
+}
+
+export interface ConfirmedSubmitHandle extends ConfirmedSubmitGuard {
   /** Set by the composer that took the request, so the requester can tell an unclaimed bus. */
   claimed?: boolean
 }
@@ -39,6 +43,7 @@ type DispatchSubmit = (
   attachments: [],
   displayKind: undefined,
   target: {
+    confirmed: ConfirmedSubmitGuard
     onAccepted: (identity: { runtimeSessionId: string; storedSessionId: null | string }) => void
     onDeliveryUnknown: () => void
   },
@@ -56,6 +61,10 @@ export function runConfirmedExternalSubmit(
   state: { busy: boolean; paused: boolean },
   dispatchSubmit: DispatchSubmit
 ) {
+  if (handle.claimed) {
+    return
+  }
+
   handle.claimed = true
 
   if (state.busy || state.paused) {
@@ -80,6 +89,7 @@ export function runConfirmedExternalSubmit(
     [],
     undefined,
     {
+      confirmed: Object.freeze({ expect: handle.expect, settle: handle.settle, verify: handle.verify }),
       onAccepted: ({ runtimeSessionId, storedSessionId }) =>
         handle.settle({ runtimeSessionId, status: 'accepted', storedSessionId }),
       onDeliveryUnknown: () => {

@@ -203,7 +203,9 @@ export function useComposerSubmit({
 
     // Journaled before the send chain's first await: closing or reloading the window inside that
     // chain must not take the words with it (see composer-outbox).
-    outgoing = displayKind
+    // Confirmed external text never came from the draft. Restoring it on reload would
+    // turn it into an ordinary send without the caller's original destination guard.
+    outgoing = displayKind || target?.confirmed
       ? undefined
       : journalOutgoingSend(submittedScope, draftRetry(submissionId, text, submittedAttachments))
 
@@ -243,7 +245,7 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (!target?.confirmed && stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
           stashAt(submittedScope, '', [])

@@ -129,6 +129,27 @@ describe('host.composer.submitConfirmed', () => {
     expect(onSubmit.mock.calls[0]![0]).toBe('/learn the recorded flow')
   })
 
+  it('pins the consented destination independently of later caller and draft mutations', async () => {
+    const expected = { ...expectRoute }
+    const onSubmit = vi.fn<OnSubmit>(async (_text, options) => {
+      await Promise.resolve()
+      route.model = expected.model = 'model-b'
+      const refusal = options?.confirmed?.verify()
+
+      if (refusal) {
+        options?.confirmed?.settle(refusal)
+      }
+
+      return false
+    })
+
+    renderComposer(false, onSubmit)
+    await expect(submitConfirmed(expected)).resolves.toMatchObject({ reason: 'model', status: 'mismatch' })
+    const guard = onSubmit.mock.calls[0]![1]?.confirmed
+    expect(guard?.expect).toEqual(expectRoute)
+    expect(Object.isFrozen(guard?.expect)).toBe(true)
+  })
+
   it('reports a send that returned true without an admission as unconfirmed, and never resends', async () => {
     const onSubmit = vi.fn<OnSubmit>(async () => true)
 

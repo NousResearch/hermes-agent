@@ -273,8 +273,8 @@ _DEFAULT_EXPORT_INCLUDE_ROOT = frozenset({
     "desktop.json",
     # User-facing skill, cron, and session artifacts
     "skills", "cron", "scripts", "sessions",
-    # Plugin / memory surfaces (per-profile overrides live here)
-    "plugins", "memories", "knowledge", "preferences",
+    # Plugin / memory surfaces (per-profile overrides live here); goals/ = `hermes goals` tracker
+    "plugins", "memories", "knowledge", "preferences", "goals",
 })
 
 # Names that cannot be used as profile aliases

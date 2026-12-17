@@ -481,8 +481,8 @@ importers:
         specifier: 29.1.1
         version: 29.1.1(@noble/hashes@2.4.0)
       plist:
-        specifier: 3.1.0
-        version: 3.1.0
+        specifier: 3.1.1
+        version: 3.1.1
       rcedit:
         specifier: 5.0.2
         version: 5.0.2
@@ -7337,7 +7337,7 @@ snapshots:
       commander: 13.1.0
       glob: 14.0.7
       minimatch: 10.2.6
-      plist: 3.1.0
+      plist: 3.1.1
 
   '@electron/asar@4.3.4':
     dependencies:
@@ -7370,7 +7370,7 @@ snapshots:
     dependencies:
       debug: 4.4.3(supports-color@11.0.0)
       isbinaryfile: 5.0.7
-      plist: 3.1.0
+      plist: 3.1.1
       semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
@@ -7390,7 +7390,7 @@ snapshots:
     dependencies:
       '@electron/asar': 4.3.4
       debug: 4.4.3(supports-color@11.0.0)
-      plist: 3.1.0
+      plist: 3.1.1
     transitivePeerDependencies:
       - supports-color
 

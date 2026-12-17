@@ -155,7 +155,7 @@ _OLDER_CONFIG_BACKEND_CHILD = """
 import json, sys
 from pathlib import Path
 from hermes_cli import config_backend
-# The module as a process imported it before this checkout added the backend selector to it.
+# Older modules lack this name; dropping it keeps the child on that surface if this one gains it.
 vars(config_backend).pop("selected_backend_name", None)
 from pm import plugins_state
 home = Path(sys.argv[1])

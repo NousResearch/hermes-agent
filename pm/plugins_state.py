@@ -143,9 +143,10 @@ _REMEMBER_SELECTIONS: contextvars.ContextVar[bool] = contextvars.ContextVar("rem
 def remembering_selections() -> Iterator[None]:
     """Inside this block a selection pass keeps what it parsed in the cross-launch cache.
 
-    The launch's own currency check opts in (``hermes_cli.venv_sync``), as every launch runs it. Every
-    other reader (a dashboard or setup currency probe, admission, publication, eviction, a shipped caller's
-    member list) uses a warm cache but writes nothing into the home: plugin discovery is a read."""
+    The launch's own currency check opts in (``hermes_cli.venv_sync``) when a file-backed source launch
+    answers it in-process. Every other reader (a dashboard or setup currency probe, admission,
+    publication, eviction, a shipped caller's member list) uses a warm cache but writes nothing into the
+    home: plugin discovery is a read."""
     token = _REMEMBER_SELECTIONS.set(True)
     try:
         yield
@@ -196,8 +197,9 @@ def _selection_fields(config: dict[str, Any]) -> dict[str, Any]:
 class _SelectionCache:
     """One selection pass's view of the cross-launch cache: loaded once, written at most once.
 
-    Every launch checks the venv against EVERY profile's selection, so an unchanged config.yaml is not
-    parsed again (a PM-runtime reader parses YAML in pure Python). The key is a digest
+    A self-managed source launch whose check answers in-process checks the venv against EVERY profile's
+    selection, so an unchanged config.yaml is not parsed again (a PM-runtime reader parses YAML in pure
+    Python). The key is a digest
     of the file's bytes, as :func:`read_home_selection`'s own cache compares bytes: a stat signature can
     stay equal across a same-size rewrite on a coarse-timestamp filesystem, and this cache outlives the
     process. A remote config backend never uses it.

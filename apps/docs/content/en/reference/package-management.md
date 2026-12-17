@@ -361,8 +361,11 @@ Do not mutate a Hermes environment with raw pip or uv commands.
 
 PM's runtime contains `ruamel.yaml`, `packaging`, `tomli-w`, and `truststore`, not the application
 dependency tree. CLI commands and application-requested installs and repairs run
-there. Read-only path and installed-tool lookups remain local. Environment
-currency checks use a ready PM worker. PM never adds its dependencies to an
+there. Read-only path and installed-tool lookups remain local. A file-backed
+source launch answers its environment currency check in-process, importing the
+checker from the committed application environment it is about to activate;
+other currency checks, including every launch on a non-file config backend,
+use a ready PM worker. PM never adds its dependencies to an
 already-running agent's imports. First-party YAML
 readers and writers use ruamel; third-party packages can still require PyYAML in
 the application environment. Failure receipts remain stdlib-only.

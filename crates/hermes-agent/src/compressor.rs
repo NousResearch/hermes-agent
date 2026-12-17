@@ -131,7 +131,8 @@ impl ContextCompressor {
     }
 
     /// Attempt provider-assisted summarization, falling back to the
-    /// deterministic compactor on any provider or empty-summary failure.
+    /// deterministic compactor on non-cancellation provider or empty-summary
+    /// failure. Cancellation is propagated to the caller.
     ///
     /// Preserves the stable [`COMPRESSION_TASK_ID`] (`"compression"`) task
     /// identifier in outcome notes and warning diagnostics across retries
@@ -204,10 +205,10 @@ impl ContextCompressor {
                     }
                 }
             }
-            Err(error) => {
+            Err(error @ HermesError::Cancelled(_)) => Err(error),
+            Err(_) => {
                 tracing::warn!(
                     task = COMPRESSION_TASK_ID,
-                    %error,
                     "provider compression failed; using deterministic fallback"
                 );
                 Ok(tag_compression_task_note(fallback))
@@ -481,7 +482,7 @@ fn role_label(role: Role) -> &'static str {
 }
 
 /// Append the stable `compression` task tag when absent from an outcome note.
-fn tag_compression_task_note(mut outcome: CompressionOutcome) -> CompressionOutcome {
+pub(crate) fn tag_compression_task_note(mut outcome: CompressionOutcome) -> CompressionOutcome {
     if !outcome.note.contains("task=compression") {
         outcome.note.push_str(" [task=compression]");
     }

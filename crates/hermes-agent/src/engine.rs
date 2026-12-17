@@ -35,7 +35,11 @@ use hermes_tools::registry::ToolRegistry;
 use hermes_tools::trait_def::{SubagentCallback, ToolContext, ToolResult};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::compressor::ContextCompressor;
+use crate::checkpoints::{CheckpointInfo, CheckpointManager};
+use crate::compressor::{
+    COMPRESSION_TASK_ID, CompressionOutcome, ContextCompressor, prune_old_tool_results,
+    tag_compression_task_note,
+};
 use crate::delegate::{DelegateRegistry, DelegationStop, DeliveryGate, SubagentSpec};
 use crate::interceptor::{
     AllowAllApprovalHandler, ApprovalHandler, ApprovalRequest, ToolInterceptor,
@@ -74,6 +78,9 @@ pub const MAX_TOOL_CALLS_PER_RESPONSE: usize = MAX_PENDING_TOOL_CALLS;
 /// Default maximum delegation nesting depth exposed to tool contexts.
 const DEFAULT_MAX_DELEGATION_DEPTH: usize = 3;
 
+/// Maximum older tool-result size retained verbatim during proactive pruning.
+const MAX_PRUNABLE_TOOL_RESULT_BYTES: usize = 16 * 1024;
+
 /// Static dependencies and environment for one [`AIAgent`].
 #[derive(Debug, Clone)]
 pub struct AgentConfig {
@@ -100,6 +107,111 @@ pub struct TurnOutcome {
     pub usage: TokenUsage,
     /// Whether context compression ran during the turn.
     pub compressed: bool,
+    /// Snapshot captured before the first approved mutating tool, when configured.
+    pub checkpoint: Option<CheckpointInfo>,
+}
+
+/// Per-turn checkpoint state threaded through approval and tool execution.
+struct TurnCheckpointState<'a> {
+    turn: u64,
+    attempted: &'a mut bool,
+    checkpoint: &'a mut Option<CheckpointInfo>,
+}
+
+/// Tracks active turns and in-flight checkpoint rollbacks keyed by session ID.
+#[derive(Default)]
+struct SessionActivity {
+    active_turns: HashMap<SessionId, usize>,
+    rolling_back: HashSet<SessionId>,
+}
+
+struct SessionTurnGuard {
+    activity: Arc<Mutex<SessionActivity>>,
+    sessions: Vec<SessionId>,
+}
+
+impl SessionTurnGuard {
+    fn acquire(
+        activity: &Arc<Mutex<SessionActivity>>,
+        sessions: Vec<SessionId>,
+    ) -> HermesResult<Self> {
+        let mut state = match activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if sessions.iter().any(|id| state.rolling_back.contains(id)) {
+            return Err(HermesError::Conflict(
+                "cannot start turn while a checkpoint rollback is active for this session"
+                    .to_owned(),
+            ));
+        }
+        for id in &sessions {
+            let count = state.active_turns.entry(id.clone()).or_insert(0);
+            *count = count.saturating_add(1);
+        }
+        drop(state);
+        Ok(Self {
+            activity: Arc::clone(activity),
+            sessions,
+        })
+    }
+}
+
+impl Drop for SessionTurnGuard {
+    fn drop(&mut self) {
+        let mut state = match self.activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        for id in &self.sessions {
+            if let Some(count) = state.active_turns.get_mut(id) {
+                *count = count.saturating_sub(1);
+                if *count == 0 {
+                    state.active_turns.remove(id);
+                }
+            }
+        }
+    }
+}
+
+struct SessionRollbackGuard {
+    activity: Arc<Mutex<SessionActivity>>,
+    session_id: SessionId,
+}
+
+impl SessionRollbackGuard {
+    fn acquire(
+        activity: &Arc<Mutex<SessionActivity>>,
+        session_id: &SessionId,
+    ) -> HermesResult<Self> {
+        let mut state = match activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let active = state.active_turns.get(session_id).copied().unwrap_or(0);
+        if active > 0 || state.rolling_back.contains(session_id) {
+            return Err(HermesError::Conflict(
+                "cannot roll back checkpoint while a turn or delegated subagent is active for this session"
+                    .to_owned(),
+            ));
+        }
+        state.rolling_back.insert(session_id.clone());
+        drop(state);
+        Ok(Self {
+            activity: Arc::clone(activity),
+            session_id: session_id.clone(),
+        })
+    }
+}
+
+impl Drop for SessionRollbackGuard {
+    fn drop(&mut self) {
+        let mut state = match self.activity.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        state.rolling_back.remove(&self.session_id);
+    }
 }
 
 /// Bounded in-memory per-session map evicting the least-recently-used entry when full.
@@ -208,6 +320,8 @@ pub struct AgentInner {
     session_events: Mutex<HashMap<SessionId, Vec<mpsc::Sender<AgentEvent>>>>,
     /// Live delegated-child lineage and parent-delivery synchronization.
     delegations: Arc<DelegateRegistry>,
+    /// Active turn counts and in-flight checkpoint rollbacks keyed by session ID.
+    session_activity: Arc<Mutex<SessionActivity>>,
     /// Pending session-scoped `/steer` instructions for the active turn.
     steer_queue: Mutex<HashMap<SessionId, Vec<String>>>,
     /// Backward-compatible global fallback steering queue.
@@ -232,6 +346,10 @@ struct TurnEntryGate {
 pub struct AIAgent {
     /// Shared runtime state.
     inner: Arc<AgentInner>,
+    /// Optional auxiliary provider and model used only for transcript summaries.
+    compression_provider: Option<(Arc<dyn LlmProvider>, String)>,
+    /// Optional shadow-git checkpoint manager for mutating turns.
+    checkpoints: Option<Arc<CheckpointManager>>,
 }
 
 impl Deref for AIAgent {
@@ -324,11 +442,14 @@ impl AIAgent {
                 events,
                 session_events: Mutex::new(HashMap::new()),
                 delegations: Arc::new(DelegateRegistry::default()),
+                session_activity: Arc::new(Mutex::new(SessionActivity::default())),
                 steer_queue: Mutex::new(HashMap::new()),
                 global_steers: Mutex::new(Vec::new()),
                 trajectory: Mutex::new(trajectory),
                 model: RwLock::new(model),
             }),
+            compression_provider: None,
+            checkpoints: None,
         })
     }
 
@@ -383,6 +504,74 @@ impl AIAgent {
     /// Borrow the full agent environment configuration.
     pub fn agent_config(&self) -> &AgentConfig {
         &self.config
+    }
+
+    /// Use an auxiliary provider and model for LLM-assisted context summaries.
+    ///
+    /// A blank model disables the auxiliary provider. Provider failures fall back to
+    /// deterministic compression, while cancellation is always propagated.
+    #[must_use]
+    pub fn with_compression_provider(
+        mut self,
+        provider: Arc<dyn LlmProvider>,
+        model: impl Into<String>,
+    ) -> Self {
+        let model = model.into();
+        let model = model.trim();
+        self.compression_provider = if model.is_empty() {
+            None
+        } else {
+            Some((provider, model.to_owned()))
+        };
+        self
+    }
+
+    /// Enable best-effort shadow-git snapshots before approved mutating tools.
+    #[must_use]
+    pub fn with_checkpoints(mut self, checkpoints: Arc<CheckpointManager>) -> Self {
+        self.checkpoints = Some(checkpoints);
+        self
+    }
+
+    /// Borrow the configured checkpoint manager, if snapshots are enabled.
+    #[must_use]
+    pub fn checkpoints(&self) -> Option<&Arc<CheckpointManager>> {
+        self.checkpoints.as_ref()
+    }
+
+    /// Restore the agent workspace to a checkpoint owned by `session_id`.
+    ///
+    /// This changes workspace files without deleting or rewriting session turns.
+    /// Calling this on a *stopped* session (with no active turn or delegated
+    /// subagent) is supported so callers can stop a session and then restore it.
+    ///
+    /// # Caller Invariant
+    ///
+    /// Callers **must not** invoke rollback from a read-only RPC reader path
+    /// (upstream invariant `0b3996702cf`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`HermesError::Validation`] when no checkpoint manager is configured,
+    /// [`HermesError::Conflict`] while a turn, delegated subagent, or another
+    /// rollback is active for `session_id`, or the manager's validation, storage,
+    /// or shadow-git errors.
+    pub async fn rollback_checkpoint(
+        &self,
+        session_id: &SessionId,
+        checkpoint_id: &str,
+    ) -> HermesResult<CheckpointInfo> {
+        let checkpoints = self.checkpoints.as_ref().ok_or_else(|| {
+            HermesError::Validation("checkpoint manager is not configured".to_owned())
+        })?;
+        let _rollback_guard = SessionRollbackGuard::acquire(&self.session_activity, session_id)?;
+        checkpoints
+            .rollback(
+                &self.config.workspace_root,
+                session_id.as_str(),
+                checkpoint_id,
+            )
+            .await
     }
 
     /// Replace (or disable) the trajectory writer.
@@ -713,12 +902,55 @@ impl AIAgent {
     }
 
     /// Create a child session linked to `parent_session_id`.
+    /// Collect `session_id` and, when requested, its ancestor parent-session chain.
+    fn session_lineage(
+        &self,
+        session_id: &SessionId,
+        include_ancestors: bool,
+    ) -> HermesResult<Vec<SessionId>> {
+        let mut lineage = vec![session_id.clone()];
+        if !include_ancestors {
+            return Ok(lineage);
+        }
+        let mut visited = HashSet::new();
+        visited.insert(session_id.clone());
+        let mut current = self
+            .store
+            .get_session(session_id)?
+            .and_then(|session| session.parent_session_id);
+        while let Some(id) = current {
+            if !visited.insert(id.clone()) {
+                break;
+            }
+            lineage.push(id.clone());
+            current = self
+                .store
+                .get_session(&id)?
+                .and_then(|session| session.parent_session_id);
+        }
+        Ok(lineage)
+    }
+
     pub(crate) fn create_child_session(
         &self,
         title: &str,
         platform: &str,
         parent_session_id: &SessionId,
     ) -> HermesResult<SessionMetadata> {
+        let lineage = self.session_lineage(parent_session_id, true)?;
+        let rolling_back = {
+            let state = match self.session_activity.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            lineage.iter().any(|id| state.rolling_back.contains(id))
+        };
+        if rolling_back {
+            return Err(HermesError::Conflict(
+                "cannot start delegated subagent while a checkpoint rollback is active for this session"
+                    .to_owned(),
+            ));
+        }
         self.create_session_with_parent(title, platform, Some(parent_session_id.clone()))
     }
 
@@ -989,6 +1221,8 @@ impl AIAgent {
         entry_gate: Option<TurnEntryGate>,
     ) -> HermesResult<TurnOutcome> {
         Self::ensure_not_cancelled(&cancel)?;
+        let lineage = self.session_lineage(session_id, delegation_depth > 0)?;
+        let _turn_guard = SessionTurnGuard::acquire(&self.session_activity, lineage)?;
         if let Some(entry_gate) = entry_gate {
             // A new explicit turn opens fresh delegation admission only when no
             // stop raced between turn entry and initialization. Older tokens
@@ -1045,11 +1279,14 @@ impl AIAgent {
         let mut had_error_recovery = false;
         let mut nudge_evaluated = false;
         let mut next_reply_segment = 2_u64;
+        let mut turn_checkpoint: Option<CheckpointInfo> = None;
+        let mut checkpoint_attempted = false;
 
         while iterations < max_iterations {
             Self::ensure_not_cancelled(&cancel)?;
             iterations = iterations.saturating_add(1);
-            self.maybe_compress(session_id, &mut messages, &mut compressed)?;
+            self.maybe_compress(session_id, &mut messages, &mut compressed, &mut cancel)
+                .await?;
 
             let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
@@ -1095,6 +1332,11 @@ impl AIAgent {
                     return Err(error);
                 }
                 let call_cancel = cancel.clone();
+                let mut checkpoint_state = TurnCheckpointState {
+                    turn: u64::try_from(turn_number).unwrap_or(u64::MAX),
+                    attempted: &mut checkpoint_attempted,
+                    checkpoint: &mut turn_checkpoint,
+                };
                 let executed = Self::await_with_cancel(
                     &mut cancel,
                     self.execute_tool_call(
@@ -1103,6 +1345,7 @@ impl AIAgent {
                         delegation_depth,
                         max_delegation_depth,
                         call_cancel,
+                        &mut checkpoint_state,
                     ),
                 )
                 .await;
@@ -1139,7 +1382,8 @@ impl AIAgent {
 
         if !completed {
             Self::ensure_not_cancelled(&cancel)?;
-            self.maybe_compress(session_id, &mut messages, &mut compressed)?;
+            self.maybe_compress(session_id, &mut messages, &mut compressed, &mut cancel)
+                .await?;
             let completion_cancel = cancel.clone();
             let response = Self::await_with_cancel(
                 &mut cancel,
@@ -1216,6 +1460,7 @@ impl AIAgent {
             iterations,
             usage,
             compressed,
+            checkpoint: turn_checkpoint,
         })
     }
 
@@ -1495,24 +1740,99 @@ impl AIAgent {
         }
     }
 
-    /// Compress the transcript when configured thresholds are exceeded.
-    pub(crate) fn maybe_compress(
+    /// Prune and compress the transcript when configured thresholds are exceeded.
+    pub(crate) async fn maybe_compress(
         &self,
         session_id: &SessionId,
         messages: &mut Vec<Message>,
         compressed: &mut bool,
+        cancel: &mut watch::Receiver<bool>,
     ) -> HermesResult<()> {
+        Self::ensure_not_cancelled(cancel)?;
         let compressor = ContextCompressor::new(self.config.config.compression.clone());
-        let outcome = compressor.compress(messages, self.config.context_window);
-        if !outcome.compressed {
+        if !compressor.should_compress(messages, self.config.context_window) {
             return Ok(());
         }
+
+        let snapshot = messages.clone();
+        let keep_recent_messages = compressor
+            .config()
+            .keep_recent_turns
+            .max(1)
+            .saturating_mul(2);
+        let prune_report = prune_old_tool_results(
+            &snapshot,
+            keep_recent_messages,
+            MAX_PRUNABLE_TOOL_RESULT_BYTES,
+            None,
+        )?;
+        let pruned_count = prune_report.pruned_count;
+        let bytes_saved = prune_report.bytes_saved;
+        let candidate = prune_report.messages;
+
+        Self::ensure_not_cancelled(cancel)?;
+        let mut outcome =
+            Self::await_with_cancel(cancel, self.compression_outcome(&compressor, &candidate))
+                .await??;
+        outcome = tag_compression_task_note(outcome);
+        if !outcome.compressed {
+            if pruned_count == 0 {
+                return Ok(());
+            }
+            outcome.note = format!(
+                "proactive tool-result pruning; pruned={pruned_count}; bytes_saved={bytes_saved} [task=compression]"
+            );
+        }
+        Self::ensure_not_cancelled(cancel)?;
+        self.persist_compression_outcome(session_id, &snapshot, outcome, messages, compressed)
+    }
+
+    /// Summarize a threshold-crossing candidate with the optional auxiliary provider.
+    async fn compression_outcome(
+        &self,
+        compressor: &ContextCompressor,
+        candidate: &[Message],
+    ) -> HermesResult<CompressionOutcome> {
+        let Some((ref provider, ref model)) = self.compression_provider else {
+            return Ok(compressor.compress(candidate, self.config.context_window));
+        };
+        match compressor
+            .compress_with_provider(
+                provider.as_ref(),
+                model,
+                candidate,
+                self.config.context_window,
+            )
+            .await
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(error @ HermesError::Cancelled(_)) => Err(error),
+            Err(_) => {
+                tracing::warn!(
+                    task = COMPRESSION_TASK_ID,
+                    "auxiliary compression failed; using deterministic fallback"
+                );
+                Ok(compressor.compress(candidate, self.config.context_window))
+            }
+        }
+    }
+
+    /// Persist a compression or pruning outcome against its exact source snapshot.
+    fn persist_compression_outcome(
+        &self,
+        session_id: &SessionId,
+        snapshot: &[Message],
+        outcome: CompressionOutcome,
+        messages: &mut Vec<Message>,
+        compressed: &mut bool,
+    ) -> HermesResult<()> {
+        let did_compress = outcome.compressed;
         let before_messages = outcome.before_messages;
         let after_messages = outcome.after_messages;
         let note = outcome.note;
         if !self.store.replace_messages_compressed_if_unchanged(
             session_id,
-            messages,
+            snapshot,
             &outcome.messages,
             &note,
         )? {
@@ -1522,14 +1842,16 @@ impl AIAgent {
             return Ok(());
         }
         *messages = outcome.messages;
-        *compressed = true;
-        self.emit_for_session(
-            session_id,
-            AgentEvent::ContextCompressed {
-                before_messages,
-                after_messages,
-            },
-        );
+        if did_compress {
+            *compressed = true;
+            self.emit_for_session(
+                session_id,
+                AgentEvent::ContextCompressed {
+                    before_messages,
+                    after_messages,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -1657,6 +1979,7 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         cancel: watch::Receiver<bool>,
+        checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<(Message, bool)> {
         let started = Instant::now();
         let summary = self.redacted_preview(&call.arguments.to_string(), 240);
@@ -1686,6 +2009,7 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     &cancel,
+                    checkpoint_state,
                 )
                 .await;
         }
@@ -1738,6 +2062,7 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
+        checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
         let is_mcp_tool = self.is_mcp_tool_name(&call.name);
         let requires_per_call_approval = is_mcp_tool
@@ -1751,6 +2076,7 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
+                    checkpoint_state,
                 )
                 .await;
         }
@@ -1765,6 +2091,7 @@ impl AIAgent {
                     delegation_depth,
                     max_delegation_depth,
                     cancel,
+                    checkpoint_state,
                 )
                 .await
             }
@@ -1806,6 +2133,7 @@ impl AIAgent {
                             delegation_depth,
                             max_delegation_depth,
                             cancel,
+                            checkpoint_state,
                         )
                         .await
                     }
@@ -1846,6 +2174,7 @@ impl AIAgent {
                             delegation_depth,
                             max_delegation_depth,
                             cancel,
+                            checkpoint_state,
                         )
                         .await
                     }
@@ -1872,6 +2201,7 @@ impl AIAgent {
         delegation_depth: usize,
         max_delegation_depth: usize,
         cancel: &watch::Receiver<bool>,
+        checkpoint_state: &mut TurnCheckpointState<'_>,
     ) -> HermesResult<ToolResult> {
         let approval = self.yolo_approval.clone();
         let path_policy = PathPolicy::new(&self.config.workspace_root)?;
@@ -1923,9 +2253,75 @@ impl AIAgent {
             max_delegation_depth,
             subagent_runner,
         };
+        self.maybe_capture_checkpoint(session_id, call, checkpoint_state)
+            .await;
+        Self::ensure_not_cancelled(cancel)?;
         self.tools
             .execute(&call.name, call.arguments.clone(), &context)
             .await
+    }
+
+    /// Capture at most one best-effort checkpoint before an approved mutation.
+    async fn maybe_capture_checkpoint(
+        &self,
+        session_id: &SessionId,
+        call: &ToolCall,
+        state: &mut TurnCheckpointState<'_>,
+    ) {
+        if *state.attempted || !is_mutating_tool(&call.name) || self.tools.get(&call.name).is_none()
+        {
+            return;
+        }
+        if matches!(
+            self.yolo_approval
+                .evaluate_tool(&call.name, &call.arguments),
+            ApprovalDecision::Deny { .. }
+        ) {
+            return;
+        }
+        let Some(checkpoints) = self.checkpoints.as_ref() else {
+            return;
+        };
+        *state.attempted = true;
+        let next_turn = match checkpoints
+            .list(&self.config.workspace_root, session_id.as_str())
+            .await
+        {
+            Ok(entries) => entries
+                .iter()
+                .map(|entry| entry.turn)
+                .max()
+                .map_or(state.turn, |last| state.turn.max(last.saturating_add(1)))
+                .max(1),
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error_kind = hermes_error_kind(&error),
+                    "checkpoint list failed; skipping snapshot and continuing approved tool execution"
+                );
+                return;
+            }
+        };
+        let summary = format!("before first mutating tool in turn {next_turn}");
+        match checkpoints
+            .snapshot(
+                &self.config.workspace_root,
+                session_id.as_str(),
+                next_turn,
+                &summary,
+            )
+            .await
+        {
+            Ok(info) => *state.checkpoint = info,
+            Err(error) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    turn = next_turn,
+                    error_kind = hermes_error_kind(&error),
+                    "checkpoint snapshot failed; continuing approved tool execution"
+                );
+            }
+        }
     }
 
     /// Persist synthetic tool results for calls cancelled before completion.
@@ -2018,6 +2414,41 @@ impl TerminalBackend for NullTerminal {
             duration_ms: 0,
         })
     }
+}
+
+/// Return a stable variant tag for [`HermesError`] without raw stderr or paths.
+fn hermes_error_kind(error: &HermesError) -> &'static str {
+    match error {
+        HermesError::Config(_) => "config",
+        HermesError::Io(_) => "io",
+        HermesError::Serialization(_) => "serialization",
+        HermesError::NotFound(_) => "not_found",
+        HermesError::Security(_) => "security",
+        HermesError::Provider(_) => "provider",
+        HermesError::Tool(_) => "tool",
+        HermesError::Storage(_) => "storage",
+        HermesError::Conflict(_) => "conflict",
+        HermesError::Protocol(_) => "protocol",
+        HermesError::Validation(_) => "validation",
+        HermesError::Cancelled(_) => "cancelled",
+        HermesError::Timeout(_) => "timeout",
+    }
+}
+
+/// Whether executing this tool can mutate the workspace or its running processes.
+fn is_mutating_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "write_file"
+            | "patch_file"
+            | "terminal"
+            | "process_manage"
+            | "code_execution"
+            | "skills"
+            | "speak"
+            | "image_generation"
+            | "delegate_task"
+    )
 }
 
 /// Whether blanket session approval must never bypass a fresh policy evaluation.

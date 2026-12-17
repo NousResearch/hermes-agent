@@ -53,7 +53,9 @@ mod tests {
         HermesHome, HermesResult, Message, Role, SecretScope, SessionId, TerminalBackendKind,
         TokenUsage, ToolCall,
     };
-    use hermes_providers::types::{ChatResponse, LlmProvider, MockProvider};
+    use hermes_providers::types::{
+        ChatRequest, ChatResponse, ChunkSender, LlmProvider, MockProvider,
+    };
     use hermes_skills::{SkillFrontmatter, SkillManager};
     use hermes_storage::StateStore;
     use hermes_terminal::{BackgroundProcessRegistry, ExecOutput, ExecRequest, TerminalBackend};
@@ -67,6 +69,33 @@ mod tests {
     use tokio::time::{Duration, timeout};
 
     use super::*;
+
+    struct FailingCompressionProvider {
+        cancelled: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for FailingCompressionProvider {
+        fn name(&self) -> &'static str {
+            "failing-compression"
+        }
+
+        async fn complete(
+            &self,
+            _request: &ChatRequest,
+            _stream_tx: Option<ChunkSender>,
+        ) -> HermesResult<ChatResponse> {
+            if self.cancelled {
+                Err(HermesError::Cancelled(
+                    "compression cancelled by test".to_owned(),
+                ))
+            } else {
+                Err(HermesError::Provider(
+                    "simulated compression failure".to_owned(),
+                ))
+            }
+        }
+    }
 
     /// Test-only foreground terminal backend.
     struct TestTerminal;
@@ -338,6 +367,49 @@ mod tests {
             }),
             calls,
         )
+    }
+
+    fn compression_harness() -> TestHarness {
+        let mut config = base_config();
+        config.compression.threshold_pct = 10;
+        config.compression.keep_recent_turns = 1;
+        TestHarness::new(
+            config,
+            64,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        )
+    }
+
+    fn use_compression_provider(harness: &mut TestHarness, provider: Arc<dyn LlmProvider>) {
+        let agent = harness
+            .agent
+            .as_ref()
+            .clone()
+            .with_compression_provider(provider, "aux-summary-model");
+        harness.agent = Arc::new(agent);
+    }
+
+    fn use_checkpoints(harness: &mut TestHarness) -> Arc<CheckpointManager> {
+        let checkpoints = Arc::new(
+            CheckpointManager::new(harness.home.root().to_path_buf(), DEFAULT_MAX_CHECKPOINTS)
+                .unwrap(),
+        );
+        let agent = harness
+            .agent
+            .as_ref()
+            .clone()
+            .with_checkpoints(Arc::clone(&checkpoints));
+        harness.agent = Arc::new(agent);
+        checkpoints
+    }
+
+    fn git_is_available() -> bool {
+        std::process::Command::new("git")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success())
     }
 
     fn drain_events(
@@ -1287,19 +1359,12 @@ mod tests {
         );
     }
 
-    #[test]
-    fn queued_compression_reloads_live_winner_after_merged_tail_commit() {
-        let mut config = base_config();
-        config.compression.threshold_pct = 10;
-        config.compression.keep_recent_turns = 1;
-        let compressor = ContextCompressor::new(config.compression.clone());
-        let harness = TestHarness::new(
-            config,
-            64,
-            Vec::new(),
-            Vec::new(),
-            Arc::new(AllowAllApprovalHandler),
-        );
+    #[tokio::test]
+    async fn queued_compression_reloads_live_winner_after_merged_tail_commit() {
+        let mut harness = compression_harness();
+        let compressor = ContextCompressor::new(harness.agent.config().compression.clone());
+        let auxiliary = Arc::new(MockProvider::new(vec![final_response("STALE LLM SUMMARY")]));
+        use_compression_provider(&mut harness, auxiliary.clone());
         let session = harness.agent.new_session("Held tail", "cli").unwrap();
         seed_history(&harness.store, &session.id, 4);
         let held = harness.store.load_messages(&session.id).unwrap();
@@ -1322,12 +1387,14 @@ mod tests {
         );
 
         // This second holder still has the pre-summary tail. Its attempted
-        // compaction must reload, not cover the winner with another summary.
+        // provider-assisted compaction must reload, not cover the live winner.
         let mut queued = held;
         let mut compressed = false;
+        let (_cancel_tx, mut cancel) = watch::channel(false);
         harness
             .agent
-            .maybe_compress(&session.id, &mut queued, &mut compressed)
+            .maybe_compress(&session.id, &mut queued, &mut compressed, &mut cancel)
+            .await
             .unwrap();
         assert!(!compressed);
         assert_eq!(queued, winner.messages);
@@ -1335,10 +1402,220 @@ mod tests {
             harness.store.load_messages(&session.id).unwrap(),
             winner.messages
         );
+        assert!(
+            queued
+                .iter()
+                .all(|message| { !message.content.contains("STALE LLM SUMMARY") })
+        );
+        assert_eq!(auxiliary.recorded_requests().len(), 1);
         assert_eq!(
             harness.store.list_compressions(&session.id).unwrap().len(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn maybe_compress_uses_auxiliary_summary_and_preserves_task_note() {
+        let mut harness = compression_harness();
+        let auxiliary = Arc::new(MockProvider::new(vec![final_response(
+            "AUXILIARY CONTEXT SUMMARY",
+        )]));
+        use_compression_provider(&mut harness, auxiliary.clone());
+        let session = harness.agent.new_session("Auxiliary", "cli").unwrap();
+        seed_history(&harness.store, &session.id, 4);
+        let snapshot = harness.store.load_messages(&session.id).unwrap();
+        let mut messages = snapshot.clone();
+        let mut compressed = false;
+        let (_cancel_tx, mut cancel) = watch::channel(false);
+
+        harness
+            .agent
+            .maybe_compress(&session.id, &mut messages, &mut compressed, &mut cancel)
+            .await
+            .unwrap();
+
+        assert!(compressed);
+        assert!(
+            messages
+                .iter()
+                .any(|message| { message.content.contains("AUXILIARY CONTEXT SUMMARY") })
+        );
+        assert_eq!(messages[0], snapshot[0]);
+        let requests = auxiliary.recorded_requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].model, "aux-summary-model");
+        assert!(harness.provider.recorded_requests().is_empty());
+        let records = harness.store.list_compressions(&session.id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].summary_note.contains("provider-assisted"));
+        assert!(records[0].summary_note.contains("task=compression"));
+    }
+
+    #[tokio::test]
+    async fn maybe_compress_provider_error_uses_tagged_deterministic_fallback() {
+        let mut harness = compression_harness();
+        use_compression_provider(
+            &mut harness,
+            Arc::new(FailingCompressionProvider { cancelled: false }),
+        );
+        let session = harness.agent.new_session("Fallback", "cli").unwrap();
+        seed_history(&harness.store, &session.id, 4);
+        let mut messages = harness.store.load_messages(&session.id).unwrap();
+        let mut compressed = false;
+        let (_cancel_tx, mut cancel) = watch::channel(false);
+
+        harness
+            .agent
+            .maybe_compress(&session.id, &mut messages, &mut compressed, &mut cancel)
+            .await
+            .unwrap();
+
+        assert!(compressed);
+        assert!(
+            messages
+                .iter()
+                .any(|message| { message.content.contains("Earlier conversation compacted") })
+        );
+        let records = harness.store.list_compressions(&session.id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(
+            records[0]
+                .summary_note
+                .contains("deterministic fallback summary")
+        );
+        assert!(records[0].summary_note.contains("task=compression"));
+    }
+
+    #[tokio::test]
+    async fn maybe_compress_propagates_auxiliary_cancellation_without_persisting() {
+        let mut harness = compression_harness();
+        use_compression_provider(
+            &mut harness,
+            Arc::new(FailingCompressionProvider { cancelled: true }),
+        );
+        let session = harness.agent.new_session("Cancelled", "cli").unwrap();
+        seed_history(&harness.store, &session.id, 4);
+        let snapshot = harness.store.load_messages(&session.id).unwrap();
+        let mut messages = snapshot.clone();
+        let mut compressed = false;
+        let (_cancel_tx, mut cancel) = watch::channel(false);
+
+        let error = harness
+            .agent
+            .maybe_compress(&session.id, &mut messages, &mut compressed, &mut cancel)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, HermesError::Cancelled(_)));
+        assert!(!compressed);
+        assert_eq!(messages, snapshot);
+        assert_eq!(harness.store.load_messages(&session.id).unwrap(), snapshot);
+        assert!(
+            harness
+                .store
+                .list_compressions(&session.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn maybe_compress_below_threshold_does_not_prune_or_add_audit_rows() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Below gate", "cli").unwrap();
+        let call = tool_call(
+            "large-result",
+            "read_file",
+            serde_json::json!({"path": "x"}),
+        );
+        for message in [
+            Message::user("read a file"),
+            Message::assistant("", None, vec![call.clone()]),
+            Message::tool_result(call.id, call.name, "x".repeat(20_000)),
+            Message::assistant("finished", None, Vec::new()),
+        ] {
+            harness.store.append_message(&session.id, &message).unwrap();
+        }
+        let snapshot = harness.store.load_messages(&session.id).unwrap();
+        let mut messages = snapshot.clone();
+        let mut compressed = false;
+        let (_cancel_tx, mut cancel) = watch::channel(false);
+
+        harness
+            .agent
+            .maybe_compress(&session.id, &mut messages, &mut compressed, &mut cancel)
+            .await
+            .unwrap();
+
+        assert!(!compressed);
+        assert_eq!(messages, snapshot);
+        assert!(
+            harness
+                .store
+                .list_compressions(&session.id)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn maybe_compress_prunes_oversized_old_tool_results_after_threshold_gate() {
+        let mut config = base_config();
+        config.compression.threshold_pct = 10;
+        config.compression.keep_recent_turns = 1;
+        let harness = TestHarness::new(
+            config,
+            64,
+            Vec::new(),
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Prune", "cli").unwrap();
+        let call = tool_call(
+            "oversized-result",
+            "read_file",
+            serde_json::json!({"path": "x"}),
+        );
+        for message in [
+            Message::user("inspect the oversized result"),
+            Message::assistant("", None, vec![call.clone()]),
+            Message::tool_result(call.id, call.name, "x".repeat(20_000)),
+            Message::assistant("continuing", None, Vec::new()),
+            Message::assistant("latest", None, Vec::new()),
+        ] {
+            harness.store.append_message(&session.id, &message).unwrap();
+        }
+        let mut messages = harness.store.load_messages(&session.id).unwrap();
+        let mut compressed = false;
+        let (_cancel_tx, mut cancel) = watch::channel(false);
+
+        harness
+            .agent
+            .maybe_compress(&session.id, &mut messages, &mut compressed, &mut cancel)
+            .await
+            .unwrap();
+
+        assert!(compressed);
+        assert!(messages.iter().any(|message| {
+            message
+                .content
+                .contains("[tool result pruned: 20000 bytes]")
+        }));
+        assert!(
+            messages
+                .iter()
+                .all(|message| message.content.len() < 20_000)
+        );
+        assert_eq!(harness.store.load_messages(&session.id).unwrap(), messages);
+        let records = harness.store.list_compressions(&session.id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].summary_note.contains("task=compression"));
     }
 
     #[tokio::test]
@@ -1366,6 +1643,541 @@ mod tests {
             .unwrap();
         assert!(outcome.compressed);
         assert_eq!(outcome.messages[0], messages[0]);
+    }
+
+    // ------------------------------------------------------------ checkpoints
+
+    #[tokio::test]
+    async fn read_only_tool_turn_creates_no_checkpoint() {
+        if !git_is_available() {
+            return;
+        }
+        let (tool, _) = counting_tool("read_file", "filesystem", false);
+        let mut harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "read-only",
+                    "read_file",
+                    serde_json::json!({"path": "a.txt"}),
+                )),
+                final_response("read complete"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let checkpoints = use_checkpoints(&mut harness);
+        let session = harness.agent.new_session("Read only", "cli").unwrap();
+
+        let outcome = harness
+            .agent
+            .run_turn(&session.id, "read", watch::channel(false).1)
+            .await
+            .unwrap();
+
+        assert!(outcome.checkpoint.is_none());
+        assert!(
+            checkpoints
+                .list(&harness.agent.agent_config().workspace_root, &session.id.0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn two_mutating_tool_calls_create_exactly_one_checkpoint() {
+        if !git_is_available() {
+            return;
+        }
+        let (tool, calls) = counting_tool("write_file", "filesystem", false);
+        let mut tool_turn = tool_response(tool_call(
+            "write-one",
+            "write_file",
+            serde_json::json!({"path": "a.txt", "content": "one"}),
+        ));
+        tool_turn.message.tool_calls.push(tool_call(
+            "write-two",
+            "write_file",
+            serde_json::json!({"path": "b.txt", "content": "two"}),
+        ));
+        let mut harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![tool_turn, final_response("writes complete")],
+            vec![tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let checkpoints = use_checkpoints(&mut harness);
+        let session = harness.agent.new_session("Two writes", "cli").unwrap();
+
+        let outcome = harness
+            .agent
+            .run_turn(&session.id, "write twice", watch::channel(false).1)
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(outcome.checkpoint.is_some());
+        assert!(harness.agent.checkpoints().is_some());
+        assert_eq!(
+            checkpoints
+                .list(&harness.agent.agent_config().workspace_root, &session.id.0)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn denied_mutating_tool_creates_no_checkpoint() {
+        if !git_is_available() {
+            return;
+        }
+        let (tool, calls) = counting_tool("write_file", "filesystem", false);
+        let mut harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "denied-write",
+                    "write_file",
+                    serde_json::json!({"path": "a.txt", "content": "no"}),
+                )),
+                final_response("denied"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::new(DenyAllApprovalHandler),
+        );
+        let checkpoints = use_checkpoints(&mut harness);
+        let session = harness.agent.new_session("Denied write", "cli").unwrap();
+
+        let outcome = harness
+            .agent
+            .run_turn(&session.id, "write", watch::channel(false).1)
+            .await
+            .unwrap();
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        assert!(outcome.checkpoint.is_none());
+        assert!(
+            checkpoints
+                .list(&harness.agent.agent_config().workspace_root, &session.id.0)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn rollback_checkpoint_requires_configuration_and_preserves_turns() {
+        let (tool, _) = counting_tool("write_file", "filesystem", false);
+        let mut harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "checkpoint-write",
+                    "write_file",
+                    serde_json::json!({"path": "restore.txt", "content": "after"}),
+                )),
+                final_response("checkpoint created"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let session = harness.agent.new_session("Rollback", "cli").unwrap();
+        let error = harness
+            .agent
+            .rollback_checkpoint(&session.id, "1-1")
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            HermesError::Validation(message)
+                if message == "checkpoint manager is not configured"
+        ));
+        if !git_is_available() {
+            return;
+        }
+
+        let workspace = harness.agent.agent_config().workspace_root.clone();
+        fs::write(workspace.join("restore.txt"), "before").unwrap();
+        let checkpoints = use_checkpoints(&mut harness);
+        let outcome = harness
+            .agent
+            .run_turn(&session.id, "mutate", watch::channel(false).1)
+            .await
+            .unwrap();
+        let checkpoint = outcome.checkpoint.unwrap();
+        let turns_before = harness.store.load_messages(&session.id).unwrap();
+        fs::write(workspace.join("restore.txt"), "after").unwrap();
+
+        let restored = harness
+            .agent
+            .rollback_checkpoint(&session.id, &checkpoint.id)
+            .await
+            .unwrap();
+
+        assert_eq!(restored, checkpoint);
+        assert_eq!(
+            fs::read_to_string(workspace.join("restore.txt")).unwrap(),
+            "before"
+        );
+        assert_eq!(
+            harness.store.load_messages(&session.id).unwrap(),
+            turns_before
+        );
+        assert_eq!(
+            checkpoints
+                .list(&workspace, &session.id.0)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    struct BlockingCompressionProvider {
+        started: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmProvider for BlockingCompressionProvider {
+        fn name(&self) -> &'static str {
+            "blocking-compression"
+        }
+
+        async fn complete(
+            &self,
+            _request: &ChatRequest,
+            _stream_tx: Option<ChunkSender>,
+        ) -> HermesResult<ChatResponse> {
+            self.started.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    struct GateTool {
+        name: &'static str,
+        entered: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl Tool for GateTool {
+        fn name(&self) -> &str {
+            self.name
+        }
+
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn description(&self) -> &str {
+            "Pause until released by a test."
+        }
+
+        #[allow(clippy::unnecessary_literal_bound)]
+        fn toolset(&self) -> &str {
+            "test"
+        }
+
+        fn parameters_schema(&self) -> Value {
+            serde_json::json!({"type": "object", "additionalProperties": true})
+        }
+
+        async fn execute(&self, _args: Value, _ctx: &ToolContext) -> HermesResult<ToolResult> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(ToolResult::ok("released"))
+        }
+    }
+
+    #[tokio::test]
+    async fn maybe_compress_cancelled_mid_flight_does_not_persist_or_emit_event() {
+        let mut harness = compression_harness();
+        let started = Arc::new(tokio::sync::Notify::new());
+        use_compression_provider(
+            &mut harness,
+            Arc::new(BlockingCompressionProvider {
+                started: Arc::clone(&started),
+            }),
+        );
+        let session = harness
+            .agent
+            .new_session("Cancel mid-flight", "cli")
+            .unwrap();
+        seed_history(&harness.store, &session.id, 4);
+        let snapshot = harness.store.load_messages(&session.id).unwrap();
+        let mut events = harness.agent.subscribe();
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        let agent = Arc::clone(&harness.agent);
+        let session_id = session.id.clone();
+        let initial = snapshot.clone();
+
+        let task = tokio::spawn(async move {
+            let mut messages = initial;
+            let mut compressed = false;
+            let res = agent
+                .maybe_compress(&session_id, &mut messages, &mut compressed, &mut cancel_rx)
+                .await;
+            (res, messages, compressed)
+        });
+
+        timeout(Duration::from_secs(5), started.notified())
+            .await
+            .unwrap();
+        cancel_tx.send(true).unwrap();
+        let (res, messages, compressed) = timeout(Duration::from_secs(5), task)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert!(matches!(res, Err(HermesError::Cancelled(_))), "{res:?}");
+        assert!(!compressed);
+        assert_eq!(messages, snapshot);
+        assert_eq!(harness.store.load_messages(&session.id).unwrap(), snapshot);
+        assert_eq!(
+            harness.store.list_compressions(&session.id).unwrap().len(),
+            0
+        );
+        assert!(
+            !drain_events(&mut events)
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ContextCompressed { .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn post_compaction_checkpoint_uses_monotonic_turn_number() {
+        if !git_is_available() {
+            return;
+        }
+        let (tool, _) = counting_tool("write_file", "filesystem", false);
+        let mut harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "w1",
+                    "write_file",
+                    serde_json::json!({"path": "f.txt", "content": "v1"}),
+                )),
+                final_response("done 1"),
+                tool_response(tool_call(
+                    "w2",
+                    "write_file",
+                    serde_json::json!({"path": "f.txt", "content": "v2"}),
+                )),
+                final_response("done 2"),
+                tool_response(tool_call(
+                    "w3",
+                    "write_file",
+                    serde_json::json!({"path": "f.txt", "content": "v3"}),
+                )),
+                final_response("done 3"),
+            ],
+            vec![tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let checkpoints = use_checkpoints(&mut harness);
+        let workspace = harness.agent.agent_config().workspace_root.clone();
+        let session = harness.agent.new_session("Monotonic", "cli").unwrap();
+
+        fs::write(workspace.join("f.txt"), "v1").unwrap();
+        let cp1 = harness
+            .agent
+            .run_turn(&session.id, "turn 1", watch::channel(false).1)
+            .await
+            .unwrap()
+            .checkpoint
+            .unwrap();
+
+        fs::write(workspace.join("f.txt"), "v2").unwrap();
+        let cp2 = harness
+            .agent
+            .run_turn(&session.id, "turn 2", watch::channel(false).1)
+            .await
+            .unwrap()
+            .checkpoint
+            .unwrap();
+        assert!(cp2.turn > cp1.turn);
+
+        // Simulate compaction collapsing user turns so the next turn_number drops back to 1.
+        let before_compact = harness.store.load_messages(&session.id).unwrap();
+        let compacted = vec![
+            Message::system("SYS"),
+            Message::assistant("summary", None, Vec::new()),
+        ];
+        assert!(
+            harness
+                .store
+                .replace_messages_compressed_if_unchanged(
+                    &session.id,
+                    &before_compact,
+                    &compacted,
+                    "compacted [task=compression]",
+                )
+                .unwrap()
+        );
+
+        fs::write(workspace.join("f.txt"), "v3").unwrap();
+        let cp3 = harness
+            .agent
+            .run_turn(&session.id, "turn 3", watch::channel(false).1)
+            .await
+            .unwrap()
+            .checkpoint
+            .unwrap();
+
+        assert!(
+            cp3.turn > cp2.turn,
+            "expected turn > {}, got {}",
+            cp2.turn,
+            cp3.turn
+        );
+        assert_ne!(cp3.id, cp1.id);
+        assert_ne!(cp3.id, cp2.id);
+        assert_eq!(
+            checkpoints
+                .list(&workspace, &session.id.0)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+    }
+
+    #[tokio::test]
+    async fn checkpoint_mutating_tool_names_match_registered_tools() {
+        if !git_is_available() {
+            return;
+        }
+        for (tool_name, should_checkpoint) in [
+            ("code_execution", true),
+            ("delegate_task", true),
+            ("patch", false),
+            ("execute_code", false),
+            ("skill_manage", false),
+            ("read_file", false),
+        ] {
+            let (tool, _) = counting_tool(tool_name, "test", false);
+            let mut harness = TestHarness::new(
+                base_config(),
+                128_000,
+                vec![
+                    tool_response(tool_call("call-1", tool_name, serde_json::json!({}))),
+                    final_response("ok"),
+                ],
+                vec![tool as Arc<dyn Tool>],
+                Arc::new(AllowAllApprovalHandler),
+            );
+            let checkpoints = use_checkpoints(&mut harness);
+            let session = harness.agent.new_session(tool_name, "cli").unwrap();
+            let outcome = harness
+                .agent
+                .run_turn(&session.id, "run", watch::channel(false).1)
+                .await
+                .unwrap();
+            assert_eq!(
+                outcome.checkpoint.is_some(),
+                should_checkpoint,
+                "tool={tool_name}"
+            );
+            let listed = checkpoints
+                .list(&harness.agent.agent_config().workspace_root, &session.id.0)
+                .await
+                .unwrap();
+            if should_checkpoint {
+                assert_eq!(listed.len(), 1, "tool={tool_name}");
+            } else {
+                assert_eq!(listed.len(), 0, "tool={tool_name}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn rollback_checkpoint_rejects_active_turn_and_succeeds_after_completion() {
+        if !git_is_available() {
+            return;
+        }
+        let (write_tool, _) = counting_tool("write_file", "filesystem", false);
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let gate_tool = Arc::new(GateTool {
+            name: "gate_tool",
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+        });
+        let mut harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![
+                tool_response(tool_call(
+                    "w1",
+                    "write_file",
+                    serde_json::json!({"path": "restore.txt", "content": "after"}),
+                )),
+                final_response("mutated"),
+                tool_response(tool_call("g1", "gate_tool", serde_json::json!({}))),
+                final_response("turn finished"),
+            ],
+            vec![write_tool as Arc<dyn Tool>, gate_tool as Arc<dyn Tool>],
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let workspace = harness.agent.agent_config().workspace_root.clone();
+        fs::write(workspace.join("restore.txt"), "before").unwrap();
+        let _checkpoints = use_checkpoints(&mut harness);
+        let session = harness.agent.new_session("Rollback guard", "cli").unwrap();
+
+        let checkpoint = harness
+            .agent
+            .run_turn(&session.id, "mutate", watch::channel(false).1)
+            .await
+            .unwrap()
+            .checkpoint
+            .unwrap();
+        fs::write(workspace.join("restore.txt"), "after").unwrap();
+
+        let agent = Arc::clone(&harness.agent);
+        let session_id = session.id.clone();
+        let turn_task = tokio::spawn(async move {
+            agent
+                .run_turn(&session_id, "hold", watch::channel(false).1)
+                .await
+        });
+
+        timeout(Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        let conflict = harness
+            .agent
+            .rollback_checkpoint(&session.id, &checkpoint.id)
+            .await
+            .unwrap_err();
+        assert!(matches!(conflict, HermesError::Conflict(_)), "{conflict}");
+        assert_eq!(
+            fs::read_to_string(workspace.join("restore.txt")).unwrap(),
+            "after"
+        );
+
+        release.notify_one();
+        timeout(Duration::from_secs(5), turn_task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+
+        let restored = harness
+            .agent
+            .rollback_checkpoint(&session.id, &checkpoint.id)
+            .await
+            .unwrap();
+        assert_eq!(restored, checkpoint);
+        assert_eq!(
+            fs::read_to_string(workspace.join("restore.txt")).unwrap(),
+            "before"
+        );
     }
 
     // ---------------------------------------------------------- cancellation

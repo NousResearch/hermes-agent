@@ -954,6 +954,7 @@ export interface SessionResumeResult {
     choices?: string[]
     command?: string
     description?: string
+    project_root?: string
     request_id?: string
     smart_denied?: boolean
   }

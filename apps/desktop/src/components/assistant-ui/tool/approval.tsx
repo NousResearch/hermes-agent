@@ -42,6 +42,7 @@ import { notifyError } from '@/store/notifications'
 import {
   accessTarget,
   answerApproval,
+  approvalChoices,
   type ApprovalRequest,
   clearApprovalRequest,
   isCommandApproval,
@@ -58,7 +59,7 @@ import { isApprovalActivity } from './approval-activity'
 import { toolEntryDisclosureId } from './fallback-model/targets'
 import { isToolCallPart, summarizeToolRun } from './run-summary'
 
-type ApprovalChoice = 'once' | 'session' | 'always' | 'deny'
+type ApprovalChoice = 'once' | 'session' | 'project' | 'always' | 'deny'
 // A deny reason is one short line for the agent.
 const DENY_REASON_MAX = 500
 export const ApprovalPlacementContext = createContext<'inline' | 'floating'>('inline')
@@ -565,16 +566,20 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
   // "Always allow" persists the pattern to ~/.hermes/config.yaml permanently, so
   // it goes through a confirm step rather than firing straight from the menu.
   const [confirmAlways, setConfirmAlways] = useState(false)
+  // "Allow in this project" also goes through a confirm step that names the whole folder it binds.
+  const [confirmProject, setConfirmProject] = useState(false)
 
   const present = stack.active
   const busy = submitting !== null || !present || stack.busy
 
   // false when the backend won't honor a permanent allow → hide "Always allow".
   const allowPermanent = request.allowPermanent !== false
-  const choices = request.choices ?? (request.smartDenied ? ['once', 'deny'] : undefined)
+  const choices = approvalChoices(request) ?? (request.smartDenied ? ['once', 'deny'] : undefined)
   const allowSession = choices ? choices.includes('session') : true
+  // Opt-in: only when the gateway offered it and named the project folder (never inferred).
+  const allowProject = Boolean(choices?.includes('project') && request.projectRoot)
   const allowAlways = choices ? choices.includes('always') : allowPermanent
-  const hasMoreOptions = allowSession || allowAlways
+  const hasMoreOptions = allowSession || allowProject || allowAlways
   const hasCommand = request.command.trim().length > 0
   // A plugin `approve` rule escalates through the same gate with a synthetic
   // display target (`<tool> (plugin approval rule)`) while the real command /
@@ -627,6 +632,17 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
               {allowSession && (
                 <DropdownMenuItem onSelect={() => void respond('session')}>{copy.allowSession}</DropdownMenuItem>
               )}
+              {allowProject && (
+                <DropdownMenuItem
+                  data-approval-project=""
+                  onSelect={() => {
+                    // Same deferral as Always allow: the menu unmounts before the dialog mounts.
+                    setTimeout(() => setConfirmProject(true), 0)
+                  }}
+                >
+                  {copy.allowProjectMenu}
+                </DropdownMenuItem>
+              )}
               {allowAlways && (
                 <DropdownMenuItem
                   onSelect={() => {
@@ -650,6 +666,42 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
           <span className="opacity-60">↵</span>
         </Button>
       </div>
+
+      {allowProject && (
+        <Dialog onOpenChange={setConfirmProject} open={confirmProject}>
+          {/* No button is focused on open: Enter must not grant a project-wide allow by default. */}
+          <DialogContent className="max-w-md" onOpenAutoFocus={event => event.preventDefault()}>
+            <DialogHeader>
+              <DialogTitle>{copy.projectTitle}</DialogTitle>
+              <DialogDescription>{copy.projectDescription}</DialogDescription>
+            </DialogHeader>
+
+            <p
+              className="m-0 rounded-md border border-(--ui-stroke-tertiary) px-2.5 py-1.5 font-mono text-xs leading-snug text-foreground [overflow-wrap:anywhere]"
+              data-slot="tool-approval-project-root"
+              style={NAME_STYLE}
+            >
+              {request.projectRoot}
+            </p>
+
+            <DialogFooter>
+              <Button onClick={() => setConfirmProject(false)} size="sm" variant="ghost">
+                {t.common.cancel}
+              </Button>
+              <Button
+                onClick={() => {
+                  setConfirmProject(false)
+                  void respond('project')
+                }}
+                size="sm"
+                variant="destructive"
+              >
+                {copy.allowProject}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
 
       <Dialog onOpenChange={setConfirmAlways} open={confirmAlways}>
         <DialogContent className="max-w-md">

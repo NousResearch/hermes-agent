@@ -9,6 +9,11 @@ export interface ApprovalCopy {
   commandDetails: string
   moreOptions: string
   allowSession: string
+  /** Menu item for the opt-in project scope; it opens a confirm dialog naming the folder. */
+  allowProjectMenu: string
+  projectTitle: string
+  projectDescription: string
+  allowProject: string
   alwaysAllowMenu: string
   jumpToApproval: string
   reject: string

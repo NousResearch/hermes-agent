@@ -112,6 +112,8 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
             choices: strList(p.choices) ?? undefined,
             command: str(p.command),
             description: str(p.description) || t('session.request.dangerousCommand'),
+            // Bound folder of the opt-in `project` choice; approvalOptions() shows that choice only with it.
+            projectRoot: str(p.project_root) || undefined,
             requestId: request.id,
             smartDenied: p.smart_denied === true
           }

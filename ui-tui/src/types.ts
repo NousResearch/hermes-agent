@@ -104,6 +104,8 @@ export interface ApprovalReq {
   choices?: string[]
   command: string
   description: string
+  /** The project folder a `project` answer is bound to; set only when the gateway offered that choice. */
+  projectRoot?: string
   /** Server→client request id; the answer is the response frame for it. */
   requestId: string
   smartDenied?: boolean

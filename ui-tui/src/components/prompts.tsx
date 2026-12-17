@@ -10,15 +10,17 @@ import type { ApprovalReq, ClarifyReq, ConfirmReq } from '../types.js'
 import { chipRowProps } from './overlayPrimitives.js'
 import { TextInput } from './textInput.js'
 
-const APPROVAL_OPTS = ['once', 'session', 'always', 'deny'] as const
+const APPROVAL_OPTS = ['once', 'session', 'project', 'always', 'deny'] as const
+// Without the gateway's choice list there is no project offer: `project` is opt-in and never inferred.
+const APPROVAL_OPTS_LEGACY = APPROVAL_OPTS.filter(o => o !== 'project')
 // The backend forbids a permanent allow for this prompt, so drop "always".
-const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS.filter(o => o !== 'always')
+const APPROVAL_OPTS_NO_ALWAYS = APPROVAL_OPTS_LEGACY.filter(o => o !== 'always')
 const APPROVAL_OPTS_SMART_DENY = ['once', 'deny'] as const
 
 const approvalLabels = (): Record<ApprovalChoice, string> => {
   const p = messages().prompt.approval
 
-  return { always: p.always, deny: p.deny, once: p.once, session: p.session, tell: p.tell }
+  return { always: p.always, deny: p.deny, once: p.once, project: p.project, session: p.session, tell: p.tell }
 }
 
 const CMD_PREVIEW_LINES = 10
@@ -37,19 +39,20 @@ export function commandPage(total: number, page: number, size = CMD_PREVIEW_LINE
 
 // `tell` is local to this prompt: it answers the gateway with a plain deny, after steering the typed
 // instruction into the running turn (#25693).
-type ApprovalChoice = 'always' | 'deny' | 'once' | 'session' | 'tell'
+type ApprovalChoice = 'always' | 'deny' | 'once' | 'project' | 'session' | 'tell'
 
 export function approvalOptions(req: ApprovalReq): readonly ApprovalChoice[] {
   if (req.choices) {
     // The gateway decides which choices exist; the numbering stays the familiar one (Deny last).
-    return APPROVAL_OPTS.filter(choice => req.choices!.includes(choice))
+    // `project` shows only with the folder it binds, so the user always sees what they grant.
+    return APPROVAL_OPTS.filter(choice => req.choices!.includes(choice) && (choice !== 'project' || !!req.projectRoot))
   }
 
   if (req.smartDenied) {
     return APPROVAL_OPTS_SMART_DENY
   }
 
-  return req.allowPermanent === false ? APPROVAL_OPTS_NO_ALWAYS : APPROVAL_OPTS
+  return req.allowPermanent === false ? APPROVAL_OPTS_NO_ALWAYS : APPROVAL_OPTS_LEGACY
 }
 
 /** The rows the prompt shows: the gateway's choices, plus "No, and tell Hermes…" wherever Deny is one. */
@@ -85,7 +88,7 @@ export function approvalAction(
   ch: string,
   key: ApprovalKey,
   sel: number,
-  opts: readonly ApprovalChoice[] = APPROVAL_OPTS
+  opts: readonly ApprovalChoice[] = APPROVAL_OPTS_LEGACY
 ): ApprovalAction {
   if (key.escape) {
     return { kind: 'choose', choice: 'deny' }
@@ -182,12 +185,22 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
       <Text />
 
       {opts.map((o, i) => (
-        <Text key={o}>
-          <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
-            {sel === i ? '▸ ' : '  '}
-            {i + 1}. {approvalLabels()[o]}
+        <Box flexDirection="column" key={o}>
+          <Text>
+            <Text color={t.color.muted} {...chipRowProps(t, sel === i)}>
+              {sel === i ? '▸ ' : '  '}
+              {i + 1}. {approvalLabels()[o]}
+            </Text>
           </Text>
-        </Text>
+          {/* The whole folder a project answer binds, wrapped, never truncated. */}
+          {o === 'project' && req.projectRoot ? (
+            <Box paddingLeft={5}>
+              <Text color={t.color.muted} wrap="wrap">
+                {T.prompt.approval.projectRoot(req.projectRoot)}
+              </Text>
+            </Box>
+          ) : null}
+        </Box>
       ))}
 
       {telling ? (

@@ -11,6 +11,11 @@ export const frApproval: Partial<ApprovalCopy> = {
   command: 'Commande',
   moreOptions: "Plus d'options d'approbation",
   allowSession: 'Autoriser cette session',
+  allowProjectMenu: 'Autoriser dans ce projet…',
+  projectTitle: 'Autoriser dans ce projet ?',
+  projectDescription:
+    'Les commandes de ce type s’exécutent sans demander lorsqu’elles démarrent dans ce dossier de projet. Tout autre dossier, y compris un dépôt distinct imbriqué dedans, demande toujours.',
+  allowProject: 'Autoriser dans ce projet',
   alwaysAllowMenu: 'Toujours autoriser…',
   jumpToApproval: 'Approbation requise',
   reject: 'Rejeter',

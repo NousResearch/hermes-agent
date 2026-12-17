@@ -12,6 +12,11 @@ export const esApproval: Partial<ApprovalCopy> = {
   command: 'Comando',
   moreOptions: 'Más opciones de aprobación',
   allowSession: 'Permitir esta sesión',
+  allowProjectMenu: 'Permitir en este proyecto…',
+  projectTitle: '¿Permitir en este proyecto?',
+  projectDescription:
+    'Los comandos como este se ejecutan sin preguntar cuando empiezan dentro de esta carpeta de proyecto. Cualquier otra carpeta, incluido un repositorio independiente anidado dentro, sigue preguntando.',
+  allowProject: 'Permitir en este proyecto',
   alwaysAllowMenu: 'Permitir siempre…',
   jumpToApproval: 'Aprobación necesaria',
   reject: 'Rechazar',

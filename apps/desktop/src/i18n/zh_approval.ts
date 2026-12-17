@@ -7,6 +7,11 @@ export const zhApproval: Partial<ApprovalCopy> = {
   command: '命令',
   moreOptions: '更多审批选项',
   allowSession: '允许本会话',
+  allowProjectMenu: '在此项目中允许…',
+  projectTitle: '在此项目中允许？',
+  projectDescription:
+    '此类命令在此项目文件夹内启动时将不再询问直接运行。任何其他文件夹（包括嵌套在其中的独立仓库）仍会询问。',
+  allowProject: '在此项目中允许',
   alwaysAllowMenu: '始终允许…',
   jumpToApproval: '需要审批',
   reject: '拒绝',

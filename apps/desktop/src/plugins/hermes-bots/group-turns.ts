@@ -737,10 +737,11 @@ export function syncGroupClarify(
           question: typeof approval.description === 'string' ? approval.description : '',
           command: typeof approval.command === 'string' ? approval.command : '',
           // The server precomputes the choice set from allow_permanent
-          // (once/session/always/deny); fall back to the minimal pair.
+          // (once/session/always/deny); fall back to the minimal pair. The room card
+          // cannot show the project folder a `project` answer binds, so it never offers it.
           choices:
             Array.isArray(approval.choices) && approval.choices.length
-              ? approval.choices.filter(c => typeof c === 'string' && c)
+              ? approval.choices.filter(c => typeof c === 'string' && c && c !== 'project')
               : ['once', 'deny']
         }
   })

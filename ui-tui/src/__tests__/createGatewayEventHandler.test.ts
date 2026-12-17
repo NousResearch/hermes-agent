@@ -1469,6 +1469,21 @@ describe('createGatewayEventHandler', () => {
     expect(getOverlayState().approval).toMatchObject({ choices: ['once', 'deny'], smartDenied: true })
   })
 
+  it('carries the offered project folder onto the overlay, live or re-delivered on resume', () => {
+    serverRequest('approval', {
+      allow_project: true,
+      choices: ['once', 'session', 'project', 'always', 'deny'],
+      command: 'rm -rf build',
+      description: 'recursive delete',
+      project_root: '/srv/repo'
+    })
+
+    expect(getOverlayState().approval).toMatchObject({
+      choices: ['once', 'session', 'project', 'always', 'deny'],
+      projectRoot: '/srv/repo'
+    })
+  })
+
   it('declines the requests a terminal cannot answer so the channel fails them fast', () => {
     for (const method of ['preview.act', 'window.read', 'tour', 'mcp.setup', 'terminal.read']) {
       expect(serverRequest(method, {}).handled).toBe(false)

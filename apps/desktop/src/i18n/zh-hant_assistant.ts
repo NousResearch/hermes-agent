@@ -344,6 +344,11 @@ export const zhHantAssistant = {
       command: '指令',
       moreOptions: '更多核准選項',
       allowSession: '允許本工作階段',
+      allowProjectMenu: '在此專案中允許…',
+      projectTitle: '在此專案中允許？',
+      projectDescription:
+        '此類命令在此專案資料夾內啟動時將不再詢問直接執行。任何其他資料夾（包括巢狀於其中的獨立儲存庫）仍會詢問。',
+      allowProject: '在此專案中允許',
       alwaysAllowMenu: '一律允許…',
       jumpToApproval: '需要核准',
       reject: '拒絕',

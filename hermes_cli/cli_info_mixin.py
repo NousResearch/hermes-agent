@@ -925,9 +925,11 @@ class CLIInfoMixin:
         from agent.where_ran import session_receipt
         from gateway.session_usage import receipt_block, receipt_history
         from persistence.core.errors import PersistenceError
-        session_id = str(getattr(agent, "session_id", "") or self.session_id or "")
+        session_id = str(getattr(agent, "session_id", "") or getattr(self, "session_id", "") or "")
+        if not session_id:
+            return []  # No session to attribute; still show the rest of /usage.
         try:
-            history = receipt_history(getattr(self._session_db, "persistence", None), session_id,
+            history = receipt_history(getattr(getattr(self, "_session_db", None), "persistence", None), session_id,
                                       self.conversation_history)
         except PersistenceError:
             return []  # unchecked, a receipt could overclaim (compacted-away turns read as observed)

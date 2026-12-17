@@ -1,6 +1,7 @@
 """The CSS rewrite route must confine file checks to the mounted bundle."""
 from pathlib import Path
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -8,6 +9,7 @@ from hermes_cli import web_server
 from hermes_cli.web_server_dashboard import mount_spa
 
 
+@pytest.mark.require_symlinks
 def test_css_rejects_external_link_before_regular_file_check(tmp_path, monkeypatch):
     dist = tmp_path / "dist"
     (dist / "assets").mkdir(parents=True)

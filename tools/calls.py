@@ -258,6 +258,10 @@ def _pre_dispatch_guards(function_name: str, function_args: dict[str, Any], skip
     ``(args, None)`` to proceed (args possibly plugin-modified), or
     ``(args, (result, error_type, error_message))`` when blocked.
     """
+    # A resumed child never re-submits a call that may already have run (agent/subagents/effect_fence.py).
+    from agent.subagents.effect_fence import refusal as fenced_refusal
+    if receipt := fenced_refusal(ids.session_id, function_name, function_args):
+        return function_args, (receipt, "effect_fence", "fenced uncertain side effect")
     # pre_tool_call fires exactly once per execution: one invoke_hook pass yields
     # both the block message and modified args. skip=True: caller already fired it.
     if not skip_pre_tool_call_hook:

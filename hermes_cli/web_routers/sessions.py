@@ -29,7 +29,7 @@ from tui_gateway import git_probe
 from hermes_cli.session_listing import subagent_listing_scope
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_gateway import _strip_session_list_rows
-from hermes_cli.web_server_sessions import _listing_filters, _session_latest_descendant, _session_rows
+from hermes_cli.web_server_sessions import _session_count, _session_latest_descendant, _session_rows
 from hermes_cli.web_models import (
     BulkDeleteSessions, SessionImport, SessionOwnerBackfill, SessionPrune, SessionRename)
 from hermes_cli.web_routers._common import (
@@ -332,7 +332,7 @@ def get_sessions(
                 compact_rows=not full,
                 include_pinned=True,
                 **scope)
-            total = store.sessions.count_sessions(SessionCountQuery(**_listing_filters(**scope), exclude_children=True))
+            total = _session_count(store, **scope)
             now = time.time()
             row_profile = profile_name or _cron_default_profile()
             for s in sessions:

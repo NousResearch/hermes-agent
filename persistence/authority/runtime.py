@@ -27,6 +27,7 @@ __all__ = [
     "ChatPickParams",
     "ClaimHistory",
     "Compress",
+    "CompressionThreshold",
     "DeferredPick",
     "Delete",
     "DeleteFootprint",
@@ -74,8 +75,11 @@ COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when th
 # The values of ``hermes_constants.VALID_REASONING_EFFORTS``.
 _REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 _COMPRESS_FIELDS: Mapping[str, type] = {"focus": str, "preview": bool, "partial": bool, "keep_last": int}
+# The two session compression tiers ``compression_threshold`` accepts.
+_COMPRESSION_TIERS = frozenset({262_144, 524_288})
 # Operations whose mutation requires ``expected_generation``.
-_GENERATION_REQUIRED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress"})
+_GENERATION_REQUIRED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress",
+                                  "compression_threshold"})
 
 
 def _text(value: Any) -> str:
@@ -202,6 +206,21 @@ class EditPolicy(_Command):
     policy: str
     operation: ClassVar[str] = "edit_policy"
     _keys: ClassVar[tuple[str, ...]] = ("policy",)
+
+
+@dataclass(frozen=True, slots=True)
+class CompressionThreshold(_Command):
+    """``compression_threshold``: the session's exact automatic-compression trigger (262144 or 524288).
+
+    Pinned per session so a 256K/512K pick survives the next agent generation; the frozen policy
+    carries it as ``compression.session_threshold_tokens`` (gateway
+    ``session_mutation_policy.prepare_compression_threshold`` rebinds the policy, and
+    ``context_engine.set_session_compression_threshold`` installs it on the resident engine).
+    """
+
+    tokens: int
+    operation: ClassVar[str] = "compression_threshold"
+    _keys: ClassVar[tuple[str, ...]] = ("tokens",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,7 +366,7 @@ class Sidebar(_Command):
 
 
 #: The closed command union of ``mutate`` and ``prepare_mutation``.
-MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
+MutationCommand = ModelPick | Branch | ReasoningPick | Workspace | EditorMcp | EditPolicy | CompressionThreshold | Compress | Delete | Reset | Import | Rewind | Rename | Archive | Sidebar
 
 
 def _editor_fingerprint(value: Any) -> str | None:
@@ -386,6 +405,9 @@ def _parse_policy(operation: str, payload: dict[str, Any]) -> MutationCommand | 
         return EditorMcp(fingerprint)
     if operation == "edit_policy" and set(payload) == {"policy"} and isinstance(payload["policy"], str) and payload["policy"] in {"ask", "workspace_session", "session"}:
         return EditPolicy(payload["policy"])
+    if (operation == "compression_threshold" and set(payload) == {"tokens"}
+            and type(payload["tokens"]) is int and payload["tokens"] in _COMPRESSION_TIERS):
+        return CompressionThreshold(payload["tokens"])
     return None
 
 
@@ -442,6 +464,7 @@ def _parse_metadata(operation: str, payload: dict[str, Any]) -> MutationCommand:
 _PARSERS = {
     "model": _parse_model, "branch": _parse_branch, "compress": _parse_compress,
     "reasoning": _parse_policy, "workspace": _parse_policy, "editor_mcp": _parse_policy, "edit_policy": _parse_policy,
+    "compression_threshold": _parse_policy,
     "delete": _parse_transcript, "reset": _parse_transcript, "import": _parse_transcript, "rewind": _parse_transcript,
 }
 

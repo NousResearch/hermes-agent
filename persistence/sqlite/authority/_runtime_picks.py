@@ -114,9 +114,17 @@ def edit_policy_in_transaction(holder, conn, session_id, payload, prepared):
                                               'execution_generation': generation}
 
 
+def compression_threshold_in_transaction(holder, conn, session_id, payload, prepared):
+    """Pin the session's 262144/524288 automatic-compression tier in its frozen policy."""
+    snapshot, generation = _commit_policy(holder, conn, session_id, prepared)
+    return {session_id, snapshot['target']}, {'compression_threshold_tokens': payload['tokens'],
+                                              'execution_generation': generation}
+
+
 POLICY_HANDLERS = {'model': model_in_transaction, 'reasoning': reasoning_in_transaction,
                    'workspace': workspace_in_transaction, 'editor_mcp': editor_mcp_in_transaction,
-                   'edit_policy': edit_policy_in_transaction}
+                   'edit_policy': edit_policy_in_transaction,
+                   'compression_threshold': compression_threshold_in_transaction}
 
 
 _RECEIPTS = "FROM state_meta WHERE key GLOB 'gateway.mutation.v1.*' AND json_valid(value) "

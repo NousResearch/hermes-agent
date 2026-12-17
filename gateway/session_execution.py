@@ -191,6 +191,7 @@ class GatewaySessionAgentMixin:
         from gateway.session_policy import policy_for_source
         from gateway.session_worker_construct import session_prefill
         policy = policy_for_source(runner, src)
+        from gateway.session_policy import session_compression_threshold
         agent = ctx.AIAgent(
             model=turn_route["model"], **turn_route["runtime"], **_checkpoint_agent_kwargs(ctx.user_config),
             max_iterations=max_iterations, quiet_mode=not bool(policy and policy.verbose), verbose_logging=False,
@@ -215,6 +216,8 @@ class GatewaySessionAgentMixin:
             load_soul_identity=not bool(policy and policy.ignore_rules),
             skip_memory=bool(policy and policy.ignore_rules),
             pass_session_id=bool(policy and policy.pass_session_id),
+            session_compression_threshold_tokens=session_compression_threshold(
+                policy, active_authority(runner)) if policy else None,
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
             run_budget_seconds=policy.run_budget_seconds if policy else None,
@@ -263,6 +266,12 @@ class GatewaySessionAgentMixin:
         if found.reused and agent is not None:
             self._runner._apply_fallback_chain_to_agent(agent, None if locked else runner._refresh_fallback_model())
             _refresh_local_compaction(agent)
+            from gateway.session_authorities import active_authority
+            from gateway.session_policy import policy_for_source, session_compression_threshold
+            policy = policy_for_source(runner, ctx.source)
+            setter = getattr(getattr(agent, 'context_compressor', None), 'set_session_compression_threshold', None)
+            if callable(setter):
+                setter(session_compression_threshold(policy, active_authority(runner)) if policy else None)
         self._displaced_agent = found.evicted  # the turn runner's notice dedupe reads it
         if found.evicted is not None:
             self._release_evicted_agent(found.evicted)

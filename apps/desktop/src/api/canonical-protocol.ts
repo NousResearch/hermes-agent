@@ -263,14 +263,20 @@ function policyEdit(method: string, params: Record<string, unknown>): { session:
   // The composer's folder picker on an open chat (main's session.cwd.set) is the same re-home.
   if (method === 'session.cwd.set') { return { session: params.session_id, operation: 'workspace', payload: { cwd: params.cwd } } }
 
+  if (method === 'session.compression_threshold.set') {
+    return { session: params.session_id, operation: 'compression_threshold', payload: { tokens: params.tokens } }
+  }
+
   return method === 'session.workspace.move' ? { session: params.session_key, operation: 'workspace', payload: { cwd: params.cwd } } : null
 }
 
 // Desktop methods that become `session.mutate` once prepareMutation chose an operation.
-const POLICY_EDIT_METHODS = new Set(['slash.exec', 'config.set', 'session.workspace.move', 'session.cwd.set'])
+const POLICY_EDIT_METHODS = new Set([
+  'slash.exec', 'config.set', 'session.workspace.move', 'session.cwd.set', 'session.compression_threshold.set'
+])
 const BRANCH_METHODS = new Set(['session.branch', 'session.branch_stored', 'session.branch_whole'])
 // Value-setting mutations: re-applying one is harmless, so a later acknowledged edit retires it.
-const VALUE_OPERATIONS = new Set(['rename', 'archive', 'model', 'reasoning', 'workspace'])
+const VALUE_OPERATIONS = new Set(['rename', 'archive', 'model', 'reasoning', 'workspace', 'compression_threshold'])
 // `session.model`: a whole canonical model selection (model / provider / reasoning) plus the owner's
 // token, as the owner asked it (a deferred pick's confirmation): the same request the TUI resends.
 const MUTATION_METHODS = new Set(['session.title', 'session.archive', 'session.compress', 'session.rewind', 'session.model', ...BRANCH_METHODS])
@@ -331,7 +337,8 @@ export class CanonicalDesktopProtocol {
     const data = (error as { data?: { reason?: unknown; revision?: unknown } })?.data
     const current = [...this.mutations.values()].some(mutation => mutation.request_id === params.request_id)
 
-    return current && ['model', 'reasoning'].includes(params.operation as string) && typeof data?.revision === 'number'
+    return current && ['model', 'reasoning', 'compression_threshold'].includes(params.operation as string)
+      && typeof data?.revision === 'number'
       && (data.reason === 'revision_conflict' || data.reason === 'stale_generation')
   }
 

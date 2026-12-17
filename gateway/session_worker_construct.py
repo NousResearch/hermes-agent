@@ -8,7 +8,11 @@ and they ride the hydrated request beside ``turn_v1``. The child validates the c
 import json
 from pathlib import Path
 
-KEYS = frozenset({'fallback_model', 'ephemeral_system_prompt', 'prefill_messages'})
+KEYS = frozenset({
+    'fallback_model', 'ephemeral_system_prompt', 'prefill_messages',
+    'session_compression_threshold_tokens',
+})
+LEGACY_KEYS = KEYS - {'session_compression_threshold_tokens'}
 
 
 def construct_inputs(authority, policy, chat_id, source=None):
@@ -16,9 +20,11 @@ def construct_inputs(authority, policy, chat_id, source=None):
     ``channel_overrides`` come from the profile serving it, as for the in-process turn."""
     from gateway.session_authorities import owner_scope
     with owner_scope(authority):
+        from gateway.session_policy import session_compression_threshold
         return {'fallback_model': _fallback_chain(authority, policy),
                 'ephemeral_system_prompt': _ephemeral_prompt(authority, policy, chat_id, source),
-                'prefill_messages': session_prefill(authority, policy, chat_id)}
+                'prefill_messages': session_prefill(authority, policy, chat_id),
+                'session_compression_threshold_tokens': session_compression_threshold(policy, authority)}
 
 
 def _fallback_chain(authority, policy):
@@ -141,11 +147,15 @@ def construct_kwargs(frame):
     inputs = json.loads(frame['policy'].get('request_json') or '{}').get('construct_v1')
     if inputs is None:
         return {}
-    if (not isinstance(inputs, dict) or set(inputs) != KEYS
+    if (not isinstance(inputs, dict) or set(inputs) not in {KEYS, LEGACY_KEYS}
             or not _dict_list(inputs['fallback_model']) or not _dict_list(inputs['prefill_messages'])
-            or not isinstance(inputs['ephemeral_system_prompt'], (str, type(None)))):
+            or not isinstance(inputs['ephemeral_system_prompt'], (str, type(None)))
+            or inputs.get('session_compression_threshold_tokens') not in (None, 262_144, 524_288)
+            or isinstance(inputs.get('session_compression_threshold_tokens'), bool)):
         raise ValueError('invalid_managed_worker_bootstrap')
-    return dict(inputs)
+    result = dict(inputs)
+    result.setdefault('session_compression_threshold_tokens', None)
+    return result
 
 
 def _dict_list(value):

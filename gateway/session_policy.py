@@ -1334,6 +1334,16 @@ def policy_for_source(runner, source):
     return None
 
 
+def session_compression_threshold(policy, authority=None) -> int | None:
+    """The frozen session's exact compression tier, or None for legacy/default behaviour."""
+    if policy is None:
+        return None
+    config = policy.config(authority, secrets=False)
+    compression = config.get('compression') if isinstance(config, dict) else None
+    candidate = compression.get('session_threshold_tokens') if isinstance(compression, dict) else None
+    return candidate if type(candidate) is int and candidate in {262_144, 524_288} else None
+
+
 def workspace_ready(policy) -> bool:
     """Readiness, not structure: a removed workspace keeps the chat readable and movable, but no
     turn runs in a missing directory. A cwd spelled for another OS restores (the receipt records where the

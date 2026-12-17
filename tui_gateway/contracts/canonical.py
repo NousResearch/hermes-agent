@@ -86,7 +86,9 @@ canonical_method("prompt.resolve_unknown", params=PromptResolveUnknownParams, re
 
 class SessionMutateParams(Params):
     """``operation`` + ``payload`` are validated by ``persistence.authority.runtime.parse_mutation``;
-    ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace.
+    ``expected_generation`` is required for delete/rewind/reset/branch/model/compress/reasoning/workspace/
+    compression_threshold. ``compression_threshold`` accepts ``{tokens}``, exactly 262144 or 524288,
+    and rewrites the session's frozen policy for the next agent generation.
     ``rename`` (``{title}``, plus ``voice_chat: true`` for a Desktop voice-only chat: derived title, listed with no
     message) and ``reasoning`` (``{effort}``) and ``workspace`` (``{cwd}``, refused ``session_busy`` mid-turn) rewrite
     the session's frozen policy: session-scope ``/reasoning`` and Desktop's Move to project. ``edit_policy``
@@ -112,7 +114,8 @@ class SessionMutateResult(OpenModel):
 
 canonical_method("session.mutate", params=SessionMutateParams, result=SessionMutateResult,
                  doc="Revision-fenced, retry-idempotent session edit (rename, archive, sidebar, branch, "
-                     "delete, rewind, reset, model, reasoning, workspace, edit_policy, compress, import).")
+                     "delete, rewind, reset, model, reasoning, workspace, compression_threshold, "
+                     "edit_policy, compress, import).")
 
 
 class SessionPruneParams(Params):

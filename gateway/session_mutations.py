@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 _METADATA = frozenset({'rename', 'archive', 'sidebar'})
 # Prepared off the commit like model, then published as a new frozen policy.
-_POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy'})
+_POLICY = frozenset({'model', 'reasoning', 'workspace', 'editor_mcp', 'edit_policy', 'compression_threshold'})
 # Commits whose next request re-sends the whole prompt (a route switch, a compaction, a new session).
 _CACHE_REWRITES = frozenset({'model', 'reset', 'compress'})
 # Controls that leave the transcript alone authorize on the lineage owner (see ``_owner_ref``).
@@ -475,7 +475,17 @@ def _project_committed(authority, ref, operation, result):
     if operation in _POLICY:
         from gateway.session_local import publish_local_policy
         # The edit policy is read per edit, never by the built agent: it keeps its agent (and prompt cache).
-        publish_local_policy(authority, ref.session_id, evict=operation != 'edit_policy')
+        publish_local_policy(authority, ref.session_id, evict=operation not in {'edit_policy', 'compression_threshold'})
+        if operation == 'compression_threshold':
+            # The resident agent (when there is one) is updated in place; otherwise the next turn's
+            # fresh build reads the tier from the frozen policy.
+            live = authority.sessions.get(ref.session_id)
+            lookup = getattr(authority.runner, '_resident_agent_for', None)
+            resident = lookup(live.route) if live is not None and callable(lookup) else None
+            setter = getattr(getattr(resident, 'context_compressor', None),
+                             'set_session_compression_threshold', None)
+            if callable(setter):
+                setter(result['compression_threshold_tokens'])
         # A drain that ran while the receipt committed off-loop saw the new stored policy beside
         # the old live one and paused; with both now equal, queued input must run, not wait for
         # the next submit or restart.
@@ -488,7 +498,7 @@ def _project_committed(authority, ref, operation, result):
     if operation == 'workspace':
         # The committed folder is newer than a project tool move still waiting for the turn boundary.
         authority.sessions[ref.session_id].pending_workspace = None
-    if operation in {'model', 'reasoning', 'workspace', 'edit_policy'}:
+    if operation in {'model', 'reasoning', 'workspace', 'edit_policy', 'compression_threshold'}:
         # Every viewer repaints its model, reasoning pill or workspace from the published policy,
         # as main's _emit_session_info did after the live change.
         from gateway.session_local import publish_local_session_info

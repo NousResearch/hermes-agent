@@ -165,6 +165,8 @@ async def context_breakdown(connection, ref, params) -> dict:
         store = authority_persistence(authority)
         with owner_scope(authority), _session_workspace(authority.runner, live.source):
             tip = _context_id(authority, ref)
+            policy = breakdown_policy(authority, live, ref.session_id)
+            threshold = compression_threshold_projection(authority, policy, agent)
             # Agentless, the categories come from the frozen prompt and tools pin, which a compute worker
             # can rewrite (session.prompt / session.tools) without moving the transcript.
             row = None if agent is not None else store.sessions.get(tip)
@@ -172,7 +174,9 @@ async def context_breakdown(connection, ref, params) -> dict:
             # system prompt. Reuse the payload while neither the transcript nor the agent moved.
             key = (id(agent), _agent_context_marks(agent), store.messages.conversation_revision(tip),
                    *((row.system_prompt, row.tool_pin, row.prompt_cache_clock, row.model, row.model_config)
-                     if row is not None else (None,) * 5))
+                     if row is not None else (None,) * 5),
+                   threshold['compression_threshold_tokens'],
+                   threshold['effective_compression_threshold_tokens'])
             cached = live.context_breakdown
             if cached is not None and cached[0] == key:
                 return dict(cached[1])
@@ -182,6 +186,7 @@ async def context_breakdown(connection, ref, params) -> dict:
             else:
                 payload = compute_session_context_breakdown(agent, conversation)
                 payload['context_files'] = context_file_sources_for_agent(agent)
+            payload.update(threshold)
             live.context_breakdown = (key, payload)
             return dict(payload)
 
@@ -192,6 +197,32 @@ async def context_breakdown(connection, ref, params) -> dict:
             return {**payload, **_idle_gauge(payload, _idle_window(authority, live, row))}
     payload = await asyncio.to_thread(build)
     return await asyncio.to_thread(gauge, payload) if agent is None else payload
+
+
+def breakdown_policy(authority, live, session_id):
+    """Best available frozen policy for a read; cold recovery falls back to its durable receipt."""
+    from gateway.session_policy import policy_for_source, restore_policy
+    from persistence.core.errors import AuthorityRefusal
+    try:
+        return policy_for_source(authority.runner, live.source)
+    except AuthorityRefusal as exc:
+        if exc.reason != 'storage_unavailable':
+            raise
+    return restore_policy(authority_persistence(authority).bindings.receipt(session_id).policy)
+
+
+def compression_threshold_projection(authority, policy, agent) -> dict:
+    """The session's selected tier beside the resident engine's actual trigger."""
+    from gateway.session_policy import session_compression_threshold
+    selected = session_compression_threshold(policy, authority)
+    compressor = getattr(agent, 'context_compressor', None) if agent is not None else None
+    effective = getattr(compressor, 'threshold_tokens', None)
+    if type(effective) is not int or effective <= 0:
+        effective = None
+    return {
+        'compression_threshold_tokens': selected,
+        'effective_compression_threshold_tokens': effective,
+    }
 
 
 def _stored_breakdown(row, conversation, usage, *, tip, store) -> dict:

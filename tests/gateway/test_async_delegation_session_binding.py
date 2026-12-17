@@ -713,3 +713,108 @@ async def test_a_completion_pinned_to_the_worker_a_stale_route_names(
         assert (row["delivery_state"], resolved) == (("delivered", [target]) if target else ("dropped", []))
         # Admission checks the route as saved, before the turn heals it: a deliverable completion names that row.
         assert admitted == (["worker"] if target else [])
+
+
+@pytest.mark.asyncio
+async def test_reset_mid_delivery_survives_restart_as_owner_only_drop_metadata(
+    tmp_path, request, private_db_probe_cleanup,
+):
+    """A real /new lands while a completion's claim is held: it is dropped as ``user_boundary``, a restart
+    never replays it, a sibling's transient defer stays pending unstamped and is recovered, and only the
+    original conversation's list shows the drop (id, reason, time: never the report)."""
+    import asyncio
+    import json
+    import queue
+    import sqlite3
+    from typing import Any, cast
+
+    from agent.subagents.registry import _handle_control_action
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.base import BasePlatformAdapter
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from gateway.session import SessionSource
+
+    with _profile_runtime_scope(tmp_path):
+        runner = GatewayRunner(GatewayConfig(sessions_dir=tmp_path / "sessions"))
+        store = runner.session_store
+        request.addfinalizer(runner.close_all_session_db_handles)
+        request.addfinalizer(store.close_all_db_handles)
+        owner_src = SessionSource(platform=Platform.TELEGRAM, chat_id="owner-chat", chat_type="dm", user_id="u1")
+        owner = store.get_or_create_session(owner_src)
+        other = store.get_or_create_session(SessionSource(platform=Platform.TELEGRAM, chat_id="other-chat",
+                                                          chat_type="dm", user_id="u2"))
+        delivered: list[tuple[str, str]] = []
+
+        async def accept(event):
+            delivered.append((event.source.chat_id, event.text))
+            event._gateway_accepted = True
+
+        runner.adapters[Platform.TELEGRAM] = cast(BasePlatformAdapter, SimpleNamespace(handle_message=accept))
+        events: dict[str, dict[str, Any]] = {}
+        for did, entry in (("gone", owner), ("deferred", other)):
+            events[did] = {"type": "async_delegation", "delegation_id": did, "session_key": entry.session_key,
+                           "parent_session_id": entry.session_id, "dispatched_at": 1.0,
+                           "summary": f"secret report {did}", "status": "completed"}
+            ad._persist_dispatch(events[did])
+            ad._persist_completion(events[did], {"status": "completed", "summary": events[did]["summary"]})
+
+        def claimed(did):
+            with sqlite3.connect(store_location(ad._scope())) as conn:
+                return conn.execute("SELECT delivery_claim FROM async_delegations WHERE delegation_id=?",
+                                    (did,)).fetchone()[0]
+
+        sessions, get = runner.persistence.sessions, runner.persistence.sessions.get
+        failed: list[str] = []
+
+        def flaky(sid, *a, **k):
+            if sid == other.session_id and not failed:
+                failed.append(sid)
+                raise RuntimeError("transient session lookup failure")
+            return get(sid, *a, **k)
+
+        sessions.get = flaky
+        assert await runner._deliver_completion_notification("x", events["deferred"]) is False
+        sessions.get = get
+        assert failed
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        classify = runner._classify_completion_owner
+
+        async def gated(parent_session_id, *a, **k):
+            if parent_session_id == owner.session_id and claimed("gone") and not release.is_set():
+                entered.set()
+                await release.wait()
+            return await classify(parent_session_id, *a, **k)
+
+        runner._classify_completion_owner = gated
+        task = asyncio.create_task(runner._deliver_completion_notification("x", events["gone"]))
+        await asyncio.wait_for(entered.wait(), 5)
+        await runner._handle_reset_command(MessageEvent(text="/new", source=owner_src))
+        replacement = store.lookup_by_session_key(owner.session_key)
+        assert replacement is not None and replacement.session_id != owner.session_id
+        release.set()
+        assert await asyncio.wait_for(task, 5) is None
+
+        gone, deferred = ad.get_durable_delegation("gone"), ad.get_durable_delegation("deferred")
+        assert gone is not None and deferred is not None
+        assert (gone["delivery_state"], gone["drop_reason"]) == ("dropped", "user_boundary") and gone["dropped_at"]
+        assert (deferred["delivery_state"], deferred["delivery_attempts"]) == ("pending", 0)
+        assert deferred["drop_reason"] is None and deferred["dropped_at"] is None
+
+        ad._reset_for_tests()  # cold restart: no in-memory offers or records survive
+        recovered: queue.Queue = queue.Queue()
+        assert ad.restore_undelivered_completions(recovered) == 1
+        replayed = recovered.get_nowait()
+        assert replayed["delegation_id"] == "deferred"
+        assert await runner._deliver_completion_notification("x", replayed) is True
+        assert [chat for chat, _ in delivered] == ["other-chat"]
+
+        def listed(sid):
+            return json.loads(_handle_control_action("list", None, None, SimpleNamespace(session_id=sid)))
+
+        drops = listed(owner.session_id)["dropped_reports"]
+        assert [(d["delegation_id"], d["drop_reason"], set(d)) for d in drops] == [
+            ("gone", "user_boundary", {"delegation_id", "drop_reason", "dropped_at"})]
+        assert "secret report" not in json.dumps(listed(replacement.session_id))
+        assert "dropped_reports" not in listed(replacement.session_id)

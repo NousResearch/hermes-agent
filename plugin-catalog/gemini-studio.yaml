@@ -1,7 +1,7 @@
 name: gemini-studio
 title: "Hermes Gemini Studio"
 repo: https://github.com/AndrewMason7/hermes-gemini-studio
-sha: ad4bf6d60b66f49d9596279879ea95ddf964bb40
+sha: 082e6bfe902e65178372c3e5a15a6ea9c6cd868c
 description: >-
   Unified zero-dependency Google Gemini Creative Suite for Hermes Agent — native Nano Banana
   image generation & editing (3, 2.1, Pro, 2, 2 Lite; 512–8K), Gemini Omni 1.2 Flash video
@@ -14,7 +14,7 @@ category: tools
 requires_hermes: ">=0.21.5"
 docs_url: https://github.com/AndrewMason7/hermes-gemini-studio#readme
 version: "1.0.0"
-image: https://raw.githubusercontent.com/AndrewMason7/hermes-gemini-studio/ad4bf6d60b66f49d9596279879ea95ddf964bb40/docs/banner.jpg
+image: https://raw.githubusercontent.com/AndrewMason7/hermes-gemini-studio/082e6bfe902e65178372c3e5a15a6ea9c6cd868c/docs/banner.jpg
 readme: true
 known_issues:
   - Uploading source videos for Gemini Omni 1.2 Flash editing or extension is restricted by Google in the EEA, Switzerland, the UK, and some US states.

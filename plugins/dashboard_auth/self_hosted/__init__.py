@@ -75,7 +75,10 @@ def _google_offline_access_params(issuer: str) -> dict[str, str]:
     """Authorize params that make Google issue a refresh token (#117510): Google replaces
     the OIDC ``offline_access`` scope with ``access_type=offline``, and only re-issues a
     refresh token on EVERY sign-in when ``prompt=consent`` forces fresh consent. Non-Google
-    issuers use the standard ``offline_access`` scope and keep their authorize URL untouched
+    issuers receive no extra authorize params and keep their authorize URL untouched;
+    Hermes does not automatically add ``offline_access`` to ``scopes``, so operators whose
+    IdP requires it for refresh tokens should include ``offline_access`` in
+    ``dashboard.oauth.self_hosted.scopes`` / ``HERMES_DASHBOARD_OIDC_SCOPES``
     (mirrors ``tools/mcp/auth/coordinator.google_offline_access_params``)."""
     if urllib.parse.urlparse(issuer).netloc != "accounts.google.com":
         return {}

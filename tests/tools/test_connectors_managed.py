@@ -405,3 +405,40 @@ def test_a_domain_policy_refuses_an_account_by_its_verified_domain_never_its_nam
     assert "(gmail.com) is not one your organization allows (corp.example)" in by_name["gmail"]["detail"]
     assert unverified["targets"][0]["state"] == "not_connected"
     assert "did not report a verified email domain" in unverified["targets"][0]["detail"]
+
+
+@pytest.mark.parametrize("local_policy", [None, ["corp.example"]])
+def test_a_connect_the_portal_refuses_shows_the_portal_reason(local_policy):
+    """Under an org allowedAccountDomains list the Portal refuses the sign-in itself: the account
+    read answers failed with a statusReason naming the domain. That reason reaches the tool result
+    and the live operation Desktop's card reads, with or without a local list."""
+    from tools.connectors.gateway.config import ConnectorConfig
+
+    reason = "This account's verified email domain (gmail.com) is not one your organization allows (corp.example)."
+    policy = ConnectorConfig.from_raw({"allowed_account_domains": local_policy} if local_policy else {})
+    gw = GatewayFake(rows={"gmail": ["pending", "failed"]}, verified={"gmail": "gmail.com"})
+    gw.status_reason = None
+    real = gw.account_status
+
+    def read(connection_id, *, timeout=None):
+        row = real(connection_id, timeout=timeout)
+        if row and row["status"] == "failed":
+            row["statusReason"] = reason
+        return row
+
+    gw.account_status = read
+    seen = {}
+
+    def cb(payload):
+        seen["op"] = live.get("s1", payload["op_id"])
+
+    with patch("tools.connectors.gateway.config.load_config", return_value=policy), \
+         patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.3):
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=cb, tick=0.01)
+    (target,) = out["targets"]
+    assert target["state"] == "not_connected"
+    assert target["detail"] == reason
+    # What connectors.operation.status and connection.update hand Desktop's card, after redaction.
+    from tui_gateway.connector_payload import connector_ui_payload
+
+    assert connector_ui_payload(seen["op"].snapshot())["targets"][0]["detail"] == reason

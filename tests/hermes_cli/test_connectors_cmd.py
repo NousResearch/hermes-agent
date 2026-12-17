@@ -144,3 +144,34 @@ def test_accounts_mark_existing_accounts_for_review_under_a_domain_policy(portal
     assert lines["home"].endswith("needs review: home.example not allowed")
     assert lines["c@x.test"].endswith("needs review: no verified domain")  # its label is not evidence
     assert portal == []
+
+
+def test_connect_shows_the_reason_the_portal_refused_the_account(monkeypatch, capsys):
+    """Under an org allowedAccountDomains list the Portal answers the finished sign-in as failed with
+    a statusReason naming the domain; the CLI prints that reason, not a generic failure."""
+    from tools.connectors import managed
+
+    reason = "This account's verified email domain (gmail.com) is not one your organization allows (corp.example)."
+
+    class RefusingGateway:
+        def connections(self, connectors, **kwargs):
+            return {"results": [{"connector": "gmail", "status": "initiated", "connection_id": "ca_gmail",
+                                 "connect_url": "https://connect.example/gmail"}]}
+
+        def account_status(self, connection_id, *, timeout=None):
+            return {"connectionId": connection_id, "connector": "gmail", "status": "failed",
+                    "statusReason": reason, "label": "gmail_a", "active": False,
+                    "verifiedEmailDomain": "gmail.com"}
+
+        def list_connectors(self, *, timeout=None):
+            return [{"connector": "gmail", "enabled": True, "connected": False}]
+
+    monkeypatch.setattr(managed, "managed_client", lambda **kwargs: RefusingGateway())
+    monkeypatch.setattr(managed, "WATCH_TICK_SECONDS", 0.01)
+    monkeypatch.setattr("tools.connectors.connectors_available", lambda: True, raising=False)
+    monkeypatch.setattr("hermes_cli.connectors_cmd._POLL_SECONDS", 0.01)
+
+    rc = cmd_connectors(_parse("connectors", "connect", "gmail"))
+
+    assert rc == 1
+    assert capsys.readouterr().err.strip() == reason

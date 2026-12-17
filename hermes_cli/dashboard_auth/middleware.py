@@ -271,7 +271,8 @@ async def _serve_refreshed(request: Request, call_next, new_session, provider: s
     the ROTATED RT is mandatory: Portal runs reuse detection, so replaying the stale RT would
     revoke the session."""
     try:
-        active = viewer_grants.rotate(request, old_refresh_token, new_session, kind="browser")
+        active = viewer_grants.rotate(request, old_refresh_token, new_session, kind="browser",
+                                      bound_to=webapp_sign_in.sign_in_of(request))
     except viewer_grants.PersistenceError:
         return JSONResponse({"detail": "Could not save the refreshed device session. Sign in again."}, status_code=503)
     if not active:

@@ -190,9 +190,9 @@ def _set_session(resp, request: Request, session: Session) -> None:
         resp, access_token=session.access_token, refresh_token=session.refresh_token,
         access_token_expires_in=access_token_max_age(session), use_https=detect_https(request),
         prefix=_prefix(request), provider=session.provider, gateway=webapp_sign_in.cookie_gateway(request))
-    webapp_sign_in.bind(resp, request)
+    bound_to = webapp_sign_in.bind(resp, request)
     with _require_device_store():
-        viewer_grants.issue(request, session, kind="browser")
+        viewer_grants.issue(request, session, kind="browser", bound_to=bound_to)
 
 
 def _bearer_payload(session: Session) -> dict[str, Any]:

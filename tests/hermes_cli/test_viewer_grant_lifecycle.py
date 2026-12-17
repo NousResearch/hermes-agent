@@ -6,12 +6,16 @@ import time
 from types import SimpleNamespace
 
 from tests.hermes_cli import test_viewer_grants as viewer_fixtures
+from tests.hermes_cli import test_webapp_gated_sign_out as sign_out_fixtures
 from tests.hermes_cli.test_viewer_grants import _sign_in_as, bearer
-from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP, _sign_in_with_oauth, _tokens
+from tests.hermes_cli.test_webapp_gated_sign_out import (
+    WEBAPP, _restart, _sign_in_with_oauth, _sign_in_with_password, _tokens,
+)
 
 
 gated = viewer_fixtures.gated
 grants = viewer_fixtures.grants
+sign_out = sign_out_fixtures.sign_out
 
 
 def _rows(grants, app):
@@ -92,6 +96,77 @@ def test_a_login_from_before_grants_is_enrolled_at_its_refresh_and_can_then_be_r
     assert gated.browser().get("/api/auth/me", headers=bearer(new_at)).status_code == 401
     assert gated.browser().post("/auth/native/refresh", json={"refresh_token": old_rt}).status_code == 401
     assert _rows(grants, app)["New laptop"]["revoked"] is False
+
+
+def _browsers_and_native_app(gated, monkeypatch):
+    """A Webapp browser login behind the gate, a standalone-dashboard browser login and a native
+    app's own sign-in, all kept in the one home's device list."""
+    webapp = gated.browser()
+    webapp.headers["X-Hermes-Device-Name"] = "Webapp tab"
+    _sign_in_with_password(webapp)
+    with monkeypatch.context() as patch:  # the standalone dashboard beside the gateway, same home
+        patch.setattr(gated.server.app.state, "ui_surface", "dashboard")
+        dashboard = gated.browser()
+        dashboard.headers["X-Hermes-Device-Name"] = "Dashboard tab"
+        _sign_in_with_oauth(dashboard)
+    _sign_in_as(gated, monkeypatch, "Desktop app", 11)
+    return webapp
+
+
+def _signed_out_rows(grants, app):
+    return {d: r["revoked"] for d, r in _rows(grants, app).items()}
+
+
+def test_signing_every_browser_out_lists_them_signed_out_across_a_restart_and_re_login(
+        gated, grants, sign_out, monkeypatch):
+    """hermes webapp --sign-out on a serving gateway lists every Webapp browser login signed out,
+    not only refused; the standalone dashboard's login and the native app stay signed in. A restart
+    keeps that, and signing in again lists the browser as signed in once more."""
+    app = gated.server.app
+    webapp = _browsers_and_native_app(gated, monkeypatch)
+    expected = {"Webapp tab": False, "Dashboard tab": False, "Desktop app": False}
+    assert _signed_out_rows(grants, app) == expected
+
+    sign_out()
+    expected["Webapp tab"] = True
+    assert _signed_out_rows(grants, app) == expected
+    grants._reset_for_tests()
+    _restart(gated, monkeypatch)
+    assert _signed_out_rows(grants, app) == expected
+
+    _sign_in_with_password(webapp)
+    assert webapp.get("/api/auth/me").status_code == 200
+    rows = grants.inventory(app)
+    assert sorted((r["device"], r["revoked"]) for r in rows) == [
+        ("Dashboard tab", False), ("Desktop app", False), ("Webapp tab", False), ("Webapp tab", True)]
+
+
+def test_a_credential_replaced_while_the_gateway_was_down_lists_its_browsers_signed_out(
+        gated, grants, monkeypatch, tmp_path):
+    """The CLI replacing the stored credential with no gateway running lists the Webapp's browser
+    logins signed out, and so does the next gateway start when the list was left behind (a
+    replacement by hand or by an older Hermes). The dashboard's login and the native app stay."""
+    from gateway.webapp_listener import TOKEN_PATH, browser_session_token
+    from tests.hermes_cli.test_webapp_socket_tickets import _TOKEN
+
+    home, app = tmp_path / ".hermes", gated.server.app
+    (home / TOKEN_PATH).parent.mkdir(parents=True, exist_ok=True)
+    (home / TOKEN_PATH).write_text(_TOKEN + "\n", encoding="utf-8")  # the credential the running gateway serves
+    (home / TOKEN_PATH).chmod(0o600)
+    _browsers_and_native_app(gated, monkeypatch)
+    snapshot = (home / grants.STORE_PATH).read_bytes()
+    expected = {"Webapp tab": True, "Dashboard tab": False, "Desktop app": False}
+
+    grants._reset_for_tests()  # the gateway stopped; hermes webapp --sign-out runs in a new process
+    new = browser_session_token(home, rotate=True)
+    grants._reset_for_tests()
+    _restart(gated, monkeypatch, token=new)
+    assert _signed_out_rows(grants, app) == expected
+
+    (home / grants.STORE_PATH).write_bytes(snapshot)  # the list as a replacement left it untouched
+    grants._reset_for_tests()
+    assert browser_session_token(home) == new  # the next gateway start reads the stored credential
+    assert _signed_out_rows(grants, app) == expected
 
 
 def test_only_sign_in_methods_report_revocation_and_shared_is_told_from_per_device(

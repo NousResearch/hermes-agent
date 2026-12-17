@@ -36,6 +36,14 @@ the thread exits once no live socket is left and keeps no reference to a closed 
 A credential every device shares (the deployment session token, the loopback browser credential)
 is never a grant: revoking it would sign every device out, so :func:`provider_capabilities` says so
 and the only remedy stays rotating it (``hermes webapp --sign-out``).
+
+A browser login behind the gateway Webapp's sign-in gate is bound to the browser credential
+(``hermes_cli.webapp_sign_in``); its grant records that credential's generation (``bound_to``).
+Replacing the credential ends those logins, so :func:`end_replaced` ends every grant bound to another
+generation: at the rotation in the serving process (``browser_credential.on_rotate``) and wherever
+the stored credential is read or replaced (``gateway.webapp_listener.browser_session_token``: the CLI
+with no gateway running, a listener's start). Native apps and the standalone dashboard bind no
+login to it, and keep theirs.
 """
 from __future__ import annotations
 
@@ -51,6 +59,8 @@ import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
+
+from hermes_cli import browser_credential
 
 _log = logging.getLogger(__name__)
 
@@ -95,6 +105,7 @@ class _Grant:
     last_contact: int
     last_ip: str
     revoked_at: int = 0
+    bound_to: str = ""  # browser credential generation a Webapp login is bound to; "" when none
     refresh_token: str = ""  # this process's memory only; never written
     digests: dict[str, int] = field(default_factory=dict)  # token digest -> when it stops opening anything
     session_keys: set[str] = field(default_factory=set)  # digests of the provider's login name
@@ -128,7 +139,10 @@ def _digest(token: str) -> str:
 # ---- the store ----------------------------------------------------------------------------------
 
 def _home_of(conn) -> Optional[Path]:
-    """The home whose grants *conn* (a request or socket on the listener, or its app) uses."""
+    """The home whose grants *conn* (a request or socket on the listener, its app, or the home
+    itself) uses."""
+    if isinstance(conn, Path):
+        return conn
     scope = getattr(conn, "scope", None)
     app = scope.get("app") if isinstance(scope, dict) else conn
     home = getattr(getattr(app, "state", None), "webapp_home", None)
@@ -240,6 +254,7 @@ def _merge_locked(store: _Store, row: dict, *, legacy: bool = False) -> None:
     else:
         grant.revoked_at = grant.revoked_at or int(row.get("revoked_at") or 0)
         grant.last_contact = max(grant.last_contact, int(row.get("last_contact") or 0))
+    grant.bound_to = grant.bound_to or str(row.get("bound_to") or "")
     grant.saved_revoked_at = int(row.get("revoked_at") or 0)
     for d, until in (row.get("digests") or {}).items():
         if isinstance(until, int):
@@ -258,6 +273,7 @@ def _merge_locked(store: _Store, row: dict, *, legacy: bool = False) -> None:
 
 def _row(grant: _Grant) -> dict:
     row = {k: getattr(grant, k) for k in _STORED_FIELDS}
+    row["bound_to"] = grant.bound_to
     row["digests"] = dict(grant.digests)
     row["session_keys"] = sorted(grant.session_keys)
     return row
@@ -371,7 +387,7 @@ def _link_locked(store: _Store, grant: _Grant, session) -> None:
 
 # ---- the listener's calls -----------------------------------------------------------------------
 
-def _new_grant(request, session, kind: str) -> Optional[_Grant]:
+def _new_grant(request, session, kind: str, bound_to: Optional[str] = None) -> Optional[_Grant]:
     """A grant for *session*, or None for a shared credential (never one device's) or no token."""
     provider = getattr(session, "provider", "") or ""
     if provider in _SHARED_PROVIDERS or not (session.access_token or session.refresh_token):
@@ -380,13 +396,15 @@ def _new_grant(request, session, kind: str) -> Optional[_Grant]:
     return _Grant(
         id=secrets.token_urlsafe(9), device=_label(request), kind=kind, provider=provider,
         user=session.email or session.display_name or session.user_id, created_at=now,
-        last_contact=now, last_ip=_ip(request), refresh_token=session.refresh_token or "")
+        last_contact=now, last_ip=_ip(request), refresh_token=session.refresh_token or "",
+        bound_to=bound_to or "")
 
 
-def issue(request, session, *, kind: str) -> Optional[str]:
+def issue(request, session, *, kind: str, bound_to: Optional[str] = None) -> Optional[str]:
     """Record a sign-in this listener just completed for one device; returns its grant id. Shared
-    credentials are never recorded."""
-    grant = _new_grant(request, session, kind)
+    credentials are never recorded. *bound_to* is the browser credential generation a Webapp login
+    was bound to (``webapp_sign_in.bind``), so replacing that credential ends the grant."""
+    grant = _new_grant(request, session, kind, bound_to)
     if grant is None:
         return None
     with _lock:
@@ -401,7 +419,8 @@ def issue(request, session, *, kind: str) -> Optional[str]:
     return grant.id
 
 
-def rotate(request, old_refresh_token: str, session, *, kind: str = "browser") -> bool:
+def rotate(request, old_refresh_token: str, session, *, kind: str = "browser",
+           bound_to: Optional[str] = None) -> bool:
     """A refresh rotated *old_refresh_token* into *session*: the grant keeps its id and gains the
     new tokens (the old ones stay linked, so a revoke refuses them as well). False when the grant
     was revoked while the refresh was in flight: the new tokens are linked to it all the same, so
@@ -411,15 +430,15 @@ def rotate(request, old_refresh_token: str, session, *, kind: str = "browser") -
     A refresh token no grant holds belongs to a login made before this listener kept grants (or
     whose grant aged out while the provider still honoured it): the provider just accepted it, so
     the device is enrolled now as a *kind* grant, and from here on it is listed and revocable like
-    one signed in today. Concurrent refreshes of one token (coalesced to one rotation) enroll it
-    once."""
+    one signed in today (bound to *bound_to*, as :func:`issue`). Concurrent refreshes of one token
+    (coalesced to one rotation) enroll it once."""
     if not old_refresh_token:
         return True
     with _changing(request) as store:
         grant = (_grant_locked(store, old_refresh_token)
                  or store.grants.get(store.by_digest.get(_digest(session.access_token or ""), "")))
         if grant is None:
-            grant = _new_grant(request, session, kind)
+            grant = _new_grant(request, session, kind, bound_to)
             if grant is None:
                 return True
             store.grants[grant.id] = grant
@@ -677,6 +696,54 @@ def retire(conn, *tokens: Optional[str]) -> Optional[str]:
         for ws, loop in live:
             _close_on(ws, loop)
     return grant.id
+
+
+def end_replaced(home: Path, generation: str) -> int:
+    """The browser credential of *home*'s Webapp is now the one of *generation*: end every grant
+    bound to another (as :func:`retire`: listed as signed out, its tokens refused here and after a
+    restart, its sockets closed). Grants bound to none (native apps, the standalone dashboard) are
+    untouched. Returns how many ended; writes nothing when none did. Raises
+    :class:`PersistenceError` when the list cannot be read or saved."""
+    from hermes_cli.dashboard_auth.refresh_singleflight import forget as forget_refresh
+
+    def replaced(store: _Store) -> list[_Grant]:
+        return [g for g in store.grants.values() if g.bound_to and g.bound_to != generation and not g.revoked_at]
+
+    live: list[tuple[Any, Any]] = []
+    refresh_tokens: list[str] = []
+    with _lock:
+        if not replaced(_store_locked(home)):
+            return 0
+        with _changing(home) as store:
+            ended = replaced(store)
+            for grant in ended:
+                grant.revoked_at = int(time.time())
+                refresh_tokens.append(grant.refresh_token)
+                grant.refresh_token = ""
+                live += _end_live_locked(grant)
+    for token in filter(None, refresh_tokens):
+        forget_refresh(token)  # a cached rotation of an ended login must not be replayed
+    for ws, loop in live:
+        _close_on(ws, loop)
+    _log.info("Browser credential replaced: signed out %d browser device(s)", len(ended))
+    return len(ended)
+
+
+def _end_replaced_here() -> int:
+    """Revoker for ``browser_credential.rotate``: end the grants bound to the credential this
+    process just replaced, in every home it holds grants for. Never raises: the rotation has
+    happened, and the binding refuses those logins whatever the list says."""
+    generation = browser_credential.generation()
+    ended = 0
+    for home in [h for h in list(_stores) if h is not None]:
+        try:
+            ended += end_replaced(home, generation)
+        except PersistenceError as exc:
+            _log.error("Could not mark replaced browser logins signed out: %s", exc)
+    return ended
+
+
+browser_credential.on_rotate("device grants", _end_replaced_here)
 
 
 def _revoke_at_provider(name: str, refresh_token: str) -> None:

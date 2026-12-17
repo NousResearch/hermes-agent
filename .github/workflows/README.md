@@ -622,7 +622,9 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 - **Flow:** the same three calls `stable-release.yml` makes for its `ci`,
   `install-e2e` and `windows-live` lanes, with the same inputs, permissions
   and secrets (none), on the dispatched commit.
-- **Effect:** reporting only; nothing is published.
+- **Effect:** reporting only; nothing is published. Its calls save Actions caches in the
+  dispatched ref's scope, so `commit` must be in that ref's history; test an unmerged
+  commit from its own branch (`--ref <branch>`).
 - **Manual:** `gh workflow run canary-e2e.yml -f commit=<sha>`.
 
 ### Stable releases

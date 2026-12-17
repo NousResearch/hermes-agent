@@ -341,6 +341,9 @@ class ACPClient:
     args_env_var: str = ""
     #: Env var naming the ACP session mode id to select (empty = keep the agent default).
     mode_env_var: str = ""
+    #: Env var opting into answering native permission requests: only ``allow-once`` selects the
+    #: request's offered ``allow_once`` option; anything else (including unset) cancels.
+    permission_env_var: str = ""
     #: ``base_url`` reported when none is passed (an ``acp://`` marker, never dialled).
     marker_base_url: str = "acp://agent"
     #: Model id meaning "the session default": never sent as a model selection.
@@ -379,10 +382,22 @@ class ACPClient:
 
         Return an ACP ``RequestPermissionOutcome`` such as ``{"outcome": "selected",
         "optionId": "<offered id>"}`` or ``{"outcome": "cancelled"}``. ``params`` is the raw
-        request (``toolCall``, ``options``, ...). The default cancels every request: Hermes
-        has no human approval channel on this path, so subclasses must opt in explicitly.
+        request (``toolCall``, ``options``, ...). By default every request is cancelled: Hermes
+        has no human approval channel on this path. When ``permission_env_var`` names an
+        environment variable set to exactly ``allow-once``, the request's offered
+        ``allow_once`` option is selected; ``allow_always`` options are never selected, and a
+        request without an ``allow_once`` option still cancels. Subclasses may override.
         Raising or returning an invalid outcome also cancels (fail closed).
         """
+        policy = os.getenv(self.permission_env_var, "").strip().lower() if self.permission_env_var else ""
+        if policy != "allow-once":
+            return None
+        options = params.get("options") if isinstance(params, dict) else None
+        for option in options if isinstance(options, list) else []:
+            if isinstance(option, dict) and option.get("kind") == "allow_once":
+                option_id = option.get("optionId")
+                if isinstance(option_id, str) and option_id.strip():
+                    return {"outcome": "selected", "optionId": option_id}
         return None
 
     def _resolve_command(self) -> str:

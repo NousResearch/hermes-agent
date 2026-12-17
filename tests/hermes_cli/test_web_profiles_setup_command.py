@@ -28,7 +28,7 @@ def test_setup_command_rejects_name_with_trailing_newline(client):
     assert client.get("/api/profiles/demo/setup-command").json() == {"command": "demo setup"}
     resp = client.get("/api/profiles/demo%0A/setup-command")
     assert resp.status_code == 400
-    assert "\n" not in resp.text.replace("\\n", "")
+    assert "command" not in resp.json()
 
 
 def test_open_terminal_never_spawns_a_command_with_a_newline(client, monkeypatch):

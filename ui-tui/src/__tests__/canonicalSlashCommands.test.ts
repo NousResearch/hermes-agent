@@ -2,6 +2,7 @@ import { JsonRpcGatewayError } from '@hermes/shared/json-rpc-channel'
 import { beforeEach, expect, it, vi } from 'vitest'
 
 import { createSlashHandler } from '../app/createSlashHandler.js'
+import { $promptSuggestion, notePromptSuggestionFrame, resetPromptSuggestion } from '../app/promptSuggestionStore.js'
 import { noteCanonicalCompletion } from '../app/slash/canonicalSessionCommands.js'
 import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { $voiceOutput } from '../app/voiceReadAloud.js'
@@ -222,6 +223,22 @@ it('/title renames and /undo, /retry rewind through session.mutate with the snap
   // Main's /retry resubmits the rewound turn's own text.
   expect(send).toHaveBeenCalledWith('second question')
   expect(request.mock.calls.some(([method]) => LEGACY.includes(method))).toBe(false)
+})
+
+it('/undo drops the ghost of the turn it removed', async () => {
+  const { slash } = harness()
+  const frame = (type: string, payload: object) => ({ payload, session_id: 'owner', type }) as any
+
+  resetPromptSuggestion()
+  notePromptSuggestionFrame(frame('message.start', { turn_id: 't1' }), 'owner')
+  notePromptSuggestionFrame(frame('message.complete', {}), 'owner')
+  notePromptSuggestionFrame(frame('prompt.suggestion', { text: 'next', turn_id: 't1' }), 'owner')
+  expect($promptSuggestion.get().track.text).toBe('next')
+
+  slash('/undo')
+  await flush()
+
+  expect($promptSuggestion.get().track.text).toBeNull()
 })
 
 it('/undo and /retry while a turn runs print main\'s stop-first text, not the bare reason code', async () => {

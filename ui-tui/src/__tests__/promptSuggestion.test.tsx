@@ -14,8 +14,9 @@ import {
   paintedPromptSuggestion,
   resetPromptSuggestion
 } from '../app/promptSuggestionStore.js'
-import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { getUiState, patchUiState, resetUiState } from '../app/uiStore.js'
 import { useInputHandlers } from '../app/useInputHandlers.js'
+import { useSessionLifecycle } from '../app/useSessionLifecycle.js'
 import { composerHint, PROMPT_SUGGESTION_KEY_HINT } from '../components/appLayout.js'
 import { TextInput } from '../components/textInput.js'
 
@@ -132,6 +133,66 @@ it('a stale turn id, a newer turn or another session never paints', () => {
   expect(painted()).toBeNull()
   onEvent(frame('prompt.suggestion', { text: 'mine', turn_id: 't3' }))
   expect(painted({ sid: 'other' })).toBeNull()
+})
+
+it('a resume of the same session drops the old ghost but keeps a running turn’s, and a cleared view drops it', async () => {
+  const onEvent = handler()
+  const offer = () => {
+    onEvent(frame('message.start', { turn_id: 't1' }))
+    onEvent(frame('message.complete', { text: 'done' }))
+    onEvent(frame('prompt.suggestion', { text: 'run the tests', turn_id: 't1' }))
+    expect(painted()).toBe('run the tests')
+  }
+
+  const resume = { info: {}, messages: [], running: false, session_id: 'owner', stored_session_id: 'owner' }
+  const gw = {
+    isCanonical: true,
+    request: vi.fn(async (method: string) => (method === 'session.resume' ? resume : null))
+  }
+  let lifecycle!: ReturnType<typeof useSessionLifecycle>
+
+  function Harness() {
+    lifecycle = useSessionLifecycle({
+      colsRef: { current: 80 },
+      composerActions: { setComposerTokens: vi.fn() },
+      gw,
+      panel: vi.fn(),
+      rpc: vi.fn(async () => null),
+      scrollRef: { current: null },
+      setHistoryItems: vi.fn(),
+      setLastUserMsg: vi.fn(),
+      setSessionStartedAt: vi.fn(),
+      setStickyPrompt: vi.fn(),
+      setVoiceProcessing: vi.fn(),
+      setVoiceRecording: vi.fn(),
+      sys: vi.fn()
+    } as any)
+
+    return null
+  }
+
+  const stdout = Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 })
+  const instance = renderSync(<Harness />, {
+    patchConsole: false,
+    stdin: new FakeInput() as any,
+    stdout: stdout as any
+  })
+  unmount = () => instance.unmount()
+
+  offer()
+  await lifecycle.resumeById('owner')
+  expect(getUiState().sid).toBe('owner')
+  expect(painted()).toBeNull()
+
+  onEvent(frame('message.start', { turn_id: 't2' }))
+  await lifecycle.resumeById('owner')
+  onEvent(frame('message.complete', { text: 'done' }))
+  onEvent(frame('prompt.suggestion', { text: 'commit it', turn_id: 't2' }))
+  expect(painted()).toBe('commit it')
+
+  offer()
+  lifecycle.resetVisibleHistory()
+  expect(painted()).toBeNull()
 })
 
 /** The real input handler on an idle canonical session's empty composer. */

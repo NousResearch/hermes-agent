@@ -11,6 +11,7 @@ import { CANONICAL_REASONING_EFFORTS } from '@hermes/shared/slash-input'
 import { usageFromTick } from '../../domain/usage.js'
 import { t } from '../../i18n/runtime.js'
 import { asRpcResult } from '../../lib/rpc.js'
+import { resetPromptSuggestion } from '../promptSuggestionStore.js'
 import { patchUiState } from '../uiStore.js'
 
 import { mutateCanonical, type MutationSnapshot } from './canonicalSessionControls.js'
@@ -164,6 +165,7 @@ export function canonicalRewind(intent: 'retry' | 'undo', ctx: SlashRunCtx) {
       }
 
       ctx.transcript.setHistoryItems(prev => ctx.transcript.trimLastExchange(prev))
+      resetPromptSuggestion()
 
       if (intent === 'undo') {
         ctx.transcript.sys(

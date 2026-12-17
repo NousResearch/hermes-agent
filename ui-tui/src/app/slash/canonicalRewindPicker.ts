@@ -23,6 +23,7 @@ import {
 } from '../backtrackStore.js'
 import type { RewindTarget } from '../interfaces.js'
 import { patchOverlayState } from '../overlayStore.js'
+import { resetPromptSuggestion } from '../promptSuggestionStore.js'
 import { captureDestination, type SubmissionDestination } from '../submissionDestination.js'
 import { getUiState, patchUiState } from '../uiStore.js'
 
@@ -242,6 +243,7 @@ export async function rewindAndSend(
     const info = { ...getUiState().info, ...snapshot?.info } as SessionInfo
 
     ctx.transcript.setHistoryItems([introMsg(info), ...toTranscriptMessages(snapshot?.messages ?? [])])
+    resetPromptSuggestion()
     patchUiState({ info })
     ctx.transcript.sys(t('slashCmd.core.rewind.done', String(target.turn), String(removed)))
 

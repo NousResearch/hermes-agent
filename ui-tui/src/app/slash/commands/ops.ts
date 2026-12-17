@@ -19,6 +19,7 @@ import { appendTranscriptMessage } from '../../../lib/messages.js'
 import type { PanelSection } from '../../../types.js'
 import { applyDelegationStatus, getDelegationState } from '../../delegationStore.js'
 import { patchOverlayState } from '../../overlayStore.js'
+import { resetPromptSuggestion } from '../../promptSuggestionStore.js'
 import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } from '../../spawnHistoryStore.js'
 import { turnController } from '../../turnController.js'
 import { noSkillsInstalled } from '../../userMessages.js'
@@ -372,6 +373,7 @@ export const opsCommands: SlashCommand[] = [
 
             if ((r.history_removed ?? 0) > 0) {
               ctx.transcript.setHistoryItems(prev => ctx.transcript.trimLastExchange(prev))
+              resetPromptSuggestion()
             }
           })
         )

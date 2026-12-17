@@ -26,6 +26,7 @@ import {
 import type { Msg, PanelSection } from '../../../types.js'
 import type { StatusBarMode } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
+import { resetPromptSuggestion } from '../../promptSuggestionStore.js'
 import { getUiState, patchUiState, sessionCwd } from '../../uiStore.js'
 import { openRewindPicker } from '../canonicalRewindPicker.js'
 import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
@@ -773,6 +774,7 @@ export const coreCommands: SlashCommand[] = [
         ctx.guarded<SessionUndoResponse>(r => {
           if ((r.removed ?? 0) > 0) {
             ctx.transcript.setHistoryItems(removeTarget)
+            resetPromptSuggestion()
             ctx.transcript.sys(
               t(r.removed === 1 ? 'slashCmd.core.undo.undidOne' : 'slashCmd.core.undo.undidOther', String(r.removed))
             )
@@ -822,6 +824,7 @@ export const coreCommands: SlashCommand[] = [
           }
 
           ctx.transcript.setHistoryItems(removeTarget)
+          resetPromptSuggestion()
           ctx.transcript.send(last)
         })
       )

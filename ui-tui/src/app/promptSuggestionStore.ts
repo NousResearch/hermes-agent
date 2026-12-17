@@ -24,6 +24,16 @@ export const $promptSuggestion = atom<PromptSuggestionState>(EMPTY)
 
 export const resetPromptSuggestion = () => $promptSuggestion.set(EMPTY)
 
+/** A resume of the same session: drop the painted text but keep the turn anchor, so the suggestion of
+ * a turn still running across the resume can land. */
+export function dropPromptSuggestionText(): void {
+  const prev = $promptSuggestion.get()
+
+  if (prev.track.text !== null) {
+    $promptSuggestion.set({ ...prev, track: { ...prev.track, dismissed: false, text: null } })
+  }
+}
+
 /** Feed one session frame, in wire order; a frame for another session starts a fresh track. */
 export function notePromptSuggestionFrame(ev: AnyGatewayEvent, currentSid: null | string): void {
   if (!PROMPT_SUGGESTION_FRAME_TYPES.has(ev.type)) {

@@ -214,6 +214,19 @@ def test_open_time_reports_a_blocked_directory(tmp_path):
     assert plan == {"kind": "file", "path": str(locked / "plan.txt"), "available": False, "reason": "no_access"}
 
 
+def test_same_path_on_connected_computer_is_not_the_host_file(tmp_path):
+    path = str(tmp_path / "notes.txt")
+    (tmp_path / "notes.txt").write_text("host", encoding="utf-8")
+    turn = _turn("remember notes", path, path)
+    calls = next(m["tool_calls"] for m in turn if len(m.get("tool_calls", [])) == 2)
+    calls[1]["function"]["arguments"] = json.dumps({"path": path, "device": "user"})
+    _save("device-chat", turn, "Notes came from two machines.")
+    assert _source_of("Notes came from two machines.")["source"]["sources"][1:] == [
+        {"kind": "file", "path": path, "available": True},
+        {"kind": "file", "path": path, "available": False, "reason": "remote", "backend": "user"},
+    ]
+
+
 def test_remote_file_is_not_checked_on_the_host(tmp_path, monkeypatch):
     from tools import terminal_tool
 

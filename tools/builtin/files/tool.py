@@ -665,21 +665,17 @@ def _denied_or_directory_listing(resolved, task_id: str) -> str | None:
     return None
 
 
-def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
-    """Read a file with pagination and line numbers (``_read_file``). A successful read also notes,
-    for memory sources, which file it resolved to and through which backend, as of this call."""
-    resolved: list[str] = []
-    result = _read_file(path, offset, limit, task_id, resolved)
-    if resolved:
-        try:
-            note_read(path, resolved[0], task_id, result, _get_file_ops(task_id))
-        except Exception:
-            logger.debug("memory source read note failed", exc_info=True)
+def _served_read(path, resolved, task_id, result, file_ops):
+    """Keep provenance separate from the result returned to the model."""
+    try:
+        note_read(path, str(resolved), task_id, result, file_ops)
+    except Exception:
+        logger.debug("memory source read note failed", exc_info=True)
     return result
 
 
-def _read_file(path: str, offset: int, limit: int, task_id: str, resolved_out: list[str]) -> str:
-    """``read_file_tool``'s body; appends the path the read resolved to to *resolved_out*.
+def read_file_tool(path: str, offset: int = 1, limit: int = DEFAULT_READ_LIMIT, task_id: str = "default") -> str:
+    """Read a file with pagination and line numbers.
 
     Guard order: NT/device-namespace prefix (raw string, no resolution) →
     device-path blocklist (no I/O) → stat-based special-file guard (host only)
@@ -707,7 +703,6 @@ def _read_file(path: str, offset: int, limit: int, task_id: str, resolved_out: l
                 "block or produce infinite output.")
 
         _resolved = PurePosixPath(path) if unanchored else _resolve_path_for_task(path, task_id)
-        resolved_out.append(str(_resolved))
 
         # A read on a FIFO/socket blocks until the exec timeout: a self-shipped DoS.
         if _file_ops_uses_host_paths(_get_file_ops(task_id)):
@@ -731,7 +726,7 @@ def _read_file(path: str, offset: int, limit: int, task_id: str, resolved_out: l
 
         extracted = _read_extracted_document(path, _resolved, offset, limit, task_id, tail=tail)
         if extracted is not None:
-            return extracted
+            return _served_read(path, _resolved, task_id, extracted, _get_file_ops(task_id))
 
         # The extension is a claim, so this message names only the extension;
         # the content-sniffing path names the actual magic-byte type.
@@ -757,7 +752,8 @@ def _read_file(path: str, offset: int, limit: int, task_id: str, resolved_out: l
         version_before = _file_metadata(resolved_str) if _file_ops_uses_host_paths(file_ops) else None
         if (cached_version is not None and not is_background_review()
                 and version_before == cached_version and content_served_in_generation):
-            return _dedup_stub_or_block(task_data, dedup_key, path)
+            stub = _dedup_stub_or_block(task_data, dedup_key, path)
+            return _served_read(path, resolved_str, task_id, stub, file_ops)
 
         offset, result = settle_tail(file_ops, read_path, tail, offset, limit,
                                      file_ops.read_file(read_path, offset, limit))
@@ -835,7 +831,7 @@ def _read_file(path: str, offset: int, limit: int, task_id: str, resolved_out: l
                 f"You have read this exact file region {count} times consecutively. "
                 "The content has not changed since your last read. Use the information you already have. "
                 "If you are stuck in a loop, stop reading and proceed with writing or responding.")
-        return json.dumps(result_dict, ensure_ascii=False)
+        return _served_read(path, resolved_str, task_id, json.dumps(result_dict, ensure_ascii=False), file_ops)
     except Exception as e:
         return tool_error(str(e))
 

@@ -205,7 +205,7 @@ def _turn_reads(messages: Optional[list], session_id: str, resolve, backend) -> 
             calls[:0] = [c for c in message.get("tool_calls") or [] if isinstance(c, dict)]
         elif message.get("role") == "tool" and isinstance(message.get("tool_call_id"), str):
             results[message["tool_call_id"]] = message.get("content")
-    reads: dict[str, str] = {}
+    reads: dict[tuple[str, str], None] = {}
     names = [(c.get("function") or {}).get("name") for c in calls]
     for index, call in enumerate(calls):
         fn = call.get("function") or {}
@@ -219,13 +219,14 @@ def _turn_reads(messages: Optional[list], session_id: str, resolve, backend) -> 
         raw = raw.strip() if isinstance(raw, str) else ""
         if not raw:
             continue
-        seen = _read_at_call_time(call, session_id, raw)
+        # Connected-device reads run outside this process. Never resolve them against the host cwd.
+        seen = (raw, "user") if args.get("device") == "user" else _read_at_call_time(call, session_id, raw)
         if seen is None:
             if not os.path.isabs(os.path.expanduser(raw)) and _CWD_TOOLS.intersection(names[index + 1:]):
                 continue  # resolving it now could name a different file than the one it read
             seen = (resolve(raw), backend())
-        reads.setdefault(*seen)
-    return list(reads.items())[-_FILES_CAP:]
+        reads[seen] = None
+    return list(reads)[-_FILES_CAP:]
 
 
 def source_from_turn(*, origin: str, session_id: str, messages: Optional[list], task_id: str) -> WriteSource:
@@ -379,7 +380,8 @@ def _open_file(path: str, backend: str = "") -> dict[str, Any]:
 
 
 def _open_record(record: dict[str, Any]) -> dict[str, Any]:
-    files = record.get("files") if isinstance(record.get("files"), list) else []
+    paths = record.get("files")
+    files = paths if isinstance(paths, list) else []
     sources = ([_open_chat(record["session_id"])] if record.get("session_id") else []) + [
         _open_file(p, backend) for p, backend in zip(files, _backends_for(files, record.get("files_on")))
         if isinstance(p, str)]

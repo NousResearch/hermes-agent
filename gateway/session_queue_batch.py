@@ -49,7 +49,7 @@ def _kind(live, row):
             return None
         return 'result', (row['principal_id'], descriptor.get('turn_author'),
                           row['payload'].get('native_text_v1', {}).get('source'))
-    key = _native_key(row) if 'native_text_v1' in row['payload'] else _viewer_key(row)
+    key = _viewer_key(row) if live.source.platform == Platform.LOCAL else _native_key(row)
     return ('prompt', key) if key is not None else None
 
 

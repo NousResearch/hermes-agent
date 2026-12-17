@@ -6,8 +6,12 @@ from __future__ import annotations
 
 import contextlib
 import os
+from typing import Any
 
 from .method_ctx import bind_module
+
+# Supplied by server.py when bind_module installs these functions.
+_persist_submit_user_row: Any
 
 # A concluded turn (success, handled error, interrupt) clears its durable marker (turn_marker.py) in _run_prompt_submit's
 # finally; only a process death leaves it behind, so a marker at session.resume proves the turn never finished AND the

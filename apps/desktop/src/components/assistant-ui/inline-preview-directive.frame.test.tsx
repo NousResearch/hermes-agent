@@ -122,6 +122,15 @@ describe('inline preview file source', () => {
     expect(readFileText).not.toHaveBeenCalled()
   })
 
+  it('renders live when the session workspace is the filesystem root', async () => {
+    $currentCwd.set('/')
+
+    const container = await settle('card.html')
+
+    await waitFor(() => expect(container.querySelector('iframe')).not.toBeNull())
+    expect(readFileText.mock.calls.map(([path]) => path)).toEqual(['/card.html'])
+  })
+
   it('does not frame anything when the session has no workspace', async () => {
     $currentCwd.set('')
 

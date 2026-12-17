@@ -31,6 +31,8 @@ export const isUnderPath = (parent: string, child: string): boolean => {
 }
 
 /** isUnderPath for an unnormalized `child`: a `.` or `..` segment counts as
- *  outside, since the prefix test cannot tell where it ends up. */
+ *  outside, since the prefix test cannot tell where it ends up. A POSIX root
+ *  `parent` holds every absolute POSIX child. */
 export const isContainedPath = (parent: string, child: string): boolean =>
-  !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(child) && isUnderPath(parent, child)
+  !/(?:^|[\\/])\.\.?(?:[\\/]|$)/.test(child) &&
+  (cleanPath(parent) === '/' ? cleanPath(child).startsWith('/') : isUnderPath(parent, child))

@@ -26,7 +26,7 @@
     "@tailwindcss/typography": "0.5.20",
     "@tailwindcss/vite": "4.3.5",
     "@tauri-apps/api": "2.13.0",
-    "@tauri-apps/plugin-dialog": "2.8.1",
+    "@tauri-apps/plugin-dialog": "2.9.0",
     "@tauri-apps/plugin-opener": "2.7.0",
     "@tauri-apps/plugin-process": "2.4.0",
     "@tauri-apps/plugin-shell": "2.4.1",

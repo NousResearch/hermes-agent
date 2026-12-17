@@ -48,7 +48,7 @@
     "@types/babel__core": "7.20.5",
     "@types/node": "22.20.7",
     "@types/qrcode": "1.5.6",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@vitejs/plugin-react": "6.0.3",
     "babel-plugin-react-compiler": "1.0.0",

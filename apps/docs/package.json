@@ -46,7 +46,7 @@
     "@types/mdast": "4.0.4",
     "@types/mdx": "2.0.14",
     "@types/node": "26.6.11",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "tsx": "4.23.15",
     "typescript": "6.0.3"

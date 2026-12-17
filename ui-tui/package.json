@@ -35,7 +35,7 @@
   },
   "devDependencies": {
     "@types/node": "22.20.7",
-    "@types/react": "19.3.0",
+    "@types/react": "19.3.3",
     "chalk": "5.6.2",
     "esbuild": "0.28.2",
     "strip-ansi": "7.2.0",

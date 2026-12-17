@@ -233,6 +233,35 @@ class TestCollectKanbanNotifications:
         assert len(rows) == 1
         assert rows[0]["chat_id"] == SESSION_KEY
 
+    def test_failure_notice_suppressed_for_a_finished_card(self):
+        tid = _create_subscribed_task()
+        conn = kbc.connect()
+        try:
+            kb._append_event(conn, tid, "crashed", {"error": "worker exited"})
+            assert kb.complete_task(conn, tid, summary="finished anyway")
+        finally:
+            conn.close()
+
+        texts = _collect_kanban_notifications(_session())
+
+        assert len(texts) == 1
+        assert "done" in texts[0]
+        assert "finished anyway" in texts[0]
+        assert "crashed" not in texts[0]
+
+    def test_failure_notice_still_delivered_for_a_live_card(self):
+        tid = _create_subscribed_task()
+        conn = kbc.connect()
+        try:
+            kb._append_event(conn, tid, "crashed", {"error": "worker exited"})
+        finally:
+            conn.close()
+
+        texts = _collect_kanban_notifications(_session())
+
+        assert len(texts) == 1
+        assert "crashed" in texts[0]
+
 
 class TestFormatKanbanEventText:
     SUB = {"task_id": "t_abc123"}

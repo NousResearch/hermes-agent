@@ -227,7 +227,7 @@ def _check_sidecar_node(binary: str, hide_flags: int) -> None:
     # cheerio-select loads ESM-only css-what through require().
     try:
         result = subprocess.run(
-            [binary, "--version"], capture_output=True, text=True, errors="replace",
+            [binary, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True, errors="replace",
             timeout=10, creationflags=hide_flags, env=with_hermes_node_path(), check=True,
         )
     except (OSError, subprocess.SubprocessError) as exc:

@@ -16,6 +16,7 @@ from persistence.sqlite.conversation._store.messages import append_messages_batc
 from persistence.sqlite.conversation._store.sessions import (
     create_session, list_recent_sessions_bounded, list_sessions_rich, set_session_pinned,
 )
+from persistence.sqlite.conversation._store.sql_common import install_preview_projection
 from persistence.sqlite.conversation._store.telegram import list_unlinked_telegram_sessions_for_user
 
 _READERS = {
@@ -65,6 +66,7 @@ def test_session_listings_search_messages_only_through_the_timestamp_index(tmp_p
     assert rows and all(r["preview"] for r in rows)
     reads = [s for s in statements if s.lstrip().split(None, 1)[0].upper() in ("SELECT", "WITH")]
     plan_conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    install_preview_projection(plan_conn)  # the preview SQL names it, as on every store connection
     plans = [row[3] for sql in reads for row in plan_conn.execute("EXPLAIN QUERY PLAN " + sql)]
     plan_conn.close()
     message_searches = [p for p in plans if re.match(r"(SEARCH|SCAN) (m|_act_m)\b", p)]

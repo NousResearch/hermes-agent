@@ -3,6 +3,10 @@
 
 from __future__ import annotations
 
+import json
+import sqlite3
+from typing import Any
+
 from persistence.conversation.messages import QUEUED_PROMPT_METADATA_KEY
 from persistence.sqlite._schema_ddl import (
     _BRANCH_CHILD_SQL, _RESET_CHILD_SQL, _non_continuation_child_sql, _sql_json_extract, _sql_literal,
@@ -12,8 +16,9 @@ from persistence.sqlite.conversation._store.rules import (
 )
 from session_rules.turns import (
     LEGACY_SUMMARY_PREFIX, SKILL_EXCERPT_JOINT, SUMMARY_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, _MERGED_SUMMARY_DELIMITER,
-    _SUMMARY_END_MARKER,
+    _SUMMARY_END_MARKER, flatten_message_text, user_originated_turn_view,
 )
+from persistence.sqlite._state.common import _shape_preview
 
 
 # Session preview = head of the first user message (shown when a session has no title).  A /skill invocation
@@ -97,19 +102,55 @@ _PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL = (f"CASE WHEN SUBSTR({_PREVIEW_MERGED_PRIOR
 _PREVIEW_FORCE_USER_REMAINDER_SQL = _sql_after_marker(_SUMMARY_END_MARKER)
 
 
+def _sql_contains_twice(marker: str) -> str:
+    """``m.content`` holds *marker* at least twice."""
+    return (f"INSTR(m.content, {_sql_literal(marker)}) > 0"
+            f" AND INSTR({_sql_after_marker(marker)}, {_sql_literal(marker)}) > 0")
+
+
+# Carriers SQL cannot split: nested folds (a second end marker), a delimiter the user quoted or a second one,
+# and multimodal rows (stored as JSON, markers escaped). ``session_rules`` projects these through
+# ``hermes_carrier_preview``; ordinary rows and single folds never leave SQL.
+_PREVIEW_CARRIER_FN = "hermes_carrier_preview"
+_CONTENT_JSON_PREFIX = "\x00json:"
+_PREVIEW_PROJECTED_SQL = (
+    # Text functions stop at the prefix's NUL (SUBSTR/LENGTH read ''), so compare its bytes.
+    f"((SUBSTR(CAST(m.content AS BLOB), 1, {len(_CONTENT_JSON_PREFIX)}) = X'{_CONTENT_JSON_PREFIX.encode().hex()}' AND ("
+    + " OR ".join(f"INSTR(m.content, {_sql_literal(json.dumps(marker)[1:-1])}) > 0"
+                  for marker in (_SUMMARY_END_MARKER, _MERGED_SUMMARY_DELIMITER)) + "))"
+    f" OR (INSTR(m.content, {_sql_literal(_MERGED_SUMMARY_DELIMITER)}) > 0 AND (NOT {_PREVIEW_MERGED_SUMMARY_SQL}"
+    f" OR {_sql_contains_twice(_MERGED_SUMMARY_DELIMITER)} OR {_sql_contains_twice(_SUMMARY_END_MARKER)}))"
+    f" OR ({_PREVIEW_STANDALONE_SUMMARY_SQL} AND {_sql_contains_twice(_SUMMARY_END_MARKER)}))")
+
+
+def _carrier_preview(content: Any) -> str:
+    """Shaped preview of a stored user row: the live view ``session_rules`` shows for it, '' when none."""
+    # Deferred: the store's codec module imports the holder, which installs this function.
+    from persistence.sqlite.conversation._store.messages import _decode_content
+    live = user_originated_turn_view({"role": "user", "content": _decode_content(content)})
+    return _shape_preview(flatten_message_text(live["content"])) if live is not None else ""
+
+
+def install_preview_projection(conn: sqlite3.Connection) -> None:
+    """Register ``hermes_carrier_preview`` on a state.db connection (every preview query names it)."""
+    conn.create_function(_PREVIEW_CARRIER_FN, 1, _carrier_preview, deterministic=True)
+
+
 # Pure compaction rows are ineligible; force-user-leading and merged carriers only when authentic content survives.
 # A display_kind="hidden" row is model-facing scaffolding the gateway never paints; the preview must not paint it either.
 _PREVIEW_ELIGIBLE_SQL = (f"(COALESCE(m.display_kind, '') <> 'hidden'"
-    f" AND ((NOT {_PREVIEW_STANDALONE_SUMMARY_SQL} AND NOT {_PREVIEW_MERGED_SUMMARY_SQL})"
+    f" AND CASE WHEN {_PREVIEW_PROJECTED_SQL} THEN LENGTH({_PREVIEW_CARRIER_FN}(m.content)) > 0"
+    f" ELSE ((NOT {_PREVIEW_STANDALONE_SUMMARY_SQL} AND NOT {_PREVIEW_MERGED_SUMMARY_SQL})"
     f" OR ({_PREVIEW_STANDALONE_SUMMARY_SQL} AND INSTR(m.content, {_sql_literal(_SUMMARY_END_MARKER)}) > 0"
     f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_FORCE_USER_REMAINDER_SQL)}) > 0)"
     f" OR ({_PREVIEW_MERGED_SUMMARY_SQL}"
-    f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL)}) > 0)))")
+    f" AND LENGTH({_sql_trim_whitespace(_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL)}) > 0)) END)")
 
 
 # ``_preview_raw`` SELECT for every listing query (scaffolded rows: head + tail around SKILL_EXCERPT_JOINT).
 _PREVIEW_RAW_SELECT = (
-    f"CASE WHEN {_PREVIEW_STANDALONE_SUMMARY_SQL} THEN {_PREVIEW_FORCE_USER_REMAINDER_SQL}"
+    f"CASE WHEN {_PREVIEW_PROJECTED_SQL} THEN {_PREVIEW_CARRIER_FN}(m.content)"
+    f" WHEN {_PREVIEW_STANDALONE_SUMMARY_SQL} THEN {_PREVIEW_FORCE_USER_REMAINDER_SQL}"
     f" WHEN {_PREVIEW_MERGED_SUMMARY_SQL} THEN {_PREVIEW_MERGED_PRIOR_UNWRAPPED_SQL}"
     f" WHEN {_PREVIEW_SCAFFOLDED_SQL} AND LENGTH(m.content) > {_PREVIEW_SCAFFOLD_WINDOW * 2}"
     f" THEN SUBSTR({_PREVIEW_CONTENT_SQL}, 1, {_PREVIEW_SCAFFOLD_WINDOW}) || '{SKILL_EXCERPT_JOINT}'"

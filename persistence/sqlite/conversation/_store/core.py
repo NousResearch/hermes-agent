@@ -6,7 +6,9 @@ import logging
 import re
 import sqlite3
 from typing import Any
-from persistence.sqlite.conversation._store.sql_common import escape_like as _escape_like, _placeholders
+from persistence.sqlite.conversation._store.sql_common import (
+    _CONTENT_JSON_PREFIX, escape_like as _escape_like, _placeholders,
+)
 from persistence.sqlite._holder import StoreHolder
 
 
@@ -179,9 +181,6 @@ MAX_TITLE_LENGTH = 100
 
 
 CANONICAL_BOT_CHAT_TITLE = "Bot Chat"
-
-
-_CONTENT_JSON_PREFIX = "\x00json:"
 
 
 REACTIONS_METADATA_KEY = "reactions"

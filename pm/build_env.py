@@ -26,16 +26,28 @@ def _record_selection(source: Path, extras: list[str]) -> None:
     Facts(facts_path()).record_state("venv", stamp, selected)
 
 
+def _all_extras_selection(source: Path, venv: Path, python: Path) -> list[str]:
+    """The extras an --all-extras build installed, inventoried exactly as a native bundle
+    records them (scripts/bundles/native.py). With every extra built, the inventory's blind
+    spots noted in ``_record_selection`` do not apply: each extra ``all`` names is recorded on
+    its own, and extras whose markers rule this platform out (termux) are left out, not claimed."""
+    from pm.features import installed_extras
+
+    return installed_extras(source.resolve(), venv, python_exe=python)
+
+
 def _check_record_selection(parser: argparse.ArgumentParser, args: argparse.Namespace, *,
                             build: bool, requirements: list[str]) -> None:
-    """Only a project build from an explicit --extra list has a selection to record."""
+    """Only a project build of an --extra list or of --all-extras has a selection to record."""
     if args.record_selection and (not build or requirements or args.manager_runtime
-                                  or args.all_extras or args.groups or not args.extras):
-        parser.error("--record-selection records the --extra list of a project environment build")
+                                  or args.groups or not (args.extras or args.all_extras)):
+        parser.error("--record-selection records the extras of a project environment build"
+                     " (an --extra list or --all-extras)")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     import pm
+    from pm.features import FeatureProbeError
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path)
@@ -63,7 +75,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--offline", action="store_true")
     parser.add_argument("--explicit", action="store_true", help="CLI builds are always explicit requests")
     parser.add_argument("--record-selection", action="store_true",
-                        help="record the --extra list as this install's baseline dependency selection")
+                        help="record the built extras (the --extra list, or what --all-extras installed) "
+                             "as this install's baseline dependency selection")
     parser.add_argument("--wheelhouse", type=Path)
     parser.add_argument("--requirements", type=Path)
     parser.add_argument("--requirement", action="append", default=[])
@@ -133,8 +146,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                 sealed=args.sealed, offline=args.offline, explicit=True,
             )
             if args.record_selection:
-                _record_selection(args.source, args.extras)
-    except (pm.InstallError, OSError, ValueError) as exc:
+                selected = (_all_extras_selection(args.source, args.out, args.python or Path(executable))
+                            if args.all_extras else args.extras)
+                _record_selection(args.source, selected)
+    except (pm.InstallError, OSError, ValueError, FeatureProbeError) as exc:
         print(f"python environment: {exc}", file=sys.stderr)
         return 1
     print(executable)

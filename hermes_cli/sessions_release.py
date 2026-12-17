@@ -40,23 +40,29 @@ def _print_state(label, state) -> None:
 def _release_locally(session_id: str, *, actor: str = "operator") -> int:
     """No gateway owns this home: there is no live stamp, so the dead claim is settled in the
     store directly. The owner-less path still refuses a live session."""
-    from hermes_constants import get_hermes_home
-    from persistence import ProfileScope
-    from persistence.sqlite import SQLiteBackend
-
-    scope = ProfileScope(profile_dir=get_hermes_home(), name="default")
-    store = SQLiteBackend({scope.hermes_home_key: get_hermes_home() / "state.db"}).open(scope)
+    # ★ The store is opened through persistence_assembly, never through the backend class
+    #   (backend-imports: "persistence.sqlite is imported outside the storage layer"). The
+    #   assembly owns the provider choice and the process-shared handle, so a second writer
+    #   cannot appear beside the one the registry already holds.
+    from persistence_assembly import open_persistence, profile_scope
     from gateway.session_release import ReleaseRefused, release_session
+
+    scope = profile_scope()
+    persistence = open_persistence(scope)
+    # The handle forwards the store's API (admissions, runtime, sessions), so the release reads
+    # and writes through it exactly as the owner does.
+    persistence.ready()
 
     class _Authority:
         """The minimum an offline release needs: the store, the epoch, and no live sessions."""
-        profile_id = "default"
+        profile_id = scope.name
 
-        def __init__(self, store):
+        def __init__(self, persistence, store):
             self._store = store
-            # ★ authority_persistence() reads ``authority.persistence`` (gateway/session_persistence.py):
-            #   the storage interface handle the authority was built with.
-            self.persistence = store
+            # ★ authority_persistence() returns ``authority.persistence`` (gateway/session_persistence.py:
+            #   "the storage interface handle the authority was built with") — the HANDLE, not the
+            #   raw store.
+            self.persistence = persistence
             # A store no owner ever took has no epoch; taking it here is what makes the
             # settle write legal (the admission fence checks the owner's epoch).
             epoch = store.runtime.current_epoch()
@@ -67,7 +73,7 @@ def _release_locally(session_id: str, *, actor: str = "operator") -> int:
         def sessions(self):
             return {}
 
-    authority = _Authority(store)
+    authority = _Authority(persistence, persistence)
     try:
         result = release_session(authority, session_id, actor=actor)
     except ReleaseRefused as exc:

@@ -101,6 +101,44 @@ def test_fetch_ai_gateway_models_filters_against_live_catalog():
     assert result[0][1] == "recommended"
 
 
+def test_fetch_ai_gateway_models_includes_uncurated_live_models():
+    """Every model the live catalog returns is shown; the curated list only orders them."""
+    _reset_caches()
+    curated_id = VERCEL_AI_GATEWAY_MODELS[0][0]
+    uncurated = "acme/brand-new-model"
+    payload = {
+        "data": [
+            {"id": curated_id, "pricing": {"input": "0.001", "output": "0.002"}},
+            {"id": uncurated, "pricing": {"input": "0.001", "output": "0.002"}},
+        ]
+    }
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
+        result = fetch_ai_gateway_models(force_refresh=True)
+
+    assert [mid for mid, _ in result] == [curated_id, uncurated]
+
+
+def test_fetch_ai_gateway_models_falls_back_to_disk_cache_on_error():
+    """A failed live fetch returns the last good live list (disk cache), not the static 15."""
+    _reset_caches()
+    curated_id = VERCEL_AI_GATEWAY_MODELS[0][0]
+    uncurated = "acme/brand-new-model"
+    payload = {
+        "data": [
+            {"id": curated_id, "pricing": {"input": "0.001", "output": "0.002"}},
+            {"id": uncurated, "pricing": {"input": "0.001", "output": "0.002"}},
+        ]
+    }
+    with patch("hermes_cli.models._urlopen_model_catalog_request", return_value=_mock_urlopen(payload)):
+        first = fetch_ai_gateway_models(force_refresh=True)
+
+    _reset_caches()
+    with patch("hermes_cli.models._urlopen_model_catalog_request", side_effect=OSError("network")):
+        second = fetch_ai_gateway_models(force_refresh=True)
+
+    assert second == first
+
+
 def test_fetch_ai_gateway_models_tags_free_models():
     _reset_caches()
     first_id = VERCEL_AI_GATEWAY_MODELS[0][0]

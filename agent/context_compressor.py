@@ -33,7 +33,7 @@ from agent.auxiliary_client import (
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
 from agent.context_compressor_prellm import PreLlmSkipMixin
-from agent.context_compressor_window import CompactionWindowMixin, summary_view
+from agent.context_compressor_window import CompactionWindowMixin, summary_tail_offset, summary_view
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, fallback_tool_action, stub_arguments, terminal_stub, tool_output_text,
 )
@@ -5035,7 +5035,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
         # Never emit leading exempt tool rounds ahead of a merged user turn on a system-only head (#121880).
-        tail_offset = merge_target_idx if (merge_into_tail and force_user_leading and merge_target_idx > 0 and _last_template_visible_role(compressed) in {None, "system"}) else 0
+        tail_offset = summary_tail_offset(compressed, merge_into_tail, force_user_leading, first_tail_visible_idx)
         for tail_idx, msg in enumerate(tail_messages[tail_offset:], start=tail_offset):
             if isinstance(msg, dict):
                 msg[_COMPACTION_TAIL_MARKER] = True  # archive_and_compact treats originals as superseded (#86366)

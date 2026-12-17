@@ -14,6 +14,8 @@ from __future__ import annotations
 import logging
 import time
 
+from hermes_cli.config_backend import ConfigBackendUnavailable
+
 logger = logging.getLogger(__name__)
 
 # The contract builds the closed dimension sets from these names (``SIZE_BUCKETS`` each).
@@ -53,6 +55,6 @@ def group_chat_snapshot_fields() -> dict[str, str]:
         live = [(room.active_since, room.created_since, room.linked) for room in rooms.values() if not room.disbanded]
         counts = [len(live), *(sum(flags[i] for flags in live) for i in range(3))]
         return {field: size_bucket(n) for field, n in zip(GROUP_CHAT_SNAPSHOT_FIELDS, counts, strict=True)}
-    except Exception:  # never cost the rest of the snapshot
+    except (Exception, ConfigBackendUnavailable):  # never cost the rest of the snapshot (a config outage is a SystemExit)
         logger.debug("group chat counts unavailable for the install snapshot", exc_info=True)
         return {}

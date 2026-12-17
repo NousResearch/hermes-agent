@@ -24,7 +24,9 @@ import pytest
 
 from gateway import hosted_rooms
 from gateway.hosted_rooms_gateway_import import handoff_gateway_id
+from hermes_cli import config as hermes_config
 from hermes_cli import lifecycle
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.observability import relay_shared_metrics
 from hermes_cli.observability import shared_metrics_contract as contract
 from hermes_cli.observability.shared_metrics import SharedMetricsStore
@@ -339,6 +341,17 @@ def test_unreadable_store_leaves_the_fields_out_instead_of_reporting_zero(root_h
 
     assert _group_chat_fields(snapshot) == {}
     assert contract.counter_dimensions_are_valid(contract.INSTALL_SNAPSHOT_METRIC, snapshot), snapshot
+
+
+def test_a_config_backend_outage_leaves_the_fields_out(root_home, monkeypatch):
+    _seed_standalone_store(root_home / "shared-state.db")
+
+    def unavailable(*args, **kwargs):
+        raise ConfigBackendUnavailable("config backend down")
+
+    monkeypatch.setattr(hermes_config, "load_config_readonly", unavailable)  # the reader reads it to pick the store
+
+    assert group_chat_snapshot_fields() == {}
 
 
 def test_an_unreadable_store_leaves_the_process_store_error_alone(root_home):

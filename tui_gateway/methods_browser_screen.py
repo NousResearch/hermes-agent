@@ -1,0 +1,512 @@
+"""Cross-platform CDP Browser Screen JSON-RPC handlers.
+
+Mirrors ``methods_display.py`` for the agent's own browser tabs on every OS (macOS, Linux, Windows):
+``browser.tabs`` lists open tabs for the requesting profile; ``browser.observe`` mints a single-use
+30 s ticket for ``/api/browser/ws`` plus a server-minted ``viewer_id``; ``browser.control.status`` /
+``acquire`` / ``release`` manage the cross-process browser lease; ``browser.input`` and
+``browser.action`` send strictly lease-gated CDP input and tab actions.
+
+Bodies are rebound onto server.py's globals (``method_ctx.bind_module``) and reference them bare.
+"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import logging
+import threading
+import weakref
+from typing import TYPE_CHECKING, Any
+
+from .method_ctx import HandlerRegistry, bind_module
+
+if TYPE_CHECKING:
+    _ok: Any
+    _err: Any
+    _broadcast_global_event: Any
+    _live_transports: Any
+    _live_transports_lock: Any
+    current_transport: Any
+
+logger = logging.getLogger(__name__)
+_registry = HandlerRegistry()
+method = _registry.method
+_profile_scoped = _registry.profile_scoped
+
+_BROWSER_SCREEN_ERR = 5350
+_browser_lease_listener_installed = threading.Event()
+_cleanup_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=2,
+    thread_name_prefix="browser-screen-cleanup",
+)
+
+# viewer ids minted per transport connection, plus exact (home_key, viewer_id) leases acquired by
+# that transport so a WebSocket disconnect releases only what it actually acquired off-loop.
+_browser_minted_viewer_ids: weakref.WeakKeyDictionary[object, set[str]] = weakref.WeakKeyDictionary()
+_browser_unweakable_minted_ids: set[str] = set()
+_browser_transport_leases: weakref.WeakKeyDictionary[object, set[tuple[str, str]]] = weakref.WeakKeyDictionary()
+_browser_unweakable_leases: set[tuple[str, str]] = set()
+_browser_ids_lock = threading.Lock()
+
+
+def _transport_scoped_profile_key(transport) -> str | None:
+    """Return the single profile home key *transport* is pinned to, or None if it has install-wide scope.
+    Fails closed (returns ``""``, matching no real profile) when a profile-scoped native grant cannot be resolved."""
+    from pathlib import Path
+
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_constants import hermes_home_key
+
+    ws = getattr(transport, "ws", None) or getattr(transport, "_ws", None)
+    scoped_home = getattr(ws, "_hermes_ticket_profile_home", None) if ws is not None else None
+    if scoped_home:
+        return hermes_home_key(scoped_home)
+    auth = getattr(transport, "auth_identity", None)
+    if isinstance(auth, dict) and auth.get("profile_scope") == "profile":
+        authority = (getattr(ws, "scope", None) or {}).get("hermes.session_authority") if ws is not None else None
+        auth_profile = getattr(authority, "profile_id", None) if authority is not None else None
+        if isinstance(auth_profile, (str, Path)) and str(auth_profile).strip():
+            return hermes_home_key(auth_profile)
+        pid = auth.get("profile_id")
+        if isinstance(pid, (str, Path)) and str(pid).strip():
+            pid_str = str(pid).strip()
+            if Path(pid_str).is_absolute():
+                return hermes_home_key(pid_str)
+            try:
+                return hermes_home_key(get_profile_dir(pid_str))
+            except ValueError:
+                return ""
+        return ""
+    return None
+
+
+def _install_browser_lease_listener() -> None:
+    """Once per process: broadcast browser lease transitions only to transports authorized for that profile."""
+    if _browser_lease_listener_installed.is_set():
+        return
+    from browser import screen_lease as _bs_lease
+
+    def _on_change(profile_key: str, lease) -> None:
+        def _allowed(transport) -> bool:
+            pinned = _transport_scoped_profile_key(transport)
+            return pinned is None or pinned == profile_key
+
+        payload = {"profile_key": profile_key, "lease": _bs_lease.public_view(lease)}
+        _broadcast_global_event("browser.lease", payload, allow=_allowed)
+
+    _bs_lease.on_change(_on_change)
+    _browser_lease_listener_installed.set()
+
+
+def _browser_minted_for_connection(transport=None) -> set[str]:
+    conn = current_transport() if transport is None else transport
+    with _browser_ids_lock:
+        try:
+            return _browser_minted_viewer_ids.setdefault(conn, set())
+        except TypeError:
+            return _browser_unweakable_minted_ids
+
+
+def _browser_leases_for_connection(transport=None) -> set[tuple[str, str]]:
+    conn = current_transport() if transport is None else transport
+    with _browser_ids_lock:
+        try:
+            return _browser_transport_leases.setdefault(conn, set())
+        except TypeError:
+            return _browser_unweakable_leases
+
+
+def _mint_browser_viewer_id(requested: str) -> str:
+    """Server-minted viewer identity. ``requested`` is honoured only when THIS connection minted it."""
+    import secrets
+
+    mine = _browser_minted_for_connection()
+    with _browser_ids_lock:
+        if requested and requested in mine:
+            return requested
+        viewer_id = secrets.token_urlsafe(16)
+        mine.add(viewer_id)
+        return viewer_id
+
+
+def _foreign_browser_viewer_id(rid, viewer_id: str):
+    mine = _browser_minted_for_connection()
+    with _browser_ids_lock:
+        owned = viewer_id in mine
+    if owned:
+        return None
+    return _err(
+        rid,
+        _BROWSER_SCREEN_ERR,
+        "viewer_id was not minted for this connection; call browser.observe or browser.control.acquire first",
+        data={"code": "viewer_mismatch"},
+    )
+
+
+def _is_holder_for_connection(viewer_id: str, lease) -> bool:
+    from browser import screen_lease as _bs_lease
+
+    if not viewer_id or lease.holder != _bs_lease.HUMAN or lease.viewer_id != viewer_id:
+        return False
+    mine = _browser_minted_for_connection()
+    with _browser_ids_lock:
+        return viewer_id in mine
+
+
+def _release_pairs_worker(pairs: list[tuple[str, str]]) -> None:
+    from browser import screen_lease as _bs_lease
+
+    for home_key, vid in pairs:
+        try:
+            _bs_lease.release(vid, profile_key=home_key)
+        except Exception as exc:  # health: allow BLE001 -- disconnect cleanup must finish every profile
+            logger.debug("browser screen lease release on disconnect failed: %s", _safe_err_text(exc))
+
+
+def release_browser_screen_for_transport(transport) -> None:
+    """Release any browser control leases owned by *transport* on disconnect without blocking the loop."""
+    if transport is None:
+        return
+    with _browser_ids_lock:
+        try:
+            _browser_minted_viewer_ids.pop(transport, None)
+            pairs = list(_browser_transport_leases.pop(transport, ()))
+        except TypeError:
+            return
+    if not pairs:
+        return
+    # Epoch-end listeners clear any viewport overrides off-loop as well; run release in a worker
+    # so file locking / CDP cleanup never stalls unrelated gateway connections.
+    _cleanup_pool.submit(_release_pairs_worker, pairs)
+
+
+def _safe_err_text(exc: object) -> str:
+    from agent.redaction.cdp_path import redact_cdp_url
+
+    return redact_cdp_url(exc)
+
+
+def _redact_tabs_for_non_holder(tabs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Strip sensitive page URLs and titles while another human holds control of this profile."""
+    return [{**tab, "url": "", "title": ""} for tab in tabs]
+
+
+def _can_see_tab_metadata(viewer_id: str, lease_before, lease_after) -> bool:
+    """True only when neither the pre-read nor post-read lease denies visibility and no foreign
+    human takeover (including an A -> B -> A jump) could have occurred between the two reads."""
+    from browser import screen_lease as _bs_lease
+
+    for lease in (lease_before, lease_after):
+        if lease.holder == _bs_lease.HUMAN and not _is_holder_for_connection(viewer_id, lease):
+            return False
+    if lease_after.epoch == lease_before.epoch:
+        return True
+    if lease_after.epoch == lease_before.epoch + 1:
+        if lease_before.holder != _bs_lease.HUMAN and lease_after.holder == _bs_lease.HUMAN:
+            return _is_holder_for_connection(viewer_id, lease_after)
+        if lease_before.holder == _bs_lease.HUMAN and lease_after.holder != _bs_lease.HUMAN:
+            return bool(viewer_id) and lease_after.last_holder_viewer_id == viewer_id
+    return False
+
+
+@method("browser.tabs")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    _install_browser_lease_listener()
+    from browser import screen as _bs_screen, screen_lease as _bs_lease
+    from hermes_constants import hermes_home_key
+
+    try:
+        session_id = str(params.get("session_id") or "").strip() or None
+        only_owned = bool(params.get("only_owned"))
+        viewer_id = str(params.get("viewer_id") or "").strip()
+        lease_before = _bs_lease.get()
+        running, tabs = _bs_screen.list_profile_tabs(session_id=session_id, only_owned=only_owned)
+        lease = _bs_lease.get()
+        if not _can_see_tab_metadata(viewer_id, lease_before, lease):
+            tabs = _redact_tabs_for_non_holder(tabs)
+        home_key = hermes_home_key()
+        if running and tabs:
+            _bs_screen.note_observer_interest(home_key, ttl_s=15.0)
+        return _ok(
+            rid,
+            {
+                "profile_key": home_key,
+                "running": running,
+                "lease": _bs_lease.public_view(lease),
+                "tabs": tabs,
+            },
+        )
+    except Exception as exc:  # health: allow BLE001 -- RPC boundary returns structured error
+        logger.debug("browser.tabs failed: %s", _safe_err_text(exc))
+        return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
+
+
+@method("browser.observe")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    _install_browser_lease_listener()
+    from browser import screen as _bs_screen, screen_lease as _bs_lease
+    from hermes_cli import browser_credential
+    from hermes_cli.dashboard_auth.ws_tickets import mint_ticket
+    from hermes_cli.web_session_sockets import BROWSER_SCREEN_SOCKET, original_admission_of
+    from hermes_constants import get_hermes_home, hermes_home_key
+
+    target_id = str(params.get("target_id") or "").strip()
+    if not target_id:
+        return _err(rid, _BROWSER_SCREEN_ERR, "target_id required", data={"code": "tab_not_found"})
+    try:
+        transport = current_transport()
+        ws = getattr(transport, "ws", None) or getattr(transport, "_ws", None)
+        admitted = original_admission_of(ws)
+        if admitted is not None and not browser_credential.is_current(admitted):
+            return _err(rid, _BROWSER_SCREEN_ERR, "session credential was rotated; sign in again", data={"code": "signed_out"})
+        lease_before = _bs_lease.get()
+        resolved = _bs_screen.resolve_target(target_id)
+        if resolved is None:
+            return _err(rid, _BROWSER_SCREEN_ERR, f"tab not found: {target_id}", data={"code": "tab_not_found"})
+        if admitted is not None and not browser_credential.is_current(admitted):
+            return _err(rid, _BROWSER_SCREEN_ERR, "session credential was rotated; sign in again", data={"code": "signed_out"})
+        endpoint, tab_info = resolved
+        max_w, max_h, quality = _bs_screen.clamp_screencast_options(
+            params.get("max_width"),
+            params.get("max_height"),
+            params.get("quality"),
+        )
+        viewer_id = _mint_browser_viewer_id(str(params.get("viewer_id") or "").strip())
+        home_key = hermes_home_key()
+        extra = {
+            "socket": BROWSER_SCREEN_SOCKET,
+            "hermes_home": str(get_hermes_home()),
+            "viewer_id": viewer_id,
+            "target_id": target_id,
+            "cdp_url": endpoint.cdp_url,
+            "max_width": max_w,
+            "max_height": max_h,
+            "quality": quality,
+        }
+        if admitted is not None:
+            extra["admitted_with"] = admitted
+        ticket = mint_ticket(user_id=f"browser:{viewer_id}", provider="browser-screen", extra=extra)
+        _bs_screen.note_observer_interest(home_key, ttl_s=30.0)
+        _bs_screen.touch_profile_browser_activity(home_key)
+        lease = _bs_lease.get()
+        if not _can_see_tab_metadata(viewer_id, lease_before, lease):
+            tab_info = {**tab_info, "url": "", "title": ""}
+        return _ok(
+            rid,
+            {
+                "ticket": ticket,
+                "path": "/api/browser/ws",
+                "viewer_id": viewer_id,
+                "profile_key": home_key,
+                "tab": tab_info,
+                "lease": _bs_lease.public_view(lease),
+            },
+        )
+    except Exception as exc:  # health: allow BLE001 -- RPC boundary returns structured error
+        logger.debug("browser.observe failed: %s", _safe_err_text(exc))
+        return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
+
+
+@method("browser.control.status")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    _install_browser_lease_listener()
+    from browser import screen_lease as _bs_lease
+    from hermes_constants import hermes_home_key
+
+    viewer_id = str(params.get("viewer_id") or "").strip()
+    lease = _bs_lease.get()
+    return _ok(
+        rid,
+        {
+            "profile_key": hermes_home_key(),
+            "lease": _bs_lease.public_view(lease),
+            "by_you": _is_holder_for_connection(viewer_id, lease),
+        },
+    )
+
+
+@method("browser.control.acquire")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    _install_browser_lease_listener()
+    from browser import screen as _bs_screen, screen_lease as _bs_lease
+    from hermes_constants import hermes_home_key
+
+    requested = str(params.get("viewer_id") or "").strip()
+    if requested:
+        if (refused := _foreign_browser_viewer_id(rid, requested)) is not None:
+            return refused
+        viewer_id = requested
+    else:
+        viewer_id = _mint_browser_viewer_id("")
+    home_key = hermes_home_key()
+    target_id = str(params.get("target_id") or "").strip() or None
+    reason = str(params.get("reason") or "")
+    _bs_screen.touch_profile_browser_activity(home_key)
+    lease = _bs_lease.acquire(viewer_id, target_id=target_id, reason=reason)
+    leases = _browser_leases_for_connection()
+    with _browser_ids_lock:
+        leases.add((home_key, viewer_id))
+    return _ok(
+        rid,
+        {
+            "profile_key": home_key,
+            "viewer_id": viewer_id,
+            "lease": _bs_lease.public_view(lease),
+            "by_you": True,
+        },
+    )
+
+
+@method("browser.control.release")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    _install_browser_lease_listener()
+    from browser import screen_lease as _bs_lease
+    from hermes_constants import hermes_home_key
+
+    viewer_id = str(params.get("viewer_id") or "").strip() or None
+    force = bool(params.get("force"))
+    if viewer_id is not None and not force and (refused := _foreign_browser_viewer_id(rid, viewer_id)) is not None:
+        return refused
+    home_key = hermes_home_key()
+    lease = _bs_lease.release(viewer_id, unless_human=viewer_id is None and not force)
+    if viewer_id is None and lease.holder == _bs_lease.HUMAN:
+        return _err(
+            rid,
+            _BROWSER_SCREEN_ERR,
+            "viewer_id required to release another viewer's lease (or pass force: true)",
+            data={"code": "viewer_mismatch"},
+        )
+    if viewer_id is not None and lease.holder != _bs_lease.HUMAN:
+        leases = _browser_leases_for_connection()
+        with _browser_ids_lock:
+            leases.discard((home_key, viewer_id))
+    return _ok(
+        rid,
+        {
+            "profile_key": home_key,
+            "lease": _bs_lease.public_view(lease),
+            "by_you": False,
+        },
+    )
+
+
+def _not_holder_err(rid):
+    return _err(
+        rid,
+        _BROWSER_SCREEN_ERR,
+        "you do not hold control of this browser; call browser.control.acquire first",
+        data={"code": "not_holder"},
+    )
+
+
+def _require_holder(rid, params: dict, *, touch_activity: bool = True):
+    """Validate connection-minted ``viewer_id``, active human lease epoch, and target resolution."""
+    from browser import screen as _bs_screen, screen_lease as _bs_lease
+    from hermes_constants import hermes_home_key
+
+    viewer_id = str(params.get("viewer_id") or "").strip()
+    if not viewer_id:
+        return None, _err(rid, _BROWSER_SCREEN_ERR, "viewer_id required", data={"code": "viewer_mismatch"})
+    if (refused := _foreign_browser_viewer_id(rid, viewer_id)) is not None:
+        return None, refused
+    home_key = hermes_home_key()
+    admitted_epoch = _bs_lease.holder_epoch(viewer_id, profile_key=home_key)
+    if admitted_epoch is None:
+        return None, _not_holder_err(rid)
+    target_id = str(params.get("target_id") or "").strip()
+    resolved = _bs_screen.resolve_target(target_id) if target_id else None
+    if resolved is None:
+        return None, _err(rid, _BROWSER_SCREEN_ERR, f"tab not found: {target_id}", data={"code": "tab_not_found"})
+    # Revalidate ownership AFTER target resolution (which talks over CDP) and verify touch() return.
+    if touch_activity:
+        checked = _bs_lease.touch(viewer_id, profile_key=home_key, epoch=admitted_epoch)
+    else:
+        checked = _bs_lease.get(profile_key=home_key)
+    if checked.holder != _bs_lease.HUMAN or checked.viewer_id != viewer_id or checked.epoch != admitted_epoch:
+        return None, _not_holder_err(rid)
+    endpoint, _ = resolved
+    return (home_key, viewer_id, admitted_epoch, target_id, endpoint), None
+
+
+@method("browser.input")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    from browser import screen as _bs_screen, screen_input as _bs_input, screen_lease as _bs_lease
+
+    try:
+        ctx, err = _require_holder(rid, params, touch_activity=True)
+        if err is not None:
+            return err
+        assert ctx is not None
+        home_key, viewer_id, admitted_epoch, target_id, endpoint = ctx
+        events = params.get("events")
+        if not isinstance(events, list):
+            return _err(rid, _BROWSER_SCREEN_ERR, "events must be a list")
+
+        def _still_holder() -> bool:
+            return _bs_lease.viewer_may_send_input(viewer_id, profile_key=home_key, epoch=admitted_epoch)
+
+        _bs_screen.touch_profile_browser_activity(home_key)
+        answer = _bs_input.dispatch_input(
+            endpoint.cdp_url,
+            target_id,
+            events,
+            check_focus=bool(params.get("check_focus")),
+            check_still_holder=_still_holder,
+        )
+        return _ok(rid, answer)
+    except _bs_input.ControlLostError:
+        return _not_holder_err(rid)
+    except ValueError as exc:
+        return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
+    except Exception as exc:  # health: allow BLE001 -- CDP transport failure reported as RPC error
+        logger.debug("browser.input failed: %s", _safe_err_text(exc))
+        return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
+
+
+@method("browser.action")
+@_profile_scoped
+def _(rid, params: dict) -> dict:
+    from browser import screen as _bs_screen, screen_input as _bs_input, screen_lease as _bs_lease
+
+    try:
+        action = str(params.get("action") or "").strip()
+        touch_activity = action != "focused_field"
+        ctx, err = _require_holder(rid, params, touch_activity=touch_activity)
+        if err is not None:
+            return err
+        assert ctx is not None
+        home_key, viewer_id, admitted_epoch, target_id, endpoint = ctx
+
+        def _still_holder() -> bool:
+            return _bs_lease.viewer_may_send_input(viewer_id, profile_key=home_key, epoch=admitted_epoch)
+
+        if touch_activity:
+            _bs_screen.touch_profile_browser_activity(home_key)
+        answer = _bs_input.run_action(
+            endpoint.cdp_url,
+            target_id,
+            action,
+            params,
+            home_key=home_key,
+            viewer_id=viewer_id,
+            lease_epoch=admitted_epoch,
+            resizable=endpoint.resizable,
+            check_still_holder=_still_holder,
+        )
+        return _ok(rid, answer)
+    except _bs_input.ControlLostError:
+        return _not_holder_err(rid)
+    except ValueError as exc:
+        return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
+    except Exception as exc:  # health: allow BLE001 -- CDP transport failure reported as RPC error
+        logger.debug("browser.action failed: %s", _safe_err_text(exc))
+        return _err(rid, _BROWSER_SCREEN_ERR, _safe_err_text(exc))
+
+
+def register(server) -> None:
+    bind_module(globals(), server, skip=("_",))

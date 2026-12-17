@@ -35,7 +35,7 @@ from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_endpoint, harness_owner, harness_pid_file,
     namespace_harness_dirs, sidecar_daemon_name)
 from browser.lightpanda import merge_sane_path
-from browser import session_lifecycle
+from browser import session as browser_session, session_lifecycle
 from browser.session import REAL_PROFILE_SUFFIX, keeps_sign_ins, register_real_profile_session
 from browser.session_lifecycle import record_session_created_targets
 from browser.session_real_profile import superseded_copy_endpoints
@@ -1186,11 +1186,7 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
             release_driven_daemon(daemon)
             harness_lease.release(lease)
 
-    if bot_desktop_browser:
-        from browser.session import run_fenced
-        dispatched = run_fenced({"features": {"local": True}}, dispatch)
-    else:
-        dispatched = dispatch()
+    dispatched = browser_session.run_fenced({"features": {"local": bot_desktop_browser}}, dispatch)
     _reload_if_republished(env, generation)
     _own_harness_daemon(env)
     if "proc" not in dispatched:

@@ -555,10 +555,13 @@ def review_resolve_target(cwd: str, ref: str, mode: str) -> dict:
     target = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "--end-of-options", f"{name}^{{commit}}"])
     if not target:
         return {"error": "unknown"}
-    sha = target if mode == "commit" else _git_line(cwd, ["merge-base", "HEAD", target])
-    if not sha:
+    # One HEAD read names the tip AND feeds the merge base: both ends of the pinned range belong
+    # to the same instant even if HEAD moves meanwhile.
+    head = _git_line(cwd, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    sha = target if mode == "commit" else (head and _git_line(cwd, ["merge-base", head, target]))
+    if not sha or not head:
         return {"error": "unrelated"}
-    return {"ref": name, "mode": mode, "target": target, "sha": sha}
+    return {"ref": name, "mode": mode, "target": target, "sha": sha, "head": head}
 
 
 def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:

@@ -2038,7 +2038,8 @@ export type HermesReviewTargetMode = 'commit' | 'mergeBase'
 
 export type HermesReviewTargetResolution =
   | { error: 'invalid' | 'unknown' | 'unrelated' }
-  | { mode: HermesReviewTargetMode; ref: string; sha: string; target: string }
+  // `head`: the commit HEAD named for this resolution; `sha` (the merge base) is computed against it.
+  | { head: string; mode: HermesReviewTargetMode; ref: string; sha: string; target: string }
 
 // One changed file in the review pane (status letter, +/- lines, staged flag).
 export interface HermesReviewFile {

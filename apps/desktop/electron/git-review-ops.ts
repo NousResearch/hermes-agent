@@ -827,9 +827,12 @@ async function reviewResolveTarget(repoPath, ref, mode, gitBin) {
     return { error: 'unknown' as const }
   }
 
-  const sha = mode === 'commit' ? target : await line(['merge-base', 'HEAD', target])
+  // One HEAD read names the tip AND feeds the merge base, so the pinned range's two ends belong
+  // to the same instant even if HEAD moves while this runs.
+  const head = await line(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])
+  const sha = mode === 'commit' ? target : head && (await line(['merge-base', head, target]))
 
-  return sha ? { mode, ref: name, sha, target } : { error: 'unrelated' as const }
+  return sha && head ? { head, mode, ref: name, sha, target } : { error: 'unrelated' as const }
 }
 
 // Commit the working tree. Mirrors VS Code: if nothing is staged, stage

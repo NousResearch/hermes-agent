@@ -26,8 +26,12 @@ export const deReviewCompare: ReviewCompareCopy = {
   movedSameBase: (ref, target) => `${ref} zeigt jetzt auf ${target}; die Vergleichsbasis bleibt gleich.`,
   movedNewBase: (ref, sha) =>
     `${ref} hat sich bewegt; die Basis wäre jetzt ${sha}. Angezeigt wird weiter die festgelegte Basis.`,
+  baseMoved: (ref, sha) =>
+    `Die Verzweigungsbasis zu ${ref} ist jetzt ${sha}. Angezeigt wird weiter die festgelegte Basis.`,
+  tipMoved: head => `HEAD steht jetzt auf ${head}. Angezeigt wird weiter das festgelegte Ende.`,
   refGone: ref => `${ref} lässt sich nicht mehr auflösen. Angezeigt wird weiter die festgelegte Basis.`,
   useNewBase: 'Neue Basis verwenden',
+  useNewTip: 'Neue Commits einbeziehen',
   unavailable:
     'Dieser Bereich ist nicht mehr verfügbar: Git hat den Snapshot aufgeräumt. Stattdessen wird nichts anderes angezeigt.',
   clear: 'Vergleich aufheben',

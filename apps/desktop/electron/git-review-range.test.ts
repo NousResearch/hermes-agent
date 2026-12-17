@@ -124,6 +124,20 @@ test('a chosen base resolves to its real merge base, discloses a move, and never
   assert.ok(!('error' in moved))
   assert.notEqual(moved.target, pinned.target)
   assert.equal(moved.sha, pinned.sha)
+  assert.ok(!('error' in pinned))
+  assert.equal(moved.head, git('rev-parse', 'HEAD').trim())
+  assert.equal(pinned.head, moved.head)
+
+  // Merging the ref moves its merge base (and HEAD) while the ref itself stays put.
+  git('merge', '-q', '--no-edit', 'release/1.2')
+  const merged = await reviewResolveTarget(root, 'release/1.2', 'mergeBase', 'git')
+
+  assert.ok(!('error' in merged))
+  assert.equal(merged.target, moved.target)
+  assert.equal(merged.sha, moved.target)
+  assert.notEqual(merged.sha, moved.sha)
+  assert.equal(merged.head, git('rev-parse', 'HEAD').trim())
+  assert.notEqual(merged.head, moved.head)
 
   assert.deepEqual(await reviewResolveTarget(root, 'no-such-branch', 'mergeBase', 'git'), { error: 'unknown' })
   assert.deepEqual(await reviewResolveTarget(root, '--all', 'commit', 'git'), { error: 'invalid' })

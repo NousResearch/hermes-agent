@@ -24,8 +24,11 @@ export const enReviewCompare: ReviewCompareCopy = {
   changedBeforeTurn: 'Files changed outside the agent before this turn started; those edits are not shown.',
   movedSameBase: (ref, target) => `${ref} has moved to ${target}; the comparison base is unchanged.`,
   movedNewBase: (ref, sha) => `${ref} has moved; its base would now be ${sha}. Still showing the pinned base.`,
+  baseMoved: (ref, sha) => `This branch's merge base with ${ref} is now ${sha}. Still showing the pinned base.`,
+  tipMoved: head => `HEAD has moved to ${head}. Still showing the pinned tip.`,
   refGone: ref => `${ref} no longer resolves. Still showing the pinned base.`,
   useNewBase: 'Use new base',
+  useNewTip: 'Include new commits',
   unavailable:
     'This range is no longer available: git has cleaned up its snapshot. Nothing else is shown in its place.',
   clear: 'Clear comparison',

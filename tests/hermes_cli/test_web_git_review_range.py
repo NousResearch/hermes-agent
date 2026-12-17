@@ -88,6 +88,13 @@ def test_a_chosen_base_resolves_to_its_merge_base_and_never_falls_back(repo):
     _git(repo, "checkout", "-q", "feature")
     moved = web_git.review_resolve_target(str(repo), "release/1.2", "mergeBase")
     assert moved["target"] != pinned["target"] and moved["sha"] == pinned["sha"]
+    assert moved["head"] == pinned["head"] == _git(repo, "rev-parse", "HEAD")
+
+    # Merging the ref moves its merge base (and HEAD) while the ref itself stays put.
+    _git(repo, "merge", "-q", "--no-edit", "release/1.2")
+    merged = web_git.review_resolve_target(str(repo), "release/1.2", "mergeBase")
+    assert merged["target"] == moved["target"] and merged["sha"] == moved["target"] != moved["sha"]
+    assert merged["head"] == _git(repo, "rev-parse", "HEAD") != moved["head"]
 
     refusals = {
         ("no-such-branch", "mergeBase"): "unknown",

@@ -88,7 +88,7 @@ export interface ReviewTurnRecord {
 interface PinBase {
   cwd: string
   owner: ReviewGitOwner
-  /** Immutable ends: a tree or commit id, and an id or HEAD. */
+  /** Immutable ends: tree or commit ids, never a moving name like HEAD. */
   base: string
   head: string
 }
@@ -116,8 +116,9 @@ export interface ReviewTargetPin extends PinBase {
 
 export type ReviewPin = ReviewTargetPin | ReviewTurnPin
 
-/** What a re-resolve of a pinned ref found: it moved (and maybe its merge base did), or it is gone. */
-export type ReviewPinDrift = { gone: true } | { gone: false; sha: string; target: string }
+/** What a re-resolve of a pinned ref found: the base, target and tip it would pin now (at least
+ *  one differs from the pin), or that it is gone. */
+export type ReviewPinDrift = { gone: true } | { gone: false; head: string; sha: string; target: string }
 
 export const $reviewTurnRecords = atom<ReviewTurnRecord[]>([])
 export const $reviewPin = atom<null | ReviewPin>(null)

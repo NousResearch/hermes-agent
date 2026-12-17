@@ -691,10 +691,12 @@ export async function pinReviewTarget(
     return null
   }
 
+  // The tip is the HEAD this resolution read, never the literal 'HEAD': the list, every diff and
+  // the composer's review request all name the same two commits however HEAD moves later.
   pinReviewRange({
     base: resolved.sha,
     cwd: ctx.cwd,
-    head: 'HEAD',
+    head: resolved.head,
     kind: 'target',
     mode: resolved.mode,
     owner: reviewOwner(),
@@ -705,8 +707,10 @@ export async function pinReviewTarget(
   return null
 }
 
-/** Re-resolve a pinned ref and DISCLOSE a move (or its disappearance); the pin itself only changes
- *  when the user adopts the new base. */
+/** Re-resolve a pinned ref and DISCLOSE any change to the comparison it would now make: the ref
+ *  moved, its merge base moved (HEAD merged or rebased while the ref stayed put), HEAD gained
+ *  commits past the pinned tip, or the ref is gone. The pin itself only changes when the user
+ *  adopts the new resolution. */
 async function recheckReviewTarget(): Promise<void> {
   const pin = $reviewPin.get()
   const ctx = reviewCtx()
@@ -727,24 +731,24 @@ async function recheckReviewTarget(): Promise<void> {
   if ('error' in resolved) {
     $reviewPinDrift.set({ gone: true })
   } else {
-    $reviewPinDrift.set(
-      resolved.target === pin.target ? null : { gone: false, sha: resolved.sha, target: resolved.target }
-    )
+    const same = resolved.target === pin.target && resolved.sha === pin.base && resolved.head === pin.head
+
+    $reviewPinDrift.set(same ? null : { gone: false, head: resolved.head, sha: resolved.sha, target: resolved.target })
   }
 }
 
-/** The user accepted the moved ref: re-pin at its current resolution. */
+/** The user accepted the current resolution: re-pin at its base, target AND tip together. */
 export function adoptMovedReviewTarget(): void {
   const pin = $reviewPin.get()
   const drift = $reviewPinDrift.get()
 
   if (pin?.kind === 'target' && drift && !drift.gone) {
-    pinReviewRange({ ...pin, base: drift.sha, target: drift.target })
+    pinReviewRange({ ...pin, base: drift.sha, head: drift.head, target: drift.target })
   }
 }
 
-/** The pinned range with HEAD resolved on its own machine, so a review request names two
- *  immutable ids of the repository the composer's chat owns. */
+/** The pinned range's two immutable ids, exactly as the list and diffs read them: a review
+ *  request never re-reads HEAD, so it names the range on screen even after HEAD moved. */
 export async function pinnedReviewEnds(): Promise<null | {
   base: string
   cwd: string
@@ -753,13 +757,7 @@ export async function pinnedReviewEnds(): Promise<null | {
 }> {
   const pin = $reviewPin.get()
 
-  if (!pin) {
-    return null
-  }
-
-  const head = pin.head === 'HEAD' ? await reviewGitFor(pin.owner)?.review?.revParse(pin.cwd, 'HEAD') : pin.head
-
-  return head ? { base: pin.base, cwd: pin.cwd, head, owner: pin.owner } : null
+  return pin ? { base: pin.base, cwd: pin.cwd, head: pin.head, owner: pin.owner } : null
 }
 
 // ── Mutations ────────────────────────────────────────────────────────────────

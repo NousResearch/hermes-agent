@@ -40,7 +40,6 @@ import {
 } from '@/store/review-range'
 
 const short = (id: string) => id.slice(0, 7)
-const MAX_MENU_TURNS = 12
 
 /** The scope row's compare menu: pin one past turn of this repository, or open the base picker. */
 export function ReviewCompareMenu({ onChooseBase }: { onChooseBase: () => void }) {
@@ -49,7 +48,9 @@ export function ReviewCompareMenu({ onChooseBase }: { onChooseBase: () => void }
   const records = useStore($reviewTurnRecords)
   // Subscribed so the list follows the pane's repo (path AND machine); read through the resolvers.
   useStore($reviewRepoKey)
-  const turns = settledTurnsIn(reviewRepoCwd(), reviewOwner(), records).slice(0, MAX_MENU_TURNS)
+  // Every retained turn of this repository (the record list is already bounded); the menu
+  // scrolls, so none is listed in the store yet unreachable here.
+  const turns = settledTurnsIn(reviewRepoCwd(), reviewOwner(), records)
 
   return (
     <DropdownMenu>
@@ -60,7 +61,11 @@ export function ReviewCompareMenu({ onChooseBase }: { onChooseBase: () => void }
           </Button>
         </DropdownMenuTrigger>
       </Tip>
-      <DropdownMenuContent align="end" className="w-72" data-slot="review-compare-menu">
+      <DropdownMenuContent
+        align="end"
+        className="max-h-[min(24rem,var(--radix-dropdown-menu-content-available-height))] w-72"
+        data-slot="review-compare-menu"
+      >
         <DropdownMenuLabel>{c.pastTurns}</DropdownMenuLabel>
         {turns.length === 0 && <DropdownMenuItem disabled>{c.noTurns}</DropdownMenuItem>}
         {turns.map(record => {
@@ -167,18 +172,31 @@ function pinTitle(c: ReviewCompareCopy, pin: ReviewPin): string {
   return pin.kind === 'turn' ? c.pinnedTurn(pin.prompt || c.untitledTurn) : c.pinnedTarget(pin.ref, short(pin.base))
 }
 
-function driftNote(c: ReviewCompareCopy, pin: ReviewPin, drift: ReturnType<typeof $reviewPinDrift.get>) {
+/** Every way the current resolution differs from the pin: the ref, its merge base (which moves
+ *  when HEAD merges or rebases even though the ref stayed put), and the tip HEAD has reached. */
+function driftNotes(c: ReviewCompareCopy, pin: ReviewPin, drift: ReturnType<typeof $reviewPinDrift.get>): string[] {
   if (pin.kind !== 'target' || !drift) {
-    return null
+    return []
   }
 
   if (drift.gone) {
-    return c.refGone(pin.ref)
+    return [c.refGone(pin.ref)]
   }
 
-  return drift.sha === pin.base
-    ? c.movedSameBase(pin.ref, short(drift.target))
-    : c.movedNewBase(pin.ref, short(drift.sha))
+  const targetMoved = drift.target !== pin.target
+  const notes: string[] = []
+
+  if (drift.sha !== pin.base) {
+    notes.push(targetMoved ? c.movedNewBase(pin.ref, short(drift.sha)) : c.baseMoved(pin.ref, short(drift.sha)))
+  } else if (targetMoved) {
+    notes.push(c.movedSameBase(pin.ref, short(drift.target)))
+  }
+
+  if (drift.head !== pin.head) {
+    notes.push(c.tipMoved(short(drift.head)))
+  }
+
+  return notes
 }
 
 /** What the pinned comparison is, its immutable ends, and what it does NOT include. */
@@ -194,7 +212,8 @@ export function ReviewPinBanner() {
     return null
   }
 
-  const moved = driftNote(c, pin, drift)
+  const moved = driftNotes(c, pin, drift)
+  const adopt = drift && !drift.gone && (drift.sha !== pin.base || drift.head !== pin.head) ? drift : null
   const committed = pin.kind === 'turn' && pin.startHead !== pin.endHead
 
   const askReview = async () => {
@@ -222,18 +241,22 @@ export function ReviewPinBanner() {
         </Tip>
       </div>
       <div className="font-mono text-(--ui-text-tertiary)" data-slot="review-pin-range">
-        {c.range(short(pin.base), pin.head === 'HEAD' ? 'HEAD' : short(pin.head))} · {c.readOnly}
+        {c.range(short(pin.base), short(pin.head))} · {c.readOnly}
       </div>
       {committed && <div className="text-(--ui-text-secondary)">{c.committedDuringTurn}</div>}
       {pin.kind === 'turn' && pin.changedBefore && (
         <div className="text-(--ui-text-secondary)">{c.changedBeforeTurn}</div>
       )}
-      {moved && (
+      {moved.length > 0 && (
         <div className="flex items-center gap-1 text-(--ui-yellow)" data-slot="review-pin-drift" role="status">
-          <span className="min-w-0 flex-1">{moved}</span>
-          {drift && !drift.gone && drift.sha !== pin.base && (
+          <span className="flex min-w-0 flex-1 flex-col">
+            {moved.map(note => (
+              <span key={note}>{note}</span>
+            ))}
+          </span>
+          {adopt && (
             <Button onClick={adoptMovedReviewTarget} size="xs" variant="ghost">
-              {c.useNewBase}
+              {adopt.sha !== pin.base ? c.useNewBase : c.useNewTip}
             </Button>
           )}
         </div>

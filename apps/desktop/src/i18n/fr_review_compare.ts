@@ -25,8 +25,12 @@ export const frReviewCompare: ReviewCompareCopy = {
     'Des fichiers ont été modifiés hors de l’agent avant ce tour ; ces modifications ne sont pas affichées.',
   movedSameBase: (ref, target) => `${ref} pointe maintenant vers ${target} ; la base de comparaison ne change pas.`,
   movedNewBase: (ref, sha) => `${ref} a bougé ; sa base serait maintenant ${sha}. La base épinglée reste affichée.`,
+  baseMoved: (ref, sha) =>
+    `La base de fusion de cette branche avec ${ref} est maintenant ${sha}. La base épinglée reste affichée.`,
+  tipMoved: head => `HEAD est maintenant sur ${head}. L'extrémité épinglée reste affichée.`,
   refGone: ref => `${ref} ne se résout plus. La base épinglée reste affichée.`,
   useNewBase: 'Utiliser la nouvelle base',
+  useNewTip: 'Inclure les nouveaux commits',
   unavailable:
     'Cette plage n’est plus disponible : git a supprimé son instantané. Rien d’autre n’est affiché à sa place.',
   clear: 'Effacer la comparaison',

@@ -24,8 +24,12 @@ export const esReviewCompare: ReviewCompareCopy = {
   changedBeforeTurn: 'Se cambiaron archivos fuera del agente antes de este turno; esos cambios no se muestran.',
   movedSameBase: (ref, target) => `${ref} ahora apunta a ${target}; la base de comparación no cambia.`,
   movedNewBase: (ref, sha) => `${ref} se movió; su base sería ahora ${sha}. Se sigue mostrando la base fijada.`,
+  baseMoved: (ref, sha) =>
+    `La base de fusión de esta rama con ${ref} es ahora ${sha}. Se sigue mostrando la base fijada.`,
+  tipMoved: head => `HEAD avanzó a ${head}. Se sigue mostrando el extremo fijado.`,
   refGone: ref => `${ref} ya no se resuelve. Se sigue mostrando la base fijada.`,
   useNewBase: 'Usar la nueva base',
+  useNewTip: 'Incluir commits nuevos',
   unavailable: 'Este rango ya no está disponible: git eliminó su instantánea. No se muestra nada en su lugar.',
   clear: 'Quitar comparación',
   askReview: 'Pedir revisión al agente',

@@ -4,14 +4,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ClientSessionState } from '@/app/types'
 
 import {
+  $reviewFiles,
   $reviewOpen,
   $reviewScope,
   $reviewScopeCwd,
   adoptMovedReviewTarget,
   clearReviewPin,
+  pinnedReviewEnds,
   pinReviewRange,
   pinReviewTarget,
-  refreshReview
+  refreshReview,
+  selectReviewFile
 } from './review'
 import {
   $reviewPin,
@@ -149,8 +152,8 @@ describe('a chosen base', () => {
       resolveTarget: vi
         .fn()
         .mockResolvedValueOnce({ error: 'unknown' })
-        .mockResolvedValueOnce({ mode: 'mergeBase', ref: 'release/1.2', sha: tree(1), target: tree(2) })
-        .mockResolvedValue({ mode: 'mergeBase', ref: 'release/1.2', sha: tree(3), target: tree(4) })
+        .mockResolvedValueOnce({ head: tree(9), mode: 'mergeBase', ref: 'release/1.2', sha: tree(1), target: tree(2) })
+        .mockResolvedValue({ head: tree(9), mode: 'mergeBase', ref: 'release/1.2', sha: tree(3), target: tree(4) })
     })
 
     expect(await pinReviewTarget('nope', 'mergeBase')).toBe('unknown')
@@ -159,19 +162,55 @@ describe('a chosen base', () => {
 
     expect(await pinReviewTarget('release/1.2', 'mergeBase')).toBeNull()
     await flush()
-    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(1)}..HEAD`)
-    expect($reviewPinDrift.get()).toEqual({ gone: false, sha: tree(3), target: tree(4) })
-    expect($reviewPin.get()).toMatchObject({ base: tree(1), target: tree(2) })
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(1)}..${tree(9)}`)
+    expect($reviewPinDrift.get()).toEqual({ gone: false, head: tree(9), sha: tree(3), target: tree(4) })
+    expect($reviewPin.get()).toMatchObject({ base: tree(1), head: tree(9), target: tree(2) })
 
     adoptMovedReviewTarget()
     await flush()
-    expect($reviewPin.get()).toMatchObject({ base: tree(3), target: tree(4) })
-    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(3)}..HEAD`)
+    expect($reviewPin.get()).toMatchObject({ base: tree(3), head: tree(9), target: tree(4) })
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(3)}..${tree(9)}`)
+  })
+
+  it('names one tip for the list, a diff and the review request after HEAD moves, and discloses a new merge base with the ref unchanged', async () => {
+    // Pinned at HEAD=8 (base 1); then HEAD advances to 9 and a merge moves the merge base to 5,
+    // while release/1.2 itself still names commit 2.
+    const resolveTarget = vi
+      .fn()
+      .mockResolvedValueOnce({ head: tree(8), mode: 'mergeBase', ref: 'release/1.2', sha: tree(1), target: tree(2) })
+      .mockResolvedValue({ head: tree(9), mode: 'mergeBase', ref: 'release/1.2', sha: tree(5), target: tree(2) })
+    const review = stubReview({
+      list: vi.fn(async () => ({
+        base: tree(1),
+        files: [{ added: 1, path: 'a.py', removed: 0, staged: false, status: 'M' }]
+      })),
+      resolveTarget,
+      revParse: vi.fn(async () => tree(9))
+    })
+
+    expect(await pinReviewTarget('release/1.2', 'mergeBase')).toBeNull()
+    await flush()
+
+    const spec = `${tree(1)}..${tree(8)}`
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', spec)
+    await selectReviewFile($reviewFiles.get()[0]!)
+    expect(review.diff).toHaveBeenLastCalledWith('/repo', 'a.py', 'range', spec, false)
+    await expect(pinnedReviewEnds()).resolves.toMatchObject({ base: tree(1), head: tree(8) })
+    expect(review.revParse).not.toHaveBeenCalledWith('/repo', 'HEAD')
+
+    expect($reviewPinDrift.get()).toEqual({ gone: false, head: tree(9), sha: tree(5), target: tree(2) })
+    expect($reviewPin.get()).toMatchObject({ base: tree(1), head: tree(8), target: tree(2) })
+
+    adoptMovedReviewTarget()
+    await flush()
+    expect(review.list).toHaveBeenLastCalledWith('/repo', 'range', `${tree(5)}..${tree(9)}`)
+    await expect(pinnedReviewEnds()).resolves.toMatchObject({ base: tree(5), head: tree(9) })
+    expect($reviewPinDrift.get()).toBeNull()
   })
 
   it('never follows the pane to another repository', async () => {
     stubReview({
-      resolveTarget: vi.fn(async () => ({ mode: 'commit', ref: 'v1', sha: tree(1), target: tree(1) }))
+      resolveTarget: vi.fn(async () => ({ head: tree(2), mode: 'commit', ref: 'v1', sha: tree(1), target: tree(1) }))
     })
 
     await pinReviewTarget('v1', 'commit')

@@ -28,8 +28,14 @@ export interface ReviewCompareCopy {
   changedBeforeTurn: string
   movedSameBase: (ref: string, target: string) => string
   movedNewBase: (ref: string, sha: string) => string
+  /** The ref stayed put but this branch's merge base with it moved (HEAD merged or rebased). */
+  baseMoved: (ref: string, sha: string) => string
+  /** HEAD gained commits past the pinned tip; the comparison still ends at the pinned one. */
+  tipMoved: (head: string) => string
   refGone: (ref: string) => string
   useNewBase: string
+  /** Re-pin the same base up to the current HEAD. */
+  useNewTip: string
   unavailable: string
   clear: string
   askReview: string

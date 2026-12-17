@@ -469,6 +469,35 @@ async def test_agents_command_reports_active_agents_and_processes(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_live_turn_can_compress_before_the_route_catches_up_but_not_cross_new(tmp_path):
+    from gateway.session_ancillary import read
+    from gateway.session_authority import SessionAuthority
+
+    event = _make_event("/agents")
+    entry = SessionEntry(build_session_key(event.source), "original", datetime.now(), datetime.now())
+    runner = _make_runner(entry)
+    runner.session_store._entries = {entry.session_key: entry}
+    runner._running_agents[entry.session_key] = SimpleNamespace(
+        session_id="tip", get_activity_summary=lambda: {"current_tool": "read_file"},
+    )
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        runner.persistence = db
+        seed_session(db, "original", "telegram", end_reason="compression")
+        seed_session(db, "tip", "telegram", parent_session_id="original")
+        seed_session(db, "new", "telegram")
+        authority = SessionAuthority(runner, profile_id=str(tmp_path), instance_id="test", epoch=1, persistence=db)
+        actor = SimpleNamespace(profile_id=str(tmp_path), capabilities={"session:read"})
+        connection = SimpleNamespace(authority=authority, actor=actor)
+        for sid, visible in (("original", True), ("new", False)):
+            entry.session_id = sid
+            ref = authority._publish_route(event.source, sid, entry.session_key)
+            roster = await read(connection, ref, {"session_id": sid}, kind="subagents")
+            reply = await runner._handle_agents_command(event)
+            assert ("`read_file`" in reply) is visible
+            assert (roster.get("turn_activity", {}).get("current_tool") == "read_file") is visible
+
+
+@pytest.mark.asyncio
 async def test_agents_keeps_a_handed_off_process_through_compression_but_not_a_new_session(monkeypatch, tmp_path):
     from agent.subagents.registry import _active_subagents
     from terminal_backends.process_registry import ProcessRegistry, ProcessSession

@@ -649,22 +649,23 @@ class GatewayStatusCommandsMixin:
         from agent.subagents.background import live_gateway_delegations
         from agent.subagents.registry import live_workers
         from gateway.run import _AGENT_PENDING_SENTINEL
-        from gateway.session_ancillary import _compression_lineage
+        from gateway.session_ancillary import turn_lineage
         from gateway.session_detached import chat_running_key, detached_key
         from hermes_constants import hermes_home_key
         from persistence_assembly import Persistence
 
         route = self._session_key_for_source(source)
         entry = await self.async_session_store.lookup_by_session_key(route)
-        owners = frozenset()
+        target = entry.session_id if entry else None
         key = route
-        if entry and entry.session_id:
-            owners = frozenset({entry.session_id})
-            store = self.persistence
-            if isinstance(store, Persistence):
-                owners = await asyncio.to_thread(_compression_lineage, store, entry.session_id)
-            if not self._is_session_running(route):
-                key = await asyncio.to_thread(chat_running_key, self, route, entry)
+        if target and not self._is_session_running(route):
+            key = await asyncio.to_thread(chat_running_key, self, route, entry)
+        owners = frozenset({target}) if target else frozenset()
+        if target and isinstance(store := self.persistence, Persistence):
+            running = self._peek_session_state(key)
+            live_id = getattr(running.turn.agent, "session_id", None) if running else None
+            owners = await asyncio.to_thread(turn_lineage, store, target, live_id)
+        # The slot can change while reading the lineage. Only show the current occupant.
         state = self._peek_session_state(key)
         agent = state.turn.agent if state else None
         sid = _clean_str(getattr(agent, "session_id", None))

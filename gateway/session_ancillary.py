@@ -319,7 +319,11 @@ async def read(connection, ref, params, *, kind):
                     authority, live, ref, partial(_project_tail_path, authority, ref, params['subagent_id'], target))
                 return _read_tail_file(params['subagent_id'], path)
             lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
-            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
+            stored = None
+            if kind == 'subagents':
+                turn = _running_turn(authority, ref)
+                sid = getattr(turn.agent, 'session_id', None) if turn else None
+                stored = turn_lineage(getattr(authority, 'persistence', None), target, sid)
             return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
 
         return _while_live(authority, live, ref, run)
@@ -734,6 +738,16 @@ def _compression_lineage(db, session_id):
     return frozenset(found if isinstance(found, (list, tuple)) else ()) | ids
 
 
+def turn_lineage(db, target, live_id):
+    """The running agent can rotate before the gateway adopts its new ID at turn end."""
+    if target and isinstance(live_id, str) and live_id and live_id != target:
+        # Only a continuation of this exact route target, never a sibling or a /new session.
+        continued = _compression_lineage(db, live_id)
+        if target in continued:
+            return continued
+    return _compression_lineage(db, target)
+
+
 def _activity(agent):
     """Only the live tool identifier and epoch time. Descriptions may contain private input."""
     get_summary = getattr(agent, 'get_activity_summary', None)
@@ -746,17 +760,24 @@ def _activity(agent):
     }
 
 
+def _running_turn(authority, ref):
+    runner = getattr(authority, 'runner', None)
+    peek = getattr(runner, '_peek_session_state', None)
+    if not peek:
+        return None
+    route = authority.sessions[ref.session_id].route
+    state = peek(running_key(runner, route, ref.session_id))
+    return state.turn if state else None
+
+
 def _turn_activity(authority, ref, agent, stored):
     # A resident agent can outlive its turn. Require the same live slot, not just a cache hit.
     if agent is None or getattr(agent, 'session_id', None) not in (stored or {ref.session_id}):
         return None
-    runner = authority.runner
-    route = authority.sessions[ref.session_id].route
-    peek = getattr(runner, '_peek_session_state', None)
-    state = peek(running_key(runner, route, ref.session_id)) if peek else None
-    if state is None or state.turn.agent is not agent:
+    turn = _running_turn(authority, ref)
+    if turn is None or turn.agent is not agent:
         return None
-    return {**_activity(agent), 'started_at': state.turn.started_ts}
+    return {**_activity(agent), 'started_at': turn.started_ts}
 
 
 def subagent_row(record):

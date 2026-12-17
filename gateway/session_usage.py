@@ -101,7 +101,7 @@ def account_plan_gauge() -> dict | None:
     return None
 
 
-def usage_stats(agent) -> dict:
+def usage_stats(agent, *, session_key: str = "") -> dict:
     """The frozen ``session.usage`` / ``session.stats`` dict; zeros before the first turn built an agent."""
     stats: dict = {key: int(getattr(agent, attr, 0) or 0) for key, attr in _COUNTERS}
     stats.update(_context(agent, getattr(agent, "context_compressor", None)))
@@ -115,8 +115,8 @@ def usage_stats(agent) -> dict:
             tps = _finite(sum(outputs[-n:]) / total) if total > 0 else None
     active = 0
     with contextlib.suppress(Exception):
-        from agent.subagents.background import active_count
-        active = active_count()
+        from agent.subagents.background import active_count_for_session
+        active = active_count_for_session(session_key=session_key, parent_session_id=getattr(agent, "session_id", ""))
     base = getattr(agent, TURN_BASE_ATTR, None)
     stats.update(avg_latency_s=avg_latency, tokens_per_s=tps,
                  last_turn_tokens=max(0, stats["output_tokens"] - base) if isinstance(base, int) else 0,
@@ -291,7 +291,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
     if agent is None:
         return
     with contextlib.suppress(Exception):
-        stats = usage_stats(agent)
+        stats = usage_stats(agent, session_key=getattr(turn._ctx, "session_key", ""))
         turn._publish_execution("session.usage", usage_frame(stats))
         if record:
             from gateway.session_results import execution_result
@@ -313,7 +313,8 @@ def idle_usage_publisher(owner, agent):
         from gateway.session_contract import SessionRef
         live = authority.sessions.get(session_id)
         if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
-            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+            frame = usage_frame(usage_stats(agent, session_key=live.route))
+            live.event_stream.publish(session_id, frame, event_type="session.usage")
     return publish
 
 
@@ -384,15 +385,15 @@ def snapshot_usage(authority, ref, agent) -> dict | None:
     session paints its own cache hit and ``t/s`` instead of the last-viewed session's. An agent that has
     called the model answers as its ``session.usage`` frames do; otherwise (no agent since a restart, or one
     not used yet) the stored row answers, with no ``t/s`` since latency is not stored."""
+    live = authority.sessions.get(ref.session_id)
     if agent is not None and getattr(agent, "session_api_calls", 0):
-        result = usage_stats(agent)
-        result["compression_count"] = carried_compression_count(authority.sessions.get(ref.session_id), agent)
+        result = usage_stats(agent, session_key=getattr(live, "route", ""))
+        result["compression_count"] = carried_compression_count(live, agent)
         return tui_usage(result)
     from gateway.session_persistence import authority_persistence
     row = authority_persistence(authority).sessions.get(ref.session_id)
     if row is None:
         return None
-    live = authority.sessions.get(ref.session_id)
     stats = {**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
              "compression_count": carried_compression_count(live, agent)}
     # The stored row has no allowance, but this process may already know one: the session's own reply
@@ -451,7 +452,8 @@ async def stats(connection, ref, params):
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
     live = connection.authority.sessions.get(ref.session_id)
-    result = usage_stats(agent) | await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent)
+    result = usage_stats(agent, session_key=getattr(live, "route", ""))
+    result.update(await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent))
     result["compression_count"] = carried_compression_count(live, agent)
     if agent is None:
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)

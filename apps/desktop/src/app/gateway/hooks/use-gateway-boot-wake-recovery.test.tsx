@@ -1103,9 +1103,7 @@ describe('useGatewayBoot tab-wake recovery', () => {
 
     // When an OAuth remote requires interactive sign-in, recoverCronAuth surfaces sign-in and returns false.
     cached = { ...cached, authMode: 'oauth' }
-    desktop.getGatewayWsUrl.mockRejectedValueOnce(
-      Object.assign(new Error('Sign in again'), { needsOauthLogin: true })
-    )
+    desktop.getGatewayWsUrl.mockRejectedValueOnce(Object.assign(new Error('Sign in again'), { needsOauthLogin: true }))
     let oauthReady = true
     await act(async () => {
       const recovery = recoverCronAuth()

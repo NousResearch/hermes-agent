@@ -514,7 +514,7 @@ google = [
   # Required by the google-workspace skill (Gmail, Calendar, Drive, Contacts,
   # Sheets, Docs). Declared here so PM environments and independent
   # packagers can include them without mutating an application's runtime.
-  "google-api-python-client==2.201.0",
+  "google-api-python-client==2.204.1",
   "google-auth==2.62.0",
   "google-auth-oauthlib==1.5.0",
   "google-auth-httplib2==0.4.4",

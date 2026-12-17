@@ -313,6 +313,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
         # messaging gateway and a TUI in one process would otherwise clobber each other.
         self._tui_message_injector: tuple[object, Callable] | None = None
         self._context_engine = None  # Set by a plugin via register_context_engine()
+        self._late_context_engine: tuple[str, object] | None = None  # (plugin name, engine) a load-timed-out plugin registered late
         # Manager-local registries keyed by name (see the matching ``PluginContext.register_*``):
         # plugins, hooks, middleware, CLI + slash commands, prompt sections, skills (qualified name ->
         # metadata), portable MCP servers, auxiliary tasks, approval transports, Slack action handlers
@@ -1518,6 +1519,16 @@ def _ensure_plugins_discovered(force: bool = False) -> PluginManager:
 def get_plugin_context_engine():
     """Return the plugin-registered context engine, or None."""
     return _ensure_plugins_discovered()._context_engine
+
+
+def late_plugin_context_engine(name: str):
+    """The context engine a plugin registered AFTER its load timed out, when it is the engine ``name`` asks
+    for; None otherwise. Only ``agent.agent_init._select_context_engine`` consumes it: that plugin's hooks,
+    tools and commands are not loaded, so nothing else may adopt the engine."""
+    held = _ensure_plugins_discovered()._late_context_engine
+    if held is None or held[1].name != name:
+        return None
+    return held[1]
 
 
 def get_plugin_command_handler(name: str) -> Optional[Callable]:

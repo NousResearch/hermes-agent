@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-
+from agent.context_engine import ContextEngine
 from hermes_cli import plugins_load_guard
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest
 from hermes_cli.plugins_idle_tasks import registered_idle_tasks, run_plugin_idle_tasks
@@ -83,3 +83,45 @@ def test_registrars_a_mixin_contributes_are_guarded_too():
     assert (live.register_probe("a"), live.register_own("b")) == ("a", "b")
     assert (abandoned.register_probe("c"), abandoned.register_own("d")) == (None, None)
     assert calls == ["a", "b"]
+
+
+class _LateEngine(ContextEngine):
+    @property
+    def name(self) -> str:
+        return "late"
+
+    def update_from_response(self, usage):
+        pass
+
+    def should_compress(self, prompt_tokens=None):
+        return False
+
+    def compress(self, messages, current_tokens=None, focus_topic=None, force=False, memory_context=""):
+        return messages
+
+
+def test_a_late_context_engine_is_held_beside_the_registry(home, monkeypatch):
+    from hermes_cli import plugins
+
+    manager, ctx = _abandoned()
+    engine = _LateEngine()
+    monkeypatch.setattr(plugins, "_ensure_plugins_discovered", lambda: manager)
+
+    assert ctx.register_context_engine(engine) is None
+
+    assert manager._context_engine is None  # the swept registry stays swept
+    assert manager._ownership_ledger == {}
+    assert plugins.get_plugin_context_engine() is None
+    assert plugins.late_plugin_context_engine("late") is engine
+    assert plugins.late_plugin_context_engine("other") is None
+
+
+def test_only_one_late_context_engine_is_held_and_only_an_engine_is(home):
+    manager, ctx = _abandoned()
+    first, second = _LateEngine(), _LateEngine()
+
+    assert ctx.register_context_engine("not an engine") is None
+    assert manager._late_context_engine is None
+    assert ctx.register_context_engine(first) is None
+    assert ctx.register_context_engine(second) is None
+    assert manager._late_context_engine == ("late", first)

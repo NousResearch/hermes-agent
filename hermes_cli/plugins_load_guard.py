@@ -21,9 +21,11 @@ def _ignore_after_abandoned_load(method):
     @wraps(method)
     def wrapped(self, *args, **kwargs):
         if getattr(self, "_load_abandoned", False):
+            keep = getattr(self, "_keep_late_context_engine", None)
+            held = method.__name__ == "register_context_engine" and callable(keep) and keep(args, kwargs)
             logger.warning(
-                "Plugin '%s' called %s() after its load timed out; ignored", self.manifest.name,
-                method.__name__,
+                "Plugin '%s' called %s() after its load timed out; %s", self.manifest.name,
+                method.__name__, "its context engine is held for agents that configure it" if held else "ignored",
             )
             return None
         return method(self, *args, **kwargs)

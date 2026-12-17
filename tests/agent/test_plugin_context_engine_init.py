@@ -67,6 +67,36 @@ def test_plugin_engine_gets_context_length_on_init():
     assert engine.threshold_tokens == int(204_800 * engine.threshold_percent)
 
 
+def test_engine_whose_plugin_load_timed_out_is_still_selected():
+    """A plugin that finished register() after its load deadline: the engine it registered late is
+    selected for agents that configure it, instead of the built-in compressor."""
+    engine = _StubEngine()
+    cfg = {"context": {"engine": "stub"}, "agent": {}}
+
+    with (
+        patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg),
+        patch("plugins.context_engine.load_context_engine", return_value=None),
+        patch("hermes_cli.plugins.get_plugin_context_engine", return_value=None),
+        patch("hermes_cli.plugins.late_plugin_context_engine", return_value=engine),
+        patch("agent.model_metadata.get_model_context_length", return_value=204_800),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
+        patch("agent.process_bootstrap.OpenAI"),
+    ):
+        from run_agent import AIAgent
+
+        agent = AIAgent(
+            api_key="test-key-1234567890",
+            base_url="https://openrouter.ai/api/v1",
+            quiet_mode=True,
+            skip_context_files=True,
+            skip_memory=True,
+        )
+
+    assert isinstance(agent.context_compressor, _StubEngine)
+    assert agent.context_compressor is not engine  # each agent gets its own clone
+
+
 def test_active_context_engine_tools_survive_explicit_platform_toolsets():
     """LCM-style recovery tools must survive saved `hermes tools` lists."""
     engine = _ToolEngine()

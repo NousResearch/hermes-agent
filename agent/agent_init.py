@@ -1709,8 +1709,18 @@ def _select_context_engine(_agent_cfg):
 
     if _selected_engine is None:
         try:
-            from hermes_cli.plugins import get_plugin_context_engine
+            from hermes_cli.plugins import get_plugin_context_engine, late_plugin_context_engine
+
             _candidate = get_plugin_context_engine()
+            if _candidate is None:
+                # The plugin's load timed out and its register() finished late: the engine is usable alone.
+                _candidate = late_plugin_context_engine(_engine_name)
+                if _candidate is not None:
+                    _ra().logger.warning(
+                        "Context engine '%s' is served by a plugin whose load timed out "
+                        "(plugins.load_timeout_seconds); the plugin's hooks and tools are not loaded.",
+                        _engine_name,
+                    )
         except Exception:
             _candidate = None
         if _candidate is not None and _candidate.name == _engine_name:

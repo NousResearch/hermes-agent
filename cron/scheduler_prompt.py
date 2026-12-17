@@ -91,6 +91,16 @@ def _job_doc_header(job_name: str, job_id: str, now_iso: str, mode: str) -> str:
     )
 
 
+_FAILED_TITLE_SUFFIX = " (FAILED)"  # scheduler.py's title for a failed agent run
+
+
+def _is_failed_run_document(archive: str) -> bool:
+    """A FAILED agent run's document: the writer stamps the title but no response, so its whole body is the
+    prompt plus the failure's traceback — never an answer to re-inject as self-continuity."""
+    title = archive.partition("\n")[0]
+    return title.startswith("# Cron Job: ") and title.endswith(_FAILED_TITLE_SUFFIX)
+
+
 def _archive_answer(archive: str) -> str | None:
     """The reusable answer of a stored run, using its length frame when available.
 
@@ -109,6 +119,8 @@ def _archive_answer(archive: str) -> str | None:
     """
     # New writers stamp the prompt length outside user-owned text. Jump past
     # that prompt instead of searching its quoted markers for a response frame.
+    if _is_failed_run_document(archive):
+        return None
     prompt_frame = _PROMPT_FRAME_RE.search(archive)
     if (prompt_frame is not None
             and archive.find(_PROMPT_HEADING) == prompt_frame.end() - len(_PROMPT_HEADING)):

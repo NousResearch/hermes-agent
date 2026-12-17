@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
 import { getSession } from '@/hermes'
 import { browserDraftOwnerFromHash } from '@/lib/browser-session-url'
-import { announceNewSessionDraftKey } from '@/store/composer'
+import { announceNewSessionDraftKey, freshDraftScope } from '@/store/composer'
 import {
   type FocusedChat,
   focusedChatRow,
@@ -192,6 +192,7 @@ function restoreRememberedSession(
   // a fetch failure keeps the remembered value for the next launch.
   // The route is `/` here, so only a departure from now on may cancel this restore.
   leftNewChatRef.current = false
+  const startingFreshDraftKey = freshDraftScope()
   void resolveRememberedSessionId(last, getSession)
     .then(remembered => {
       if (!remembered || !sessionBelongsToProfile(sessions, remembered, activeProfile)) {
@@ -200,20 +201,21 @@ function restoreRememberedSession(
         return
       }
 
-      // Do not hijack if the user started creating a session or navigated
-      // away from `/` while the remembered-session lookup was in flight. The
-      // live hash also catches a route change this hook has not rendered yet.
+      // Do not hijack if the user started creating a session, rotated the
+      // fresh draft lifecycle, or navigated away from `/` while the
+      // remembered-session lookup was in flight.
       if (
         userInput.acted ||
         creatingSessionRef?.current ||
         leftNewChatRef.current ||
+        freshDraftScope() !== startingFreshDraftKey ||
         liveRoutePath() !== NEW_CHAT_ROUTE
       ) {
         return
       }
 
       repairOwnerHintsForRestore(sessions, remembered)
-      announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions))
+      announceNewSessionDraftKey(resolveComposerSessionKey(remembered, sessions), startingFreshDraftKey)
       setRememberedSessionId(remembered, activeProfile)
       navigate(sessionRoute(remembered), { replace: true })
     })

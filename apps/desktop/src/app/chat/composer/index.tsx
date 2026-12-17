@@ -6,6 +6,7 @@ import {
   type KeyboardEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef
 } from 'react'
@@ -81,6 +82,7 @@ import { useComposerDrop } from './hooks/use-composer-drop'
 import { useComposerEscCancel } from './hooks/use-composer-esc-cancel'
 import { useComposerImageRequests } from './hooks/use-composer-image-requests'
 import { useComposerMetrics } from './hooks/use-composer-metrics'
+import { useComposerPastedTextRequests } from './hooks/use-composer-pasted-text-requests'
 import { useComposerPlaceholder } from './hooks/use-composer-placeholder'
 import { useComposerPopout } from './hooks/use-composer-popout'
 import { useComposerQueue } from './hooks/use-composer-queue'
@@ -563,8 +565,10 @@ export function ChatBar({
   // and threads it in so the draft↔queue coupling is an explicit dep, not a tangle.
   const {
     activeQueueSessionKeyRef,
+    appendExternalText,
     attachEditor,
     clearDraft,
+    draftGenerationRef,
     draftScopeRef,
     draftRef,
     editorRef,
@@ -594,7 +598,50 @@ export function ChatBar({
     syncDraftFromEditor
   })
 
+  const mountedRef = useRef(true)
+  useLayoutEffect(() => {
+    mountedRef.current = true
+
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const flushRafRef = useRef<number | undefined>(undefined)
+
+  const cancelScheduledFlush = useCallback(() => {
+    if (flushRafRef.current !== undefined) {
+      window.cancelAnimationFrame(flushRafRef.current)
+      flushRafRef.current = undefined
+    }
+  }, [])
+
+  useEffect(() => cancelScheduledFlush, [cancelScheduledFlush])
+
+  const bindEditor = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (editorRef.current && editorRef.current !== node) {
+        cancelScheduledFlush()
+      }
+
+      attachEditor(node)
+    },
+    [attachEditor, cancelScheduledFlush, editorRef]
+  )
+
   useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
+  useComposerPastedTextRequests(
+    scope.target,
+    onAttachPastedText,
+    activeQueueSessionKey,
+    inputDisabled,
+    draftGenerationRef,
+    text => {
+      cancelScheduledFlush()
+      syncDraftFromEditor()
+      appendExternalText(pathifyRefs(linkifyUrls(text)), 'inline')
+    }
+  )
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -788,13 +835,8 @@ export function ChatBar({
   // contentEditable DOM is the source of truth (submit + the compositionend /
   // keydown paths re-read it synchronously), so collapsing the input/paste
   // flushes to one per paint is lossless.
-  const flushRafRef = useRef<number | undefined>(undefined)
-
   const flushEditorToDraft = (editor: HTMLDivElement, typing = false) => {
-    if (flushRafRef.current !== undefined) {
-      window.cancelAnimationFrame(flushRafRef.current)
-      flushRafRef.current = undefined
-    }
+    cancelScheduledFlush()
 
     syncDraftFromEditor(typing, editor)
 
@@ -811,18 +853,14 @@ export function ChatBar({
 
     flushRafRef.current = window.requestAnimationFrame(() => {
       flushRafRef.current = undefined
+
+      if (editor !== editorRef.current) {
+        return
+      }
+
       flushEditorToDraft(editor, true)
     })
   }
-
-  useEffect(
-    () => () => {
-      if (flushRafRef.current !== undefined) {
-        window.cancelAnimationFrame(flushRafRef.current)
-      }
-    },
-    []
-  )
 
   const handleEditorInput = (event: FormEvent<HTMLDivElement>) => {
     // During IME composition the DOM contains uncommitted preedit text
@@ -964,23 +1002,38 @@ export function ChatBar({
     // error toast rather than flooding the editor.
     if (onAttachPastedText && shouldConvertPasteToAttachment(pastedText)) {
       const editor = event.currentTarget
-      const pastedSessionKey = activeQueueSessionKeyRef.current
+      const pastedGeneration = draftGenerationRef.current
+      const isCurrent = () => mountedRef.current && draftGenerationRef.current === pastedGeneration
 
-      void Promise.resolve(onAttachPastedText(pastedText)).then(attached => {
-        if (attached) {
-          triggerHaptic('selection')
+      void Promise.resolve()
+        .then(() => onAttachPastedText(pastedText, isCurrent))
+        .catch(() => false)
+        .then(attached => {
+          if (!isCurrent()) {
+            return
+          }
 
-          return
-        }
+          if (attached) {
+            triggerHaptic('selection')
 
-        if (!editor.isConnected || activeQueueSessionKeyRef.current !== pastedSessionKey) {
-          return
-        }
+            return
+          }
 
-        recordUndoPoint()
-        insertComposerContentsAtCaret(editor, pathifyRefs(linkifyUrls(pastedText)), openDirectiveScope(editor))
-        scheduleFlushEditorToDraft(editor)
-      })
+          const formatted = pathifyRefs(linkifyUrls(pastedText))
+          const targetEditor = editor.isConnected ? editor : editorRef.current
+
+          if (targetEditor?.isConnected) {
+            recordUndoPoint()
+            insertComposerContentsAtCaret(targetEditor, formatted, openDirectiveScope(targetEditor))
+            scheduleFlushEditorToDraft(targetEditor)
+
+            return
+          }
+
+          cancelScheduledFlush()
+          syncDraftFromEditor()
+          appendExternalText(formatted, 'inline')
+        })
 
       return
     }
@@ -1560,7 +1613,7 @@ export function ChatBar({
         onKeyUp={handleEditorKeyUp}
         onMouseUp={refreshTrigger}
         onPaste={handlePaste}
-        ref={attachEditor}
+        ref={bindEditor}
         role="textbox"
         suppressContentEditableWarning
       />

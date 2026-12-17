@@ -1,3 +1,4 @@
+import { freshDraftScope } from '@/store/composer'
 import type { AgentProfileRoute } from '@/store/profile'
 import {
   setActiveSessionId,
@@ -23,6 +24,7 @@ export interface HeldCreatedViewGuard {
   getRouteToken: () => string
   selectedStoredSessionIdRef: { current: null | string }
   pendingCreatedStoredSessionIdRef: { current: null | string }
+  startingFreshDraftKey?: string
 }
 
 /** Hand a submit the created chat's view publication to run once its prompt is on the wire. The
@@ -36,6 +38,7 @@ export function holdCreatedSessionView(
   guard: HeldCreatedViewGuard
 ): void {
   const heldRouteToken = guard.getRouteToken()
+  const heldFreshDraftKey = guard.startingFreshDraftKey ?? freshDraftScope()
 
   const abandon = () => {
     if (view.stored && guard.pendingCreatedStoredSessionIdRef.current === view.stored) {
@@ -51,8 +54,12 @@ export function holdCreatedSessionView(
     return token === heldRouteToken || (view.stored !== null && routeTargetFromToken(token) === view.stored)
   }
 
+  const freshDraftStillOurs = () =>
+    freshDraftScope() === heldFreshDraftKey ||
+    (view.stored !== null && routeTargetFromToken(guard.getRouteToken()) === view.stored)
+
   hold(() => {
-    if (!routeStillOurs() || guard.selectedStoredSessionIdRef.current !== view.stored) {
+    if (!routeStillOurs() || guard.selectedStoredSessionIdRef.current !== view.stored || !freshDraftStillOurs()) {
       abandon()
 
       return false
@@ -64,11 +71,41 @@ export function holdCreatedSessionView(
   }, abandon)
 }
 
+export function deliverCreatedSessionView(
+  view: CreatedSessionView,
+  yoloArmed: boolean,
+  guard: HeldCreatedViewGuard
+): void {
+  if (yoloArmed || !view.createOverrides?.holdViewPublish) {
+    publishCreatedSessionView(view)
+  } else {
+    holdCreatedSessionView(view, view.createOverrides.holdViewPublish, guard)
+  }
+}
+
+export function retryPendingCreatedNavigation(
+  storedId: string,
+  originFreshKey: string,
+  navigate: SessionActionsOptions['navigate'],
+  releaseGuard: () => void
+): void {
+  if (freshDraftScope() === originFreshKey) {
+    try {
+      void navigate(sessionRoute(storedId), { replace: true })
+    } catch {
+      // Ignore — release below still unblocks recovery.
+    }
+  }
+
+  releaseGuard()
+}
+
 export interface CreatedSessionView {
   created: SessionCreateResponse
   stored: null | string
   capturedRoute: AgentProfileRoute | null
   capturedProfile: string | undefined
+  originFreshDraftKey?: string
   runtimeStartedAt: number
   createOverrides?: SessionCreateOverrides
   navigate: SessionActionsOptions['navigate']
@@ -80,12 +117,12 @@ export interface CreatedSessionView {
  *  runtime. A submit holds this until its prompt is on the wire (holdViewPublish): published first,
  *  the new chat's render and mount-effect RPCs ran ahead of prompt.submit. */
 export function publishCreatedSessionView(view: CreatedSessionView): void {
-  const { created, stored, capturedRoute, createOverrides, runtimeStartedAt } = view
+  const { created, stored, capturedRoute, createOverrides, originFreshDraftKey, runtimeStartedAt } = view
 
   createOverrides?.onRuntimeCreated?.(created.session_id, stored)
 
   if (stored) {
-    adoptNewSessionDraft(stored)
+    adoptNewSessionDraft(stored, originFreshDraftKey)
     createOverrides?.onComposerScopeAssigned?.(stored)
 
     try {

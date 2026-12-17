@@ -293,6 +293,10 @@ export const rotateFreshDraftKey = (): string => {
   const key = createFreshDraftKey()
   $freshDraftKey.set(key)
   persistString(FRESH_DRAFT_STORAGE_KEY, key)
+  // Starting a fresh chat abandons any pending fresh-to-stored handoff from
+  // the outgoing fresh lifecycle so a remounted new chat cannot leak its
+  // draft, queued prompts, or pending paste into that earlier stored session.
+  announceNewSessionDraftKey(null)
 
   return key
 }
@@ -636,30 +640,56 @@ export function migrateSessionDraft(fromKey: string | null | undefined, toKey: s
  * sidebar click keeps per-scope drafts where they were typed.
  */
 let announcedNewSessionDraftKey: string | null = null
+let announcedNewSessionDraftFromKey: string | null = null
 
-export function announceNewSessionDraftKey(toKey: string | null | undefined): void {
-  announcedNewSessionDraftKey = toKey?.trim() || null
+export function announceNewSessionDraftKey(toKey: string | null | undefined, fromScope?: string | null): void {
+  const normalized = toKey?.trim() || null
+  announcedNewSessionDraftKey = normalized
+  announcedNewSessionDraftFromKey = normalized ? fromScope?.trim() || freshDraftScope() : null
 }
+
+const announcementMatchesActiveFreshScope = (): boolean =>
+  !!announcedNewSessionDraftKey &&
+  (!announcedNewSessionDraftFromKey || announcedNewSessionDraftFromKey === freshDraftScope())
 
 /** Whether the pending announcement names `toKey` (does not consume it). */
 export const newSessionDraftAnnouncedFor = (toKey: string | null | undefined): boolean =>
-  !!announcedNewSessionDraftKey && announcedNewSessionDraftKey === toKey?.trim()
+  announcementMatchesActiveFreshScope() && announcedNewSessionDraftKey === toKey?.trim()
 
 /** The session a fresh chat's draft is waiting to be adopted by, if any. */
-export const pendingNewSessionDraftKey = (): string | null => announcedNewSessionDraftKey
+export const pendingNewSessionDraftKey = (): string | null =>
+  announcementMatchesActiveFreshScope() ? announcedNewSessionDraftKey : null
 
-/** Consume the announcement; move the `__new__` draft when it names `toKey`.
- *  True when the announcement named `toKey` (the caller hands the rest of the
+/** Consume the announcement; move the `__new__` draft when it names `toKey`
+ *  and originates from the matching fresh lifecycle. True when the
+ *  announcement matched `toKey` (the caller hands the rest of the
  *  pre-session chat over), even if there was no draft text to move. */
-export function adoptNewSessionDraft(toKey: string | null | undefined): boolean {
+export function adoptNewSessionDraft(toKey: string | null | undefined, fromScope?: string | null): boolean {
   const announced = announcedNewSessionDraftKey
-  announcedNewSessionDraftKey = null
+  const announcedFrom = announcedNewSessionDraftFromKey
+  const normalizedTo = toKey?.trim() || null
 
-  if (!announced || announced !== toKey?.trim()) {
+  if (!normalizedTo) {
+    announcedNewSessionDraftKey = null
+    announcedNewSessionDraftFromKey = null
+
     return false
   }
 
-  migrateSessionDraft(null, toKey)
+  const sourceScope = fromScope?.trim() || freshDraftScope()
+
+  if (announcedFrom && sourceScope !== announcedFrom) {
+    return false
+  }
+
+  announcedNewSessionDraftKey = null
+  announcedNewSessionDraftFromKey = null
+
+  if (!announced || announced !== normalizedTo) {
+    return false
+  }
+
+  migrateSessionDraft(sourceScope, normalizedTo)
 
   return true
 }

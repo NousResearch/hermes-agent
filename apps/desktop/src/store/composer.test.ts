@@ -7,7 +7,9 @@ import {
   $voiceConversationStartRequest,
   addComposerAttachment,
   adoptGoneSessionDraft,
+  adoptNewSessionDraft,
   announceGoneSessionDraft,
+  announceNewSessionDraftKey,
   clearComposerTerminalSelections,
   clearSessionDraft,
   type ComposerAttachment,
@@ -16,9 +18,12 @@ import {
   freezeComposerTransportPayload,
   mainComposerScope,
   migrateSessionDraft,
+  newSessionDraftAnnouncedFor,
+  pendingNewSessionDraftKey,
   removeComposerAttachment,
   requestVoiceConversationStart,
   revokeAttachmentPreviewUrls,
+  rotateFreshDraftKey,
   SESSION_DRAFTS_STORAGE_KEY,
   setComposerTerminalSelection,
   stashSessionDraft,
@@ -451,5 +456,75 @@ describe('freezeComposerTransportPayload', () => {
     expect(frozen.transportText).toContain('selected terminal lines')
     expect(frozen.displayText).toBe('look at @terminal:`zsh:23-58`')
     expect(freezeComposerTransportPayload(frozen.transportText).transportText).toBe(frozen.transportText)
+  })
+})
+
+describe('new-session draft handoff announcements', () => {
+  const keysToClear: string[] = []
+
+  afterEach(() => {
+    adoptNewSessionDraft(null)
+    clearSessionDraft(null)
+    clearSessionDraft('stored-1')
+
+    while (keysToClear.length > 0) {
+      clearSessionDraft(keysToClear.pop())
+    }
+
+    rotateFreshDraftKey()
+  })
+
+  it('clears a pending announcement when rotateFreshDraftKey starts a new fresh lifecycle', () => {
+    const freshA = rotateFreshDraftKey()
+    keysToClear.push(freshA)
+    announceNewSessionDraftKey('stored-1')
+
+    expect(newSessionDraftAnnouncedFor('stored-1')).toBe(true)
+    expect(pendingNewSessionDraftKey()).toBe('stored-1')
+
+    const freshB = rotateFreshDraftKey()
+    keysToClear.push(freshB)
+    stashSessionDraft(freshB, 'private draft in B', [])
+
+    expect(newSessionDraftAnnouncedFor('stored-1')).toBe(false)
+    expect(pendingNewSessionDraftKey()).toBeNull()
+    expect(adoptNewSessionDraft('stored-1', freshB)).toBe(false)
+    expect(takeSessionDraft('stored-1').text).toBe('')
+    expect(takeSessionDraft(freshB).text).toBe('private draft in B')
+  })
+
+  it('rejects adoption from a mismatched fresh lifecycle key without losing the originating draft', () => {
+    const freshA = rotateFreshDraftKey()
+    keysToClear.push(freshA)
+    stashSessionDraft(freshA, 'draft in A', [])
+    announceNewSessionDraftKey('stored-1')
+
+    const otherFreshKey = '__new__:other-fresh-chat'
+    keysToClear.push(otherFreshKey)
+    stashSessionDraft(otherFreshKey, 'draft in B', [])
+
+    expect(adoptNewSessionDraft('stored-1', otherFreshKey)).toBe(false)
+    expect(takeSessionDraft('stored-1').text).toBe('')
+    expect(takeSessionDraft(otherFreshKey).text).toBe('draft in B')
+
+    expect(adoptNewSessionDraft('stored-1', freshA)).toBe(true)
+    expect(takeSessionDraft('stored-1').text).toBe('draft in A')
+  })
+
+  it('keeps a delayed announcement bound to its explicit originating fresh key after rotation', () => {
+    const freshA = rotateFreshDraftKey()
+    keysToClear.push(freshA)
+    const freshB = rotateFreshDraftKey()
+    keysToClear.push(freshB)
+    stashSessionDraft(freshB, 'private draft in B', [])
+
+    // Delayed caller resolves after fresh B rotated and passes A's captured key.
+    announceNewSessionDraftKey('stored-1', freshA)
+
+    expect(newSessionDraftAnnouncedFor('stored-1')).toBe(false)
+    expect(pendingNewSessionDraftKey()).toBeNull()
+    expect(adoptNewSessionDraft('stored-1', freshB)).toBe(false)
+    expect(takeSessionDraft('stored-1').text).toBe('')
+    expect(takeSessionDraft(freshB).text).toBe('private draft in B')
   })
 })

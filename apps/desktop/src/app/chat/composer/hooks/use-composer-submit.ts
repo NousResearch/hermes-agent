@@ -12,6 +12,7 @@ import type { BusyInputMode } from '@/store/busy-input-mode'
 import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
+  draftKey,
   freezeComposerTransportPayload,
   isFreshDraftScope,
   takeSessionDraft
@@ -171,13 +172,15 @@ export function useComposerSubmit({
     onRejected?: (scope: string | null, submissionId: string) => void
   ) => {
     // A fresh chat's composer is keyed by its per-lifecycle fresh-draft key
-    // (`__new__:<uuid>`), but the submit contract spells "no session yet" as
-    // null: the create handoff below and the composer drift prong both key off
-    // it, and draftKey(null) resolves to that same fresh bucket.
+    // (`__new__:<uuid>`), so keep `submittedScope = null` for the submit
+    // contract while preserving the concrete originating fresh bucket for
+    // outbox journaling, retry tracking, and rejection restoration (`fresh B`
+    // must never receive `fresh A`'s rejected draft).
     const submittedScope =
       target?.storedSessionId ?? (isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current)
+    const originDraftScope = target?.storedSessionId ?? draftKey(draftScopeRef.current)
 
-    let restoreScope = submittedScope
+    let restoreScope: string | null = originDraftScope
     const submittedAttachments = attachments ?? []
 
     let outgoing: OutgoingSend | undefined
@@ -204,14 +207,14 @@ export function useComposerSubmit({
     // chain must not take the words with it (see composer-outbox).
     outgoing = displayKind
       ? undefined
-      : journalOutgoingSend(submittedScope, draftRetry(submissionId, text, submittedAttachments))
+      : journalOutgoingSend(originDraftScope, draftRetry(submissionId, text, submittedAttachments))
 
     const restore = () => {
       stashAt(restoreScope, text, submittedAttachments)
       // Restored with its identity: Enter on this exact draft retries the same send.
       rememberDraftRetry?.(restoreScope, draftRetry(submissionId, text, submittedAttachments))
 
-      if ((isFreshDraftScope(draftScopeRef.current) ? null : draftScopeRef.current) === restoreScope) {
+      if (draftKey(draftScopeRef.current) === draftKey(restoreScope)) {
         loadIntoComposer(text, submittedAttachments)
       }
     }
@@ -241,10 +244,10 @@ export function useComposerSubmit({
       .then(accepted => {
         if (accepted === false) {
           rejected()
-        } else if (stashStillHoldsSent(submittedScope, text, submittedAttachments)) {
+        } else if (stashStillHoldsSent(originDraftScope, text, submittedAttachments)) {
           // Through the composer's own save, so a next message the user types
           // into this emptied draft counts as unsaved and is saved again.
-          stashAt(submittedScope, '', [])
+          stashAt(originDraftScope, '', [])
         }
       })
       .catch(rejected)

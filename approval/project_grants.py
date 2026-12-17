@@ -14,8 +14,8 @@ project the command runs in:
 * A grant is bound to the profile home that made it, the canonical root path, and the root
   directory's device/inode, so a sibling repository, a nested repository, a folder linked in from
   elsewhere (it resolves to its own real path) and another profile never inherit it. The
-  device/inode pair also catches a project moved or replaced by a different folder, but a folder
-  deleted and recreated at the same path can reuse the inode; revoke grants when retiring a project.
+  work tree and its Git marker must both retain their filesystem identity and creation time.
+  If the filesystem cannot establish these, the project option is unavailable.
 * Every check re-reads the active project; nothing is cached across commands.
 
 Grants live in ``<HERMES_HOME>/approvals/project_grants.json``. ``hermes approvals project``
@@ -28,7 +28,10 @@ from __future__ import annotations
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+import hashlib
 import logging
+import struct
+import sys
 import os
 from pathlib import Path
 import threading
@@ -42,7 +45,8 @@ logger = logging.getLogger(__name__)
 _COMMAND_WORKSPACE: ContextVar[str] = ContextVar("hermes_approval_command_workspace", default="")
 
 _STORE_LOCK = threading.Lock()
-_STORE_VERSION = 1
+_STORE_VERSION = 2
+_WRITE_HOLDER = threading.local()
 
 
 @dataclass(frozen=True)
@@ -52,11 +56,13 @@ class ProjectIdentity:
     root: str      # realpath of the git work-tree root
     device: int
     inode: int
+    generation: str
     profile: str   # hermes_home_key() of the profile that runs the command
 
     def matches(self, record: dict) -> bool:
         return (record.get("root") == self.root and record.get("device") == self.device
-                and record.get("inode") == self.inode and record.get("profile") == self.profile)
+                and record.get("inode") == self.inode and record.get("profile") == self.profile
+                and record.get("generation") == self.generation)
 
 
 def project_scope_enabled() -> bool:
@@ -84,6 +90,45 @@ def _work_tree_root(start: Path) -> Path | None:
     return None
 
 
+def _created_ns(path: Path, st: os.stat_result) -> int | None:
+    """Creation time survives directory edits, unlike ctime. Never trust a recycled inode alone."""
+    if sys.platform != "linux":
+        return getattr(st, "st_birthtime_ns", None)
+    import ctypes
+    # Linux exposes birth time through statx, not Python's stat_result. Offsets are fixed
+    # by linux/stat.h: stx_mask at 0, stx_ino at 0x20, stx_btime at 0x50.
+    try:
+        statx = ctypes.CDLL(None).statx
+    except AttributeError:
+        return None
+    buf = ctypes.create_string_buffer(256)
+    if statx(-100, os.fsencode(path), 0x100, 0x800 | 0x100, buf) != 0:
+        return None
+    if not struct.unpack_from("=I", buf)[0] & 0x800 or struct.unpack_from("=Q", buf, 0x20)[0] != st.st_ino:
+        return None
+    seconds, nanos = struct.unpack_from("=qI", buf, 0x50)
+    return seconds * 1_000_000_000 + nanos
+
+
+def _generation(root: Path, st: os.stat_result) -> str | None:
+    marker = root / ".git"
+    if marker.is_symlink():
+        return None
+    git = marker.stat()
+    created, initialized = _created_ns(root, st), _created_ns(marker, git)
+    if not created or not initialized:
+        return None
+    # A linked worktree's .git file can be redirected without replacing the file itself.
+    pointer = b""
+    if marker.is_file():
+        with marker.open("rb") as handle:
+            pointer = handle.read(4097)
+        if not pointer.startswith(b"gitdir: ") or len(pointer) > 4096:
+            return None
+    identity = f"{created}:{git.st_dev}:{git.st_ino}:{initialized}:".encode()
+    return hashlib.sha256(identity + pointer).hexdigest()
+
+
 def active_project() -> ProjectIdentity | None:
     """The project the guarded command runs in, read from the filesystem now; None when the gate
     cannot name one (no local workspace in context, missing directory, or not in a work tree)."""
@@ -98,10 +143,14 @@ def active_project() -> ProjectIdentity | None:
         if root is None:
             return None
         st = root.stat()
+        generation = _generation(root, st)
+        if generation is None:
+            return None
     except OSError:
         return None
     from hermes_constants import hermes_home_key
-    return ProjectIdentity(root=str(root), device=st.st_dev, inode=st.st_ino, profile=hermes_home_key())
+    return ProjectIdentity(root=str(root), device=st.st_dev, inode=st.st_ino, profile=hermes_home_key(),
+                           generation=generation)
 
 
 def _store_path() -> Path:
@@ -115,6 +164,14 @@ def _read_grants() -> list[dict]:
     if not isinstance(grants, list):
         return []
     return [g for g in grants if isinstance(g, dict) and isinstance(g.get("pattern_key"), str)]
+
+
+def _write_lock():
+    """Serialize grant/revoke across the gateway and the separate approvals CLI."""
+    from hermes_cli.auth import _file_lock
+    path = _store_path().with_suffix(".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return _file_lock(path, _WRITE_HOLDER, 5.0, "Project approval store is busy")
 
 
 def _write_grants(grants: list[dict]) -> None:
@@ -140,14 +197,14 @@ def project_grant_covers(aliases: Iterable[str]) -> bool:
 def grant_project(project: ProjectIdentity, pattern_keys: list[str], *, source: str) -> None:
     """Record a human ``project`` answer for *pattern_keys* on *project* (the identity offered)."""
     now = time.time()
-    with _STORE_LOCK:
+    with _STORE_LOCK, _write_lock():
         grants = _read_grants()
         for key in pattern_keys:
             if any(project.matches(g) and g["pattern_key"] == key for g in grants):
                 continue
             grants.append({
                 "pattern_key": key, "root": project.root, "device": project.device,
-                "inode": project.inode, "profile": project.profile,
+                "inode": project.inode, "profile": project.profile, "generation": project.generation,
                 "granted_at": now, "source": source,
             })
         _write_grants(grants)
@@ -164,7 +221,7 @@ def revoke_project_grants(*, root: str | None = None, pattern_key: str | None = 
     Returns how many were removed."""
     if root is not None:
         root = os.path.realpath(os.path.expanduser(root))
-    with _STORE_LOCK:
+    with _STORE_LOCK, _write_lock():
         grants = _read_grants()
         keep = [g for g in grants
                 if not ((root is None or g.get("root") == root)
@@ -173,4 +230,3 @@ def revoke_project_grants(*, root: str | None = None, pattern_key: str | None = 
         if removed:
             _write_grants(keep)
     return removed
-

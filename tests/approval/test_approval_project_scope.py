@@ -85,6 +85,25 @@ def test_project_grant_covers_only_the_same_work_tree(gateway, tmp_path):
         assert _guard(where)["approved"] is False
     assert len(prompts) == before + 3
 
+    # Reinitializing Git in the same folder keeps its path and root inode but replaces the project.
+    (project / ".git").rename(project / "old-git")
+    (project / ".git").mkdir()
+    answers.append("deny")
+    assert _guard(project)["approved"] is False
+    (project / ".git").rmdir()
+    (project / "old-git").rename(project / ".git")
+
+    # Recreating the work tree at the same path cannot recover the grant, even on filesystems
+    # that immediately recycle the directory inode. These are empty disposable directories.
+    replaceable = _repo(tmp_path / "replaceable")
+    answers.append("project")
+    assert _guard(replaceable)["approved"] is True
+    (replaceable / ".git").rmdir()
+    replaceable.rmdir()
+    _repo(replaceable)
+    answers.append("deny")
+    assert _guard(replaceable)["approved"] is False
+
     # Turning the option off and revoking both end coverage.
     config["project_scope"] = False
     answers.append("deny")

@@ -448,8 +448,9 @@ hermes approvals project --revoke --root ~/src/app
 hermes approvals project --revoke                # remove all
 ```
 
-A folder deleted and recreated at the same path may reuse the old inode; revoke a project's
-approvals when you retire it. Turning `project_scope` off stops honouring saved project approvals
+Hermes checks the creation times and identities of the folder and its `.git` entry, plus the
+contents of a linked worktree’s `.git` file. If creation times are unavailable, the project option
+is not offered. Turning `project_scope` off stops honouring saved project approvals
 without deleting them.
 
 ### Mining Approval History (`hermes approvals suggest`)

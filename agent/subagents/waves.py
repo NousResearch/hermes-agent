@@ -4,7 +4,9 @@ A call may list more tasks than ``delegation.max_concurrent_children`` when ``de
 it. Every child is built up front, but it only starts once the call has a free slot, so at most
 ``max_concurrent_children`` of the call's children run at once, across every completion unit the call was split into
 (units run on their own executors, so the bound has to live here, not in an executor). Waiting children are granted
-slots lowest waiting index first. Worker scheduling can reorder requests; only result order is guaranteed.
+slots lowest waiting index first. Worker scheduling can reorder requests; only result order is guaranteed. A slot is
+freed when the child's worker has really exited (a timed-out child reports at once but keeps its slot while its
+abandoned worker unwinds and tears down, at most ``_ABANDONED_SLOT_HOLD_S``).
 
 Two things can stop a waiting child from ever starting, and its result entry then says so (``status: cancelled``,
 ``not_started: true``):
@@ -20,14 +22,18 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 from typing import Any, Callable, Hashable, Optional
 
 from agent.subagents.auto_resume import waiting_on_resume
-from agent.subagents.child_run import _fabricated_entry, _signal_child_stop
+from agent.subagents.child_run import _fabricated_entry, _signal_child_stop, worker_exit_event
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
 
 logger = logging.getLogger(__name__)
 _POLL_S = 0.5  # re-check a waiting child's own stop and the parent's at least this often
+# A timed-out child's entry lands while its abandoned worker still unwinds; its slot stays taken until the worker and
+# its deferred teardown finish, but never longer than this, so one wedged worker cannot starve the queue forever.
+_ABANDONED_SLOT_HOLD_S = 120.0
 
 
 def _stop_requested(agent: Any) -> bool:
@@ -45,6 +51,8 @@ class WaveGate:
         self._waiting: set[int] = set()
         self._decided: set[int] = set()
         self._running: dict[Hashable, dict[int, Any]] = {}
+        # Slots of children whose entry is settled but whose worker is still alive: i -> (exit, deadline, child, paid).
+        self._held: dict[int, tuple[threading.Event, float, Any, float]] = {}
         self._spent = 0.0
         self._triggers: dict[Hashable, dict[str, Any]] = {}
         self._stop_requested_by: dict[int, int] = {}
@@ -84,12 +92,13 @@ class WaveGate:
             self._waiting.add(i)
             try:
                 while True:
+                    self._reap_held()  # first: a reaped worker's late spend counts toward the ceiling below
                     why = self._skip_reason(unit)
                     if why is None and (_stop_requested(child) or _stop_requested(parent)):
                         why = "Stopped before it started: it was still waiting for a free slot."
                     if why is not None:
                         return why
-                    busy = sum(len(r) for r in self._running.values())
+                    busy = sum(len(r) for r in self._running.values()) + len(self._held)
                     if busy < self.limit and i == min(self._waiting):
                         self._running.setdefault(unit, {})[i] = child
                         return None
@@ -99,8 +108,24 @@ class WaveGate:
                 self._waiting.discard(i)
                 self._cond.notify_all()
 
-    def _finish(self, unit: Hashable, i: int, entry: dict[str, Any]) -> list[Any]:
-        """Free the slot and account the entry; returns the running siblings a fail-fast trigger must stop."""
+    def _reap_held(self) -> None:
+        """Free held slots whose worker exited (charging what it spent after its entry) or whose hold expired."""
+        now = time.monotonic()
+        for i, (exited, deadline, child, paid) in list(self._held.items()):
+            if exited.is_set():
+                accrued = getattr(child, "session_estimated_cost_usd", None)
+                if isinstance(accrued, (int, float)) and accrued > paid:
+                    self._spent += float(accrued) - paid
+            elif now < deadline:
+                continue
+            else:
+                logger.warning("Delegated task %d: its timed-out worker is still running after %.0fs; freeing its "
+                               "slot anyway", i, _ABANDONED_SLOT_HOLD_S)
+            del self._held[i]
+
+    def _finish(self, unit: Hashable, i: int, entry: dict[str, Any], child: Any = None) -> list[Any]:
+        """Account the entry and free the slot, or hold it while the child's worker still runs; returns the running
+        siblings a fail-fast trigger must stop."""
         to_stop: list[Any] = []
         with self._cond:
             running = self._running.get(unit, {})
@@ -108,6 +133,10 @@ class WaveGate:
             cost = entry.get("_child_cost_usd")
             if isinstance(cost, (int, float)):
                 self._spent += float(cost)
+            exited = worker_exit_event(child)
+            if exited is not None and not exited.is_set():
+                paid = float(cost) if isinstance(cost, (int, float)) else 0.0
+                self._held[i] = (exited, time.monotonic() + _ABANDONED_SLOT_HOLD_S, child, paid)
             if i in self._stop_requested_by:
                 entry["cancel_requested_by"] = self._stop_requested_by[i]
             elif (self.fail_fast and unit not in self._triggers
@@ -146,7 +175,7 @@ class WaveGate:
                 if isinstance(accrued, (int, float)) and accrued > 0:
                     entry["_child_cost_usd"] = float(accrued)
                     entry["cost_usd"] = round(accrued, 6)
-            to_stop = self._finish(unit, i, entry if isinstance(entry, dict) else {})
+            to_stop = self._finish(unit, i, entry if isinstance(entry, dict) else {}, child)
             # Queued work in the group is already refused (the trigger is recorded); now stop the writers.
             for sibling in to_stop:
                 _signal_child_stop(sibling, "A task in this group failed and the call set fail_fast",

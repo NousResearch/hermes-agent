@@ -591,14 +591,20 @@ export const removeQueuedPrompt = (
  * send that creates the session is still in flight. When that send is the queue's own entry, the
  * entry has moved too: it is removed from whichever queue holds it now, or it would be sent again.
  */
-export const removeSentQueuedPrompt = (
-  drainedFrom: string,
-  id: string,
-  options?: RemoveQueuedPromptOptions
-): boolean =>
-  isFreshDraftScope(drainedFrom)
-    ? Object.keys(current()).filter(sid => removeQueuedPrompt(sid, id, options)).length > 0
-    : removeQueuedPrompt(drainedFrom, id, options)
+export const removeSentQueuedPrompt = (drainedFrom: string, sent: QueuedPromptEntry[]): void => {
+  // Remove the accepted snapshot in one write. A concurrent edit retains its entry id but
+  // gets a new submission id, so it must survive the acknowledgement of the previous text.
+  const submissions = new Set(sent.map(queuedSubmissionId))
+  const sessions = isFreshDraftScope(drainedFrom) ? Object.keys(current()) : [drainedFrom]
+
+  for (const sid of sessions) {
+    mutateSession(sid, queue => {
+      const next = queue.filter(entry => entry.serverStatus || !submissions.has(queuedSubmissionId(entry)))
+
+      return next.length === queue.length ? null : next
+    })
+  }
+}
 
 /** Count one more rejected auto-drain attempt against a queued entry and
  *  persist it with the queue (#98015). The in-process retry ladder stays

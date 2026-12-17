@@ -703,7 +703,12 @@ export const stageComposerReview = async (
  *  — the rest stay ignored so N mounted composers coexist on the bus. `read`
  *  answers with the live text; `write` replaces the draft and reports success. */
 export const onComposerDraftRequests = (
-  address: { getIds: () => string[]; isActive: () => boolean; isVisible?: () => boolean },
+  address: {
+    getIds: () => string[]
+    isActive: () => boolean
+    isVisible?: () => boolean
+    reviewSource?: () => string
+  },
   handlers: { read: () => null | string; write: (text: string) => boolean }
 ) => {
   if (typeof window === 'undefined') {
@@ -738,6 +743,12 @@ export const onComposerDraftRequests = (
       if (!e.detail.ids?.some(id => ids.includes(id))) {
         return
       }
+    }
+
+    // A visible tile can share the session ID but belong to another profile.
+    // Leave the request unclaimed for the matching tile; never read the wrong draft.
+    if (e.detail.reviewSource !== undefined && address.reviewSource && address.reviewSource() !== e.detail.reviewSource) {
+      return
     }
 
     e.detail.claimed = true

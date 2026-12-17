@@ -402,11 +402,11 @@ describe('composer draft requests', () => {
     disposer.splice(0).forEach(off => off())
   })
 
-  function mountDraft(id: string, text: string, active = false) {
+  function mountDraft(id: string, text: string, active = false, reviewSource?: () => string) {
     const state = { text, wrote: null as null | string }
     disposer.push(
       onComposerDraftRequests(
-        { getIds: () => [id], isActive: () => active },
+        { getIds: () => [id], isActive: () => active, reviewSource },
         {
           read: () => state.text,
           write: next => {
@@ -476,6 +476,16 @@ describe('composer draft requests', () => {
 
     expect(await requestComposerGetDraft(['nobody'])).toBeNull()
     expect(await requestComposerSetDraft(['nobody'], 'hi')).toBe(false)
+  })
+
+  it('skips a visible composer whose owner differs from the review source', async () => {
+    const source = activeArtifactSource()
+    const other = mountDraft('same', 'private', false, () => 'other/work')
+    const intended = mountDraft('same', 'draft', false, () => source)
+
+    expect(await stageComposerReview(['same'], 'notes', () => true, source)).toBe(true)
+    expect(other.wrote).toBeNull()
+    expect(intended.wrote).toBe('draft\n\nnotes')
   })
 
   it('refuses a review made under another gateway on a chat reusing its session id', async () => {

@@ -7,7 +7,10 @@ seams; no module mocks, no network.
 import json
 from unittest.mock import patch
 
+import pytest
 
+from tools.connectors.mcp_ops import build_mcp_status_rows
+from tools.connectors.targets import parse_status_filter
 from tools.connectors.tool import MANAGE_CONNECTIONS_SCHEMA, manage_connections
 
 
@@ -50,6 +53,65 @@ def test_status_lists_and_filters_connectors():
     assert out["connectors"] == [
         {"connector": "gmail", "enabled": True, "connected": False}
     ]
+
+
+class _SeparatorClient(FakeClient):
+    def list_connectors(self, **_):
+        return [
+            {"connector": slug, "enabled": True, "connected": True}
+            for slug in ("googledrive", "one_drive", "microsoft_teams", "business_central", "gmail")
+        ]
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("google drive", ["googledrive"]),
+        ("onedrive", ["one_drive"]),
+        ("one-drive", ["one_drive"]),
+        ("Microsoft Teams", ["microsoft_teams"]),
+        ("business-central", ["business_central"]),
+        ("microsoft_teams", ["microsoft_teams"]),
+        ("zzz", []),
+    ],
+)
+def test_status_query_ignores_separators_and_case_in_connector_slugs(query, expected):
+    out = json.loads(
+        manage_connections(
+            {"action": "status", "kind": "hosted", "query": query},
+            client_factory=lambda: _SeparatorClient(),
+        )
+    )
+    assert [r["connector"] for r in out["connectors"]] == expected
+
+
+def test_status_query_made_only_of_separators_is_a_literal_match():
+    out = json.loads(
+        manage_connections(
+            {"action": "status", "kind": "hosted", "query": "_"},
+            client_factory=lambda: _SeparatorClient(),
+        )
+    )
+    assert [r["connector"] for r in out["connectors"]] == ["one_drive", "microsoft_teams", "business_central"]
+
+
+def test_mcp_status_query_ignores_separators_and_checks_fields_independently():
+    rows = [
+        {"name": "business-central", "transport": "http", "connected": True, "tools": 2},
+        {"name": "ssh", "transport": "stdio", "connected": True, "tools": 1},
+    ]
+    with patch("tools.mcp.manager.get_mcp_status", return_value=rows), patch(
+        "tools.connectors.mcp_ops._get_mcp_servers", return_value={r["name"]: {} for r in rows}
+    ):
+        for query, expected in [
+            ("business central", ["business-central"]),
+            ("business_central", ["business-central"]),
+            ("businesscentral", ["business-central"]),
+            ("business http", []),
+            ("stdio", ["ssh"]),
+        ]:
+            out = build_mcp_status_rows([], parse_status_filter({"kind": "mcp", "query": query})[0])
+            assert [r["name"] for r in out] == expected, query
 
 
 

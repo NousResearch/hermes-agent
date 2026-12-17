@@ -102,6 +102,15 @@ def _ask_both(parent, model, reviewer):
     return a, b
 
 
+@pytest.mark.parametrize("bad", [float("inf"), float("nan"), 1e30])
+def test_unrepresentable_wake_settings_do_not_strand_a_timer(bad):
+    from agent.subagents.peer_wake import _settings
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_constants import get_hermes_home
+    _config(get_hermes_home(), coalesce_seconds=bad, max_hops=float("inf"))
+    assert _settings() == DEFAULT_CONFIG["delegation"]["peer_wake"]
+
+
 @pytest.mark.parametrize("limit", ["max_hops", "max_wakes_per_target"])
 def test_zero_limit_refuses_before_the_first_wake(limit):
     from hermes_constants import get_hermes_home
@@ -172,6 +181,8 @@ def test_two_peers_asking_an_idle_reviewer_get_one_follow_up_with_both_questions
         wait_until(lambda: len(model.turns) == 4, what="the reviewer's follow-up turn")
         wait_until(lambda: _db_rows(parent)[reviewer][0] == "completed", what="the follow-up's finish")
 
+    from agent.subagents.peer_budget import used
+    wait_until(lambda: used(parent, reviewer) == 1, what="one durable charge for both questions")
     follow_ups = [t for t in model.turns if t["session_id"] == model.turns[0]["session_id"]][1:]
     assert len(follow_ups) == 1, [t["message"] for t in follow_ups]
     text = follow_ups[0]["message"]

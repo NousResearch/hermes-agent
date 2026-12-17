@@ -36,6 +36,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
+from agent.subagents import peer_budget
 from tools.registry import tool_error
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
@@ -59,7 +60,6 @@ class _OwnerState:
     edges: set[tuple[str, str]] = field(default_factory=set)
     inboxes: dict[str, _Inbox] = field(default_factory=dict)
     draining: dict[str, _Inbox] = field(default_factory=dict)
-    wakes: dict[str, int] = field(default_factory=dict)
     receipts: deque = field(default_factory=lambda: deque(maxlen=_RECEIPTS_KEPT))
     ctx: Optional[contextvars.Context] = None  # the owner's context at its latest approval
 
@@ -123,8 +123,11 @@ def _settings() -> dict[str, float]:
     out = dict(defaults)
     for key, default in defaults.items():
         try:
-            out[key] = max(0, type(default)(raw.get(key, default))) if isinstance(raw, dict) else default
-        except (TypeError, ValueError):
+            value = type(default)(raw.get(key, default)) if isinstance(raw, dict) else default
+            if key == "coalesce_seconds" and not -threading.TIMEOUT_MAX <= value <= threading.TIMEOUT_MAX:
+                continue  # an unrepresentable wait kills Timer's thread before it drains the inbox
+            out[key] = max(0, value)
+        except (TypeError, ValueError, OverflowError):
             out[key] = default
     return out
 
@@ -221,12 +224,13 @@ def _ask_as_owner(owner: Any, st: _OwnerState, ctx: contextvars.Context, asker: 
         return tool_error(refusal)
     from agent.subagents.batch import _resolve_async_session_key
     route = (*_resolve_async_session_key(owner, ""), str(owner.session_id or ""))
+    used = peer_budget.used(owner, target_sid)
     with _lock:
         if target_sid in st.draining:
             return tool_error("A peer follow-up is already starting for this subagent.")
-        if st.wakes.get(target_sid, 0) >= cfg["max_wakes_per_target"]:
+        if used >= cfg["max_wakes_per_target"]:
             return tool_error(f"Subagent '{target_sid}' was already woken by peers "
-                              f"{st.wakes.get(target_sid, 0)} time(s) (delegation.peer_wake.max_wakes_per_target).")
+                              f"{used} time(s) (delegation.peer_wake.max_wakes_per_target).")
         inbox = st.inboxes.setdefault(target_sid, _Inbox(route=route))
         inbox.questions.append((asker, text))
         inbox.hops = max(inbox.hops, hops + 1)
@@ -302,20 +306,29 @@ def flush_peer_wake(owner: Any, target_sid: str, expected: str = "") -> Optional
         _drain.reset(token)
         with _lock:
             st.draining.pop(target_sid, None)
-            if inbox.admitted:
-                st.wakes[target_sid] = st.wakes.get(target_sid, 0) + 1
+
+
+def _wake_with_budget(owner: Any, target_sid: str, inbox: _Inbox, text: str) -> str:
+    from agent.subagents.continuation import continue_subagent
+    # The ask-time count is advisory. Reserve once per coalesced group, across owner instances.
+    hold = peer_budget.reserve(owner, target_sid, int(_settings()["max_wakes_per_target"]))
+    if hold is None:
+        return tool_error("Peer wake budget unavailable or exhausted (delegation.peer_wake.max_wakes_per_target).")
+    try:
+        return continue_subagent(target_sid, text, owner, background=True, peer_hops=inbox.hops, only="completed")
+    finally:
+        if not peer_budget.finish(hold, admitted=inbox.admitted):
+            logger.warning("Could not settle peer wake reservation for %s", target_sid)
 
 
 def _dispatch_inbox(owner: Any, target_sid: str, inbox: _Inbox) -> str:
-    from agent.subagents.continuation import continue_subagent
     from agent.subagents.registry import steer_subagent
     text = _labelled(inbox.questions)
     if steer_subagent(target_sid, text):
         _deliver_receipt(owner, target_sid, inbox, "steered", {})
         return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "steered"})
     refusal = _closed(target_sid, owner)  # stopped or expired while the requests waited (advisory: the claim decides)
-    result = tool_error(refusal) if refusal else continue_subagent(
-        target_sid, text, owner, background=True, peer_hops=inbox.hops, only="completed")
+    result = tool_error(refusal) if refusal else _wake_with_budget(owner, target_sid, inbox, text)
     try:
         parsed = json.loads(result)
     except (TypeError, ValueError):

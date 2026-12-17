@@ -53,8 +53,8 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     leaves the turn's one-shot fallback notice alone (see ``_resolve_session_agent_runtime``)."""
     from gateway.run import _runtime_agent_kwargs
     from hermes_cli.fallback_config import get_fallback_chain
-    from gateway.session_policy import profile_fallback_chain, route_launch_key, snapshot_fallback_chain
-    from gateway.session_worker_construct import route_runtime
+    from gateway.session_policy import route_launch_key, snapshot_fallback_chain
+    from gateway.session_worker_construct import agent_fallback_chain, route_runtime
     from gateway.session_authorities import active_authority
     authority = active_authority(runner)
     # A follow_profile_config session's route is the profile's current one, model and endpoint from one read.
@@ -63,11 +63,12 @@ def _resolve_policy_agent_runtime(runner, policy, *, fallback=True, record_notic
     if fallback and not get_fallback_chain(frozen) and not snapshot_fallback_chain(policy):
         # A snapshot pins the route (model, provider, endpoint, credential), not its resilience: a
         # session created before the owner configured fallbacks carries `fallback_providers: []`
-        # forever, because only `/model` rewrites its `model` section. Walk the profile's CURRENT
-        # chain instead, the same one `worker_route` prefers for a managed worker. Only when the
-        # snapshot never declared one: a chain whose secret recovery DROPPED an entry stays dropped
-        # (re-reading the live list would resurrect the rotated key).
-        live_chain = profile_fallback_chain(authority)
+        # forever, because only `/model` rewrites its `model` section. Walk the chain the agent itself
+        # gets (the profile's current one; none for safe mode, the frozen one for a config bypass),
+        # as `worker_route` does for a managed worker. Only when the snapshot never declared one: a
+        # chain whose secret recovery DROPPED an entry stays dropped. The entries still resolve
+        # inside `route_runtime`'s frozen scope, so a frozen key never rides to a new host.
+        live_chain = agent_fallback_chain(authority, policy, runner)
         if live_chain:
             frozen = {**frozen, 'fallback_providers': live_chain, 'fallback_model': None}
     runtime, fallback_entry = route_runtime(policy, frozen, model, route_launch_key(authority, policy, frozen),

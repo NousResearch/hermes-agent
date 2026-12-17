@@ -63,23 +63,6 @@ def profile_config(authority):
     return present_sections(_load_gateway_config(authority_persistence(authority).scope.profile_dir / 'config.yaml'))
 
 
-def profile_fallback_chain(authority) -> list:
-    """The owning profile's current ``fallback_providers`` chain.
-
-    Read for a route whose frozen snapshot declares none: a snapshot pins the route (model,
-    provider, endpoint, credential), never its resilience, so a session created before the owner
-    configured a fallback keeps an empty chain until ``/model`` rewrites the ``model`` section.
-    Mirrors the live chain ``worker_route`` already prefers for a managed worker.
-    """
-    from hermes_cli.fallback_config import get_fallback_chain
-
-    try:
-        return get_fallback_chain(profile_config(authority) or {})
-    except Exception:
-        logger.debug("Profile fallback chain unreadable; using the snapshot's own", exc_info=True)
-        return []
-
-
 def snapshot_fallback_chain(policy) -> list:
     """The chain the frozen snapshot itself declares, before secret recovery may drop entries.
 
@@ -89,7 +72,7 @@ def snapshot_fallback_chain(policy) -> list:
     """
     from hermes_cli.fallback_config import get_fallback_chain
 
-    return get_fallback_chain(present_sections(json.loads(getattr(policy, 'config_json', '') or '{}')))
+    return get_fallback_chain(present_sections(json.loads(policy.config_json)))
 
 
 def _read_profile_config(authority):

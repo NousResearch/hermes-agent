@@ -561,6 +561,7 @@ def _dispatch_unit(unit: _Batch, unit_id: Optional[str], slot_key: Optional[str]
         runner=lambda: _execute_and_aggregate(unit, honor_parent_interrupt=False),
         interrupt_fn=_interrupt, delegation_id=unit_id, slot_key=slot_key,
         never_started=partial(_never_started_unit, unit),  # a waited start the scheduler refused
+        abandon_fn=partial(unit.waves.abandon, unit.unit_key) if unit.waves is not None else None,
         # A call queued behind its window holds no more worker threads than it can run children; ungated calls
         # never have more units than children that may run at once.
         unit_limit=unit.waves.limit if unit.waves is not None else None,

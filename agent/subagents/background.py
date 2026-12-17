@@ -986,6 +986,7 @@ def _dispatch_admitted(
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
+    abandon_fn: Optional[Callable[[], None]] = None,
 ) -> dict[str, Any]:
     """Shared dispatch core for single (``goals is None``) and batch units. Capacity check +
     record insert happen under ONE lock hold so concurrent dispatches can't both pass the check
@@ -995,7 +996,9 @@ def _dispatch_admitted(
     splitting a call into per-group completions never consumes more capacity than the call did.
     ``unit_limit``: at most this many of the slot's units hold a worker thread; the rest wait in its lane.
     ``never_started(why)``: the result of a unit that was handed out but whose runner never ran (its waited
-    submit failed, or its future was cancelled); it releases what the runner would have and reports each task."""
+    submit failed, or its future was cancelled); it releases what the runner would have and reports each task.
+    ``abandon_fn``: called once the stale monitor force-finalizes the unit, before its lane place is released, so the
+    call's launch control stops waiting on workers that no longer report (``waves.WaveGate.abandon``)."""
     worker_ledger()  # refuse unbound workers before publishing a live record
     is_batch = goals is not None
     label = " batch" if is_batch else ""
@@ -1020,7 +1023,7 @@ def _dispatch_admitted(
         # a forced finalization runs under the dispatcher's so it settles the same state.db.
         "_context": contextvars.copy_context(),
         # Stale-monitor bookkeeping (see _stale_monitor_loop).
-        "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None,
+        "_progress_token": None, "_progress_ts": dispatched_at, "_interrupted_at": None, "_abandon_fn": abandon_fn,
         "_home": hermes_home_key(get_hermes_home())}  # the profile that dispatched it (``active_count(home=...)``)
     with _records_lock:
         if any((field, record[field]) in _refused_by for field in _FENCED_FIELDS):
@@ -1148,6 +1151,7 @@ def dispatch_async_delegation_batch(
     task_transcripts: Optional[dict[str, str]] = None, unit_limit: Optional[int] = None,
     task_keys: Optional[dict[str, str]] = None,
     never_started: Optional[Callable[[str], dict[str, Any]]] = None,
+    abandon_fn: Optional[Callable[[], None]] = None,
 ) -> dict[str, Any]:
     """Dispatch a fan-out unit (a whole batch, or one ``group`` of a delegate_task call) as ONE
     background unit: ``runner`` runs its tasks and returns the combined ``{"results": [...],
@@ -1166,7 +1170,7 @@ def dispatch_async_delegation_batch(
         origin_ui_session_id=origin_ui_session_id, origin_session_id=origin_session_id,
         interrupt_fn=interrupt_fn, max_async_children=max_async_children, progress_fn=progress_fn, slot_key=slot_key,
         task_indexes=task_indexes, task_transcripts=task_transcripts, unit_limit=unit_limit, task_keys=task_keys,
-        never_started=never_started, capacity_error=(
+        never_started=never_started, abandon_fn=abandon_fn, capacity_error=(
             f"Async delegation capacity reached ({max_async_children} running). Wait for one to finish "
             "(its result will re-enter the chat), or raise delegation.max_concurrent_children in "
             "config.yaml to allow more concurrent background units."))
@@ -1188,16 +1192,16 @@ def _keep_finished_children(record: dict[str, Any], result: Any, status: str) ->
                                   for i in indexes]}
 
 
-def _finalize(delegation_id: str, result: Any, status: str) -> None:
+def _finalize(delegation_id: str, result: Any, status: str) -> bool:
     """Atomically claim terminal delivery, push the completion event, then mark ``status``.
     ``result`` is a dict or a callable receiving the record snapshot (stall path). The record
     stays active ("finalizing") until durable persistence and queue publication finish; otherwise
     process shutdown can kill this daemon worker after status flips but before SQLite commits.
-    A second call for the same id (late runner return after a forced stall) is a no-op."""
+    A second call for the same id (late runner return after a forced stall) is a no-op (False)."""
     with _records_lock:
         record = _records.get(delegation_id)
         if record is None or record.get("status") not in _ACTIVE_STATES:
-            return
+            return False
         # Read before the status flips: the stall monitor stopped this unit (``_push_completion_event``).
         record["_stall_stopped"] = record.get("status") == "stalling"
         record["status"] = "finalizing"
@@ -1217,7 +1221,9 @@ def _finalize(delegation_id: str, result: Any, status: str) -> None:
             # retained completed one would otherwise pin that turn's agent and history.
             _records[delegation_id].pop("_context", None)
             _records[delegation_id].pop("_finished_children", None)
+            _records[delegation_id].pop("_abandon_fn", None)
         _prune_completed_locked()
+    return True
 
 
 def completion_event(record: dict[str, Any], result: dict[str, Any], status: str) -> tuple[dict, dict, bool]:
@@ -1424,8 +1430,11 @@ def _stale_monitor_loop() -> None:
             _call_interrupt(fn, "Async delegation %s stall interrupt failed: %s", delegation_id)
         for delegation_id in expired:
             with _records_lock:
-                ctx = (_records.get(delegation_id) or {}).get("_context") or contextvars.copy_context()
-            ctx.run(_finalize, delegation_id, lambda rec, d=delegation_id: _stalled_result(d, rec), "stalled")
+                record = _records.get(delegation_id) or {}
+                ctx, abandon = record.get("_context") or contextvars.copy_context(), record.get("_abandon_fn")
+            if ctx.run(_finalize, delegation_id, lambda rec, d=delegation_id: _stalled_result(d, rec), "stalled"):
+                # Its wedged workers keep their launch slots; the call's waiting children stop waiting on them.
+                _call_interrupt(abandon, "Async delegation %s stall abandon failed: %s", delegation_id)
             _leave_lane(delegation_id)  # its wedged thread stays counted; the call's waiting units go on
         if not any_monitorable:
             return

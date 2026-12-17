@@ -135,6 +135,29 @@ If you are upgrading from a version that did not have `MATRIX_REQUIRE_MENTION`, 
 Once the bot has replied in a thread it keeps following that thread without a fresh mention. Set `MATRIX_THREAD_REQUIRE_MENTION=true` (or `thread_require_mention: true` under `platforms.matrix.extra`) to require an `@mention` for every message in those threads too — useful when several bots share a thread. Free-response rooms are exempt.
 :::
 
+### Exclusive bot mentions in shared rooms
+
+By default, Matrix ignores group messages addressed only to other users, even in
+`free_response_rooms` or a thread the bot already follows. A leading Matrix ID
+(such as `@other:example.org`) or user pill is an address; a mention later in
+ordinary prose is not. When a client supplies only `m.mentions.user_ids` without
+visible mention positions, those IDs are used as the address. An explicit mention
+of this bot anywhere takes precedence.
+
+For rooms shared by multiple Hermes bots, configure the peer IDs in
+`platforms.matrix.extra.bot_users`. Messages from those peers require an explicit
+mention of this bot, even in free-response rooms. DMs are unaffected. To restore
+the previous group behavior, set `exclusive_bot_mentions: false`:
+
+```yaml
+platforms:
+  matrix:
+    extra:
+      exclusive_bot_mentions: true  # default
+      bot_users:
+        - "@other:example.org"
+```
+
 ### Project Room Isolation
 
 If you use the same Matrix bot in multiple project rooms, configure stable

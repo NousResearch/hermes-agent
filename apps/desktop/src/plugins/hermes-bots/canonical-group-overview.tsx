@@ -1,11 +1,14 @@
 import * as sdk from '@hermes/plugin-sdk'
 import {
+  $activeArtifactSource,
   $artifactRegistry,
   AgentOrb,
   artifactPreviewTarget,
   type ArtifactRecord,
+  artifactSourceForChat,
   atom,
   host,
+  isActiveSourceArtifact,
   openExternalLink,
   openPreview,
   OVERVIEW_STATUS_LABELS,
@@ -270,14 +273,27 @@ interface GroupItemRow {
   title: string
 }
 
+/** artifactSourceForChat for a room bucket; the active source its fallback reads is passed in so
+ *  the React Compiler recomputes it on a gateway or profile switch. */
+function roomArtifactSource(id: string, _activeSource: string): string {
+  return artifactSourceForChat(id, id)
+}
+
 function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabels): GroupItemRow[] {
   const registry = useValue($artifactRegistry)
+  const activeSource = useValue($activeArtifactSource)
   const canDownload = offersGroupMethod(group.methods, 'groups.attachment.download')
 
   return useMemo(() => {
     const rows: GroupItemRow[] = []
     const seenArtifacts = new Set<string>()
-    const artifactBuckets = [registry[group.binding.roomId] ?? [], registry[group.key] ?? []]
+    // Each bucket under the source its transcript's cards filed it under: another gateway's or
+    // profile's room reusing the id lists nothing here.
+    const artifactBuckets = [group.binding.roomId, group.key].map(id => {
+      const source = roomArtifactSource(id, activeSource)
+
+      return (registry[id] ?? []).filter(artifact => isActiveSourceArtifact(artifact, source))
+    })
     const artifacts = artifactBuckets
       .flat()
       .filter(artifact => {
@@ -364,7 +380,7 @@ function useGroupItemRows(group: ActiveGroupOverview, labels: CanonicalGroupLabe
     }
 
     return rows
-  }, [canDownload, group.binding, group.events, group.key, labels.download, registry])
+  }, [canDownload, group.binding, group.events, group.key, labels.download, registry, activeSource])
 }
 
 function GroupOverviewAvatarStack({

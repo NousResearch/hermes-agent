@@ -854,6 +854,15 @@ describe('OverviewPane in group chat mode (Figma 3175:11109)', () => {
     expect(within(items).queryByRole('button', { name: /Release report/ })).toBeNull()
   })
 
+  it('lists no artifact another gateway filed under the same room id', () => {
+    upsertArtifact('group-room-1', { kind: 'html', language: 'html', title: 'Release report' }, '<h1>OK</h1>', 'remote/default')
+    publishGroupOverview(makeGroup())
+
+    const { container } = renderPane()
+    const items = container.querySelector<HTMLElement>('[data-section="items"]')!
+    expect(within(items).queryByRole('button', { name: /Release report/ })).toBeNull()
+  })
+
   it('switches cleanly between group Overview and single-agent Overview when main-pane focus changes', async () => {
     setSessions([row('solo', 'Solo chat')])
     setSelectedStoredSessionId('solo')

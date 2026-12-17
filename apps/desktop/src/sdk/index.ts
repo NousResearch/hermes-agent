@@ -19,7 +19,7 @@
  */
 import { computed, type ReadableAtom } from 'nanostores'
 
-import { capabilityScoped, getApiRequestConnection } from '@/api/client'
+import { $apiRequestScope, capabilityScoped, getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { openSession, type OpenSessionIntent } from '@/app/open-session'
@@ -47,6 +47,7 @@ import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
 import { stableRecord } from '@/lib/stable-array'
+import { artifactSourceKey } from '@/store/artifacts'
 import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
@@ -1448,6 +1449,7 @@ export { CapabilitiesView } from '@/app/capabilities'
  *  dialog); pass a live `gateway` (see `host.getGateway()`) and the `profile`
  *  to scope it to one bot. */
 export { ConnectorsTab } from '@/app/capabilities/connectors/connectors-tab'
+export { artifactSourceForChat } from '@/app/chat/artifact-source'
 // Every contribution surface, plugin-reachable: register keybinds, palette
 // commands, routes, themes, panes, composer extensions, and bar items with
 // the same area ids + payload types core uses.
@@ -1509,12 +1511,12 @@ export { PALETTE_AREA, type PaletteContribution } from '@/app/command-palette/co
  *  over a raw `<Contribute area={WORKSPACE_PAGE_HEADER_AREA}>`, which nothing
  *  paints outside the workspace pane. */
 export { WorkspacePageHeaderControl } from '@/app/contrib/workspace-page-header'
+
 /** THE overdue test for a cron job's `next_run_at`: non-null once the stored slot
  *  sits past the scheduler grace and the job is expected to fire. Every surface
  *  that prints a next run switches its label on this (`t.cron.next` →
  *  `t.cron.overdueSince`) so a dead scheduler never reads as "Next: 7 hr ago". */
 export { nextRunOverdueMs } from '@/app/cron/job-state'
-
 /** Master-detail components for pane content; the overlay-bound Panel root is deliberately private. */
 export {
   PanelAction,
@@ -1688,8 +1690,8 @@ export { Switch } from '@/components/ui/switch'
 export { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 export { Textarea } from '@/components/ui/textarea'
 export { Tip, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
-export type { GatewayEventListener } from '@/contrib/events'
 
+export type { GatewayEventListener } from '@/contrib/events'
 // -- contracts ----------------------------------------------------------------
 /** Mount-scoped contribution: while the rendering component is mounted, its
  *  children render in the target area's slot; unmount disposes it. Use for
@@ -1808,11 +1810,11 @@ export type { PixelIconName } from '@/lib/pixel-icon-registry'
  *  instead of literal hex, which can't follow the theme. */
 export { PORTAL_AGENT_MASKS, portalAgentSwatch } from '@/lib/portal-profile-color'
 export { PROFILE_SWATCHES, profileColor, profileColorSoft } from '@/lib/profile-color'
+
 /** The shared client itself, for invalidation OUTSIDE React (e.g. a
  *  `ctx.socket` frame invalidating a query). Inside components keep using
  *  `useQueryClient`. */
 export { queryClient } from '@/lib/query-client'
-
 /** Compact labels for the reasoning levels exported from @hermes/shared, so a
  *  plugin surfacing a thinking depth uses the same spelling as the app. */
 export { reasoningEffortLabel } from '@/lib/reasoning-effort'
@@ -1842,7 +1844,17 @@ export {
   type TranscriptDirectiveProps
 } from '@/lib/transcript-directives'
 export { cn } from '@/lib/utils'
-export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
+export {
+  $artifactRegistry,
+  artifactPreviewTarget,
+  type ArtifactRecord,
+  isActiveSourceArtifact
+} from '@/store/artifacts'
+/** The (gateway, profile) the window talks to now ({@link artifactSourceForChat}'s fallback), as a
+ *  store a plugin can subscribe to so its artifact reads follow a gateway or profile switch. */
+export const $activeArtifactSource: ReadableAtom<string> = computed($apiRequestScope, scope =>
+  artifactSourceKey(scope.connectionId, scope.profile)
+)
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {
   type OverviewContribution,

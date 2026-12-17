@@ -17,6 +17,7 @@ import { $trayCleared, $traySeen } from '@/store/notification-tray'
 import { $portalAccent } from '@/store/portal-accent'
 import { $renameSplash } from '@/store/rename-splash'
 import { $sessions, $sessionsLoadError, $sessionsLoading } from '@/store/session'
+import { $sessionTiles } from '@/store/session-states'
 import { $shellChoice } from '@/store/shell-variant'
 import { $signInFailed, $visitorAccess } from '@/store/visitor-access'
 import { ThemeProvider } from '@/themes/context'
@@ -625,6 +626,24 @@ describe('the developer-view offer in a chat about code (C6)', () => {
 
     unmount()
     await waitFor(() => expect($interfaceMode.get()).toBe('simple'))
+  })
+
+  it('is not offered from another agent’s chat that reused the session id, but is in that agent’s own tile', () => {
+    setInterfaceMode('simple')
+    act(() => {
+      upsertArtifact('chat-1', { kind: 'code', language: 'python', title: 'fix.py' }, 'print(1)', 'cloud-b/research')
+    })
+    render(<DeveloperViewOffer sessionId="chat-1" />)
+    expect(screen.queryByRole('region', { name: copy.developerView.title })).toBeNull()
+
+    // The chat on screen is that agent's own (a split tile): its code artifact counts.
+    act(() => $sessionTiles.set([{ ownerRoute: { connectionId: 'cloud-b', profile: 'research' }, storedSessionId: 'chat-1' }]))
+
+    try {
+      expect(screen.getByRole('region', { name: copy.developerView.title })).toBeTruthy()
+    } finally {
+      $sessionTiles.set([])
+    }
   })
 
   it('turns the view on for good', () => {

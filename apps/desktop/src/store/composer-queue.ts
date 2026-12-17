@@ -68,6 +68,7 @@ export interface QueuedPromptEntry {
   /** On a batch head: the members' submission ids (head first) its first send went out with. A retry
    *  whose ack was lost resends that exact batch, so an entry queued after it never changes it. */
   drainBatch?: string[]
+  interruptTurn?: boolean
   attachments: ComposerAttachment[]
   queuedAt: number
 }
@@ -77,6 +78,7 @@ export const queuedSubmissionId = (entry: Pick<QueuedPromptEntry, 'id' | 'submis
   entry.submissionId ?? entry.id
 
 export interface EnqueueQueuedPromptPayload {
+  interruptTurn?: boolean
   /** Stable id to reuse (a canonical submission id), else one is minted. */
   id?: string
   text: string
@@ -197,7 +199,7 @@ export interface QueuedDrainBatch {
 
 // A command executes and a hidden note is a setup line: each is a turn of its own, never joined.
 const drainsAlone = (entry: QueuedPromptEntry) =>
-  Boolean(entry.displayKind) || [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
+  Boolean(entry.interruptTurn || entry.displayKind) || [entry.text, entry.displayText ?? ''].some(text => SLASH_COMMAND_RE.test(text.trimStart()))
 
 // 53-bit string hash: names a batch by its members, so a retry of the same batch keeps its id.
 const hashIds = (ids: string[]) => {
@@ -508,6 +510,7 @@ export const enqueueQueuedPrompt = (
 
   const entry: QueuedPromptEntry = {
     id: payload.id ?? nextId(),
+    ...(payload.interruptTurn && { interruptTurn: true }),
     text: payload.text,
     ...(payload.displayText ? { displayText: payload.displayText } : {}),
     ...(payload.displayKind ? { displayKind: payload.displayKind } : {}),

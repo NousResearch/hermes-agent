@@ -72,6 +72,9 @@ async def _validate(authority, ref, live, row):
 async def ready_batch(authority, ref, live, pending):
     """Preflight every follower. A refusal is the follower's, never the head's."""
     queued = [r for r in pending if r['status'] == 'queued']
+    # The priority head may be anywhere in sequence order. It runs alone, never with the waiting FIFO.
+    if any(row.get('intent') == 'redirect' for row in queued):
+        return []
     if len(queued) < 2 or live.source.platform == Platform.API_SERVER:
         return []
     keys, batch = {}, []

@@ -5,7 +5,7 @@ import { type AnimationAction, type AnimationMixer, LoopOnce, LoopRepeat, type M
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js'
 
 import { createRendererLoopPauseController } from '@/lib/renderer-loop-pause'
-import { $petState, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
+import { $petRoamDir, $petState, type PetInfo, type PetModelAsset, type PetState } from '@/store/pet'
 
 import { PetSprite } from './pet-sprite'
 import { BLINK_DURATION_SECONDS, blinkWeight, boundedSimulationDelta, completionGestureWeight, dampingFactor, gazeFromPointer, headGazeRotation, nextBlinkDelay, type PetDragMotion, setCameraGazeTarget, spineGazeRotation, vrmPetPoseAt } from './pet-vrm-animation'
@@ -14,6 +14,10 @@ import { type ArmSigns, createPetLiveness } from './pet-vrm-liveness'
 import { insideBodyCapsule, VRM_PET_BONES, type VrmPetBone, type VrmPetRotation } from './pet-vrm-pose'
 
 const MAX_FRAME_RATE = 30
+// Roam walks her in profile: free walk cycles are treadmills (walk-in-place),
+// so lateral travel reads as walking only when the rig faces the travel
+// direction. Sign is the yaw handedness; flip if the profile ends up backwards.
+const ROAM_FACING_YAW_SIGN = 1
 
 function decodeBase64(value: string): ArrayBuffer {
   const binary = atob(value)
@@ -98,6 +102,7 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
     let leftArmX = -1
     let rightArmX = 1
     let armSigns: ArmSigns = { left: -1, right: 1 }
+    let roamYaw = 0
     const liveness = createPetLiveness()
     // VRMA clip layer (Path 2): state clips from the Shapeweld CC0 set.
     const clipScheduler = createClipScheduler(Math.random)
@@ -283,6 +288,15 @@ export function PetVrm({ info, model, dragMotion, pauseWhenUnfocused = false }: 
             head.rotation.x += headGaze.x
             head.rotation.y += headGaze.y
           }
+        }
+
+        // Roam travel: face the rig into the travel direction so the treadmill
+        // walk cycle strides along screen X; ease back to front-facing at rest.
+        {
+          const roamYawTarget = $petRoamDir.get() * ROAM_FACING_YAW_SIGN * Math.PI * 0.5
+
+          roamYaw += (roamYawTarget - roamYaw) * smoothing
+          vrm.scene.rotation.y = roamYaw
         }
 
         if (blinkStartedAt === null && elapsed >= nextBlinkAt) {

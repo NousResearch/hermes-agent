@@ -30,6 +30,9 @@ describe('clip pools', () => {
     expect(CLIP_POOLS.failed.loop).toEqual(['Facepalm'])
     expect(CLIP_POOLS.review.loop).toEqual(['Thinking'])
     expect(CLIP_POOLS.jump.loop).toEqual(['Happy'])
+    // Roam travel rides the treadmill walk cycle, faced into the travel
+    // direction by the renderer; the run pool is that cycle alone.
+    expect(CLIP_POOLS.run.loop).toEqual(['Standard_Walk'])
   })
 
   it('cycles a real idle pool and keeps the sporty set rare', () => {

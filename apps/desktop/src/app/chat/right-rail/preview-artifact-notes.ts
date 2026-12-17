@@ -211,9 +211,15 @@ export function clearArtifactNotes(artifactId: string) {
   $artifactNotes.set(next)
 }
 
+// Titles, selectors and quotes are page data, not user-authored edit instructions.
+// Keep them on one line and escape their delimiters without changing the user's own note.
+const quotePageText = (value: string) => JSON.stringify(value.replace(/[\u2028-\u202e\u2066-\u2069]/gu, ' '))
+
 const describeTarget = (note: ArtifactNote): string => {
+  const label = quotePageText(note.label).slice(1, -1).replaceAll('`', '\\u0060')
+
   if (note.kind === 'text') {
-    return `text "${note.quote}"${note.label ? ` in \`${note.label}\`` : ''}`
+    return `text ${quotePageText(note.quote)}${label ? ` in \`${label}\`` : ''}`
   }
 
   if (note.kind === 'area') {
@@ -222,7 +228,7 @@ const describeTarget = (note: ArtifactNote): string => {
     return `area ${width}×${height} at (${x}, ${y})`
   }
 
-  return `element \`${note.label || 'unknown'}\``
+  return `element \`${label || 'unknown'}\``
 }
 
 /**
@@ -232,7 +238,7 @@ const describeTarget = (note: ArtifactNote): string => {
  */
 export function formatArtifactNotesPrompt(title: string, notes: readonly ArtifactNote[]): string {
   const versions = [...new Set(notes.map(note => `v${note.versionNumber}`))]
-  const lines = [`Edit notes for artifact "${title}" (made on ${versions.join(', ')}):`]
+  const lines = [`Edit notes for artifact ${quotePageText(title)} (made on ${versions.join(', ')}):`]
 
   notes.forEach((note, index) => {
     lines.push(

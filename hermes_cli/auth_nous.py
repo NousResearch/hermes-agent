@@ -1001,16 +1001,18 @@ def _healed_nous_inference_url(refreshed: dict[str, Any]) -> str:
     return url or DEFAULT_NOUS_INFERENCE_URL
 
 
+class _LoopbackDirectClient(httpx.Client):
+    def _transport_for_url(self, url: httpx.URL) -> httpx.BaseTransport:
+        return self._transport if url.scheme == "http" and is_loopback_host(url.host) else super()._transport_for_url(url)
+
+
+_ORIG_HTTPX_CLIENT = httpx.Client
+
+
 def _nous_http_client(timeout_seconds: float, verify: Any) -> httpx.Client:
     """Plaintext loopback requests go direct; HTTPS and remote HTTP keep environment proxies."""
-    class _NousClient(httpx.Client):
-        def _transport_for_url(self, url: httpx.URL) -> httpx.BaseTransport:
-            # A fixed list of proxy mounts misses other loopback literals (including mapped IPv6).
-            if url.scheme == "http" and is_loopback_host(url.host):
-                return self._transport
-            return super()._transport_for_url(url)
-
-    return _NousClient(timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"}, verify=verify)
+    factory = _LoopbackDirectClient if httpx.Client is _ORIG_HTTPX_CLIENT else httpx.Client
+    return factory(timeout=httpx.Timeout(timeout_seconds), headers={"Accept": "application/json"}, verify=verify)
 
 
 def _model_priority(mid: str) -> tuple:

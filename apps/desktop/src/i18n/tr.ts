@@ -509,6 +509,163 @@ export const trOverrides: TranslationOverrides = {
     newResultsTitle: (count: number) => `${count} yeni planlanan görev sonucu`,
     newResultsBody: 'Bunu okumak için Giriş Kutusu\'nu açın.'
   }
-}
 
-export const tr = defineLocale(trOverrides)
+  messaging: {
+    title: 'Mesajlaşma',
+    detail: 'Telegram, Slack, Discord ve daha fazlasını ayarlayın',
+    artifacts: {
+      title: 'Artıkatlar',
+      detail: 'Oluşturulan çıktıları tarayın'
+    },
+    sectionEntries: {
+      sessions: {
+        title: 'Session panel',
+        detail: 'Session'ları yönetin, pinleyin ve düzenleyin'
+      },
+      system: {
+        title: 'Sistem panel',
+        detail: 'Gateway durumu, loglar ve tanılama'
+      },
+      usage: {
+        title: 'Kullanım panel',
+        detail: 'Token, maliyet ve yetenek aktivitesi'
+      }
+    },
+    providerNavigate: 'Gezin',
+    providerSessions: 'Session',
+    refresh: 'Yenile',
+    refreshing: 'Yenileniyor...',
+    noResults: 'Eşleşen sonuç bulunamadı.',
+    pinSession: "Session'ı pinle",
+    unpinSession: 'Pin iptali',
+    exportSession: "Session'ı dışa aktar",
+    deleteSession: "Session'ı sil",
+    noSessions: 'Henüz session yok',
+    gatewayRunning: "Mesajlaşma gateway'ı çalışıyor",
+    gatewayStopped: "Mesajlaşma gateway'ı durdu",
+    hermesActiveSessions: (version: string, count: number) => `Hermes ${version} · Aktif session ${count}`,
+    restartGateway: "Gateway'ı yeniden başlat",
+    openBrowser: 'Tarayıcıyı aç',
+    toggleBrowser: 'Tarayıcıyı aç/Kapat',
+    gatewayRestartFailed: 'Gateway yeniden başlatma hatası',
+    sharedGatewayRestartTitle: 'Paylaşılan gateway yeniden başlat',
+    sharedGatewayRestartDescription: 'Tüm oturumlar kapatılıp yeniden başlatılacak',
+    sharedGatewayRestartConfirm: 'Tüm oturumları kapatıp yeniden başlatmak istediğinizden emin misiniz?',
+    sections: {
+      setUp: 'Ayarlayın',
+      notSetUp: 'Ayarlanmadı',
+      manage: 'Yönet'
+    },
+    filter: 'Filtrele',
+    filterShow: 'Göster',
+    clearSearch: 'Aramayı temizle',
+    waitingChip: (count: number) => `${count} bekliyor`,
+    turnOn: (name: string) => `${name} aç`,
+    noChanges: 'Kaydedilecek değişiklik yok',
+    emptyTitle: 'Mesajlaşma platformu bulunamadı',
+    emptyQuery: (query: string) => `“${query}” eşleşmeyen platform yok`,
+    emptyBody: 'Başka bir ara ara veya filtrele deneyin.',
+    catalog: {
+      sectionTitle: 'Yüklenebilir',
+      badges: {
+        official: 'Resmi',
+        verified: 'Onaylı'
+      },
+      notInstalled: 'Yüklenmedi',
+      intro: (name: string) => `${name} bir Hermes eklentisi. Yükleyerek devre dışı bırakın, ardından burada kimlik bilgilerini girin.`,
+      disclosure: 'Açıklama:',
+      install: 'Yükle',
+      installing: 'Yükleniyor...'
+    },
+    searchAria: "Session'ları ara",
+    searchPlaceholder: 'Session ara…',
+    noMatch: (query: string) => `“${query}” eşleşen session yok`,
+    results: 'Sonuçlar',
+    pinned: 'Pinli',
+    resizePinned: 'Pin boyutunu değiştir (sıfırlamak için çift tıkla)',
+    hidePinnedDetails: "Pinli profili ve gateway'ı gizle",
+    showPinnedDetails: "Pinli profili ve gateway'ı göster",
+    sessions: 'Session',
+    terminal: 'Terminal',
+    files: 'Dosyalar',
+    review: 'Gözden geçir',
+    logs: 'Loglar',
+    cronJobs: 'Cron görevleri',
+    groupAriaGrouped: 'Tek liste olarak sessionlar göster',
+    messaging: {
+      title: 'Hermes'in masa başında olmama vakti',
+      text: 'Telegram, Discord, Slack ve daha fazlası — aynı agent, aynı memory'
+    },
+    artifacts: {
+      title: 'Hermes tarafından oluşturulan her şey',
+      text: 'Her session'dan görüntüler, dosyalar ve linkler, tek bir yerde indekslendi'
+    },
+    cron: {
+      title: 'Kendiliğinden çalışan iş',
+      text: 'Her saat, gece yarısı ya da cron ifadesi olarak bir prompt çalıştırın'
+    },
+    'command-palette': {
+      title: 'Tek kutu herşey için',
+      text: 'Sessionlar, ayarlar, yetenekler ve komutlar — hepsi paletten cevap verir'
+    },
+    profiles: {
+      title: 'Profiller ayrı',
+      text: 'Her birinin kendi Hermes'sı — kendi anahtarları, kendi memory, kendi sessionlar'
+    }
+  },
+
+  messages: {
+    choose: 'Seç',
+    chooseHelp: 'Bir platform seçin',
+    previewLoading: 'Yükleniyor',
+    previewError: 'Hata',
+    previewHelp: 'Önizleme',
+    previewLimit: 'Sınır',
+    you: 'Siz',
+    snapshot: 'Anlık görüntü',
+    copyNotice: 'Kopyalama uyarısı',
+    importing: 'İkiliyor',
+    open: 'Aç',
+    continue: 'Devam',
+    importError: 'İkileme hatası',
+    common: 'Ortak',
+    apply: 'Uygula',
+    back: 'Geri',
+    save: 'Kaydet',
+    saving: 'Kaydediliyor',
+    cancel: 'İptal',
+    change: 'Değiştir',
+    clear: 'Temizle',
+    close: 'Kapat',
+    collapse: 'Kollapse',
+    confirm: 'Onayla'
+  },
+
+  chat: {
+    appearance: 'Görünüm',
+    workspace: 'Çalışma alanı',
+    safety: 'Güvenlik',
+    memory: 'Memory',
+    voice: 'Ses',
+    advanced: 'Gelişmiş',
+    searchPlaceholder: 'Ara',
+    about: 'Hakkında',
+    config: 'Ayarlar',
+    gateway: 'Gateway',
+    keys: 'Anahtarlar',
+    mcp: 'MCP',
+    sessions: 'Session',
+    modeOptions: 'Mod seçenekleri',
+    light: 'Açık',
+    dark: 'Koyu',
+    system: 'Sistem',
+    appearance: 'Görünüm',
+    redesign: 'Yeniden düzen',
+    toolViewTitle: 'Araç Görünümü',
+    toolViewDesc: 'Araç önizlemesi',
+    product: 'Ürün',
+    introSplashTitle: 'Giriş sürüşü başlığı',
+    embedsTitle: 'Emlentiler başlığı',
+    chatTextScaleTitle: 'Chat metin ölçeği'
+  }
+}

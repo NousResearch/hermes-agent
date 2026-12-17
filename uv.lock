@@ -2461,7 +2461,7 @@ requires-dist = [
     { name = "jinja2", marker = "python_full_version >= '3.14'", specifier = "==3.1.6" },
     { name = "keyring", marker = "extra == 'keychain'", specifier = "==25.7.0" },
     { name = "kittentts", marker = "(platform_machine != 'x86_64' and sys_platform == 'darwin' and extra == 'kittentts') or (platform_machine != 'ARM64' and sys_platform == 'win32' and extra == 'kittentts') or (sys_platform != 'android' and sys_platform != 'darwin' and sys_platform != 'win32' and extra == 'kittentts')", url = "https://github.com/KittenML/KittenTTS/releases/download/0.8.1/kittentts-0.8.1-py3-none-any.whl" },
-    { name = "lark-oapi", marker = "extra == 'feishu'", specifier = "==1.7.5" },
+    { name = "lark-oapi", marker = "extra == 'feishu'", specifier = "==1.9.0" },
     { name = "markdown", marker = "python_full_version >= '3.14'", specifier = "==3.11.2" },
     { name = "mautrix", marker = "sys_platform == 'linux' and extra == 'matrix'", specifier = "==0.21.1" },
     { name = "mautrix", extras = ["encryption"], marker = "sys_platform == 'linux' and extra == 'matrix-e2ee'", specifier = "==0.21.1" },
@@ -3164,7 +3164,7 @@ wheels = [
 
 [[package]]
 name = "lark-oapi"
-version = "1.7.5"
+version = "1.9.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "httpx" },
@@ -3173,9 +3173,9 @@ dependencies = [
     { name = "requests-toolbelt" },
     { name = "websockets" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/08/da/8dc51e0e808b7f84c4598869a057aa46f0c0f8d27872e0ff87a6512f3b93/lark_oapi-1.7.5.tar.gz", hash = "sha256:81258795e7cfc5ef797e71aff14435359a2abaf698ef0e6f9d3857fe08b719ab", size = 2351682, upload-time = "2026-10-15T08:49:18.901Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/b8/b8/205a46b93f54d21d5d26d81d7844ce0eaa233d0bae3f0b0121c90d91b723/lark_oapi-1.9.0.tar.gz", hash = "sha256:404e863136383af3151b7e200c921b8db2c8a78096507f94b79e5c383bc5f667", size = 2352656, upload-time = "2026-11-25T03:13:25.203Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/21/7b/54d1df1f73ac1339b7df051982d386223202add5560a97839cf6326e6adc/lark_oapi-1.7.5-py3-none-any.whl", hash = "sha256:ff70fd5cdf436e26d80bf903fdd7a80cbdbd71981b87ce4c2aa49bb95fc96020", size = 7711907, upload-time = "2026-10-15T08:49:16.653Z" },
+    { url = "https://files.pythonhosted.org/packages/20/23/2f24fc452f20150e436b12d61259f6190c1c5ccb8b1b3ee710267f670f55/lark_oapi-1.9.0-py3-none-any.whl", hash = "sha256:0ca3bc134714a8d96316fdcf9fac9bf909ffd644ca6c1b12ffb4fa633a983da9", size = 7712542, upload-time = "2026-11-25T03:13:20.447Z" },
 ]
 
 [[package]]

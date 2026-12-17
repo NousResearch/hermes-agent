@@ -509,7 +509,7 @@ termux-all = [
   "hermes-agent[web]",
   "hermes-agent[pty]",
 ]
-feishu = ["lark-oapi==1.7.5", "qrcode==7.4.2"]
+feishu = ["lark-oapi==1.9.0", "qrcode==7.4.2"]
 google = [
   # Required by the google-workspace skill (Gmail, Calendar, Drive, Contacts,
   # Sheets, Docs). Declared here so PM environments and independent

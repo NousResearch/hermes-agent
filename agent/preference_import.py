@@ -18,7 +18,7 @@ something rather than a fact; shown unselected, saved only as text if the user p
 
 Apply is bound to what the user reviewed: the preview returns a ``preview_token`` over the
 target profile, the paste and the memory the preview was computed from (USER.md, MEMORY.md and
-the pending memory writes). Apply re-reads that state under the memory file locks and refuses a
+the pending memory writes). Apply re-reads that state under the pending-queue and memory file locks and refuses a
 token that no longer matches (another write landed, the import was already staged or approved)
 or was already used, so a retry or a replayed request never writes or stages twice.
 """
@@ -36,7 +36,7 @@ from dataclasses import asdict, dataclass
 from enum import Enum
 from typing import Any, Iterable, Literal, Optional
 
-from tools.memory_tool_store import MemoryStore, _normalize_for_match, _scan_memory_content
+from tools.memory_tool_store import MemoryStore, _normalize_for_match, _patch_entry, _scan_memory_content
 
 MAX_FACT_CHARS = 400
 MAX_LINES = 200
@@ -143,7 +143,10 @@ def _fact(text: str) -> tuple[Optional[str], str]:
 
 
 def _pending_user_adds() -> list[str]:
-    """Facts already staged for approval in this profile (memory.write_approval)."""
+    """The USER.md entries already staged for approval in this profile (memory.write_approval),
+    as they would read once approved. A ``patch`` stages only its span ("Alex" -> "Sam"), so its
+    entry is the pinned ``matched_entry`` with that span replaced ("Name: Sam"); an unpinned patch
+    can never be approved, so it contributes nothing."""
     from approval import write_approval as wa
 
     out: list[str] = []
@@ -152,8 +155,14 @@ def _pending_user_adds() -> list[str]:
         if payload.get("target") != "user":
             continue
         ops = payload.get("operations") if payload.get("action") == "batch" else [payload]
-        out += [op.get("content") or "" for op in ops or [] if isinstance(op, dict)
-                and op.get("action") in ("add", "patch", "replace")]
+        for op in ops or []:
+            if not isinstance(op, dict):
+                continue
+            content = op.get("content") or op.get("new_text") or ""
+            if op.get("action") in ("add", "replace"):
+                out.append(content)
+            elif op.get("action") == "patch" and (entry := op.get("matched_entry")) and content:
+                out.append(_patch_entry(entry, op.get("old_text") or "", content)[0] or "")
     return [t for t in out if t]
 
 
@@ -301,6 +310,9 @@ def apply(profile: str, text: str, preview_token: str, selections: Iterable[Sele
         raise ImportRefused(400, "fact_not_in_paste", "Only lines of the previewed paste can be imported.",
                             facts=foreign)
     with ExitStack() as locks:
+        # Canonical order: the pending queue, then USER.md, then MEMORY.md. Ordinary staging takes
+        # the queue lock too, so no other write is staged between this check and this write.
+        locks.enter_context(MemoryStore.pending_queue_lock())
         for target in ("user", "memory"):
             locks.enter_context(MemoryStore._file_lock(MemoryStore._path_for(target)))
         store = load_on_disk_store()

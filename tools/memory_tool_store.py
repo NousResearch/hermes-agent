@@ -283,6 +283,15 @@ class MemoryStore:
                 held.discard(key)
 
     @staticmethod
+    def pending_queue_lock():
+        """Lock on this home's pending memory writes (``pending/memory.lock``). Canonical order:
+        the queue lock BEFORE the USER.md/MEMORY.md file locks, never after, so ordinary staging
+        (queue, then the pin's file read) and a preference import (queue, user, memory) serialize
+        without deadlock. Reentrant per thread like :meth:`_file_lock`."""
+        from hermes_constants import get_hermes_home
+        return MemoryStore._file_lock(get_hermes_home() / "pending" / "memory")
+
+    @staticmethod
     @contextmanager
     def _os_file_lock(lock_path: Path, fcntl, msvcrt):
         if fcntl is None and msvcrt is None:

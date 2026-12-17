@@ -5,6 +5,9 @@ USER.md, through the memory tool's own gate, and only with the ``preview_token``
 that paste against that profile's current memory; a retried or replayed apply adds nothing.
 """
 
+import json
+import threading
+
 import pytest
 
 import hermes_yaml as yaml
@@ -54,7 +57,7 @@ def client(homes):
 
 def _user_entries(home):
     path = home / "memories" / "USER.md"
-    return path.read_text(encoding="utf-8").split(ENTRY_DELIMITER) if path.exists() else []
+    return path.read_text(encoding="utf-8-sig").split(ENTRY_DELIMITER) if path.exists() else []
 
 
 def _preview(client, profile, text=PASTE):
@@ -143,3 +146,61 @@ def test_target_is_literal_and_bound_and_the_write_gate_holds_one_import(client,
     both = _apply(client, "default", preview["preview_token"], [{"text": "Name: Joe"}, {"text": "Name: Ken"}], two)
     assert both.status_code == 409 and both.json()["detail"]["code"] == "conflicting_picks"
     assert _user_entries(homes["default"]) == []
+
+
+def _stage_ordinary_write(operations=None, **single_op):
+    """What the agent's own memory call does in the worker profile with write_approval on."""
+    from hermes_cli.web_server_profiles import _config_profile_scope
+    from tools.memory_tool import load_on_disk_store, memory_tool
+
+    with _config_profile_scope("worker", named=True):
+        return json.loads(memory_tool(target="user", operations=operations, store=load_on_disk_store(), **single_op))
+
+
+def _pending_contents(home):
+    records = [json.loads(p.read_text(encoding="utf-8-sig")) for p in (home / "pending" / "memory").glob("*.json")]
+    return [[op.get("content") for op in r["payload"].get("operations") or [r["payload"]]]
+            for r in sorted(records, key=lambda r: r["created_at"])]
+
+
+def test_a_pending_span_patch_makes_its_resulting_fact_a_pending_duplicate(client, homes):
+    (homes["worker"] / "config.yaml").write_text(
+        yaml.safe_dump({"memory": {"write_approval": True}}), encoding="utf-8")
+    # The agent proposed renaming Alex to Sam as a SPAN patch: the record holds "Sam", not the entry.
+    assert _stage_ordinary_write([{"action": "patch", "old_text": "Alex", "content": "Sam"}])["staged"] is True
+
+    paste = "- Name: Sam\n"
+    preview = _preview(client, "worker", paste)
+    assert [(c["kind"], c["reason"], c["selected"]) for c in preview["candidates"]] == [
+        ("duplicate", "pending", False)]
+    applied = _apply(client, "worker", preview["preview_token"],
+                     [{"text": "Name: Sam", "resolution": "replace"}], paste).json()
+    assert applied["skipped"]["duplicate"] == ["Name: Sam"] and applied["staged"] is False
+    assert _pending_contents(homes["worker"]) == [["Sam"]] and _user_entries(homes["worker"]) == ["Name: Alex"]
+
+
+def test_ordinary_staging_waits_while_an_import_checks_and_stages(client, homes, monkeypatch):
+    from agent import preference_import
+
+    (homes["worker"] / "config.yaml").write_text(
+        yaml.safe_dump({"memory": {"write_approval": True}}), encoding="utf-8")
+    paste = "- Works on firmware for drones\n"
+    token = _preview(client, "worker", paste)["preview_token"]
+    staged_elsewhere, landed_inside = threading.Event(), []
+    # A single-op add stages without first reading USER.md (no entry to pin), so only a queue lock orders it.
+    racer = threading.Thread(target=lambda: (_stage_ordinary_write(action="add", content="Likes tea"),
+                                             staged_elsewhere.set()))
+    real_operations = preference_import._operations
+
+    def operations_while_the_agent_stages(picked, store):
+        # Apply has verified its reviewed snapshot; the agent stages a write right now.
+        racer.start()
+        landed_inside.append(staged_elsewhere.wait(2.0))
+        return real_operations(picked, store)
+
+    monkeypatch.setattr(preference_import, "_operations", operations_while_the_agent_stages)
+    applied = _apply(client, "worker", token, [{"text": "Works on firmware for drones"}], paste).json()
+    racer.join(10)
+    assert applied["staged"] is True and staged_elsewhere.is_set()
+    assert landed_inside == [False]  # the agent's stage queued behind the import, not inside its window
+    assert _pending_contents(homes["worker"]) == [["Works on firmware for drones"], ["Likes tea"]]

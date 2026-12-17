@@ -374,6 +374,17 @@ function retainForStaging(owner: SessionOwnerScope) {
     : undefined
 }
 
+function submitAttachments(options: SubmitTextOptions | undefined, scope: NonNullable<SubmitPromptDeps['scope']>) {
+  // A confirmed send never owns the foreground draft, even if middleware omitted the array.
+  const supplied = options?.confirmed ? (options.attachments ?? []) : options?.attachments
+
+  return {
+    // Draft restores can leave holes. Filter before reading attachment properties.
+    attachments: (supplied ?? scope.readAttachments()).filter((a): a is ComposerAttachment => Boolean(a)),
+    usingComposerAttachments: !supplied
+  }
+}
+
 // Attachments that need no upload: a retry's already-staged ones, or none at all. Answered without
 // an await, so a text-only send leaves in the Enter task ahead of the render it queued (an await
 // hands React the floor first). Null: something to upload (syncAttachmentsForSubmit).
@@ -692,17 +703,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
     async (rawText: string, options?: SubmitTextOptions) => {
       // The turn clock starts at Enter (client clock), not at session.create's reply or message.start.
       const enteredAt = Date.now()
-      const suppliedAttachments = options?.confirmed ? (options.attachments ?? []) : options?.attachments
-      const usingComposerAttachments = !suppliedAttachments
-
-      // Drop undefined/null holes a session switch or draft restore can leave in
-      // the attachments array (same bug class as AttachmentList #49624). Without
-      // this, the sibling iterations below (a.kind / a.label / a.refText, and the
-      // sync step) throw "Cannot read properties of undefined (reading 'refText')"
-      // and break the chat surface.
-      const attachments = (suppliedAttachments ?? scope.readAttachments()).filter((a): a is ComposerAttachment =>
-        Boolean(a)
-      )
+      const { attachments, usingComposerAttachments } = submitAttachments(options, scope)
 
       const titlePreview = firstTitlePreview(attachments)
 

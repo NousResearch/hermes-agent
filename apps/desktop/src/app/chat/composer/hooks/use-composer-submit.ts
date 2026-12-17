@@ -30,6 +30,7 @@ import { hasBlockingPromptRequest } from '@/store/prompts'
 import { $setupGuideOnboarding } from '@/store/shell-policy'
 
 import { cloneAttachments, type QueueEditState } from '../composer-utils'
+import { runConfirmedExternalSubmit } from '../confirmed-submit'
 import { onComposerSubmitRequest } from '../focus'
 import { pathifyRefs } from '../path-refs'
 import { composerPlainText } from '../rich-editor'
@@ -226,7 +227,8 @@ export function useComposerSubmit({
 
     // A synchronous throw takes the rejection path too: the caller has already cleared the
     // composer, so a send that fails while it is being prepared must not take the words with it.
-    void new Promise<boolean>(resolve =>
+    // Returned settled (never rejecting) for a caller that reports the outcome (confirmed-submit).
+    return new Promise<boolean>(resolve =>
       resolve(
         onSubmit(text, {
           ...target,
@@ -267,7 +269,7 @@ export function useComposerSubmit({
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(({ confirmed, surfaceId: requestedSurfaceId, target, text, displayKind }) => {
         if (
           target === scope.target &&
           surfaceId !== null &&
@@ -278,6 +280,14 @@ export function useComposerSubmit({
         ) {
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
+
+          // Sent now or refused: never steered, queued or put back in the draft.
+          if (confirmed) {
+            const paused = isReplyPaused(queueKey, sessionId)
+            runConfirmedExternalSubmit(confirmed, text, { busy: current.busy, paused }, current.dispatchSubmit)
+
+            return
+          }
 
           // External requests contain only text; the unsent draft and its attachments stay in the composer.
           const enqueue = (key: string | null = queueKey, id?: string) =>
@@ -303,7 +313,7 @@ export function useComposerSubmit({
             // visible request goes to the queue (sendable, editable), never over the user's draft:
             // under its own submission id (a rejection can follow an uncertain delivery, and the
             // owner dedupes by id) and in the scope the send landed in.
-            current.dispatchSubmit(
+            void current.dispatchSubmit(
               text,
               [],
               displayKind,
@@ -387,7 +397,7 @@ export function useComposerSubmit({
   // (use-composer-queue). A slash command still runs at once.
   const sendOrHold = (text: string, sent: ComposerAttachment[], retry?: ComposerDraftRetry) => {
     if (backendTransition !== 'restarting' || isSlashCommandText(text)) {
-      dispatchSubmit(text, sent, undefined, retry && { submission_id: retry.id })
+      void dispatchSubmit(text, sent, undefined, retry && { submission_id: retry.id })
 
       return
     }
@@ -444,7 +454,7 @@ export function useComposerSubmit({
       const retry = takeDraftRetry?.(text, [])
       triggerHaptic('submit')
       clearDraft()
-      dispatchSubmit(text, undefined, undefined, retry && { submission_id: retry.id })
+      void dispatchSubmit(text, undefined, undefined, retry && { submission_id: retry.id })
 
       return true
     }
@@ -767,7 +777,7 @@ export function useComposerSubmit({
         stashAt(submittedScope, frozen.displayText, [])
       } else if (canonical) {
         // `fromQueue` skips the submit-side freeze, so hand it the frozen transport.
-        dispatchSubmit(frozen.transportText, [], undefined, {
+        void dispatchSubmit(frozen.transportText, [], undefined, {
           ...(hasTerminalTransport ? { displayText: frozen.displayText } : {}),
           fromQueue: true,
           sessionId: sessionId ?? null,

@@ -16,6 +16,7 @@ import { subscribePreviewAnnotateHandoff } from '@/lib/preview-annotate/handoff'
 import { dataUrlToBlob } from '@/lib/preview-annotate/pack'
 import { newSessionDraftAnnouncedFor, pendingNewSessionDraftKey } from '@/store/composer'
 
+import type { ConfirmedSubmitHandle } from './confirmed-submit'
 import { $floatingComposerOwner } from './floating-state'
 import type { InlineRefInput } from './inline-refs'
 import { placeCaretEnd, RICH_INPUT_SLOT } from './rich-editor'
@@ -93,6 +94,8 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  /** A confirmed submit (confirmed-submit.ts): the claiming composer settles it exactly once. */
+  confirmed?: ConfirmedSubmitHandle
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -758,6 +761,26 @@ export const requestComposerSubmit = (
   })
 
   return true
+}
+
+/** {@link requestComposerSubmit} with a confirmed handle, never `'active'`. Returns whether the
+ *  exact visible surface for `target` took the request: dispatch is synchronous, so a composer
+ *  that filtered it out (hidden pane, loading session, input off) leaves `claimed` unset. */
+export const requestComposerSubmitConfirmed = (
+  text: string,
+  target: ComposerTarget,
+  confirmed: ConfirmedSubmitHandle
+): boolean => {
+  const trimmed = text.trim()
+  const surfaceId = getVisibleComposerSurfaceId(target)
+
+  if (!trimmed || !surfaceId) {
+    return false
+  }
+
+  dispatchNow<SubmitDetail>(SUBMIT_EVENT, { confirmed, surfaceId, target, text: trimmed })
+
+  return confirmed.claimed === true
 }
 
 // A popped-out Browser is a separate renderer, so its Comment Mode cannot use

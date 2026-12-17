@@ -129,7 +129,8 @@ export async function createGatewaySession(
 
 // Snapshot the destination owner's saved composer pick before Send awaits
 // gateway activation (or when a multiplexed profile rides the primary socket).
-function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+// Also what a confirmed plugin submit checks its expected model against.
+export function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
   if (!capturedRoute) {
     return getComposerModelSelection()
   }

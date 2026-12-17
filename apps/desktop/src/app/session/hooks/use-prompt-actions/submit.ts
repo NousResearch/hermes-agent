@@ -8,6 +8,7 @@ import { sentAttachmentRefs } from '@/lib/chat-runtime'
 import { sanitizeComposerInput } from '@/lib/composer-input-sanitize'
 import { isMediaAttachmentKind } from '@/lib/media-attachments'
 import { setMutableRef } from '@/lib/mutable-ref'
+import { warnIfTooManyPromptImages } from '@/lib/prompt-image-limit'
 import {
   isVoicePlaybackActive,
   markVoicePlaybackInterrupted,
@@ -820,6 +821,10 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       } catch (err) {
         notifyError(err, copy.promptFailed)
 
+        return false
+      }
+
+      if (!retained && warnIfTooManyPromptImages(attachments, serverQueue)) {
         return false
       }
 

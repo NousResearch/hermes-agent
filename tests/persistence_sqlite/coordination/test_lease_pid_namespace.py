@@ -63,14 +63,15 @@ def test_turn_lease_of_sibling_namespace_is_not_stolen(backend, scope_a) -> None
 
 
 @pytest.mark.platforms("posix")
-def test_held_flock_with_an_out_of_range_holder_pid_defers(tmp_path) -> None:
+@pytest.mark.parametrize("pid_text", [str(2 ** 70), "1e309"])  # past the C int range; a float that parses as inf
+def test_held_flock_with_an_out_of_range_holder_pid_defers(tmp_path, pid_text) -> None:
     """A malformed holder record is indeterminate: the timed-out acquire defers instead of raising."""
     import fcntl
 
     lock_path = tmp_path / "state.db.lock"
     with open(lock_path, "w+b") as holder, open(lock_path, "a+b") as contender:
         fcntl.flock(holder.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-        holder.write(json.dumps({"pid": 2 ** 70, "pidns": _OURS, "start_ticks": 1}).encode())
+        holder.write(f'{{"pid": {pid_text}, "pidns": {json.dumps(_OURS)}, "start_ticks": 1}}'.encode())
         holder.flush()
 
         acquired, handle = state_common._acquire_db_flock(str(lock_path), contender, 0.05, 0.01, "test lock")

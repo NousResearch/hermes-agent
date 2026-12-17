@@ -287,10 +287,14 @@ def list_unknown(holder):
             "SELECT * FROM session_admissions WHERE status='unknown' ORDER BY seq").fetchall()]
 
 
-def has_pending(holder, *, session_ids=(), statuses=None):
+def has_pending(holder, *, session_ids=(), statuses=None, epoch=None):
     """Whether a row targets one of ``session_ids`` (any target when empty) with a status in ``statuses`` (any when
     ``None``). The gateway's idle exit asks for any queued or started row, its session authorities for any row on a
-    session or its lineage owner."""
+    session or its lineage owner.
+
+    ``epoch`` (optional) keeps only rows of that owner epoch: a row left ``started`` by a dead
+    owner (epoch != current) is fenced by ``recover`` at boot and must not hold the boot's
+    auto-resume (the session's turn is resumable while that dead row is pending)."""
     clauses, params = [], []
     if session_ids:
         clauses.append(f"target_session_id IN ({','.join('?' * len(session_ids))})")
@@ -299,6 +303,9 @@ def has_pending(holder, *, session_ids=(), statuses=None):
         statuses = sorted(statuses)
         clauses.append(f"status IN ({','.join('?' * len(statuses))})")
         params.extend(statuses)
+    if epoch is not None:
+        clauses.append("owner_epoch = ?")
+        params.append(epoch)
     sql = "SELECT 1 FROM session_admissions" + (" WHERE " + " AND ".join(clauses) if clauses else "") + " LIMIT 1"
     return bool(holder._read_all(sql, params))
 

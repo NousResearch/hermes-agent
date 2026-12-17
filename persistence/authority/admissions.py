@@ -373,7 +373,8 @@ class AdmissionRepository(Protocol):
         """Every ``unknown`` admission in ``seq`` order."""
         ...
 
-    def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None) -> bool:
+    def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None,
+                    epoch: int | None = None) -> bool:
         """Whether a row targets one of ``session_ids`` (any target when empty) with a status in ``statuses`` (any status when ``None``)."""
         ...
 

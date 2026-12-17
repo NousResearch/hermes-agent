@@ -227,9 +227,11 @@ class SQLiteAdmissionRepository:
         with refused():
             return [_record(row) for row in owner.list_unknown(self._store.holder())]
 
-    def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None) -> bool:
+    def has_pending(self, *, session_ids: Sequence[str] = (), statuses: frozenset[str] | None = None,
+                    epoch: int | None = None) -> bool:
         with refused():
-            return owner.has_pending(self._store.holder(), session_ids=tuple(session_ids), statuses=statuses)
+            return owner.has_pending(self._store.holder(), session_ids=tuple(session_ids), statuses=statuses,
+                                     epoch=epoch)
 
     def ledger_busy(self, session_id: str, target: str) -> bool:
         with refused():

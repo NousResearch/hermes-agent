@@ -132,15 +132,20 @@ def _relay_info_lines(lines) -> None:
 def managed_scope_check() -> None:
     """Report the active managed scope (resolved dir + pinned key counts); silent when none. A HERMES_MANAGED_DIR
     override is surfaced too — a redirected scope is the documented foot-gun (docs/design/managed-scope.md §7)."""
-    managed_dir = None
+    managed_dir = policy = None
     with warn_on_error(""):  # diagnostics must never crash
         from hermes_cli import managed_scope
+        policy = managed_scope.machine_policy()
         managed_dir = managed_scope.get_managed_dir()
+    if policy is not None and policy.problem:
+        check_warn(f"Managed scope machine policy {policy.source} is set but refused", policy.problem)
     if managed_dir is None:
         return
     n_cfg, n_env = len(managed_scope.managed_config_keys()), len(managed_scope.load_managed_env())
     check_ok(f"Managed scope active: {n_cfg} config key(s), {n_env} env key(s) pinned by {managed_dir}")
-    if os.environ.get("HERMES_MANAGED_DIR", "").strip():
+    if policy is not None:
+        check_info(f"managed dir set by machine policy {policy.source}={managed_dir}")
+    elif os.environ.get("HERMES_MANAGED_DIR", "").strip():
         check_info(f"managed dir set via HERMES_MANAGED_DIR={managed_dir}")
 
 

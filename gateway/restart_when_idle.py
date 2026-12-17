@@ -318,9 +318,14 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
         # Detached helper only AFTER the wait, or its drain_timeout+5 deadline fires mid-turn.
         if detached:
             try:
-                await runner._launch_detached_restart_command()
+                launched = await runner._launch_detached_restart_command()
             except Exception:
                 logger.error("Failed to launch detached gateway restart helper", exc_info=True)
+                launched = False
+            if launched is False:
+                # No helper will outlive this process: stopping now would stop the gateway for
+                # good. Raise into the outer handler, which clears the request and keeps serving.
+                raise RuntimeError("detached restart helper could not be started")
         await asyncio.sleep(0.05)
         in_stop.append(True)
         await runner.stop(restart=True, detached_restart=detached, service_restart=via_service)

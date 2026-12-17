@@ -323,10 +323,12 @@ class ACPClient:
         return None
 
     def _resolve_command(self) -> str:
-        return next((v for name in self.command_env_vars if (v := os.getenv(name, "").strip())), "") or self.default_command
+        from hermes_cli.auth_external_process import launch_env_value  # lazy: hermes_cli imports this module
+        return next((v for name in self.command_env_vars if (v := launch_env_value(name))), "") or self.default_command
 
     def _resolve_args(self) -> list[str]:
-        override = os.getenv(self.args_env_var, "").strip() if self.args_env_var else ""
+        from hermes_cli.auth_external_process import launch_env_value
+        override = launch_env_value(self.args_env_var) if self.args_env_var else ""
         return shlex.split(override) or list(self.default_args)
 
     def _request_error(self, method: str, err: Any) -> str:

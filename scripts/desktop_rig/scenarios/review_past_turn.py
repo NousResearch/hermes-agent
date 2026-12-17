@@ -40,7 +40,7 @@ STORE = "(async () => {{ const r = await import('/src/store/review.ts'); const g
 
 
 def git(repo: Path, *args: str) -> str:
-    return subprocess.run(["git", *GIT_ID, *args], cwd=repo, check=True, capture_output=True, text=True,
+    return subprocess.run(["git", *GIT_ID, *args], cwd=repo, check=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
                           timeout=60).stdout.strip()
 
 
@@ -48,11 +48,11 @@ def make_repo(repo: Path) -> None:
     shutil.rmtree(repo, ignore_errors=True)
     repo.mkdir(parents=True)
     git(repo, "init", "-q", "-b", "main")
-    (repo / "app.py").write_text("print('v0')\n")
+    (repo / "app.py").write_text("print('v0')\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "Initial app")
     git(repo, "checkout", "-qb", "release/1.2")
-    (repo / "release.txt").write_text("1.2 release notes\n")
+    (repo / "release.txt").write_text("1.2 release notes\n", encoding="utf-8")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "Prepare 1.2")
     git(repo, "checkout", "-qb", "feature")
@@ -152,11 +152,11 @@ class Screencast:
         self._stop.set()
         self._thread.join(timeout=5)
         self._ws.close()
-        (self.out / "frames.json").write_text(json.dumps(self.frames))
+        (self.out / "frames.json").write_text(json.dumps(self.frames), encoding="utf-8")
 
 
 def page_ws(name: str) -> str:
-    state = json.loads((RUN / "state.json").read_text())
+    state = json.loads((RUN / "state.json").read_text(encoding="utf-8-sig"))
     return next(row["page_ws"] for row in state["legs"] if row["name"] == name)
 
 
@@ -165,13 +165,13 @@ def run(leg):
         raise RuntimeError("set RIG_RUN_DIR to the run dir `up` printed")
     repo = RUN / "legs" / leg.name / "probe-repo"
     make_repo(repo)
-    (RUN / "fake_model_script.json").write_text(json.dumps(script(repo)))
+    (RUN / "fake_model_script.json").write_text(json.dumps(script(repo)), encoding="utf-8")
     config = RUN / "legs" / leg.name / "home" / ".hermes" / "config.yaml"
-    text = config.read_text()
+    text = config.read_text(encoding="utf-8-sig")
     if "terminal:" not in text:
-        config.write_text(text + f"terminal:\n  cwd: {repo}\n")
+        config.write_text(text + f"terminal:\n  cwd: {repo}\n", encoding="utf-8")
     else:
-        config.write_text(text.split("terminal:")[0] + f"terminal:\n  cwd: {repo}\n")
+        config.write_text(text.split("terminal:")[0] + f"terminal:\n  cwd: {repo}\n", encoding="utf-8")
 
     leg.goto("/")
     leg.dismiss_first_run()

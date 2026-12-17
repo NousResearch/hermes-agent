@@ -722,14 +722,20 @@ it('names the turn a warm activation adopts, not the one this tab last streamed'
 })
 
 it.each([
-  ['owner resume', false, false],
-  ['REST fallback', true, false],
-  ['owner resume with a stored correction', false, true],
-  ['REST fallback with a stored correction', true, true]
+  ['owner resume', false, false, false],
+  ['REST fallback', true, false, false],
+  ['owner resume with a stored correction', false, true, false],
+  ['REST fallback with a stored correction', true, true, false],
+  ['owner resume after a batched prompt', false, false, true],
+  ['REST fallback after a batched prompt', true, false, true]
 ] as const)(
   'keeps a repeated early correction and its partial reply on %s',
-  async (_route, fallback, storedCorrection) => {
+  async (_route, fallback, storedCorrection, batched) => {
     const prompt = 'Describe this'
+    const storedPrompt = batched ? `Read the report first.\n\n${prompt}` : prompt
+    const submission = batched
+      ? { submission_id: resentId, submission_ids: [resentId, submissionId] }
+      : { submission_id: submissionId }
     const correction = 'hurry up'
     const partial = 'New image analysis'
     const streamId = 'assistant-stream-repeated-correction'
@@ -740,9 +746,9 @@ it.each([
       {
         id: 3,
         role: 'user',
-        content: prompt,
+        content: storedPrompt,
         timestamp: 10,
-        display_metadata: JSON.stringify({ submission_id: submissionId })
+        display_metadata: JSON.stringify(submission)
       }
     ]
 
@@ -791,7 +797,13 @@ it.each([
       await live.result.current.actions.resumeSession(storedId, true)
     })
 
-    expect($messages.get().map(chatMessageText)).toEqual([correction, 'Earlier final', prompt, correction, partial])
+    expect($messages.get().map(chatMessageText)).toEqual([
+      correction,
+      'Earlier final',
+      storedPrompt,
+      correction,
+      partial
+    ])
     expect(readInFlightTurnJournal(storedId)).not.toBeNull()
   }
 )

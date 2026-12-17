@@ -340,11 +340,16 @@ class SubagentRecords:
             return f"{AUTO_RESUME_CANCELLED}: {reason}"
         return None
 
-    def settle_auto_refusal(self, *, subagent_id: str, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
+    def settle_auto_refusal(self, *, subagent_id: str, claimed_at: float, kind: AutoRefusal, attempts: int, note: str, owner_pid: int) -> None:
         row = self._row(subagent_id)
-        if row is None:
+        if (row is None or row["owner_pid"] != owner_pid or row["document"].get("auto_last_at") != claimed_at
+                or row["document"].get("auto_attempts") != attempts + 1):
             return
         document = row["document"]
+        if not _unstarted_auto_claim(row):
+            if kind in (AutoRefusal.CANCELLED, AutoRefusal.TRANSIENT) and row["state"] in (S.STOPPED, S.SUPERSEDED):
+                document["auto_attempts"] = attempts
+            return
         if kind == AutoRefusal.CANCELLED:
             document["auto_attempts"] = attempts
         elif kind == AutoRefusal.TRANSIENT:
@@ -352,8 +357,7 @@ class SubagentRecords:
         else:
             document.update(auto_off=note, auto_note=note)
         document.pop("auto_claim", None)
-        if row["state"] == S.CLAIMED and row["owner_pid"] == owner_pid:
-            row["state"] = S.RESUMABLE.value
+        row["state"] = S.RESUMABLE.value
 
     def give_up_auto_resume(self, *, subagent_id: str, reason: str, completion: Optional[GaveUpCompletion], now: Optional[float] = None) -> GiveUpOutcome:
         at = time.time() if now is None else now

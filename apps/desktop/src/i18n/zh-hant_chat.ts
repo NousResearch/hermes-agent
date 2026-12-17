@@ -10,6 +10,7 @@ export const zhHantChat = {
     placeholderStarting: '正在啟動 Hermes...',
     placeholderReconnecting: '正在重新連線至 Hermes…',
     placeholderFollowUp: '傳送後續訊息',
+    useSuggestion: '使用建議',
     browseAllSessions: '瀏覽所有工作階段…',
     newSessionPlaceholders: [
       '我們要建立什麼？',
@@ -494,6 +495,7 @@ export const zhHantChat = {
     newChatsProfile: name => `新聊天將使用設定檔 ${name}。`,
     setProfileFailed: '設定設定檔失敗',
     sttDisabled: '設定中已停用語音轉文字。',
+    sttCheckFailed: '無法確認此代理是否已啟用語音轉文字。請再試一次。',
     stopFailed: '停止失敗',
     stopRetry: '重試',
     regenerateFailed: '重新生成失敗',

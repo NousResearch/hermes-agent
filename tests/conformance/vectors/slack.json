@@ -2,7 +2,7 @@
   "$comment": "GENERATED — do not hand-edit. Regenerate with hermes-agent scripts/generate_conformance_vectors.py; the native renderers are the oracle (executable spec).",
   "oracle": {
     "repo": "NousResearch/hermes-agent",
-    "commit": "b623d58767667c8aab871686fff62ed4a9cbb34b",
+    "commit": "473d0ab6bf57e98fee355aef21965772afe58b45",
     "generator": "scripts/generate_conformance_vectors.py",
     "generator_version": 1
   },
@@ -217,7 +217,7 @@
       "expect": "divergent",
       "input": "Ping <@U0123ABC> and <@W0456DEF|bob> in <#C0789GHI|general>, not <!here>.",
       "native_output": "Ping <@U0123ABC> and <@W0456DEF|bob> in <#C0789GHI|general>, not &lt;!here&gt;.",
-      "note": "native sends live <@U…>/<#C…> entities (they notify); the relay connector treats model text as untrusted and renders them as plain @name/#name (resolved via users.info/conversations.info) so nobody is pinged; broadcasts stay escaped on both"
+      "note": "native sends live <@U…>/<#C…> entities (they notify); the relay connector treats model text as untrusted and renders plain text instead (users as @display-name via users.info, channels as #label or #id) so nobody is pinged; broadcasts stay escaped on both"
     },
     {
       "id": "fence-lang-tag-slack",

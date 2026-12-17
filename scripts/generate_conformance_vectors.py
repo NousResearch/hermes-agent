@@ -177,7 +177,7 @@ _EXPECT_OVERRIDES: dict[str, dict[str, tuple]] = {
     "slack": {
         "placeholder-injection": ("divergent", "\\x00SL tokens are the native renderer's own placeholder alphabet; connector uses a different scheme"),
         "unclosed-fence": ("divergent", "unterminated fence handling differs; both degrade without dropping content"),
-        "slack-user-mention": ("divergent", "native sends live <@U…>/<#C…> entities (they notify); the relay connector treats model text as untrusted and renders them as plain @name/#name (resolved via users.info/conversations.info) so nobody is pinged; broadcasts stay escaped on both"),
+        "slack-user-mention": ("divergent", "native sends live <@U…>/<#C…> entities (they notify); the relay connector treats model text as untrusted and renders plain text instead (users as @display-name via users.info, channels as #label or #id) so nobody is pinged; broadcasts stay escaped on both"),
     },
     "whatsapp": {
         "placeholder-injection": ("divergent", "placeholder alphabets are renderer-internal"),

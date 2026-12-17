@@ -2,7 +2,7 @@
   "$comment": "GENERATED — do not hand-edit. Regenerate with hermes-agent scripts/generate_conformance_vectors.py; the native renderers are the oracle (executable spec).",
   "oracle": {
     "repo": "NousResearch/hermes-agent",
-    "commit": "b623d58767667c8aab871686fff62ed4a9cbb34b",
+    "commit": "473d0ab6bf57e98fee355aef21965772afe58b45",
     "generator": "scripts/generate_conformance_vectors.py",
     "generator_version": 1
   },

@@ -3579,6 +3579,7 @@ export const en: Translations = {
     placeholderStarting: 'Starting Hermes...',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
+    useSuggestion: 'Use suggestion',
     browseAllSessions: 'Browse all sessions…',
     newSessionPlaceholders: [
       'What are we building?',
@@ -5191,10 +5192,8 @@ export const en: Translations = {
     promptFailed: 'Prompt failed',
     providerCredentialRequired: 'Add a provider credential before sending your first message.',
     emptySlashCommand: 'empty slash command',
-    slashCommandIgnoredTitle: 'Command not sent',
-    slashCommandIgnoredBody:
-      'Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.',
-    steerAttachmentsIgnoredBody: "Steer can't carry attachments; use /queue or send it after the turn.",
+    slashCommandIgnoredTitle: 'Attachments not sent',
+    slashCommandIgnoredBody: 'This command didn’t send your attachments. They’re still in the composer.',
     desktopCommands: 'Desktop commands',
     skillCommandsAvailable: count => `${count} skill commands available.`,
     warningLine: message => `warning: ${message}`,

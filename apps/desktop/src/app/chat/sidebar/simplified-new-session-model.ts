@@ -1,6 +1,7 @@
 import { mainChatOccupied } from '@/app/open-session'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
+import { supportsBrowserDraftUrl } from '@/lib/browser-session-url'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
@@ -18,6 +19,14 @@ export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?:
     Boolean(event?.metaKey || event?.ctrlKey) ||
     ($showsAdvancedChrome.get() && mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
   )
+}
+
+/** The sidebar New chat button and its agent picker (#166424): {@link newChatOpensNewTab}, except in a
+ *  Webapp tab whose address bar names the main chat (`?profile=…#/`, HADESK-647). There a plain
+ *  click is navigation: it takes main, so the URL, a reload and the fresh chat's welcome follow the
+ *  new chat instead of a tab the address bar cannot name. A ⌘/⌃-click still stacks a tab there. */
+export function sidebarNewChatOpensNewTab(event: { ctrlKey?: boolean; metaKey?: boolean }): boolean {
+  return Boolean(event.metaKey || event.ctrlKey) || (!supportsBrowserDraftUrl() && newChatOpensNewTab(event))
 }
 
 export function startSimplifiedAgentSession(

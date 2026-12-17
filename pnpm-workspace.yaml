@@ -45,6 +45,11 @@ minimumReleaseAgeExclude:
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7
+  # GHSA-rfgr-cjwv-66j6: remove when electron-builder drops ~7.7.3 (upstream #10757).
+  'app-builder-lib>semver@~7.7.3': 7.8.6
+  'electron-updater>semver@~7.7.3': 7.8.6
+  glob@^10: 14.0.6
+  glob@^13: 14.0.6
   lodash: 4.18.1
   protobufjs: '^8.7.1'
   brace-expansion: 5.0.12

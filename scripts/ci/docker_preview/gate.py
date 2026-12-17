@@ -7,7 +7,8 @@ action, another repository, an issue, a comment that does not start with ``/prev
 ``ignored``; a request this run must not act on (a re-run, a bot, a malformed author) is
 ``denied``.
 
-Only the whole body ``/preview <40 lowercase hex>`` binds a commit (``commit``): the commit the
+Only the whole body ``/preview <40 lowercase hex>``, optionally followed by ASCII spaces, tabs or
+line breaks, binds a commit (``commit``): the commit the
 member reviewed, which ``resolve-pr`` requires to be the PR's head. Uppercase hex is not
 normalized: GitHub's copy button gives lowercase, and one canonical form keeps the comparison a
 plain string equality. Any other body that is ``/preview`` or starts with ``/preview `` is still a
@@ -26,6 +27,7 @@ from scripts.ci.docker_preview import actions
 
 REPOSITORY = "NousResearch/hermes-agent"
 COMMAND = "/preview"
+TRAILING_WHITESPACE = " \t\r\n"
 # The one form that binds a commit, matched against the whole body: no flags, so no case folding,
 # and [0-9a-f] is ASCII only (\d would admit other scripts' digits).
 BOUND_COMMAND = re.compile(r"/preview ([0-9a-f]{40})")
@@ -81,10 +83,13 @@ def check(*, event_name: str, event: object, repository: str, run_attempt: str) 
         raise Refused("ignored", "the pull request number is not valid")
     comment = as_object(event.get("comment"))
     body = comment.get("body")
-    # Case-sensitive and nothing trimmed: a space or line break before the command refuses.
+    # Case-sensitive and nothing trimmed here: a space or line break before the command refuses.
     if not isinstance(body, str) or not (body == COMMAND or body.startswith(f"{COMMAND} ")):
         raise Refused("ignored", f"the comment does not start with {COMMAND}")
-    bound = BOUND_COMMAND.fullmatch(body)
+    # GitHub stores a comment as typed, so one posted with Enter ends in a line break; trailing
+    # ASCII space, tab, CR and LF are trimmed before matching. Nothing else is: not before or
+    # inside the command, and not Unicode spaces.
+    bound = BOUND_COMMAND.fullmatch(body.rstrip(TRAILING_WHITESPACE))
     if run_attempt != "1":
         raise Refused("denied", f"re-runs are refused; {RETRY}")
     user = as_object(comment.get("user"))

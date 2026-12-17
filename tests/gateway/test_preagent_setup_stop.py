@@ -187,7 +187,7 @@ async def test_stop_during_setup_ack_fences_the_waiting_followup(monkeypatch):
         sending.set()
         await release.wait()
 
-    async def capture(event, fence):
+    async def capture(event, fence, after_prepare=None):
         await release.wait()
         fence()
         committed.append(event.text)

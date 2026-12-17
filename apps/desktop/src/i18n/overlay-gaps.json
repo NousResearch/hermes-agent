@@ -565,8 +565,6 @@
   "cron.title": ["ar"],
   "desktop.handoff.startMessaging": ["ar","ja","zh","zh-hant"],
   "desktop.resetZoom": ["de","es","fr"],
-  "desktop.slashCommandIgnoredBody": ["de","es","fr"],
-  "desktop.slashCommandIgnoredTitle": ["de","es","fr"],
   "desktop.zoomIn": ["de","es","fr"],
   "desktop.zoomOut": ["de","es","fr"],
   "errors.boundaryDetails": ["ar","ja","zh","zh-hant"],

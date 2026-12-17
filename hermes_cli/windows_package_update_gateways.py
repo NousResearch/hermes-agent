@@ -119,27 +119,30 @@ def pause(owner_pid: int, record: Path, *, wait_seconds: float = 0.0) -> dict:
     if own_package is None:
         return {"package": None, "gateways": [], **({"all_exited": True} if wait_seconds > 0 else {})}
     entries = []
+    targets: list[tuple[int, float | None]] = []
     result = {"owner_pid": owner_pid, "package": own_package, "gateways": entries}
     for gateway in package_gateways(find_profile_gateway_processes(), own_package, _process_exe, os.environ):
         # Read before the pause: a gateway that then exits takes its PID record with it.
         sessions_only, idle_exit = _gateway_mode(gateway.home, gateway.pid)
         ack = pause_gateway_for_update(gateway.home)
         accepted = bool(ack and (ack.get("pausing") or ack.get("already_stopping")))
+        started = _process_started(gateway.pid)
         entries.append({
-            "pid": gateway.pid, "started": _process_started(gateway.pid),
+            "pid": gateway.pid, "started": started,
             "profile": gateway.profile, "home": str(gateway.home), "paused": accepted,
             "sessions_only": sessions_only, "idle_exit": idle_exit,
             # Units are named by count only: their goals and commands are user content.
             "waiting_on": len(ack.get("waiting_on") or []) if accepted else 0,
         })
+        targets.append((gateway.pid, started))
         # Desktop can time out the helper during the next profile's socket call.
         if accepted:
             atomic_json_write(record, result, ensure_ascii=True)
     if wait_seconds > 0:
         deadline = time.monotonic() + wait_seconds
         reported = [
-            {**entry, "exited": _wait_for_exit(int(entry["pid"]), entry.get("started"), deadline)}
-            for entry in entries
+            {**entry, "exited": _wait_for_exit(pid, started, deadline)}
+            for entry, (pid, started) in zip(entries, targets)
         ]
         return {
             "owner_pid": owner_pid,

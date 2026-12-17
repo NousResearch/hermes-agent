@@ -177,30 +177,26 @@ def _release_with_distance(repo_dir: Path, version: str) -> tuple[str, int | Non
 def _merged_release(repo_dir: Path, tags: str | None, nearest: str | None) -> tuple[str, int | None] | None:
     """The newest stable release merged into HEAD and the commits since it, or None without one.
 
-    ``nearest`` (:data:`_NEAREST_RELEASE_DESCRIBE`'s answer) is merged, so only releases newer than
-    it can beat it: none (the usual case) settles it, and a few are checked for ancestry at once.
-    More of them, or a check that cannot answer, leave it to the full merged-tag walk.
+    Use describe only to bound the search. An annotated tag's embedded name may refer to a
+    different commit, and date skew across a merge can inflate describe's count.
     """
     from concurrent.futures import ThreadPoolExecutor
 
     releases = _stable_releases(tags)
     described = _parse_describe(nearest)
-    # Membership, not the tag shape: describe prints an annotated tag's own name, which can
-    # differ from the ref it was found under.
     if described is not None and described[0][1:] in releases:
-        found, distance = described[0][1:], described[1]
-        newer = releases[:releases.index(found)]
-        if not newer:
-            return found, distance
-        if len(newer) <= _MAX_NEWER_RELEASE_CHECKS:
-            with ThreadPoolExecutor(max_workers=len(newer)) as pool:
+        index = releases.index(described[0][1:])
+        if index <= _MAX_NEWER_RELEASE_CHECKS:
+            candidates = releases[:index + 1]
+            with ThreadPoolExecutor(max_workers=len(candidates)) as pool:
                 checks = list(pool.map(
                     lambda version: _git(repo_dir, "merge-base", "--is-ancestor", f"refs/tags/v{version}", "HEAD"),
-                    newer))
-            codes = [check.returncode if check is not None else None for check in checks]
-            if all(code in (0, 1) for code in codes):
-                merged_newer = [version for version, code in zip(newer, codes) if code == 0]
-                return _release_with_distance(repo_dir, merged_newer[0]) if merged_newer else (found, distance)
+                    candidates))
+            for version, check in zip(candidates, checks):
+                if check is None or check.returncode not in (0, 1):
+                    break
+                if check.returncode == 0:
+                    return _release_with_distance(repo_dir, version)
     merged = _stable_releases(_run_git(repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*"))
     return _release_with_distance(repo_dir, merged[0]) if merged else None
 

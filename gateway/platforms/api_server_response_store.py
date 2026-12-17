@@ -3,7 +3,9 @@
 import functools
 import json
 import logging
+import os
 import sqlite3
+import stat
 import threading
 import time
 from contextlib import suppress
@@ -63,6 +65,7 @@ class ResponseStore:
                 db_path = str(get_hermes_home() / "response_store.db")
         self._db_path: Optional[str] = db_path if db_path != ":memory:" else None
         try:
+            self._tighten_file_permissions()
             self._conn = sqlite3.connect(db_path, check_same_thread=False)
         except Exception:
             self._conn = sqlite3.connect(":memory:", check_same_thread=False)
@@ -95,8 +98,6 @@ class ResponseStore:
         # The identity bound holds from open, not only from the next write (a lowered bound or a
         # store that crashed past it would otherwise keep every settled identity until then).
         self._evict_and_commit()
-        # Conversation history lives here: owner-only perms, once at init (not per commit).
-        self._tighten_file_permissions()
 
     def atomically(self, fn, /, *args, **kwargs):
         """Run ``fn`` (a sequence of this store's calls) as one unit no other caller interleaves."""
@@ -115,9 +116,20 @@ class ResponseStore:
 
     def _tighten_file_permissions(self) -> None:
         """Force owner-only permissions on the DB and SQLite sidecars."""
-        if not self._db_path:
+        if not self._db_path or os.name == "nt":
             return
-        secure_db_files(Path(self._db_path), best_effort_log=logger)
+        # Conversation history lives here: owner-only perms once at init, before
+        # SQLite can recover a journal or copy the main file mode to new sidecars.
+        path = Path(self._db_path)
+        secure_db_files(path, create_main=True, best_effort_log=logger)
+        journal = path.with_name(path.name + "-journal")
+        try:
+            if stat.S_ISREG(journal.lstat().st_mode):
+                journal.chmod(0o600)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            logger.debug("Failed to restrict response store journal permissions", exc_info=True)
 
     @_locked
     def get(self, response_id: str) -> Optional[dict[str, Any]]:

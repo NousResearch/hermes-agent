@@ -137,6 +137,7 @@ import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-r
 import { useArchiveActions } from './archive-actions'
 import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
+import { closeCreatedSession, confirmCreatedModel, confirmCreateRequest } from './confirmed-create'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
 import { clearNotificationsForDeletion, sessionDeletionPolicy } from './deletion-owner'
@@ -563,6 +564,11 @@ export function useSessionActions({
           isLegacyNewChatProfile(capturedProfile),
           createIntent
         )
+
+        if (!confirmCreateRequest(createOverrides?.confirmed, capturedRoute, capturedProfile, params, pendingProject)) {
+          return null
+        }
+
         const releaseCreateLease = capturedRoute
           ? await retainGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, {
               spawnPriority: 'foreground'
@@ -613,19 +619,18 @@ export function useSessionActions({
           submitTargetStoredId: stored
         })
 
-        if (drift) {
-          console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })
+        // A confirmed submit refuses a chat not starting on the model it showed (before activation).
+        const unconfirmed = !confirmCreatedModel(createOverrides?.confirmed, created, pendingProject)
+
+        if (drift || unconfirmed) {
+          if (drift) {
+            console.warn('[submit-drift-abort]', drift, { phase: 'mid-create' })
+          }
 
           // Close on the backend that minted the session: the ambient socket
           // is a different machine/profile for a routed create and would
           // 4001 while the orphan lives on (and later ws-orphan-reaps) there.
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          await closeCreatedSession(created, capturedRoute, requestGateway)
 
           if (stored) {
             releaseSessionOwnerHold(stored)
@@ -994,13 +999,7 @@ export function useSessionActions({
         }
 
         if (!stored) {
-          const closeCreated = capturedRoute
-            ? requestGatewayForAgent(capturedRoute.connectionId, capturedRoute.profile, 'session.close', {
-                session_id: created.session_id
-              })
-            : requestGateway('session.close', { session_id: created.session_id })
-
-          await closeCreated.catch(() => undefined)
+          await closeCreatedSession(created, capturedRoute, requestGateway)
           notify({ kind: 'error', title: copy.sessionUnavailable, message: copy.createSessionFailed })
 
           return

@@ -16,8 +16,9 @@ def adapter_with_edit(error):
 
 
 @pytest.mark.asyncio
-async def test_missing_edit_target_is_terminal_without_plain_retry():
-    adapter = adapter_with_edit(BadRequest("Message to edit not found"))
+@pytest.mark.parametrize("wording", ["Message to edit not found", "Message can't be edited"])
+async def test_missing_edit_target_is_terminal_without_plain_retry(wording):
+    adapter = adapter_with_edit(BadRequest(wording))
     result = await adapter.edit_message("123", "456", "Partial", finalize=False)
     assert (result.success, result.error_kind, adapter._bot.edit_message_text.await_count) == (False, "not_found", 1)
 

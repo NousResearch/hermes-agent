@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from hermes_cli import gateway_migrate_backends_browser as browser
 from hermes_cli import gateway_migrate_backends_plan as plan_mod
 from tests.hermes_cli.test_gateway_migrate_backends_apply import FakeHost
 
@@ -109,3 +110,53 @@ def test_steps_to_follow_by_hand_never_promise_the_restore_command(home, monkeyp
     assert "After a move, in the browser:" in text
     assert "    • To keep the Web Dashboard at this address, do not carry out the move." in text
     assert "--restore" not in text
+
+
+_CLIENT = "HERMES_DASHBOARD_OAUTH_CLIENT_ID"
+
+
+def test_verify_sign_in_checks_the_expanded_dashboard_client(home, monkeypatch):
+    host = FakeHost(home)
+    (home / ".env").write_text("INSTANCE=dashboard\nHERMES_DASHBOARD_OAUTH_CLIENT_ID=agent:${INSTANCE}\n",
+                               encoding="utf-8")
+    monkeypatch.setattr(host, "gateway_environment", lambda: ({}, None))
+    monkeypatch.setattr(host, "nous_redirect", lambda h, p, callback: (callback, "agent:dashboard"))
+    manifest = {"nous_callback": "https://dash.example/auth/callback"}
+    assert browser.verify_sign_in(host, manifest, "127.0.0.1", 9119) is None
+
+    monkeypatch.setattr(host, "nous_redirect", lambda h, p, callback: (callback, "agent:other"))
+    assert browser.verify_sign_in(host, manifest, "127.0.0.1", 9119) == (
+        "the gateway is not using the expected Nous sign-in client")
+
+
+@pytest.mark.parametrize("prefix,value,gateway,carry,expected", [
+    pytest.param("INSTANCE=${NAME}\nID=agent:${INSTANCE}\nINSTANCE=later\n", "${ID}", {"NAME": "service"}, {},
+                 "agent:service", id="chain"),
+    pytest.param("", "${INSTANCE}", {}, {}, "agent:config", id="missing"),
+    pytest.param("", "agent:$${INSTANCE}", {"INSTANCE": "service"}, {}, "agent:$service", id="dollar"),
+    pytest.param("", "agent:${HERMES_DASHBOARD_INSTANCE}", {"HERMES_DASHBOARD_INSTANCE": "service"},
+                 {"HERMES_DASHBOARD_INSTANCE": "launcher"}, "agent:launcher", id="carry"),
+    pytest.param("", "", {}, {}, "agent:config", id="empty"),
+    pytest.param("", "agent:literal", {}, {}, "agent:literal", id="literal"),
+])
+def test_dashboard_client_uses_gateway_not_shell(home, monkeypatch, prefix, value, gateway, carry, expected):
+    host = FakeHost(home)
+    monkeypatch.setenv("INSTANCE", "agent:shell")
+    monkeypatch.setattr(host, "gateway_environment", lambda: (gateway, None))
+    (home / "config.yaml").write_text("dashboard:\n  oauth:\n    client_id: agent:config\n", encoding="utf-8")
+    (home / ".env").write_text(f"{prefix}{_CLIENT}={value}\n", encoding="utf-8")
+    assert browser._dashboard_client(host, carry) == expected
+
+
+def test_dashboard_client_expands_carried_then_managed_settings(home, monkeypatch):
+    host = FakeHost(home)
+    monkeypatch.setattr(host, "gateway_environment", lambda: ({"INSTANCE": "service"}, None))
+    (home / ".env").write_text("INSTANCE=dashboard\n", encoding="utf-8")
+    carry = {_CLIENT: "agent:${INSTANCE}"}
+    assert browser._dashboard_client(host, carry) == "agent:dashboard"
+
+    managed = home / "managed"
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    (managed / ".env").write_text(f"{_CLIENT}=agent:managed-${{INSTANCE}}\n", encoding="utf-8")
+    assert browser._dashboard_client(host, carry) == "agent:managed-dashboard"

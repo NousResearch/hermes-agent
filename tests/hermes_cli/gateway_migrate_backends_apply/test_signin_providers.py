@@ -131,7 +131,7 @@ def test_without_dashboard_client_registers_only_after_verify_or_warns(home, reg
     host = NousHost(home)
     original = registration.read_bytes()
 
-    def register(callback, *, target_home):
+    def register(callback, *, target_home, portal_override=None):
         host._change("register")
         if offline:
             raise webapp_access.WebappAccessError("offline")
@@ -148,7 +148,46 @@ def test_without_dashboard_client_registers_only_after_verify_or_warns(home, reg
     assert ("hermes webapp register" in capsys.readouterr().out) is offline
     assert ("hermes webapp register" in engine.status_payload(host)["message"]) is offline
     assert engine.restore(host, yes=True) == engine.EXIT_OK
+    if offline:
+        spy.assert_called_once()  # no callback change to undo
     assert registration.read_bytes() == original
+
+
+@pytest.mark.parametrize("offline", [False, True], ids=["online", "offline"])
+def test_restore_resyncs_owned_portal_callback_or_leaves_it_retryable(home, registration, monkeypatch, capsys, offline):
+    from hermes_cli import auth, dashboard_register
+
+    host = NousHost(home)
+    original = registration.read_bytes()
+    prior = json.loads(original)
+    portal = prior["portal"]
+    posts = []
+
+    def post(*, existing_client_id, portal_base_url, custom_redirect_uri, **kwargs):
+        posts.append((existing_client_id, portal_base_url, custom_redirect_uri))
+        if offline and len(posts) == 2:
+            raise OSError("offline")
+        return {"client_id": existing_client_id}
+
+    monkeypatch.setattr(auth, "resolve_nous_access_token", lambda: "test")
+    monkeypatch.setattr(dashboard_register, "_register_self_hosted_client", post)
+    monkeypatch.setenv("HERMES_DASHBOARD_PORTAL_URL", portal)
+    assert engine.cmd_apply(host, _args()) == engine.EXIT_OK
+    assert posts == [(host.client, portal, _CALLBACK)]
+    capsys.readouterr()
+    monkeypatch.setenv("HERMES_DASHBOARD_PORTAL_URL", "https://other.example")
+    assert engine.restore(host, yes=True) == engine.EXIT_OK
+    assert host.webapp_settings().port == 9120
+    if offline:
+        assert not webapp_access._registration(home).get("callback")
+        assert webapp_access.sign_in_client(home) == (host.client, portal)
+        assert "hermes webapp register" in capsys.readouterr().out
+        assert "hermes webapp register" in engine.status_payload(host)["message"]
+        retry = webapp_access._register_nous_sign_in(prior["callback"], target_home=home, portal_override=portal)
+        assert not retry["unchanged"]
+    else:
+        assert registration.read_bytes() == original
+    assert posts[1:] == [(host.client, portal, prior["callback"])] * (2 if offline else 1)
 
 
 def test_wrong_live_callback_rolls_back_without_contacting_portal(home, registration, monkeypatch, capsys):

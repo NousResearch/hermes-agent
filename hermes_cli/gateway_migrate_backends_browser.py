@@ -60,8 +60,18 @@ def after_move_lines(plan, hermes: str, old: str) -> list[str]:
 
 def _dashboard_client(host, carry: dict) -> str:
     """Only a setting that will reach the service, never the migration shell's environment."""
-    client = host.managed_env().get(_CLIENT, carry.get(_CLIENT, host.dotenv().get(_CLIENT)))
-    if not client:
+    client = host.managed_env().get(_CLIENT, carry.get(_CLIENT, host.dotenv().get(_CLIENT, "")))
+    if "${" in client:
+        from hermes_cli.dotenv_parser import resolve_dotenv_assignments
+        from hermes_cli.env_loader import resolve_home_dotenv_layers
+
+        # Read the service environment only for templates. Resolve in file order, not from
+        # host.dotenv()'s last value per key. Apply appends carried keys before the managed layer.
+        gateway, _ = host.gateway_environment()
+        own, managed = resolve_home_dotenv_layers(host.home, lookup_env={**gateway, **carry})
+        carried = resolve_dotenv_assignments(list(carry.items()), {**gateway, **own})
+        client = managed.get(_CLIENT, carried.get(_CLIENT, own.get(_CLIENT)))
+    if not client or not client.strip():
         dashboard = host.effective_config().get("dashboard") or {}
         oauth = dashboard.get("oauth") if isinstance(dashboard, dict) else None
         client = oauth.get("client_id") if isinstance(oauth, dict) else None

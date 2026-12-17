@@ -573,20 +573,24 @@ def _edit(path: str, call_id: str) -> None:
 
 
 def test_a_late_failure_for_a_superseded_edit_arrives_labelled_stale(tmp_path):
-    """Each edit that fires the hook gets a revision of its file. A failure already queued for
-    revision 1 is delivered after revision 2 landed: it reads as stale and names revision 2, while
+    """Each edit that fires the hook gets a revision of its file. A failure that lands while its turn
+    still runs is held until the turn ends (a surface may render a queued wake at once), then judged
+    against every edit the turn made: revision 1's failure reads as stale and names revision 2, while
     revision 2's own failure reads as current."""
     from agent.completion_notices.rendering import format_process_notification, hook_wake_display_text
     _register("post_tool_call", _hook(tmp_path, 'echo "lint: E1 bad indent" >&2; exit 2'))
+    _fire("pre_llm_call", user_message="fix the indent")
     _edit("src/app.py", "call-1")
-    first = _settled()
+    assert _settled() == []  # failed mid-turn: held, not queued for a renderer yet
     _edit("src/app.py", "call-2")
-    second = _settled()
-    assert [e["edit_revision"] for e in first + second] == [1, 2]
-    stale, current = format_process_notification(first[0]), format_process_notification(second[0])
+    assert _settled() == []
+    _fire("on_session_end")
+    first, second = _queued()
+    assert [first["edit_revision"], second["edit_revision"]] == [1, 2]
+    stale, current = format_process_notification(first), format_process_notification(second)
     assert "STALE" in stale and "revision 1 of src/app.py" in stale and "revision 2" in stale
     assert "STALE" not in current and "revision 2 of src/app.py (the current one)" in current
-    assert "stale" in hook_wake_display_text(first[0]) and "stale" not in hook_wake_display_text(second[0])
+    assert "stale" in hook_wake_display_text(first) and "stale" not in hook_wake_display_text(second)
 
 
 def test_an_edit_of_another_file_does_not_cancel_a_running_check(tmp_path):

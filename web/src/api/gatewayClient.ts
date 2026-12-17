@@ -4,18 +4,27 @@ import {
   type ApprovalRespondResult,
   type AuthResult,
   type ConnectionState,
+  type CreateJobRequest,
   type CronJobRecord,
+  type CronRunRecord,
+  type DashboardMemoryEntry,
+  type ForkSessionRequest,
+  GatewayApiError,
   type GatewayEventNotification,
+  type GatewayStatusResponse,
   type HealthCheckResult,
   type HealthResponse,
+  type JobToggleResponse,
   JSONRPC_VERSION,
   type KanbanCardItem,
   type MemoryEntry,
+  type MemoryScope,
   type Message,
   type OpenAiChatRequest,
   type OpenAiChatResponse,
   type OpenAiModelEntry,
   type OpenAiModelList,
+  type PairingStatusResponse,
   type RiskTier,
   type RpcErrorObject,
   type RpcRequest,
@@ -27,7 +36,10 @@ import {
   type TurnCancelResult,
   type TurnSendResult,
   type TurnSteerResult,
+  type UpsertMemoryRequest,
 } from "./types";
+
+export { GatewayApiError };
 
 const BEARER_SESSION_STORAGE_KEY = "hermes.gateway.bearerToken";
 const GATEWAY_URL_STORAGE_KEY = "hermes.gateway.baseUrl";
@@ -37,6 +49,8 @@ const DEFAULT_RPC_TIMEOUT_MS = 30_000;
 const CONNECT_HANDSHAKE_TIMEOUT_MS = 10_000;
 const AUTH_RPC_TIMEOUT_MS = 5_000;
 const TURN_RPC_TIMEOUT_MS = 300_000;
+const MAX_ERROR_BODY_BYTES = 16 * 1024;
+const MAX_ERROR_MESSAGE_CHARS = 512;
 
 export class GatewayRpcError extends Error {
   readonly code: number;
@@ -213,6 +227,19 @@ export function normalizeRiskTier(raw: string | undefined): RiskTier {
     return value;
   }
   return "medium";
+}
+
+function requirePathSegment(value: string, label: string): string {
+  if (value.length === 0 || value.trim().length === 0 || value === "." || value === "..") {
+    throw new Error(`Invalid ${label}`);
+  }
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) {
+      throw new Error(`Invalid ${label}`);
+    }
+  }
+  return value;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -699,11 +726,247 @@ export class HermesGatewayClient {
     }
   }
 
+  async #fetchRest(
+    method: "GET" | "POST" | "PUT" | "DELETE",
+    path: string,
+    options: { body?: unknown; signal?: AbortSignal } = {},
+  ): Promise<Response> {
+    const extraHeaders: Record<string, string> = { Accept: "application/json" };
+    const isJsonMethod = method === "POST" || method === "PUT";
+    if (isJsonMethod) {
+      // Dashboard auth middleware requires Content-Type: application/json on all POST/PUT routes.
+      extraHeaders["Content-Type"] = "application/json";
+    }
+    const init: RequestInit = {
+      method,
+      headers: this.#authHeaders(extraHeaders),
+      signal: options.signal,
+    };
+    if (isJsonMethod && options.body !== undefined) {
+      init.body = JSON.stringify(options.body);
+    }
+    const response = await this.#fetchImpl(`${this.#baseUrl}${path}`, init);
+    if (!response.ok) {
+      const message = await this.#readErrorMessage(response);
+      throw new GatewayApiError(response.status, message);
+    }
+    return response;
+  }
+
+  async #readJsonRecord(response: Response, label: string): Promise<Record<string, unknown>> {
+    let parsed: unknown;
+    try {
+      parsed = await response.json();
+    } catch {
+      throw new GatewayApiError(response.status, `Invalid ${label} response`);
+    }
+    const rec = asRecord(parsed);
+    if (!rec) {
+      throw new GatewayApiError(response.status, `Invalid ${label} response`);
+    }
+    return rec;
+  }
+
+  async getStatus(signal?: AbortSignal): Promise<GatewayStatusResponse> {
+    const response = await this.#fetchRest("GET", "/api/status", { signal });
+    const rec = await this.#readJsonRecord(response, "gateway status");
+    if (
+      typeof rec.status !== "string" ||
+      typeof rec.version !== "string" ||
+      typeof rec.session_count !== "number" ||
+      !Number.isFinite(rec.session_count) ||
+      typeof rec.job_count !== "number" ||
+      !Number.isFinite(rec.job_count)
+    ) {
+      throw new GatewayApiError(response.status, "Invalid gateway status response");
+    }
+    return {
+      status: rec.status,
+      version: rec.version,
+      session_count: rec.session_count,
+      job_count: rec.job_count,
+    };
+  }
+
+  async forkSession(
+    id: string,
+    body?: ForkSessionRequest,
+    signal?: AbortSignal,
+  ): Promise<SessionMetadata> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "session id"));
+    const response = await this.#fetchRest("POST", `/api/sessions/${encodedId}/fork`, {
+      body,
+      signal,
+    });
+    const rec = await this.#readJsonRecord(response, "fork session");
+    const session = asRecord(rec.session);
+    if (!session || typeof session.id !== "string") {
+      throw new GatewayApiError(response.status, "Invalid fork session response");
+    }
+    return session as unknown as SessionMetadata;
+  }
+
+  async deleteSession(id: string, signal?: AbortSignal): Promise<void> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "session id"));
+    await this.#fetchRest("DELETE", `/api/sessions/${encodedId}`, { signal });
+  }
+
+  async createJob(body: CreateJobRequest, signal?: AbortSignal): Promise<CronJobRecord> {
+    const response = await this.#fetchRest("POST", "/api/jobs", { body, signal });
+    const rec = await this.#readJsonRecord(response, "create job");
+    const job = asRecord(rec.job);
+    if (!job || typeof job.id !== "string") {
+      throw new GatewayApiError(response.status, "Invalid create job response");
+    }
+    return job as unknown as CronJobRecord;
+  }
+
+  async deleteJob(id: string, signal?: AbortSignal): Promise<void> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "job id"));
+    await this.#fetchRest("DELETE", `/api/jobs/${encodedId}`, { signal });
+  }
+
+  async pauseJob(id: string, signal?: AbortSignal): Promise<JobToggleResponse> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "job id"));
+    const response = await this.#fetchRest("POST", `/api/jobs/${encodedId}/pause`, { signal });
+    return this.#parseJobToggle(response, "pause job");
+  }
+
+  async resumeJob(id: string, signal?: AbortSignal): Promise<JobToggleResponse> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "job id"));
+    const response = await this.#fetchRest("POST", `/api/jobs/${encodedId}/resume`, { signal });
+    return this.#parseJobToggle(response, "resume job");
+  }
+
+  async #parseJobToggle(response: Response, label: string): Promise<JobToggleResponse> {
+    const rec = await this.#readJsonRecord(response, label);
+    if (typeof rec.id !== "string" || typeof rec.enabled !== "boolean") {
+      throw new GatewayApiError(response.status, `Invalid ${label} response`);
+    }
+    return { id: rec.id, enabled: rec.enabled };
+  }
+
+  async getJobRuns(id: string, limit?: number, signal?: AbortSignal): Promise<CronRunRecord[]> {
+    const encodedId = encodeURIComponent(requirePathSegment(id, "job id"));
+    const params = new URLSearchParams();
+    if (limit !== undefined && Number.isFinite(limit) && limit >= 1) {
+      params.set("limit", String(Math.floor(limit)));
+    }
+    const query = params.toString();
+    const response = await this.#fetchRest(
+      "GET",
+      `/api/jobs/${encodedId}/runs${query ? `?${query}` : ""}`,
+      { signal },
+    );
+    const rec = await this.#readJsonRecord(response, "job runs");
+    if (!Array.isArray(rec.runs)) {
+      throw new GatewayApiError(response.status, "Invalid job runs response");
+    }
+    return rec.runs as CronRunRecord[];
+  }
+
+  async listMemory(
+    scope?: MemoryScope,
+    limit?: number,
+    signal?: AbortSignal,
+  ): Promise<DashboardMemoryEntry[]> {
+    const params = new URLSearchParams();
+    if (scope !== undefined) {
+      params.set("scope", scope);
+    }
+    if (limit !== undefined && Number.isFinite(limit) && limit >= 1) {
+      params.set("limit", String(Math.floor(limit)));
+    }
+    const query = params.toString();
+    const response = await this.#fetchRest("GET", `/api/memory${query ? `?${query}` : ""}`, {
+      signal,
+    });
+    const rec = await this.#readJsonRecord(response, "memory list");
+    if (!Array.isArray(rec.memories)) {
+      throw new GatewayApiError(response.status, "Invalid memory list response");
+    }
+    return rec.memories as DashboardMemoryEntry[];
+  }
+
+  async upsertMemory(
+    body: UpsertMemoryRequest,
+    signal?: AbortSignal,
+  ): Promise<DashboardMemoryEntry> {
+    const response = await this.#fetchRest("PUT", "/api/memory", { body, signal });
+    const rec = await this.#readJsonRecord(response, "upsert memory");
+    const memory = asRecord(rec.memory);
+    if (!memory || typeof memory.id !== "string") {
+      throw new GatewayApiError(response.status, "Invalid upsert memory response");
+    }
+    return memory as unknown as DashboardMemoryEntry;
+  }
+
+  async deleteMemory(scope: MemoryScope, key: string, signal?: AbortSignal): Promise<void> {
+    const encodedScope = encodeURIComponent(requirePathSegment(scope, "memory scope"));
+    const encodedKey = encodeURIComponent(requirePathSegment(key, "memory key"));
+    await this.#fetchRest("DELETE", `/api/memory/${encodedScope}/${encodedKey}`, { signal });
+  }
+
+  async getPairingStatus(signal?: AbortSignal): Promise<PairingStatusResponse> {
+    const response = await this.#fetchRest("GET", "/api/pairing", { signal });
+    const rec = await this.#readJsonRecord(response, "pairing status");
+    if (
+      typeof rec.tracked_senders !== "number" ||
+      !Number.isFinite(rec.tracked_senders) ||
+      typeof rec.locked !== "boolean"
+    ) {
+      throw new GatewayApiError(response.status, "Invalid pairing status response");
+    }
+    return {
+      tracked_senders: rec.tracked_senders,
+      locked: rec.locked,
+    };
+  }
+
+  async #readBoundedText(response: Response): Promise<string> {
+    if (!response.body) {
+      return (await response.text()).slice(0, MAX_ERROR_BODY_BYTES);
+    }
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let totalBytes = 0;
+    let text = "";
+    try {
+      while (totalBytes < MAX_ERROR_BODY_BYTES) {
+        const { value, done } = await reader.read();
+        if (done) {
+          break;
+        }
+        const remaining = MAX_ERROR_BODY_BYTES - totalBytes;
+        const slice = value.byteLength > remaining ? value.subarray(0, remaining) : value;
+        totalBytes += slice.byteLength;
+        text += decoder.decode(slice, { stream: totalBytes < MAX_ERROR_BODY_BYTES });
+      }
+      text += decoder.decode();
+    } finally {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+    }
+    return text;
+  }
+
   async #readErrorMessage(response: Response): Promise<string> {
     try {
-      const body = (await response.json()) as { error?: { message?: string } };
-      if (body.error?.message) {
-        return body.error.message;
+      const raw = await this.#readBoundedText(response);
+      if (raw.length > 0) {
+        const body = JSON.parse(raw) as { error?: { message?: unknown } };
+        if (typeof body.error?.message === "string" && body.error.message.trim().length > 0) {
+          const token = this.#effectiveBearerToken();
+          let sanitized = body.error.message;
+          if (token.length > 0) {
+            sanitized = sanitized.replaceAll(token, "[REDACTED]");
+            const encodedToken = encodeURIComponent(token);
+            if (encodedToken !== token) {
+              sanitized = sanitized.replaceAll(encodedToken, "[REDACTED]");
+            }
+          }
+          return sanitized.slice(0, MAX_ERROR_MESSAGE_CHARS);
+        }
       }
     } catch {
       // Ignore parse failure and fall back to status code.

@@ -187,7 +187,7 @@ export function App({
           </div>
         </header>
 
-        {dashboard.lastError ? (
+        {dashboard.lastError && activeTab !== "sessions" && activeTab !== "operations" ? (
           <div className="px-4 pt-3">
             <Alert
               description={dashboard.lastError}
@@ -225,10 +225,17 @@ export function App({
           ) : activeTab === "sessions" ? (
             <SessionsView
               activeSessionId={dashboard.activeSessionId}
+              connectionState={dashboard.connectionState}
+              error={dashboard.lastError}
               loadingHistory={dashboard.loadingHistory}
               loadingSessions={dashboard.loadingSessions}
+              managedLocked={dashboard.managedLocked}
+              managedLockMessage={dashboard.managedLockMessage}
               messages={dashboard.messages}
               onCreateSession={() => void dashboard.createSession()}
+              onDeleteSession={dashboard.deleteSession}
+              onDismissError={dashboard.dismissError}
+              onForkSession={dashboard.forkSession}
               onOpenInChat={(id) => {
                 void dashboard.selectSession(id);
                 setActiveTab("chat");
@@ -241,9 +248,24 @@ export function App({
             <OperationsView
               connectionState={dashboard.connectionState}
               cronJobs={dashboard.cronJobs}
+              error={dashboard.lastError}
+              gatewayStatus={dashboard.gatewayStatus}
               kanban={dashboard.kanban}
+              managedLocked={dashboard.managedLocked}
+              managedLockMessage={dashboard.managedLockMessage}
               memory={dashboard.memory}
+              memoryDisabled={dashboard.memoryDisabled}
+              onCreateJob={dashboard.createJob}
+              onDeleteJob={dashboard.deleteJob}
+              onDeleteMemory={dashboard.deleteMemory}
+              onDismissError={dashboard.dismissError}
+              onLoadJobRuns={dashboard.getJobRuns}
+              onPauseJob={dashboard.pauseJob}
               onRefresh={() => void dashboard.refreshOperations()}
+              onRefreshMemory={dashboard.refreshMemory}
+              onResumeJob={dashboard.resumeJob}
+              onUpsertMemory={dashboard.upsertMemory}
+              pairingStatus={dashboard.pairingStatus}
               skills={dashboard.skills}
               tools={dashboard.tools}
               usingOfflineCatalog={dashboard.usingOfflineCatalog}

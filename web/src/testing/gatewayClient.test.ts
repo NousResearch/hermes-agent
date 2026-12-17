@@ -3,6 +3,7 @@ import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   buildWebSocketUrl,
+  GatewayApiError,
   GatewayRpcError,
   HermesGatewayClient,
   normalizeAgentEvent,
@@ -11,7 +12,11 @@ import {
   type WebSocketLike,
   writeSessionBearerToken,
 } from "@/api/gatewayClient";
-import type { GatewayEventNotification, RpcRequest } from "@/api/types";
+import {
+  type GatewayEventNotification,
+  type RpcRequest,
+  GatewayApiError as TypesGatewayApiError,
+} from "@/api/types";
 
 class MockWebSocket implements WebSocketLike {
   readyState = 0;
@@ -648,5 +653,300 @@ describe("HermesGatewayClient", () => {
     expect(utf8Text).toBe("café");
     expect(finishReasons).toEqual(["stop"]);
     expect(utf8Stream.locked).toBe(false);
+  });
+
+  it("calls dashboard REST endpoints with exact paths, URL-encoding, JSON content-type, bearer auth, and AbortSignal", async () => {
+    expect(GatewayApiError).toBe(TypesGatewayApiError);
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    const fetchImpl: typeof fetch = async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      calls.push({ url, init });
+      const parsed = new URL(url);
+      const method = init?.method ?? "GET";
+
+      if (method === "GET" && parsed.pathname === "/api/status") {
+        return new Response(
+          JSON.stringify({ status: "ok", version: "0.2.0", session_count: 3, job_count: 2 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && parsed.pathname.endsWith("/fork")) {
+        return new Response(
+          JSON.stringify({
+            session: {
+              id: "sess-forked",
+              title: "Forked Copy",
+              platform: "ws",
+              provider: "gateway",
+              model: "hermes",
+              cwd: "/",
+              usage: { input_tokens: 0, output_tokens: 0 },
+              message_count: 1,
+              created_at: "2026-12-17T00:00:00Z",
+              updated_at: "2026-12-17T00:00:00Z",
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "DELETE") {
+        return new Response(null, { status: 204 });
+      }
+      if (method === "POST" && parsed.pathname === "/api/jobs") {
+        return new Response(
+          JSON.stringify({
+            job: {
+              id: "job-1",
+              name: "Audit",
+              schedule: "0 2 * * *",
+              prompt: "Check health",
+              platform: "cli",
+              enabled: true,
+              created_at: "2026-12-17T00:00:00Z",
+            },
+          }),
+          { status: 201, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "POST" && parsed.pathname.endsWith("/pause")) {
+        return new Response(JSON.stringify({ id: "job/a?b=1", enabled: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "POST" && parsed.pathname.endsWith("/resume")) {
+        return new Response(JSON.stringify({ id: "job/a?b=1", enabled: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (method === "GET" && parsed.pathname.endsWith("/runs")) {
+        return new Response(
+          JSON.stringify({
+            runs: [
+              {
+                id: 7,
+                job_id: "job/a?b=1",
+                started_at: "2026-12-17T01:00:00Z",
+                finished_at: "2026-12-17T01:00:02Z",
+                status: "success",
+                summary: "All checks passed",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && parsed.pathname === "/api/memory") {
+        return new Response(
+          JSON.stringify({
+            memories: [
+              {
+                id: "m-1",
+                scope: "agent",
+                key: "deploy/region",
+                content: "eu-west-2",
+                tags: ["ops"],
+                updated_at: "2026-12-17T01:00:00Z",
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "PUT" && parsed.pathname === "/api/memory") {
+        return new Response(
+          JSON.stringify({
+            memory: {
+              id: "m-2",
+              scope: "user",
+              key: "pref/tz",
+              content: "UTC",
+              tags: ["tz"],
+              updated_at: "2026-12-17T01:05:00Z",
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (method === "GET" && parsed.pathname === "/api/pairing") {
+        return new Response(JSON.stringify({ tracked_senders: 4, locked: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(null, { status: 404 });
+    };
+
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787/",
+      bearerToken: "rest-secret-token",
+      fetchImpl,
+    });
+    const controller = new AbortController();
+    const headerOf = (index: number, name: string): string | undefined =>
+      (calls[index]?.init?.headers as Record<string, string> | undefined)?.[name];
+
+    expect(await client.getStatus(controller.signal)).toEqual({
+      status: "ok",
+      version: "0.2.0",
+      session_count: 3,
+      job_count: 2,
+    });
+    expect(calls[0]?.url).toBe("http://127.0.0.1:8787/api/status");
+    expect(calls[0]?.init?.signal).toBe(controller.signal);
+    expect(headerOf(0, "Authorization")).toBe("Bearer rest-secret-token");
+
+    const forked = await client.forkSession("sess/1?x=2", { title: "Forked Copy" });
+    expect(forked.id).toBe("sess-forked");
+    expect(calls[1]?.url).toBe("http://127.0.0.1:8787/api/sessions/sess%2F1%3Fx%3D2/fork");
+    expect(headerOf(1, "Content-Type")).toBe("application/json");
+    expect(calls[1]?.init?.body).toBe(JSON.stringify({ title: "Forked Copy" }));
+
+    await client.deleteSession("sess/1#frag");
+    expect(calls[2]?.url).toBe("http://127.0.0.1:8787/api/sessions/sess%2F1%23frag");
+    expect(calls[2]?.init?.method).toBe("DELETE");
+
+    const createdJob = await client.createJob({
+      name: "Audit",
+      schedule: "0 2 * * *",
+      prompt: "Check health",
+    });
+    expect(createdJob.id).toBe("job-1");
+    expect(calls[3]?.url).toBe("http://127.0.0.1:8787/api/jobs");
+    expect(headerOf(3, "Content-Type")).toBe("application/json");
+
+    expect(await client.pauseJob("job/a?b=1")).toEqual({ id: "job/a?b=1", enabled: false });
+    expect(calls[4]?.url).toBe("http://127.0.0.1:8787/api/jobs/job%2Fa%3Fb%3D1/pause");
+    expect(headerOf(4, "Content-Type")).toBe("application/json");
+
+    expect(await client.resumeJob("job/a?b=1")).toEqual({ id: "job/a?b=1", enabled: true });
+    expect(calls[5]?.url).toBe("http://127.0.0.1:8787/api/jobs/job%2Fa%3Fb%3D1/resume");
+    expect(headerOf(5, "Content-Type")).toBe("application/json");
+
+    const runs = await client.getJobRuns("job/a?b=1", 10);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.summary).toBe("All checks passed");
+    expect(calls[6]?.url).toBe("http://127.0.0.1:8787/api/jobs/job%2Fa%3Fb%3D1/runs?limit=10");
+
+    await client.deleteJob("job/a?b=1");
+    expect(calls[7]?.url).toBe("http://127.0.0.1:8787/api/jobs/job%2Fa%3Fb%3D1");
+
+    const memories = await client.listMemory("agent", 25);
+    expect(memories[0]?.content).toBe("eu-west-2");
+    expect(calls[8]?.url).toBe("http://127.0.0.1:8787/api/memory?scope=agent&limit=25");
+
+    const saved = await client.upsertMemory({
+      scope: "user",
+      key: "pref/tz",
+      content: "UTC",
+      tags: ["tz"],
+    });
+    expect(saved.id).toBe("m-2");
+    expect(calls[9]?.url).toBe("http://127.0.0.1:8787/api/memory");
+    expect(calls[9]?.init?.method).toBe("PUT");
+    expect(headerOf(9, "Content-Type")).toBe("application/json");
+
+    await client.deleteMemory("user", "pref/tz key?x");
+    expect(calls[10]?.url).toBe("http://127.0.0.1:8787/api/memory/user/pref%2Ftz%20key%3Fx");
+
+    expect(await client.getPairingStatus()).toEqual({ tracked_senders: 4, locked: true });
+    expect(calls[11]?.url).toBe("http://127.0.0.1:8787/api/pairing");
+  });
+
+  it("maps 409 Conflict to GatewayApiError with narrow isManagedLocked, bounds error bodies, and redacts raw and encoded bearer tokens", async () => {
+    const token = "super+secret/bearer=xyz";
+    const encodedToken = encodeURIComponent(token);
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      bearerToken: token,
+      fetchImpl: async (input) => {
+        const url = typeof input === "string" ? input : input.toString();
+        if (url.endsWith("/pause")) {
+          return new Response(
+            JSON.stringify({ error: { message: "installation is managed; write refused" } }),
+            { status: 409, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/fork")) {
+          return new Response(JSON.stringify({ error: { message: "Conflict" } }), {
+            status: 409,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        if (url.endsWith("/resume")) {
+          return new Response(
+            JSON.stringify({ error: { message: `leaked ${token} and ${encodedToken} in error` } }),
+            { status: 500, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        if (url.endsWith("/api/status")) {
+          return new Response("x".repeat(64 * 1024), { status: 502 });
+        }
+        return new Response(JSON.stringify({ unexpected: true }), { status: 200 });
+      },
+    });
+
+    await expect(client.pauseJob("j1")).rejects.toMatchObject({
+      name: "GatewayApiError",
+      status: 409,
+      isManagedLocked: true,
+      message: "installation is managed; write refused",
+    });
+
+    await expect(client.forkSession("s1")).rejects.toMatchObject({
+      name: "GatewayApiError",
+      status: 409,
+      isManagedLocked: false,
+      message: "Conflict",
+    });
+
+    expect(new GatewayApiError(409, "unable to verify managed lock state").isManagedLocked).toBe(
+      true,
+    );
+    expect(
+      new GatewayApiError(409, "environment key is pinned; write refused").isManagedLocked,
+    ).toBe(true);
+    expect(new GatewayApiError(409, "wrapped lock text", false).isManagedLocked).toBe(false);
+
+    try {
+      await client.resumeJob("j1");
+      expect.unreachable("expected 500 error");
+    } catch (error) {
+      expect(error).toBeInstanceOf(GatewayApiError);
+      const apiErr = error as GatewayApiError;
+      expect(apiErr.status).toBe(500);
+      expect(apiErr.isManagedLocked).toBe(false);
+      expect(apiErr.message).not.toContain(token);
+      expect(apiErr.message).not.toContain(encodedToken);
+      expect(apiErr.message).toContain("[REDACTED]");
+    }
+
+    await expect(client.getStatus()).rejects.toMatchObject({
+      status: 502,
+      isManagedLocked: false,
+      message: "Gateway request failed (502)",
+    });
+
+    await expect(client.getPairingStatus()).rejects.toBeInstanceOf(GatewayApiError);
+  });
+
+  it("rejects empty, dot, and control-character REST path segments before calling fetch", async () => {
+    const fetchSpy = vi.fn<typeof fetch>();
+    const client = new HermesGatewayClient({
+      baseUrl: "http://127.0.0.1:8787",
+      fetchImpl: fetchSpy,
+    });
+
+    for (const bad of ["", "   ", ".", "..", "a\u0000b", "a\nb", "a\u007fb", "a\u0085b"]) {
+      await expect(client.forkSession(bad)).rejects.toThrow(/Invalid session id/);
+      await expect(client.deleteSession(bad)).rejects.toThrow(/Invalid session id/);
+      await expect(client.deleteJob(bad)).rejects.toThrow(/Invalid job id/);
+      await expect(client.pauseJob(bad)).rejects.toThrow(/Invalid job id/);
+      await expect(client.resumeJob(bad)).rejects.toThrow(/Invalid job id/);
+      await expect(client.getJobRuns(bad)).rejects.toThrow(/Invalid job id/);
+      await expect(client.deleteMemory("agent", bad)).rejects.toThrow(/Invalid memory key/);
+    }
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

@@ -77,6 +77,89 @@ export interface CronJobRecord {
   created_at: string;
 }
 
+/** Wire DTO mirroring `hermes_storage::CronRunRecord` returned by `GET /api/jobs/{id}/runs`. */
+export interface CronRunRecord {
+  id: number;
+  job_id: string;
+  started_at: string;
+  finished_at?: string | null;
+  status: string;
+  summary: string;
+}
+
+/** Wire DTO mirroring `dashboard_api::CreateJobRequest` accepted by `POST /api/jobs`. */
+export interface CreateJobRequest {
+  name: string;
+  schedule: string;
+  prompt: string;
+  platform?: string;
+  target?: string;
+}
+
+/** Response returned by `POST /api/jobs/{id}/pause` and `POST /api/jobs/{id}/resume`. */
+export interface JobToggleResponse {
+  id: string;
+  enabled: boolean;
+}
+
+/** Response returned by `GET /api/status`. */
+export interface GatewayStatusResponse {
+  status: string;
+  version: string;
+  session_count: number;
+  job_count: number;
+}
+
+/** Optional body accepted by `POST /api/sessions/{id}/fork`. */
+export interface ForkSessionRequest {
+  title?: string;
+}
+
+/** Wire DTO mirroring `hermes_storage::MemoryScope` (`#[serde(rename_all = "lowercase")]`). */
+export type MemoryScope = "agent" | "user";
+
+/** Wire DTO mirroring `hermes_storage::MemoryEntry` returned by `/api/memory`. */
+export interface DashboardMemoryEntry {
+  id: string;
+  scope: MemoryScope;
+  key: string;
+  content: string;
+  tags: string[];
+  updated_at: string;
+}
+
+/** Wire DTO mirroring `dashboard_api::UpsertMemoryRequest` accepted by `PUT /api/memory`. */
+export interface UpsertMemoryRequest {
+  scope: MemoryScope;
+  key: string;
+  content: string;
+  tags?: string[];
+}
+
+/** Counts-only response mirroring `dashboard_api::PairingStatusResponse` (`GET /api/pairing`). */
+export interface PairingStatusResponse {
+  tracked_senders: number;
+  locked: boolean;
+}
+
+const MANAGED_LOCK_MESSAGE_RE = /managed|read-only|pinned|lock/i;
+
+/** Typed HTTP error thrown by authenticated dashboard REST calls. */
+export class GatewayApiError extends Error {
+  readonly status: number;
+  readonly isManagedLocked: boolean;
+
+  constructor(status: number, message: string, isManagedLocked?: boolean) {
+    super(message);
+    this.name = "GatewayApiError";
+    this.status = status;
+    this.isManagedLocked =
+      isManagedLocked !== undefined
+        ? isManagedLocked
+        : status === 409 && MANAGED_LOCK_MESSAGE_RE.test(message);
+  }
+}
+
 export interface ToolDescriptor {
   name: string;
   toolset: string;
@@ -96,9 +179,11 @@ export interface SkillDescriptor {
 
 export interface MemoryEntry {
   id: string;
-  scope: "user" | "session" | "project";
+  scope: MemoryScope | "session" | "project";
   key: string;
   summary: string;
+  content?: string;
+  tags?: string[];
   updatedAt: string;
 }
 

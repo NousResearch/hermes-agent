@@ -1,14 +1,24 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import type { HermesGatewayClient } from "@/api/gatewayClient";
+import { GatewayApiError, type HermesGatewayClient } from "@/api/gatewayClient";
 import type {
   ApprovalChoice,
   ApprovalRespondResult,
   ConnectionState,
+  CreateJobRequest,
+  CronJobRecord,
+  CronRunRecord,
+  DashboardMemoryEntry,
+  ForkSessionRequest,
   GatewayEventNotification,
+  GatewayStatusResponse,
+  JobToggleResponse,
+  MemoryScope,
   Message,
+  PairingStatusResponse,
   SessionMetadata,
   TurnSendResult,
+  UpsertMemoryRequest,
 } from "@/api/types";
 import { useGatewayDashboard } from "@/state/useGatewayDashboard";
 
@@ -36,6 +46,24 @@ interface FakeClientHandle {
     typeof vi.fn<(update: { baseUrl?: string; bearerToken?: string; wsPath?: string }) => void>
   >;
   connect: ReturnType<typeof vi.fn<() => Promise<void>>>;
+  getStatus: ReturnType<typeof vi.fn<() => Promise<GatewayStatusResponse>>>;
+  getPairingStatus: ReturnType<typeof vi.fn<() => Promise<PairingStatusResponse>>>;
+  forkSession: ReturnType<
+    typeof vi.fn<(id: string, body?: ForkSessionRequest) => Promise<SessionMetadata>>
+  >;
+  deleteSession: ReturnType<typeof vi.fn<(id: string) => Promise<void>>>;
+  createJob: ReturnType<typeof vi.fn<(body: CreateJobRequest) => Promise<CronJobRecord>>>;
+  deleteJob: ReturnType<typeof vi.fn<(id: string) => Promise<void>>>;
+  pauseJob: ReturnType<typeof vi.fn<(id: string) => Promise<JobToggleResponse>>>;
+  resumeJob: ReturnType<typeof vi.fn<(id: string) => Promise<JobToggleResponse>>>;
+  getJobRuns: ReturnType<typeof vi.fn<(id: string, limit?: number) => Promise<CronRunRecord[]>>>;
+  listMemory: ReturnType<
+    typeof vi.fn<(scope?: MemoryScope, limit?: number) => Promise<DashboardMemoryEntry[]>>
+  >;
+  upsertMemory: ReturnType<
+    typeof vi.fn<(body: UpsertMemoryRequest) => Promise<DashboardMemoryEntry>>
+  >;
+  deleteMemory: ReturnType<typeof vi.fn<(scope: MemoryScope, key: string) => Promise<void>>>;
 }
 
 function createFakeClient(initialState: ConnectionState = "connected"): FakeClientHandle {
@@ -78,6 +106,68 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
   const connect = vi.fn<() => Promise<void>>(async () => {
     state = "connected";
   });
+  const getStatus = vi.fn<() => Promise<GatewayStatusResponse>>(async () => ({
+    status: "ok",
+    version: "0.2.0",
+    session_count: 0,
+    job_count: 0,
+  }));
+  const getPairingStatus = vi.fn<() => Promise<PairingStatusResponse>>(async () => ({
+    tracked_senders: 0,
+    locked: false,
+  }));
+  const forkSession = vi.fn<(id: string, body?: ForkSessionRequest) => Promise<SessionMetadata>>(
+    async (id, body) => ({
+      id: `${id}-fork`,
+      title: body?.title ?? "Forked",
+      platform: "ws",
+      provider: "gateway",
+      model: "hermes",
+      cwd: "/",
+      parent_session_id: id,
+      usage: { input_tokens: 0, output_tokens: 0 },
+      message_count: 0,
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    }),
+  );
+  const deleteSession = vi.fn<(id: string) => Promise<void>>(async () => {});
+  const createJob = vi.fn<(body: CreateJobRequest) => Promise<CronJobRecord>>(async (body) => ({
+    id: "job-created",
+    name: body.name,
+    schedule: body.schedule,
+    prompt: body.prompt,
+    platform: body.platform ?? "cli",
+    target: body.target ?? null,
+    enabled: true,
+    created_at: "2026-01-01T00:00:00Z",
+  }));
+  const deleteJob = vi.fn<(id: string) => Promise<void>>(async () => {});
+  const pauseJob = vi.fn<(id: string) => Promise<JobToggleResponse>>(async (id) => ({
+    id,
+    enabled: false,
+  }));
+  const resumeJob = vi.fn<(id: string) => Promise<JobToggleResponse>>(async (id) => ({
+    id,
+    enabled: true,
+  }));
+  const getJobRuns = vi.fn<(id: string, limit?: number) => Promise<CronRunRecord[]>>(
+    async () => [],
+  );
+  const listMemory = vi.fn<
+    (scope?: MemoryScope, limit?: number) => Promise<DashboardMemoryEntry[]>
+  >(async () => []);
+  const upsertMemory = vi.fn<(body: UpsertMemoryRequest) => Promise<DashboardMemoryEntry>>(
+    async (body) => ({
+      id: `mem-${body.scope}-${body.key}`,
+      scope: body.scope,
+      key: body.key,
+      content: body.content,
+      tags: body.tags ?? [],
+      updated_at: "2026-01-01T00:00:00Z",
+    }),
+  );
+  const deleteMemory = vi.fn<(scope: MemoryScope, key: string) => Promise<void>>(async () => {});
 
   const stub = {
     baseUrl: "http://127.0.0.1:8787",
@@ -116,6 +206,18 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     respondApproval,
     disconnect: vi.fn(),
     configure,
+    getStatus,
+    getPairingStatus,
+    forkSession,
+    deleteSession,
+    createJob,
+    deleteJob,
+    pauseJob,
+    resumeJob,
+    getJobRuns,
+    listMemory,
+    upsertMemory,
+    deleteMemory,
   } as unknown as HermesGatewayClient;
 
   return {
@@ -137,6 +239,18 @@ function createFakeClient(initialState: ConnectionState = "connected"): FakeClie
     respondApproval,
     configure,
     connect,
+    getStatus,
+    getPairingStatus,
+    forkSession,
+    deleteSession,
+    createJob,
+    deleteJob,
+    pauseJob,
+    resumeJob,
+    getJobRuns,
+    listMemory,
+    upsertMemory,
+    deleteMemory,
   };
 }
 
@@ -613,5 +727,190 @@ describe("useGatewayDashboard session isolation and approvals", () => {
     } finally {
       window.sessionStorage.clear();
     }
+  });
+
+  it("handles REST session fork/delete, cron CRUD, memory CRUD/404, pairing status, and 409 managed lock", async () => {
+    const fake = createFakeClient("connected");
+    fake.getStatus.mockResolvedValue({
+      status: "ok",
+      version: "0.2.0",
+      session_count: 1,
+      job_count: 0,
+    });
+    fake.getPairingStatus.mockResolvedValue({ tracked_senders: 2, locked: true });
+    fake.listMemory.mockResolvedValue([
+      {
+        id: "m-1",
+        scope: "agent",
+        key: "region",
+        content: "eu-west-2",
+        tags: ["ops"],
+        updated_at: "2026-12-17T00:00:00Z",
+      },
+    ]);
+
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+
+    await act(async () => {
+      await result.current.refreshOperations();
+    });
+    expect(result.current.gatewayStatus).toEqual({
+      status: "ok",
+      version: "0.2.0",
+      session_count: 1,
+      job_count: 0,
+    });
+    expect(result.current.pairingStatus).toEqual({ tracked_senders: 2, locked: true });
+    expect(result.current.memoryDisabled).toBe(false);
+    expect(result.current.memory).toHaveLength(1);
+    expect(result.current.memory[0]?.content).toBe("eu-west-2");
+
+    // Memory upsert & delete
+    await act(async () => {
+      await result.current.upsertMemory({
+        scope: "user",
+        key: "tz",
+        content: "UTC",
+        tags: ["pref"],
+      });
+    });
+    expect(result.current.memory).toHaveLength(2);
+
+    await act(async () => {
+      await result.current.deleteMemory("user", "tz");
+    });
+    expect(result.current.memory).toHaveLength(1);
+
+    // 404 memory disabled state
+    fake.listMemory.mockRejectedValueOnce(new GatewayApiError(404, "Memory is disabled"));
+    await act(async () => {
+      await result.current.refreshMemory();
+    });
+    expect(result.current.memoryDisabled).toBe(true);
+    expect(result.current.memory).toHaveLength(0);
+
+    // Cron create omits `enabled` on the wire and pauses immediately when enabled=false
+    await act(async () => {
+      await result.current.createJob({
+        name: "Disabled Sweep",
+        schedule: "0 3 * * *",
+        prompt: "Check logs",
+        enabled: false,
+      });
+    });
+    expect(fake.createJob).toHaveBeenCalledWith({
+      name: "Disabled Sweep",
+      schedule: "0 3 * * *",
+      prompt: "Check logs",
+    });
+    expect(fake.pauseJob).toHaveBeenCalledWith("job-created");
+    expect(result.current.cronJobs[0]?.enabled).toBe(false);
+
+    await act(async () => {
+      await result.current.resumeJob("job-created");
+    });
+    expect(result.current.cronJobs[0]?.enabled).toBe(true);
+
+    // 409 Conflict transitions dashboard into managed-locked read-only mode
+    fake.deleteJob.mockRejectedValueOnce(
+      new GatewayApiError(409, "installation is managed; write refused"),
+    );
+    let deleted = true;
+    await act(async () => {
+      deleted = await result.current.deleteJob("job-created");
+    });
+    expect(deleted).toBe(false);
+    expect(result.current.managedLocked).toBe(true);
+    expect(result.current.managedLockMessage).toBe("installation is managed; write refused");
+    expect(result.current.cronJobs).toHaveLength(1);
+
+    // Fork and delete session (clears active session)
+    await act(async () => {
+      await result.current.forkSession("sess-1", { title: "Branch" });
+    });
+    expect(result.current.activeSessionId).toBe("sess-1-fork");
+    expect(result.current.sessions.some((s) => s.id === "sess-1-fork")).toBe(true);
+
+    await act(async () => {
+      await result.current.deleteSession("sess-1-fork");
+    });
+    expect(result.current.activeSessionId).toBeNull();
+    expect(result.current.sessions.some((s) => s.id === "sess-1-fork")).toBe(false);
+
+    // Disconnect clears managed lock and pairing status
+    act(() => {
+      result.current.disconnectGateway();
+    });
+    expect(result.current.managedLocked).toBe(false);
+    expect(result.current.pairingStatus).toBeNull();
+  });
+
+  it("drops stale REST results across unexpected disconnect and reports partial-success createJob pause failure", async () => {
+    const fake = createFakeClient("connected");
+    const { result } = renderHook(() =>
+      useGatewayDashboard({ client: fake.client, autoConnect: false }),
+    );
+
+    // createJob(enabled: false) where pauseJob fails must report created + enabled state
+    // and preserve isManagedLocked=false for generic 409 Conflict (even if job name contains "lock").
+    fake.pauseJob.mockRejectedValueOnce(new GatewayApiError(409, "Conflict"));
+    await act(async () => {
+      await result.current.createJob({
+        name: "lock-audit",
+        schedule: "0 4 * * *",
+        prompt: "Inspect locks",
+        enabled: false,
+      });
+    });
+    expect(result.current.cronJobs[0]?.enabled).toBe(true);
+    expect(result.current.managedLocked).toBe(false);
+    expect(result.current.lastError).toContain('Job "lock-audit" was created (currently enabled)');
+    expect(result.current.lastError).toContain("Conflict");
+
+    // Lock state + in-flight refreshMemory + in-flight pauseJob are discarded on unexpected disconnect
+    fake.getPairingStatus.mockResolvedValueOnce({ tracked_senders: 5, locked: true });
+    await act(async () => {
+      await result.current.refreshOperations();
+    });
+    expect(result.current.pairingStatus).toEqual({ tracked_senders: 5, locked: true });
+
+    const lateMemory = deferred<DashboardMemoryEntry[]>();
+    const latePause = deferred<JobToggleResponse>();
+    fake.listMemory.mockReturnValueOnce(lateMemory.promise);
+    fake.pauseJob.mockReturnValueOnce(latePause.promise);
+
+    let memPromise!: Promise<void>;
+    let pausePromise!: Promise<JobToggleResponse | null>;
+    act(() => {
+      memPromise = result.current.refreshMemory("agent");
+      pausePromise = result.current.pauseJob("job-created");
+    });
+
+    // Unexpected disconnect via onStateChange resets live admin state and bumps epoch
+    act(() => {
+      fake.setConnectionState("disconnected");
+    });
+    expect(result.current.pairingStatus).toBeNull();
+    expect(result.current.managedLocked).toBe(false);
+
+    await act(async () => {
+      lateMemory.resolve([
+        {
+          id: "stale",
+          scope: "agent",
+          key: "stale.key",
+          content: "should not appear",
+          tags: [],
+          updated_at: "2026-12-17T00:00:00Z",
+        },
+      ]);
+      latePause.reject(new GatewayApiError(409, "installation is managed; write refused"));
+      await Promise.all([memPromise, pausePromise]);
+    });
+
+    expect(result.current.memory.some((entry) => entry.id === "stale")).toBe(false);
+    expect(result.current.managedLocked).toBe(false);
   });
 });

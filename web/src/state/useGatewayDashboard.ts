@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   clearSessionBearerToken,
+  GatewayApiError,
   HermesGatewayClient,
   normalizeGatewayBaseUrl,
   normalizeRiskTier,
@@ -12,18 +13,27 @@ import {
 import type {
   ApprovalChoice,
   ConnectionState,
+  CreateJobRequest,
   CronJobRecord,
+  CronRunRecord,
+  DashboardMemoryEntry,
+  ForkSessionRequest,
   GatewayEventNotification,
+  GatewayStatusResponse,
   HealthResponse,
+  JobToggleResponse,
   KanbanCardItem,
   LiveToolRun,
   MemoryEntry,
+  MemoryScope,
   Message,
+  PairingStatusResponse,
   PendingApproval,
   SessionMetadata,
   SkillDescriptor,
   SubagentStatus,
   ToolDescriptor,
+  UpsertMemoryRequest,
 } from "@/api/types";
 import {
   DEFAULT_KANBAN_PREVIEW,
@@ -33,6 +43,10 @@ import {
 } from "./offlineCatalog";
 
 export type ChatTransportMode = "ws" | "sse" | "http";
+
+export interface CreateJobInput extends CreateJobRequest {
+  enabled?: boolean;
+}
 
 export interface DashboardOptions {
   client?: HermesGatewayClient;
@@ -72,8 +86,13 @@ export interface GatewayDashboardState {
   tools: ToolDescriptor[];
   skills: SkillDescriptor[];
   memory: MemoryEntry[];
+  memoryDisabled: boolean;
   kanban: KanbanCardItem[];
+  gatewayStatus: GatewayStatusResponse | null;
+  pairingStatus: PairingStatusResponse | null;
   usingOfflineCatalog: boolean;
+  managedLocked: boolean;
+  managedLockMessage: string | null;
 
   setTransportMode: (mode: ChatTransportMode) => void;
   setSelectedModel: (model: string) => void;
@@ -88,13 +107,35 @@ export interface GatewayDashboardState {
   pingHealth: () => Promise<void>;
   refreshSessions: () => Promise<void>;
   refreshOperations: () => Promise<void>;
+  refreshMemory: (scope?: MemoryScope, limit?: number) => Promise<void>;
   createSession: (model?: string) => Promise<SessionMetadata | null>;
   selectSession: (sessionId: string) => Promise<void>;
+  forkSession: (sessionId: string, body?: ForkSessionRequest) => Promise<SessionMetadata | null>;
+  deleteSession: (sessionId: string) => Promise<boolean>;
+  createJob: (input: CreateJobInput) => Promise<CronJobRecord | null>;
+  deleteJob: (id: string) => Promise<boolean>;
+  pauseJob: (id: string) => Promise<JobToggleResponse | null>;
+  resumeJob: (id: string) => Promise<JobToggleResponse | null>;
+  getJobRuns: (id: string, limit?: number) => Promise<CronRunRecord[]>;
+  upsertMemory: (body: UpsertMemoryRequest) => Promise<DashboardMemoryEntry | null>;
+  deleteMemory: (scope: MemoryScope, key: string) => Promise<boolean>;
   sendMessage: (prompt: string) => Promise<void>;
   steerTurn: (instruction: string) => Promise<void>;
   cancelTurn: () => Promise<void>;
   respondApproval: (callId: string, choice: ApprovalChoice, sessionId?: string) => Promise<void>;
   dismissError: () => void;
+}
+
+function toMemoryEntry(entry: DashboardMemoryEntry): MemoryEntry {
+  return {
+    id: entry.id,
+    scope: entry.scope,
+    key: entry.key,
+    summary: entry.content,
+    content: entry.content,
+    tags: entry.tags,
+    updatedAt: entry.updated_at,
+  };
 }
 
 function isSameApproval(item: PendingApproval, sessionId: string, callId: string): boolean {
@@ -147,8 +188,13 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   const [tools, setTools] = useState<ToolDescriptor[]>(DEFAULT_TOOL_CATALOG);
   const [skills, setSkills] = useState<SkillDescriptor[]>(DEFAULT_SKILL_CATALOG);
   const [memory, setMemory] = useState<MemoryEntry[]>(DEFAULT_MEMORY_PREVIEW);
+  const [memoryDisabled, setMemoryDisabled] = useState(false);
   const [kanban, setKanban] = useState<KanbanCardItem[]>(DEFAULT_KANBAN_PREVIEW);
+  const [gatewayStatus, setGatewayStatus] = useState<GatewayStatusResponse | null>(null);
+  const [pairingStatus, setPairingStatus] = useState<PairingStatusResponse | null>(null);
   const [usingOfflineCatalog, setUsingOfflineCatalog] = useState(true);
+  const [managedLocked, setManagedLocked] = useState(false);
+  const [managedLockMessage, setManagedLockMessage] = useState<string | null>(null);
 
   const gatewayUrlRef = useRef(gatewayUrl);
   gatewayUrlRef.current = gatewayUrl;
@@ -166,11 +212,33 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
   pendingApprovalsRef.current = pendingApprovals;
 
   const inFlightApprovalKeysRef = useRef(new Set<string>());
+  const connectionEpochRef = useRef(0);
+  const prevConnectionStateRef = useRef<ConnectionState>(clientRef.current.connectionState);
   const sessionRequestSeqRef = useRef(0);
   const turnRequestSeqRef = useRef(0);
+  const operationsRequestSeqRef = useRef(0);
+  const memoryRequestSeqRef = useRef(0);
 
   const pendingApproval = pendingApprovals[0] ?? null;
   const pendingApprovalCount = pendingApprovals.length;
+
+  const resetLiveAdminState = useCallback(() => {
+    setManagedLocked(false);
+    setManagedLockMessage(null);
+    setMemoryDisabled(false);
+    setGatewayStatus(null);
+    setPairingStatus(null);
+  }, []);
+
+  const handleMutationError = useCallback((error: unknown, fallback: string) => {
+    if (error instanceof GatewayApiError && error.isManagedLocked) {
+      setManagedLocked(true);
+      setManagedLockMessage(error.message);
+      setLastError(error.message);
+      return;
+    }
+    setLastError(error instanceof Error ? error.message : fallback);
+  }, []);
 
   const updatePendingApprovals = useCallback(
     (updater: (prev: PendingApproval[]) => PendingApproval[]) => {
@@ -209,32 +277,115 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     }
   }, []);
 
+  const refreshMemory = useCallback(async (scope?: MemoryScope, limit?: number) => {
+    const client = clientRef.current;
+    if (client?.connectionState !== "connected") {
+      setMemoryDisabled(false);
+      setMemory(DEFAULT_MEMORY_PREVIEW);
+      return;
+    }
+    const epoch = connectionEpochRef.current;
+    memoryRequestSeqRef.current += 1;
+    const reqSeq = memoryRequestSeqRef.current;
+    try {
+      const entries = await client.listMemory(scope, limit);
+      if (connectionEpochRef.current !== epoch || memoryRequestSeqRef.current !== reqSeq) {
+        return;
+      }
+      setMemoryDisabled(false);
+      setMemory(entries.map(toMemoryEntry));
+      setUsingOfflineCatalog(false);
+      setLastError(null);
+    } catch (error) {
+      if (connectionEpochRef.current !== epoch || memoryRequestSeqRef.current !== reqSeq) {
+        return;
+      }
+      if (error instanceof GatewayApiError && error.status === 404) {
+        setMemoryDisabled(true);
+        setMemory([]);
+        return;
+      }
+      setLastError(error instanceof Error ? error.message : "Failed to load memory entries");
+    }
+  }, []);
+
   const refreshOperations = useCallback(async () => {
     const client = clientRef.current;
     if (client?.connectionState !== "connected") {
       setUsingOfflineCatalog(true);
+      setGatewayStatus(null);
+      setPairingStatus(null);
+      setMemoryDisabled(false);
       return;
     }
+    const epoch = connectionEpochRef.current;
+    operationsRequestSeqRef.current += 1;
+    const opsSeq = operationsRequestSeqRef.current;
+    memoryRequestSeqRef.current += 1;
+    const memSeq = memoryRequestSeqRef.current;
     try {
-      const [jobs, remoteTools, remoteSkills, remoteMemory, remoteKanban] = await Promise.all([
-        client.listCronJobs().catch(() => [] as CronJobRecord[]),
-        client.listToolsOptional(),
-        client.listSkillsOptional(),
-        client.listMemoryOptional(),
-        client.listKanbanOptional(),
-      ]);
+      const memoryPromise = client
+        .listMemory()
+        .then((entries) => ({ kind: "ok" as const, entries }))
+        .catch((error: unknown) => {
+          if (error instanceof GatewayApiError && error.status === 404) {
+            return { kind: "disabled" as const };
+          }
+          return { kind: "unavailable" as const };
+        });
+      const [jobs, remoteTools, remoteSkills, memoryOutcome, remoteKanban, status, pairing] =
+        await Promise.all([
+          client.listCronJobs().catch(() => [] as CronJobRecord[]),
+          client.listToolsOptional(),
+          client.listSkillsOptional(),
+          memoryPromise,
+          client.listKanbanOptional(),
+          client.getStatus().catch(() => null),
+          client.getPairingStatus().catch(() => null),
+        ]);
+      if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
+        return;
+      }
       setCronJobs(jobs);
       setTools(remoteTools ?? DEFAULT_TOOL_CATALOG);
       setSkills(remoteSkills ?? DEFAULT_SKILL_CATALOG);
-      setMemory(remoteMemory ?? DEFAULT_MEMORY_PREVIEW);
       setKanban(remoteKanban ?? DEFAULT_KANBAN_PREVIEW);
+      setGatewayStatus(status);
+      setPairingStatus(pairing);
+
+      let legacyMemory: MemoryEntry[] | null = null;
+      if (memoryRequestSeqRef.current === memSeq) {
+        if (memoryOutcome.kind === "ok") {
+          setMemoryDisabled(false);
+          setMemory(memoryOutcome.entries.map(toMemoryEntry));
+        } else if (memoryOutcome.kind === "disabled") {
+          setMemoryDisabled(true);
+          setMemory([]);
+        } else {
+          legacyMemory = await client.listMemoryOptional();
+          if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
+            return;
+          }
+          if (memoryRequestSeqRef.current === memSeq) {
+            setMemoryDisabled(false);
+            setMemory(legacyMemory ?? DEFAULT_MEMORY_PREVIEW);
+          }
+        }
+      }
+      if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
+        return;
+      }
       setUsingOfflineCatalog(
         remoteTools === null &&
           remoteSkills === null &&
-          remoteMemory === null &&
+          memoryOutcome.kind === "unavailable" &&
+          legacyMemory === null &&
           remoteKanban === null,
       );
     } catch (error) {
+      if (connectionEpochRef.current !== epoch || operationsRequestSeqRef.current !== opsSeq) {
+        return;
+      }
       setLastError(error instanceof Error ? error.message : "Failed to inspect gateway operations");
     }
   }, []);
@@ -387,14 +538,25 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     }
     const offEvent = client.onEvent(handleGatewayEvent);
     const offState = client.onStateChange((next) => {
+      const prev = prevConnectionStateRef.current;
+      prevConnectionStateRef.current = next;
       setConnectionState(next);
       setActiveWsUrl(client.activeWebSocketUrl);
+      if (next === "disconnected" || (prev === "connected" && next !== "connected")) {
+        connectionEpochRef.current += 1;
+        sessionRequestSeqRef.current += 1;
+        operationsRequestSeqRef.current += 1;
+        memoryRequestSeqRef.current += 1;
+        resetLiveAdminState();
+        setMemory(DEFAULT_MEMORY_PREVIEW);
+        setUsingOfflineCatalog(true);
+      }
     });
     return () => {
       offEvent();
       offState();
     };
-  }, [handleGatewayEvent]);
+  }, [handleGatewayEvent, resetLiveAdminState]);
 
   const pingHealth = useCallback(async () => {
     const client = clientRef.current;
@@ -418,7 +580,11 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     if (!client) {
       return;
     }
+    connectionEpochRef.current += 1;
+    operationsRequestSeqRef.current += 1;
+    memoryRequestSeqRef.current += 1;
     setLastError(null);
+    resetLiveAdminState();
     try {
       const result = await client.getHealth();
       setHealth(result.health);
@@ -446,11 +612,14 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
         error instanceof Error ? error.message : "Unable to connect to Hermes gateway WebSocket",
       );
     }
-  }, [refreshOperations, refreshSessions]);
+  }, [refreshOperations, refreshSessions, resetLiveAdminState]);
 
   const disconnectGateway = useCallback(() => {
+    connectionEpochRef.current += 1;
     sessionRequestSeqRef.current += 1;
     turnRequestSeqRef.current += 1;
+    operationsRequestSeqRef.current += 1;
+    memoryRequestSeqRef.current += 1;
     abortControllerRef.current?.abort();
     clientRef.current?.disconnect();
     setIsTurnRunning(false);
@@ -458,8 +627,11 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     setStreamText("");
     setStreamReasoning("");
     setLiveTools([]);
+    resetLiveAdminState();
+    setMemory(DEFAULT_MEMORY_PREVIEW);
+    setUsingOfflineCatalog(true);
     updatePendingApprovals(() => []);
-  }, [updatePendingApprovals]);
+  }, [resetLiveAdminState, updatePendingApprovals]);
 
   useEffect(() => {
     if (options.autoConnect !== false) {
@@ -629,6 +801,322 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
       }
     },
     [selectedModel],
+  );
+
+  const forkSession = useCallback(
+    async (sessionId: string, body?: ForkSessionRequest): Promise<SessionMetadata | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      sessionRequestSeqRef.current += 1;
+      const sessionSeq = sessionRequestSeqRef.current;
+      try {
+        const forked = await client.forkSession(sessionId, body);
+        if (connectionEpochRef.current !== epoch || sessionRequestSeqRef.current !== sessionSeq) {
+          return null;
+        }
+        setSessions((prev) => [forked, ...prev.filter((item) => item.id !== forked.id)]);
+        turnRequestSeqRef.current += 1;
+        activeSessionRef.current = forked.id;
+        setActiveSessionId(forked.id);
+        setIsTurnRunning(false);
+        setLoadingHistory(false);
+        setStreamText("");
+        setStreamReasoning("");
+        setLiveTools([]);
+        const history = await client.getSessionHistory(forked.id).catch(() => [] as Message[]);
+        if (
+          connectionEpochRef.current !== epoch ||
+          sessionRequestSeqRef.current !== sessionSeq ||
+          activeSessionRef.current !== forked.id
+        ) {
+          return forked;
+        }
+        setMessages(history);
+        setLastError(null);
+        return forked;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch || sessionRequestSeqRef.current !== sessionSeq) {
+          return null;
+        }
+        handleMutationError(error, "Failed to fork session");
+        return null;
+      }
+    },
+    [handleMutationError],
+  );
+
+  const deleteSession = useCallback(
+    async (sessionId: string): Promise<boolean> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return false;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        await client.deleteSession(sessionId);
+        if (connectionEpochRef.current !== epoch) {
+          return false;
+        }
+        setSessions((prev) => prev.filter((item) => item.id !== sessionId));
+        updatePendingApprovals((prev) => prev.filter((item) => item.sessionId !== sessionId));
+        if (activeSessionRef.current === sessionId) {
+          sessionRequestSeqRef.current += 1;
+          turnRequestSeqRef.current += 1;
+          activeSessionRef.current = null;
+          setActiveSessionId(null);
+          setMessages([]);
+          setIsTurnRunning(false);
+          setLoadingHistory(false);
+          setStreamText("");
+          setStreamReasoning("");
+          setLiveTools([]);
+        }
+        setLastError(null);
+        return true;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return false;
+        }
+        handleMutationError(error, "Failed to delete session");
+        return false;
+      }
+    },
+    [handleMutationError, updatePendingApprovals],
+  );
+
+  const createJob = useCallback(
+    async (input: CreateJobInput): Promise<CronJobRecord | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      const payload: CreateJobRequest = {
+        name: input.name,
+        schedule: input.schedule,
+        prompt: input.prompt,
+      };
+      if (input.platform !== undefined && input.platform.trim().length > 0) {
+        payload.platform = input.platform.trim();
+      }
+      if (input.target !== undefined && input.target.trim().length > 0) {
+        payload.target = input.target.trim();
+      }
+      try {
+        const created = await client.createJob(payload);
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        setCronJobs((prev) => [created, ...prev.filter((item) => item.id !== created.id)]);
+        if (input.enabled === false && created.enabled) {
+          try {
+            const toggled = await client.pauseJob(created.id);
+            if (connectionEpochRef.current !== epoch) {
+              return null;
+            }
+            const paused: CronJobRecord = { ...created, enabled: toggled.enabled };
+            setCronJobs((prev) => prev.map((item) => (item.id === paused.id ? paused : item)));
+            setLastError(null);
+            return paused;
+          } catch (pauseError) {
+            if (connectionEpochRef.current !== epoch) {
+              return null;
+            }
+            const detail = pauseError instanceof Error ? pauseError.message : "unknown error";
+            const summary = `Job "${created.name}" was created (currently enabled), but could not be paused: ${detail}`;
+            const wrapped =
+              pauseError instanceof GatewayApiError
+                ? new GatewayApiError(pauseError.status, summary, pauseError.isManagedLocked)
+                : new Error(summary);
+            handleMutationError(wrapped, summary);
+            return created;
+          }
+        }
+        setLastError(null);
+        return created;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        handleMutationError(error, "Failed to create cron job");
+        return null;
+      }
+    },
+    [handleMutationError],
+  );
+
+  const deleteJob = useCallback(
+    async (id: string): Promise<boolean> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return false;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        await client.deleteJob(id);
+        if (connectionEpochRef.current !== epoch) {
+          return false;
+        }
+        setCronJobs((prev) => prev.filter((item) => item.id !== id));
+        setLastError(null);
+        return true;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return false;
+        }
+        handleMutationError(error, "Failed to delete cron job");
+        return false;
+      }
+    },
+    [handleMutationError],
+  );
+
+  const pauseJob = useCallback(
+    async (id: string): Promise<JobToggleResponse | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        const toggled = await client.pauseJob(id);
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        setCronJobs((prev) =>
+          prev.map((item) =>
+            item.id === toggled.id ? { ...item, enabled: toggled.enabled } : item,
+          ),
+        );
+        setLastError(null);
+        return toggled;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        handleMutationError(error, "Failed to pause cron job");
+        return null;
+      }
+    },
+    [handleMutationError],
+  );
+
+  const resumeJob = useCallback(
+    async (id: string): Promise<JobToggleResponse | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        const toggled = await client.resumeJob(id);
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        setCronJobs((prev) =>
+          prev.map((item) =>
+            item.id === toggled.id ? { ...item, enabled: toggled.enabled } : item,
+          ),
+        );
+        setLastError(null);
+        return toggled;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        handleMutationError(error, "Failed to resume cron job");
+        return null;
+      }
+    },
+    [handleMutationError],
+  );
+
+  const getJobRuns = useCallback(async (id: string, limit?: number): Promise<CronRunRecord[]> => {
+    const client = clientRef.current;
+    if (client?.connectionState !== "connected") {
+      return [];
+    }
+    return client.getJobRuns(id, limit);
+  }, []);
+
+  const upsertMemory = useCallback(
+    async (body: UpsertMemoryRequest): Promise<DashboardMemoryEntry | null> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return null;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        const saved = await client.upsertMemory(body);
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        const mapped = toMemoryEntry(saved);
+        setMemoryDisabled(false);
+        setMemory((prev) => {
+          const exists = prev.some(
+            (item) =>
+              item.id === mapped.id || (item.scope === mapped.scope && item.key === mapped.key),
+          );
+          if (exists) {
+            return prev.map((item) =>
+              item.id === mapped.id || (item.scope === mapped.scope && item.key === mapped.key)
+                ? mapped
+                : item,
+            );
+          }
+          return [mapped, ...prev];
+        });
+        setLastError(null);
+        return saved;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return null;
+        }
+        if (error instanceof GatewayApiError && error.status === 404) {
+          setMemoryDisabled(true);
+        }
+        handleMutationError(error, "Failed to save memory entry");
+        return null;
+      }
+    },
+    [handleMutationError],
+  );
+
+  const deleteMemory = useCallback(
+    async (scope: MemoryScope, key: string): Promise<boolean> => {
+      const client = clientRef.current;
+      if (client?.connectionState !== "connected") {
+        return false;
+      }
+      const epoch = connectionEpochRef.current;
+      try {
+        await client.deleteMemory(scope, key);
+        if (connectionEpochRef.current !== epoch) {
+          return false;
+        }
+        setMemory((prev) => prev.filter((item) => !(item.scope === scope && item.key === key)));
+        setLastError(null);
+        return true;
+      } catch (error) {
+        if (connectionEpochRef.current !== epoch) {
+          return false;
+        }
+        if (
+          error instanceof GatewayApiError &&
+          error.status === 404 &&
+          error.message.toLowerCase().includes("disabled")
+        ) {
+          setMemoryDisabled(true);
+        }
+        handleMutationError(error, "Failed to delete memory entry");
+        return false;
+      }
+    },
+    [handleMutationError],
   );
 
   const steerTurn = useCallback(async (instruction: string) => {
@@ -914,8 +1402,13 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     tools,
     skills,
     memory,
+    memoryDisabled,
     kanban,
+    gatewayStatus,
+    pairingStatus,
     usingOfflineCatalog,
+    managedLocked,
+    managedLockMessage,
     setTransportMode,
     setSelectedModel,
     updateConnectionSettings,
@@ -925,8 +1418,18 @@ export function useGatewayDashboard(options: DashboardOptions = {}): GatewayDash
     pingHealth,
     refreshSessions,
     refreshOperations,
+    refreshMemory,
     createSession,
     selectSession,
+    forkSession,
+    deleteSession,
+    createJob,
+    deleteJob,
+    pauseJob,
+    resumeJob,
+    getJobRuns,
+    upsertMemory,
+    deleteMemory,
     sendMessage,
     steerTurn,
     cancelTurn,

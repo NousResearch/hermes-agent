@@ -578,8 +578,26 @@ async def search_sessions(
                                          None, row.source, row.model, row.started_at, entry.last_active))
             return {"results": list(seen.values())}
 
-        # FTS over a large state.db is the slowest read here; keep it off the loop (#60747).
-        return await asyncio.to_thread(_with_db, profile, _search, read_only=True)
+        # FTS over a large state.db is the slowest read here; keep it (and the uninitialized-store
+        # stat fallback) off the event loop (#60747). A profile whose gateway has never run yet has
+        # no state.db at all — treat that as zero matches rather than failing search with a 503.
+        def _run_search():
+            try:
+                return _with_db(profile, _search, read_only=True)
+            except HTTPException as exc:
+                if exc.status_code == 503:
+                    try:
+                        db_path = _session_db_path_for_profile(profile)
+                        empty = db_path is not None and db_path.stat().st_size == 0
+                    except FileNotFoundError:
+                        empty = True
+                    except (OSError, HTTPException):
+                        empty = False
+                    if empty:
+                        return {"results": []}
+                raise
+
+        return await asyncio.to_thread(_run_search)
 
 
 @manage_router.post("/api/sessions/bulk-delete")

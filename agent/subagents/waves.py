@@ -38,6 +38,12 @@ _POLL_S = 0.5  # re-check a waiting child's own stop and the parent's at least t
 _ABANDONED_SLOT_HOLD_S = 120.0
 
 
+def _micro_usd(value: Any) -> int:
+    """Spend in whole micro-dollars (the precision ``cost_usd`` reports): summed binary floats drift, so ten $0.10
+    children would total $0.9999999999999999 and never reach a $1 ceiling."""
+    return round(float(value) * 1_000_000) if isinstance(value, (int, float)) else 0
+
+
 def _stop_requested(agent: Any) -> bool:
     return agent is not None and getattr(agent, "_interrupt_requested", False) is True
 
@@ -54,8 +60,8 @@ class WaveGate:
         self._decided: set[int] = set()
         self._running: dict[Hashable, dict[int, Any]] = {}
         # Slots of children whose entry is settled but whose worker is still alive: i -> (exit, deadline, child, paid).
-        self._held: dict[int, tuple[threading.Event, float, Any, float]] = {}
-        self._spent = 0.0
+        self._held: dict[int, tuple[threading.Event, float, Any, int]] = {}
+        self._spent_micros = 0
         self._triggers: dict[Hashable, dict[str, Any]] = {}
         self._stop_requested_by: dict[int, int] = {}
 
@@ -67,6 +73,10 @@ class WaveGate:
         if len(children) <= max_children and cost_cap is None and not fail_fast:
             return None
         return cls(task_list, [c for _, _, c in children], max_children, cost_cap, fail_fast)
+
+    @property
+    def _spent(self) -> float:
+        return self._spent_micros / 1_000_000
 
     @property
     def queues(self) -> bool:
@@ -83,7 +93,7 @@ class WaveGate:
         if trigger is not None:
             return (f"Not started: task {trigger['trigger_task_index'] + 1} in this group failed and the call set "
                     "fail_fast, so the rest of the group was cancelled.")
-        if self.cost_cap is not None and self._spent >= self.cost_cap:
+        if self.cost_cap is not None and self._spent_micros >= _micro_usd(self.cost_cap):
             return (f"Not started: this call's finished subagents spent ${self._spent:.2f}, which reached "
                     f"delegation.max_cost_usd_per_call (${self.cost_cap:.2f}).")
         return None
@@ -139,9 +149,7 @@ class WaveGate:
         for i, (exited, _, child, paid) in list(self._held.items()):
             if not exited.is_set():
                 continue
-            accrued = getattr(child, "session_estimated_cost_usd", None)
-            if isinstance(accrued, (int, float)) and accrued > paid:
-                self._spent += float(accrued) - paid
+            self._spent_micros += max(0, _micro_usd(getattr(child, "session_estimated_cost_usd", None)) - paid)
             del self._held[i]
 
     def _finish(self, unit: Hashable, i: int, entry: dict[str, Any], child: Any = None) -> list[Any]:
@@ -151,12 +159,10 @@ class WaveGate:
         with self._cond:
             running = self._running.get(unit, {})
             running.pop(i, None)
-            cost = entry.get("_child_cost_usd")
-            if isinstance(cost, (int, float)):
-                self._spent += float(cost)
+            paid = _micro_usd(entry.get("_child_cost_usd"))
+            self._spent_micros += paid
             exited = worker_exit_event(child)
             if exited is not None and not exited.is_set():
-                paid = float(cost) if isinstance(cost, (int, float)) else 0.0
                 self._held[i] = (exited, time.monotonic() + _ABANDONED_SLOT_HOLD_S, child, paid)
             if i in self._stop_requested_by:
                 entry["cancel_requested_by"] = self._stop_requested_by[i]

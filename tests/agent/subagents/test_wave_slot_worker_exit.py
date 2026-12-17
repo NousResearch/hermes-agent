@@ -95,3 +95,41 @@ def test_a_wedged_worker_cancels_waiters_without_reusing_a_live_slot(monkeypatch
     finally:
         slow.allow_finish.set()
     second.join(10)
+
+
+def test_interrupted_join_charges_the_parent_for_the_abandoned_workers_late_spend(monkeypatch):
+    """The parent's interrupt ends the join while a worker still runs; the dollar that worker spends afterwards
+    still reaches the parent's session cost, exactly once."""
+    import json
+    from unittest.mock import MagicMock
+
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
+    monkeypatch.setattr("agent.subagents.config._load_config", lambda: {"max_concurrent_children": 2})
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *a, **k: {
+        "model": "m", "provider": None, "base_url": None, "api_key": None, "api_mode": None, "command": None,
+        "args": None})
+    slow, fast = _SlowUnwindingChild(), _SlowUnwindingChild()
+    fast.allow_finish.set()
+    monkeypatch.setattr(spawn, "_build_child_agent", lambda **kw: (slow, fast)[kw["task_index"]])
+    parent = MagicMock()
+    parent._delegate_depth, parent.session_id, parent._interrupt_requested = 0, "late-cost", False
+    parent._active_children, parent._active_children_lock = [], threading.Lock()
+    parent.session_estimated_cost_usd = 0.0
+
+    def interrupt_once_slow_runs():
+        assert slow.started.wait(10)
+        parent._interrupt_requested = True
+
+    threading.Thread(target=interrupt_once_slow_runs, daemon=True).start()
+    result = json.loads(spawn.delegate_task(tasks=[{"goal": "Run the slow synthetic task"}, {"goal": "Run the fast synthetic task"}], parent_agent=parent))
+    assert "results" in result, result
+    assert result["results"][0]["status"] == "interrupted"
+    charged_at_join = parent.session_estimated_cost_usd
+    assert charged_at_join == pytest.approx(0.75)  # the fast child's spend only
+
+    slow.allow_finish.set()
+    assert slow.closed.wait(10)
+    deadline = time.monotonic() + 5
+    while parent.session_estimated_cost_usd == charged_at_join and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert parent.session_estimated_cost_usd == pytest.approx(1.5)  # late $0.75 lands once, not twice

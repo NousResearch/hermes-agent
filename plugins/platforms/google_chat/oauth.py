@@ -45,7 +45,7 @@ _DEPENDENCY_EXTRAS = ["google", "google-chat"]
 _REQUIRED_PACKAGES = [
     "google-cloud-pubsub==2.43.0",
     "google-api-python-client==2.204.1",
-    "google-auth==2.62.0",
+    "google-auth==2.63.6",
     "google-auth-oauthlib==1.5.0",
     "google-auth-httplib2==0.4.4",
     "httplib2==0.32.0",

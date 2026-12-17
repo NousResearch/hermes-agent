@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextvars
 import hashlib
 import hmac
 import json
@@ -793,25 +794,34 @@ class WebhookAdapter(BasePlatformAdapter):
         return marked
 
     async def _admit_cron_job(self, job_ref: str, route_name: str, profile,
-                              receipt: receipts.DeliveryReceipt) -> Optional[dict]:
-        """The claimed job snapshot, or None when the job was not admitted (nothing fired)."""
+                              receipt: receipts.DeliveryReceipt) -> tuple[Optional[dict], bool]:
+        """``(claimed job snapshot or None when not admitted, cut short)``. Nothing has fired either way.
+        Cancellation cannot stop the claim's thread, so it is waited out (teardown bounds that wait) and
+        reported as *cut short*: the caller then answers with what the claim did and fires nothing."""
+        cut_short = False
         try:
             from tools.cronjob_tools import admit_job_for_event
             # The job store belongs to the ROUTED profile, not the gateway's default home;
             # to_thread copies contextvars so the scope follows.
             with self._profile_scope(profile):
-                admitted = await asyncio.to_thread(admit_job_for_event, job_ref)
+                admitting = asyncio.ensure_future(asyncio.to_thread(admit_job_for_event, job_ref))
+            while not admitting.done():
+                try:
+                    await asyncio.wait({admitting})
+                except asyncio.CancelledError:
+                    cut_short = True
+            admitted = admitting.result()
         except Exception:
             logger.exception("[webhook] cron-trigger admission failed job=%s route=%s", job_ref, route_name)
             receipt.reason = "cron admission raised"
-            return None
+            return None, cut_short
         # claimed:true without a job snapshot is the claim-exception dict, not admission.
         if not admitted.get("claimed") or not isinstance(admitted.get("job"), dict):
             logger.warning("[webhook] cron-trigger job=%s route=%s not admitted: %s", job_ref, route_name,
                            admitted.get("error"))
             receipt.reason = str(admitted.get("error") or "")  # local history only, never the response
-            return None
-        return admitted["job"]
+            return None, cut_short
+        return admitted["job"], cut_short
 
     async def _handle_cron_trigger(self, prompt: str, route_config: dict, route_name: str, event_type: str,
                                    delivery_id: str, profile: Optional[str] = None) -> web.Response:
@@ -873,9 +883,13 @@ class WebhookAdapter(BasePlatformAdapter):
                     await self._abandon_unrun(receipt, "the request ended before cron admission; nothing ran")
                 return
             else:
-                claimed_job = await self._admit_cron_job(job_ref, route_name, profile, receipt)
-                if claimed_job is None and row_id is not None:
-                    self._receipts.abandon_run(row_id)  # never fired: the 503's receipt gives the claim back
+                claimed_job, cut_short = await self._admit_cron_job(job_ref, route_name, profile, receipt)
+                if (claimed_job is None or cut_short) and row_id is not None:
+                    # Never fires: a 503's receipt gives the claim back; an admitted delivery cut short by
+                    # teardown keeps its 202 and reads as an unfinished run, as after a restart.
+                    self._receipts.abandon_run(row_id)
+                if cut_short:
+                    raise asyncio.CancelledError
         finally:
             if not admission.done():
                 admission.set_result(claimed_job is not None)
@@ -917,10 +931,14 @@ class WebhookAdapter(BasePlatformAdapter):
     async def _run_admitted_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, profile,
                                      row_id: Optional[int], delivery_id: str, event_context: str) -> None:
         # A cron job is a full agent run (minutes) — keep it off the gateway event loop. The run is
-        # recorded by the same thread, so adapter teardown mid-run cannot leave it marked running.
+        # recorded by the same thread, and handing it to the executor commits it: teardown (bounded,
+        # it does not wait for the thread) neither strands a run still queued for a thread nor stops
+        # one under way, so an accepted job is never left unrun and marked running.
         with self._profile_scope(profile):
-            await asyncio.to_thread(self._run_and_record_cron_job, claimed_job, job_ref, route_name, row_id,
-                                    delivery_id, event_context)
+            context = contextvars.copy_context()
+        await asyncio.shield(asyncio.get_running_loop().run_in_executor(
+            None, context.run, self._run_and_record_cron_job, claimed_job, job_ref, route_name, row_id,
+            delivery_id, event_context))
 
     def _run_and_record_cron_job(self, claimed_job: dict, job_ref: str, route_name: str, row_id: Optional[int],
                                  delivery_id: str, event_context: str) -> None:

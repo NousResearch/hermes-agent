@@ -457,8 +457,9 @@ async def test_a_request_cut_short_while_filing_its_answer_still_files_it_once(p
         gate.set()
         await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
         filed, filings_before_retry = _history(), len(filings)
-        retried = await post(_gateway(sent))  # a restarted gateway: nothing held in memory
-        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+        restarted = _gateway(sent)  # a restarted gateway: nothing held in memory
+        retried = await post(restarted)
+        await async_wait_until(lambda: not restarted._background_tasks, timeout=10)  # its cron run too
     assert filings_before_retry == 1 and len(filed) == 1, (filings, filed)  # filed once, by the adapter
     assert not gateway._receipts._live and not gateway._receipts._running
     if path == "cron_refused":
@@ -543,6 +544,87 @@ async def test_adapter_teardown_mid_cron_run_still_records_the_run_once_it_finis
         again = await _post_cron(gateway, "nightly")
         await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
     assert fired == ["count"] and again[0] == 200 and again[1]["receipt"]["run"] == "completed", again
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("claimed", [True, False])
+async def test_adapter_teardown_during_cron_admission_answers_what_admission_did(claimed):
+    """The adapter tears down while a cron delivery's admission is still claiming the job. Teardown
+    stays bounded, the request is answered with what admission actually did (202 for a claimed job,
+    never a false 503), the job never fires, and the run is not left marked running: a claimed one
+    reads as an unfinished run, an unclaimed one is given back so the retry is processed."""
+    import time
+    entered, release, fired = threading.Event(), threading.Event(), []
+
+    def admit(_ref):
+        entered.set()
+        release.wait(10)
+        return {"claimed": True, "job": {"id": "count"}} if claimed else {"claimed": False, "error": "busy"}
+
+    gateway = _gateway([])
+    with patch("tools.cronjob_tools.admit_job_for_event", side_effect=admit), \
+            patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                  {"success": True}):
+        posted = asyncio.ensure_future(_post_cron(gateway, "nightly"))
+        await async_wait_until(entered.is_set, timeout=10)
+        asyncio.get_running_loop().call_later(0.3, release.set)
+        started = time.monotonic()
+        await gateway.cancel_background_tasks()
+        assert time.monotonic() - started < 8
+        await asyncio.gather(posted, return_exceptions=True)  # teardown may also cut the request itself
+        await asyncio.sleep(0.3)  # anything teardown left behind settles; nothing may fire
+        filed = _history()
+        assert fired == [] and not gateway._receipts._running, (fired, gateway._receipts._running)
+        retried = await _post_cron(gateway, "nightly")  # the same process, after a reconnect
+        await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    assert len(filed) == 1 and fired == [], (filed, fired)
+    if claimed:  # the job was claimed: its answer is the 202, never a 503 inviting a second fire
+        assert filed[0][0] == "accepted", filed
+        assert retried[0] == 200 and retried[1]["receipt"]["run"] == "quarantined", retried
+    else:
+        assert filed[0][0] == "failed" and retried[0] == 503, (filed, retried)
+
+
+@pytest.mark.asyncio
+async def test_adapter_teardown_while_an_accepted_cron_run_waits_for_a_thread_still_runs_it_once():
+    """An accepted cron job's run is queued behind a busy worker thread when the adapter tears down.
+    Teardown stays bounded and does not drop the queued run: it fires once a thread frees up and its
+    receipt records it completed, never "running" forever with the job lost."""
+    import concurrent.futures
+    import functools
+    import time
+    busy, fired = threading.Event(), []
+    queued = threading.Event()
+
+    class OneBusyThread(concurrent.futures.ThreadPoolExecutor):
+        def submit(self, fn, /, *args, **kwargs):
+            call = fn.args if isinstance(fn, functools.partial) else args
+            if any(getattr(a, "__func__", None) is WebhookAdapter._run_and_record_cron_job for a in call):
+                super().submit(busy.wait, 10)  # the run queues behind it
+                queued.set()
+            return super().submit(fn, *args, **kwargs)
+
+    loop = asyncio.get_running_loop()
+    executor = OneBusyThread(max_workers=1)
+    loop.set_default_executor(executor)
+    gateway = _gateway([])
+    try:
+        with patch("tools.cronjob_tools.admit_job_for_event", return_value={"claimed": True, "job": {"id": "count"}}), \
+                patch("tools.cronjob_tools._run_claimed_job", side_effect=lambda job, _c: fired.append(job["id"]) or
+                      {"success": True}):
+            assert (await _post_cron(gateway, "nightly"))[0] == 202
+            await async_wait_until(queued.is_set, timeout=10)
+            started = time.monotonic()
+            await gateway.cancel_background_tasks()
+            assert time.monotonic() - started < 8
+            busy.set()
+            await async_wait_until(lambda: fired and not gateway._receipts._running, timeout=10)
+            again = await _post_cron(gateway, "nightly")
+            await async_wait_until(lambda: not gateway._background_tasks, timeout=10)
+    finally:
+        busy.set()
+        executor.shutdown(wait=True)
+    assert fired == ["count"] and again[0] == 200 and again[1]["receipt"]["run"] == "completed", (fired, again)
 
 
 @pytest.mark.asyncio

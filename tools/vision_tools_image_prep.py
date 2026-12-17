@@ -190,7 +190,7 @@ def upright_image_bytes(data: bytes, mime: str) -> tuple[bytes, str]:
     hands image bytes to a model sends upright pixels. Untagged images come back unchanged (no
     re-encode); so does anything Pillow cannot read."""
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageOps  # health: allow PLC0415 -- Pillow is the optional vision extra; absent installs must still import this module
         with Image.open(BytesIO(data)) as img:
             if img.getexif().get(_EXIF_ORIENTATION, 1) in (0, 1):
                 return data, mime
@@ -238,7 +238,7 @@ def _normalize_to_supported_image(
         except Exception:
             logger.debug("pillow-heif unavailable; relying on Pillow for %s", detected_mime)
     try:
-        from PIL import Image as _PILImage, ImageOps as _PILImageOps
+        from PIL import Image as _PILImage, ImageOps as _PILImageOps  # health: allow PLC0415 -- Pillow is the optional vision extra; absent installs must still import this module
         with _PILImage.open(image_path) as _src:
             # PNG output carries no EXIF, so a rotated TIFF/HEIC must be stored upright.
             _img = _PILImageOps.exif_transpose(_src)
@@ -332,7 +332,7 @@ def _crop_image_region(
     mime, None)`` — caller owns cleanup — or ``(None, None, error)``.
     Ported from QwenLM/qwen-code zoom-image.ts (Apache-2.0)."""
     try:
-        from PIL import Image, ImageOps
+        from PIL import Image, ImageOps  # health: allow PLC0415 -- Pillow is the optional vision extra; absent installs must still import this module
     except ImportError:
         return None, None, (
             "region cropping requires Pillow (run `hermes pm repair`); "

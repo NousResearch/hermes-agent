@@ -6,6 +6,8 @@ on the user's computer (``device: "user"``), so a scenario can drive a remote ag
 Desktop's computer; the turn's next request (the tool result) gets "done". A user message containing
 ``[[stream: N]]`` is answered with N lines streamed a few per second, for mid-reply scroll scenarios.
 ``[[diagrams: N]]`` is answered with N Mermaid flowcharts, each followed by a "After diagram K." line.
+``[[reply]]<text>`` is answered with <text> (a literal ``\\n`` is a newline), to put a code fence or a
+table in the transcript.
 
 A user message containing ``[[tool-loop: <n>]]`` starts a slow working turn: each request after it is
 answered, after a 3 s "thinking" pause, with a line of text plus one local ``terminal`` call until <n>
@@ -74,6 +76,7 @@ CACHE_MARK = re.compile(r"\[cache:([\d/|-]+)\]")
 UPSTREAM_MARK = re.compile(r"\[upstream:([\w .-]+)\]")
 DELEGATE_MARK = re.compile(r"\[delegate:(.+?)\]\]")
 SUMMARY = "## Synthetic summary\nThe earlier turns asked the rig model for scripted replies; nothing else happened."
+REPLY_MARK = "[[reply]]"
 
 
 def _text(message: dict) -> str:
@@ -81,6 +84,12 @@ def _text(message: dict) -> str:
     if isinstance(content, list):
         return "".join(part.get("text", "") for part in content if isinstance(part, dict))
     return content if isinstance(content, str) else ""
+
+
+def _answer(message: dict) -> str:
+    """The text a ``[[reply]]<text>`` user message asks for, else "done"."""
+    _, mark, text = _text(message).partition(REPLY_MARK)
+    return text.replace("\\n", "\n") if mark and message.get("role") == "user" else "done"
 
 
 def scripted_tool_calls(msgs: list) -> list[dict]:
@@ -285,7 +294,7 @@ class Handler(BaseHTTPRequestHandler):
                        "tool_calls": [{k: v for k, v in calls[0].items() if k != "index"}]}
             finish = "tool_calls"
         else:
-            delta = message = {"role": "assistant", "content": "done" if tools else SUMMARY}
+            delta = message = {"role": "assistant", "content": _answer(msgs[-1]) if tools else SUMMARY}
             finish = "stop"
         if req.get("stream"):
             base = {"id": rid, "object": "chat.completion.chunk", "created": 0, "model": MODEL, **extra}

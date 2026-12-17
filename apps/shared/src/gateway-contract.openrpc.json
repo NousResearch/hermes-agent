@@ -277,6 +277,96 @@
       }
     },
     {
+      "name": "browser.action",
+      "summary": "Run a lease-gated tab action (resize, clear_resize, reload, focused_field).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserActionParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserActionResult"
+        }
+      }
+    },
+    {
+      "name": "browser.control.acquire",
+      "summary": "Take human control of this profile's browser, fencing agent browser calls until release.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserControlAcquireParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserControlResult"
+        }
+      }
+    },
+    {
+      "name": "browser.control.release",
+      "summary": "Hand control back to the agent and restore any viewport override set by this viewer.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserControlReleaseParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserControlResult"
+        }
+      }
+    },
+    {
+      "name": "browser.control.status",
+      "summary": "Read who currently holds control of this profile's browser.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserControlStatusParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserControlResult"
+        }
+      }
+    },
+    {
+      "name": "browser.input",
+      "summary": "Send lease-gated mouse, wheel, keyboard, or text events to a browser tab over CDP.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserInputParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserInputResult"
+        }
+      }
+    },
+    {
       "name": "browser.manage",
       "summary": "Inspect, attach to, or drop the CDP browser the tools use; ``messages`` narrate a connect.",
       "params": [
@@ -291,6 +381,42 @@
         "name": "result",
         "schema": {
           "$ref": "#/components/schemas/BrowserManageResult"
+        }
+      }
+    },
+    {
+      "name": "browser.observe",
+      "summary": "Mint a single-use ticket for /api/browser/ws and a connection-bound viewer id.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserObserveParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserObserveResult"
+        }
+      }
+    },
+    {
+      "name": "browser.tabs",
+      "summary": "List streamable open page targets on this profile's live browsers without launching one.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserTabsParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/BrowserTabsResult"
         }
       }
     },
@@ -8288,6 +8414,626 @@
         "title": "BrowserAction",
         "type": "string"
       },
+      "BrowserActionKind": {
+        "enum": [
+          "resize",
+          "clear_resize",
+          "reload",
+          "focused_field"
+        ],
+        "title": "BrowserActionKind",
+        "type": "string"
+      },
+      "BrowserActionParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "viewer_id": {
+            "title": "Viewer Id",
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/BrowserActionKind"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Height"
+          }
+        },
+        "required": [
+          "target_id",
+          "viewer_id",
+          "action"
+        ],
+        "title": "BrowserActionParams",
+        "type": "object"
+      },
+      "BrowserActionResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ok": {
+            "default": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Width"
+          },
+          "height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Height"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserFieldKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "title": "BrowserActionResult",
+        "type": "object"
+      },
+      "BrowserBackendKind": {
+        "enum": [
+          "local",
+          "real_profile",
+          "cloud",
+          "cdp_override"
+        ],
+        "title": "BrowserBackendKind",
+        "type": "string"
+      },
+      "BrowserControlAcquireParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "viewer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Id"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reason"
+          }
+        },
+        "title": "BrowserControlAcquireParams",
+        "type": "object"
+      },
+      "BrowserControlReleaseParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "viewer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Id"
+          },
+          "force": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Force"
+          }
+        },
+        "title": "BrowserControlReleaseParams",
+        "type": "object"
+      },
+      "BrowserControlResult": {
+        "additionalProperties": false,
+        "properties": {
+          "profile_key": {
+            "title": "Profile Key",
+            "type": "string"
+          },
+          "lease": {
+            "$ref": "#/components/schemas/BrowserLease"
+          },
+          "by_you": {
+            "title": "By You",
+            "type": "boolean"
+          },
+          "viewer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Id"
+          }
+        },
+        "required": [
+          "profile_key",
+          "lease",
+          "by_you"
+        ],
+        "title": "BrowserControlResult",
+        "type": "object"
+      },
+      "BrowserControlStatusParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "viewer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Id"
+          }
+        },
+        "title": "BrowserControlStatusParams",
+        "type": "object"
+      },
+      "BrowserFieldKind": {
+        "enum": [
+          "text",
+          "username",
+          "password",
+          "code"
+        ],
+        "title": "BrowserFieldKind",
+        "type": "string"
+      },
+      "BrowserInputEvent": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/BrowserInputKind"
+          },
+          "x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "X"
+          },
+          "y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Y"
+          },
+          "button": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Button"
+          },
+          "click_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Click Count"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserMouseAction"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "t": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "T"
+          },
+          "delta_x": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delta X"
+          },
+          "delta_y": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Delta Y"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Key"
+          },
+          "text": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Text"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "title": "BrowserInputEvent",
+        "type": "object"
+      },
+      "BrowserInputKind": {
+        "enum": [
+          "click",
+          "mouse",
+          "wheel",
+          "key",
+          "text"
+        ],
+        "title": "BrowserInputKind",
+        "type": "string"
+      },
+      "BrowserInputParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "viewer_id": {
+            "title": "Viewer Id",
+            "type": "string"
+          },
+          "events": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserInputEvent"
+            },
+            "title": "Events",
+            "type": "array"
+          },
+          "check_focus": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Check Focus"
+          }
+        },
+        "required": [
+          "target_id",
+          "viewer_id",
+          "events"
+        ],
+        "title": "BrowserInputParams",
+        "type": "object"
+      },
+      "BrowserInputResult": {
+        "additionalProperties": false,
+        "properties": {
+          "sent": {
+            "title": "Sent",
+            "type": "integer"
+          },
+          "navigated": {
+            "default": false,
+            "title": "Navigated",
+            "type": "boolean"
+          },
+          "blocked_by_dialog": {
+            "default": false,
+            "title": "Blocked By Dialog",
+            "type": "boolean"
+          },
+          "focused_field": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/BrowserFieldKind"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "focus_read": {
+            "default": false,
+            "title": "Focus Read",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sent"
+        ],
+        "title": "BrowserInputResult",
+        "type": "object"
+      },
+      "BrowserLease": {
+        "additionalProperties": false,
+        "description": "``browser/screen_lease.py::BrowserLease`` redacted for clients: raw ``viewer_id`` stays on\nthe gateway while ``viewer_hash`` lets the holder recognize itself.",
+        "properties": {
+          "holder": {
+            "$ref": "#/components/schemas/LeaseHolder"
+          },
+          "viewer_id": {
+            "default": null,
+            "title": "Viewer Id",
+            "type": "null"
+          },
+          "viewer_hash": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Hash"
+          },
+          "target_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Id"
+          },
+          "since": {
+            "title": "Since",
+            "type": "number"
+          },
+          "last_activity": {
+            "title": "Last Activity",
+            "type": "number"
+          },
+          "idle_timeout_s": {
+            "title": "Idle Timeout S",
+            "type": "number"
+          },
+          "epoch": {
+            "title": "Epoch",
+            "type": "integer"
+          },
+          "reason": {
+            "default": "",
+            "title": "Reason",
+            "type": "string"
+          }
+        },
+        "required": [
+          "holder",
+          "since",
+          "last_activity",
+          "idle_timeout_s",
+          "epoch"
+        ],
+        "title": "BrowserLease",
+        "type": "object"
+      },
+      "BrowserLeasePayload": {
+        "additionalProperties": false,
+        "properties": {
+          "profile_key": {
+            "title": "Profile Key",
+            "type": "string"
+          },
+          "lease": {
+            "$ref": "#/components/schemas/BrowserLease"
+          }
+        },
+        "required": [
+          "profile_key",
+          "lease"
+        ],
+        "title": "BrowserLeasePayload",
+        "type": "object"
+      },
       "BrowserManageParams": {
         "additionalProperties": false,
         "properties": {
@@ -8376,6 +9122,126 @@
         "title": "BrowserManageResult",
         "type": "object"
       },
+      "BrowserMouseAction": {
+        "enum": [
+          "down",
+          "move",
+          "up"
+        ],
+        "title": "BrowserMouseAction",
+        "type": "string"
+      },
+      "BrowserObserveParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "viewer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Id"
+          },
+          "max_width": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Width"
+          },
+          "max_height": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Max Height"
+          },
+          "quality": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Quality"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "title": "BrowserObserveParams",
+        "type": "object"
+      },
+      "BrowserObserveResult": {
+        "additionalProperties": false,
+        "properties": {
+          "ticket": {
+            "title": "Ticket",
+            "type": "string"
+          },
+          "path": {
+            "title": "Path",
+            "type": "string"
+          },
+          "viewer_id": {
+            "title": "Viewer Id",
+            "type": "string"
+          },
+          "profile_key": {
+            "title": "Profile Key",
+            "type": "string"
+          },
+          "tab": {
+            "$ref": "#/components/schemas/BrowserTabInfo"
+          },
+          "lease": {
+            "$ref": "#/components/schemas/BrowserLease"
+          }
+        },
+        "required": [
+          "ticket",
+          "path",
+          "viewer_id",
+          "profile_key",
+          "tab",
+          "lease"
+        ],
+        "title": "BrowserObserveResult",
+        "type": "object"
+      },
       "BrowserProgressPayload": {
         "additionalProperties": false,
         "description": "``methods_browser`` announce(); ``level``: info | warn | error.",
@@ -8394,6 +9260,147 @@
           "level"
         ],
         "title": "BrowserProgressPayload",
+        "type": "object"
+      },
+      "BrowserTabInfo": {
+        "additionalProperties": false,
+        "description": "One streamable page target on a live browser belonging to this profile.",
+        "properties": {
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "url": {
+            "default": "",
+            "title": "Url",
+            "type": "string"
+          },
+          "title": {
+            "default": "",
+            "title": "Title",
+            "type": "string"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "owned": {
+            "default": false,
+            "title": "Owned",
+            "type": "boolean"
+          },
+          "driven": {
+            "default": false,
+            "title": "Driven",
+            "type": "boolean"
+          },
+          "resizable": {
+            "default": false,
+            "title": "Resizable",
+            "type": "boolean"
+          },
+          "backend": {
+            "$ref": "#/components/schemas/BrowserBackendKind",
+            "default": "local"
+          }
+        },
+        "required": [
+          "target_id"
+        ],
+        "title": "BrowserTabInfo",
+        "type": "object"
+      },
+      "BrowserTabsParams": {
+        "additionalProperties": false,
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "session_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Id"
+          },
+          "only_owned": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Only Owned"
+          },
+          "viewer_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Viewer Id"
+          }
+        },
+        "title": "BrowserTabsParams",
+        "type": "object"
+      },
+      "BrowserTabsResult": {
+        "additionalProperties": false,
+        "properties": {
+          "profile_key": {
+            "title": "Profile Key",
+            "type": "string"
+          },
+          "running": {
+            "title": "Running",
+            "type": "boolean"
+          },
+          "lease": {
+            "$ref": "#/components/schemas/BrowserLease"
+          },
+          "tabs": {
+            "items": {
+              "$ref": "#/components/schemas/BrowserTabInfo"
+            },
+            "title": "Tabs",
+            "type": "array"
+          }
+        },
+        "required": [
+          "profile_key",
+          "running",
+          "lease"
+        ],
+        "title": "BrowserTabsResult",
         "type": "object"
       },
       "CanonicalApprovalParams": {
@@ -21247,6 +22254,18 @@
             ],
             "default": null,
             "title": "Resumed Handshake"
+          },
+          "browser_screen": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Browser Screen"
           }
         },
         "required": [
@@ -56858,6 +57877,18 @@
           "name": "payload",
           "schema": {
             "$ref": "#/components/schemas/ChangeSignalPayload"
+          }
+        }
+      ]
+    },
+    {
+      "name": "browser.lease",
+      "summary": "The browser screen control lease changed hands; connected clients refresh.",
+      "params": [
+        {
+          "name": "payload",
+          "schema": {
+            "$ref": "#/components/schemas/BrowserLeasePayload"
           }
         }
       ]

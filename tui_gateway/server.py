@@ -619,15 +619,27 @@ def unregister_live_transport(transport: Transport | None) -> None:
     with _live_transports_lock:
         _live_transports.discard(transport)
     _server_requests.forget(transport)
+    _methods_browser_screen.release_browser_screen_for_transport(transport)
 
 
-def _broadcast_global_event(event: str, payload: dict | None = None, *, skip=frozenset()) -> None:
+def _broadcast_global_event(
+    event: str,
+    payload: dict | None = None,
+    *,
+    skip=frozenset(),
+    allow: Callable[[Transport], bool] | None = None,
+) -> None:
     """Fan a session-less, surface-global event (``skin.changed``) to every connected client — background
     emitters bottom out at stdio in ``write_json``'s ladder. No registered transports → ``_emit`` when stdout is the
     stdio TUI's JSON-RPC channel, else dropped (nobody is listening; stdout is a log sink)."""
     with _live_transports_lock:
-        targets = [transport for transport in _live_transports if transport not in skip]
-    if not targets and not skip:
+        had_any = bool(_live_transports)
+        targets = [
+            transport
+            for transport in _live_transports
+            if transport not in skip and (allow is None or allow(transport))
+        ]
+    if not targets and not skip and not had_any:
         if _stdio_is_rpc_channel:
             _emit(event, "", payload)
             return
@@ -1973,6 +1985,7 @@ from . import (
     methods_vault as _methods_vault, methods_free_tier as _methods_free_tier,
     methods_connectors as _methods_connectors, methods_connectors_account as _methods_connectors_account,
     methods_display as _methods_display, methods_display_watch as _methods_display_watch,
+    methods_browser_screen as _methods_browser_screen,
     methods_onboarding as _methods_onboarding, methods_i18n as _methods_i18n, methods_machine as _methods_machine,
     methods_shared_metrics as _methods_shared_metrics, methods_plugin_catalog as _methods_plugin_catalog)
 
@@ -1987,7 +2000,7 @@ for _m in (
     _methods_profiles, _methods_images,
     _methods_bot_relay, _prompt_turn, _billing_view, _methods_projects, _methods_session_foreign,
     _methods_session_control, _methods_subagents, _methods_vault, _methods_free_tier, _methods_connectors,
-    _methods_connectors_account, _methods_display, _methods_display_watch, _methods_onboarding,
+    _methods_connectors_account, _methods_display, _methods_display_watch, _methods_browser_screen, _methods_onboarding,
     _methods_i18n, _methods_machine, _methods_shared_metrics, _methods_plugin_catalog):
     _m.register(sys.modules[__name__])
 del _m

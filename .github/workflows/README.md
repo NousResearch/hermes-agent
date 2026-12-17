@@ -562,6 +562,13 @@ merge:
 
 ## Scheduled monitors
 
+`language-packs-pin.yml` checks the public `NousResearch/hermes-language-packs` main
+manifest every eight hours. Enable `LANGUAGE_PACKS_PIN=on` in core only after the
+initial catalog entry lands and the packs are public. The main-only `trusted-automation`
+App opens or updates `i18n/pin-language-packs` for review; it never merges. The job
+reads metadata only, not remote scripts. Preview against the local catalog with
+`python3 scripts/ci/language_packs_pin.py --dry-run` from the repository root.
+
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |

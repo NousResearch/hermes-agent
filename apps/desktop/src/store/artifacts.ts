@@ -268,14 +268,19 @@ export function getArtifact(artifactId: string): ArtifactRecord | null {
   return findArtifact($artifactRegistry.get(), artifactId)
 }
 
-export function artifactsForSession(sessionId: string | null | undefined): ArtifactRecord[] {
+/** `sessionId`'s artifacts rendered under `source` — a split tile passes its chat's verified
+ *  owner (`artifactSourceForChat`); omitted = the source active now. */
+export function artifactsForSession(
+  sessionId: string | null | undefined,
+  source: string = activeArtifactSource()
+): ArtifactRecord[] {
   const id = sessionId?.trim()
 
   if (!id) {
     return []
   }
 
-  return ($artifactRegistry.get()[id] ?? []).filter(record => isActiveSourceArtifact(record))
+  return ($artifactRegistry.get()[id] ?? []).filter(record => isActiveSourceArtifact(record, source))
 }
 
 interface UpsertResult {
@@ -288,12 +293,15 @@ interface UpsertResult {
 /**
  * Register (or version) an artifact for a session. Same slug + same content
  * hash is a no-op (streaming remounts and transcript re-renders call this
- * repeatedly); same slug + new content appends a version.
+ * repeatedly); same slug + new content appends a version. `source` is the
+ * gateway/profile that owns the chat (a split tile on another agent passes
+ * its own, never the window's); omitted = the source active now.
  */
 export function upsertArtifact(
   sessionId: string | null | undefined,
   detection: ArtifactDetection,
-  content: string
+  content: string,
+  source: string = activeArtifactSource()
 ): UpsertResult | null {
   const id = sessionId?.trim()
   const trimmed = content.trim()
@@ -304,7 +312,6 @@ export function upsertArtifact(
 
   const slug = artifactSlug(detection)
   const hash = artifactContentHash(trimmed)
-  const source = activeArtifactSource()
   const registry = $artifactRegistry.get()
   const bucket = registry[id] ?? []
   // A bucket holds one source's chat: another gateway/profile rendering the

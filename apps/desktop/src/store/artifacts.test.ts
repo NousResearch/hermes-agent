@@ -343,4 +343,18 @@ describe('artifacts store', () => {
     expect(upsertArtifact('session-1', HTML_DETECTION, '<html>local</html>')!.artifactId).toBe(local.artifactId)
     expect(artifactsForSession('session-1')).toHaveLength(1)
   })
+
+  it("files a split tile's artifact under the explicit owner source while the window stays on another", () => {
+    // Window on the local default; a tile renders cloud-b/research's chat.
+    const tile = upsertArtifact('session-b', HTML_DETECTION, '<html>tile</html>', 'cloud-b/research')!
+
+    expect(tile.record.source).toBe('cloud-b/research')
+    expect(tile.artifactId).toBe(`session-b:${tile.record.slug}@cloud-b/research`)
+    expect(artifactsForSession('session-b', 'cloud-b/research').map(record => record.id)).toEqual([tile.artifactId])
+    expect(artifactsForSession('session-b')).toEqual([])
+    // The local default keeps its bare id whether named explicitly or by default.
+    expect(upsertArtifact('session-a', HTML_DETECTION, '<html>a</html>', 'local/default')!.artifactId).toBe(
+      upsertArtifact('session-a', HTML_DETECTION, '<html>a</html>')!.artifactId
+    )
+  })
 })

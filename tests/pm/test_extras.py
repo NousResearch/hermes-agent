@@ -176,6 +176,16 @@ def test_google_readiness_requires_its_oauth_imports(monkeypatch):
     assert extras.available("google")
 
 
+def test_bedrock_readiness_requires_awscrt(monkeypatch):
+    """A venv synced before [bedrock] carried boto3[crt] has boto3 alone; it must re-sync, or
+    `aws login` (login_session) profiles fail with botocore's MissingDependencyException."""
+    present = {"boto3"}
+    monkeypatch.setattr(extras, "_importable", lambda name: name in present)
+    assert not extras.available("bedrock")
+    present.add("awscrt")
+    assert extras.available("bedrock")
+
+
 def test_available_unknown_extra_uses_underscore_guess(monkeypatch):
     monkeypatch.setitem(sys.modules, "some_new_thing", SimpleNamespace())
     assert extras.available("some-new-thing") is True

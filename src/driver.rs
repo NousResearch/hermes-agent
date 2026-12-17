@@ -590,10 +590,16 @@ impl TuiDriver for AgentTuiDriver {
                     Err(_) => "unavailable".to_owned(),
                 },
             };
+            let mode = if self.agent.plan_mode_enabled() {
+                "plan"
+            } else {
+                "standard"
+            };
             let session_display = self.scrub_inline(session_id.as_str());
             let model_display = self.scrub_inline(&model);
             Ok(Some(format!(
-                "Session {session_display} | model: {model_display} | state: {state} | messages: {count} | checkpoints: {checkpoints} | mode: standard"
+                "Session {session_display} | model: {model_display} | state: {state} | \
+                 messages: {count} | checkpoints: {checkpoints} | mode: {mode}"
             )))
         })
     }
@@ -639,11 +645,66 @@ impl TuiDriver for AgentTuiDriver {
         })
     }
 
-    // `compact`, `set_plan_mode`, and `hooks_summary` intentionally retain their
-    // default `TuiDriver` implementations: `AIAgent` does not expose on-demand
-    // compaction, a live mutable `PlanMode`, or configured tool-hook inspection
-    // accessors. Keeping the default `set_plan_mode` ensures it stays fail-closed
-    // (`Err(HermesError::Validation(...))`) instead of claiming read-only mode is active.
+    fn compact(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let _idle =
+                self.acquire_idle("cancel the active turn before compacting the session")?;
+            let session_id = self.active_session.read().await.clone();
+            self.cancel_tx.send_replace(false);
+            let cancel = self.cancel_tx.subscribe();
+            let outcome = self
+                .agent
+                .compact_session(&session_id, cancel)
+                .await
+                .map_err(|err| self.redact_error(err))?;
+            let summary = if outcome.compressed {
+                format!(
+                    "Compacted session: {} -> {} messages.",
+                    outcome.before_messages, outcome.after_messages
+                )
+            } else {
+                format!(
+                    "Session did not require compaction ({} messages).",
+                    outcome.before_messages
+                )
+            };
+            Ok(Some(summary))
+        })
+    }
+
+    fn set_plan_mode(&self, enabled: bool) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let _idle = self.acquire_idle("cancel the active turn before toggling plan mode")?;
+            self.agent
+                .set_plan_mode_enabled(enabled)
+                .map_err(|err| self.redact_error(err))?;
+            let notice = if enabled {
+                "Plan mode enabled (read-only tools only)."
+            } else {
+                "Plan mode disabled (standard mode)."
+            };
+            Ok(Some(notice.to_owned()))
+        })
+    }
+
+    fn hooks_summary(&self) -> DriverFuture<'_, Option<String>> {
+        Box::pin(async move {
+            let total = self.agent.interceptor_count();
+            let has_plan = self.agent.plan_mode().is_some();
+            let plan_active = self.agent.plan_mode_enabled();
+            let custom = total.saturating_sub(usize::from(has_plan));
+            let plan_state = if !has_plan {
+                "unconfigured"
+            } else if plan_active {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            Ok(Some(format!(
+                "Tool interceptors: {total} total ({custom} custom) | plan gate: {plan_state}"
+            )))
+        })
+    }
 }
 
 impl Drop for AgentTuiDriver {
@@ -742,6 +803,7 @@ fn validate_fork_label(label: Option<String>) -> HermesResult<Option<String>> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use hermes_agent::PlanMode;
     use serde_json::json;
     use tempfile::{TempDir, tempdir};
 
@@ -813,7 +875,15 @@ mod tests {
         driver: AgentTuiDriver,
     }
 
-    fn make_driver(with_checkpoints: bool, mut secrets: SecretScope) -> DriverFixture {
+    fn make_driver(with_checkpoints: bool, secrets: SecretScope) -> DriverFixture {
+        make_driver_with_plan_mode(with_checkpoints, secrets, None)
+    }
+
+    fn make_driver_with_plan_mode(
+        with_checkpoints: bool,
+        mut secrets: SecretScope,
+        plan_mode: Option<Arc<PlanMode>>,
+    ) -> DriverFixture {
         let dir = tempdir().unwrap();
         let home_root = dir.path().join("home");
         let home = hermes_core::HermesHome::new(home_root.clone(), "default").unwrap();
@@ -855,6 +925,9 @@ mod tests {
         } else {
             None
         };
+        if let Some(mode) = plan_mode {
+            agent = agent.with_plan_mode(mode);
+        }
         let session = agent.new_session("Driver test", "tui").unwrap();
         let agent = Arc::new(agent);
         let driver = AgentTuiDriver::new(
@@ -1023,10 +1096,116 @@ mod tests {
         assert!(!plain_status.contains("sk-driver-secret-987654"));
         assert!(!plain_status.contains('\u{202E}'));
 
-        // `set_plan_mode` remains fail-closed.
+        // `set_plan_mode` remains fail-closed when no gate is configured.
         let err = fixture.driver.set_plan_mode(true).await.unwrap_err();
         assert!(matches!(err, HermesError::Validation(_)));
-        assert!(err.to_string().contains("not supported"));
+        assert!(err.to_string().contains("not configured"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn driver_hooks_summary_and_plan_mode_reflect_configured_gate() {
+        let plain = make_driver(false, SecretScope::in_memory());
+        assert_eq!(
+            plain.driver.hooks_summary().await.unwrap().as_deref(),
+            Some("Tool interceptors: 0 total (0 custom) | plan gate: unconfigured")
+        );
+
+        let fixture = make_driver_with_plan_mode(
+            false,
+            SecretScope::in_memory(),
+            Some(Arc::new(PlanMode::default())),
+        );
+        // `PlanMode::default()` starts disabled even though the gate is installed.
+        assert_eq!(
+            fixture.driver.hooks_summary().await.unwrap().as_deref(),
+            Some("Tool interceptors: 1 total (0 custom) | plan gate: disabled")
+        );
+        let initial = fixture.driver.status_summary().await.unwrap().unwrap();
+        assert!(initial.contains("mode: standard"), "{initial}");
+
+        let enabled = fixture.driver.set_plan_mode(true).await.unwrap().unwrap();
+        assert_eq!(enabled, "Plan mode enabled (read-only tools only).");
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
+        assert_eq!(
+            fixture.driver.hooks_summary().await.unwrap().as_deref(),
+            Some("Tool interceptors: 1 total (0 custom) | plan gate: enabled")
+        );
+        let active = fixture.driver.status_summary().await.unwrap().unwrap();
+        assert!(active.contains("mode: plan"), "{active}");
+
+        let disabled = fixture.driver.set_plan_mode(false).await.unwrap().unwrap();
+        assert_eq!(disabled, "Plan mode disabled (standard mode).");
+        assert_eq!(
+            fixture.driver.hooks_summary().await.unwrap().as_deref(),
+            Some("Tool interceptors: 1 total (0 custom) | plan gate: disabled")
+        );
+        let standard = fixture.driver.status_summary().await.unwrap().unwrap();
+        assert!(standard.contains("mode: standard"), "{standard}");
+    }
+
+    #[tokio::test]
+    async fn driver_compact_and_plan_mode_reject_busy_turns() {
+        let fixture = make_driver(false, SecretScope::in_memory());
+        fixture.driver.running.store(true, Ordering::Release);
+
+        let compact_err = fixture.driver.compact().await.unwrap_err();
+        assert!(matches!(&compact_err, HermesError::Validation(_)));
+        assert!(
+            compact_err
+                .to_string()
+                .contains("before compacting the session"),
+            "{compact_err}"
+        );
+
+        let plan_err = fixture.driver.set_plan_mode(true).await.unwrap_err();
+        assert!(matches!(&plan_err, HermesError::Validation(_)));
+        assert!(
+            plan_err.to_string().contains("before toggling plan mode"),
+            "{plan_err}"
+        );
+        assert!(fixture.driver.running.load(Ordering::Acquire));
+        fixture.driver.running.store(false, Ordering::Release);
+    }
+
+    #[tokio::test]
+    async fn driver_compact_reports_short_missing_and_compacted_sessions() {
+        let fixture = make_driver(false, SecretScope::in_memory());
+
+        let short = fixture.driver.compact().await.unwrap().unwrap();
+        assert!(short.contains("did not require compaction"), "{short}");
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
+
+        let missing_id = SessionId("missing-compact-session".to_owned());
+        *fixture.driver.active_session.write().await = missing_id;
+        let not_found = fixture.driver.compact().await.unwrap_err();
+        assert!(matches!(not_found, HermesError::NotFound(_)));
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
+        *fixture.driver.active_session.write().await = fixture.session_id.clone();
+
+        for index in 1..=5 {
+            fixture
+                .store
+                .append_message(
+                    &fixture.session_id,
+                    &hermes_core::Message::assistant(format!("a-{index}"), None, Vec::new()),
+                )
+                .unwrap();
+            fixture
+                .store
+                .append_message(
+                    &fixture.session_id,
+                    &hermes_core::Message::user(format!("u-{index}")),
+                )
+                .unwrap();
+        }
+        let before = fixture.store.load_messages(&fixture.session_id).unwrap();
+        assert_eq!(before.len(), 11);
+        let compacted = fixture.driver.compact().await.unwrap().unwrap();
+        assert!(compacted.starts_with("Compacted session: "), "{compacted}");
+        assert!(compacted.contains(" -> "), "{compacted}");
+        let after = fixture.store.load_messages(&fixture.session_id).unwrap();
+        assert!(after.len() < before.len());
+        assert!(!fixture.driver.running.load(Ordering::Acquire));
     }
 
     #[tokio::test]

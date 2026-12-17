@@ -542,48 +542,129 @@ def _marker_positions(flat: str, marker: str, start: int, bounds: list[tuple[int
         pos = flat.find(marker, pos + 1)
 
 
+def _layer_spans(flat: str, bounds: list[tuple[int, int]], lo: int, hi: int, top: bool, ids: Iterator[int]) -> list[tuple]:
+    """``(start, stop, tag, layer)`` spans covering ``flat[lo:hi]``, peeling fold layers outermost first.
+
+    A user-leading fold opens with a summary and closes at its first end marker; a merged fold opens with
+    the prior-context header and closes with ``delimiter, summary, end marker``. The text a layer wraps is
+    parsed again, so any mix of folds peels down to the typed ask. Only the outermost call (*top*) accepts
+    legacy shapes: a delimiter without a summary after it, or a handoff without a known prefix."""
+    view = flat[:hi]
+    s = len(view) - len(view[lo:].lstrip())
+    delimiters = [p for p in _marker_positions(view, _MERGED_SUMMARY_DELIMITER, lo, bounds) if p + len(_MERGED_SUMMARY_DELIMITER) <= hi]
+    real = [p for p in delimiters if _real_delimiter_at(view, p)]
+    if _opens_handoff(view, s, paraphrased=False):
+        return _user_leading_spans(flat, bounds, lo, hi, ids)
+    if real and (top or (view.startswith(_MERGED_PRIOR_CONTEXT_HEADER, s) and _in_one_part(s, _MERGED_PRIOR_CONTEXT_HEADER, bounds))):
+        return _merged_spans(flat, bounds, lo, hi, real[0], ids)
+    if top:
+        return _merged_spans(flat, bounds, lo, hi, delimiters[0], ids) if delimiters else _user_leading_spans(flat, bounds, lo, hi, ids)
+    return [(lo, hi, "live", None)]
+
+
+def _in_one_part(pos: int, marker: str, bounds: list[tuple[int, int]]) -> bool:
+    return any(lo <= pos and pos + len(marker) <= hi for lo, hi in bounds)
+
+
+def _user_leading_spans(flat: str, bounds: list[tuple[int, int]], lo: int, hi: int, ids: Iterator[int]) -> list[tuple]:
+    """Summary up to its first end marker (summaries hold none), the layout after it, then the wrapped content."""
+    end = next((p for p in _marker_positions(flat[:hi], _SUMMARY_END_MARKER, lo, bounds) if p + len(_SUMMARY_END_MARKER) <= hi), -1)
+    if end < 0:
+        return [(lo, hi, "handoff", None)]
+    layer, closed = next(ids), end + len(_SUMMARY_END_MARKER)
+    part_hi = min(hi, next(b for a, b in bounds if a <= end < b))  # layout never reaches into the next part
+    inner = closed + len(flat[closed:part_hi]) - len(flat[closed:part_hi].lstrip())
+    return [(lo, end, "handoff", None), (end, closed, "uend", layer), (closed, inner, "uws", layer),
+            *_layer_spans(flat, bounds, inner, hi, False, ids)]
+
+
+def _merged_spans(flat: str, bounds: list[tuple[int, int]], lo: int, hi: int, first: int, ids: Iterator[int]) -> list[tuple]:
+    """``[header] prior, delimiter, summary, end[, tail]``. The closing end marker is the first one after
+    *first* not followed by another handoff; the delimiter that opens this layer's summary is the last real
+    one before it (older merged folds nest their own inside the prior content)."""
+    view, layer = flat[:hi], next(ids)
+    ends = list(_marker_positions(view, _SUMMARY_END_MARKER, first + len(_MERGED_SUMMARY_DELIMITER), bounds))
+    ends = [p for p in ends if p + len(_SUMMARY_END_MARKER) <= hi]
+    close = next((p for p in ends if not _continues_handoff(view, p + len(_SUMMARY_END_MARKER))), ends[-1] if ends else -1)
+    stop = close if close >= 0 else hi
+    own = max((p for p in _marker_positions(view, _MERGED_SUMMARY_DELIMITER, first, bounds) if p < stop and _real_delimiter_at(view, p)),
+              default=first)
+    s = len(view) - len(view[lo:].lstrip())
+    spans: list[tuple] = []
+    if view.startswith(_MERGED_PRIOR_CONTEXT_HEADER, s) and _in_one_part(s, _MERGED_PRIOR_CONTEXT_HEADER, bounds) and s < own:
+        spans += [(lo, s, "live", None), (s, s + len(_MERGED_PRIOR_CONTEXT_HEADER), "header", None)]
+        lo = s + len(_MERGED_PRIOR_CONTEXT_HEADER)
+    spans += [*_layer_spans(flat, bounds, lo, own, False, ids), (own, own + len(_MERGED_SUMMARY_DELIMITER), "mdelim", layer),
+              (own + len(_MERGED_SUMMARY_DELIMITER), stop, "handoff", None)]
+    if close >= 0:
+        spans += [(close, close + len(_SUMMARY_END_MARKER), "mend", layer), (close + len(_SUMMARY_END_MARKER), hi, "mtail", layer)]
+    return spans
+
+
+def _carrier_kinds(spans: list[tuple]) -> list[tuple[int, int, str]]:
+    """Public kinds: the live ask is ``prior`` under any merged fold (else ``after``); one ``delimiter`` (the
+    innermost merged fold's) and one ``end`` (the outermost merged fold's, else the innermost user-leading
+    one's) bound the handoff; ``after`` follows that end; every other marker and older layer is ``handoff``."""
+    merged = [layer for _, _, tag, layer in spans if tag == "mdelim"]
+    user_leading = [layer for _, _, tag, layer in spans if tag == "uend"]
+    keep = ({("mdelim", max(merged)): "delimiter", ("mend", min(merged)): "end", ("mtail", min(merged)): "after"} if merged
+            else {("uend", max(user_leading)): "end", ("uws", max(user_leading)): "after"} if user_leading else {})
+    live = "prior" if merged else "after"
+    kinds = [(a, b, live if tag == "live" else tag if tag in ("handoff", "header") else keep.get((tag, layer), "handoff"))
+             for a, b, tag, layer in spans if b > a]
+    merged_kinds: list[tuple[int, int, str]] = []
+    for a, b, kind in kinds:  # adjacent spans of one kind are one span
+        if merged_kinds and merged_kinds[-1][2] == kind and kind not in ("end", "delimiter", "header"):
+            merged_kinds[-1] = (merged_kinds[-1][0], b, kind)
+        else:
+            merged_kinds.append((a, b, kind))
+    return merged_kinds
+
+
+_REGION_AFTER_MARKER = {"end": "after", "delimiter": "handoff", "header": "prior"}
+
+
+def _region_at(spans: list[tuple[int, int, str]], pos: int) -> str:
+    """Kind of the region an empty part at *pos* sits in (a marker before it hands over to what follows)."""
+    before = [n for n, (a, _, _) in enumerate(spans) if a < pos]
+    if not before:  # the region a leading marker closes
+        first = spans[0][2] if spans else "handoff"
+        return {"end": "handoff", "delimiter": "prior", "header": "prior"}.get(first, first)
+    n = before[-1]
+    kind = spans[n][2]
+    if kind not in _REGION_AFTER_MARKER:
+        return kind
+    return spans[n + 1][2] if n + 1 < len(spans) else _REGION_AFTER_MARKER[kind]
+
+
 def summary_carrier_segments(content: Any) -> list[list[Any]]:
     """Lossless split of summary-bearing content into ordered ``[part_index, kind, text]`` segments.
 
-    kind: ``prior`` (tail kept before a merge's delimiter), ``delimiter``, ``handoff``, ``end`` (end marker),
-    ``after``. A non-text part is one segment with text None, tagged with its region. Joining a part's
-    segment texts reproduces it exactly. Merged: ``[header] prior, delimiter, handoff, end[, restated ask]``;
-    user-leading: ``handoff, end, live ask``.
+    kind: ``header`` (a merged fold's prior-context header), ``prior`` (the live ask a merged fold kept before
+    its delimiter), ``delimiter``, ``handoff``, ``end`` (end marker), ``after``. A non-text part is one segment
+    with text None, tagged with its region. Joining a part's segment texts reproduces it exactly. Merged:
+    ``header, prior, delimiter, handoff, end[, restated ask]``; user-leading: ``handoff, end, live ask``.
 
-    Boundaries follow what the compressor writes, never a marker the user quoted. The first delimiter
-    followed by a summary prefix opens the handoff (else the first delimiter, unless the content opens with
-    a handoff: then any delimiter sits in the user's ask). An end marker followed by another handoff (a summary
-    folded onto an older carrier) stays inside it; the first one that is not closes it, so the live ask or
-    restated request after it is never scanned. Summaries hold no end marker: ``_strip_summary_prefix``
-    cuts every summary at its first one."""
+    Boundaries follow what the compressor writes, never a marker the user quoted: fold layers are peeled
+    outermost first (``_layer_spans``), so a merged fold onto a user-leading carrier, merged onto merged,
+    and user-leading onto merged all leave every summary, end marker and header out of the live ask, and
+    only one ``delimiter`` and one ``end`` survive (older layers' markers sit inside the handoff)."""
     texts = [_part_text(part) for part in (content if isinstance(content, list) else [content])]
     flat, bounds = "", []
     for text in texts:
         # A non-text part is one char no prefix or marker matches, so lookahead never crosses it.
         bounds.append((len(flat), len(flat) + len(text)) if isinstance(text, str) else (len(flat), len(flat)))
         flat += text if isinstance(text, str) else "\x00"
-    delimiters = list(_marker_positions(flat, _MERGED_SUMMARY_DELIMITER, 0, bounds))
-    # Content opening with a handoff is user-leading: a delimiter without a summary after it is quoted.
-    delimiter = next((p for p in delimiters if _real_delimiter_at(flat, p)),
-                     -1 if not delimiters or _opens_handoff(flat, 0, paraphrased=False) else delimiters[0])
-    opened = delimiter + len(_MERGED_SUMMARY_DELIMITER) if delimiter >= 0 else 0
-    ends = list(_marker_positions(flat, _SUMMARY_END_MARKER, opened, bounds))
-    end = next((p for p in ends if not _continues_handoff(flat, p + len(_SUMMARY_END_MARKER))), ends[-1] if ends else -1)
-    cuts = [cut for cut in ((delimiter, _MERGED_SUMMARY_DELIMITER, "delimiter", "handoff"),
-                            (end, _SUMMARY_END_MARKER, "end", "after")) if cut[0] >= 0]
-    region = "prior" if delimiter >= 0 else "handoff"
+    spans = _carrier_kinds(_layer_spans(flat, bounds, 0, len(flat), True, itertools.count()))
     segments: list[list[Any]] = []
     for i, text in enumerate(texts):
+        lo, hi = bounds[i][0], bounds[i][0] + (len(text) if isinstance(text, str) else 1)
+        inside = [[i, kind, flat[max(a, lo):min(b, hi)]] for a, b, kind in spans if a < hi and b > lo]
+        if not inside:  # an empty text part takes the region in force where it sits
+            inside = [[i, _region_at(spans, lo), ""]]
         if not isinstance(text, str):
-            segments.append([i, region, None])
-            continue
-        start, cursor = len(segments), 0
-        for pos, marker, kind, following in cuts:
-            if bounds[i][0] <= pos < bounds[i][1]:
-                segments += [[i, region, text[cursor:pos - bounds[i][0]]], [i, kind, marker]]
-                cursor, region = pos - bounds[i][0] + len(marker), following
-        if text[cursor:] or len(segments) == start:
-            segments.append([i, region, text[cursor:]])
+            inside = [[i, inside[0][1], None]]
+        segments += inside
     return segments
 
 
@@ -740,16 +821,15 @@ def _strip_context_summary_handoff_message(message: dict[str, Any]) -> Optional[
     region = "prior" if "delimiter" in kinds else "after" if "end" in kinds else None
     if region is None:
         return None
-    if region == "after":
-        end = kinds.index("end")
-        if end + 1 < len(segments) and segments[end + 1][0] == segments[end][0]:
-            segments[end + 1][2] = segments[end + 1][2].lstrip()
-    else:
-        edge = segments[kinds.index("delimiter") - 1]
-        edge[2] = edge[2] if edge[2].strip() else ""  # blank layout before the delimiter
-        head = next((s for s in segments if s[1] == "prior" and s[2] and s[2].strip()), None)
-        if head and head[2].lstrip().startswith(_MERGED_PRIOR_CONTEXT_HEADER):
-            head[2] = head[2].lstrip()[len(_MERGED_PRIOR_CONTEXT_HEADER):].lstrip()
+    # Layout the compressor wrote around its scaffold (header, summaries, markers) in the same part is not typed.
+    for n, (index, kind, text) in enumerate(segments):
+        if kind != region or not text:
+            continue
+        if n and segments[n - 1][0] == index and segments[n - 1][1] != region:
+            text = text.lstrip()
+        if n + 1 < len(segments) and segments[n + 1][0] == index and segments[n + 1][1] != region:
+            text = text.rstrip()
+        segments[n][2] = text
     live = join_summary_segments(content, segments, {region})
     live = live.strip() if isinstance(live, str) and region == "prior" else live
     if not live:

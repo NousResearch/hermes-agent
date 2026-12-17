@@ -421,22 +421,6 @@ export const requestComposerInsert = (
   dispatch<InsertDetail>(INSERT_EVENT, { mode, target: resolve(target, 'insert'), text: trimmed })
 }
 
-/** Stage review text (preview edit notes) in the active visible composer for
- *  the user to read and send. Never submits. Returns false — fail closed —
- *  when no composer is visible to receive it. */
-export const stageComposerReview = (text: string): boolean => {
-  const target = resolve('active', 'insert')
-
-  if (!text.trim() || !queryVisible<HTMLElement>(`[data-composer-target="${cssEscape(target)}"]`)) {
-    return false
-  }
-
-  requestComposerInsert(text, { mode: 'block', target })
-  requestComposerFocus(target)
-
-  return true
-}
-
 /** Acked insert for the plugin SDK (`host.composer.insertText`).
  *
  *  Same trim + deferred dispatch as {@link requestComposerInsert}, plus a
@@ -666,6 +650,36 @@ export const requestComposerSetDraft = (ids: string[], text: string, opts?: { ac
     cleaned.length || active ? requestDraftOnce('set', SET_DRAFT_EVENT, { active, ids: cleaned, text, token }) : null
 
   return promise ? promise.then(reply => reply?.ok === true) : Promise.resolve(false)
+}
+
+/** Stage review text (preview edit notes) at the end of the draft of the chat
+ *  that produced it, for the user to read and send. Never submits.
+ *
+ *  Addressed by session id over the draft bus, never by `'active'`: in a split
+ *  window, after a chat/profile switch, or when the source tab is closed, the
+ *  focused composer is someone else's chat. Exactly one surface owning one of
+ *  `sessionIds` claims each request (see {@link onComposerDraftRequests}).
+ *  Resolves true only after that surface acknowledged the write; false — the
+ *  caller keeps its notes — when no mounted composer owns the session, the
+ *  write was refused, or no reply came within the settle window. The read and
+ *  the write settle in one microtask chain, so no input event lands between. */
+export const stageComposerReview = async (sessionIds: readonly string[], text: string): Promise<boolean> => {
+  const block = text.trim()
+  const ids = [...new Set(sessionIds.map(id => id?.trim()).filter(Boolean))] as string[]
+
+  if (!block || !ids.length) {
+    return false
+  }
+
+  const current = await requestComposerGetDraft(ids)
+
+  if (!current) {
+    return false
+  }
+
+  const existing = (current.text ?? '').replace(/\s+$/, '')
+
+  return requestComposerSetDraft(ids, existing ? `${existing}\n\n${block}` : block)
 }
 
 /** Subscribe one mounted composer to draft read/write requests. `getIds` is

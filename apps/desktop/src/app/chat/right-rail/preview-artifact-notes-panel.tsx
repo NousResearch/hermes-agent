@@ -80,6 +80,7 @@ export function ArtifactNotesPanel({
   clearPick,
   hash,
   pick,
+  sessionId,
   title,
   versionNumber
 }: {
@@ -87,6 +88,8 @@ export function ArtifactNotesPanel({
   clearPick: () => void
   hash: string
   pick: ArtifactNotePick | null
+  /** The chat that produced the artifact: the only composer notes may land in. */
+  sessionId: string
   title: string
   versionNumber: number
 }) {
@@ -95,6 +98,8 @@ export function ArtifactNotesPanel({
   const notes = useStore($artifactNotes)[artifactId] ?? []
   const [draft, setDraft] = useState('')
   const input = useRef<HTMLTextAreaElement>(null)
+  const sending = useRef(false)
+  const [busy, setBusy] = useState(false)
 
   useEffect(() => {
     setDraft('')
@@ -114,14 +119,33 @@ export function ArtifactNotesPanel({
     }
   }
 
-  const send = () => {
-    if (!stageComposerReview(formatArtifactNotesPrompt(title, notes))) {
-      notifyError(new Error(copy.notesNoComposer), copy.notesNoComposer)
-
+  // Staging is acknowledged and async: the batch goes only to the source chat's
+  // composer, and only the notes that were sent leave the list once that
+  // composer confirms the write. A failure (chat closed/switched, profile
+  // changed, reply dropped) keeps every note. Nothing is ever submitted.
+  const send = async () => {
+    if (sending.current) {
       return
     }
 
-    clearArtifactNotes(artifactId)
+    const batch = notes
+    sending.current = true
+    setBusy(true)
+
+    try {
+      if (!(await stageComposerReview([sessionId], formatArtifactNotesPrompt(title, batch)))) {
+        notifyError(new Error(copy.notesNoComposer), copy.notesNoComposer)
+
+        return
+      }
+
+      for (const note of batch) {
+        removeArtifactNote(artifactId, note.id)
+      }
+    } finally {
+      sending.current = false
+      setBusy(false)
+    }
   }
 
   if (!pick && notes.length === 0) {
@@ -188,7 +212,7 @@ export function ArtifactNotesPanel({
           <button className={BUTTON_CLASS} onClick={() => clearArtifactNotes(artifactId)} type="button">
             {copy.clearNotes}
           </button>
-          <button className={BUTTON_CLASS} onClick={send} type="button">
+          <button className={BUTTON_CLASS} disabled={busy} onClick={() => void send()} type="button">
             {copy.sendNotes(notes.length)}
           </button>
         </div>

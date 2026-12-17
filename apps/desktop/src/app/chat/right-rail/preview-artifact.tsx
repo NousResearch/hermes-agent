@@ -186,6 +186,67 @@ function VersionStepper({
 }
 
 /**
+ * Notes-mode state for one artifact preview: the armed toggle (reset when the
+ * pane is reused for another artifact), the frame ref the picker channel
+ * validates against, and the channel itself. Armed only for HTML in the
+ * rendered view.
+ */
+function useArtifactPreviewNotes(artifactId: string, kind: ArtifactKind | undefined, rendered: boolean, hash: string) {
+  const [notesArmed, setNotesArmed] = useState(false)
+  const frameRef = useRef<HTMLIFrameElement>(null)
+
+  useEffect(() => setNotesArmed(false), [artifactId])
+
+  const supported = kind === 'html'
+  const armed = notesArmed && supported && rendered
+  const channel = useArtifactNoteChannel({ armed, frameRef, hash })
+
+  return { armed, channel, frameRef, notesArmed, supported, toggle: () => setNotesArmed(value => !value) }
+}
+
+/** Header actions that only HTML artifacts get: the notes toggle and open-in-browser. */
+function HtmlArtifactActions({
+  content,
+  notesArmed,
+  onToggleNotes
+}: {
+  content: string
+  notesArmed: boolean
+  onToggleNotes: () => void
+}) {
+  const { t } = useI18n()
+  const copy = t.artifactPreview
+
+  return (
+    <>
+      <Tip label={copy.notes}>
+        <button
+          aria-label={copy.notes}
+          aria-pressed={notesArmed}
+          className={HEADER_BUTTON_CLASS + (notesArmed ? ' bg-accent text-foreground' : '')}
+          onClick={onToggleNotes}
+          type="button"
+        >
+          <MessageSquarePlus className="size-3" />
+        </button>
+      </Tip>
+      {window.hermesDesktop && (
+        <Tip label={copy.openInBrowser}>
+          <button
+            aria-label={copy.openInBrowser}
+            className={HEADER_BUTTON_CLASS}
+            onClick={() => void openHtmlInBrowser(content).catch(error => notifyError(error, copy.openInBrowserFailed))}
+            type="button"
+          >
+            <ExternalLink className="size-3" />
+          </button>
+        </Tip>
+      )}
+    </>
+  )
+}
+
+/**
  * Renders an `artifact` preview target inside the real preview pane: the
  * shared mode switcher up top (RENDERED / SOURCE, plus the version stepper and
  * content actions in its trailing slot) over either the live view or the same
@@ -201,23 +262,20 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
   const registry = useStore($artifactRegistry)
   const versionSelection = useStore($artifactVersionSelection)
   const [userMode, setUserMode] = useState<PreviewViewMode | null>(null)
-  const [notesArmed, setNotesArmed] = useState(false)
-  const frameRef = useRef<HTMLIFrameElement>(null)
 
   // Reset the explicit mode when the pane is reused for another artifact.
-  useEffect(() => {
-    setUserMode(null)
-    setNotesArmed(false)
-  }, [artifactId])
+  useEffect(() => setUserMode(null), [artifactId])
 
   const record = useMemo(() => findArtifact(registry, artifactId), [artifactId, registry])
   const versionCount = record?.versions.length ?? 0
   const versionIndex = Math.min(versionSelection[artifactId] ?? versionCount - 1, versionCount - 1)
   const version = record?.versions[versionIndex]
-  const notesSupported = record?.kind === 'html'
-  const armed = notesArmed && notesSupported && (userMode ?? 'rendered') === 'rendered'
-
-  const channel = useArtifactNoteChannel({ armed, frameRef, hash: version?.hash ?? '' })
+  const notes = useArtifactPreviewNotes(
+    artifactId,
+    record?.kind,
+    (userMode ?? 'rendered') === 'rendered',
+    version?.hash ?? ''
+  )
 
   if (!record) {
     return (
@@ -273,35 +331,15 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
                 <Download className="size-3" />
               </button>
             </Tip>
-            {notesSupported && (
-              <Tip label={copy.notes}>
-                <button
-                  aria-label={copy.notes}
-                  aria-pressed={notesArmed}
-                  className={HEADER_BUTTON_CLASS + (notesArmed ? ' bg-accent text-foreground' : '')}
-                  onClick={() => {
-                    setNotesArmed(value => !value)
-                    setUserMode('rendered')
-                  }}
-                  type="button"
-                >
-                  <MessageSquarePlus className="size-3" />
-                </button>
-              </Tip>
-            )}
-            {record.kind === 'html' && window.hermesDesktop && (
-              <Tip label={copy.openInBrowser}>
-                <button
-                  aria-label={copy.openInBrowser}
-                  className={HEADER_BUTTON_CLASS}
-                  onClick={() =>
-                    void openHtmlInBrowser(version.content).catch(error => notifyError(error, copy.openInBrowserFailed))
-                  }
-                  type="button"
-                >
-                  <ExternalLink className="size-3" />
-                </button>
-              </Tip>
+            {notes.supported && (
+              <HtmlArtifactActions
+                content={version.content}
+                notesArmed={notes.notesArmed}
+                onToggleNotes={() => {
+                  notes.toggle()
+                  setUserMode('rendered')
+                }}
+              />
             )}
           </>
         }
@@ -310,21 +348,22 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
         {mode === 'rendered' && renderable ? (
           <ArtifactLiveView
             content={version.content}
-            frameRef={frameRef}
+            frameRef={notes.frameRef}
             kind={record.kind}
-            notes={armed ? { hash: version.hash, nonce: channel.nonce } : undefined}
+            notes={notes.armed ? { hash: version.hash, nonce: notes.channel.nonce } : undefined}
             title={record.title}
           />
         ) : (
           <SourceView language={SOURCE_LANGUAGE_BY_KIND[record.kind] ?? record.language} text={version.content} />
         )}
       </div>
-      {armed && (
+      {notes.armed && (
         <ArtifactNotesPanel
           artifactId={artifactId}
-          clearPick={channel.clearPick}
+          clearPick={notes.channel.clearPick}
           hash={version.hash}
-          pick={channel.pick}
+          pick={notes.channel.pick}
+          sessionId={record.sessionId}
           title={record.title}
           versionNumber={versionIndex + 1}
         />

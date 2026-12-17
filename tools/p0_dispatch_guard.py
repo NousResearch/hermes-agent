@@ -37,6 +37,11 @@ PLUGIN_TOOL_BASES = {
     "delegate_to_codex",
     "codex_advanced_routing",
 }
+FULL_INVARIANT_HEADER_POLICIES = frozenset({
+    "model_allowlist_only",
+    "header_plus_model_allowlist",
+})
+FULL_INVARIANT_TOOL_BOUNDARY = "tool_executor"
 
 
 def norm_tool(tool: str) -> str:
@@ -126,9 +131,14 @@ def route_forbidden(cfg: Mapping[str, Any], entries: list[dict[str, Any]] | None
         model = entry.get("model")
         if not provider or not model:
             return "incomplete route (provider-only or missing model)"
+        provider_l = str(provider).lower()
+        if provider_l == "moa" and policy.get("moa_allowed_for_p0") is not True:
+            return "MoA provider is not allowed for P0 (moa_allowed_for_p0 must be true to opt in)"
         if (str(provider).lower(), model) in TIER0_EXACT:
             return f"Tier-0 route {provider}/{model}"
-        if str(provider).lower() not in providers and str(provider).lower() not in KNOWN_IMPLICIT_PROVIDERS:
+        if model.endswith(":free") and provider_l in {"openrouter", "nous"}:
+            return f"Tier-0 free model {provider}/{model}"
+        if provider_l not in providers and provider_l not in KNOWN_IMPLICIT_PROVIDERS:
             return f"unknown provider: {provider}"
         base = (providers.get(provider) or {}).get("base_url") or ""
         host = (urlparse(base).hostname or provider).lower()
@@ -157,22 +167,36 @@ def _default_lane(cfg: Mapping[str, Any]) -> Optional[str]:
 def _parent_lane(cfg: Mapping[str, Any], parent_agent: Any) -> str | None:
     """Explicit parent lane when the runtime knows it.
 
-    Model/provider alone is ambiguous: several non-P0 lanes share
-    ``gemini-3.8-flash`` via ``gemini-web-bridge``. Prefer the parent's own
-    lane/worker mapping so a non-P0 parent on the same model is not mistaken
-    for a P0 parent. Falls back to the model/provider match only when no lane
-    is available.
+    The delegate route label is authoritative: it is the model_map lane the
+    parent was actually built from. ``_lane_id`` may be a node6 worker id
+    (not a model_map lane) from the pre-dispatch hook, so only use it when it
+    is a known lane/worker mapping; otherwise fall through to the route label
+    and then to the model/provider classification in ``_parent_is_p0``. This
+    avoids mistaking a node6 worker for a P0/non-P0 lane.
     """
-    for attr in ("_lane_id", "lane_id"):
-        value = getattr(parent_agent, attr, None)
-        if isinstance(value, str) and value.strip():
-            return value.strip()
+    known_lanes = _allowed_lanes(cfg) | _forbidden_lanes(cfg) | set(_worker_map(cfg))
     route = getattr(parent_agent, "delegate_route", None) or getattr(parent_agent, "_route", None)
+    route_label = None
     if isinstance(route, Mapping):
         label = route.get("label")
         if isinstance(label, str) and label.strip():
-            return label.strip()
-    return None
+            route_label = label.strip()
+
+    # A known route label wins. A default/worker label that is not a lane
+    # must not hide a known parent lane.
+    if route_label in known_lanes:
+        return route_label
+    fallback_lane = route_label
+
+    for attr in ("_lane_id", "lane_id"):
+        value = getattr(parent_agent, attr, None)
+        if isinstance(value, str) and value.strip():
+            value = value.strip()
+            if value in known_lanes:
+                return value
+            if fallback_lane is None:
+                fallback_lane = value
+    return fallback_lane
 
 
 def _parent_is_p0(cfg: Mapping[str, Any], parent_agent: Any) -> bool:
@@ -270,7 +294,117 @@ def _policy_guard_issues(cfg: Mapping[str, Any]) -> list[str]:
         issues.append(f"p0_policy.tool_policy.mode unsupported: {mode!r}")
     elif mode == "allowlist" and not policy.get("allowed_tools"):
         issues.append("p0_policy.tool_policy.mode=allowlist requires allowed_tools")
+    if policy.get("runtime_guardrail") == "enforced_pre_dispatch" and policy.get("full_invariant") is not True:
+        issues.append(
+            "p0_policy.runtime_guardrail=enforced_pre_dispatch requires full_invariant: true"
+        )
+    if policy.get("full_invariant") is True:
+        if policy.get("lane_header_policy") not in FULL_INVARIANT_HEADER_POLICIES:
+            issues.append(
+                "p0_policy.full_invariant requires lane_header_policy in "
+                f"{sorted(FULL_INVARIANT_HEADER_POLICIES)}; got {policy.get('lane_header_policy')!r}"
+            )
+        if policy.get("tool_boundary") != FULL_INVARIANT_TOOL_BOUNDARY:
+            issues.append(
+                "p0_policy.full_invariant requires tool_boundary "
+                f"{FULL_INVARIANT_TOOL_BOUNDARY!r}; got {policy.get('tool_boundary')!r}"
+            )
+        if policy.get("moa_allowed_for_p0") is not False:
+            issues.append("p0_policy.full_invariant requires moa_allowed_for_p0: false")
     return issues
+
+
+def _load_live_config() -> dict[str, Any]:
+    """Load the live runtime config for the tool boundary.
+
+    Returns ``{}`` only when the config is unreadable; callers must then fail
+    closed for P0 plugin tools (see :func:`check_tool_policy`).
+    """
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        cfg = load_config_readonly()
+        if isinstance(cfg, dict) and cfg:
+            return cfg
+    except Exception:
+        pass
+    try:
+        import hermes_yaml as yaml
+
+        return yaml.safe_load((Path.home() / ".hermes" / "config.yaml").read_text()) or {}
+    except Exception:
+        return {}
+
+
+def check_tool_policy(
+    cfg: Mapping[str, Any],
+    parent_agent: Any,
+    tool: str,
+) -> dict[str, Any]:
+    """Admission check for a direct tool call (plugin/tool-boundary gap).
+
+    Delegation routes are guarded by :func:`check_route`; tools bypass that
+    path (notably ``delegate_to_agy``/``delegate_to_codex`` plugin handlers).
+    A P0 parent may not call a forbidden plugin/tool, and full-invariant
+    configs must have the tool boundary wired. Non-P0 parents are allowed so
+    ordinary free/quick tool use is unaffected.
+    """
+    policy = cfg.get("p0_policy") or {}
+    if not policy:
+        if is_forbidden_tool(tool, PLUGIN_TOOL_BASES):
+            return {
+                "allowed": False,
+                "p0": True,
+                "lane": None,
+                "tool": tool,
+                "reason": "P0 plugin tool blocked: p0_policy missing; fail-closed",
+                "exit": 3,
+            }
+        return {"allowed": True, "p0": False, "lane": None, "tool": tool,
+                "reason": "no p0_policy; non-plugin tool allowed", "exit": 0}
+
+    if not _parent_is_p0(cfg, parent_agent):
+        return {"allowed": True, "p0": False, "lane": _parent_lane(cfg, parent_agent),
+                "tool": tool, "reason": "non-P0 parent; P0 tool policy not applicable",
+                "exit": 0}
+
+    lane = _parent_lane(cfg, parent_agent) or "default"
+    forbidden_tools = set(policy.get("forbidden_tools") or [])
+    if is_forbidden_tool(tool, forbidden_tools):
+        return {"allowed": False, "p0": True, "lane": lane, "tool": tool,
+                "reason": f"forbidden P0 tool: {tool}", "exit": 2}
+    if policy.get("full_invariant") is True or policy.get("runtime_guardrail") == "enforced_pre_dispatch":
+        for issue in _policy_guard_issues(cfg):
+            return {"allowed": False, "p0": True, "lane": lane, "tool": tool,
+                    "reason": f"p0_policy invalid; fail-closed: {issue}", "exit": 3}
+    mode = ((policy.get("tool_policy") or {}).get("mode"))
+    if mode == "allowlist":
+        allowed_tools = {norm_tool(t) for t in (policy.get("allowed_tools") or [])}
+        if norm_tool(tool) not in allowed_tools:
+            return {"allowed": False, "p0": True, "lane": lane, "tool": tool,
+                    "reason": f"tool not in p0_policy.allowed_tools: {tool}", "exit": 2}
+    return {"allowed": True, "p0": True, "lane": lane, "tool": tool,
+            "reason": "P0 parent tool allowed", "exit": 0}
+
+
+def p0_tool_block(
+    parent_agent: Any,
+    tool: str,
+    cfg: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Return a block payload when a P0 parent attempts a forbidden tool.
+
+    ``cfg=None`` loads the live config; if it is unreadable, plugin tools are
+    denied and other tools are allowed (the tool boundary is the plugin
+    execution surface, not every possible shell escape).
+    """
+    if cfg is None:
+        cfg = _load_live_config()
+    result = check_tool_policy(cfg, parent_agent, tool)
+    if result.get("allowed"):
+        return None
+    return {"reason": result.get("reason", "P0 tool blocked"), "lane": result.get("lane"),
+            "exit": int(result.get("exit") or 3)}
 
 
 def decide(
@@ -351,9 +485,14 @@ def check_route(
         # Fail closed before any scope inference: with the gate enabled, an
         # absent/incomplete policy cannot be allowed to fall through.
         if (not policy.get("allowed_lanes") or not policy.get("forbidden_lanes")
-                or not policy.get("forbidden_tools") or _policy_guard_issues(cfg)):
+                or not policy.get("forbidden_tools")):
             return {"allowed": False, "p0": True, "lane": _effective_lane(cfg, route),
                     "reason": "p0_policy incomplete/invalid; fail-closed with guard enabled",
+                    "exit": 3}
+        issues = _policy_guard_issues(cfg)
+        if issues:
+            return {"allowed": False, "p0": True, "lane": _effective_lane(cfg, route),
+                    "reason": "p0_policy invalid; fail-closed: " + "; ".join(issues),
                     "exit": 3}
 
     lane = _effective_lane(cfg, route)
@@ -394,6 +533,8 @@ def check_route(
             "lane": effective,
             "tool": tool,
             "p0": result.get("p0"),
+            "route": dict(route),
+            "resolved_route": result.get("resolved_route"),
             **{k: v for k, v in result.items() if k not in {"p0", "lane", "tool"}},
         }
         try:

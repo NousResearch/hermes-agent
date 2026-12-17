@@ -194,7 +194,7 @@ def validate_redirect_uri(redirect_uri: str) -> None:
 
 def pkce_login_start(
     authorize_url: str, *, client_id: str, scope: str, redirect_uri: str,
-    extra_params: Optional[Dict[str, str]] = None,
+    extra_params: Optional[dict[str, str]] = None,
 ) -> LoginStart:
     """Build the authorization-code + PKCE (S256) redirect and cookie payload. Callers
     validate ``redirect_uri`` first. The auth-route layer expects
@@ -410,9 +410,13 @@ class JwtOAuthProvider(DashboardAuthProvider):
 
     def verify_session(self, *, access_token: str) -> Optional[Session]:
         # None on expiry/invalidity (middleware then tries refresh); a ProviderError
-        # (JWKS unreachable) bubbles up so middleware emits 503.
+        # (JWKS unreachable) bubbles up so middleware emits 503. The minting step is
+        # inside the same guard: ``_session`` may reject the verified claims (the
+        # self-hosted sign-in allowlist) and that is a denial here too — returning
+        # None lets the middleware refresh / force re-login instead of crashing the
+        # provider scan on an uncaught InvalidCodeError.
         try:
             claims = self._claims_for(access_token)
+            return self._session(access_token, "", claims)
         except InvalidCodeError:
             return None
-        return self._session(access_token, "", claims)

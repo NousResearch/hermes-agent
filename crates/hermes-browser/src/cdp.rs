@@ -76,6 +76,19 @@ impl BrowserBinary {
 }
 
 /// Configuration for CDP HTTP discovery and WebSocket commands.
+///
+/// # Security limitation (DNS rebinding on `Fetch.continueRequest`)
+///
+/// Managed connections ([`CdpClient::connect`] and [`BrowserTool`](crate::BrowserTool))
+/// enable both browser-level (`sessionId` omitted) and per-target `Fetch` interception
+/// and re-validate every paused request URL (and any 3xx `Location` redirect target)
+/// via [`BrowserUrlPolicy::resolve_and_validate_url`] immediately before calling
+/// `Fetch.continueRequest`. However, CDP's `Fetch.continueRequest` cannot pin the
+/// resolved TCP IP address inside Chromium: a DNS-rebinding server can still return a
+/// public address during validation and a private/loopback address when Chromium opens
+/// the socket. Full DNS-rebinding immunity requires launching Chromium with
+/// `--host-resolver-rules` or routing browser egress through a DNS-pinning proxy or
+/// isolated network namespace.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CdpConfig {
     /// HTTP(S) browser discovery endpoint, normally `http://127.0.0.1:9222`.
@@ -199,6 +212,8 @@ pub struct CdpClient {
     socket: Mutex<Option<CdpSocket>>,
     next_id: AtomicU64,
     closed: AtomicBool,
+    browser_fetch_enabled: AtomicBool,
+    browser_fetch_lock: Mutex<()>,
     default_session_id: Option<String>,
     owned_target: Mutex<Option<OwnedTarget>>,
     url_policy: Option<BrowserUrlPolicy>,
@@ -218,7 +233,9 @@ impl std::fmt::Debug for CdpClient {
 impl CdpClient {
     /// Discover the browser-level WebSocket (`/json/version`), open it, and
     /// allocate a dedicated incognito browser context and attached target with
-    /// flattened session routing and default URL-policy `Fetch` interception.
+    /// flattened session routing and default URL-policy `Fetch` interception
+    /// (enabled both at the browser level for ServiceWorkers, SharedWorkers,
+    /// popups, and downloads and on the attached target and auto-attached children).
     ///
     /// The discovered `webSocketDebuggerUrl` must target the exact host and
     /// port of the configured endpoint, and loopback is only permitted when
@@ -358,6 +375,8 @@ impl CdpClient {
             socket: Mutex::new(Some(socket)),
             next_id: AtomicU64::new(1),
             closed: AtomicBool::new(false),
+            browser_fetch_enabled: AtomicBool::new(false),
+            browser_fetch_lock: Mutex::new(()),
             default_session_id: None,
             owned_target: Mutex::new(None),
             url_policy,
@@ -640,6 +659,28 @@ impl CdpClient {
             .map_err(websocket_error)
     }
 
+    /// Enable browser-level `Fetch` interception (`sessionId` omitted) at most
+    /// once per WebSocket connection so targets outside an already-attached page
+    /// session (ServiceWorkers, SharedWorkers, popups, downloads) cannot issue
+    /// uninspected requests.
+    async fn ensure_browser_fetch_enabled(&self) -> HermesResult<()> {
+        if self.browser_fetch_enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let Ok(_guard) = timeout(self.config.timeout, self.browser_fetch_lock.lock()).await else {
+            return Err(HermesError::Timeout(
+                "CDP command 'Fetch.enable'".to_owned(),
+            ));
+        };
+        if self.browser_fetch_enabled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        self.command_with_session(None, "Fetch.enable", fetch_enable_params())
+            .await?;
+        self.browser_fetch_enabled.store(true, Ordering::Release);
+        Ok(())
+    }
+
     async fn handle_target_attached(
         &self,
         socket: &mut CdpSocket,
@@ -650,9 +691,7 @@ impl CdpClient {
             socket,
             Some(child_session_id),
             "Fetch.enable",
-            json!({
-                "patterns": [{"urlPattern": "*", "requestStage": "Request"}],
-            }),
+            fetch_enable_params(),
             fetch_reply_ids,
         )
         .await?;
@@ -678,22 +717,54 @@ impl CdpClient {
         .await
     }
 
+    async fn validate_fetch_url(&self, policy: &BrowserUrlPolicy, url: &str) -> bool {
+        if policy.validate_url(url).is_err() {
+            return false;
+        }
+        let budget = self.config.timeout.min(FETCH_POLICY_TIMEOUT);
+        matches!(
+            timeout(budget, policy.resolve_and_validate_url(url)).await,
+            Ok(Ok(_))
+        )
+    }
+
+    /// Adjudicate one `Fetch.requestPaused` event (either browser-level with
+    /// `session_id == None` or scoped to an attached target session) and echo
+    /// its exact `sessionId` on the reply.
+    ///
+    /// Both `request.url` (which carries the destination URL on `Request`-stage
+    /// redirects with `redirectedRequestId`) and any 3xx `Location` header
+    /// resolved against `request.url` are validated synchronously (including DNS
+    /// resolution) against `self.url_policy`. Any missing URL, missing policy,
+    /// policy refusal, DNS error, or timeout fails closed with
+    /// `Fetch.failRequest` (`BlockedByClient`).
+    ///
+    /// # Protocol limitation
+    ///
+    /// CDP's `Fetch.continueRequest` cannot pin Chromium's outbound TCP socket
+    /// to the IP address validated here, so a TOCTOU DNS-rebinding window remains
+    /// between `Fetch.requestPaused` and Chromium's connect unless Chromium is
+    /// launched with `--host-resolver-rules` or routed through a pinned proxy.
+    /// Fulfilling requests via `Fetch.fulfillRequest` is intentionally avoided
+    /// because it breaks browser cookies, CORS, TLS client certs, and streaming.
     async fn handle_fetch_paused(
         &self,
         socket: &mut CdpSocket,
         paused: FetchPausedEvent,
         fetch_reply_ids: &mut BTreeSet<u64>,
     ) -> HermesResult<()> {
-        let allowed = match (&self.url_policy, paused.url.as_deref()) {
-            (Some(policy), Some(url)) if policy.validate_url(url).is_ok() => {
-                let budget = self.config.timeout.min(FETCH_POLICY_TIMEOUT);
-                matches!(
-                    timeout(budget, policy.resolve_and_validate_url(url)).await,
-                    Ok(Ok(_))
-                )
+        let mut allowed = false;
+        if let (Some(policy), Some(url)) = (&self.url_policy, paused.url.as_deref())
+            && self.validate_fetch_url(policy, url).await
+        {
+            allowed = true;
+            for redirect_url in &paused.redirect_urls {
+                if !self.validate_fetch_url(policy, redirect_url).await {
+                    allowed = false;
+                    break;
+                }
             }
-            _ => false,
-        };
+        }
         let (method, params) = if allowed {
             (
                 "Fetch.continueRequest",
@@ -896,11 +967,20 @@ async fn create_browser_context(client: &CdpClient) -> HermesResult<String> {
     extract_non_empty_id(&response, "browserContextId", "Target.createBrowserContext")
 }
 
+fn fetch_enable_params() -> Value {
+    json!({
+        "patterns": [{"urlPattern": "*", "requestStage": "Request"}],
+    })
+}
+
 async fn create_and_attach_target(
     client: &CdpClient,
     browser_context_id: &str,
     enable_fetch: bool,
 ) -> HermesResult<(String, String)> {
+    if enable_fetch {
+        client.ensure_browser_fetch_enabled().await?;
+    }
     let created = client
         .command_with_session(
             None,
@@ -938,13 +1018,7 @@ async fn create_and_attach_target(
     };
     if enable_fetch {
         if let Err(error) = client
-            .command_with_session(
-                Some(&session_id),
-                "Fetch.enable",
-                json!({
-                    "patterns": [{"urlPattern": "*", "requestStage": "Request"}],
-                }),
-            )
+            .command_with_session(Some(&session_id), "Fetch.enable", fetch_enable_params())
             .await
         {
             close_target_best_effort(client, &target_id, close_deadline()).await;
@@ -1533,6 +1607,7 @@ struct RawCdpMessage {
 struct FetchPausedEvent {
     request_id: String,
     url: Option<String>,
+    redirect_urls: Vec<String>,
     session_id: Option<String>,
 }
 
@@ -1571,10 +1646,13 @@ fn parse_inbound_message(
                 .and_then(|request| request.get("url"))
                 .and_then(Value::as_str)
                 .map(str::to_owned);
+            let redirect_urls = extract_redirect_urls(params, url.as_deref());
+            let session_id = message.session_id.filter(|sid| !sid.trim().is_empty());
             return Ok(InboundMessage::FetchPaused(FetchPausedEvent {
                 request_id: request_id.to_owned(),
                 url,
-                session_id: message.session_id,
+                redirect_urls,
+                session_id,
             }));
         }
         if message.method.as_deref() == Some("Target.attachedToTarget")
@@ -1613,6 +1691,43 @@ fn parse_inbound_message(
             "CDP response {id} contains neither result nor error"
         ))
     })
+}
+
+fn extract_redirect_urls(params: &Value, request_url: Option<&str>) -> Vec<String> {
+    let is_redirect = params
+        .get("responseStatusCode")
+        .and_then(Value::as_u64)
+        .is_some_and(|code| (300..400).contains(&code));
+    if !is_redirect {
+        return Vec::new();
+    }
+    let Some(headers) = params.get("responseHeaders").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let base = request_url.and_then(|url| Url::parse(url).ok());
+    let mut targets = Vec::new();
+    for entry in headers {
+        let is_location = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case("location"));
+        if !is_location {
+            continue;
+        }
+        if let Some(raw) = entry
+            .get("value")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            let resolved = base
+                .as_ref()
+                .and_then(|base_url| base_url.join(raw).ok())
+                .map_or_else(|| raw.to_owned(), |joined| joined.as_str().to_owned());
+            targets.push(resolved);
+        }
+    }
+    targets
 }
 
 #[cfg(test)]

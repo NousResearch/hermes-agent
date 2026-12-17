@@ -896,6 +896,7 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
             .collect::<Vec<_>>(),
         vec![
             "Target.createBrowserContext",
+            "Fetch.enable",
             "Target.createTarget",
             "Target.attachToTarget",
             "Fetch.enable",
@@ -903,19 +904,20 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
             "Page.navigate",
         ]
     );
-    assert_eq!(commands[2].params["flatten"], true);
-    assert!(commands[3].session_id.is_some());
-    assert_eq!(commands[4].session_id, commands[3].session_id);
+    assert_eq!(commands[1].session_id, None);
+    assert_eq!(commands[3].params["flatten"], true);
+    assert!(commands[4].session_id.is_some());
+    assert_eq!(commands[5].session_id, commands[4].session_id);
     assert_eq!(
-        commands[4].params,
+        commands[5].params,
         json!({
             "autoAttach": true,
             "waitForDebuggerOnStart": true,
             "flatten": true,
         })
     );
-    assert_eq!(commands[5].session_id, commands[3].session_id);
-    assert_eq!(commands[5].params["url"], target);
+    assert_eq!(commands[6].session_id, commands[4].session_id);
+    assert_eq!(commands[6].params["url"], target);
     let info = sessions
         .info(ctx.session_id.as_str(), "main")
         .await
@@ -935,12 +937,27 @@ async fn browser_tool_with_cdp_config_lazily_connects_and_opens_tabs() {
     )
     .await;
     assert_eq!(navigated["tab"], "research");
+    let all_commands = server.commands().await;
     assert_eq!(
-        server
-            .commands()
-            .await
+        all_commands
             .iter()
             .filter(|command| command.method == "Page.navigate")
+            .count(),
+        2
+    );
+    // Browser-level `Fetch.enable` is issued only once per `CdpClient`, even
+    // when opening additional tabs in the same browser context.
+    assert_eq!(
+        all_commands
+            .iter()
+            .filter(|command| command.method == "Fetch.enable" && command.session_id.is_none())
+            .count(),
+        1
+    );
+    assert_eq!(
+        all_commands
+            .iter()
+            .filter(|command| command.method == "Fetch.enable" && command.session_id.is_some())
             .count(),
         2
     );
@@ -1062,6 +1079,13 @@ async fn sessions_isolate_browser_contexts_and_targets_and_dispose_on_last_tab_c
         .map(|c| c.params["targetId"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(target_ids.len(), 3);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|c| c.method == "Fetch.enable" && c.session_id.is_none())
+            .count(),
+        2
+    );
 
     // Closing the first tab of session A closes only its target, not the context.
     execute(&tool, json!({"action": "close", "tab": "main"}), &ctx_a).await;

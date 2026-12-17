@@ -35,6 +35,7 @@ type Commands = Arc<Mutex<Vec<RecordedCommand>>>;
 type SharedSocketUrl = Arc<RwLock<String>>;
 type PausedQueue = Arc<Mutex<Vec<(Option<String>, String, String)>>>;
 type AttachedQueue = Arc<Mutex<Vec<Option<String>>>>;
+type RawEventQueue = Arc<Mutex<Vec<Value>>>;
 
 #[derive(Clone)]
 struct MockCdpState {
@@ -43,6 +44,7 @@ struct MockCdpState {
     next_id: Arc<AtomicU64>,
     paused_fetches: PausedQueue,
     attached_targets: AttachedQueue,
+    raw_navigate_events: RawEventQueue,
 }
 
 struct MockCdpServer {
@@ -51,6 +53,7 @@ struct MockCdpServer {
     commands: Commands,
     paused_fetches: PausedQueue,
     attached_targets: AttachedQueue,
+    raw_navigate_events: RawEventQueue,
     task: JoinHandle<()>,
 }
 
@@ -65,12 +68,14 @@ impl MockCdpServer {
         let commands = Commands::default();
         let paused_fetches = PausedQueue::default();
         let attached_targets = AttachedQueue::default();
+        let raw_navigate_events = RawEventQueue::default();
         let state = MockCdpState {
             socket_url: Arc::clone(&socket_url),
             commands: Arc::clone(&commands),
             next_id: Arc::new(AtomicU64::new(1)),
             paused_fetches: Arc::clone(&paused_fetches),
             attached_targets: Arc::clone(&attached_targets),
+            raw_navigate_events: Arc::clone(&raw_navigate_events),
         };
         let app = Router::new()
             .route("/json/version", get(version))
@@ -86,6 +91,7 @@ impl MockCdpServer {
             commands,
             paused_fetches,
             attached_targets,
+            raw_navigate_events,
             task,
         }
     }
@@ -142,6 +148,13 @@ async fn upgrade(
     websocket: WebSocketUpgrade,
 ) -> impl IntoResponse {
     websocket.on_upgrade(move |socket| serve_socket(socket, state))
+}
+
+async fn send_json_frame(socket: &mut WebSocket, value: &Value) -> bool {
+    socket
+        .send(Message::Text(value.to_string().into()))
+        .await
+        .is_ok()
 }
 
 async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
@@ -217,11 +230,13 @@ async fn serve_socket(mut socket: WebSocket, state: MockCdpState) {
                 if let Some(sid) = override_sid.as_deref().or(session_id.as_deref()) {
                     paused["sessionId"] = Value::String(sid.to_owned());
                 }
-                if socket
-                    .send(Message::Text(paused.to_string().into()))
-                    .await
-                    .is_err()
-                {
+                if !send_json_frame(&mut socket, &paused).await {
+                    return;
+                }
+            }
+            let raw_events = std::mem::take(&mut *state.raw_navigate_events.lock().await);
+            for raw_event in raw_events {
+                if !send_json_frame(&mut socket, &raw_event).await {
                     return;
                 }
             }
@@ -309,6 +324,7 @@ async fn discovery_and_websocket_navigation_roundtrip() {
             .collect::<Vec<_>>(),
         vec![
             "Target.createBrowserContext",
+            "Fetch.enable",
             "Target.createTarget",
             "Target.attachToTarget",
             "Fetch.enable",
@@ -316,19 +332,24 @@ async fn discovery_and_websocket_navigation_roundtrip() {
             "Page.navigate",
         ]
     );
-    assert_eq!(commands[2].params["flatten"], true);
-    assert!(commands[3].session_id.is_some());
-    assert_eq!(commands[4].session_id, commands[3].session_id);
+    assert_eq!(commands[1].session_id, None);
     assert_eq!(
-        commands[4].params,
+        commands[1].params,
+        json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+    );
+    assert_eq!(commands[3].params["flatten"], true);
+    assert!(commands[4].session_id.is_some());
+    assert_eq!(commands[5].session_id, commands[4].session_id);
+    assert_eq!(
+        commands[5].params,
         json!({
             "autoAttach": true,
             "waitForDebuggerOnStart": true,
             "flatten": true,
         })
     );
-    assert_eq!(commands[5].session_id, commands[3].session_id);
-    assert_eq!(commands[5].params["url"], "http://example.test/start");
+    assert_eq!(commands[6].session_id, commands[4].session_id);
+    assert_eq!(commands[6].params["url"], "http://example.test/start");
     client.close().await.unwrap();
     let after_close = server.commands().await;
     assert!(after_close.iter().any(|c| c.method == "Target.closeTarget"));
@@ -528,7 +549,7 @@ async fn command_timeouts_close_socket_for_clean_subsequent_failures() {
         .await
         .unwrap_err();
     assert!(matches!(error, HermesError::Cancelled(_)), "{error}");
-    // Only the hung command (after the 5 isolated target setup commands) reached the server.
+    // Only the hung command (after the 6 isolated target setup commands) reached the server.
     let commands = server.commands().await;
     let non_setup: Vec<_> = commands
         .iter()
@@ -690,6 +711,123 @@ async fn target_attached_enables_fetch_resumes_and_blocks_denied_child_requests(
         })
         .unwrap_or_else(|| panic!("missing Fetch.continueRequest for child-req-ok: {commands:?}"));
     assert_eq!(allowed.session_id.as_deref(), Some("child-sid-1"));
+    client.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn browser_level_fetch_intercepts_sessionless_and_redirect_requests() {
+    let server = MockCdpServer::start().await;
+    let policy = BrowserUrlPolicy::new()
+        .with_domain_denylist(["evil.example"])
+        .unwrap();
+    let client = CdpClient::connect(server.config())
+        .await
+        .unwrap()
+        .with_url_policy(policy);
+
+    // Browser-level `Fetch.enable` (omitting `sessionId`) is issued once on connect.
+    let initial = server.commands().await;
+    let browser_fetch_enables: Vec<_> = initial
+        .iter()
+        .filter(|c| c.method == "Fetch.enable" && c.session_id.is_none())
+        .collect();
+    assert_eq!(browser_fetch_enables.len(), 1);
+    assert_eq!(
+        browser_fetch_enables[0].params,
+        json!({"patterns": [{"urlPattern": "*", "requestStage": "Request"}]})
+    );
+
+    // Queue sessionless (browser-level, e.g. ServiceWorker/SharedWorker) paused
+    // requests, including both Request-stage and 3xx Location redirect cases.
+    *server.raw_navigate_events.lock().await = vec![
+        json!({
+            "method": "Fetch.requestPaused",
+            "params": {
+                "requestId": "sw-req-meta",
+                "request": {"url": "http://169.254.169.254/latest/meta-data", "method": "GET"},
+            },
+        }),
+        json!({
+            "method": "Fetch.requestPaused",
+            "params": {
+                "requestId": "sw-req-redir-stage",
+                "redirectedRequestId": "sw-req-orig",
+                "request": {"url": "http://127.0.0.1:8080/internal", "method": "GET"},
+            },
+        }),
+        json!({
+            "method": "Fetch.requestPaused",
+            "params": {
+                "requestId": "sw-req-redir-header",
+                "request": {"url": "https://8.8.8.8/hop", "method": "GET"},
+                "responseStatusCode": 302,
+                "responseHeaders": [
+                    {"name": "Location", "value": "http://169.254.169.254/latest/meta-data"},
+                ],
+            },
+        }),
+        json!({
+            "method": "Fetch.requestPaused",
+            "params": {
+                "requestId": "sw-req-redir-rel-denied",
+                "request": {"url": "https://8.8.8.8/hop", "method": "GET"},
+                "responseStatusCode": 302,
+                "responseHeaders": [
+                    {"name": "location", "value": "//169.254.169.254/latest/meta-data"},
+                ],
+            },
+        }),
+        json!({
+            "method": "Fetch.requestPaused",
+            "params": {
+                "requestId": "sw-req-ok",
+                "request": {"url": "https://8.8.8.8/sw.js", "method": "GET"},
+            },
+        }),
+        json!({
+            "method": "Fetch.requestPaused",
+            "params": {
+                "requestId": "sw-req-redir-rel-ok",
+                "request": {"url": "https://8.8.8.8/hop", "method": "GET"},
+                "responseStatusCode": 302,
+                "responseHeaders": [
+                    {"name": "Location", "value": "/next"},
+                ],
+            },
+        }),
+    ];
+
+    client.navigate("https://8.8.8.8/start").await.unwrap();
+    client
+        .command("Runtime.evaluate", json!({"expression": "1"}))
+        .await
+        .unwrap();
+
+    let commands = server.commands().await;
+    for blocked in [
+        "sw-req-meta",
+        "sw-req-redir-stage",
+        "sw-req-redir-header",
+        "sw-req-redir-rel-denied",
+    ] {
+        let reply = commands
+            .iter()
+            .find(|c| {
+                c.method == "Fetch.failRequest" && c.params["requestId"].as_str() == Some(blocked)
+            })
+            .unwrap_or_else(|| panic!("missing Fetch.failRequest for {blocked}: {commands:?}"));
+        assert_eq!(reply.session_id, None);
+        assert_eq!(reply.params["errorReason"], "BlockedByClient");
+    }
+    for ok in ["sw-req-ok", "sw-req-redir-rel-ok"] {
+        let reply = commands
+            .iter()
+            .find(|c| {
+                c.method == "Fetch.continueRequest" && c.params["requestId"].as_str() == Some(ok)
+            })
+            .unwrap_or_else(|| panic!("missing Fetch.continueRequest for {ok}: {commands:?}"));
+        assert_eq!(reply.session_id, None);
+    }
     client.close().await.unwrap();
 }
 

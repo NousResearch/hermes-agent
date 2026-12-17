@@ -20,10 +20,7 @@ from pathlib import Path
 
 _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
-from terminal_backends.local import (
-    _append_dropped_path_entries, _find_shell, _msys_to_windows_path, _resolve_safe_cwd, _sanitize_subprocess_env,
-    _terminal_env, routed_terminal_base,
-)
+from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_spawn_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import windows_hide_flags
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
@@ -776,24 +773,16 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
     def spawn_local(
         self, command: str, cwd: str | None = None, task_id: str = "", session_key: str = "",
         env_vars: dict | None = None, use_pty: bool = False, owner_task_id: str = "",
-        persist_on_release: bool = False, restore_login_path: bool = False,
-        allow_cwd_fallback: bool = True) -> ProcessSession:
+        persist_on_release: bool = False, restore_login_path: bool = False, allow_cwd_fallback: bool = True) -> ProcessSession:
         """Spawn a background process locally (TERMINAL_ENV=local; other backends: spawn_via_env()).
-        ``use_pty`` asks ptyprocess/pywinpty for a pseudo-terminal; on failure: pipe + ``pty_fallback``.
-        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634).
-        A dead ``cwd`` falls back to a usable ancestor (``session.cwd`` records it) unless
-        ``allow_cwd_fallback`` is False: then nothing starts (a named or project-pinned workdir)."""
+        ``use_pty`` asks ptyprocess/pywinpty for a pseudo-terminal; on failure: pipe + ``pty_fallback``. ``allow_cwd_fallback=False``: a dead ``cwd`` raises.
+        ``persist_on_release``: no agent kill sweeps (#41225); ``restore_login_path``: re-add reset PATH dirs (#56634)."""
         # Bash runs ``A && B &`` as a subshell holding our stdout pipe open while a server B lives;
         # the rewriter makes it ``A && { B & }`` (#68915). Lazy: terminal_tool imports this module.
         from terminal_backends.sudo import _rewrite_compound_background as _rewrite_bg
 
         safe_command = _append_dropped_path_entries(_rewrite_bg(command), self._spawn_env(env_vars).get("PATH", "") if restore_login_path else "")
-        requested_cwd = cwd or os.getcwd()
-        spawn_cwd = _resolve_safe_cwd(requested_cwd)
-        if not allow_cwd_fallback and spawn_cwd not in (requested_cwd, _msys_to_windows_path(requested_cwd)):
-            raise FileNotFoundError(f"working directory {requested_cwd} does not exist or is not accessible; "
-                                    "the command did not run")
-        session = self._new_session(command, task_id, owner_task_id, session_key, spawn_cwd,
+        session = self._new_session(command, task_id, owner_task_id, session_key, _resolve_spawn_cwd(cwd or os.getcwd(), allow_cwd_fallback),
                                     persist_on_release=persist_on_release)
         pty_scope_attempted = False
         # A worker's pipe or PTY dies with the worker (the child's next write is SIGPIPE): write to a log.

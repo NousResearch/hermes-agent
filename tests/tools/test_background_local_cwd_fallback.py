@@ -30,9 +30,9 @@ def test_missing_named_workdir_is_refused_not_run_in_parent(tmp_path, pty):
 
     assert result["exit_code"] == -1 and "session_id" not in result
     assert "does not exist" in result["error"]
-    time.sleep(2)
-    assert not marker.exists()
+    # Refused before any spawn: no session was registered, so nothing can still write the marker.
     assert set(process_registry._running) | set(process_registry._finished) == before
+    assert not marker.exists()
 
 
 @pytest.mark.parametrize("pty", [False, True])

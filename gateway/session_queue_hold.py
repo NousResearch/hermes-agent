@@ -26,7 +26,13 @@ from dataclasses import asdict
 def next_queued(pending):
     """Mirror the transactional claim: redirects first, otherwise keep admission order."""
     return min((row for row in pending if row['status'] == 'queued'),
-               key=lambda row: row['intent'] != 'redirect', default=None)
+               key=queue_order, default=None)
+
+
+def queue_order(row):
+    """Active rows first, then queued corrections before ordinary messages."""
+    queued = row['status'] == 'queued'
+    return queued, queued and row.get('intent') != 'redirect', row.get('seq', 0)
 
 
 def holds_head(live, pending, first):

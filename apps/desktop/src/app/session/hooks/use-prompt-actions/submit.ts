@@ -494,12 +494,27 @@ function submissionRoute(
   const states = $sessionStates.get()
   const busy = isTargetSessionBusy(states, sessionId, foregroundBusy)
   const interruptId = serverQueue && options?.interruptTurn && sessionId ? states[sessionId]?.turnAdmissionId : null
-  const queueAdmission = serverQueue && !interruptId && Boolean(
-    options?.fromQueue || busy ||
+  // Preserve the running turn while staging, even though the wire requests priority.
+  const queueAdmission = serverQueue && Boolean(
+    interruptId || options?.fromQueue || busy ||
       pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), sessionId)
   )
 
-  return { interruptId, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
+  const delivery = interruptId
+    ? { interrupt_admission_id: interruptId }
+    : options?.fromQueue || queueAdmission ? { queued: true } : {}
+
+  // The original stream stays live until acceptance. A newer start event wins a late ACK.
+  function showAcceptedInterrupt(
+    result: SubmitReceipt, id: string, stored: string | null | undefined,
+    update: SubmitPromptDeps['updateSessionState'], seed: (state: ClientSessionState) => ClientSessionState
+  ) {
+    if (interruptId && result.status === 'queued') {
+      update(id, state => state.turnAdmissionId === interruptId ? seed(state) : state, stored)
+    }
+  }
+
+  return { showAcceptedInterrupt, delivery, queueAdmission, blocked: !serverQueue && !options?.fromQueue && busy }
 }
 
 function isPreAdmissionRefusal(error: unknown): boolean {
@@ -587,7 +602,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
-      const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
       // workspace-relative paths the remote gateway can resolve). Seed the
@@ -625,13 +639,11 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // not the foreground flag: an explicit target (tile, queue drain) is
       // frequently not the session on screen, so the foreground flag would gate
       // one session's send on another session's turn.
-      const hasSendable = Boolean(visibleText || attachments.length || hasImage)
-
-      const { interruptId, queueAdmission, blocked } = submissionRoute(
+      const { showAcceptedInterrupt, delivery, queueAdmission, blocked } = submissionRoute(
         options, options?.sessionId ?? activeSessionIdRef.current, busyRef.current, selectedStoredSessionIdRef.current
       )
 
-      if (!hasSendable || blocked) {
+      if (blocked || (!visibleText && !attachments.length)) {
         return false
       }
 
@@ -1369,7 +1381,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           text,
           submission_id: submissionId,
           ...agentOnlyTextParam(text, options),
-          ...(interruptId && { interrupt_admission_id: interruptId }),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user
@@ -1390,7 +1401,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           // the next turn untouched — without it, losing the settle race
           // (client saw idle, server still unwinding) redirects or interrupts
           // the live turn with text the user explicitly queued.
-          ...((options?.fromQueue || queueAdmission) && { queued: true }),
+          ...delivery,
           ...(titlePreview && { title_preview: titlePreview })
         })
 
@@ -1618,6 +1629,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
           acceptedRuntimeSessionId = receiptSessionId
           acceptedByServer = true
+          showAcceptedInterrupt(result, receiptSessionId, targetStoredSessionId, updateSessionState, seedTurn)
           noteAcceptedPromptSubmit(receiptSessionId)
         } catch (firstErr) {
           if (firstErr instanceof SessionRecoveryAborted) {

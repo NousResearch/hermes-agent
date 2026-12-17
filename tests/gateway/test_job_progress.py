@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from agent.stream_delivery import StreamDeliveryMixin
+from agent.turn_usage import job_progress_for
 from agent.usage_pricing import CanonicalUsage
 from gateway import run as gateway_run
 from gateway.job_progress import JobProgress
@@ -115,11 +116,12 @@ def test_gateway_installs_capture_only_for_the_budgeted_call(monkeypatch):
 
     class Agent(StreamDeliveryMixin):
         stream_delta_callback = _stream_callback = None
-        _job_progress: JobProgress | None = None
 
         def run_conversation(self, message, **kwargs):
-            assert self._job_progress is not None
-            self._job_progress.start_call()
+            progress = job_progress_for(self)
+            assert progress is not None
+            assert job_progress_for(Agent()) is None
+            progress.start_call()
             self._hold_stream = True
             self._deliver_to_stream_callbacks("hidden")
             self._hold_stream = False
@@ -151,7 +153,7 @@ def test_gateway_installs_capture_only_for_the_budgeted_call(monkeypatch):
     agent = Agent()
     result = turn._run_conversation_with_approval(agent, [], None, None, None)
     assert result == {"final_response": "normal result"}
-    assert agent._job_progress is None
+    assert job_progress_for(agent) is None
     assert budget_exhausted_result(ctx.job_progress)["final_response"].startswith(
         "visible"
     )

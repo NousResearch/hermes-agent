@@ -2845,7 +2845,7 @@ class _StreamingCall(StreamingWaitMonitor):
         return base, read, 30.0
 
     def _choiceless_chunk(self, diag, chunk, finish_reason):
-        """Chunk with empty ``choices`` -> ``(usage, finish_reason)``, finish marked seen. Raises
+        """Chunk with empty ``choices`` -> ``finish_reason``, finish marked seen. Raises
         ProviderStreamError for providers (DeepInfra) that send validation errors
         as in-stream chunks (choices=None + error_type/error_message), which
         would otherwise surface as a misleading EmptyStreamError plus retries."""
@@ -2867,7 +2867,7 @@ class _StreamingCall(StreamingWaitMonitor):
         if last_one in (True, 1, "true") and finish_reason is None:
             finish_reason = "stop"
         self._mark_finish_seen(diag, finish_reason)
-        return usage, finish_reason
+        return finish_reason
 
     def _check_retry_dispatch_allowed(self, stream_attempt_id: int | None = None) -> None:
         if self._request_cancelled["value"] or self.agent._interrupt_requested:
@@ -3043,12 +3043,11 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
-            chunk_usage = stream_chunk_usage(self.agent, chunk)
+            chunk_usage = stream_chunk_usage(self.agent, getattr(chunk, "usage", None))
             if chunk_usage and (usage_obj is None or has_chat_usage_counts(chunk_usage)):
                 usage_obj = chunk_usage
             if not chunk.choices:
-                usage, finish_reason = self._choiceless_chunk(_diag, chunk, finish_reason)
-                usage_obj = usage if usage and (usage_obj is None or has_chat_usage_counts(usage)) else usage_obj  # {} never replaces counts
+                finish_reason = self._choiceless_chunk(_diag, chunk, finish_reason)
                 continue
 
             choice = chunk.choices[0]

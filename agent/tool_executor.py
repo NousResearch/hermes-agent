@@ -25,7 +25,7 @@ from typing import Any, Callable, Optional
 
 from agent.subagents.effect_fence import has_fence as has_effect_fence, refusal as fenced_refusal
 from agent.subagents.progress import delegate_spinner_label
-
+from agent.turn_usage import job_progress_for
 from agent.display import (
     KawaiiSpinner, _detect_tool_failure, build_tool_label as _build_tool_label,
     build_tool_preview as _build_tool_preview, get_cute_tool_message as _get_cute_tool_message_impl,
@@ -239,7 +239,7 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str, 
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
         return False
-    if persisted and (progress := getattr(agent, "_job_progress", None)) is not None:
+    if persisted and (progress := job_progress_for(agent)) is not None:
         progress.tool(messages)
     return persisted
 

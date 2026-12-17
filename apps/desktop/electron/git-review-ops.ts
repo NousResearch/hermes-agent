@@ -20,7 +20,7 @@ import {
   REPO_PROGRAM_GIT_CONFIG_UNSAFE,
   repoProgramEnv
 } from './git-repo-programs'
-import { resolveRequestedPathForIpc } from './hardening'
+import { resolveRequestedPathForIpc, sensitiveFileBlockReason } from './hardening'
 import { execGit, noConsoleGitEnv, simpleGitBinary, windowsGitHost } from './no-console-git'
 
 const COMMIT_CONTEXT_DIFF_MAX_CHARS = 120_000
@@ -540,7 +540,7 @@ const EMPTY_CONTEXT: ReviewContext = {
 
 function validContextPath(file: unknown): file is string {
   return typeof file === 'string' && file.length > 0 && !path.isAbsolute(file) && !file.includes('\0') &&
-    !file.split(path.sep).some(part => part === '..' || part.toLowerCase() === '.git')
+    !file.split(/[\\/]/).some(part => part === '..' || part.toLowerCase() === '.git')
 }
 
 // Unchanged lines `start..start+count-1` (1-based) of the blob the review diff
@@ -568,6 +568,9 @@ async function reviewContext(
 
   try {
     cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review context' })
+    if (sensitiveFileBlockReason(path.resolve(cwd, filePath))) {
+      return EMPTY_CONTEXT
+    }
   } catch {
     return EMPTY_CONTEXT
   }
@@ -586,7 +589,7 @@ async function reviewContext(
       : await committedContext(git, rev, filePath)
 
     if (!source) {
-      return EMPTY_CONTEXT
+      return { ...EMPTY_CONTEXT, stale: Boolean(expectHash) }
     }
     if (!source.bytes) {
       return { ...EMPTY_CONTEXT, tooLarge: true }
@@ -597,7 +600,7 @@ async function reviewContext(
 
     return contextLines(source.bytes, source.blob, start, count)
   } catch {
-    return EMPTY_CONTEXT
+    return { ...EMPTY_CONTEXT, stale: Boolean(expectHash) }
   }
 }
 
@@ -615,7 +618,7 @@ async function workingContext(git: ReturnType<typeof gitFor>, cwd: string, fileP
   const target = await fs.realpath(candidate)
   const relative = path.relative(root, target)
 
-  if (!validContextPath(relative)) {
+  if (!validContextPath(relative) || sensitiveFileBlockReason(target)) {
     return null
   }
   const stat = await fs.stat(target)
@@ -630,6 +633,10 @@ async function workingContext(git: ReturnType<typeof gitFor>, cwd: string, fileP
   const handle = await fs.open(target, 'r')
 
   try {
+    const opened = await handle.stat()
+    if (!opened.isFile() || opened.dev !== stat.dev || opened.ino !== stat.ino) {
+      return null
+    }
     const bytes = Buffer.alloc(stat.size + 1)
     const read = await handle.read(bytes, 0, bytes.length, 0)
 

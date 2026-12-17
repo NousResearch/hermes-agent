@@ -32,6 +32,13 @@ const lines = (from: number, to: number) =>
   new Map(Array.from({ length: to - from + 1 }, (_, i) => [from + i, `l${from + i}`]))
 
 describe('expandDiffContext', () => {
+  it('renders a large hunk without passing each row as a function argument', () => {
+    const diff = '@@ -0,0 +1,150000 @@\n' + '+x\n'.repeat(149999) + '+last'
+    const rendered = expandDiffContext(diff, new Map(), 150000)
+
+    expect(rendered.diff).toBe(diff)
+  })
+
   it('reports the omitted gaps before, between and after hunks', () => {
     expect(diffNewBlob(DIFF)).toBe('abcdef1')
     expect(expandDiffContext(DIFF, new Map(), 40).gaps).toEqual([

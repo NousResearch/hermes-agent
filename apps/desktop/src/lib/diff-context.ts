@@ -154,7 +154,9 @@ export function expandDiffContext(
   for (const hunk of hunks) {
     offset = hunk.oldAt - hunk.newAt
     fill(nextNew, hunk.newAt - 1, offset)
-    rows.push(...hunk.rows)
+    for (const row of hunk.rows) {
+      rows.push(row)
+    }
     nextNew = Math.max(nextNew, hunk.newAt + hunk.newCount)
     offset = hunk.oldAt + hunk.oldCount - (hunk.newAt + hunk.newCount)
   }
@@ -186,7 +188,10 @@ export function expandDiffContext(
     )
 
     for (const row of block) {
-      out.push(`${row.marker}${row.text}`, ...row.notes)
+      out.push(`${row.marker}${row.text}`)
+      for (const note of row.notes) {
+        out.push(note)
+      }
     }
 
     expectNew = Math.max(expectNew, first.newAt + newCount)

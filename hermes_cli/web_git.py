@@ -516,7 +516,7 @@ def review_context(
         blob, data, flags = _revision_context(cwd, rev, rel, expect)
     result = {**_CONTEXT_EMPTY, "hash": blob, **flags}
     if data is None:
-        return result
+        return {**result, "stale": True} if expect and not flags else result
     if b"\0" in data[:_BINARY_SNIFF_CHARS]:
         return {**result, "binary": True}
     lines = data.decode("utf-8", errors="replace").split("\n")

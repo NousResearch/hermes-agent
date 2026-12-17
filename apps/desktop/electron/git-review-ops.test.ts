@@ -103,6 +103,32 @@ function makeRepo() {
   return dir
 }
 
+test('review context refuses sensitive paths on every side and marks missing expected blobs stale', async () => {
+  const dir = makeRepo()
+  fs.writeFileSync(path.join(dir, '.env'), 'synthetic fixture')
+  fs.writeFileSync(path.join(dir, '.env.example'), 'template')
+  execFileSync('git', ['add', '-f', '.env', '.env.example'], { cwd: dir })
+  execFileSync('git', ['commit', '-qm', 'fixture'], { cwd: dir })
+
+  if (process.platform !== 'win32') {
+    fs.mkdirSync(path.join(dir, '.ssh'))
+    fs.writeFileSync(path.join(dir, '.ssh', 'config'), 'private fixture')
+    fs.symlinkSync('.ssh', path.join(dir, 'alias'))
+    const linked = await reviewContext(dir, 'alias/config', 'uncommitted', null, false, 1, 10, '', 'git')
+    assert.deepEqual(linked.lines, [])
+  }
+
+  for (const scope of ['branch', 'uncommitted', 'lastTurn']) {
+    for (const staged of [false, true]) {
+      const read = (file: string, hash = '') => reviewContext(dir, file, scope, null, staged, 1, 10, hash, 'git')
+
+      assert.deepEqual((await read('.env')).lines, [])
+      assert.deepEqual((await read('.env.example')).lines, ['template'])
+      assert.equal((await read('missing.txt', 'abcdef1')).stale, true)
+    }
+  }
+})
+
 test('review context follows the displayed Git side and refuses stale or oversized content', async () => {
   const dir = makeRepo()
   const file = path.join(dir, 'tracked.txt')

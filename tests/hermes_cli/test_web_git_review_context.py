@@ -36,6 +36,9 @@ def test_reveals_bounded_lines_and_refuses_a_changed_blob(tmp_path):
     (tmp_path / "f.py").write_text("changed\n", encoding="utf-8")
     stale = web_git.review_context(cwd, "f.py", "uncommitted", None, False, 1, 10, first["hash"][:7])
     assert stale["stale"] and stale["lines"] == []
+    for scope, staged in (("uncommitted", False), ("uncommitted", True), ("branch", False)):
+        missing = web_git.review_context(cwd, "missing", scope, None, staged, 1, 10, first["hash"])
+        assert missing["stale"] and not missing["lines"]
     # Branch scope reads HEAD, not the edited worktree.
     assert web_git.review_context(cwd, "f.py", "branch", None, False, 5, 1, None)["lines"] == ["line5"]
 

@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
+import { Harness, type HarnessHandle } from '@/app/session/hooks/use-prompt-actions/index-test-utils'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
@@ -22,6 +23,7 @@ import { $portalNoProjectPreviewSessions, setPortalNoProjectPreviewSessions } fr
 import { $profiles } from '@/store/profile'
 import {
   $activeSessionId,
+  $messagingSessions,
   $selectedStoredSessionId,
   $sessions,
   $sessionsLoading,
@@ -111,6 +113,7 @@ afterEach(() => {
   cleanup()
   setPortalPreferred(false)
   $sessions.set([])
+  $messagingSessions.set([])
   $unlistedSessionOwnerRows.set([])
   $sessionStates.set({})
   $activeSessionId.set(null)
@@ -122,6 +125,7 @@ afterEach(() => {
   $portalNoProjectPreviewSessions.set({})
   setSidebarOrdering('updated')
   deleteRuntimeSessionOwner('runtime')
+  deleteRuntimeSessionOwner('fifth')
 })
 
 function refresh(changes: string[]) {
@@ -306,6 +310,52 @@ it.each(['start', 'delta'])(
     expect(titles()).toEqual(['fifth', 'question'])
   }
 )
+
+it('raises a messaging chat on direct send but not on subsequent tool writes', async () => {
+  const [, , question, , older] = $sessions.get()
+  const chat = { ...older, source: 'telegram' }
+  $sessions.set([question])
+  $messagingSessions.set([chat])
+  $sessionStates.set({})
+  $selectedStoredSessionId.set(chat.id)
+  $activeSessionId.set(chat.id)
+  const { titles } = mount()
+  let prompt!: HarnessHandle
+  render(
+    <Harness
+      activeSessionId={chat.id}
+      onReady={handle => (prompt = handle)}
+      refreshSessions={async () => {}}
+      requestGateway={async () => ({}) as never}
+      storedSessionId={chat.id}
+    />
+  )
+  expect(titles()).toEqual(['question', 'fifth'])
+  expect(await prompt.submitText('continue here')).toBe(true)
+  expect(prompt.state().busy).toBe(true)
+  act(() => $sessionStates.set({ fifth: prompt.state() }))
+  expect.soft(titles()).toEqual(['fifth', 'question'])
+
+  const frame = { session_id: chat.id, authority_epoch: 2, execution_generation: 1, admission_id: 'direct' }
+  prompt.handleEvent({ ...frame, type: 'message.start', payload: { turn_id: 'direct' } })
+  expect(prompt.state().turnLive).toBe(true)
+  act(() => $sessionStates.set({ fifth: prompt.state() }))
+  const persist = async (last_active: number, tool_call_count: number) => {
+    vi.mocked(getSession).mockResolvedValueOnce({ ...chat, last_active, tool_call_count, message_count: 3 })
+    await act(async () => {
+      expect((await refresh([chat.id])).fallbackToFullRefresh).toBe(false)
+    })
+    expect($messagingSessions.get()[0]).toMatchObject({ last_active, tool_call_count })
+  }
+  await persist(now + 1, 0)
+  expect.soft(titles()).toEqual(['fifth', 'question'])
+  act(() => touchSessionActivity('question', { at: now + 60 }))
+  await persist(now + 90, 1)
+  expect(titles()).toEqual(['question', 'fifth'])
+  prompt.handleEvent({ ...frame, type: 'message.complete', payload: { text: 'done' } })
+  act(() => $sessionStates.set({ fifth: prompt.state() }))
+  expect(titles()).toEqual(['fifth', 'question'])
+})
 
 it('ranks the first persisted send by the listed row, not the unlisted tab creation time', () => {
   const stub = makeSessionInfo({ id: 'tab', title: 'Draft', started_at: now - 120, last_active: now - 120 })

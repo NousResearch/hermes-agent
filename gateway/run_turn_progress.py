@@ -428,21 +428,32 @@ class GatewayTurnProgressMixin:
         # dynamically so the state is visible where it lives.
         publication_suppressed: bool = False
         anonymous_seq: int = 0
+        turn_status: Optional[str] = None
 
         @staticmethod
         def _compact(value: Any, limit: int = 120) -> str:
             text = re.sub(r"\s+", " ", str(value or "")).strip()
             return text if len(text) <= limit else text[: limit - 3].rstrip() + "..."
 
-        def visible_tasks(self) -> list[dict[str, str]]:
+        def _tool_tasks(self) -> list[dict[str, str]]:
             return [self.tasks[task_id] for task_id in self.task_order[-8:]]
+
+        def visible_tasks(self) -> list[dict[str, str]]:
+            # The response row belongs to the card only. Keep it out of tool
+            # correlation and text fallback, and within the eight-row window.
+            tools = self._tool_tasks()
+            if not self.turn_status:
+                return tools
+            response = {"id": "hermes-turn", "title": t("gateway.progress.task_response"),
+                        "status": self.turn_status}
+            return [response, *tools[-7:]]
 
         def fallback_text(self) -> str:
             labels = {"in_progress": t("gateway.progress.task_status_running"),
                       "complete": t("gateway.progress.task_status_complete"),
                       "error": t("gateway.progress.task_status_error")}
             lines = [t("gateway.progress.task_line", title=task["title"], status=labels.get(task["status"], task["status"]))
-                     for task in self.visible_tasks()]
+                     for task in self._tool_tasks()]
             return t("gateway.progress.task_card_title") + "\n" + "\n".join(lines)
 
         def _upsert(self, call_id: str, title: str) -> dict[str, str]:
@@ -501,7 +512,8 @@ class GatewayTurnProgressMixin:
 
     async def _task_card_publish(self, st) -> None:
         ctx = self._ctx
-        if not st.tasks:
+        tasks = st.visible_tasks()
+        if not tasks:
             return
         if st.publication_suppressed:
             # Publication was suppressed earlier in the turn (egress refusal or a chat
@@ -520,7 +532,7 @@ class GatewayTurnProgressMixin:
                 return
         if not st.native_failed:
             result = await st.adapter.send_native_task_card_progress(
-                chat_id=ctx.source.chat_id, tasks=st.visible_tasks(), title=t("gateway.progress.task_card_title"),
+                chat_id=ctx.source.chat_id, tasks=tasks, title=t("gateway.progress.task_card_title"),
                 reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata, fallback_text=st.fallback_text(),
             )
             if getattr(result, "success", False):
@@ -557,7 +569,8 @@ class GatewayTurnProgressMixin:
                     "to an editable text update: %s", getattr(result, "error", "unknown error"),
                 )
         # Once the native rail fails, every later lifecycle event edits the same fallback message.
-        await self._task_card_send_or_edit_fallback(st)
+        if st.tasks:
+            await self._task_card_send_or_edit_fallback(st)
 
     def _task_card_uncardable_destination(self, st, reason: str = "no thread anchor") -> None:
         """The chat cannot host a card (flat DM: no thread anchor) — a property of the destination,
@@ -589,6 +602,39 @@ class GatewayTurnProgressMixin:
             logger.debug("Slack native progress queue drain failed", exc_info=True)
         return changed
 
+    async def _task_card_open_turn(self, ctx: TurnContext, st: _TaskCardState) -> None:
+        if (getattr(st.adapter, "native_task_card_on_turn_start", False) is not True
+                or ctx.mute_notification_reply or ctx.reply_expected is False
+                or ctx.result_holder[0] is not None or not ctx._run_still_current() or self._agent_interrupted()):
+            return
+        st.turn_status = "in_progress"
+        # Normal cleanup cancels the sender. A fast answer can race startStream:
+        # let the adapter record the stream ID so stopStream can still close it.
+        opening = asyncio.create_task(self._task_card_publish(st))
+        try:
+            await asyncio.shield(opening)
+        except asyncio.CancelledError:
+            try:
+                await asyncio.wait_for(opening, timeout=2)
+            except TimeoutError:
+                st.turn_status = None
+                logger.debug("Task card opening timed out during cleanup", exc_info=True)
+            raise
+
+    async def _task_card_finish(self, ctx: TurnContext, st: _TaskCardState) -> None:
+        changed = self._task_card_drain(st)
+        if not ctx._run_still_current():
+            return
+        interrupted = self._agent_interrupted()
+        if st.turn_status and not st.native_failed and not st.publication_suppressed:
+            result = ctx.result_holder[0]
+            completed = (isinstance(result, dict) and result.get("completed") is not False
+                         and not result.get("failed") and not result.get("interrupted") and not interrupted)
+            st.turn_status = "complete" if completed else "error"
+            await self._task_card_publish(st)
+        elif changed and not interrupted:
+            await self._task_card_publish(st)
+
     async def _send_native_task_card_progress(self, adapter) -> None:
         """Drain progress into native cards; supported destinations retain editable fallback.
         Unsupported destinations and egress refusals suppress publication, never finalization.
@@ -598,6 +644,7 @@ class GatewayTurnProgressMixin:
         ctx = self._ctx
         st = self._TaskCardState(adapter)
         try:
+            await self._task_card_open_turn(ctx, st)
             while ctx._run_still_current():
                 try:
                     raw = ctx.progress_queue.get_nowait()
@@ -607,8 +654,7 @@ class GatewayTurnProgressMixin:
                 if not self._agent_interrupted() and st.apply_event(raw):
                     await self._task_card_publish(st)
         except asyncio.CancelledError:
-            if self._task_card_drain(st) and ctx._run_still_current() and not self._agent_interrupted():
-                await self._task_card_publish(st)
+            await self._task_card_finish(ctx, st)
         finally:
             if hasattr(adapter, "stop_native_task_card_progress"):
                 # Best-effort on the turn-cleanup path: an escaping transport exception would skip

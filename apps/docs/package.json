@@ -19,7 +19,7 @@
     "@mermaid-js/layout-elk": "0.1.9",
     "@modelcontextprotocol/server": "2.4.0",
     "@vercel/microfrontends": "2.4.2",
-    "algoliasearch": "5.60.0",
+    "algoliasearch": "5.65.1",
     "clsx": "2.1.1",
     "fumadocs-core": "16.17.2",
     "fumadocs-mdx": "15.4.7",

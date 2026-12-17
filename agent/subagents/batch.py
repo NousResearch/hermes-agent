@@ -454,8 +454,8 @@ _BACKGROUND_NOTES = {
         "one early."
     ),
     "queued": (
-        "At most {limit} of these run at once; the rest wait and start in task order as slots free. Results keep "
-        "task order."
+        "At most {limit} of these run at once; the rest wait for a free slot. Start order is not guaranteed (tasks "
+        "of different groups can start out of task order); each unit's results are listed in task order."
     ),
     "live_transcripts_hint": (
         "Each subagent streams a human-readable transcript of its operations to the file listed above (append-only, "

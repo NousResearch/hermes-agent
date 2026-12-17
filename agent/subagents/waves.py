@@ -3,8 +3,10 @@
 A call may list more tasks than ``delegation.max_concurrent_children`` when ``delegation.max_tasks_per_call`` allows
 it. Every child is built up front, but it only starts once the call has a free slot, so at most
 ``max_concurrent_children`` of the call's children run at once, across every completion unit the call was split into
-(units run on their own executors, so the bound has to live here, not in an executor). Waiting children are granted
-slots lowest waiting index first. Worker scheduling can reorder requests; only result order is guaranteed. A slot is
+(units run on their own executors, so the bound has to live here, not in an executor). A free slot goes to the lowest
+index among the children already waiting for one; units start their workers one after another and threads race to
+arrive, so launch order is not list order (interleaved groups can start as 0, 2, 1, ...). Only result order is
+guaranteed: each unit sorts its entries by task index. A slot is
 freed when the child's worker has really exited (a timed-out child reports at once but keeps its slot while its
 abandoned worker unwinds and tears down). If every slot stays wedged, cancel queued work rather than oversubscribe.
 

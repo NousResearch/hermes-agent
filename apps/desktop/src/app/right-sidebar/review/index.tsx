@@ -81,6 +81,7 @@ export function ReviewPane() {
   const diffSize = useReviewDiffSize()
   const selectedFile = files.find(file => file.path === selectedPath)
   const hasFiles = files.length > 0
+  const canEditFiles = hasFiles && isUncommitted
   // A repo (or a load that may reveal one) gets the header + scope chrome.
   const showChrome = loading || isRepo
   // `{ path: null }` → revert all; `{ path: '…' }` → revert one file.
@@ -123,7 +124,7 @@ export function ReviewPane() {
             <Button
               aria-label={c.stageAll}
               className={ACTION_BTN}
-              disabled={!hasFiles || !isUncommitted}
+              disabled={!canEditFiles}
               onClick={() => void stageReviewFile(null).catch(err => notifyError(err, c.stageAll))}
               size="icon-xs"
               variant="ghost"
@@ -135,7 +136,7 @@ export function ReviewPane() {
             <Button
               aria-label={c.revertAll}
               className={ACTION_BTN}
-              disabled={!hasFiles || !isUncommitted}
+              disabled={!canEditFiles}
               onClick={() => requestRevert(null)}
               size="icon-xs"
               variant="ghost"

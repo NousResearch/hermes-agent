@@ -199,8 +199,20 @@ class SubdirectoryHintTracker:
         self._home_is_working_dir = False
         # Fresh anchor, fresh bookkeeping: the new project's directories get their
         # own first-visit hints (startup never loaded context files for it).
+        self.reset_delivered()
+
+    def reset_delivered(self) -> None:
+        """Forget every hint delivered so far; only the working dir stays pre-marked.
+
+        Hints ride in tool results, which a compaction boundary summarises away, so the next
+        visit to each directory must deliver its hint again. The working dir's own hint file
+        is part of the system prompt, which the boundary rebuilds.
+        """
+        from tools.context import host_feature_enabled
         self._loaded_dirs = {self.working_dir}
         self._loaded_digests = set()
+        if not host_feature_enabled("subdirectory_hints"):
+            return
         found = _first_hint_file(self.working_dir)
         if found and found[1]:
             self._loaded_digests.add(_digest(found[1]))

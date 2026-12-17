@@ -126,7 +126,7 @@ import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway
 
 import * as cloudPrimary from './cloud-primary'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
-import { createActiveReconnectTracker, executeGatewayReconnect } from './gateway-manual-reconnect'
+import { executeGatewayReconnect } from './gateway-manual-reconnect'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { redialMovedProfile } from './redial-moved-profile'
@@ -510,8 +510,6 @@ export function useGatewayBoot({
       probe: () => probeGatewayLiveness(gateway)
     })
 
-    const activeReconnect = createActiveReconnectTracker()
-
     const attemptReconnect = async (
       manual?: { profile: string; activationEpoch: number },
       source: ReconnectAttemptSource = 'backoff'
@@ -527,7 +525,6 @@ export function useGatewayBoot({
       const dialedRow = cloudPrimary.cloudPrimaryRowId()
       const answeredRow = () => (wakeRecovery.isRouteCurrent(attempt) ? dialedRow : null)
       let refreshRevision: number | null = null
-      const releaseReconnect = activeReconnect.begin(attempt.id)
 
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
@@ -664,7 +661,6 @@ export function useGatewayBoot({
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
-        releaseReconnect()
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
         const retryAction = cloudPrimary.retryUnlessWaitingOnUser(
           wakeRecovery.finishReconnectAttempt(attempt),
@@ -1435,7 +1431,21 @@ export function useGatewayBoot({
           resetBootstrap: desktop.resetBootstrap,
           resetPrimaryReauth: primaryReauth.clear,
           resetReconnectBackoff,
-          waitForActiveReconnect: () => activeReconnect.wait(),
+          waitForActiveReconnect: async () => {
+            const dial = wakeRecovery.awaitActiveDial()
+
+            if (!dial) {
+              throw new Error('No active gateway reconnect dial')
+            }
+
+            const outcome = await dial
+
+            if (!outcome.connected) {
+              throw outcome.reauthError instanceof Error
+                ? outcome.reauthError
+                : new Error('Hermes gateway is not connected')
+            }
+          },
           wakeRecovery
         },
         options

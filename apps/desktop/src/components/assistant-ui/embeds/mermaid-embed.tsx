@@ -9,9 +9,9 @@ import { useEffect, useState } from 'react'
 import { Zoomable } from '@/components/ui/zoomable'
 import { onThemeRepaint } from '@/hooks/use-theme-epoch'
 import { copySvgAsPng } from '@/lib/svg-image'
-import { cn } from '@/lib/utils'
 
 import { createMermaidRenderCache, createRetryableLoader, nextPaint } from './mermaid-render-cache'
+import { SourcePreview } from './source-preview'
 import type { RichFenceProps } from './types'
 
 // Pele (obsidianmd/pele) draws Mermaid syntax as plain SVG. Its lazy entry
@@ -160,19 +160,6 @@ const renderCache = createMermaidRenderCache<DiagramTheme>({
   // requestIdleCallback is inert in jsdom).
   defer: nextPaint
 })
-
-function SourcePreview({ code, muted }: { code: string; muted?: boolean }) {
-  return (
-    <pre
-      className={cn(
-        'overflow-auto p-3 font-mono text-[0.7rem] leading-relaxed whitespace-pre-wrap wrap-anywhere',
-        muted ? 'text-muted-foreground/70' : 'text-foreground/90'
-      )}
-    >
-      {code}
-    </pre>
-  )
-}
 
 function svgAccessibleText(svg: string): string {
   // Pele writes accTitle/accDescr (or a diagram title) as the root's own

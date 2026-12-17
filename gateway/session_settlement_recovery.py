@@ -118,7 +118,7 @@ def completion_payload(row, settled, response, captured):
         complete['usage'] = tui_usage(captured['session_usage'])
     if isinstance(captured_result.get('persisted_turn'), dict):
         complete['persisted_turn'] = {**captured_result['persisted_turn'],
-                                      'submission_id': row['request_id']}
+                                      'submission_id': (row.get('submission_ids') or [row['request_id']])[0]}
     return complete
 
 
@@ -206,20 +206,22 @@ def commit_and_publish(authority, live, ref, row, response, outcome, captured, s
     # ``live`` is the drain's own entry: a delete committing on the loop after this write may
     # already have dropped it from ``authority.sessions``.
     with live.event_stream.lock:
-        live.settling[admission_id] = row
+        live.settling.update((r['admission_id'], r) for r in (row, *row.get('batch_rows', ())))
     transfers = _transfers(authority, live, row)
     try:
         settlement['settled'], settlement['response'] = finish_result(
             authority_persistence(authority), epoch=authority.epoch, row=row, response=response, outcome=outcome,
             result=captured, prepared=prepared, transfers=transfers)
         with live.event_stream.lock:
-            live.settling.pop(admission_id, None)
-            live.shown.pop(admission_id, None)  # the committed row answers its readers from here on
+            for member in (admission_id, *row.get('batch_ids', ())):
+                live.settling.pop(member, None)
+                live.shown.pop(member, None)  # the committed rows answer readers from here on
             if not settlement.get('shown'):  # a full disk already ended the turn for its viewers
                 _publish_completion(authority, live, ref, row, settlement['settled'], settlement['response'], captured)
     finally:
         with live.event_stream.lock:
-            live.settling.pop(admission_id, None)
+            for member in (admission_id, *row.get('batch_ids', ())):
+                live.settling.pop(member, None)
 
 
 # Pauses between settlement attempts after a transient storage error (held writer past its
@@ -310,7 +312,8 @@ async def _settle_when_space_returns(authority, live, ref, row, response, outcom
         _publish_completion(authority, live, ref, row, {'outcome': shown_outcome}, response,
                             captured, unsaved=notice)
         settlement['shown'] = True
-        live.shown[row['admission_id']] = ({**row, 'status': 'terminal', 'outcome': shown_outcome}, shown)
+        for member in (row, *row.get('batch_rows', ())):
+            live.shown[member['admission_id']] = ({**member, 'status': 'terminal', 'outcome': shown_outcome}, shown)
     if authority.sessions.get(ref.session_id) is live:
         authority._publish_pending(ref)  # attached viewers stop listing it as running
     # Its viewers were shown this end: any storage error now (a held writer, the disk still full)
@@ -368,7 +371,8 @@ async def settle_and_deliver(authority, live, ref, row, response, outcome):
             logger.exception(
                 'Settlement or publication of admission %s failed', admission_id)
             with live.event_stream.lock:
-                live.shown.pop(admission_id, None)  # its recovery decides what readers see now
+                for member in (admission_id, *row.get('batch_ids', ())):
+                    live.shown.pop(member, None)  # recovery decides what readers see now
             if settled is None:
                 kept = authority.pending_results.setdefault(admission_id, {
                     'result': {'final_response': response, 'failed': outcome == 'failed'}, 'usage': {}})

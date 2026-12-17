@@ -8,8 +8,8 @@ collects text chunks, and returns the minimal OpenAI-client shape.
 Subclasses customise the launch defaults and vendor quirks through class attributes
 (``default_command``, ``default_args``, ``command_env_vars``, ``args_env_var``,
 ``marker_base_url``, ``placeholder_model``, ``label``, ``missing_command_hint``,
-``unsupported_transport_hint``) and two hooks (:meth:`ACPClient.model_entry_disabled`,
-:meth:`ACPClient.early_exit_error`).
+``unsupported_transport_hint``) and three hooks (:meth:`ACPClient.model_entry_disabled`,
+:meth:`ACPClient.early_exit_error`, :meth:`ACPClient.permission_response`).
 """
 
 from __future__ import annotations
@@ -374,6 +374,17 @@ class ACPClient:
         """
         return os.getenv(self.mode_env_var, "").strip() if self.mode_env_var else None
 
+    def permission_response(self, params: dict[str, Any]) -> dict[str, Any] | None:
+        """ACP permission outcome for an agent's ``session/request_permission``, or None to cancel.
+
+        Return an ACP ``RequestPermissionOutcome`` such as ``{"outcome": "selected",
+        "optionId": "<offered id>"}`` or ``{"outcome": "cancelled"}``. ``params`` is the raw
+        request (``toolCall``, ``options``, ...). The default cancels every request: Hermes
+        has no human approval channel on this path, so subclasses must opt in explicitly.
+        Raising or returning an invalid outcome also cancels (fail closed).
+        """
+        return None
+
     def _resolve_command(self) -> str:
         return next((v for name in self.command_env_vars if (v := os.getenv(name, "").strip())), "") or self.default_command
 
@@ -642,7 +653,20 @@ class ACPClient:
             return True
         message_id = msg.get("id")
         if method == "session/request_permission":
-            response = _jsonrpc_result(message_id, {"outcome": {"outcome": "cancelled"}})
+            params = msg.get("params")
+            outcome = None
+            try:
+                outcome = self.permission_response(params if isinstance(params, dict) else {})
+            except Exception as exc:
+                logger.warning("%s permission_response failed; cancelling permission request: %s", self.label, exc)
+            valid = (
+                isinstance(outcome, dict)
+                and outcome.get("outcome") in ("selected", "cancelled")
+                and (outcome.get("outcome") != "selected" or isinstance(outcome.get("optionId"), str) and outcome["optionId"])
+            )
+            if not valid:
+                outcome = {"outcome": "cancelled"}
+            response = _jsonrpc_result(message_id, {"outcome": outcome})
         elif method in _FS_HANDLERS:
             if not allow_file_requests:
                 response = _jsonrpc_error(message_id, -32601, "File access is unavailable during model discovery.")

@@ -1178,7 +1178,9 @@ fn validate_unnamespaced_mcp_tool_name(name: &str) -> HermesResult<()> {
     // Reject both direct builtin names and canonical upstream aliases such as
     // `patch`, `Patch`, or `EXECUTE_CODE` so an MCP server cannot shadow a
     // builtin through its alias. The alias lookup is case-insensitive because
-    // `CANONICAL_TOOL_ALIASES` keys are lowercase.
+    // `CANONICAL_TOOL_ALIASES` keys are lowercase. The deferred discovery
+    // meta-tools are rejected the same way so they can never be shadowed by a
+    // remote server.
     let lowercased = name.to_ascii_lowercase();
     if RESERVED_BUILTIN_TOOL_NAMES
         .iter()
@@ -1187,6 +1189,8 @@ fn validate_unnamespaced_mcp_tool_name(name: &str) -> HermesResult<()> {
         || RESERVED_BUILTIN_TOOL_NAMES.iter().any(|reserved| {
             reserved.eq_ignore_ascii_case(crate::registry::canonical_tool_name(&lowercased))
         })
+        || lowercased == crate::deferred::TOOL_SEARCH_NAME
+        || lowercased == crate::deferred::TOOL_CALL_NAME
     {
         return Err(HermesError::Validation(format!(
             "MCP tool name '{name}' conflicts with a reserved built-in tool"
@@ -2373,6 +2377,8 @@ mod tests {
             "cronjob_manage",
             "skills_list",
             "skill_manage",
+            "tool_search",
+            "TOOL_CALL",
             "bad name",
             "bad\nname",
             "bad\x1bname",

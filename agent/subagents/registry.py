@@ -303,6 +303,9 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
     live = {e["subagent_id"] for e in entries}
     entries += [w for w in waiting_entries(parent_agent) if w["subagent_id"] not in live]
     payload: dict[str, Any] = {"action": "list", "count": len(entries), "subagents": entries}
+    from agent.subagents.peer_wake import peer_wake_receipts
+    if receipts := peer_wake_receipts(parent_agent):  # drained peer asks: woken, steered or refused (and why)
+        payload["peer_wake_receipts"] = receipts
     if not entries:
         payload["note"] = (
             "No live subagents right now. Children that already finished "

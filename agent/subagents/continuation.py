@@ -118,12 +118,13 @@ def _durable_spec(sid: str, record: dict[str, Any], parent_agent: Any) -> tuple[
     return {**record, "route": routes[0], "endpoint": tuple(record.get("endpoint") or ()) or None}, None
 
 
-def _claim(sid: str, parent_agent: Any, auto: bool = False,
+def _claim(sid: str, parent_agent: Any, auto: bool = False, only: Optional[str] = None,
            ) -> tuple[Optional[dict[str, Any]], Optional[dict[str, Any]], Optional[str]]:
     """``(spec, durable_record, error)``: the in-process record while it is retained, else the durable one. The
     durable claim is the single gate for both: a refusal there refuses the continue even when this caller holds the
     in-process spec (a second continue that fell through to the row, or one from another process, owns it). *auto*:
-    the scheduler already claimed the row (``auto_resume._claim``); this takes that claim over."""
+    the scheduler already claimed the row (``auto_resume._claim``); this takes that claim over. *only* (a peer
+    wake): the durable row must exist and be claimed from exactly that state (``resumable.claim``)."""
     from agent.subagents.resumable import claim as claim_durable
     spec, err = _claim_resume(sid, parent_agent)
     if spec is None and err != _NOT_FOUND.format(sid=sid):
@@ -134,7 +135,10 @@ def _claim(sid: str, parent_agent: Any, auto: bool = False,
         record = take_claim(_db_path_for(parent_agent), sid)
         durable_err = None if record is not None else CANCELLED
     else:
-        record, durable_err = claim_durable(parent_agent, sid)
+        # The owner's own continue keeps its two-argument claim; only a peer wake narrows the accepted state.
+        record, durable_err = claim_durable(parent_agent, sid, only=only) if only else claim_durable(parent_agent, sid)
+        if only is not None and record is None and durable_err is None:  # no durable row: nothing proves `only`
+            durable_err = _NOT_FOUND.format(sid=sid)
     if durable_err:  # the durable row is the one gate: another continue holds it (here or in another process)
         if spec is not None:
             _release_resume(sid, spec)
@@ -230,12 +234,13 @@ def _start(
 
 
 def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent_agent: Any, *, background: bool,
-                      auto: bool = False, peer_hops: int = 0) -> str:
+                      auto: bool = False, peer_hops: int = 0, only: Optional[str] = None) -> str:
     """delegate_task(action='continue'): validate ownership and finished state, then run ``message`` as the
     child's next turn. Returns the usual dispatch handle (new delegation_id, same subagent_id) or, where the
     session joins children inline, the joined result. ``auto``: the ``delegation.auto_resume`` scheduler's
     continue (``auto_resume``), the same claim and dispatch on a stand-in for the parent. ``peer_hops``: a peer
-    wake (``peer_wake``) run as this owner; the continued child carries it so its own peer asks stay capped."""
+    wake (``peer_wake``) run as this owner; the continued child carries it so its own peer asks stay capped.
+    ``only``: the durable state the claim must take the row from (a peer wake passes ``completed``)."""
     sid, text = (subagent_id or "").strip(), (message or "").strip()
     if not sid or not text:
         return tool_error("action='continue' requires subagent_id (a finished child of yours) and a non-empty "
@@ -243,7 +248,7 @@ def continue_subagent(subagent_id: Optional[str], message: Optional[str], parent
     refusal = _refusal(parent_agent)
     if refusal:
         return tool_error(refusal)
-    spec, record, err = _claim(sid, parent_agent, auto)
+    spec, record, err = _claim(sid, parent_agent, auto, only)
     if spec is None:
         return tool_error(err or _NOT_FOUND.format(sid=sid))
     try:

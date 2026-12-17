@@ -13,6 +13,12 @@ route checks are exactly the owner's continue. Bounds:
 - budget: at most ``delegation.peer_wake.max_wakes_per_target`` peer wakes per target per owner;
 - closed targets: only a child whose durable record says it finished NORMALLY (``completed``) and has not expired
   can be woken. Stopped, dismissed, superseded or expired children stay closed; only their owner may continue them.
+  The early checks are advisory; the authority is the durable claim itself (``resumable.claim(only='completed')``),
+  one guarded UPDATE, so a stop or owner continue that lands between a check and the claim still refuses.
+
+Every queued ask carries a ``receipt_id``. When the inbox drains, each asker still running is steered the outcome
+(woken, steered or refused, with the reason), and the owner's ``delegate_task(action='list')`` shows the last
+receipts under ``peer_wake_receipts``, so an ask that already returned ``queued`` is never refused silently.
 """
 
 from __future__ import annotations
@@ -21,7 +27,9 @@ import contextvars
 import json
 import logging
 import threading
+import uuid
 import weakref
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
@@ -30,6 +38,7 @@ from tools.registry import tool_error
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
 _DEFAULTS = {"coalesce_seconds": 2.0, "max_hops": 1, "max_wakes_per_target": 3}
+_RECEIPTS_KEPT = 20
 
 
 @dataclass
@@ -37,6 +46,7 @@ class _Inbox:
     questions: list[tuple[str, str]] = field(default_factory=list)  # (asker subagent_id, question)
     hops: int = 1  # hop count the woken run carries
     timer: Optional[threading.Timer] = None
+    receipt_id: str = field(default_factory=lambda: "pw_" + uuid.uuid4().hex[:10])
 
 
 @dataclass
@@ -44,6 +54,7 @@ class _OwnerState:
     edges: set[tuple[str, str]] = field(default_factory=set)
     inboxes: dict[str, _Inbox] = field(default_factory=dict)
     wakes: dict[str, int] = field(default_factory=dict)
+    receipts: deque = field(default_factory=lambda: deque(maxlen=_RECEIPTS_KEPT))
 
 
 _lock = threading.Lock()
@@ -152,9 +163,10 @@ def request_peer_wake(requester: Any, target_sid: Optional[str], message: Option
             inbox.timer.daemon = True
             inbox.timer.start()
     return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "queued",
-                       "coalesced_with": queued_with,
+                       "coalesced_with": queued_with, "receipt_id": inbox.receipt_id,
                        "note": "Your owner runs one follow-up for all queued questions; the answer reaches your "
-                               "owner as a normal completion."})
+                               "owner as a normal completion. If you are still running when it starts or is "
+                               "refused, you are told; your owner also sees it under peer_wake_receipts."})
 
 
 def handle_peer_action(action: str, subagent_id: Optional[str], message: Optional[str], agent: Any) -> str:
@@ -174,8 +186,30 @@ def handle_peer_action(action: str, subagent_id: Optional[str], message: Optiona
                        "requesters": requesters})
 
 
+def peer_wake_receipts(owner: Any) -> list[dict[str, Any]]:
+    """The owner's most recent drained peer asks, oldest first (``delegate_task(action='list')``)."""
+    with _lock:
+        st = _owners.get(owner)
+        return [dict(r) for r in st.receipts] if st is not None else []
+
+
+def _deliver_receipt(owner: Any, target_sid: str, inbox: _Inbox, status: str, detail: dict[str, Any]) -> None:
+    """Record the drain outcome for the owner and steer it into every asker still running."""
+    from agent.subagents.registry import steer_subagent
+    askers = list(dict.fromkeys(a for a, _ in inbox.questions))
+    receipt = {"receipt_id": inbox.receipt_id, "subagent_id": target_sid, "status": status, "askers": askers, **detail}
+    told = [a for a in askers if steer_subagent(a, f"Peer ask receipt {inbox.receipt_id} for subagent {target_sid}: "
+                                                    + json.dumps({"status": status, **detail}))]
+    receipt["askers_told"] = told
+    st = _state(owner)
+    with _lock:
+        st.receipts.append(receipt)
+    logger.info("peer wake receipt %s", json.dumps(receipt)[:300])
+
+
 def flush_peer_wake(owner: Any, target_sid: str) -> Optional[str]:
-    """Drain *target_sid*'s inbox into one owner continue (or a steer, if it is running). The tool result, or None."""
+    """Drain *target_sid*'s inbox into one owner continue (or a steer, if it is running). The tool result, or None.
+    Every outcome is a receipt (``_deliver_receipt``): askers already returned ``queued`` and learn it here."""
     from agent.subagents.continuation import continue_subagent
     from agent.subagents.registry import steer_subagent
     st = _state(owner)
@@ -188,10 +222,18 @@ def flush_peer_wake(owner: Any, target_sid: str) -> Optional[str]:
         st.wakes[target_sid] = st.wakes.get(target_sid, 0) + 1
     text = _labelled(inbox.questions)
     if steer_subagent(target_sid, text):
+        _deliver_receipt(owner, target_sid, inbox, "steered", {})
         return json.dumps({"action": "ask_peer", "subagent_id": target_sid, "status": "steered"})
-    if refusal := _closed(target_sid, owner):  # stopped or expired while the requests waited
-        logger.info("peer wake of %s dropped: %s", target_sid, refusal)
-        return tool_error(refusal)
-    result = continue_subagent(target_sid, text, owner, background=True, peer_hops=inbox.hops)
-    logger.info("peer wake of %s for %d question(s): %s", target_sid, len(inbox.questions), result[:200])
+    refusal = _closed(target_sid, owner)  # stopped or expired while the requests waited (advisory: the claim decides)
+    result = tool_error(refusal) if refusal else continue_subagent(
+        target_sid, text, owner, background=True, peer_hops=inbox.hops, only="completed")
+    try:
+        parsed = json.loads(result)
+    except (TypeError, ValueError):
+        parsed = {}
+    if not isinstance(parsed, dict) or parsed.get("error"):
+        reason = parsed.get("error") if isinstance(parsed, dict) else str(result)[:300]
+        _deliver_receipt(owner, target_sid, inbox, "refused", {"reason": reason})
+    else:
+        _deliver_receipt(owner, target_sid, inbox, "woken", {"delegation_id": parsed.get("delegation_id")})
     return result

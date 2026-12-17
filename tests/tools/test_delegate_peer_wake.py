@@ -20,26 +20,34 @@ from tests.waiting import wait_until
 
 
 class _PeerModel(_ScriptedModel):
-    """Children whose goal starts with ``ask:<n>`` wait for ``go`` and then ask the reviewer question ``n``;
-    a goal ``stoppable`` waits for ``go`` and reports interrupted once its owner stopped it."""
+    """Children whose goal holds ``ask:<n>`` wait for ``go`` and then ask the reviewer question ``n`` (with ``hold``
+    they then keep running until ``release``); a turn ``stoppable`` waits for ``stop_go`` and reports interrupted
+    once its owner stopped it."""
 
     def __init__(self):
         super().__init__()
-        self.go, self.target, self.asks = threading.Event(), None, []
+        self.go, self.stop_go, self.release = threading.Event(), threading.Event(), threading.Event()
+        self.target, self.asks, self.children = None, [], []
 
     def __call__(self, **kw):
         child = super().__call__(**kw)
+        self.children.append(child)
         inner = child.run_conversation.side_effect
 
         def run_conversation(user_message, conversation_history=None, **rest):
             from agent.subagents.spawn import delegate_task
-            if "ask:" in user_message or "stoppable" in user_message:
-                assert self.go.wait(10)
             if "ask:" in user_message:
-                question = "question " + user_message.rsplit("ask:", 1)[1].strip()
+                assert self.go.wait(10)
+            if "stoppable" in user_message:
+                assert self.stop_go.wait(10)
+            if "ask:" in user_message:
+                question = "question " + user_message.rsplit("ask:", 1)[1].split()[0]
                 self.asks.append(json.loads(delegate_task(action="ask_peer", subagent_id=self.target,
                                                           message=question, parent_agent=child)))
+                if "hold" in user_message:
+                    assert self.release.wait(15)
             if "stoppable" in user_message and getattr(child, "_delegate_stop_requested", False) is True:
+                inner(user_message, conversation_history, **rest)  # its partial turn is saved, as a real child's is
                 return {"final_response": "", "interrupted": True, "completed": False, "api_calls": 1}
             return inner(user_message, conversation_history, **rest)
 
@@ -106,9 +114,8 @@ def test_a_stopped_or_expired_reviewer_stays_closed(closed):
             wait_until(lambda: reviewer in _active_subagents, what="the reviewer running")
             stopped = json.loads(delegate_task(action="stop", subagent_id=reviewer, parent_agent=parent))
             assert stopped.get("status") == "interrupt_requested", stopped
-            model.go.set()
+            model.stop_go.set()
             _completion(first)
-            model.go.clear()
         else:
             (reviewer,), first = _dispatch(parent, "review the parser")
             _completion(first)
@@ -123,3 +130,70 @@ def test_a_stopped_or_expired_reviewer_stays_closed(closed):
                for x in model.asks), model.asks
     reviewer_turns = [t for t in model.turns[turns_before:] if "question" in t["message"]]
     assert reviewer_turns == []
+
+
+def test_a_stop_landing_while_asks_wait_refuses_the_wake_and_tells_every_asker():
+    """The owner continues and stops the reviewer after both asks were queued: the drain wakes nothing, each asker
+    still running is steered the refusal, and the owner's list carries the receipt."""
+    from agent.subagents.continuation import continue_subagent
+    from agent.subagents.registry import _active_subagents
+    from agent.subagents.spawn import delegate_task
+    from hermes_constants import get_hermes_home
+    _config(get_hermes_home(), coalesce_seconds=3.0)
+    model, parent = _PeerModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        (reviewer,), first = _dispatch(parent, "review the parser")
+        _completion(first)
+        model.target = reviewer
+        (a, b), deleg = _dispatch(parent, "peer ask:1 hold", "peer ask:2 hold")
+        wait_until(lambda: a in _active_subagents and b in _active_subagents, what="both askers running")
+        approved = json.loads(delegate_task(action="approve_peer", subagent_id=reviewer, message=f"{a},{b}",
+                                            parent_agent=parent))
+        assert approved.get("status") == "approved", approved
+        model.go.set()
+        wait_until(lambda: len(model.asks) == 2, what="both asks queued")
+        assert {x["status"] for x in model.asks} == {"queued"} and len({x["receipt_id"] for x in model.asks}) == 1
+        owner_run = json.loads(continue_subagent(reviewer, "stoppable owner follow-up", parent, background=True))
+        assert owner_run.get("status") == "dispatched", owner_run
+        wait_until(lambda: reviewer in _active_subagents, what="the owner's continue running")
+        stopped = json.loads(delegate_task(action="stop", subagent_id=reviewer, parent_agent=parent))
+        assert stopped.get("status") == "interrupt_requested", stopped
+        model.stop_go.set()
+        _completion(owner_run["delegation_id"])
+        assert _db_rows(parent)[reviewer][0] == "stopped"
+        wait_until(lambda: "peer_wake_receipts" in json.loads(delegate_task(action="list", parent_agent=parent)),
+                   what="the drain's receipt", timeout=10)
+        receipt, = json.loads(delegate_task(action="list", parent_agent=parent))["peer_wake_receipts"]
+        model.release.set()
+        _completion(deleg)
+    assert receipt["status"] == "refused" and "stopped" in receipt["reason"], receipt
+    assert receipt["receipt_id"] == model.asks[0]["receipt_id"] and sorted(receipt["askers_told"]) == sorted([a, b])
+    told = [c for c in model.children if any(receipt["receipt_id"] in str(call) for call in c.steer.call_args_list)]
+    assert len(told) == 2, "each running asker is steered the refusal"
+    assert [t for t in model.turns if "question" in t["message"]] == []  # the reviewer never ran a peer turn
+    assert _db_rows(parent)[reviewer][0] == "stopped"
+
+
+def test_the_durable_claim_refuses_a_peer_wake_of_a_stopped_child_the_owner_can_still_continue():
+    """The authority boundary itself: with every earlier check passed (or raced past), a peer wake claims only a
+    ``completed`` row in the ledger's guarded UPDATE; the owner's own continue of the same stopped child works."""
+    from agent.subagents.continuation import continue_subagent
+    from agent.subagents.registry import _active_subagents
+    from agent.subagents.spawn import delegate_task
+    model, parent = _PeerModel(), _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        (reviewer,), first = _dispatch(parent, "stoppable review")
+        wait_until(lambda: reviewer in _active_subagents, what="the reviewer running")
+        assert json.loads(delegate_task(action="stop", subagent_id=reviewer, parent_agent=parent)).get(
+            "status") == "interrupt_requested"
+        model.stop_go.set()
+        _completion(first)
+        assert _db_rows(parent)[reviewer][0] == "stopped"
+        peer = json.loads(continue_subagent(reviewer, "question 1", parent, background=True, peer_hops=1,
+                                            only="completed"))
+        assert "stopped, not completed" in peer.get("error", ""), peer
+        assert _db_rows(parent)[reviewer][0] == "stopped"  # refused before the claim moved the row
+        owner = json.loads(continue_subagent(reviewer, "owner question", parent, background=True))
+        assert owner.get("status") == "dispatched", owner
+        _completion(owner["delegation_id"])
+    assert [t["message"] for t in model.turns if "question" in t["message"]] == ["owner question"]

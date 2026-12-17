@@ -10,6 +10,8 @@ import logging
 import os
 from typing import Optional
 
+from agent.secret_scope import get_secret_str
+
 logger = logging.getLogger(__name__)
 
 # (provider, stale command) pairs already warned about: a stale override fails on every turn, so the
@@ -17,10 +19,18 @@ logger = logging.getLogger(__name__)
 _stale_override_warned: set[tuple[str, str]] = set()
 
 
+def launch_env_value(name: str) -> str:
+    """A provider-declared env name (``process_command_env_vars``, ``process_args_env_var``, any other
+    name a provider profile declares) as the profile running the turn sees it. A served profile's ``.env``
+    is loaded in isolation into its secret scope and never enters ``os.environ``, which holds only the
+    LAUNCH profile's values; one read path keeps the two loaders from disagreeing about the same name."""
+    return get_secret_str(name).strip()
+
+
 def external_process_command(profile) -> str:
     """The command a launch uses: the first set ``process_command_env_vars`` override, else the profile's
     ``process_command``. ``profile`` may be None."""
-    overrides = (os.getenv(var, "").strip() for var in (getattr(profile, "process_command_env_vars", ()) or ()))
+    overrides = (launch_env_value(var) for var in (getattr(profile, "process_command_env_vars", ()) or ()))
     return next((v for v in overrides if v), "") or str(getattr(profile, "process_command", "") or "")
 
 
@@ -83,7 +93,7 @@ def missing_command_message(profile, provider_id: str) -> str:
     label = str(getattr(profile, "display_name", "") or provider_id)
     default = str(getattr(profile, "process_command", "") or "") or "(none configured)"
     env_vars = tuple(getattr(profile, "process_command_env_vars", ()) or ())
-    stale = next(((var, os.getenv(var, "").strip()) for var in env_vars if os.getenv(var, "").strip()), None)
+    stale = next(((var, value) for var in env_vars if (value := launch_env_value(var))), None)
     hint = profile.missing_command_hint() if callable(getattr(profile, "missing_command_hint", None)) else None
     if not hint:
         hint = (f"Install it, or set {env_vars[0]} to its full path, then try again." if env_vars

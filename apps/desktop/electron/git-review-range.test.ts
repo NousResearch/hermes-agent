@@ -257,6 +257,28 @@ test('a turn whose draft blob was pruned reads as missing, not empty; other scop
   assert.match(await reviewDiff(root, 'draft.py', 'uncommitted', null, false, 'git'), /\+pruned draft/)
 })
 
+test('a renamed draft whose blob both ends share was pruned reads as missing, not a retryable failure', async () => {
+  const { git, root, write } = makeRepo()
+  write('draft.py', 'renamed draft\n')
+  const start = await reviewSnapshot(root, 'git')
+  fs.renameSync(path.join(root, 'draft.py'), path.join(root, 'moved.py'))
+  const end = await reviewSnapshot(root, 'git')
+
+  assert.ok(start && end)
+
+  const spec = `${start.tree}..${end.tree}`
+  const access = await reviewRangeAccess(root, spec, 'git')
+
+  assert.ok('objects' in access && access.objects)
+
+  // One blob, named by both trees: no object the two trees do not share is missing.
+  const blob = git('hash-object', 'moved.py')
+  fs.rmSync(path.join(access.objects, blob.slice(0, 2), blob.slice(2)))
+
+  assert.deepEqual(await reviewList(root, 'range', spec, 'git'), { base: null, files: [], unavailable: 'missing' })
+  await assert.rejects(reviewDiff(root, 'moved.py', 'range', spec, false, 'git'), /unavailable/)
+})
+
 // A real git behind a wrapper that dies (killed, as on a timeout) for one kind of call: what a
 // transient failure looks like to the review ops, with real git answering everything else.
 function flakyGit(dir: string, failing: string): string {
@@ -275,7 +297,8 @@ function flakyGit(dir: string, failing: string): string {
 for (const [failing, reads] of [
   ['diff', ['list', 'diff']], // the read itself
   ['--path-format=absolute', ['list', 'diff', 'access']], // the store lookup
-  ['--verify', ['list', 'access']] // the presence probe (a diff that reads needs none)
+  ['--verify', ['list', 'access']], // the presence probe (a diff that reads needs none)
+  ['--version', ['list', 'diff', 'access']] // the repository's program-name discovery
 ] as const) {
   test.skipIf(process.platform === 'win32')(`a git call that could not run (${failing}) never reads as a pruned turn`, async () => {
     const { root, write } = makeRepo()

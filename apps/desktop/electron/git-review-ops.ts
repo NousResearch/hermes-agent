@@ -426,21 +426,21 @@ async function reviewList(repoPath, scope, baseRef, gitBin) {
     return { files: [], base: null }
   }
 
+  // A pinned range is validated before the read: a malformed one throws rather
+  // than silently listing some other comparison.
+  const ends = scope === 'range' ? rangeEnds(baseRef) : null
   const read = await readGitFor(cwd, gitBin)
+
+  // A pinned range answers missing or throws a retryable failure; never an empty list.
+  if (ends) {
+    return rangeList(await rangeReadGit(cwd, gitBin, read), ends)
+  }
 
   if (!read) {
     return { files: [], base: null }
   }
 
   const { git } = read
-  // A pinned range is validated before the read: a malformed one throws rather
-  // than silently listing some other comparison.
-  const ends = scope === 'range' ? rangeEnds(baseRef) : null
-
-  // A pinned range answers missing or throws a retryable failure; never the empty list below.
-  if (ends) {
-    return rangeList(await rangeReadGit(cwd, gitBin, read), ends)
-  }
 
   try {
     if (scope === 'branch' || scope === 'lastTurn') {
@@ -539,6 +539,15 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   const read = await readGitFor(cwd, gitBin)
 
+  if (scope === 'range') {
+    const ends = rangeEnds(baseRef)
+    const ranged = await rangeReadGit(cwd, gitBin, read)
+
+    // Both trees can survive a pruned snapshot blob: a failed read is the range being gone once
+    // git confirms it, never an empty diff.
+    return rangeGit(ranged, ends, ['diff', ...NO_DRIVER_DIFF_FLAGS, ...ends, '--', rowPathspec(filePath)])
+  }
+
   if (!read) {
     return ''
   }
@@ -556,15 +565,6 @@ async function reviewDiff(repoPath, filePath, scope, baseRef, staged, gitBin) {
 
   if (scope === 'lastTurn') {
     return baseRef ? safe([baseRef, '--', spec]) : ''
-  }
-
-  if (scope === 'range') {
-    const ends = rangeEnds(baseRef)
-    const ranged = await rangeReadGit(cwd, gitBin, read)
-
-    // Both trees can survive a pruned snapshot blob: a failed read is the range being gone once
-    // git confirms it, never an empty diff.
-    return rangeGit(ranged, ends, ['diff', ...NO_DRIVER_DIFF_FLAGS, ...ends, '--', spec])
   }
 
   if (staged) {
@@ -737,9 +737,18 @@ const RANGE_FAILED = 'Review range read failed'
 
 // A pinned range reads its snapshot trees through the repository's private store (as an
 // alternate: never written). No store → the plain read, where a snapshot id then reads as missing.
-// Git that could not say where its objects live is a failed read (throws), never "no store": a
-// read without the store would have git itself confirm a snapshot it merely could not see.
-async function rangeReadGit(cwd: string, gitBin, read: { env: NodeJS.ProcessEnv; git: ReturnType<typeof simpleGitFor> }): Promise<RangeRead> {
+// Git that could not say where its objects live, or whose program names could not be discovered
+// (`read` null), is a failed read (throws), never "no store" or an empty range: a read without the
+// store would have git itself confirm a snapshot it merely could not see.
+async function rangeReadGit(
+  cwd: string,
+  gitBin,
+  read: null | { env: NodeJS.ProcessEnv; git: ReturnType<typeof simpleGitFor> }
+): Promise<RangeRead> {
+  if (!read) {
+    throw new Error(RANGE_FAILED)
+  }
+
   let located = false
 
   const run: GitRun = async (args, at) => {
@@ -767,8 +776,10 @@ async function rangeReadGit(cwd: string, gitBin, read: { env: NodeJS.ProcessEnv;
 
 /** `present`, `gone` or `unknown`. `gone` only when git itself answered that an object of the
  *  range is absent: a quiet `rev-parse --verify` exit 1 for an end's tree, or (`blobs`) a `?`
- *  line from `rev-list --missing=print` over the objects the two trees do not share. A timeout,
- *  a spawn failure or any other git error is `unknown`. */
+ *  line from `rev-list --missing=print` for an object the diff reads. That is every object the
+ *  two trees do not share AND every blob at a changed path: a rename keeps one blob under two
+ *  paths, shared by both trees yet read by the diff. A timeout, a spawn failure or any other git
+ *  error is `unknown`. */
 async function rangeState(
   read: Pick<RangeRead, 'cwd' | 'env' | 'gitBin'>,
   [base, head]: [string, string],
@@ -812,9 +823,57 @@ async function rangeState(
         return 'gone'
       }
     }
+
+    return changedBlobsState(run, trees as [string, string])
   }
 
   return 'present'
+}
+
+const GITLINK_MODE = '160000'
+const ZERO_ID = /^0+$/
+
+/** Whether a blob at a changed path (either side, renames included) is missing. `diff-tree` names
+ *  the changed entries without reading a blob; one walk of the base tree then reports each missing
+ *  object, and every changed blob not in the symmetric difference is in both trees. */
+async function changedBlobsState(
+  run: (args: string[]) => Promise<null | { code: null | number; stdout: string }>,
+  [base, head]: [string, string]
+): Promise<'gone' | 'present' | 'unknown'> {
+  const changed = await run(['diff-tree', '-r', '-z', '--raw', '--no-renames', base, head])
+
+  if (changed?.code !== 0) {
+    return 'unknown'
+  }
+
+  const blobs = new Set<string>()
+
+  for (const record of changed.stdout.split('\0')) {
+    const [oldMode, newMode, oldId, newId] = record.startsWith(':') ? record.slice(1).split(' ') : []
+
+    for (const [mode, id] of [
+      [oldMode, oldId],
+      [newMode, newId]
+    ]) {
+      if (mode && mode !== GITLINK_MODE && OBJECT_ID.test(id ?? '') && !ZERO_ID.test(id)) {
+        blobs.add(id)
+      }
+    }
+  }
+
+  if (blobs.size === 0) {
+    return 'present'
+  }
+
+  const walked = await run(['rev-list', '--objects', '--missing=print', base])
+
+  if (walked?.code !== 0) {
+    return 'unknown'
+  }
+
+  const missing = walked.stdout.split('\n').filter(line => line.startsWith('?'))
+
+  return missing.some(line => blobs.has(line.slice(1).trim())) ? 'gone' : 'present'
 }
 
 /** stdout of a pinned range read. A failure (exit code checked here: simple-git resolves a

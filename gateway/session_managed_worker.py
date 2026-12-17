@@ -409,6 +409,8 @@ def _prompt_frame(authority, ref, row, worker, frame):
         if saved:
             live.event_stream.publish(ref.session_id, {'prompt_id': prompt_id,
                 'execution_generation': row['generation']}, event_type=saved[1]['kind'] + '.settled')
+        from gateway.session_prompt_restore import settle_prompt
+        settle_prompt(authority, ref.session_id, prompt_id)
         return True
     if kind not in {'approval', 'clarify'}:
         return False

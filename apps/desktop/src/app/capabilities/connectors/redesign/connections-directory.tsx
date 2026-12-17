@@ -20,7 +20,8 @@ import {
   type ConnectionCardSection,
   type ConnectionsFilterState,
   EMPTY_CONNECTIONS_FILTER,
-  groupCardsForMainPage
+  groupCardsForMainPage,
+  isConnectionsFilterActive
 } from './filter-logic'
 import { cardCtaKind, categoryOfCard, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
@@ -161,8 +162,21 @@ function DirectorySkeleton() {
   )
 }
 
-function DirectoryEmpty({ filter, onClear }: { filter: ConnectionsFilterState; onClear: () => void }) {
+export function DirectoryEmpty({
+  filter,
+  hostedFailed,
+  onFilterChange
+}: Pick<ConnectionsDirectoryRedesignProps, 'filter' | 'hostedFailed' | 'onFilterChange'>) {
   const copy = useConnectionsCopy()
+
+  if (!isConnectionsFilterActive(filter)) {
+    return hostedFailed ? null : (
+      <PageCard className="conn-empty">
+        <p className="conn-empty-title">{copy.page.emptyTitle}</p>
+      </PageCard>
+    )
+  }
+
   const query = filter.query.trim()
 
   return (
@@ -171,7 +185,7 @@ function DirectoryEmpty({ filter, onClear }: { filter: ConnectionsFilterState; o
       <p className="conn-empty-body">
         {query.length > 0 ? copy.filters.noResultsQuery(query) : copy.filters.noResultsBody}
       </p>
-      <button className="conn-chips-clear" onClick={onClear} type="button">
+      <button className="conn-chips-clear" onClick={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)} type="button">
         {copy.filters.clear}
       </button>
     </PageCard>
@@ -221,12 +235,10 @@ export function ConnectionsDirectoryRedesign({
   onSelectCategory
 }: ConnectionsDirectoryRedesignProps) {
   const copy = useConnectionsCopy()
-  const deferredQuery = useDeferredValue(filter.query)
-  const sections = useMemo(
-    () =>
-      groupCardsForMainPage(cards, mode, deferredQuery === filter.query ? filter : { ...filter, query: deferredQuery }),
-    [cards, mode, filter, deferredQuery]
-  )
+  const { categories, status } = filter
+  const query = useDeferredValue(filter.query)
+  const resultFilter = useMemo(() => ({ categories, query, status }), [categories, query, status])
+  const sections = useMemo(() => groupCardsForMainPage(cards, mode, resultFilter), [cards, mode, resultFilter])
   const showSkeleton = loading && cards.length === 0
   const addAction =
     onAddServer === undefined ? undefined : (
@@ -275,7 +287,7 @@ export function ConnectionsDirectoryRedesign({
       {showSkeleton ? (
         <DirectorySkeleton />
       ) : sections.length === 0 ? (
-        <DirectoryEmpty filter={filter} onClear={() => onFilterChange(EMPTY_CONNECTIONS_FILTER)} />
+        <DirectoryEmpty filter={resultFilter} hostedFailed={hostedFailed} onFilterChange={onFilterChange} />
       ) : (
         <div className="conn-sections">
           {sections.map(section => {

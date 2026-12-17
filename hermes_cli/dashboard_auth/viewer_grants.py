@@ -551,7 +551,8 @@ def _watch_locked() -> None:
     """Start the revocation poller unless it runs (a fork leaves a dead handle: start anew)."""
     global _poller
     if _poller is None or not _poller.is_alive():
-        _poller = threading.Thread(target=_poll_revocations, name="viewer-grants-revocations", daemon=True)
+        # One process-wide watcher reads explicit store paths, never a viewer’s request context.
+        _poller = threading.Thread(target=_poll_revocations, name="viewer-grants-revocations", daemon=True)  # health: allow HX012 -- no request or profile retained
         _poller.start()
 
 

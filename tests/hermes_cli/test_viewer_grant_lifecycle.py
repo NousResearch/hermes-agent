@@ -5,8 +5,13 @@ device can be revoked alone.
 import time
 from types import SimpleNamespace
 
-from tests.hermes_cli.test_viewer_grants import _sign_in_as, bearer, gated, grants  # fixtures
+from tests.hermes_cli import test_viewer_grants as viewer_fixtures
+from tests.hermes_cli.test_viewer_grants import _sign_in_as, bearer
 from tests.hermes_cli.test_webapp_gated_sign_out import WEBAPP, _sign_in_with_oauth, _tokens
+
+
+gated = viewer_fixtures.gated
+grants = viewer_fixtures.grants
 
 
 def _rows(grants, app):

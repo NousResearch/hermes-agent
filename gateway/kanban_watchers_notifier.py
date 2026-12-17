@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import re
+import sqlite3
 from functools import partial
 from pathlib import Path
 import weakref
@@ -49,6 +51,15 @@ TERMINAL_KINDS = ("completed", "blocked", "gave_up", "crashed", "timed_out", "st
 # status/archived/unblocked are bookkeeping.
 _WAKE_KINDS = ("completed", "gave_up", "crashed", "timed_out", "blocked", "review_requested", "changes_requested", "block_loop_detected")
 
+# A wake for a ``local`` (CLI/TUI) subscription is tied to the durable outcome of its own
+# session-FIFO admission. Its cursor moves only once every wake of the batch settled
+# ``completed``/``steered``; an admission settled any other way (boot recovery settles a lost
+# automation turn ``interrupted`` and never replays it) is admitted again under the next attempt,
+# at most ``_LOCAL_WAKE_MAX_ATTEMPTS`` times per batch and wake group.
+_LOCAL_WAKE_SUCCESS = frozenset({"completed", "steered"})
+_LOCAL_WAKE_PENDING = frozenset({"queued", "started", "unknown"})
+_LOCAL_WAKE_MAX_ATTEMPTS = 3
+
 
 def diagnostic_event(ev) -> bool:
     """Infrastructure attention is distinct from an explicit owner decision."""
@@ -57,6 +68,23 @@ def diagnostic_event(ev) -> bool:
     if ev.kind in {"blocked", "block_loop_detected"}:
         return (ev.payload or {}).get("kind") != "needs_input"
     return ev.kind == "status" and (ev.payload or {}).get("status") in {"blocked", "triage"}
+
+
+def _is_local_wake_sub(sub: dict) -> bool:
+    """A ``local`` (CLI/TUI) subscription that wakes its session."""
+    return (sub.get("platform") or "").lower() == "local" and (sub.get("delivery_mode") or "notify") in ("notify+wake", "wake")
+
+
+def _wake_groups(events: list, split: bool, wake_agent: bool) -> list:
+    """``(label, events)`` of each wake ``deliver()`` admits for
+    ``events``: one group (``a``), or the diagnostic (``d``) and result (``r``) groups when split."""
+    groups = [("a", list(events))] if not split else [
+        ("d", [ev for ev in events if diagnostic_event(ev)]),
+        ("r", [ev for ev in events if not diagnostic_event(ev)]),
+    ]
+    return [(label, evs) for label, evs in groups if evs and wake_agent and any(ev.kind in _WAKE_KINDS for ev in evs)]
+
+
 # Consecutive send failures (adapter raised OR reported SendResult(success=False))
 # before a sub is dropped as a dead chat. 12 ≈ 60s at the 5s cadence: a transient
 # API outage must not permanently unsubscribe a live review-gate channel.
@@ -311,7 +339,9 @@ class _Collector:
     def _gc_stale_subs(self, conn: Any, slug: str) -> None:
         """Best-effort stale-sub sweep: a failed sweep never blocks delivery; the next hourly gate retries."""
         try:
-            _purged = _kbn().purge_stale_done_notify_subs(conn, max_age_days=self.gc_retention_days)
+            # A local wake row with unconsumed terminal events survives the sweep.
+            _purged = _kbn().purge_stale_done_notify_subs(conn, max_age_days=self.gc_retention_days,
+                                                          pending_kinds=TERMINAL_KINDS)
             if _purged:
                 logger.info("kanban notifier: purged %d stale done/blocked-task subscription(s) on board %s (retention %dd)",
                             _purged, slug, self.gc_retention_days)
@@ -330,10 +360,15 @@ class _Collector:
         if _adapter_for_subscription(self.runner, Platform(platform), sub, owner_profile or self.notifier_profile) is None:
             _warn_anchorless_thread_sub_once(sub, platform)
             return None
-        old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(
-            conn, task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
-            thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS,
-        )
+        ident = dict(task_id=sub["task_id"], platform=sub["platform"], chat_id=sub["chat_id"],
+                     thread_id=sub.get("thread_id") or "", kinds=TERMINAL_KINDS)
+        if _is_local_wake_sub(sub):
+            # Read without moving the cursor: it moves only once the wake's admission settled
+            # (``_deliver_local_tied``), so a gateway that dies first re-reads the same events.
+            old_cursor = int(sub.get("last_event_id") or 0)
+            cursor, events = _kbn().unseen_events_for_sub(conn, **ident)
+        else:
+            old_cursor, cursor, events = _kbn().claim_unseen_events_for_sub(conn, **ident)
         if not events:
             return None
         task = self.kb.get_task(conn, sub["task_id"])
@@ -546,24 +581,83 @@ class _KanbanNotification:
 
     # -- cursor / subscription ops (blocking, run in a fresh-context thread) --
 
-    async def rewind(self) -> None:
-        await _to_thread_process_service(
+    async def rewind(self) -> bool:
+        return await _to_thread_process_service(
             self.runner._kanban_rewind, self.sub, self.d["cursor"], self.d.get("old_cursor", 0), self.board_slug,
         )
 
     async def advance(self) -> None:
         await _to_thread_process_service(self.runner._kanban_advance, self.sub, self.d["cursor"], self.board_slug)
 
+    async def advance_from_read(self, upto: int) -> bool:
+        """The existing CAS (``rewind_notify_cursor``) run
+        forward: the row moves to ``upto`` only while it still holds the cursor this tick read.
+        Returns the CAS outcome (False: another writer moved the row first)."""
+        return await _to_thread_process_service(
+            self.runner._kanban_rewind, self.sub, self.d.get("old_cursor", 0), upto, self.board_slug) is True
+
+    async def unsub_if_archive_consumed(self) -> bool:
+        """The only way a local wake subscription of an archived card goes.
+        The row is dropped only when the cursor, read back after this tick's CAS/advance, is at or past
+        the card's ``archived`` event; a partial confirmation (an older, narrower batch), a lost CAS or
+        a concurrent rewind keeps it, and the next tick reads the remaining events."""
+        if not (self.task and self.task.status == "archived"):
+            return False
+        removed, cursor, archive_id = await _to_thread_process_service(
+            self.runner._kanban_unsub_if_archive_consumed, self.sub, self.board_slug)
+        if not removed:
+            logger.info("kanban notifier: archived %s keeps its subscription: cursor %s below archive event %s",
+                        self.task_id, cursor, archive_id)
+        return removed
+
     async def unsub(self) -> None:
         await _to_thread_process_service(self.runner._kanban_unsub, self.sub, self.board_slug)
 
     def clear_failures(self) -> None:
         self.sub_fail_counts.pop(self.sub_key, None)
+        # A later failure streak notes the card again.
+        self.runner.__dict__.get("_local_wake_retained_noted", set()).discard((self.board_slug, self.sub_key))
+
+    def _local_durable(self) -> bool:
+        """A local subscription whose wake is tied to its durable
+        admission. Its cursor never moves before the wake settled, so dropping the row loses the events."""
+        return _is_local_wake_sub(self.sub)
+
+    async def _retain_local(self, exc: Exception, fails: int) -> None:
+        """Past ``MAX_SEND_FAILURES`` a local wake subscription is
+        retained, never dropped: row and cursor stay, every tick retries, and a later life re-reads the
+        same events. The diagnostic goes once per process to the card (a ``kanban-notifier`` comment, on
+        the board) and to the log; the coordinator reads it there. No new state: the existing row,
+        cursor and comment thread."""
+        logger.warning("kanban notifier: LOCAL subscription %s on %s retained after %d consecutive failures "
+                       "(cursor %s kept, events up to %s unconsumed; retrying every tick): %s",
+                       self.task_id, self.sub["chat_id"], fails, self.d.get("old_cursor"), self.d.get("cursor"), exc)
+        noted = self.runner.__dict__.setdefault("_local_wake_retained_noted", set())
+        if (self.board_slug, self.sub_key) in noted:
+            return
+        noted.add((self.board_slug, self.sub_key))
+        body = (f"kanban-notifier: LOCAL wake subscription retained after {fails} consecutive delivery failures "
+                f"(platform local, session {self.sub['chat_id']}, profile {self.sub_profile or 'default'}). "
+                f"Cursor kept at {self.d.get('old_cursor')}; events up to {self.d.get('cursor')} are not "
+                f"consumed and are retried on every notifier tick and after a gateway restart. "
+                f"Last error: {type(exc).__name__}: {str(exc)[:200]}")
+        try:
+            await _to_thread_process_service(self.runner._kanban_note_retained, self.task_id, body, self.board_slug)
+        except (sqlite3.Error, OSError, ValueError) as note_exc:  # the board DB or the card is unavailable
+            logger.warning("kanban notifier: could not note the retained subscription on %s: %s", self.task_id, note_exc)
 
     async def delivery_failed(self, fmt: str, prefix: tuple, drop_fmt: str, exc: Exception, exc_info: bool) -> None:
-        """Bump the failure counter; drop the sub past the limit, else rewind the claim so the next tick retries."""
+        """Bump the failure counter; drop the sub past the limit, else rewind the claim so the next tick retries.
+        A local wake subscription is retained past the limit, never dropped."""
         fails = self.sub_fail_counts.get(self.sub_key, 0) + 1
         self.sub_fail_counts[self.sub_key] = fails
+        if self._local_durable() and fails >= MAX_SEND_FAILURES:
+            if fails == MAX_SEND_FAILURES:
+                await self._retain_local(exc, fails)
+            else:
+                logger.debug(fmt, *prefix, fails, MAX_SEND_FAILURES, exc)
+            await self.rewind()
+            return
         logger.warning(fmt, *prefix, fails, MAX_SEND_FAILURES, exc, exc_info=exc_info)
         if fails >= MAX_SEND_FAILURES:
             logger.warning(drop_fmt, self.task_id, self.platform_str, fails)
@@ -647,10 +741,9 @@ class _KanbanNotification:
         source = SessionSource(platform=self.plat, chat_id=self.sub["chat_id"], profile=served_profile)
         return _async_profile_runtime_scope(runner._resolve_profile_home_for_source(source))
 
-    async def wake(self) -> None:
+    async def wake(self, token: Optional[str] = None) -> None:
         """Wake the creator session (raises on failure): push adapters get a full SessionSource, non-push a raw self-post."""
         from gateway.wake import deliver_wake
-        sub = self.sub
         if not self.is_push_adapter:
             # A served profile's raw-session wake runs in THAT profile's scope, in-process: the
             # shared listener's /p/<profile>/ self-post would need the profile's own
@@ -662,7 +755,22 @@ class _KanbanNotification:
                                    notification_category="diagnostic" if self.wake_diagnostic else "result")
             self._log_woke()
             return
+        _source = self._push_source()
+        from gateway.run import _async_profile_runtime_scope
+        if self.sub_profile and getattr(getattr(self.runner, "config", None), "multiplex_profiles", False):
+            from hermes_cli.profiles import profile_exists
+            if not profile_exists(self.sub_profile):
+                raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
+        async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
+            await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
+                               notification_category="diagnostic" if self.wake_diagnostic else "result",
+                               display_text=self.synth.partition("\n")[0], token=token)
+        self._log_woke()
+
+    def _push_source(self) -> Any:
+        """The creator's SessionSource for a push wake (also the key ``route_wake_rows`` reads)."""
         from gateway.session import SessionSource
+        sub = self.sub
         # Rebuild the creator's real session scope from the persisted chat_type:
         # build_session_key() keys DMs differently from group/thread, so a
         # hardcoded "group" mis-routed DM/thread creators into a fresh session.
@@ -681,16 +789,61 @@ class _KanbanNotification:
             parent_chat_id=_delivery_meta.get("parent_chat_id"),
         )
         _source._transport_adapter_ref = weakref.ref(self.adapter)
+        return _source
+
+    def _local_wake_prefix(self) -> str:
+        """Token prefix of one batch: (board, subscription key, cursor read). ``<upto>.<group>.<attempt>`` follows."""
+        ident = "|".join((self.board_slug or "", *(str(part) for part in self.sub_key)))
+        return f"lw.{hashlib.sha256(ident.encode()).hexdigest()[:16]}.{int(self.d.get('old_cursor', 0))}."
+
+    async def _deliver_local_tied(self, wake_payloads: list, split: bool) -> Optional[int]:
+        """One tick of a local batch, decided only from durable
+        state: the cursor (kanban DB) and this batch's admissions (session_admissions, state.db).
+        Absent admission -> admit; pending -> wait; settled other than success -> admit the next
+        attempt; every group of a batch succeeded -> CAS the cursor to that batch's limit.
+        Returns the limit this tick confirmed (None: nothing confirmed). The limit may be an older,
+        narrower batch than the events read (partial confirmation); only ``unsub_if_archive_consumed``
+        decides, from the cursor read back, whether the archive event itself was consumed."""
         from gateway.run import _async_profile_runtime_scope
-        if self.sub_profile and getattr(getattr(self.runner, "config", None), "multiplex_profiles", False):
-            from hermes_cli.profiles import profile_exists
-            if not profile_exists(self.sub_profile):
-                raise RuntimeError(f"Kanban wake profile {self.sub_profile!r} no longer exists")
-        async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(_source)):
-            await deliver_wake(self.adapter, text=self.synth, session_id=self.session_key, source=_source,
-                               notification_category="diagnostic" if self.wake_diagnostic else "result",
-                               display_text=self.synth.partition("\n")[0])
-        self._log_woke()
+        from gateway.session_automation import route_wake_rows
+        from gateway.wake import WakeNotAccepted
+        prefix, source = self._local_wake_prefix(), self._push_source()
+        async with _async_profile_runtime_scope(self.runner._resolve_profile_home_for_source(source)):
+            rows = await asyncio.to_thread(route_wake_rows, getattr(self.adapter, "gateway_runner", None)
+                                           or self.runner, source, "kanban-wake", prefix)
+        if rows is None:
+            raise WakeNotAccepted("no session authority serves the LOCAL route")
+        seen = []
+        for row in rows:
+            upto, label, attempt = row["token"][len(prefix):].split(".")
+            state = ("pending" if row["status"] in _LOCAL_WAKE_PENDING or row["outcome"] == "steering"
+                     else "ok" if row["outcome"] in _LOCAL_WAKE_SUCCESS else "failed")
+            seen.append((int(upto), label, int(attempt), state))
+        events = self.d["events"]
+        for upto in sorted({s[0] for s in seen}, reverse=True):
+            labels = [label for label, _ in _wake_groups([ev for ev in events if ev.id <= upto], split, self.wake_agent)]
+            if labels and all(any(s[:2] == (upto, label) and s[3] == "ok" for s in seen) for label in labels):
+                if not await self.advance_from_read(upto):
+                    logger.info("kanban notifier: cursor CAS %s->%s for %s lost to another writer",
+                                self.d.get("old_cursor"), upto, self.task_id)
+                return upto
+        cursor = int(self.d["cursor"])
+        if any(s[3] == "pending" and s[0] != cursor for s in seen):
+            return None  # an older, narrower batch is still in the FIFO: let it settle first
+        for label, synth, diagnostic, kinds in wake_payloads:
+            mine = [s for s in seen if s[:2] == (cursor, label)]
+            if any(s[3] != "failed" for s in mine):
+                continue
+            if len(mine) >= _LOCAL_WAKE_MAX_ATTEMPTS:
+                held = self.runner.__dict__.setdefault("_local_wake_held_logged", set())
+                if (prefix, cursor, label) not in held:  # once per held batch, not every tick
+                    held.add((prefix, cursor, label))
+                    logger.warning("kanban notifier: LOCAL wake for %s held after %d unsettled attempts (cursor %s, "
+                                   "events up to %s kept unconsumed)", self.task_id, len(mine), self.d.get("old_cursor"), cursor)
+                continue
+            self.synth, self.wake_diagnostic, self.wake_kinds = synth, diagnostic, kinds
+            await self.wake(token=f"{prefix}{cursor}.{label}.{len(mine)}")
+        return None
 
     async def _send_event(self, ev: Any, msg: str) -> bool:
         """Send one text ping; raises on adapter exception or SendResult(success=False)."""
@@ -809,30 +962,29 @@ class _KanbanNotification:
             original_events = self.d["events"]
             from gateway.warning_notifications import warning_notifications_enabled
             split = not warning_notifications_enabled(self.platform_str)
-            wake_groups = ([original_events] if not split else [
-                [ev for ev in original_events if diagnostic_event(ev)],
-                [ev for ev in original_events if not diagnostic_event(ev)],
-            ])
             wake_payloads = []
-            for events in wake_groups:
-                if not events:
-                    continue
+            for label, events in _wake_groups(original_events, split, True):
                 self.d = {**self.d, "events": events}
                 self.wake_handoff = self.wake_review_detail = ""
                 for ev in events:
                     self.format_event(ev)
                 self.build_wake_text()
                 if self.wake_kinds:
-                    wake_payloads.append((self.synth, self.wake_diagnostic, self.wake_kinds))
+                    wake_payloads.append((label, self.synth, self.wake_diagnostic, self.wake_kinds))
             self.d = {**self.d, "events": original_events}
         is_push = self.is_push_adapter
         from gateway.wake import WakeNotAccepted
 
         # A requested wake is required even when its passive ping already landed.
+        local_tied = bool(wake_payloads) and is_push and self.plat.value == "local"
         if wake_payloads:
             try:
-                for self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
-                    await self.wake()
+                if local_tied:
+                    # The cursor follows the admissions' durable outcome.
+                    confirmed = await self._deliver_local_tied(wake_payloads, split)
+                else:
+                    for _label, self.synth, self.wake_diagnostic, self.wake_kinds in wake_payloads:
+                        await self.wake()
                 self.clear_failures()
             except WakeNotAccepted:
                 # Startup / full queue is not a dead destination. Keep the durable
@@ -846,11 +998,19 @@ class _KanbanNotification:
                     _wk_err,
                 )
                 return
+            if local_tied:
+                # ``_deliver_local_tied`` moved the cursor itself, once the admissions settled.
+                if confirmed is not None:
+                    await self.unsub_if_archive_consumed()
+                return
 
         # Delivery complete: advance the cursor (the dedup mechanism).
         await self.advance()
         if not is_push:
             self.clear_failures()
-        # Unsubscribe only on archive; ``done`` is reversible.
-        if self.task and self.task.status == "archived":
+        # Unsubscribe only on archive; ``done`` is reversible. A local wake subscription also waits
+        # until the cursor read back covers the archive event.
+        if self._local_durable():
+            await self.unsub_if_archive_consumed()
+        elif self.task and self.task.status == "archived":
             await self.unsub()

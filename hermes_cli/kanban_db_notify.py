@@ -290,7 +290,36 @@ def retarget_notify_subs(
     return moved
 
 
-def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int = 30) -> int:
+def remove_notify_sub_if_archive_consumed(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    platform: str,
+    chat_id: str,
+    thread_id: Optional[str] = None,
+) -> tuple[bool, Optional[int], Optional[int]]:
+    """Drop an archived card's
+    subscription only when its cursor, read back inside this write transaction (after the caller's
+    CAS/advance committed), is at or past the card's latest ``archived`` event. Returns
+    ``(removed, cursor, archive_event_id)``; a cursor below the archive event (a partial
+    confirmation, a lost CAS, a concurrent rewind) keeps the row so the next tick reads the rest.
+    """
+    with _kb.write_txn(conn):
+        cursor = _notify_cursor(conn, task_id, platform, chat_id, thread_id)
+        row = conn.execute(
+            "SELECT MAX(id) FROM task_events WHERE task_id = ? AND kind = 'archived'", (task_id,),
+        ).fetchone()
+        archive_id = None if row is None or row[0] is None else int(row[0])
+        if cursor is None or archive_id is None or cursor < archive_id:
+            return False, cursor, archive_id
+        cur = conn.execute("DELETE FROM kanban_notify_subs " + _SUB_KEY_WHERE,
+                           _sub_key(task_id, platform, chat_id, thread_id))
+    return cur.rowcount > 0, cursor, archive_id
+
+
+def purge_stale_done_notify_subs(
+    conn: sqlite3.Connection, *, max_age_days: int = 30, pending_kinds: Optional[Iterable[str]] = None,
+) -> int:
     """Delete notify subs whose task sat in ``done``/``blocked`` untouched for
     longer than ``max_age_days`` (``<= 0`` disables); returns rows deleted.
 
@@ -307,6 +336,12 @@ def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int 
     retention window is treated as settled and its subscriptions are purged. ``blocked`` tasks
     (circuit-breaker trips, dead workers) are reaped on the same clock — they are abandoned, not idle,
     unlike a ``backlog``/``ready`` card that is merely waiting for pickup (#100955).
+
+    A ``local`` subscription with a
+    wake mode (``notify+wake``/``wake``) whose cursor is still below an event of ``pending_kinds`` (any
+    kind when ``None``) is never reaped here: its cursor only moves once the wake's admission settled, so
+    those events are not delivered yet. Age alone does not settle them; the row is reaped by a later sweep
+    once the cursor confirmed them.
     """
     try:
         days = int(max_age_days)
@@ -315,6 +350,8 @@ def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int 
     if days <= 0:
         return 0
     cutoff = int(time.time()) - days * 86400
+    kind_list = sorted({str(k) for k in pending_kinds}) if pending_kinds else []
+    kind_sql = (" AND p.kind IN (" + ",".join("?" * len(kind_list)) + ")") if kind_list else ""
     with _kb.write_txn(conn):
         cur = conn.execute(
             "DELETE FROM kanban_notify_subs WHERE task_id IN ("
@@ -324,8 +361,12 @@ def purge_stale_done_notify_subs(conn: sqlite3.Connection, *, max_age_days: int 
             "  (SELECT MAX(e.created_at) FROM task_events e"
             "   WHERE e.task_id = t.id),"
             "  t.completed_at, t.created_at, 0"
-            " ) < ?)",
-            (cutoff,),
+            " ) < ?)"
+            # Spare a local wake row with unconsumed events.
+            " AND NOT (LOWER(platform) = 'local' AND delivery_mode IN ('notify+wake', 'wake')"
+            "  AND EXISTS (SELECT 1 FROM task_events p WHERE p.task_id = kanban_notify_subs.task_id"
+            "   AND p.id > kanban_notify_subs.last_event_id" + kind_sql + "))",
+            (cutoff, *kind_list),
         )
     return int(cur.rowcount or 0)
 

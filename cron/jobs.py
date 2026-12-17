@@ -1959,19 +1959,12 @@ def resolve_job_ref(ref: str) -> Optional[dict[str, Any]]:
 
 def list_jobs(include_disabled: bool = False) -> list[dict[str, Any]]:
     """List all jobs, optionally including disabled ones."""
+    from cron.executions import attach_listed_execution_details
+
     jobs = [_normalize_job_record(j) for j in load_jobs()]
     if not include_disabled:
         jobs = [j for j in jobs if j.get("enabled", True)]
-    try:
-        from cron.executions import latest_executions, live_executions
-
-        ids = [job.get("id", "") for job in jobs]
-        latest, live = latest_executions(ids), live_executions(ids)
-    except Exception:
-        latest, live = {}, {}
-    for job in jobs:
-        job["latest_execution"] = latest.get(job.get("id", ""))
-        job["live_execution"] = live.get(job.get("id", ""))
+    attach_listed_execution_details(jobs)
     return jobs
 
 

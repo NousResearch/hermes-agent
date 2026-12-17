@@ -106,7 +106,7 @@ _STEP_KEY_CHECKS: dict[str, Callable[[Any, str], bool]] = {
     "text": lambda v, a: isinstance(v, str), "keys": lambda v, a: isinstance(v, str) and bool(v.strip()),
     "value": lambda v, a: isinstance(v, (str, int, float)) and not isinstance(v, bool),
 }
-_STEP_REQUIRED = {"type": ("text",), "key": ("keys",), "set_value": ("value",), "scroll": ("direction",)}
+_STEP_REQUIRED = {"type": ("text",), "key": ("keys",), "set_value": ("element", "value"), "scroll": ("direction",)}
 
 def _step_shape_error(step: dict[str, Any]) -> Optional[str]:
     action = step["action"]
@@ -114,6 +114,8 @@ def _step_shape_error(step: dict[str, Any]) -> Optional[str]:
         return f"missing {missing}"
     if bad := sorted(k for k, v in step.items() if k != "action" and not _STEP_KEY_CHECKS[k](v, action)):
         return f"malformed {bad}"
+    if action in {"click", "right_click", "double_click", "middle_click"} and not (step.keys() & {"element", "coordinate"}):
+        return "needs element or coordinate"
     if action == "drag" and not ({"from_element", "to_element"} <= step.keys()
                                  or {"from_coordinate", "to_coordinate"} <= step.keys()):
         return "needs from/to_element or from/to_coordinate"
@@ -634,8 +636,8 @@ def _do_run_steps(backend, args, fence, session_id):
                             fence=fence, session_id=session_id)
         except _HumanHasControl:
             raise
-        except Exception as e:  # completed steps stay reported; the exception text may carry screen data
-            logger.warning("computer_use run_steps step %d (%s) failed", i + 1, step["action"], exc_info=True)
+        except Exception as e:  # health: allow BLE001 -- retain progress across backend errors without logging screen data
+            logger.warning("computer_use run_steps step %d (%s) failed: %s", i + 1, step["action"], type(e).__name__)
             return stopped_at(i, error=f"step {i + 1} raised {type(e).__name__}; re-capture before continuing")
         text = res.get("text_summary", "") if isinstance(res, dict) else res
         payload = json.loads(text.split("\n\n", 1)[0]) if text.lstrip().startswith("{") else {"ok": False, "error": text}

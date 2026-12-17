@@ -247,6 +247,15 @@ impl AnthropicProvider {
                 }
             }
             if !is_retryable_status(status.as_u16()) || attempt >= self.retry.max_retries {
+                if self.credential_reload.is_none()
+                    && matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+                    && let Some(key) = credential.as_deref()
+                {
+                    let reason =
+                        format!("provider rejected credential with HTTP {}", status.as_u16());
+                    let relogin_required = status == StatusCode::UNAUTHORIZED;
+                    let _ = self.pool.mark_dead_by_key(key, &reason, relogin_required);
+                }
                 return Err(error);
             }
             let delay = compute_backoff(&self.retry, attempt);
@@ -1044,10 +1053,82 @@ fn sse_buffer_limit_error() -> ProviderError {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use axum::{Router, routing::post};
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{Router, extract::State, http::HeaderMap, response::IntoResponse, routing::post};
     use tokio::sync::Notify;
+    use zeroize::Zeroizing;
+
+    use crate::credential_reload::FileCredentialReload;
 
     use super::*;
+
+    const MESSAGE_BODY: &str = concat!(
+        "{\"model\":\"test-model\",\"content\":[",
+        "{\"type\":\"text\",\"text\":\"ok\"}],",
+        "\"stop_reason\":\"end_turn\"}"
+    );
+
+    #[derive(Clone)]
+    struct MockPool {
+        replies: Arc<Mutex<VecDeque<StatusCode>>>,
+        requests: Arc<AtomicUsize>,
+        keys: Arc<Mutex<Vec<String>>>,
+    }
+
+    async fn pool_handler(State(mock): State<MockPool>, headers: HeaderMap) -> impl IntoResponse {
+        mock.requests.fetch_add(1, Ordering::SeqCst);
+        let key = headers
+            .get("x-api-key")
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_owned();
+        mock.keys.lock().unwrap().push(key);
+        let status = mock
+            .replies
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let body = if status == StatusCode::OK {
+            MESSAGE_BODY
+        } else {
+            "rejected"
+        };
+        (status, [("content-type", "application/json")], body)
+    }
+
+    async fn mock_pool(replies: Vec<StatusCode>) -> (MockPool, String) {
+        let mock = MockPool {
+            replies: Arc::new(Mutex::new(replies.into())),
+            requests: Arc::new(AtomicUsize::new(0)),
+            keys: Arc::new(Mutex::new(Vec::new())),
+        };
+        let app = Router::new()
+            .route("/v1/messages", post(pool_handler))
+            .with_state(mock.clone());
+        (mock, spawn_server(app).await)
+    }
+
+    fn pool_provider(base_url: &str, keys: &[&str]) -> AnthropicProvider {
+        let pool = CredentialPool::new(
+            keys.iter()
+                .map(|key| Zeroizing::new((*key).to_owned()))
+                .collect(),
+        );
+        let retry = RetryConfig {
+            max_retries: 0,
+            base_delay_ms: 1,
+            max_delay_ms: 1,
+        };
+        AnthropicProvider::new(base_url, true, pool, retry).unwrap()
+    }
+
+    async fn chat(provider: &AnthropicProvider) -> Result<ChatResponse, ProviderError> {
+        provider.chat_inner(&request(false), None, None).await
+    }
 
     fn request(stream: bool) -> ChatRequest {
         ChatRequest {
@@ -1383,5 +1464,98 @@ mod tests {
         req.thinking_budget = Some(0);
         req.tool_choice = Some(ToolChoice::Required);
         assert!(request_body(&req).is_ok());
+    }
+
+    #[tokio::test]
+    async fn static_pool_marks_rejected_keys_dead_and_skips_them() {
+        const FIRST_KEY: &str = "key-1";
+        const SECOND_KEY: &str = "key-2";
+
+        let (server, base_url) = mock_pool(vec![
+            StatusCode::UNAUTHORIZED,
+            StatusCode::OK,
+            StatusCode::UNAUTHORIZED,
+        ])
+        .await;
+        let provider = pool_provider(&base_url, &[FIRST_KEY, SECOND_KEY]);
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        let summary = provider.pool.summary();
+        assert_eq!(summary.dead, 1);
+        assert_eq!(summary.active, 1);
+        assert!(!summary.relogin_required);
+        assert!(
+            provider
+                .pool
+                .last_auth_error_of(0)
+                .unwrap()
+                .relogin_required
+        );
+
+        assert_eq!(chat(&provider).await.unwrap().message.content, "ok");
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        let summary = provider.pool.summary();
+        assert_eq!(summary.dead, 2);
+        assert!(summary.relogin_required);
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(
+            matches!(&error, ProviderError::Auth(message) if message.contains("re-login")),
+            "{error}"
+        );
+        assert_eq!(server.requests.load(Ordering::SeqCst), 3);
+        let keys = server.keys.lock().unwrap();
+        assert_eq!(keys.len(), 3);
+        assert_eq!(keys[0], FIRST_KEY);
+        assert_eq!(keys[1], SECOND_KEY);
+        assert_eq!(keys[2], SECOND_KEY);
+    }
+
+    #[tokio::test]
+    async fn forbidden_static_credential_is_dead_without_relogin() {
+        let (server, base_url) = mock_pool(vec![StatusCode::FORBIDDEN]).await;
+        let provider = pool_provider(&base_url, &["key-1"]);
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        let summary = provider.pool.summary();
+        assert_eq!(summary.dead, 1);
+        assert!(!summary.relogin_required);
+        assert!(
+            !provider
+                .pool
+                .last_auth_error_of(0)
+                .unwrap()
+                .relogin_required
+        );
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(
+            matches!(
+                &error,
+                ProviderError::Auth(message) if message.contains("disabled or revoked")
+            ),
+            "{error}"
+        );
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn reloadable_pool_keeps_rejected_key_selectable() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("anthropic-key");
+        std::fs::write(&path, "key-1").unwrap();
+        let (server, base_url) = mock_pool(vec![StatusCode::UNAUTHORIZED]).await;
+        let provider = pool_provider(&base_url, &["key-1"]).with_credential_reload(Arc::new(
+            FileCredentialReload::new(&path, "ANTHROPIC_API_KEY").unwrap(),
+        ));
+
+        let error = chat(&provider).await.unwrap_err();
+        assert!(matches!(&error, ProviderError::Auth(_)), "{error}");
+        assert_eq!(provider.pool.summary().dead, 0);
+        assert_eq!(server.requests.load(Ordering::SeqCst), 1);
     }
 }

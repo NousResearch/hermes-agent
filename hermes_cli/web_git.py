@@ -555,7 +555,9 @@ def review_snapshot(cwd: str) -> dict | None:
     if not index or not objects:
         return None
     paths = _snapshot_paths(root)
-    store = _review_store(objects, create=True) if paths is not None else None
+    if paths is None:
+        return None
+    store = _review_store(objects, create=True)
     if store is None:
         return None
     git, env = guarded

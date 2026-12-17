@@ -887,7 +887,7 @@ async function reviewSnapshot(repoPath, gitBin): Promise<null | { head: null | s
 
       const head = await run(['rev-parse', '--verify', '--quiet', 'HEAD'], root)
 
-      snapshot = { head: head.code === 0 ? head.stdout.trim() || null : null, tree }
+      snapshot = { head: OBJECT_ID.test(head.stdout.trim()) ? head.stdout.trim() : null, tree }
     } finally {
       await fs.rm(scratch, { force: true }).catch(() => undefined)
 

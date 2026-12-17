@@ -37,6 +37,75 @@ export function terminalReaches(
   return Boolean(machineGateway(connectionId, profile, registry))
 }
 
+/** The bytes that run `command` in a shell, the way pasting it and pressing Enter would. One line is
+ *  sent as typed. Several lines go inside a bracketed paste when the shell asked for one (bash 5.1+,
+ *  zsh), so it takes the script as one entry and no line answers a prompt an earlier line opened;
+ *  a shell without it gets the lines one by one, the same as a plain paste. */
+export function terminalInputFor(command: string, bracketedPaste: boolean): string {
+  const body = command.replace(/\r?\n/g, '\r')
+
+  return body.includes('\r') && bracketedPaste ? `\x1b[200~${body}\x1b[201~\r` : `${body}\r`
+}
+
+/** How long a multi-line command waits for a fresh shell to turn on bracketed paste. */
+const PASTE_MODE_WAIT_MS = 1_500
+
+interface PasteModeTerminal {
+  modes: { bracketedPasteMode: boolean }
+  onWriteParsed: (listener: () => void) => { dispose: () => void }
+}
+
+/** Send `command` once the shell can take it whole. A just-opened tab is live before its shell has
+ *  drawn a prompt (and asked for bracketed paste), so a multi-line command waits for that, bounded,
+ *  and then goes out either way. */
+export function sendWhenPasteReady(
+  term: null | PasteModeTerminal | undefined,
+  command: string,
+  send: (data: string) => void
+): void {
+  if (!term || !/\r?\n/.test(command) || term.modes.bracketedPasteMode) {
+    send(terminalInputFor(command, Boolean(term?.modes.bracketedPasteMode)))
+
+    return
+  }
+
+  let sent = false
+
+  const finish = () => {
+    if (sent) {
+      return
+    }
+
+    sent = true
+    subscription.dispose()
+    window.clearTimeout(timer)
+    send(terminalInputFor(command, term.modes.bracketedPasteMode))
+  }
+
+  const subscription = term.onWriteParsed(() => term.modes.bracketedPasteMode && finish())
+  const timer = window.setTimeout(finish, PASTE_MODE_WAIT_MS)
+}
+
+/** Open a new terminal tab where a new tab opens today (the machine picked in Sessions, the chat's
+ *  folder) and run `command` there. Used by Run on a chat's shell code fence: a fresh tab, so the
+ *  command never lands in a shell that is busy with something else. False when this host has no
+ *  terminal. */
+export function runInNewTerminal(command: string): boolean {
+  const trimmed = command.trim()
+
+  if (!trimmed || !window.hermesDesktop?.terminal) {
+    return false
+  }
+
+  const terminalId = createTerminal()
+
+  selectTerminal(terminalId)
+  setTerminalTakeover(true)
+  $terminalInjection.set({ command: trimmed, terminalId })
+
+  return true
+}
+
 /** Open the terminal pane and run a command on `connectionId`'s machine. Used to disconnect
  *  external (CLI-managed) providers, which Hermes can't clear via the API: the user sees exactly
  *  what runs instead of Hermes silently deleting their creds. A tab already on that machine runs

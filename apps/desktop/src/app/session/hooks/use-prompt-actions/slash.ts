@@ -263,6 +263,42 @@ const BUSY_KICKOFF_TEXT = {
   busy: 'session busy — stop the current reply first (Stop button or Esc), then send this command'
 } as const
 
+const isAttachedFork = (ctx: SlashActionCtx) => ctx.attachments?.length && ['review', 'refine'].includes(ctx.name)
+
+function invocationFiles(options: SlashCommandOptions | undefined, syncAttachmentsForSubmit: SlashCommandDeps['syncAttachmentsForSubmit'], copy: SlashCommandDeps['copy']) {
+  const invocationAttachments = options?.attachments?.length ? options.attachments : undefined
+
+  // One invocation's attachment bookkeeping, shared with alias re-entry through this
+  // closure. `consumed`: a kickoff submit/queue or a side RPC took them. `rejected`: a
+  // kickoff submit refused, so the caller's rejected-send restore owns them.
+  const attachmentState = { consumed: !invocationAttachments, prefill: false, rejected: false }
+
+  const markAttachmentsConsumed = () => {
+    attachmentState.consumed = true
+  }
+
+  const prepareSlashMessage = createSlashMessage(
+    invocationAttachments,
+    options?.syncSlashAttachments ?? syncAttachmentsForSubmit ?? missingAttachmentSync
+  )
+
+  const finish = () => {
+    // The command already ran: only the attachments go back, never the text, so a restore
+    // can't re-run its side effects. A rejected kickoff send returns false instead and the
+    // caller's rejected-send restore owns them — never both.
+    if (invocationAttachments && !attachmentState.consumed && !attachmentState.rejected) {
+      if (options?.onAttachmentsUnconsumed) {
+        options.onAttachmentsUnconsumed(invocationAttachments, { prefill: attachmentState.prefill })
+      } else {
+        notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
+      }
+    }
+
+  }
+
+  return { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish }
+}
+
 export function useSlashCommand(deps: SlashCommandDeps) {
   const {
     activeSessionIdRef,
@@ -292,21 +328,8 @@ export function useSlashCommand(deps: SlashCommandDeps) {
     async (rawCommand: string, options?: SlashCommandOptions) => {
       // A tile submits through its own pipeline (its scope, its runtime); the main chat uses ours.
       const submitPromptText = options?.submitSlashPrompt ?? ambientSubmitPromptText
-      const invocationAttachments = options?.attachments?.length ? options.attachments : undefined
-
-      // One invocation's attachment bookkeeping, shared with alias re-entry through this
-      // closure. `consumed`: a kickoff submit/queue or a side RPC took them. `rejected`: a
-      // kickoff submit refused, so the caller's rejected-send restore owns them.
-      const attachmentState = { consumed: !invocationAttachments, prefill: false, rejected: false }
-
-      const markAttachmentsConsumed = () => {
-        attachmentState.consumed = true
-      }
-
-      const prepareSlashMessage = createSlashMessage(
-        invocationAttachments,
-        options?.syncSlashAttachments ?? syncAttachmentsForSubmit ?? missingAttachmentSync
-      )
+      const { invocationAttachments, attachmentState, markAttachmentsConsumed, prepareSlashMessage, finish } =
+        invocationFiles(options, syncAttachmentsForSubmit, copy)
 
       const initialRuntimeId = options?.sessionId ?? activeSessionIdRef.current
       const initialSelectedId = selectedStoredSessionIdRef.current
@@ -469,6 +492,24 @@ export function useSlashCommand(deps: SlashCommandDeps) {
         })
 
         return true
+      }
+
+      // These forks consume the files in slash.exec itself. Never retry them as a text-only command.
+      async function runAttachedFork({ name, arg }: SlashActionCtx, resolved: NonNullable<Awaited<ReturnType<typeof withSlashOutput>>>) {
+        const { sessionId, storedSessionId, render: renderSlashOutput } = resolved
+        try {
+          const fork = await prepareSlashMessage(arg, sessionId, storedSessionId, requestGateway)
+          const result = await requestGateway<{ output?: string; attachments_used?: boolean }>('slash.exec', {
+            session_id: fork.session_id, command: `${name} ${fork.text}`.trim(),
+            ...('attachments' in fork && { attachments: fork.attachments })
+          })
+          if (result.attachments_used) {
+            markAttachmentsConsumed()
+          }
+          renderSlashOutput(result.output || `/${name}: no output`)
+        } catch (error) {
+          renderSlashOutput(`error: ${error instanceof Error ? error.message : String(error)}`)
+        }
       }
 
       async function runExec(ctx: SlashActionCtx): Promise<void> {
@@ -642,19 +683,13 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           }
         }
 
-        // These forks run inside slash.exec, rather than returning a prompt for the client to submit.
-        const attachedFork = ctx.attachments?.length && (name === 'review' || name === 'refine')
+        if (isAttachedFork(ctx)) {
+          return runAttachedFork(ctx, resolved)
+        }
 
         try {
-          const fork = attachedFork ? await prepareSlashMessage(arg, sessionId, storedSessionId, requestGateway) : null
-          const execParams = fork
-            ? { session_id: fork.session_id, command: `${name} ${fork.text}`.trim(), ...('attachments' in fork && { attachments: fork.attachments }) }
-            : { session_id: sessionId, command: command.replace(/^\/+/, '') }
+          const execParams = { session_id: sessionId, command: command.replace(/^\/+/, '') }
           const result = await requestGateway<unknown>('slash.exec', execParams)
-
-          if (fork && result && typeof result === 'object' && 'attachments_used' in result && result.attachments_used === true) {
-            markAttachmentsConsumed()
-          }
 
           if (confirmGuardedModelExec(name, result, execParams, renderSlashOutput)) {
             return
@@ -668,7 +703,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             return
           }
 
-          const output = result && typeof result === 'object' ? (result as SlashExecResponse) : null
+          const output = result as SlashExecResponse | null
           const body = output?.output || `/${name}: no output`
 
           // `/goal status|pause|resume|clear` come back as plain exec output
@@ -683,13 +718,6 @@ export function useSlashCommand(deps: SlashCommandDeps) {
 
           return
         } catch (error) {
-          if (attachedFork) {
-            // Do not retry a failed upload or a lost fork receipt as a text-only command.
-            renderSlashOutput(`error: ${error instanceof Error ? error.message : String(error)}`)
-
-            return
-          }
-
           // Fall back to command.dispatch for skill/send/alias directives, but
           // keep the worker error: a slash.exec worker timeout/crash is the real
           // failure, not the "not a quick/plugin/skill command" routing noise.
@@ -1720,16 +1748,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
       // A throw propagates to the caller's error path untouched (no callback, so no double restore).
       await runSlash(rawCommand, options?.sessionId ?? undefined, options?.recordInput ?? true)
 
-      // The command already ran: only the attachments go back, never the text, so a restore
-      // can't re-run its side effects. A rejected kickoff send returns false instead and the
-      // caller's rejected-send restore owns them — never both.
-      if (invocationAttachments && !attachmentState.consumed && !attachmentState.rejected) {
-        if (options?.onAttachmentsUnconsumed) {
-          options.onAttachmentsUnconsumed(invocationAttachments, { prefill: attachmentState.prefill })
-        } else {
-          notify({ kind: 'warning', title: copy.slashCommandIgnoredTitle, message: copy.slashCommandIgnoredBody })
-        }
-      }
+      finish()
 
       return submitted
     },

@@ -258,6 +258,27 @@ def test_finish_survives_prune_when_unknown_rows_fill_the_cap(monkeypatch, tmp_p
     assert [row["status"] for row in records].count("unknown") == 2
 
 
+def test_unknown_rows_do_not_evict_recent_completion_proof(monkeypatch, tmp_path):
+    """Another job finishing must not erase the proof that a slot already ran."""
+    from cron.occurrences import completed_occurrence
+
+    executions = _point_ledger(monkeypatch, tmp_path)
+    monkeypatch.setattr(executions, "MAX_TERMINAL_EXECUTIONS", 4)
+
+    for index in range(6):
+        row = executions.create_execution(f"unknown-{index}", source="builtin")
+        assert executions.give_up_execution(row["id"], reason="worker died") is True
+
+    slot = "2020-01-01T00:00:00+00:00"
+    first = executions.create_execution("first", source="builtin", scheduled_instant=slot)
+    executions.finish_execution(first["id"], success=True)
+    other = executions.create_execution("other", source="builtin")
+    executions.finish_execution(other["id"], success=True)
+
+    assert completed_occurrence({"id": "first"}, slot) is True
+    assert len(executions.list_executions(limit=100)) == 4
+
+
 def test_corrupt_store_fails_closed_without_overwrite(monkeypatch, tmp_path):
     executions = _point_ledger(monkeypatch, tmp_path)
     executions.EXECUTIONS_FILE.parent.mkdir(parents=True)

@@ -24,13 +24,12 @@ def write_feeds(directory, **overrides):
         (directory / name).write_text(overrides.get(name, json.dumps({"feed": name})), encoding="utf-8")
 
 
-def test_both_feeds_are_uploaded_as_json_under_the_catalog_prefix(tmp_path, uploads):
+def test_every_feed_is_uploaded_as_json_under_the_catalog_prefix(tmp_path, uploads):
     write_feeds(tmp_path)
     keys = catalog_feeds.publish(tmp_path)
-    assert keys == ["api/model-catalog.json", "api/plugin-catalog.json"]
+    assert keys == ["api/" + name for name in catalog_feeds.FEEDS]
     assert [(key, json.loads(body)["feed"], kind) for key, body, kind in uploads] == [
-        ("api/model-catalog.json", "model-catalog.json", "application/json"),
-        ("api/plugin-catalog.json", "plugin-catalog.json", "application/json"),
+        ("api/" + name, name, "application/json") for name in catalog_feeds.FEEDS
     ]
 
 

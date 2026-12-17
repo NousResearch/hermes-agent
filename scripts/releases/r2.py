@@ -822,7 +822,7 @@ _MUTABLE_WIN_ALIAS_KEYS = frozenset({
     for arch in ("x64", "arm64")
 })
 
-# The docs catalog feeds (model-catalog.json, plugin-catalog.json) mirrored outside releases/.
+# The docs catalog feeds (scripts/releases/catalog_feeds.py FEEDS) mirrored outside releases/.
 CATALOG_PREFIX = "api/"
 
 

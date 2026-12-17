@@ -1,6 +1,6 @@
 """Mirror the docs catalog feeds released clients fetch to the public R2 origin.
 
-The Deploy Site workflow builds model-catalog.json and plugin-catalog.json for GitHub Pages; this
+The Deploy Site workflow builds and validates the catalog feeds (``FEEDS``) for GitHub Pages; this
 uploads the same bytes to ``api/<name>`` in the release bucket (served by CDN77 at
 CLOUDFLARE_R2_PUBLIC_URL). The workflow then purges what the run changed, as the release
 workflows do: ``python -m scripts.releases.cdn77 purge --since <run creation>``.
@@ -17,7 +17,8 @@ from pathlib import Path
 
 from scripts.releases import r2
 
-FEEDS = ("model-catalog.json", "plugin-catalog.json")
+FEEDS = ("model-catalog.json", "plugin-catalog.json", "skills-index.json", "plugins.json",
+         "plugin-stars.json")
 
 
 def feed_keys() -> list[str]:

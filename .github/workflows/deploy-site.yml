@@ -368,20 +368,18 @@ jobs:
               artifactId: process.env.PAGES_ARTIFACT_ID});
 
       # The R2 credentials live in the release-signing environment, which this Pages job cannot
-      # also hold; hand the exact feeds Pages just served to publish-catalog-feeds.
+      # also hold; hand it every feed Pages just served. catalog_feeds.FEEDS picks what to mirror.
       - name: Hand the catalog feeds to the R2 mirror
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: catalog-feeds
-          path: |
-            apps/docs/.cache/catalogs/model-catalog.json
-            apps/docs/.cache/catalogs/plugin-catalog.json
+          path: apps/docs/.cache/catalogs/*.json
           if-no-files-found: error
           # Long enough to re-run a failed mirror job alone (while it is still the newest run).
           retention-days: 7
 
-  # Mirrors model-catalog.json and plugin-catalog.json to the public assets bucket
+  # Mirrors the catalog feeds (scripts/releases/catalog_feeds.py FEEDS) to the public assets bucket
   # (hermes-assets: api/<name>) and purges their CDN77 copies. Pushes to main only: a release or
   # dispatch redeploys Pages but must not move the mirror.
   publish-catalog-feeds:

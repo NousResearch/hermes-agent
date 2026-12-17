@@ -56,6 +56,8 @@ export interface PluginWorkspaceOptions {
    *  so the statusbar explains per-profile approvals instead of offering the active profile's mode. */
   approvalScope?: 'per-profile'
   dock?: { before?: null | string; pane: string; pos: 'bottom' | 'center' | 'left' | 'right' | 'top' }
+  /** Directory shown in the built-in Files pane while the workspace is focused. */
+  filesCwd?: string
   headerVeto?: boolean
   minWidth?: string
   onClose?: () => void

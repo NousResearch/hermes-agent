@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registry } from '@/contrib/registry'
 import { host } from '@/sdk'
+import { $routeTiles, closeRouteTile } from '@/store/route-tiles'
 
 import {
   $workspaceIsPage,
@@ -158,6 +159,31 @@ describe('syncWorkspaceRoute', () => {
 })
 
 describe('navigateToWorkspacePage', () => {
+  it('opens an opted-in page beside the workspace and fronts the same tile on repeat', () => {
+    const path = '/project-board'
+    const navigate = vi.fn()
+
+    const dispose = registry.register({
+      area: ROUTES_AREA,
+      id: 'project-board',
+      data: { path, dock: 'left' },
+      render: () => null
+    })
+
+    try {
+      navigateToWorkspacePage(navigate, path)
+      navigateToWorkspacePage(navigate, path)
+
+      expect($routeTiles.get().filter(tile => tile.path === path)).toEqual([{ path, dir: 'left' }])
+      expect(navigate).not.toHaveBeenCalled()
+      expect(revealTreePane).toHaveBeenCalledTimes(2)
+      expect(revealTreePane).toHaveBeenLastCalledWith(`route-tile:${path}`)
+    } finally {
+      closeRouteTile(path)
+      dispose()
+    }
+  })
+
   it('navigates and fronts, so a re-click on the page you are already on still shows it', () => {
     const navigate = vi.fn()
 

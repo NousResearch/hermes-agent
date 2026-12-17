@@ -24,7 +24,7 @@ import { mutateSessionFenced } from '@/api/sessions'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { openSession, type OpenSessionIntent } from '@/app/open-session'
 import { $activeOverviewKey, $overviewPaneVisible, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
-import { syncWorkspaceRoute } from '@/app/routes'
+import { openContributedRouteTile, syncWorkspaceRoute } from '@/app/routes'
 import type { ClientSessionState } from '@/app/types'
 import {
   $newSessionTabAction,
@@ -118,6 +118,7 @@ import {
   pluginRouteStillRegistered,
   requestPluginProfile
 } from './profile-request'
+import { openProjectChat, useWorkspaceFilesFolder } from './project-workspace'
 import { sessionsHost } from './sessions'
 import { desktopSettings } from './settings'
 import { spellcheckHost } from './spellcheck'
@@ -578,6 +579,10 @@ export const host = {
   /** Navigate the app router (hash routes, e.g. '/command-center?section=system'). */
   navigate: (path: string) => {
     const to = path.startsWith('#') ? path.slice(1) : path
+
+    if (openContributedRouteTile(to)) {
+      return
+    }
 
     window.location.hash = `#${to}`
     // The router follows the hash and fronts the workspace pane on a route
@@ -1129,6 +1134,9 @@ export const host = {
    *  `targetPaneId`). */
   toggleOverviewPane: (targetPaneId?: string): boolean => toggleOverviewPane(targetPaneId),
 
+  useWorkspaceFilesFolder,
+  openProjectChat,
+
   /** Name a workspace owner on its tabs (a bot's display name). A canonical
    *  chat's STORED title is an identity the backend resolves by name; this is
    *  the caption shown for it. Feature-detect on older desktops. */
@@ -1163,7 +1171,7 @@ export const host = {
         return
       }
 
-      openTab()
+      void openTab()
 
       return
     }

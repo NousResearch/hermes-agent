@@ -18,13 +18,13 @@ import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
 import { openPreview } from '@/store/preview'
 import { openFolderAsProject } from '@/store/projects'
-import { $focusedWorkspaceCwd } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { SidebarPanelLabel } from '../shell/sidebar-label'
 
 import { ProjectTree } from './files/tree'
 import { useProjectTree } from './files/use-project-tree'
+import { $filesWorkspaceCwd } from './files/workspace-cwd'
 
 interface RightSidebarPaneProps {
   onActivateFile: (path: string) => void
@@ -35,7 +35,7 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
   const { t } = useI18n()
   const r = t.rightSidebar
   const panesFlipped = useStore($panesFlipped)
-  const targetCwd = useStore($focusedWorkspaceCwd)
+  const targetCwd = useStore($filesWorkspaceCwd)
   const hasWorkspace = Boolean(targetCwd)
 
   const {

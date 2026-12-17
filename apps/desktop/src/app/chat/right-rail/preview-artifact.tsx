@@ -14,7 +14,7 @@ import { $artifactRegistry, $artifactVersionSelection, findArtifact, selectArtif
 import { notifyError } from '@/store/notifications'
 import type { PreviewTarget } from '@/store/preview'
 
-import { withArtifactNotePicker } from './preview-artifact-notes'
+import { openArtifactNoteDraft, withArtifactNotePicker } from './preview-artifact-notes'
 import { ArtifactNotesPanel, useArtifactNoteChannel } from './preview-artifact-notes-panel'
 import { PreviewEmptyState, PreviewModeSwitcher, type PreviewViewMode, SourceView } from './preview-file'
 
@@ -191,7 +191,13 @@ function VersionStepper({
  * validates against, and the channel itself. Armed only for HTML in the
  * rendered view.
  */
-function useArtifactPreviewNotes(artifactId: string, kind: ArtifactKind | undefined, rendered: boolean, hash: string) {
+function useArtifactPreviewNotes(
+  artifactId: string,
+  kind: ArtifactKind | undefined,
+  rendered: boolean,
+  hash: string,
+  versionNumber: number
+) {
   const [notesArmed, setNotesArmed] = useState(false)
   const frameRef = useRef<HTMLIFrameElement>(null)
 
@@ -199,7 +205,15 @@ function useArtifactPreviewNotes(artifactId: string, kind: ArtifactKind | undefi
 
   const supported = kind === 'html'
   const armed = notesArmed && supported && rendered
-  const channel = useArtifactNoteChannel({ armed, frameRef, hash })
+
+  const channel = useArtifactNoteChannel({
+    armed,
+    frameRef,
+    hash,
+    // `pickHash` is the hash the pick was validated against; it equals `hash`
+    // because the listener is re-bound with this closure on every version.
+    onPick: (pick, pickHash) => openArtifactNoteDraft(artifactId, pickHash, versionNumber, pick)
+  })
 
   return { armed, channel, frameRef, notesArmed, supported, toggle: () => setNotesArmed(value => !value) }
 }
@@ -274,7 +288,8 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
     artifactId,
     record?.kind,
     (userMode ?? 'rendered') === 'rendered',
-    version?.hash ?? ''
+    version?.hash ?? '',
+    versionIndex + 1
   )
 
   if (!record) {
@@ -360,12 +375,9 @@ export function ArtifactPreview({ onClose, target }: { onClose?: () => void; tar
       {notes.armed && (
         <ArtifactNotesPanel
           artifactId={artifactId}
-          clearPick={notes.channel.clearPick}
           hash={version.hash}
-          pick={notes.channel.pick}
           sessionId={record.sessionId}
           title={record.title}
-          versionNumber={versionIndex + 1}
         />
       )}
     </div>

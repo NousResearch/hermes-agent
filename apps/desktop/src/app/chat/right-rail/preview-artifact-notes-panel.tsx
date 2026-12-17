@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type RefObject, useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
@@ -8,13 +8,22 @@ import { notifyError } from '@/store/notifications'
 import { stageComposerReview } from '../composer/focus'
 
 import {
+  $artifactNoteDrafts,
   $artifactNotes,
-  addArtifactNote,
+  activeArtifactNoteDraft,
+  ARTIFACT_NOTE_MAX_CHARS,
+  type ArtifactNoteDraft,
+  artifactNoteLength,
   type ArtifactNotePick,
+  artifactNotesEpoch,
   clearArtifactNotes,
   createArtifactNoteNonce,
+  discardArtifactNoteDraft,
   formatArtifactNotesPrompt,
   removeArtifactNote,
+  resumeArtifactNoteDraft,
+  saveArtifactNoteDraft,
+  setArtifactNoteDraftText,
   validateArtifactNoteMessage
 } from './preview-artifact-notes'
 
@@ -24,15 +33,19 @@ const BUTTON_CLASS =
 /**
  * Per-mount picker channel. A new nonce is minted for every (version, armed)
  * pair, so a frame left over from a previous version or mode never matches.
+ * Accepted picks go straight to `onPick` with the hash they were validated
+ * against; the editor state they open lives in the draft store, not here.
  */
 export function useArtifactNoteChannel({
   armed,
   frameRef,
-  hash
+  hash,
+  onPick
 }: {
   armed: boolean
   frameRef: RefObject<HTMLIFrameElement | null>
   hash: string
+  onPick: (pick: ArtifactNotePick, hash: string) => void
 }) {
   // Render-phase reset keyed on (armed, hash): a memo whose callback ignores
   // `hash` would be cached across versions by the compiler.
@@ -44,9 +57,6 @@ export function useArtifactNoteChannel({
   }
 
   const nonce = mint.key === key ? mint.nonce : ''
-  const [pick, setPick] = useState<ArtifactNotePick | null>(null)
-
-  useEffect(() => setPick(null), [nonce])
 
   useEffect(() => {
     if (!armed) {
@@ -62,73 +72,121 @@ export function useArtifactNoteChannel({
       })
 
       if (verdict.ok) {
-        setPick(verdict.pick)
+        onPick(verdict.pick, hash)
       }
     }
 
     window.addEventListener('message', listener)
 
     return () => window.removeEventListener('message', listener)
-  }, [armed, frameRef, hash, nonce])
+  }, [armed, frameRef, hash, nonce, onPick])
 
-  return { clearPick: () => setPick(null), nonce, pick }
+  return { nonce }
+}
+
+const describePick = (pick: ArtifactNotePick) => `${pick.kind} ${pick.kind === 'text' ? `“${pick.quote}”` : pick.label}`
+
+/** Editor for the open draft. Text is stored verbatim; the limit is shown, never enforced by clipping. */
+function ArtifactNoteEditor({ artifactId, draft }: { artifactId: string; draft: ArtifactNoteDraft }) {
+  const { t } = useI18n()
+  const copy = t.artifactPreview
+  const input = useRef<HTMLTextAreaElement>(null)
+  const countId = useId()
+  const length = artifactNoteLength(draft.text)
+  const over = length > ARTIFACT_NOTE_MAX_CHARS
+  const canSave = length > 0 && !over
+
+  useEffect(() => input.current?.focus(), [draft.key])
+
+  const save = () => {
+    if (canSave) {
+      saveArtifactNoteDraft(artifactId, draft.key)
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-1" data-testid="artifact-note-draft">
+      <span className="text-[0.6875rem] text-muted-foreground">
+        v{draft.versionNumber} · {describePick(draft.pick)}
+      </span>
+      <textarea
+        aria-describedby={countId}
+        aria-invalid={over || undefined}
+        aria-label={copy.notePlaceholder}
+        className={
+          'min-h-14 rounded-md border bg-background px-2 py-1 text-xs ' +
+          (over ? 'border-destructive' : 'border-border')
+        }
+        onChange={event => setArtifactNoteDraftText(artifactId, draft.key, event.target.value)}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+            event.preventDefault()
+            save()
+          }
+        }}
+        placeholder={copy.notePlaceholder}
+        ref={input}
+        value={draft.text}
+      />
+      <div className="flex items-center justify-end gap-1">
+        <span
+          className={
+            'mr-auto text-[0.625rem] tabular-nums ' +
+            (over ? 'font-semibold text-destructive' : 'text-muted-foreground')
+          }
+          data-testid="artifact-note-count"
+          id={countId}
+        >
+          {length}/{ARTIFACT_NOTE_MAX_CHARS}
+        </span>
+        <button className={BUTTON_CLASS} onClick={() => discardArtifactNoteDraft(artifactId, draft.key)} type="button">
+          {t.common.cancel}
+        </button>
+        <button className={BUTTON_CLASS} disabled={!canSave} onClick={save} type="button">
+          {copy.addNote}
+        </button>
+      </div>
+    </div>
+  )
 }
 
 /** Host-owned note editor + pending batch. Typing and sending stay in the host. */
 export function ArtifactNotesPanel({
   artifactId,
-  clearPick,
   hash,
-  pick,
   sessionId,
-  title,
-  versionNumber
+  title
 }: {
   artifactId: string
-  clearPick: () => void
   hash: string
-  pick: ArtifactNotePick | null
   /** The chat that produced the artifact: the only composer notes may land in. */
   sessionId: string
   title: string
-  versionNumber: number
 }) {
   const { t } = useI18n()
   const copy = t.artifactPreview
   const notes = useStore($artifactNotes)[artifactId] ?? []
-  const [draft, setDraft] = useState('')
-  const input = useRef<HTMLTextAreaElement>(null)
+  const allDrafts = useStore($artifactNoteDrafts)
+  const draft = activeArtifactNoteDraft(allDrafts, artifactId, hash)
+  // Other unsaved text on this version stays one click away instead of hidden.
+  const parked = Object.values(allDrafts[artifactId]?.drafts ?? {}).filter(
+    row => row.versionHash === hash && row.key !== draft?.key && row.text.trim()
+  )
   const sending = useRef(false)
   const [busy, setBusy] = useState(false)
-
-  useEffect(() => {
-    setDraft('')
-
-    if (pick) {
-      input.current?.focus()
-    }
-  }, [pick])
-
-  const save = () => {
-    if (!pick) {
-      return
-    }
-
-    if (addArtifactNote({ ...pick, artifactId, note: draft, versionHash: hash, versionNumber })) {
-      clearPick()
-    }
-  }
 
   // Staging is acknowledged and async: the batch goes only to the source chat's
   // composer, and only the notes that were sent leave the list once that
   // composer confirms the write. A failure (chat closed/switched, profile
-  // changed, reply dropped) keeps every note. Nothing is ever submitted.
+  // changed, reply dropped) keeps every note. A wipe while the write was in
+  // flight (gateway switch) makes the late ack a no-op. Nothing is ever submitted.
   const send = async () => {
     if (sending.current) {
       return
     }
 
     const batch = notes
+    const epoch = artifactNotesEpoch()
     sending.current = true
     setBusy(true)
 
@@ -136,6 +194,10 @@ export function ArtifactNotesPanel({
       if (!(await stageComposerReview([sessionId], formatArtifactNotesPrompt(title, batch)))) {
         notifyError(new Error(copy.notesNoComposer), copy.notesNoComposer)
 
+        return
+      }
+
+      if (epoch !== artifactNotesEpoch()) {
         return
       }
 
@@ -148,7 +210,7 @@ export function ArtifactNotesPanel({
     }
   }
 
-  if (!pick && notes.length === 0) {
+  if (!draft && notes.length === 0 && parked.length === 0) {
     return (
       <div className="border-t border-border/60 px-3 py-1.5 text-[0.6875rem] text-muted-foreground">
         {copy.notesHint}
@@ -158,34 +220,21 @@ export function ArtifactNotesPanel({
 
   return (
     <div className="flex max-h-[45%] flex-col gap-2 overflow-auto border-t border-border/60 px-3 py-2 text-xs">
-      {pick && (
-        <div className="flex flex-col gap-1" data-testid="artifact-note-draft">
-          <span className="text-[0.6875rem] text-muted-foreground">
-            v{versionNumber} · {pick.kind} {pick.kind === 'text' ? `“${pick.quote}”` : pick.label}
-          </span>
-          <textarea
-            aria-label={copy.notePlaceholder}
-            className="min-h-14 rounded-md border border-border bg-background px-2 py-1 text-xs"
-            onChange={event => setDraft(event.target.value)}
-            onKeyDown={event => {
-              if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
-                event.preventDefault()
-                save()
-              }
-            }}
-            placeholder={copy.notePlaceholder}
-            ref={input}
-            value={draft}
-          />
-          <div className="flex justify-end gap-1">
-            <button className={BUTTON_CLASS} onClick={clearPick} type="button">
-              {t.common.cancel}
-            </button>
-            <button className={BUTTON_CLASS} disabled={!draft.trim()} onClick={save} type="button">
-              {copy.addNote}
-            </button>
-          </div>
-        </div>
+      {draft && <ArtifactNoteEditor artifactId={artifactId} draft={draft} />}
+      {parked.length > 0 && (
+        <ul className="flex flex-col gap-1" data-testid="artifact-note-parked">
+          {parked.map(row => (
+            <li key={row.key}>
+              <button
+                className="w-full truncate rounded-md px-1 text-left text-[0.6875rem] text-muted-foreground italic hover:bg-accent hover:text-foreground"
+                onClick={() => resumeArtifactNoteDraft(artifactId, row.key)}
+                type="button"
+              >
+                v{row.versionNumber} · {describePick(row.pick)}: {row.text}
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
       {notes.length > 0 && (
         <ol className="flex flex-col gap-1" data-testid="artifact-note-list">

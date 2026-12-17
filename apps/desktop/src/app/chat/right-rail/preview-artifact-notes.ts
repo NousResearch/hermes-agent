@@ -178,13 +178,152 @@ export function withArtifactNotePicker(html: string, nonce: string, hash: string
   return index >= 0 ? html.slice(0, index) + script + html.slice(index) : html + script
 }
 
+/** Longest note (after trimming) a save accepts. Shown while typing; text is never clipped. */
+export const ARTIFACT_NOTE_MAX_CHARS = MAX_NOTE
+
+/** Length the limit is judged on: the text a save would keep. */
+export const artifactNoteLength = (text: string) => text.trim().length
+
 /** Pending notes per artifact id. Session-local; nothing persists or sends. */
 export const $artifactNotes = atom<Record<string, ArtifactNote[]>>({})
 
-export function addArtifactNote(input: Omit<ArtifactNote, 'id'>): ArtifactNote | null {
-  const note = input.note.trim().slice(0, MAX_NOTE)
+/** One unsaved note editor: the picked target on one version plus its typed text. */
+export interface ArtifactNoteDraft {
+  key: string
+  pick: ArtifactNotePick
+  text: string
+  versionHash: string
+  versionNumber: number
+}
 
-  if (!note) {
+export interface ArtifactNoteDraftState {
+  /** versionHash → key of the draft the editor is open on for that version. */
+  active: Record<string, string>
+  drafts: Record<string, ArtifactNoteDraft>
+}
+
+/**
+ * Unsaved drafts per artifact id, keyed by (version, target). Kept outside the
+ * panel so picking another target, toggling notes mode, stepping versions or
+ * reusing the pane for another artifact never drops typed text; re-picking a
+ * target (or coming back to its version) reopens it. Session-local like notes.
+ */
+export const $artifactNoteDrafts = atom<Record<string, ArtifactNoteDraftState>>({})
+
+// Bumped by every full wipe. An acknowledged stage that started before a wipe
+// (gateway switch) must not edit the next backend's lists when it resolves.
+let notesEpoch = 0
+
+export const artifactNotesEpoch = () => notesEpoch
+
+const draftKey = (versionHash: string, pick: ArtifactNotePick) =>
+  JSON.stringify([
+    versionHash,
+    pick.kind,
+    pick.label,
+    pick.quote,
+    pick.rect.x,
+    pick.rect.y,
+    pick.rect.width,
+    pick.rect.height
+  ])
+
+const draftStateFor = (artifactId: string): ArtifactNoteDraftState =>
+  $artifactNoteDrafts.get()[artifactId] ?? { active: {}, drafts: {} }
+
+function writeDraftState(artifactId: string, state: ArtifactNoteDraftState) {
+  const next = { ...$artifactNoteDrafts.get() }
+
+  if (Object.keys(state.drafts).length === 0) {
+    delete next[artifactId]
+  } else {
+    next[artifactId] = state
+  }
+
+  $artifactNoteDrafts.set(next)
+}
+
+/** The draft the editor shows for this artifact version, if one is open. */
+export function activeArtifactNoteDraft(
+  all: Record<string, ArtifactNoteDraftState>,
+  artifactId: string,
+  versionHash: string
+): ArtifactNoteDraft | null {
+  const state = all[artifactId]
+  const key = state?.active[versionHash]
+
+  return (key && state.drafts[key]) || null
+}
+
+/** Open (or reopen) the draft for a picked target. Typed text for that target survives. */
+export function openArtifactNoteDraft(
+  artifactId: string,
+  versionHash: string,
+  versionNumber: number,
+  pick: ArtifactNotePick
+): ArtifactNoteDraft {
+  const state = draftStateFor(artifactId)
+  const key = draftKey(versionHash, pick)
+  const drafts = { ...state.drafts }
+
+  // The empty editor this pick replaces on the same version is not a draft worth keeping.
+  const replaced = state.active[versionHash]
+
+  if (replaced && replaced !== key && !drafts[replaced]?.text.trim()) {
+    delete drafts[replaced]
+  }
+
+  const draft = drafts[key] ?? { key, pick, text: '', versionHash, versionNumber }
+  drafts[key] = draft
+  writeDraftState(artifactId, { active: { ...state.active, [versionHash]: key }, drafts })
+
+  return draft
+}
+
+/** Point the editor back at an existing draft (resume from the unsaved list). */
+export function resumeArtifactNoteDraft(artifactId: string, key: string) {
+  const state = draftStateFor(artifactId)
+  const draft = state.drafts[key]
+
+  if (draft) {
+    writeDraftState(artifactId, { ...state, active: { ...state.active, [draft.versionHash]: key } })
+  }
+}
+
+/** Store typed text verbatim — over-limit text is kept so nothing is lost. */
+export function setArtifactNoteDraftText(artifactId: string, key: string, text: string) {
+  const state = draftStateFor(artifactId)
+  const draft = state.drafts[key]
+
+  if (draft && draft.text !== text) {
+    writeDraftState(artifactId, { ...state, drafts: { ...state.drafts, [key]: { ...draft, text } } })
+  }
+}
+
+/** Explicit discard (Cancel): forget the draft and close its editor. */
+export function discardArtifactNoteDraft(artifactId: string, key: string) {
+  const state = draftStateFor(artifactId)
+  const draft = state.drafts[key]
+
+  if (!draft) {
+    return
+  }
+
+  const { [key]: _dropped, ...drafts } = state.drafts
+  const active = { ...state.active }
+
+  if (active[draft.versionHash] === key) {
+    delete active[draft.versionHash]
+  }
+
+  writeDraftState(artifactId, { active, drafts })
+}
+
+export function addArtifactNote(input: Omit<ArtifactNote, 'id'>): ArtifactNote | null {
+  const note = input.note.trim()
+
+  // Refuse rather than clip: the editor shows the limit, and the draft stays put.
+  if (!note || note.length > MAX_NOTE) {
     return null
   }
 
@@ -200,15 +339,64 @@ export function addArtifactNote(input: Omit<ArtifactNote, 'id'>): ArtifactNote |
   return created
 }
 
+/** Turn a draft into a pending note; the draft is dropped only when the note was added. */
+export function saveArtifactNoteDraft(artifactId: string, key: string): ArtifactNote | null {
+  const draft = draftStateFor(artifactId).drafts[key]
+
+  if (!draft) {
+    return null
+  }
+
+  const created = addArtifactNote({
+    ...draft.pick,
+    artifactId,
+    note: draft.text,
+    versionHash: draft.versionHash,
+    versionNumber: draft.versionNumber
+  })
+
+  if (created) {
+    discardArtifactNoteDraft(artifactId, key)
+  }
+
+  return created
+}
+
 export function removeArtifactNote(artifactId: string, id: string) {
-  const current = $artifactNotes.get()[artifactId] ?? []
-  $artifactNotes.set({ ...$artifactNotes.get(), [artifactId]: current.filter(note => note.id !== id) })
+  const all = $artifactNotes.get()
+  const current = all[artifactId]
+
+  if (!current) {
+    return
+  }
+
+  const kept = current.filter(note => note.id !== id)
+  const next = { ...all }
+
+  if (kept.length) {
+    next[artifactId] = kept
+  } else {
+    delete next[artifactId]
+  }
+
+  $artifactNotes.set(next)
 }
 
 export function clearArtifactNotes(artifactId: string) {
   const next = { ...$artifactNotes.get() }
   delete next[artifactId]
   $artifactNotes.set(next)
+}
+
+/**
+ * Forget every note and draft. Called with the artifact registry wipe on a
+ * gateway switch: artifact ids are `<session id>:<slug>`, and the next backend
+ * can reuse a session id, so leftovers would surface under its artifacts.
+ */
+export function clearAllArtifactNoteState() {
+  notesEpoch += 1
+  $artifactNotes.set({})
+  $artifactNoteDrafts.set({})
 }
 
 // Titles, selectors and quotes are page data, not user-authored edit instructions.

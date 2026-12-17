@@ -11,7 +11,12 @@ import {
 } from '../composer/focus'
 
 import { ArtifactPreview } from './preview-artifact'
-import { $artifactNotes, ARTIFACT_NOTE_MESSAGE } from './preview-artifact-notes'
+import {
+  $artifactNoteDrafts,
+  $artifactNotes,
+  ARTIFACT_NOTE_MESSAGE,
+  openArtifactNoteDraft
+} from './preview-artifact-notes'
 
 /**
  * Synthetic renderer: each "composer" is a draft-bus subscriber the way a
@@ -112,6 +117,7 @@ describe('artifact notes staging', () => {
     $artifactRegistry.set({})
     $artifactVersionSelection.set({})
     $artifactNotes.set({})
+    $artifactNoteDrafts.set({})
     markActiveComposer('main')
   })
 
@@ -179,4 +185,49 @@ describe('artifact notes staging', () => {
     )
     expect($artifactNotes.get()[artifactId]).toHaveLength(1)
   })
+
+  it('a gateway switch wipes notes and drafts, and a stage acknowledged after it edits nothing', async () => {
+    const { wipeSessionListsForGatewaySwitch } = await import('@/store/gateway-switch')
+    const source = mountComposer(['session-src'])
+    offs.push(source.off, showVisibleSurface('main'))
+    const artifactId = await stageOneNote('session-src', 'Late', 'Old backend note')
+    const hash = $artifactRegistry.get()['session-src']![0]!.versions[0]!.hash
+    openArtifactNoteDraft(artifactId, hash, 1, {
+      kind: 'element',
+      label: 'p',
+      quote: '',
+      rect: { height: 1, width: 1, x: 0, y: 0 }
+    })
+    expect(Object.keys($artifactNoteDrafts.get())).toEqual([artifactId])
+
+    // The switch commits while the composer write is in flight.
+    source.off()
+    const late = mountComposerWith(['session-src'], () => wipeSessionListsForGatewaySwitch())
+    offs.push(late.off)
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add 1 to composer' }))
+    })
+
+    await waitFor(() => expect(late.state.text).toContain('Old backend note'))
+    expect($artifactNotes.get()).toEqual({})
+    expect($artifactNoteDrafts.get()).toEqual({})
+  })
 })
+
+function mountComposerWith(ids: string[], onWrite: () => void) {
+  const state = { text: '' }
+  const off = onComposerDraftRequests(
+    { getIds: () => ids, isActive: () => false },
+    {
+      read: () => state.text,
+      write: text => {
+        state.text = text
+        onWrite()
+
+        return true
+      }
+    }
+  )
+
+  return { off, state }
+}

@@ -6,7 +6,13 @@ import { $artifactRegistry, $artifactVersionSelection, artifactPreviewTarget, up
 import { onComposerDraftRequests, onComposerSubmitRequest } from '../composer/focus'
 
 import { ArtifactPreview } from './preview-artifact'
-import { $artifactNotes, ARTIFACT_NOTE_MESSAGE } from './preview-artifact-notes'
+import {
+  $artifactNoteDrafts,
+  $artifactNotes,
+  addArtifactNote,
+  ARTIFACT_NOTE_MAX_CHARS,
+  ARTIFACT_NOTE_MESSAGE
+} from './preview-artifact-notes'
 
 function pickerMeta(frame: HTMLIFrameElement): { hash: string; nonce: string } {
   const match = /var meta=(\{.*?\});/.exec(frame.getAttribute('srcdoc') ?? '')
@@ -40,6 +46,7 @@ describe('artifact edit notes', () => {
     $artifactRegistry.set({})
     $artifactVersionSelection.set({})
     $artifactNotes.set({})
+    $artifactNoteDrafts.set({})
     window.document.body.innerHTML = ''
   })
 
@@ -53,10 +60,11 @@ describe('artifact edit notes', () => {
 
     const record = $artifactRegistry.get()['session-1']!.find(item => item.id === artifactId)!
 
+    // The source chat's composer, answering draft reads/writes on the bus.
     const inserted: string[] = []
     const submitted = vi.fn()
     const stopInsert = onComposerDraftRequests(
-      { getIds: () => ['session-1'], isActive: () => true },
+      { getIds: () => ['session-1'], isActive: () => false },
       {
         read: () => '',
         write: text => {
@@ -140,5 +148,93 @@ describe('artifact edit notes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add 1 to composer' }))
 
     expect($artifactNotes.get()[artifactId]).toHaveLength(1)
+  })
+
+  it('keeps unsaved drafts per target and version across re-picks, toggles, version and pane switches', async () => {
+    upsertArtifact('session-3', { kind: 'html', language: 'html', title: 'Deck' }, '<h1>One</h1>')
+    const { artifactId } = upsertArtifact(
+      'session-3',
+      { kind: 'html', language: 'html', title: 'Deck' },
+      '<h1>Two</h1>'
+    )!
+    const record = $artifactRegistry.get()['session-3']!.find(item => item.id === artifactId)!
+    const box = () => screen.getByRole('textbox', { name: 'Describe the edit…' }) as HTMLTextAreaElement
+    const frame = () => screen.getByTitle('Deck') as HTMLIFrameElement
+    const type = (value: string) => fireEvent.change(box(), { target: { value } })
+
+    const view = await act(async () => render(<ArtifactPreview target={artifactPreviewTarget(record)} />))
+    fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+
+    post(frame().contentWindow, pick(pickerMeta(frame()), 'h1'))
+    type('Bigger headline')
+    // Another target opens an empty editor; the first draft stays resumable.
+    post(frame().contentWindow, pick(pickerMeta(frame()), 'p'))
+    expect(box().value).toBe('')
+    expect(screen.getByTestId('artifact-note-parked').textContent).toContain('Bigger headline')
+    post(frame().contentWindow, pick(pickerMeta(frame()), 'h1'))
+    expect(box().value).toBe('Bigger headline')
+
+    // Notes mode off/on.
+    fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+    expect(screen.queryByTestId('artifact-note-draft')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+    expect(box().value).toBe('Bigger headline')
+
+    // Version switch: v1 has its own (empty) editor state; v2's draft returns with v2.
+    fireEvent.click(screen.getByRole('button', { name: 'Older version' }))
+    expect(screen.queryByTestId('artifact-note-draft')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Newer version' }))
+    expect(box().value).toBe('Bigger headline')
+
+    // Pane reused / remounted (another artifact, chat switch): the draft is not component state.
+    view.unmount()
+    await act(async () => {
+      render(<ArtifactPreview target={artifactPreviewTarget(record)} />)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+    expect(box().value).toBe('Bigger headline')
+    expect($artifactNotes.get()[artifactId]).toBeUndefined()
+  })
+
+  it('shows the 2000-character limit while typing and refuses, never clips, an over-limit note', async () => {
+    const { artifactId } = upsertArtifact('session-4', { kind: 'html', language: 'html', title: 'Long' }, '<p>x</p>')!
+    const record = $artifactRegistry.get()['session-4']!.find(item => item.id === artifactId)!
+
+    await act(async () => {
+      render(<ArtifactPreview target={artifactPreviewTarget(record)} />)
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Notes' }))
+    const frame = screen.getByTitle('Long') as HTMLIFrameElement
+    post(frame.contentWindow, pick(pickerMeta(frame), 'p'))
+
+    expect(screen.getByTestId('artifact-note-count').textContent).toBe(`0/${ARTIFACT_NOTE_MAX_CHARS}`)
+    const long = 'a'.repeat(ARTIFACT_NOTE_MAX_CHARS + 1)
+    const box = screen.getByRole('textbox', { name: 'Describe the edit…' }) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: long } })
+
+    expect(screen.getByTestId('artifact-note-count').textContent).toBe(`2001/${ARTIFACT_NOTE_MAX_CHARS}`)
+    expect(box.getAttribute('aria-invalid')).toBe('true')
+    expect((screen.getByRole('button', { name: 'Add note' }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.keyDown(box, { ctrlKey: true, key: 'Enter' })
+    expect(box.value).toBe(long)
+    expect($artifactNotes.get()[artifactId]).toBeUndefined()
+    // The store refuses too, instead of slicing to the limit.
+    const rect = { height: 1, width: 1, x: 0, y: 0 }
+    expect(
+      addArtifactNote({
+        artifactId,
+        kind: 'element',
+        label: 'p',
+        note: long,
+        quote: '',
+        rect,
+        versionHash: 'h',
+        versionNumber: 1
+      })
+    ).toBeNull()
+
+    fireEvent.change(box, { target: { value: long.slice(1) } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add note' }))
+    expect($artifactNotes.get()[artifactId]![0]!.note).toHaveLength(ARTIFACT_NOTE_MAX_CHARS)
   })
 })

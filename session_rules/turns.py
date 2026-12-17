@@ -568,6 +568,13 @@ _HISTORICAL_SUMMARY_PREFIXES = (
 )
 
 
+# Context-engine summaries arrive as ONE synthetic row headed by `[... Summary (d<N>, node <N>)]`;
+# the header is the whole contract because the host cannot read the engine's store.
+_ENGINE_SUMMARY_HEADER_RE = re.compile(
+    r"\[(?:Recent|Session Arc|Durable|Depth-\d+) Summary \(d\d+, node \d+\)\]\n"
+)
+
+
 def _part_text(item: Any) -> Optional[str]:
     """Text of a content part: the string itself, a dict's ``text``, else None."""
     return item if isinstance(item, str) else item.get("text") if isinstance(item, dict) else None
@@ -589,6 +596,8 @@ def _starts_with_summary_prefix(text: str, paraphrased: bool = False) -> bool:
     """Return True if *text* begins with any known handoff prefix, or (when
     *paraphrased*) with the bracketed compaction marker followed by compaction
     vocabulary in the opening window (model-paraphrased handoff, #132934)."""
+    if _ENGINE_SUMMARY_HEADER_RE.match(text):
+        return True
     if text.startswith((
         SUMMARY_PREFIX,
         LEGACY_SUMMARY_PREFIX,

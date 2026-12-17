@@ -32,7 +32,7 @@ from agent.auxiliary_client import (
 )
 from agent.context_engine import ContextEngine, sanitize_memory_context
 from agent.context_compressor_durable import DurableStateMixin
-from agent.context_compressor_prellm import PreLlmSkipMixin
+from agent.context_compressor_prellm import PreLlmSkipMixin, _is_hygiene_preagent_only_cooldown
 from agent.context_compressor_window import CompactionWindowMixin, summary_view
 from agent.context_compressor_prune import (
     ProactivePruneMixin, delegate_stub, fallback_tool_action, stub_arguments, terminal_stub, tool_output_text,
@@ -155,22 +155,6 @@ _SUMMARY_PERMANENT_QUOTA_MARKERS: tuple[str, ...] = (
 _SUMMARY_MISSING_CREDENTIAL_MARKERS: tuple[str, ...] = (
     "no api key was found", "no api key found", "no credentials were found",
 )
-
-_HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS: tuple[str, ...] = (
-    "session hygiene compression timed out", "hygiene compression deferred: turn-hold budget expired",
-)
-
-
-def _is_hygiene_preagent_only_cooldown(error: object) -> bool:
-    """Return True for a cooldown that belongs only to pre-agent hygiene.
-    Hygiene watchdog timeouts / turn-hold deferrals are not evidence of an auxiliary-model failure and
-    must never block the in-agent compressor.
-
-    See #74136, #86972.
-    """
-    text = str(error or "").strip().casefold()
-    return any(marker in text for marker in _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS)
-
 
 def _response_finish_reason(response: Any) -> str:
     """Lowercased ``choices[0].finish_reason`` of a dict- or object-shaped response; ``""`` when unreadable."""

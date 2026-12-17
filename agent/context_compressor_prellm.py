@@ -90,3 +90,19 @@ class PreLlmSkipMixin:
                 self.threshold_tokens, self._prellm_skip_count,
             )
         return True
+
+
+_HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS: tuple[str, ...] = (
+    "session hygiene compression timed out", "hygiene compression deferred: turn-hold budget expired",
+)
+
+
+def _is_hygiene_preagent_only_cooldown(error: object) -> bool:
+    """Return True for a cooldown that belongs only to pre-agent hygiene.
+    Hygiene watchdog timeouts / turn-hold deferrals are not evidence of an auxiliary-model failure and
+    must never block the in-agent compressor.
+
+    See #74136, #86972.
+    """
+    text = str(error or "").strip().casefold()
+    return any(marker in text for marker in _HYGIENE_PREAGENT_ONLY_COOLDOWN_MARKERS)

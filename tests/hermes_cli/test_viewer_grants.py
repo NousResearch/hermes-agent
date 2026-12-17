@@ -16,10 +16,11 @@ import pytest
 from tests.hermes_cli.test_webapp_gated_sign_out import (
     _native_app_sign_in, _sign_in_with_password, _socket_close_code, _tokens, gated as gated_app)
 from tests.hermes_cli.test_webapp_sign_out_sockets import _close_code
-from tests.hermes_cli.test_webapp_relay_proxy import live_other  # the fixture, over the gated webapp below
+from tests.hermes_cli import test_webapp_relay_proxy as _relay_proxy
 
 
 gated = gated_app
+live_other = _relay_proxy.live_other  # the fixture, over the gated webapp below
 
 
 @pytest.fixture

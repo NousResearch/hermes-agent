@@ -14,13 +14,20 @@ grants, the agent runs they watch and the machine's connection registry are unto
 The inventory and its revocations survive a restart: they are kept in ``STORE_PATH`` under the
 listener's home (the gateway home on its Webapp, ``app.state.webapp_home``; else the Hermes home),
 written atomically with mode 0600. The file holds no token: only SHA-256 digests of the tokens a
-grant held and, for a provider that names the login a token belongs to
-(``DashboardAuthProvider.session_key``: the password provider's session id), a digest of that name,
-so a revoked login stays refused under any spelling or rotation of its tokens even when the provider
-keeps no record of its own. The refresh token stays in this process's memory only, so a revoke in the
-process that issued the grant also asks the provider to end it (``revoke_session``); after a restart
-the stored refusal alone holds. Another process sharing the home (a dashboard beside the gateway)
-sees a revocation at its next check: the file is re-read when it changes and writes merge it first.
+grant held, each with the time it stops opening anything, and, for a provider that names the login a
+token belongs to (``DashboardAuthProvider.session_key``: the password provider's session id), a digest
+of that name, so a revoked login stays refused under any spelling or rotation of its tokens even when
+the provider keeps no record of its own. A revoked grant is kept until its last token expires (never
+sooner than ``_REVOKED_RETENTION``). The refresh token stays in this process's memory only, so a
+revoke in the process that issued the grant also asks the provider to end it (``revoke_session``);
+after a restart the stored refusal alone holds.
+
+Several processes share one home (a dashboard beside the gateway): every change re-reads the file,
+applies itself and writes it back under one OS file lock (``<store>.lock``), so no process's grant or
+revocation is lost to another's write, and every check re-reads the file when it changed. Persistence
+fails closed: a change that cannot be saved raises :class:`PersistenceError` (a revoke is then not
+reported done; a sign-in or refresh hands out nothing), and a store that cannot be read refuses every
+grant token instead of guessing which were revoked.
 
 A credential every device shares (the deployment session token, the loopback browser credential)
 is never a grant: revoking it would sign every device out, so :func:`provider_capabilities` says so
@@ -54,8 +61,11 @@ _MAX_GRANTS = 512
 #: How long a token stays linked to a live grant, and a live grant without contact is kept: the
 #: longest the bundled providers' refresh tokens last (``webapp_sign_in.REFRESH_TOKEN_LIFETIME``).
 _TOKEN_LIFETIME = 30 * 24 * 60 * 60
-#: How long a revoked grant stays refused: three token lifetimes, for providers issuing longer ones.
+#: The least time a revoked grant stays refused; longer while any of its tokens is still valid.
 _REVOKED_RETENTION = 3 * _TOKEN_LIFETIME
+#: How long a change waits for another process holding the store's file lock.
+_LOCK_TIMEOUT = 10.0
+_STORE_VERSION = 2
 #: Last-contact updates reach the file at most this often per grant.
 _CONTACT_WRITE_INTERVAL = 60
 #: Shared credentials: one secret every device holds, so no single device can be revoked.
@@ -79,7 +89,7 @@ class _Grant:
     last_ip: str
     revoked_at: int = 0
     refresh_token: str = ""  # this process's memory only; never written
-    digests: dict[str, int] = field(default_factory=dict)  # token digest -> when it was linked
+    digests: dict[str, int] = field(default_factory=dict)  # token digest -> when it stops opening anything
     session_keys: set[str] = field(default_factory=set)  # digests of the provider's login name
     sockets: dict[int, tuple[Any, Any]] = field(default_factory=dict)  # id -> (weakref, loop)
     saved_contact: int = 0
@@ -91,10 +101,15 @@ class _Store:
     grants: dict[str, _Grant] = field(default_factory=dict)
     by_digest: dict[str, str] = field(default_factory=dict)
     by_key: dict[str, str] = field(default_factory=dict)
-    stamp: Optional[tuple[int, int]] = None  # (mtime_ns, size) of the file as last read or written
+    stamp: Optional[tuple] = None  # ``utils.files.file_cache_version`` of the file as last read or written
 
 
-_lock = threading.Lock()
+class PersistenceError(RuntimeError):
+    """The signed-in device list could not be read or saved; the change was not made durable."""
+
+
+_lock = threading.RLock()
+_file_holder = threading.local()  # reentrancy of the store's OS file lock (``hermes_cli.auth._file_lock``)
 _stores: dict[Optional[Path], _Store] = {}
 
 
@@ -119,40 +134,91 @@ def _home_of(conn) -> Optional[Path]:
 
 
 def _store_locked(conn) -> _Store:
+    """*conn*'s store, merged with the file when it changed. Raises :class:`PersistenceError`."""
     home = _home_of(conn)
     store = _stores.get(home)
     if store is None:
         store = _stores[home] = _Store(path=None if home is None else home / STORE_PATH)
-    _sync_locked(store)
+    if store.path is not None and _file_version(store.path) != store.stamp:
+        with _file_locked(store):
+            _sync_locked(store)
     return store
 
 
-def _file_stamp(path: Path) -> Optional[tuple[int, int]]:
+@contextlib.contextmanager
+def _changing(conn):
+    """Hold the store of *conn* for one change: this process's lock and the OS file lock, the file
+    re-read first, and written back when the block completes. Raises :class:`PersistenceError` when
+    the store cannot be read, locked or written; the file is then left as it was."""
+    with _lock:
+        home = _home_of(conn)
+        store = _stores.get(home)
+        if store is None:
+            store = _stores[home] = _Store(path=None if home is None else home / STORE_PATH)
+        with _file_locked(store):
+            _sync_locked(store)
+            yield store
+            _write_locked(store)
+
+
+@contextlib.contextmanager
+def _file_locked(store: _Store):
+    if store.path is None:
+        yield
+        return
+    from hermes_cli.auth import _file_lock
+
+    lock_path = store.path.with_name(store.path.name + ".lock")
     try:
-        st = path.stat()
-    except OSError:
+        with _file_lock(lock_path, _file_holder, _LOCK_TIMEOUT,
+                        f"Timed out waiting for the signed-in device list lock ({lock_path})"):
+            yield
+    except (OSError, TimeoutError) as exc:
+        raise PersistenceError(f"The signed-in device list is unavailable: {exc}") from exc
+
+
+def _file_version(path: Path) -> Optional[tuple]:
+    """Change key of the file (``None`` when there is none). Raises :class:`PersistenceError`."""
+    from utils.files import file_cache_version
+
+    try:
+        return file_cache_version(path)
+    except FileNotFoundError:
         return None
-    return st.st_mtime_ns, st.st_size
+    except OSError as exc:
+        raise PersistenceError(f"Could not read the signed-in device list: {exc}") from exc
 
 
 def _sync_locked(store: _Store) -> None:
-    """Merge the file into *store* when it changed since this process last read or wrote it."""
+    """Merge the file into *store* (OS lock held). An unreadable or malformed file raises
+    :class:`PersistenceError`: guessing would forget another process's revocations, and writing
+    over it would erase them."""
     path = store.path
-    stamp = None if path is None else _file_stamp(path)
-    if path is None or stamp is None or stamp == store.stamp:
+    if path is None:
         return
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8-sig"))
-    except (OSError, ValueError) as exc:  # the grants this process holds stay; a write replaces it
-        _log.warning("Could not read the signed-in device list: %s", exc)
+    stamp = _file_version(path)
+    if stamp is not None and stamp == store.stamp:
         return
-    store.stamp = stamp
-    for row in (raw.get("grants") if isinstance(raw, dict) else None) or []:
+    if stamp is None:
+        raw: Any = {}
+    else:
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            raw = {}
+        except (OSError, ValueError) as exc:
+            raise PersistenceError(f"Could not read the signed-in device list {path}: {exc}") from exc
+    rows = raw.get("grants", []) if isinstance(raw, dict) else None
+    if not isinstance(rows, list):
+        raise PersistenceError(f"The signed-in device list {path} is not a grant list")
+    legacy = raw.get("version", 1) == 1  # digests held when each token was linked
+    for row in rows:
         if isinstance(row, dict) and isinstance(row.get("id"), str):
-            _merge_locked(store, row)
+            _merge_locked(store, row, legacy=legacy)
+    store.stamp = stamp
 
 
-def _merge_locked(store: _Store, row: dict) -> None:
+def _merge_locked(store: _Store, row: dict, *, legacy: bool = False) -> None:
     grant = store.grants.get(row["id"])
     if grant is None:
         try:
@@ -164,9 +230,10 @@ def _merge_locked(store: _Store, row: dict) -> None:
     else:
         grant.revoked_at = grant.revoked_at or int(row.get("revoked_at") or 0)
         grant.last_contact = max(grant.last_contact, int(row.get("last_contact") or 0))
-    for d, linked in (row.get("digests") or {}).items():
-        if isinstance(linked, int):
-            grant.digests.setdefault(d, linked)
+    for d, until in (row.get("digests") or {}).items():
+        if isinstance(until, int):
+            until += _TOKEN_LIFETIME if legacy else 0
+            grant.digests[d] = max(grant.digests.get(d, 0), until)
             store.by_digest[d] = grant.id
     for k in row.get("session_keys") or []:
         if isinstance(k, str):
@@ -185,35 +252,35 @@ def _row(grant: _Grant) -> dict:
     return row
 
 
-def _save_locked(store: _Store) -> None:
-    """Write *store*, merged with the file first so another process's grants and revocations stay."""
-    _sync_locked(store)
+def _write_locked(store: _Store) -> None:
+    """Write *store* (OS lock held, file merged in). Raises :class:`PersistenceError`."""
     _prune_locked(store)
     if store.path is None:
         return
     from utils import atomic_json_write
 
+    rows = [_row(g) for g in store.grants.values()]
     try:
         store.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        atomic_json_write(store.path, {"version": 1, "grants": [_row(g) for g in store.grants.values()]},
-                          indent=None, mode=0o600)
-        store.stamp = _file_stamp(store.path)
-        for grant in store.grants.values():
-            grant.saved_contact = grant.last_contact
-    except OSError as exc:  # this process still refuses it; a restart would not
-        _log.warning("Could not save the signed-in device list: %s", exc)
+        atomic_json_write(store.path, {"version": _STORE_VERSION, "grants": rows}, indent=None, mode=0o600)
+    except OSError as exc:
+        raise PersistenceError(f"Could not save the signed-in device list: {exc}") from exc
+    store.stamp = _file_version(store.path)
+    for grant in store.grants.values():
+        grant.saved_contact = grant.last_contact
 
 
 def _prune_locked(store: _Store) -> None:
     now = int(time.time())
     for grant in list(store.grants.values()):
-        if grant.revoked_at:
-            if grant.revoked_at + _REVOKED_RETENTION <= now:
+        valid_until = max(grant.digests.values(), default=0)
+        if grant.revoked_at:  # kept, every token with it, while any of them could still open something
+            if max(grant.revoked_at + _REVOKED_RETENTION, valid_until) <= now:
                 _forget_locked(store, grant)
-        elif grant.last_contact + _TOKEN_LIFETIME <= now:
+        elif max(grant.last_contact + _TOKEN_LIFETIME, valid_until) <= now:
             _forget_locked(store, grant)
-        else:  # tokens past their lifetime no longer open anything; a revoked grant keeps them all
-            for d in [d for d, linked in grant.digests.items() if linked + _TOKEN_LIFETIME <= now]:
+        else:  # tokens past their lifetime no longer open anything
+            for d in [d for d, until in grant.digests.items() if until <= now]:
                 del grant.digests[d]
                 store.by_digest.pop(d, None)
     live = [g for g in store.grants.values() if not g.revoked_at]
@@ -277,10 +344,14 @@ def _link_locked(store: _Store, grant: _Grant, session) -> None:
 
     provider = get_provider(grant.provider)
     now = int(time.time())
-    for token in (session.access_token, session.refresh_token):
+    # A token opens things until its own expiry when the session names one (a password provider's
+    # access token may outlive any refresh token), else for the longest refresh-token lifetime.
+    # Linking a token again (an IdP handing back the same refresh token) extends it from now.
+    access_until = max(now + _TOKEN_LIFETIME, int(getattr(session, "expires_at", 0) or 0))
+    for token, until in ((session.access_token, access_until), (session.refresh_token, now + _TOKEN_LIFETIME)):
         if token:
             d = _digest(token)
-            grant.digests.setdefault(d, now)
+            grant.digests[d] = max(grant.digests.get(d, 0), until)
             store.by_digest[d] = grant.id
             if k := _session_key(grant.provider, provider, token):
                 grant.session_keys.add(k)
@@ -291,7 +362,9 @@ def _link_locked(store: _Store, grant: _Grant, session) -> None:
 
 def issue(request, session, *, kind: str) -> Optional[str]:
     """Record a sign-in this listener just completed for one device; returns its grant id. Shared
-    credentials are never recorded."""
+    credentials are never recorded. Raises :class:`PersistenceError` when the grant cannot be
+    saved: the caller must not hand the session out, since a restart would forget the grant and
+    leave its tokens unrevocable."""
     provider = getattr(session, "provider", "") or ""
     if provider in _SHARED_PROVIDERS or not (session.access_token or session.refresh_token):
         return None
@@ -301,10 +374,14 @@ def issue(request, session, *, kind: str) -> Optional[str]:
         user=session.email or session.display_name or session.user_id, created_at=now,
         last_contact=now, last_ip=_ip(request), refresh_token=session.refresh_token or "")
     with _lock:
-        store = _store_locked(request)
-        store.grants[grant.id] = grant
-        _link_locked(store, grant, session)
-        _save_locked(store)
+        try:
+            with _changing(request) as store:
+                store.grants[grant.id] = grant
+                _link_locked(store, grant, session)
+        except PersistenceError:
+            if (store := _stores.get(_home_of(request))) is not None:
+                _forget_locked(store, grant)
+            raise
     return grant.id
 
 
@@ -313,11 +390,11 @@ def rotate(request, old_refresh_token: str, session) -> bool:
     new tokens (the old ones stay linked, so a revoke refuses them as well). False when the grant
     was revoked while the refresh was in flight: the new tokens are linked to it all the same, so
     they are refused, the provider is asked to end the new refresh token, and the caller must not
-    hand them out."""
+    hand them out. Raises :class:`PersistenceError` when the new tokens cannot be saved to their
+    grant (the caller must not hand them out either)."""
     if not old_refresh_token:
         return True
-    with _lock:
-        store = _store_locked(request)
+    with _changing(request) as store:
         grant = store.grants.get(store.by_digest.get(_digest(old_refresh_token), ""))
         if grant is None:
             return True
@@ -326,7 +403,6 @@ def rotate(request, old_refresh_token: str, session) -> bool:
         if not revoked:
             grant.refresh_token = session.refresh_token or grant.refresh_token
             grant.last_contact = int(time.time())
-        _save_locked(store)
     if revoked and session.refresh_token:
         _revoke_at_provider(grant.provider, session.refresh_token)
     return not revoked
@@ -335,7 +411,8 @@ def rotate(request, old_refresh_token: str, session) -> bool:
 def grant_of(conn, token: Optional[str]) -> Optional[str]:
     """The grant id *token* belongs to on *conn*'s listener, or None. A revoked grant's id is
     answered too: a revoke landing after the caller's credential check still binds what it admits
-    (a ticket ``grant_refused`` then refuses, a socket ``track_socket`` closes at once)."""
+    (a ticket ``grant_refused`` then refuses, a socket ``track_socket`` closes at once). Raises
+    :class:`PersistenceError` when the store cannot be read."""
     if not token:
         return None
     with _lock:
@@ -345,9 +422,15 @@ def grant_of(conn, token: Optional[str]) -> Optional[str]:
 
 def refused(conn, *tokens: Optional[str]) -> bool:
     """Whether any of *tokens* belongs to a revoked grant on *conn*'s listener, by its digest or by
-    the provider login it names."""
+    the provider login it names. True when the store cannot be read (fail closed)."""
+    if not any(tokens):
+        return False
     with _lock:
-        store = _store_locked(conn)
+        try:
+            store = _store_locked(conn)
+        except PersistenceError as exc:
+            _log.error("Refusing device tokens: %s", exc)
+            return True
         for token in tokens:
             if token:
                 grant = _grant_locked(store, token)
@@ -357,28 +440,38 @@ def refused(conn, *tokens: Optional[str]) -> bool:
 
 
 def grant_refused(conn, grant_id: Optional[str]) -> bool:
-    """Whether grant *grant_id* (as carried by a socket ticket) was revoked."""
+    """Whether grant *grant_id* (as carried by a socket ticket) was revoked. True when the store
+    cannot be read (fail closed)."""
     if not grant_id:
         return False
     with _lock:
-        grant = _store_locked(conn).grants.get(grant_id)
+        try:
+            grant = _store_locked(conn).grants.get(grant_id)
+        except PersistenceError as exc:
+            _log.error("Refusing a device socket ticket: %s", exc)
+            return True
         return grant is not None and bool(grant.revoked_at)
 
 
 def touch(request, token: str) -> None:
-    """Record contact by the grant *token* belongs to (written at most once a minute per grant)."""
+    """Record contact by the grant *token* belongs to (written at most once a minute per grant).
+    Contact is bookkeeping, not a refusal: a store that cannot be saved only logs."""
     if not token:
         return
     with _lock:
-        store = _store_locked(request)
-        grant = store.grants.get(store.by_digest.get(_digest(token), ""))
-        if grant is None or grant.revoked_at:
-            return
-        grant.last_contact = int(time.time())
-        if ip := _ip(request):
-            grant.last_ip = ip
-        if grant.last_contact - grant.saved_contact >= _CONTACT_WRITE_INTERVAL:
-            _save_locked(store)
+        try:
+            store = _store_locked(request)
+            grant = store.grants.get(store.by_digest.get(_digest(token), ""))
+            if grant is None or grant.revoked_at:
+                return
+            grant.last_contact = int(time.time())
+            if ip := _ip(request):
+                grant.last_ip = ip
+            if grant.last_contact - grant.saved_contact >= _CONTACT_WRITE_INTERVAL:
+                with _changing(request):
+                    pass
+        except PersistenceError as exc:
+            _log.warning("Could not record device contact: %s", exc)
 
 
 def track_socket(ws, grant_id: Optional[str]) -> None:
@@ -390,7 +483,12 @@ def track_socket(ws, grant_id: Optional[str]) -> None:
     except RuntimeError:
         return
     with _lock:
-        grant = _store_locked(ws).grants.get(grant_id)
+        try:
+            grant = _store_locked(ws).grants.get(grant_id)
+        except PersistenceError as exc:  # whether this device was revoked is unknown: close it
+            _log.error("Closing a device socket: %s", exc)
+            _close_on(ws, loop)
+            return
         if grant is None:
             return
         for key in [k for k, (ref, _l) in grant.sockets.items() if ref() is None]:
@@ -426,18 +524,39 @@ def _end_live_locked(grant: _Grant) -> list[tuple[Any, Any]]:
 def revoke(conn, grant_id: str) -> Optional[dict[str, Any]]:
     """Revoke one grant on *conn*'s listener: refuse its tokens (kept on disk, so a restart does not
     let them back), close its sockets, and ask its provider to end the refresh token when this
-    process still holds it. None when no such grant exists. Idempotent."""
+    process still holds it. None when no such grant exists. Idempotent.
+
+    Raises :class:`PersistenceError` when the revocation cannot be saved: it is not done, since a
+    restart or another process sharing the home would let the device back. This process still
+    refuses the grant and closes its sockets meanwhile; retrying saves it."""
+    live: list[tuple[Any, Any]] = []
+    refresh_token = provider_name = ""
+    failed: Optional[PersistenceError] = None
     with _lock:
-        store = _store_locked(conn)
-        grant = store.grants.get(grant_id)
-        if grant is None:
-            return None
-        grant.revoked_at = grant.revoked_at or int(time.time())
-        live = _end_live_locked(grant)
-        refresh_token, grant.refresh_token = grant.refresh_token, ""
-        provider_name = grant.provider
-        _save_locked(store)
+        store = None
+        try:
+            with _changing(conn) as store:
+                grant = store.grants.get(grant_id)
+                if grant is None:
+                    return None
+                grant.revoked_at = grant.revoked_at or int(time.time())
+                live = _end_live_locked(grant)
+                refresh_token, grant.refresh_token = grant.refresh_token, ""
+                provider_name = grant.provider
+        except PersistenceError as exc:
+            # Not saved, so not done; this process still refuses all it can until a retry saves it.
+            failed = exc
+            grant = store.grants.get(grant_id) if store is not None else None
+            if grant is not None:
+                grant.revoked_at = grant.revoked_at or int(time.time())
+                live += _end_live_locked(grant)
+                refresh_token = refresh_token or grant.refresh_token
+                provider_name, grant.refresh_token = grant.provider, ""
     closed = sum(_close_on(ws, loop) for ws, loop in live)
+    if failed is not None:
+        if refresh_token:
+            _revoke_at_provider(provider_name, refresh_token)
+        raise failed
     if refresh_token:
         _revoke_at_provider(provider_name, refresh_token)
     _log.info("Revoked device grant %s; closing %d sockets", grant_id, closed)

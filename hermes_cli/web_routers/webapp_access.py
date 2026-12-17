@@ -275,7 +275,14 @@ async def revoke_webapp_access_viewer(grant_id: str, request: Request) -> dict[s
     runs they watch and the machine's saved connections are untouched."""
     from hermes_cli.dashboard_auth import viewer_grants
 
-    result = viewer_grants.revoke(request, grant_id)
+    try:
+        result = viewer_grants.revoke(request, grant_id)
+    except viewer_grants.PersistenceError as exc:
+        # Not saved: a restart or another process would let the device back, so it is not done.
+        raise HTTPException(
+            status_code=503,
+            detail="Could not save the revocation, so the device is not signed out for good. "
+                   "Try again.") from exc
     if result is None:
         raise HTTPException(status_code=404, detail="No such signed-in device.")
     return {"ok": True, **result}

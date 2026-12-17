@@ -418,8 +418,12 @@ async def _execute_claimed(authority, ref, row):
                               'error': response or 'The admitted turn failed.'}
             # The drain commits this under the stream lock so no viewer reads `terminal`
             # before the completion event exists in the replay ring.
+            usage = captured.get('usage', {})
+            if result.get('turn_exit_reason') == 'run_budget_exhausted':
+                # The worker may finish after the owner cut. Its later usage belongs to a different instant.
+                usage = {key: result[key] for key in ('input_tokens', 'output_tokens', 'total_tokens') if key in result}
             authority.pending_results[row['admission_id']] = {
-                'result': result, 'usage': captured.get('usage', {}),
+                'result': result, 'usage': usage,
                 **({'session_usage': captured['session_usage']} if 'session_usage' in captured else {})}
             if not is_api and response:
                 adapter = authority.runner._adapter_for_source(event.source)

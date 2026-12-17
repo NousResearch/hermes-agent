@@ -39,6 +39,7 @@ from agent.transports.chat_completions import is_router_timeout_shim, router_tim
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
+from agent.turn_usage import stream_chunk_usage
 from agent.request_compat import apply_stream_policy, request_compat_inputs, resolve_request_compat
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
 from agent.model_metadata import is_local_endpoint
@@ -2828,11 +2829,10 @@ class _StreamingCall(StreamingWaitMonitor):
 
     @staticmethod
     def _choiceless_chunk(chunk, finish_reason):
-        """Chunk with empty ``choices`` -> ``(usage, finish_reason)``. Raises
+        """Resolve the finish reason for a chunk without choices. Raises
         ProviderStreamError for providers (DeepInfra) that send validation errors
         as in-stream chunks (choices=None + error_type/error_message), which
         would otherwise surface as a misleading EmptyStreamError plus retries."""
-        usage = chunk.usage if hasattr(chunk, "usage") and chunk.usage else None  # final usage chunk
         # Without this check the error is silently dropped and the stream ends empty → EmptyStreamError →
         # misleading "empty stream" message and pointless retries on the same bad request. (#65631)
         _err_type = getattr(chunk, "error_type", None)
@@ -2850,7 +2850,7 @@ class _StreamingCall(StreamingWaitMonitor):
             last_one = chunk.model_extra.get("lastOne")
         if last_one in (True, 1, "true") and finish_reason is None:
             finish_reason = "stop"
-        return usage, finish_reason
+        return finish_reason
 
     def _open_chat_stream(self, stream_kwargs: dict[str, Any]):
         apply_stream_policy(stream_kwargs, self.agent)
@@ -3008,9 +3008,9 @@ class _StreamingCall(StreamingWaitMonitor):
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
+            usage_obj = stream_chunk_usage(self.agent, chunk) or usage_obj
             if not chunk.choices:
-                usage, finish_reason = self._choiceless_chunk(chunk, finish_reason)
-                usage_obj = usage or usage_obj
+                finish_reason = self._choiceless_chunk(chunk, finish_reason)
                 self._mark_finish_seen(_diag, finish_reason)
                 continue
 
@@ -3020,8 +3020,6 @@ class _StreamingCall(StreamingWaitMonitor):
             # guard can swallow a merged finish chunk (vLLM standalone ':' tokens).
             finish_reason = _normalize_finish_reason(getattr(choice, "finish_reason", None)) or finish_reason
             self._mark_finish_seen(_diag, finish_reason)
-            if hasattr(chunk, "usage") and chunk.usage:
-                usage_obj = chunk.usage
 
             reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
             # Same ``model_extra`` fallback as the non-streaming path: a reasoning-only stream

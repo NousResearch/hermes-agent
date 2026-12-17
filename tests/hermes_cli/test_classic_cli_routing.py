@@ -52,3 +52,24 @@ def test_query_runs_main_hermes_cli(routed):
     m, calls = routed
     m.cmd_chat(_args(query="hello"))
     assert calls["cli_main"]["query"] == "hello" and "gateway" not in calls
+
+
+def test_unattended_runs_once_without_enabling_yolo(routed):
+    m, calls = routed
+    m.cmd_chat(_args(query="hello", unattended=True, run_budget=60))
+    launch = calls["cli_main"]
+    assert launch["unattended"] and launch["oneshot"] and launch["run_budget"] == 60
+    assert not launch.get("yolo") and "gateway" not in calls
+
+
+@pytest.mark.parametrize("override", [
+    {"run_budget": None}, {"run_budget": 0}, {"run_budget": float("inf")},
+    {"resume": "old"}, {"tui": True}, {"query": " "}, {"output_format": "stream-json"},
+])
+def test_unattended_rejects_incompatible_launches(routed, override):
+    m, calls = routed
+    args = {"query": "hello", "unattended": True, "run_budget": 60}
+    with pytest.raises(SystemExit) as exc:
+        m.cmd_chat(_args(**{**args, **override}))
+    assert exc.value.code == 2
+    assert not calls

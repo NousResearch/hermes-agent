@@ -526,6 +526,15 @@ def test_run_budget_flag_rides_session_create():
     assert "run_budget" not in _creation_policy({"run_budget": None})
 
 
+def test_budgeted_job_flag_reaches_genuine_session_create(store):
+    db, client = store
+    db.open_session(cli(), {"budgeted_job": True, "run_budget": 40})
+    _, params = next((method, params) for method, params in client.calls if method == "session.create")
+    assert params["budgeted_job"] is True
+    assert params["run_budget"] == 40
+    assert "unattended" not in params
+
+
 def test_verbose_flag_rides_session_create():
     from hermes_cli.gateway_session_store import _creation_policy
     assert _creation_policy({"verbose": True})["verbose"] is True

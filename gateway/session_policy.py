@@ -16,7 +16,7 @@ CREATE_FIELDS = frozenset({'request_id', 'source', 'cwd', 'model', 'toolsets',
                            'provider', 'base_url', 'reasoning', 'max_turns', 'ignore_rules', 'api_key', 'editor',
                            'yolo', 'safe_mode', 'ignore_user_config',
                            'skills', 'checkpoints', 'accept_hooks', 'pass_session_id', 'follow_profile_config',
-                           'service_tier', 'cwd_explicit', 'run_budget', 'verbose', 'row_cwd', 'project_id',
+                           'service_tier', 'cwd_explicit', 'run_budget', 'budgeted_job', 'verbose', 'row_cwd', 'project_id',
                            'client_env', 'client'})
 # Sections a ``follow_profile_config`` session re-reads from the owning profile's CURRENT config each
 # turn (main's Bot Chat row), credentials included: a frozen key never crosses a profile route change.
@@ -385,6 +385,10 @@ class LocalSessionPolicy:
         return json.loads(self.request_json).get('verbose', False)
 
     @property
+    def budgeted_job(self) -> bool:
+        return json.loads(self.request_json).get('budgeted_job') is True
+
+    @property
     def run_budget_seconds(self):
         """Frozen `agent.run_budget_seconds` (`--run-budget` folds into it); None = no budget."""
         from agent.agent_init import _normalize_run_budget_seconds
@@ -687,7 +691,7 @@ def _apply_launch_overrides(params, config):
                     _refuse('base_url', 'must be an http(s) URL without credentials, query or fragment')
             config.setdefault('model', {})[key] = value
     bad_flag = next((flag for flag in ('ignore_rules', 'yolo', 'checkpoints', 'accept_hooks', 'pass_session_id',
-                                      'follow_profile_config', 'cwd_explicit', 'verbose')
+                                      'follow_profile_config', 'cwd_explicit', 'verbose', 'budgeted_job')
                      if flag in params and type(params[flag]) is not bool), None)
     if bad_flag:
         _refuse(bad_flag, 'must be a boolean')
@@ -709,6 +713,11 @@ def _apply_launch_overrides(params, config):
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not value > 0:
             _refuse('run_budget', 'must be a positive number of seconds')
         config.setdefault('agent', {})['run_budget_seconds'] = float(value)
+    if params.get('budgeted_job') and (
+        params.get('source', 'cli') not in {'cli', 'oneshot'}
+        or 'run_budget' not in params or params['run_budget'] == float('inf')
+    ):
+        _refuse('budgeted_job', 'requires a one-shot CLI session and a finite run_budget')
     if params.get('checkpoints'):
         section = config.get('checkpoints')
         section = dict(section) if isinstance(section, dict) else {'enabled': bool(section)} if section else {}

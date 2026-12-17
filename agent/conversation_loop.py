@@ -95,6 +95,12 @@ RUN_BUDGET_WRAPUP_NOTICE = (
 )
 
 
+UNATTENDED_WRAPUP_NOTICE = (
+    "[SYSTEM NOTICE: job time budget nearly exhausted] Stop exploration. If one required check can "
+    "finish inside the remaining time, do it now. Then report completed work, evidence, and open items."
+)
+
+
 def _midturn_request_pressure_tokens(
     agent: Any, api_messages: list[dict[str, Any]], effective_system: str, approx_tokens: int
 ) -> int:
@@ -148,6 +154,7 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
     ):
         return False
     from agent.context_compressor import _DB_PERSISTED_MARKER
+    notice = UNATTENDED_WRAPUP_NOTICE if getattr(agent, "_unattended_job", False) is True else RUN_BUDGET_WRAPUP_NOTICE
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "tool":
             # Only the current tool-result tail is mutable; an older turn may already be
@@ -156,10 +163,10 @@ def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) 
                 return False
             existing = msg.get("content", "")
             if isinstance(existing, str):
-                msg["content"] = existing + f"\n\n{RUN_BUDGET_WRAPUP_NOTICE}"
+                msg["content"] = existing + f"\n\n{notice}"
             else:  # multimodal content blocks — append a text block
                 try:
-                    msg["content"] = [*(existing or []), {"type": "text", "text": RUN_BUDGET_WRAPUP_NOTICE}]
+                    msg["content"] = [*(existing or []), {"type": "text", "text": notice}]
                 except Exception:
                     return False
             agent._run_budget_wrapup_injected = True

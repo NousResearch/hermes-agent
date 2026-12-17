@@ -25,6 +25,20 @@ _unattended_turn = ContextVar('unattended_turn', default=False)
 _hermes_launched_turn = ContextVar('hermes_launched_turn', default=False)
 
 
+def budget_exhausted_result(progress=None):
+    """The deadline is still a failure, even when the worker produced a useful prefix."""
+    notice = "This job reached its time budget before it could finish."
+    result = {
+        "messages": [], "api_calls": 0, "tools": [], "history_offset": 0,
+        "failed": True, "completed": False, "turn_exit_reason": "run_budget_exhausted",
+    }
+    if progress is not None:
+        result.update(progress.finish())
+    prefix = result.get("final_response")
+    result["final_response"] = f"{prefix}\n\n{notice}" if prefix else notice
+    return result
+
+
 def finite_turn_required():
     # None preserves legacy standalone CLI's marker. A bound owner turn must
     # never inherit process launch flags from another viewer.

@@ -221,13 +221,15 @@ def _flush_session_db_after_tool_progress(agent, messages: list, *, stage: str) 
             # The flush recorded any classified cause; default to 'unknown' only if nothing more specific exists.
             if getattr(agent, "_last_persistence_error_cause", None) is None:
                 agent._last_persistence_error_cause = "unknown"
-        return persisted
     except Exception as exc:
         agent._incremental_persistence_failed = True
         from storage_errors import classify_persistence_error
         agent._last_persistence_error_cause = classify_persistence_error(exc)
         logger.warning("Incremental tool-call persistence failed after %s: %s", stage, exc)
         return False
+    if persisted and (progress := getattr(agent, "_job_progress", None)) is not None:
+        progress.tool(messages)
+    return persisted
 
 
 def _image_generate_parallel_limit() -> int:

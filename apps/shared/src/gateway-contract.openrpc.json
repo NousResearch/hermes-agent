@@ -9455,6 +9455,11 @@
             "default": null,
             "title": "Run Budget"
           },
+          "budgeted_job": {
+            "default": false,
+            "title": "Budgeted Job",
+            "type": "boolean"
+          },
           "verbose": {
             "default": false,
             "title": "Verbose",

@@ -1245,7 +1245,13 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                         and ctx.source.platform == Platform.LOCAL and _accepts_keyword(agent.run_conversation, "hold_silence_reply")):
                     kwargs["hold_silence_reply"] = True
                 try:
-                    result = agent.run_conversation(api_message, **kwargs)
+                    if ctx.budget_expired():
+                        from gateway.session_finite import budget_exhausted_result
+                        result = budget_exhausted_result()
+                    elif ctx.job_progress is not None:
+                        result = ctx.job_progress.run(agent, api_message, **kwargs)
+                    else:
+                        result = agent.run_conversation(api_message, **kwargs)
                 finally:
                     agent._silence_marker_needs_reply = False
             if captured is not None:

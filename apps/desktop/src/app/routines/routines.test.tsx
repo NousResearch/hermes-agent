@@ -954,6 +954,33 @@ describe('choosing the machine a routine runs on', () => {
     )
   })
 
+  it('does not bind a paused attempt before validation or erase the original model on return', async () => {
+    renderPage()
+    const created = await openNewRoutine()
+    const fields = within(created)
+    const picker = fields.getByRole<HTMLButtonElement>('combobox', { name: copy.runOn })
+    fireEvent.click(fields.getByRole('radio', { name: new RegExp(copy.blank) }))
+    fireEvent.click(screen.getByRole('button', { name: copy.savePaused }))
+    expect(picker.disabled).toBe(false)
+    expect(api.getPausedCronTarget).not.toHaveBeenCalled()
+    fireEvent.click(fields.getByRole('combobox', { name: copy.model }))
+    fireEvent.click(await screen.findByRole('option', { name: 'llama-3' }))
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole('option', { name: 'Cloud box' }))
+    fireEvent.click(await fields.findByRole('button', { name: copy.useDefaultModel }))
+    fireEvent.click(picker)
+    fireEvent.click(await screen.findByRole('option', { name: 'Studio' }))
+    api.createCronJob.mockResolvedValue(brief)
+    fireEvent.change(fields.getByLabelText(copy.instruction), { target: { value: 'Test locally' } })
+    fireEvent.click(fields.getByRole('combobox', { name: copy.frequency }))
+    fireEvent.click(await screen.findByRole('option', { name: copy.frequencies.daily }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: en.cron.createAction })))
+    expect(api.createCronJob).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'llama-3', provider: 'custom:local-llm' }),
+      expect.objectContaining({ profile: 'default' })
+    )
+  })
+
   it('keeps Create blocked when the chosen machine cannot be checked', async () => {
     api.getSkills.mockRejectedValue(new Error('offline'))
     renderPage()
@@ -963,6 +990,7 @@ describe('choosing the machine a routine runs on', () => {
     fireEvent.click(within(created).getByRole('radio', { name: new RegExp(copy.template) }))
     fireEvent.click(await within(created).findByRole('button', { name: /Workday start reminder/ }))
 
+    expect(api.getAutomationBlueprints).toHaveBeenCalledWith('default', 'cloud')
     expect(await within(created).findByText(copy.hostCheckFailed('Cloud box'))).toBeTruthy()
     expect(screen.getByRole<HTMLButtonElement>('button', { name: en.cron.createAction }).disabled).toBe(true)
   })
@@ -1002,18 +1030,21 @@ describe('choosing the machine a routine runs on', () => {
     expect(api.pauseCronJob).not.toHaveBeenCalled()
   })
 
-  it('never offers a script routine to another machine', async () => {
-    const scripted = { ...brief, prompt: '', script: 'collect.py' } as CronJob
-    setCronJobs([scripted])
-    api.getCronJobs.mockResolvedValue([scripted])
-    selectRoutine({ id: brief.id, profile: 'default' })
-    renderPage()
-    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
-    const edit = await screen.findByRole('dialog', { name: copy.editTitle('Daily brief') })
+  it.each([{ script: 'collect.py' }, { monitor_script: 'watch.py' }, { monitor_url: 'https://example.test' }])(
+    'keeps machine-specific routines on their host: %o',
+    async fields => {
+      const scripted = { ...brief, ...fields } as CronJob
+      setCronJobs([scripted])
+      api.getCronJobs.mockResolvedValue([scripted])
+      selectRoutine({ id: brief.id, profile: 'default' })
+      renderPage()
+      fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+      const edit = await screen.findByRole('dialog', { name: copy.editTitle('Daily brief') })
 
-    expect(within(edit).queryByRole('combobox', { name: copy.runOn })).toBeNull()
-    expect(within(edit).getByText(copy.scriptStaysHere('Studio'))).toBeTruthy()
-  })
+      expect(within(edit).queryByRole('combobox', { name: copy.runOn })).toBeNull()
+      expect(within(edit).getByText(copy.scriptStaysHere('Studio'))).toBeTruthy()
+    }
+  )
 })
 
 describe('deleting a routine', () => {

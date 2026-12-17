@@ -47,7 +47,13 @@ export function RunOnField({ choices, copying, locked = false, onChange, pinnedB
     <Field htmlFor="routine-run-on" label={copy.runOn}>
       <Select
         disabled={locked}
-        onValueChange={next => onChange(choices.find(choice => (choice.connectionId ?? HERE) === next) ?? own)}
+        onValueChange={next => {
+          const choice = choices.find(row => (row.connectionId ?? HERE) === next)
+
+          if (choice) {
+            onChange(choice)
+          }
+        }}
         value={value ?? HERE}
       >
         <SelectTrigger id="routine-run-on">

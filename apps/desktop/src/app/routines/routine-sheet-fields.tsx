@@ -238,7 +238,7 @@ function ModelField({ connectionId, onChange, profile, value }: ModelFieldProps)
 
   return (
     <Field htmlFor="routine-model" label={copy.model}>
-      <Select onValueChange={onChange} value={value}>
+      <Select key={JSON.stringify([connectionId, profile])} onValueChange={onChange} value={value}>
         <SelectTrigger id="routine-model">
           <SelectValue />
         </SelectTrigger>

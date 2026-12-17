@@ -226,11 +226,11 @@ function initialDraft(sheet: SheetState, job: CronJob | null, fallbackProfile: s
 }
 
 /** The ready-made catalog for the agent a new routine is for, read once Template is chosen. */
-function useTemplates(source: RoutineSource, profile: string, wanted: boolean) {
+function useTemplates(connectionId: null | string, profile: string, wanted: boolean) {
   return useQuery({
     enabled: wanted && Boolean(profile),
-    queryFn: async () => (await getAutomationBlueprints(profile, source.connectionId)).blueprints,
-    queryKey: ['cron-blueprints', source.connectionId ?? '', profile]
+    queryFn: async () => (await getAutomationBlueprints(profile, connectionId)).blueprints,
+    queryKey: ['cron-blueprints', connectionId ?? '', profile]
   })
 }
 
@@ -253,15 +253,36 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   // A retry belongs to this draft on this machine, even if its text changes after a lost response.
   const [staged, setStaged] = useState<null | PausedAttempt>(null)
   const [confirmingDelete, setConfirmingDelete] = useState(false)
-  const templates = useTemplates(source, draft.profile, !job && start === 'template')
+  const templates = useTemplates(
+    draft.connectionId ?? source.connectionId,
+    draft.profile,
+    !job && start === 'template' && !template
+  )
+  const byMachine = useRef(new Map<null | string, Partial<RoutineDraft>>())
   const set = (patch: Partial<RoutineDraft>) => setDraft(current => ({ ...current, ...patch }))
   const choosing = !job && start === 'template' && !template
   const showFields = Boolean(job) || start === 'blank' || Boolean(template)
   // Run on (routine-host.ts): another machine creates the routine there, or copies this one there.
-  const runOn = useRunOn(job, draft, set, t.settings.gateway.webappHostTitle)
+  const target = useRunOn(job, draft, set, t.settings.gateway.webappHostTitle)
+  const runOn: RunOn = {
+    ...target,
+    pick: choice => {
+      const { connectionId, deliver, model, profile, skills } = draft
+
+      // Keep the edits that resolve a destination's gaps separate from the source routine.
+      byMachine.current.set(connectionId, { deliver, model, profile, skills })
+      target.pick(choice)
+      const previous = byMachine.current.get(choice.connectionId)
+
+      if (previous) {
+        set(previous)
+      }
+    }
+  }
   const { copying, host } = runOn
 
   const pickStart = (next: StartFrom) => {
+    byMachine.current.clear()
     setStart(next)
     setTemplate(null)
 
@@ -271,6 +292,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
   }
 
   const pickTemplate = (picked: AutomationBlueprint) => {
+    byMachine.current.clear()
     setTemplate(picked)
     setDraft(current => draftFromTemplate(picked, current))
   }
@@ -317,9 +339,6 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       return
     }
 
-    const paused = requested || copying
-    const attempt = staged ?? (paused ? newPausedAttempt(source, draft) : null)
-    setStaged(attempt)
     const invalid = validateDraft(draft, job ?? undefined)
     setError(invalid)
 
@@ -329,6 +348,9 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
       return
     }
 
+    const paused = requested || copying
+    const attempt = staged ?? (paused ? newPausedAttempt(source, draft) : null)
+    setStaged(attempt)
     setSaving(true)
     // Saved where the list had none: the first routine (`sticking`), counted under the consent and
     // profile the save started with.
@@ -379,7 +401,7 @@ function RoutineSheetBody({ job, onDelete, sheet, source }: BodyProps) {
             void persist(staged !== null)
           }}
         >
-          <MachineAndAgentFields draft={draft} job={job} locked={staged !== null} runOn={runOn} set={set} />
+          <MachineAndAgentFields draft={draft} job={job} locked={saving || staged !== null} runOn={runOn} set={set} />
           {!job && <StartFromField onChange={pickStart} value={start} />}
           {choosing && (
             <RoutineTemplates
@@ -468,7 +490,11 @@ function MachineAndAgentFields({ draft, job, locked, runOn, set }: MachineAndAge
         copying={Boolean(job)}
         locked={locked}
         onChange={runOn.pick}
-        pinnedByScript={Boolean(job?.script)}
+        pinnedByScript={Boolean(
+          job?.script ||
+          (job && 'monitor_script' in job && job.monitor_script) ||
+          (job && 'monitor_url' in job && job.monitor_url)
+        )}
         value={draft.connectionId}
       />
       {(here ? agentChoice : (names?.length ?? 0) > 1) && (

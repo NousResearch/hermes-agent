@@ -282,8 +282,25 @@ def test_current_launch_answers_without_a_worker_and_startup_reuses_its_verdict(
     monkeypatch.setattr(client, "_request", lambda *a, **k: pytest.fail("a current launch started a PM worker"))
 
     assert venv_sync.prepare_launch(root, []) == store_python
+    monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
     monkeypatch.setattr(engine, "venv_is_current", lambda **k: pytest.fail("startup recomputed the launch's verdict"))
     assert venv_sync.check_runtime(root) is None
+
+
+@pytest.mark.platforms("posix")
+def test_a_launch_that_ran_the_update_tail_leaves_startup_to_judge_currency_again(source_launch, monkeypatch):
+    """The owed tail (products, post-build maintenance) runs after the launch's verdict and can
+    change what the environment must hold, so ``check_runtime`` must not reuse that verdict."""
+    root, store_python, _ = source_launch
+    pm.sync_venv(["all"], explicit=True, project_root=root)
+    venv_sync.arm_completion(root)
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+
+    assert venv_sync.prepare_launch(root, []) == store_python
+    assert not venv_sync.completion_pending_path(root).exists(), "the tail ran in this process"
+    monkeypatch.setattr(paths, "repo_root", lambda: root)  # check_runtime judges the executing checkout
+    monkeypatch.setattr(importlib.import_module("pm.install"), "venv_is_current", lambda **k: False)
+    assert "out of sync" in (venv_sync.check_runtime(root) or "")
 
 
 @pytest.mark.platforms("posix")

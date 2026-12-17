@@ -144,17 +144,17 @@ def _calver_release_version(repo_dir: Path) -> tuple[str, int] | None:
     return version, distance
 
 
-# The nearest stable-shaped tag behind HEAD and the commits since it. ``describe`` walks back from
-# HEAD only until it finds one, where ``tag --merged HEAD`` walks the whole history: without a
-# commit-graph (a fresh install has none until its first ``hermes update``) that walk took ~1.5 s
-# on hermes-agent and overran the 3 s probe timeout on a slow host, which labelled the install
-# "unknown". The globs only spare a needless fallback; STABLE_TAG_RE still decides.
+# The nearest stable-shaped tag behind HEAD. ``describe`` searches back from HEAD for candidates,
+# which on a release line usually ends near the last release, where ``tag --merged HEAD`` walks the
+# whole history: without a commit-graph (a fresh install has none until its first ``hermes update``)
+# that walk took ~1.5 s on hermes-agent and overran the 3 s probe timeout on a slow host, which
+# labelled the install "unknown". The globs only spare a needless fallback; STABLE_TAG_RE decides.
 _NEAREST_RELEASE_DESCRIBE = (
     "describe", "--tags", "--long", "--match", "v[0-9]*.[0-9]*.[0-9]*",
     "--exclude", "v*[!0-9.]*", "--exclude", "v[0-9][0-9][0-9][0-9]*", "HEAD",
 )
-# Newer releases than the nearest one that get an ancestry check before the full walk. A pending
-# update leaves one or two (the branch fetch auto-follows the new release tag). Without a
+# Releases newer than the described one that get an ancestry check (with it) before the full walk.
+# A pending update leaves one or two (the branch fetch auto-follows the new release tag). Without a
 # commit-graph a check costs ~0.01 s when it hits and ~0.4 s when HEAD is a few releases back; they
 # run at once, and the cap keeps a stale checkout to a few single-core gits for that long.
 _MAX_NEWER_RELEASE_CHECKS = 3

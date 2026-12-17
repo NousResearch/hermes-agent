@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from unittest.mock import MagicMock
 
 import pytest
@@ -286,6 +287,70 @@ def test_forced_stall_cancels_queued_units_without_reusing_the_wedged_slot(monke
     finally:
         release.set()
         bg._monitor_stop.set()
+
+
+def test_forced_stall_of_one_unit_releases_its_queued_children_at_once_with_every_key(monkeypatch):
+    """#171421: ONE 3-task unit, one slot, task 0 wedged. The unit's executor has one thread, so tasks 1 and 2 never
+    reach the slot gate. The forced stall still unregisters and closes them right away (not when the wedged worker
+    exits), and the stalled completion lists all three tasks by key."""
+    from agent.subagents import background as bg
+    from agent.subagents.registry import _active_subagents
+    from tests.tools.test_async_delegation import _drain_one
+
+    release, launched, closed = threading.Event(), [], []
+
+    def build(**kw):
+        child = _Child(kw["task_index"])
+        child.close = lambda: closed.append(kw["task_index"])
+        return child
+
+    def run(task_index, goal, child=None, parent_agent=None, **kw):
+        launched.append(task_index)
+        release.wait(30)  # wedged: deaf to the stall monitor's stop
+        return _entry(task_index)
+
+    monkeypatch.setattr(bg, "_STALE_CHECK_INTERVAL", 0.05)
+    monkeypatch.setattr(bg, "_STALE_IDLE_SECONDS", 0.3)
+    monkeypatch.setattr(bg, "_STALL_GRACE_SECONDS", 0.2)
+    _install(monkeypatch, {"max_concurrent_children": 1, "max_tasks_per_call": 3}, run)
+    monkeypatch.setattr(dt, "_build_child_agent", build)
+    try:
+        handle = json.loads(dt.delegate_task(tasks=_tasks(3), background=True, parent_agent=_parent()))
+        assert handle["status"] == "dispatched", handle
+        done = _drain_one(timeout=10)
+        assert done and done["status"] == "stalled", done
+        assert [(r["task_index"], r.get("key")) for r in done["results"]] == [(i, f"item-{i}") for i in range(3)]
+        deadline = time.monotonic() + 5
+        while sorted(closed) != [1, 2] and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert sorted(closed) == [1, 2], "queued children stayed open behind the wedged worker"
+        assert "sa-1" not in _active_subagents and "sa-2" not in _active_subagents
+        assert launched == [0]
+    finally:
+        release.set()
+        bg._monitor_stop.set()
+    time.sleep(0.3)  # the wedged worker unwinds; its queued siblings must not be released (closed) twice
+    assert sorted(closed) == [1, 2] and launched == [0]
+
+
+def test_abandoned_worker_spend_counts_once_when_a_waiter_reaps_it_before_its_finish():
+    """#171421: the stall abandons task 0's unit, its worker exits having spent $0.75, a waiter reaps the hold, and
+    only then does the worker's own finish report the same $0.75. Spent is $0.75, under the $1 ceiling."""
+    from agent.subagents.waves import WaveGate
+
+    children = [_Child(i) for i in range(2)]
+    gate = WaveGate(_tasks(2), children, 1, 1.0, False)
+    assert gate._acquire((0,), 0, children[0], None) is None
+    exited = threading.Event()
+    children[0]._delegate_worker_exit = exited
+    gate.abandon((0,))
+    children[0].session_estimated_cost_usd = 0.75
+    exited.set()
+    with gate._cond:
+        gate._reap_held()  # a waiter's turn lands before the worker's own _finish
+    gate._finish((0,), 0, _entry(0, cost=0.75), children[0])
+    assert gate._spent == 0.75
+    assert gate._acquire((1,), 1, children[1], None) is None
 
 
 def test_fail_fast_leaves_other_delivery_groups_running(monkeypatch):

@@ -21,6 +21,8 @@ def test_batch_refuses_per_step_targeting_delivery_and_blocked_input():
         "null text": [{"action": "type", "text": None}],
         "list keys": [{"action": "key", "keys": ["ctrl", "s"]}],
         "missing keys": [{"action": "key"}],
+        "missing click target later": [{"action": "type", "text": "ok"}, {"action": "click"}],
+        "missing control": [{"action": "set_value", "value": "x"}],
     }
     for name, steps in refused.items():
         assert tool._reject_unsafe("run_steps", {"action": "run_steps", "steps": steps}) is not None, name
